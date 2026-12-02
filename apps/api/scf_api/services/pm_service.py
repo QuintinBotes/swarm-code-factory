@@ -25,7 +25,6 @@ from __future__ import annotations
 import builtins
 import hashlib
 import logging
-import os
 import secrets
 import time
 import uuid
@@ -48,6 +47,8 @@ from scf_contracts.pm import (
     WebhookEvent,
 )
 from scf_contracts.pm import PMProvider as ContractsProvider
+from scf_db.base import in_workspace
+from scf_db.models import Project
 from scf_db.models.enums import (
     PMAuthType,
     PMConflictPolicy,
@@ -83,7 +84,9 @@ PROCESS_WEBHOOK_TASK = "forge.pm.process_webhook"
 def _celery_app() -> object:  # pragma: no cover - prod seam
     from celery import Celery
 
-    url = os.environ.get("FORGE_REDIS_URL", "redis://localhost:6379/0")
+    from scf_api.settings import redis_url_from_env
+
+    url = redis_url_from_env()
     return Celery("forge-api-enqueue", broker=url, backend=url)
 
 
@@ -151,6 +154,8 @@ class PMConnectionService:
     def create(self, workspace_id: uuid.UUID, cfg: PMConnectionConfig) -> PMConnection:
         provider = PMProvider(cfg.provider.value)
         with self._sf() as session:
+            if in_workspace(session, Project, cfg.project_id, workspace_id) is None:
+                raise PMConnectionNotFound(f"no project {cfg.project_id}")
             existing = session.execute(
                 select(PMConnection).where(
                     PMConnection.project_id == cfg.project_id,

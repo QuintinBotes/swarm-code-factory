@@ -19,9 +19,11 @@ image:
 
 # Operator-managed Secret carrying every boot-critical + integration key
 # (FORGE_SECRET_KEY, AUTH_SECRET, FORGE_VAULT_KEYS, API_KEY_PEPPER,
-# INTERNAL_SERVICE_TOKEN, FORGE_DATABASE_URL, FORGE_REDIS_URL, object-store creds,
+# INTERNAL_SERVICE_TOKEN, POSTGRES_PASSWORD, REDIS_PASSWORD, object-store creds,
 # GITHUB_*/SLACK_*, TEMPORAL_CODEC_KEY, plus the OPTIONAL BYOK FORGE_MODEL_API_KEY —
 # blank runs the offline scripted model). The chart renders NO Secret of its own.
+# It builds the datastore URLs itself (#405); a FORGE_DATABASE_URL or
+# FORGE_REDIS_URL left in this Secret from an earlier install still wins.
 # Without TEMPORAL_CODEC_KEY in it, the api and both worker pods refuse to start;
 # a blank value is not caught (the chart cannot read this Secret).
 secrets:
@@ -112,7 +114,8 @@ redis:
 minio:
   enabled: false
 
-# Managed endpoints. Credentials live in secrets.existingSecret.
+# Managed endpoints over TLS. Passwords live in secrets.existingSecret; see
+# docs/self-hosting/kubernetes.md, "Managed datastores".
 externalDatabase:
   host: forge-postgres.managed.example.com
   port: 5432
@@ -120,11 +123,15 @@ externalDatabase:
   database: forge
   existingSecret: forge-external
   passwordKey: POSTGRES_PASSWORD
+  # verify-full with caSecret also checks the server's name; require only encrypts.
+  sslMode: require
 externalRedis:
   host: forge-redis.managed.example.com
   port: 6379
   existingSecret: forge-external
   passwordKey: REDIS_PASSWORD
+  tls:
+    enabled: true
 externalObjectStore:
   endpoint: https://s3.us-east-1.amazonaws.com
   bucket: forge-prod

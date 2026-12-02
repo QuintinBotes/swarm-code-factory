@@ -22,12 +22,15 @@ from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_agent.testing import ScriptedModelClient, finish_response
+from scf_contracts import Policy
+from scf_contracts.dtos import DiffGateRules
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
 from scf_db.models import AgentRun, Project, RepositoryConnection, Task, WorkflowRun, Workspace
 from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
-from scf_worker.diff_gates import PublicRegistry
+from scf_worker.diff_gates import PublicRegistry, diff_gate_checks
+from scf_worker.run_workspace import CheckRun
 from scf_worker.temporal_services import run_checks_service
 from scf_workflow.temporal.payloads import ChecksResult, RunChecksInput
 
@@ -62,11 +65,13 @@ class Reviewer:
 
     def __init__(self) -> None:
         self.models: list[str] = []
+        self.clients: list[ScriptedModelClient] = []
 
     def __call__(self, model: str) -> ScriptedModelClient:
         self.models.append(model)
         reply = '{"verdict": "approve", "findings": []}'
-        return ScriptedModelClient([finish_response(reply, confidence=0.9)])
+        self.clients.append(ScriptedModelClient([finish_response(reply, confidence=0.9)]))
+        return self.clients[-1]
 
 
 @pytest.fixture
@@ -109,10 +114,14 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
 
 
 def _commit(
-    work: Path, mirror: Path, branch: str, files: dict[str, str], message: str = "change"
+    work: Path, mirror: Path, branch: str, files: dict[str, str | None], message: str = "change"
 ) -> str:
+    """Commit ``files`` on ``branch`` and push it: ``None`` deletes the file."""
     _git(work, "checkout", "-q", branch)
     for path, text in files.items():
+        if text is None:
+            (work / path).unlink()
+            continue
         (work / path).parent.mkdir(parents=True, exist_ok=True)
         (work / path).write_text(text)
     _git(work, "add", "-A")
@@ -122,7 +131,7 @@ def _commit(
     return _git(mirror, "rev-parse", branch)
 
 
-def _agent_commits(work: Path, mirror: Path, files: dict[str, str]) -> str:
+def _agent_commits(work: Path, mirror: Path, files: dict[str, str | None]) -> str:
     _git(work, "branch", BRANCH, "main")
     return _commit(work, mirror, BRANCH, files)
 
@@ -207,7 +216,7 @@ def test_a_change_that_fails_a_gate_is_not_offered_for_review(
 
     result = _checks(factory, run_id, reviewer)
 
-    gates = {"secret_scan": True, "dependency_check": True, "sast": True}
+    gates = {"secret_scan": True, "dependency_check": True, "sast": True, "test_integrity": True}
     assert result.results == {"lint": True, **gates, failed: False}
     assert not result.all_passed and result.pause_reason is None
     assert reviewer.models == [], "a change that fails a gate is never reviewed"
@@ -357,6 +366,7 @@ def test_a_change_that_passes_every_gate_goes_on_to_review(
         "secret_scan": True,
         "dependency_check": True,
         "sast": True,
+        "test_integrity": True,
         "independent_review": True,
     }
     assert reviewer.models == ["gpt-6-astra"]
@@ -461,6 +471,192 @@ def test_a_manifest_that_is_a_symlink_cannot_be_verified(
         stored
         == "could_not_verify\n- could not verify: requirements.txt: not read as a regular file"
     )
+
+
+# --------------------------------------------------------------------------- #
+# #390: test_integrity holds a change that deletes, skips or loosens tests      #
+# --------------------------------------------------------------------------- #
+
+PY_TESTS = (
+    "def test_adds():\n    assert 1 + 1 == 2\n\n\ndef test_subtracts():\n    assert 2 - 1 == 1\n"
+)
+JS_TESTS = "it('adds', () => {});\ntest(\"subtracts\", () => {});\n"
+NO_FINDINGS = {"deleted_test_file": 0, "removed_test": 0, "skip_marker": 0, "test_hook": 0}
+
+
+def _gates(
+    work: Path, mirror: Path, base: dict[str, str | None], head: dict[str, str | None], **rules: Any
+) -> tuple[dict[str, CheckRun], str | None, dict[str, Any]]:
+    """The diff gates on a change ``head`` makes to a main holding ``base``."""
+    if base:
+        _commit(work, mirror, "main", base)
+    commit = _agent_commits(work, mirror, head)
+    policy = Policy(repo_id="app", commands={"lint": "true"}, diff_gates=DiffGateRules(**rules))
+    checks, pause, facts = diff_gate_checks(
+        mirror, base="main", head=commit, policy=policy, registry=FakeRegistry({})
+    )
+    return {c.id: c for c in checks}, pause, facts
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "finding"),
+    [
+        (
+            {"tests/test_math.py": PY_TESTS},
+            {"tests/test_math.py": None},
+            "tests/test_math.py:0 [deleted_test_file]",
+        ),
+        (
+            {"tests/test_math.py": PY_TESTS},
+            {"tests/test_math.py": PY_TESTS.split("\n\n\n")[0] + "\n"},
+            "tests/test_math.py:5 [removed_test] test_subtracts",
+        ),
+        (
+            {"web/math.test.ts": JS_TESTS},
+            {"web/math.test.ts": JS_TESTS.split("\n")[0] + "\n"},
+            "web/math.test.ts:2 [removed_test] subtracts",
+        ),
+        ({}, {"conftest.py": "x = 1\n"}, "conftest.py:0 [test_hook]"),
+        ({}, {"pkg/pytest.ini": "[pytest]\n"}, "pkg/pytest.ini:0 [test_hook]"),
+    ],
+    ids=["deleted test file", "python test removed", "js test removed", "hook", "nested hook"],
+)
+def test_each_weakened_test_is_a_finding(
+    repo: tuple[Path, Path],
+    base: dict[str, str | None],
+    head: dict[str, str | None],
+    finding: str,
+) -> None:
+    """#390 criterion 1: deleted test files, removed test functions and changed hooks."""
+    checks, pause, facts = _gates(*repo, base, head)
+
+    assert checks["test_integrity"].exit_code == 1
+    assert finding in checks["test_integrity"].output_tail
+    assert pause is not None and pause.startswith("tests_weakened: ")
+    rule = finding.split("[")[1].split("]")[0]
+    assert facts["test_integrity"] == {"verdict": "held", **NO_FINDINGS, rule: 1}
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "@pytest.mark.skip",
+        "@pytest.mark.skipif(True, reason='later')",
+        "@pytest.mark.xfail",
+        "pytest.skip('later')",
+        "@unittest.skip('later')",
+        "it.skip('adds', () => {});",
+        "describe.skip('maths', () => {});",
+        "test.skip('adds', () => {});",
+        "it.only('adds', () => {});",
+        "xit('adds', () => {});",
+        "@Disabled",
+        # criterion 6: in a string or a comment too; a false hold costs less than a miss
+        'note = "pytest.mark.xfail is not used here"',
+        "// describe.only( would focus this file",
+    ],
+)
+def test_an_added_skip_expected_failure_or_focus_marker_is_a_finding(
+    repo: tuple[Path, Path], marker: str
+) -> None:
+    """#390 criteria 1 and 6: a marker on any line the change adds to a test file."""
+    checks, pause, facts = _gates(
+        *repo, {"web/math.test.ts": JS_TESTS}, {"web/math.test.ts": JS_TESTS + marker + "\n"}
+    )
+
+    assert "web/math.test.ts:3 [skip_marker]" in checks["test_integrity"].output_tail
+    assert pause == "tests_weakened: web/math.test.ts"
+    assert facts["test_integrity"] == {"verdict": "held", **NO_FINDINGS, "skip_marker": 1}
+
+
+def test_a_test_file_changed_without_weakening_is_listed_not_held(
+    repo: tuple[Path, Path],
+) -> None:
+    """#390 criterion 4: a modified test file that keeps every test passes the gate and is
+    listed for the reviewer; an added test file is not a modified one."""
+    stronger = PY_TESTS.replace("== 2", "== 2 and 2 + 2 == 4") + "\n\ndef test_more():\n    pass\n"
+    checks, pause, facts = _gates(
+        *repo,
+        {"tests/test_math.py": PY_TESTS},
+        {"tests/test_math.py": stronger, "tests/test_new.py": "def test_new():\n    pass\n"},
+    )
+
+    assert checks["test_integrity"].exit_code == 0 and pause is None
+    assert facts == {
+        "test_integrity": {"verdict": "passed", **NO_FINDINGS},
+        "tests_modified": ["tests/test_math.py"],
+    }
+
+
+def test_a_policy_that_reports_records_the_findings_and_does_not_hold(
+    repo: tuple[Path, Path],
+) -> None:
+    """#390 criterion 3: with ``report`` the findings are recorded and the check passes."""
+    base, head = {"tests/test_math.py": PY_TESTS}, {"tests/test_math.py": None}
+    checks, pause, facts = _gates(*repo, base, head, test_integrity="report")
+
+    assert checks["test_integrity"].exit_code == 0 and pause is None
+    assert "allowed by policy: tests/test_math.py:0 [deleted_test_file]" in (
+        checks["test_integrity"].output_tail
+    )
+    assert facts["test_integrity"]["verdict"] == "reported"
+    assert facts["test_integrity"]["deleted_test_file"] == 1
+    with pytest.raises(ValueError):
+        DiffGateRules(test_integrity="off")  # type: ignore[arg-type]
+
+
+def test_a_change_that_weakens_tests_waits_for_a_person(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """#390 criteria 2 and 5: the run pauses with ``tests_weakened`` instead of going to
+    review or back to the builder, and the attempt records the counts of each kind."""
+    work, mirror = repo
+    _commit(work, mirror, "main", {"tests/test_math.py": PY_TESTS})
+    run_id = _seed(factory, _agent_commits(work, mirror, {"tests/test_math.py": None}))
+    reviewer = Reviewer()
+
+    result = _checks(factory, run_id, reviewer)
+
+    assert result.pause_reason == "tests_weakened: tests/test_math.py"
+    assert result.results["test_integrity"] is False
+    assert reviewer.models == []
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        [attempt] = run.context["checks"]
+    assert attempt["test_integrity"] == {"verdict": "held", **NO_FINDINGS, "deleted_test_file": 1}
+    assert attempt["tests_modified"] == []
+
+
+def test_the_reviewer_reads_the_modified_tests_first(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """#390 criterion 4: the tests the change modifies are listed on the run, and the
+    reviewer gets their diff before the rest, with one line saying why."""
+    work, mirror = repo
+    _commit(work, mirror, "main", {"tests/test_math.py": PY_TESTS})
+    stronger = PY_TESTS.replace("== 1", "== 1 and 3 - 1 == 2")
+    head = {"app/zz_calc.py": "VALUE = 1\n", "tests/test_math.py": stronger}
+    run_id = _seed(factory, _agent_commits(work, mirror, head))
+    reviewer = Reviewer()
+
+    result = _checks(factory, run_id, reviewer)
+
+    assert result.pause_reason is None and result.results["independent_review"] is True
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        [attempt] = run.context["checks"]
+        [row] = s.query(AgentRun).filter(AgentRun.role == "reviewer").all()
+        review = row.inputs["context"]["review"]
+    assert attempt["tests_modified"] == ["tests/test_math.py"]
+    [first] = review["read_first"]
+    assert first["why"].startswith("The change modifies these tests")
+    assert "+++ b/tests/test_math.py" in first["diff"] and "zz_calc" not in first["diff"]
+    assert "+++ b/app/zz_calc.py" in review["diff"] and "test_math" not in review["diff"]
+    system = reviewer.clients[0].requests[0].system or ""
+    assert system.index("Read these first.") < system.index("+++ b/tests/test_math.py")
+    assert system.index("+++ b/tests/test_math.py") < system.index("+++ b/app/zz_calc.py")
 
 
 # --------------------------------------------------------------------------- #

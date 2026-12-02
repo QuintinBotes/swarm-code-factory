@@ -135,7 +135,8 @@ services:
     image: swarm-code-factory/worker:${FORGE_VERSION:-0.1.0}
     restart: unless-stopped
     user: "1000:1000"
-    command: ["celery", "-A", "scf_worker", "worker", "--loglevel=info", "-Q", "forge,incident"]
+    # `-B` (#346): the one worker also runs the stack's one beat scheduler. Do not scale it.
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "-Q", "forge,incident"]
     environment:
       <<: *python-env
       # No Docker daemon access in this profile (no docker-proxy, never the host

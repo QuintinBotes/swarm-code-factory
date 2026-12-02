@@ -134,14 +134,81 @@ required secretKeyRef. The chart cannot read an existingSecret, so a Secret
 without the key must stop the pod from starting rather than let the process run
 without the codec (payloads to Temporal unencrypted and unredacted).
 */}}
+{{- define "swarm-code-factory.codecKeyEnv" -}}
+- name: TEMPORAL_CODEC_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "swarm-code-factory.secretName" . }}
+      key: TEMPORAL_CODEC_KEY
+      optional: false
+{{- end -}}
+
+{{/* The codec key alone, as an env block. shortcut: kept for the beat Deployment in
+     open PR #412, which includes it; switch that to podEnv and delete this. */}}
 {{- define "swarm-code-factory.engineEnv" -}}
 env:
-  - name: TEMPORAL_CODEC_KEY
-    valueFrom:
-      secretKeyRef:
-        name: {{ include "swarm-code-factory.secretName" . }}
-        key: TEMPORAL_CODEC_KEY
-        optional: false
+  {{- include "swarm-code-factory.codecKeyEnv" . | nindent 2 }}
+{{- end -}}
+
+{{/*
+The external datastores' passwords (#405), by secretKeyRef so the operator's
+secret manager fills them and no URL carries them: PGPASSWORD (libpq reads it)
+and FORGE_REDIS_PASSWORD (SCF escapes it into the Redis URL). Optional, so an
+operator Secret that still carries full URLs, which win, keeps working.
+*/}}
+{{- define "swarm-code-factory.datastoreEnv" -}}
+{{- if not .Values.postgresql.enabled }}
+- name: PGPASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.externalDatabase.existingSecret | default (include "swarm-code-factory.secretName" .) }}
+      key: {{ .Values.externalDatabase.passwordKey }}
+      optional: true
+{{- end }}
+{{- if not .Values.redis.enabled }}
+- name: FORGE_REDIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.externalRedis.existingSecret | default (include "swarm-code-factory.secretName" .) }}
+      key: {{ .Values.externalRedis.passwordKey }}
+      optional: true
+{{- end }}
+{{- end -}}
+
+{{/*
+The env block of a pod that talks to the datastores: datastoreEnv, plus the codec
+key when engine is true and temporal.enabled. Call with (dict "ctx" . "engine"
+true). Renders nothing when there is nothing to set.
+*/}}
+{{- define "swarm-code-factory.podEnv" -}}
+{{- $items := include "swarm-code-factory.datastoreEnv" .ctx -}}
+{{- if and .engine .ctx.Values.temporal.enabled -}}
+{{- $items = printf "%s\n%s" $items (include "swarm-code-factory.codecKeyEnv" .ctx) -}}
+{{- end -}}
+{{- with trim $items }}
+env:
+  {{- . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/* The external Postgres CA bundle (externalDatabase.caSecret), as PGSSLROOTCERT reads it. */}}
+{{- define "swarm-code-factory.dbCaVolumeMount" -}}
+{{- if and (not .Values.postgresql.enabled) .Values.externalDatabase.caSecret }}
+- name: db-ca
+  mountPath: /etc/forge/db-ca
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "swarm-code-factory.dbCaVolume" -}}
+{{- if and (not .Values.postgresql.enabled) .Values.externalDatabase.caSecret }}
+- name: db-ca
+  secret:
+    secretName: {{ .Values.externalDatabase.caSecret }}
+    items:
+      - key: {{ .Values.externalDatabase.caKey }}
+        path: {{ .Values.externalDatabase.caKey }}
+{{- end }}
 {{- end -}}
 
 {{/*

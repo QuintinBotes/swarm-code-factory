@@ -99,6 +99,8 @@ def create_connection(
         conn = service.create(principal.workspace_id, config)
     except PMConflictExists as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except PMConnectionNotFound as exc:
+        raise HTTPException(status_code=404, detail="project not found") from exc
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

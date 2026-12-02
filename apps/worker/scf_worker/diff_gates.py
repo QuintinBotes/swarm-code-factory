@@ -1,8 +1,9 @@
-"""The gates on a governed run's diff, beside its declared checks (#187, #316).
+"""The gates on a governed run's diff, beside its declared checks (#187, #316, #390).
 
 ``forge.run_checks`` judges the change from the merge base with the base branch to
 the head commit: ``secret_scan``, ``dependency_check`` and ``sast`` (``scf_policy``'s
-secret, dependency and SAST gates). Each is one check, failed on a finding or when
+secret, dependency and SAST gates), and ``test_integrity``, which finds tests the
+change deletes, skips or hooks into. Each is one check, failed on a finding or when
 it could not verify, and recorded with the run as the declared checks are. The
 secret scan reads every commit and commit message, as the pull request carries them
 all. What the gates allow comes from the default branch's policy, so a change cannot
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,7 +23,9 @@ from urllib.parse import quote
 
 import httpx
 
+from scf_contracts import Policy
 from scf_contracts.dtos import DiffGateRules
+from scf_contracts.run_context import TEST_INTEGRITY_KEY, TESTS_MODIFIED_KEY
 from scf_policy.dependency_gate import (
     DEPENDENCY_CHECK,
     Ecosystem,
@@ -29,12 +33,24 @@ from scf_policy.dependency_gate import (
     check_dependencies,
     is_manifest,
 )
-from scf_policy.diff_gate import GateFinding, GateResult, added_lines, gate_result
+from scf_policy.diff_gate import (
+    GateFinding,
+    GateResult,
+    added_lines,
+    gate_result,
+    is_test_file,
+)
 from scf_policy.sast_gate import SAST_CHECK, SAST_SUFFIXES, run_sast
 from scf_policy.secret_gate import SECRET_SCAN_CHECK, scan_secrets
+from scf_worker.held_out_check import changed_test_hooks
 from scf_worker.run_workspace import CheckRun
 
-__all__ = ["PublicRegistry", "diff_gate_checks"]
+__all__ = ["TESTS_WEAKENED", "TEST_INTEGRITY_CHECK", "PublicRegistry", "diff_gate_checks"]
+
+#: The check that finds tests a change deletes, skips or hooks into (#390).
+TEST_INTEGRITY_CHECK = "test_integrity"
+#: The pause reason when it finds any and the policy holds the run.
+TESTS_WEAKENED = "tests_weakened"
 
 _GIT_TIMEOUT = 60.0
 
@@ -101,6 +117,64 @@ def _secret_scan(
     return gate_result(findings, allowed=allowed)
 
 
+#: A Python test function, and a JavaScript or TypeScript ``it(...)`` or ``test(...)`` name.
+_TEST_NAMES = re.compile(
+    r"^[ \t]*(?:async[ \t]+)?def[ \t]+(test\w*)"
+    r"|(?<![.\w$])(?:it|test)[ \t]*\([ \t]*(['\"`])(.*?)\2",
+    re.M,
+)
+#: Skip, expected-failure and focus markers, matched anywhere on an added line: in a
+#: string or a comment too, as a false hold costs less than a missed weakening.
+_MARKERS = re.compile(
+    r"mark\.skip|skipif|xfail|pytest\.skip\(|unittest\.skip|\.skipTest\("
+    r"|\b(?:it|describe|test)\.skip\b|\.only\(|\bxit\(|@Disabled"
+)
+
+
+#: What ``test_integrity`` finds, one rule each: the attestation counts each (#390).
+_RULES = ("deleted_test_file", "removed_test", "skip_marker", "test_hook")
+
+
+def _test_names(text: str) -> dict[str, list[int]]:
+    """Each test name in ``text``, with the line of each test of that name."""
+    names: dict[str, list[int]] = {}
+    for m in _TEST_NAMES.finditer(text):
+        names.setdefault(m.group(1) or m.group(3), []).append(text.count("\n", 0, m.start()) + 1)
+    return names
+
+
+def _test_integrity(
+    mirror: Path, fork: str, head: str, raw: dict[str, list[str]], commands: list[str]
+) -> tuple[list[GateFinding], list[str]]:
+    """What ``fork...head`` does to the tests: its findings, and the test files it
+    changes without a finding (the reviewer reads those first)."""
+    findings: list[GateFinding] = []
+    tests = {p: h[4] for p, h in raw.items() if is_test_file(p)}
+    for path, status in tests.items():
+        if status == "D":
+            findings.append(GateFinding(file=path, line=0, rule="deleted_test_file"))
+        elif status != "A":
+            after = _test_names(_at(mirror, head, path) or "")
+            findings += [
+                GateFinding(file=path, line=lines[0], rule="removed_test", message=name)
+                for name, lines in _test_names(_at(mirror, fork, path) or "").items()
+                if len(lines) > len(after.get(name, []))
+            ]
+    for path, lines in added_lines(_git(mirror, "diff", *_PATCH, fork, head)).items():
+        if path in tests:
+            findings += [
+                GateFinding(file=path, line=n, rule="skip_marker", message=m.group())
+                for n, text in lines
+                if (m := _MARKERS.search(text))
+            ]
+    findings += [
+        GateFinding(file=path, line=0, rule="test_hook")
+        for path in changed_test_hooks(mirror, fork, head, commands)
+    ]
+    weakened = {f.file for f in findings}
+    return findings, [p for p, s in tests.items() if s == "M" and p not in weakened]
+
+
 def _masked(text: str, paths: set[str]) -> str:
     for path in sorted(paths, key=len, reverse=True):
         text = text.replace(path, "<a path holding a credential>")
@@ -108,13 +182,16 @@ def _masked(text: str, paths: set[str]) -> str:
 
 
 def diff_gate_checks(
-    mirror: Path, *, base: str, head: str, rules: DiffGateRules, registry: RegistryClient
-) -> tuple[list[CheckRun], str | None]:
+    mirror: Path, *, base: str, head: str, policy: Policy, registry: RegistryClient
+) -> tuple[list[CheckRun], str | None, dict[str, Any]]:
     """Run the gates on ``base...head`` in ``mirror``, one check each.
 
-    Also returns why to pause for a person: a gate the worker could not run (no
-    analyser, no registry) is no fault of the builder's.
+    Also returns why to pause for a person, and what the check attempt records beside
+    the checks. A gate the worker could not run (no analyser, no registry) is no fault
+    of the builder's. Weakened tests pause too, unless ``diff_gates.test_integrity`` is
+    ``report``: a builder that loosened its own tests is not asked to try again.
     """
+    rules = policy.diff_gates
     fork = _git(mirror, "merge-base", base, head).strip()
     listing = _git(mirror, "diff", "--raw", "--no-renames", "-z", fork, head).split("\0")
     # ":<old mode> <new mode> <old sha> <new sha> <status>", then the path
@@ -131,6 +208,8 @@ def diff_gate_checks(
         root = _blob(mirror, head, "pyproject.toml", tree[0] if tree else "000000")
         manifests["pyproject.toml"] = (root, root)
     masked: set[str] = set()
+    weakened, modified = _test_integrity(mirror, fork, head, raw, list(policy.commands.values()))
+    hold = rules.test_integrity == "hold"
     gates: dict[str, Callable[[], GateResult]] = {
         SECRET_SCAN_CHECK: lambda: _secret_scan(mirror, fork, head, rules, masked),
         DEPENDENCY_CHECK: lambda: check_dependencies(
@@ -150,6 +229,9 @@ def diff_gate_checks(
             analyzer=rules.sast_analyzer,
             severity=rules.sast_severity,
         ),
+        TEST_INTEGRITY_CHECK: lambda: (
+            gate_result(weakened) if hold else gate_result([], allowed=weakened)
+        ),
     }
     checks = []
     pause = None
@@ -168,7 +250,20 @@ def diff_gate_checks(
         )
         if result.unavailable and pause is None:
             pause = _masked(f"{name} could not verify: {'; '.join(result.unavailable)}", masked)
-    return checks, pause
+    if weakened and hold:
+        files = list(dict.fromkeys(f.file for f in weakened))
+        named = ", ".join(files[:10]) + (f" and {len(files) - 10} more" if len(files) > 10 else "")
+        pause = _masked(f"{TESTS_WEAKENED}: {named}", masked)
+    counts = Counter(f.rule for f in weakened)
+    verdict = "passed" if not weakened else "held" if hold else "reported"
+    return (
+        checks,
+        pause,
+        {
+            TEST_INTEGRITY_KEY: {"verdict": verdict, **{k: counts[k] for k in _RULES}},
+            TESTS_MODIFIED_KEY: [_masked(p, masked) for p in modified],
+        },
+    )
 
 
 class PublicRegistry:

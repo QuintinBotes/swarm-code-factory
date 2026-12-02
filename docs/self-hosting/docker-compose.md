@@ -23,7 +23,7 @@ first, see [quickstart.md](quickstart.md).
 | `redis` | `redis:7.4-alpine` | Queue, cache, and session store |
 | `minio` | `cgr.dev/chainguard/minio` | S3-compatible object storage for artifacts. MinIO's own images on Docker Hub and quay.io are no longer anonymously pullable, so this is Chainguard's public MinIO build (the `-dev` variant, which has the `sh`, `wget` and `mc` that the healthcheck and backup script use). It runs as root, as the previous image did, so existing `minio-data` volumes keep working |
 | `api` | built from `deploy/docker/api.Dockerfile` | FastAPI application |
-| `worker` | built from `deploy/docker/worker.Dockerfile` | Celery worker (indexer, syncer, agent runner) |
+| `worker` | built from `deploy/docker/worker.Dockerfile` | Celery worker (indexer, syncer, agent runner) and the stack's one beat scheduler (`-B`, see [Periodic jobs](#periodic-jobs-celery-beat)) |
 | `mcp-gateway` | built from `deploy/docker/mcp-gateway.Dockerfile` | MCP client manager |
 | `web` | built from `deploy/docker/web.Dockerfile` | Next.js frontend |
 | `caddy` | `caddy:2.8-alpine` | TLS termination and reverse proxy |
@@ -91,6 +91,38 @@ docker compose -f deploy/docker-compose.yml down
 # Validate the file without starting anything
 docker compose -f deploy/docker-compose.yml config
 ```
+
+## Periodic jobs (Celery beat)
+
+The periodic jobs are defined in
+[`apps/worker/scf_worker/beat.py`](../../apps/worker/scf_worker/beat.py) and
+need a Celery beat scheduler to run. In every compose stack (this file,
+`docker-compose.single-user.yml` and `docker-compose.dev.yml`) the one `worker`
+container runs it, started with `celery ... worker -B`. The Helm chart runs it as
+its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md)).
+
+| Job | Default cadence | Interval variable |
+|---|---|---|
+| Expire pending approvals past their `expires_at` SLA | 60s | `FORGE_APPROVAL_EXPIRE_INTERVAL_SECONDS` |
+| Reconcile runs launched to a non-inline executor | 60s | `FORGE_RUN_RECONCILE_INTERVAL_SECONDS` |
+| Dispatch due scheduled (cron) automation rules | every minute | none |
+| Reap orphaned sandbox containers | 300s | `FORGE_SANDBOX_REAP_INTERVAL_SECONDS` |
+| Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
+| Purge expired role grants | 300s | `FORGE_AUTHZ_PURGE_INTERVAL_SECONDS` |
+| Revoke expired platform API keys | 900s | `FORGE_AUTH_PURGE_KEYS_INTERVAL_SECONDS` |
+| Evict expired SAML replay ids | 900s | `FORGE_SSO_REPLAY_CLEANUP_SECONDS` |
+| Sample the MCP freshness-lag gauge | 60s | `FORGE_OBS_FRESHNESS_INTERVAL_SECONDS` |
+| Sync marketplace registries, then refresh update flags | 60 min | `MARKETPLACE_SYNC_INTERVAL_MINUTES` |
+| Refresh SAML IdP metadata | 6h | `FORGE_SSO_METADATA_REFRESH_SECONDS` |
+| Re-verify every workspace's audit hash chain | 24h | `FORGE_AUDIT_VERIFY_INTERVAL_SECONDS` |
+| Snapshot every active sprint's burndown | daily, 23:55 UTC | none |
+
+**Run exactly one scheduler.** With none, these jobs never run: approvals never
+expire and lost runs are never closed. With two or more, every job runs once
+per scheduler. So do not scale the compose `worker` service
+(`docker compose up --scale worker=N` starts N schedulers), and do not add
+`-B` to a worker that has more than one replica. To run more workers, move
+beat to a service of its own first, the way the Helm chart does.
 
 ## Configuration
 

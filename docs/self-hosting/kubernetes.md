@@ -28,6 +28,15 @@ a `PodDisruptionBudget`, liveness/readiness probes, a hardened `securityContext`
 | `web` | `ghcr.io/quintinbotes/swarm-code-factory/web` | liveness/readiness `GET /healthz` |
 | `mcp-gateway` | `ghcr.io/quintinbotes/swarm-code-factory/mcp-gateway` | liveness/readiness `GET /health` |
 
+Next to them runs one `beat` Deployment: the Celery beat scheduler that
+enqueues the periodic jobs (approval SLA sweep, launched-run reconciler,
+scheduled automations and the rest, listed in
+[docker-compose.md](docker-compose.md#periodic-jobs-celery-beat)). It uses the
+worker image and environment, has exactly one replica and is replaced with the
+`Recreate` strategy, because only one scheduler may run: a second one runs
+every job twice. Do not scale it; scale the `worker` Deployment instead. Its
+resources are `worker.beat.resources`.
+
 Datastores run in **bundled mode** (pinned `pgvector`/`redis`/`minio` subcharts
 with PVCs) for evaluation, or **external/managed mode** (managed Postgres with
 the `vector` extension, managed Redis, S3) for production.
@@ -102,6 +111,111 @@ sets `postgresql.enabled=false`, `redis.enabled=false`, `minio.enabled=false`,
 points `externalDatabase`/`externalRedis`/`externalObjectStore` at the managed
 endpoints, sets `secrets.existingSecret`, and pins every image by `@sha256`
 digest. No bundled stateful pods are rendered; the only claim is the spec store.
+
+## Managed datastores
+
+SCF works with any managed or self-run Postgres 16+ and Redis 7+: RDS or Aurora,
+Cloud SQL, Azure Database for PostgreSQL, ElastiCache, Memorystore, Azure Cache
+for Redis. You give the chart host names and a Secret that holds the passwords.
+You do not write connection URLs.
+
+**How the chart connects.** With `postgresql.enabled=false`, the ConfigMap holds
+`FORGE_DATABASE_URL=postgresql+psycopg://<user>@<host>:<port>/<database>`, with
+no password in it. The API, both workers, the MCP gateway and the migration and
+create-admin Jobs read the password as `PGPASSWORD`, by `secretKeyRef`, from
+`externalDatabase.existingSecret` under `externalDatabase.passwordKey`. libpq
+(under psycopg) reads `PGPASSWORD`, `PGSSLMODE` and `PGSSLROOTCERT` from the
+environment. With `redis.enabled=false`, the ConfigMap holds
+`FORGE_REDIS_URL=redis://<host>:<port>/0`. With `externalRedis.tls.enabled` it is
+`rediss://<host>:<port>/0?ssl_cert_reqs=required`, because Celery refuses
+`rediss://` without that parameter. The same pods read `FORGE_REDIS_PASSWORD` from
+`externalRedis.existingSecret` under `externalRedis.passwordKey`, and SCF
+percent-encodes it into the URL. A generated password can therefore contain
+`@ / : #` or any other character. When `existingSecret` is empty, the chart's own
+Secret is used.
+
+**Upgrading an install whose Secret still carries `FORGE_DATABASE_URL` or
+`FORGE_REDIS_URL`.** Those URLs keep working and override the ones the chart
+builds, because the Secret is the last `envFrom` source. To switch, add the
+password keys to the Secret and then remove the URLs. The password references
+are `optional`, so a Secret without them still starts the pods.
+
+| Value | Default | Effect |
+|---|---|---|
+| `externalDatabase.host` / `port` / `user` / `database` | `""` / `5432` / `forge` / `forge` | Builds `FORGE_DATABASE_URL`. |
+| `externalDatabase.existingSecret` / `passwordKey` | `""` / `POSTGRES_PASSWORD` | Source of `PGPASSWORD`. |
+| `externalDatabase.sslMode` | `prefer` | `PGSSLMODE`. One of `prefer`, `require`, `verify-ca`, `verify-full`; the schema rejects anything else. |
+| `externalDatabase.caSecret` / `caKey` | `""` / `ca.crt` | Mounts the CA bundle at `/etc/forge/db-ca/<caKey>` and sets `PGSSLROOTCERT`. Needed for `verify-ca` and `verify-full`. |
+| `externalRedis.host` / `port` | `""` / `6379` | Builds `FORGE_REDIS_URL`. |
+| `externalRedis.existingSecret` / `passwordKey` | `""` / `REDIS_PASSWORD` | Source of `FORGE_REDIS_PASSWORD`, which is optional (Redis without AUTH). |
+| `externalRedis.tls.enabled` | `false` | `rediss://` with `ssl_cert_reqs=required`. The server certificate is checked against the image's system CA bundle. |
+
+**Postgres extension and privileges.** The migrations run
+`CREATE EXTENSION IF NOT EXISTS vector`, then create tables, types and indexes in
+`public`. Before the first install, create the extension once in the `forge` database
+as the provider's admin role (`rds_superuser` on RDS and Aurora,
+`cloudsqlsuperuser` on Cloud SQL, the server admin on Azure, where you must first
+add `VECTOR` to the `azure.extensions` server parameter). After that, the
+migration's statement does nothing. The `forge` user should own the database, or at
+least hold `CREATE` on it and on schema `public`:
+
+```sql
+CREATE DATABASE forge OWNER forge;
+\c forge
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+**TLS by provider.**
+
+| Provider | Postgres | Redis |
+|---|---|---|
+| RDS / Aurora | TLS is required by default from PostgreSQL 15 (`rds.force_ssl=1`). Use `sslMode: verify-full`, with `caSecret` holding the [RDS global bundle](https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem). | ElastiCache with in-transit encryption: `tls.enabled: true`. The AUTH token is the password. |
+| Cloud SQL | Turn on "Allow only SSL connections". The server certificate is issued for the instance, not the IP you connect to, so use `sslMode: verify-ca`, with `caSecret` holding the instance's server CA (`gcloud sql instances describe <instance> --format='value(serverCaCert.cert)'`). | Memorystore with in-transit encryption signs with its own CA, and the chart cannot mount a Redis CA yet, so `ssl_cert_reqs=required` fails. Run Memorystore without in-transit encryption, on a private network, until that is added. |
+| Azure Database for PostgreSQL | TLS is required by default. Use `sslMode: verify-full`, with `caSecret` holding the DigiCert Global Root G2 and Microsoft RSA Root CA 2017 certificates. | Azure Cache for Redis: `port: 6380`, `tls.enabled: true`. The access key is the password. |
+| Self-run | `require` encrypts. `verify-full` with your CA also checks the server name. | `tls.enabled: true` if the server certificate chains to a public CA. |
+
+`require` encrypts the connection but does not check who the server is. Use
+`verify-ca` or `verify-full` when you can provide the CA.
+
+**Secret keys SCF reads.** The operator Secret (`secrets.existingSecret`) holds:
+`FORGE_SECRET_KEY`, `AUTH_SECRET`, `FORGE_VAULT_KEYS`, `API_KEY_PEPPER` and
+`INTERNAL_SERVICE_TOKEN` (boot-critical); `TEMPORAL_CODEC_KEY` (with
+`temporal.enabled`); `POSTGRES_PASSWORD` and `REDIS_PASSWORD` (or whatever
+`passwordKey` names, possibly in a separate `existingSecret`); and optionally
+`FORGE_MODEL_API_KEY`, `GITHUB_APP_*` and `SLACK_*`. The Postgres CA bundle is
+kept in its own Secret (`externalDatabase.caSecret`), because it is not secret
+and changes on the provider's schedule.
+
+An [External Secrets Operator](https://external-secrets.io/) `ExternalSecret`
+that fills the Secret from AWS Secrets Manager (any `SecretStore` works the same
+way):
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: forge-external
+  namespace: forge
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: aws-secrets-manager
+  target:
+    name: forge-external          # = secrets.existingSecret
+  data:
+    - secretKey: POSTGRES_PASSWORD   # = externalDatabase.passwordKey
+      remoteRef: {key: forge/prod/postgres, property: password}
+    - secretKey: REDIS_PASSWORD      # = externalRedis.passwordKey
+      remoteRef: {key: forge/prod/redis, property: auth_token}
+  dataFrom:
+    # FORGE_SECRET_KEY, AUTH_SECRET, FORGE_VAULT_KEYS, API_KEY_PEPPER,
+    # INTERNAL_SERVICE_TOKEN, TEMPORAL_CODEC_KEY, ...
+    - extract: {key: forge/prod/app}
+```
+
+Pods read their environment only when they start. After the Secret rotates, run
+`kubectl rollout restart deployment -n forge`.
 
 ## Durable engine (Temporal)
 

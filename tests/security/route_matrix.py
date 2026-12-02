@@ -349,6 +349,7 @@ DECLARED: dict[str, Permission] = {
             "GET /agent/runs/{run_id}",
             "POST /agent/runs/{run_id}/replay",
             "GET /agent/runs/{run_id}/events",
+            "GET /agent/runs/{run_id}/pull-request",
             "GET /policy",
             "POST /policy/evaluate",
             "GET /policy/rule-evaluations",

@@ -541,6 +541,9 @@ class DiffGateRules(_Model):
     recorded as allowed. Each is one file path relative to the repository root,
     matched exactly: a wildcard, or a path ending in ``/``, is refused when the policy
     loads, and a directory's name matches no file under it.
+
+    ``test_integrity`` is what a change that deletes, skips or loosens tests does (#390):
+    ``hold`` pauses the run for a person; ``report`` records the findings and goes on.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -550,6 +553,7 @@ class DiffGateRules(_Model):
     secret_allowed_files: list[str] = Field(default_factory=list)
     sast_analyzer: Literal["bandit"] = "bandit"
     sast_severity: Literal["low", "medium", "high"] = "high"
+    test_integrity: Literal["hold", "report"] = "hold"
 
     @field_validator("secret_allowed_files")
     @classmethod

@@ -63,9 +63,7 @@ spec:
               containerPort: {{ .Values.api.service.port }}
           envFrom:
             {{- include "swarm-code-factory.envFrom" . | nindent 12 }}
-          {{- if .Values.temporal.enabled }}
-          {{- include "swarm-code-factory.engineEnv" . | nindent 10 }}
-          {{- end }}
+          {{- include "swarm-code-factory.podEnv" (dict "ctx" . "engine" true) | nindent 10 }}
           startupProbe:
             httpGet:
               path: {{ .Values.api.probes.startup }}
@@ -91,6 +89,7 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "swarm-code-factory.dbCaVolumeMount" . | nindent 12 }}
             - name: specs
               mountPath: /srv/forge/specs
             - name: github-app-key
@@ -99,6 +98,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "swarm-code-factory.dbCaVolume" . | nindent 8 }}
         - name: specs
           persistentVolumeClaim:
             claimName: {{ include "swarm-code-factory.specsClaimName" . }}

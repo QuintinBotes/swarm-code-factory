@@ -286,7 +286,10 @@ services:
     # Consume the default queue plus the dedicated F17 `incident` queue, so
     # long-running incident diagnosis / recovery monitoring does not starve the
     # feature/verification/indexing work on the default queue.
-    command: ["celery", "-A", "scf_worker", "worker", "--loglevel=info", "-Q", "forge,incident"]
+    # `-B` (#346): this single worker also runs the stack's one Celery beat
+    # scheduler (approval SLA sweep, run reconciler, scheduled automations...).
+    # Do not scale this service: every replica would schedule each job again.
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "-Q", "forge,incident"]
     environment:
       <<: *persistence-env
       FORGE_ENVIRONMENT: production

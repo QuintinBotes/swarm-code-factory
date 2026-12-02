@@ -12,7 +12,7 @@ tests:
           path: spec.podSelector
           value: {}
         documentIndex: 0
-  - it: datastore ingress is allowed only from api/worker pods
+  - it: datastore ingress is allowed only from api/worker/beat pods
     template: templates/networkpolicy-datastores.yaml
     documentIndex: 1
     asserts:
@@ -21,7 +21,7 @@ tests:
           content:
             key: app.kubernetes.io/component
             operator: In
-            values: [api, worker]
+            values: [api, worker, beat]
   - it: api accepts ingress from the ingress controller namespace
     template: templates/api/networkpolicy.yaml
     asserts:
