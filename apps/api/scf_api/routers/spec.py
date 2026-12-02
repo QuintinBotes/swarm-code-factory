@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Protocol, runtime_checkable
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -44,8 +44,10 @@ from scf_api.services import spec_version_service
 from scf_api.services.spec_draft_service import SpecDraft, draft_spec
 from scf_api.services.spec_import_service import SpecImport, SpecImportRequest, import_spec
 from scf_api.settings import get_settings
+from scf_board.exceptions import EntityNotFoundError, NoProjectError, TaskIdTakenError
 from scf_contracts import (
     BoardFilter,
+    BoardService,
     Constitution,
     ModelClient,
     Requirement,
@@ -522,11 +524,55 @@ def request_changes(
         return engine.request_changes(spec_id, request.note)
 
 
+@runtime_checkable
+class _TaskEnsurer(Protocol):
+    """A board that can hold a task under the id and key it was generated with."""
+
+    def ensure_task(self, data: TaskDTO) -> TaskDTO: ...
+
+
+def _put_on_board(board: BoardService, tasks: list[TaskDTO]) -> list[TaskDTO]:
+    """Put generated ``tasks`` on the caller's board, so they can be run (#449).
+
+    Each lands in its epic's project. An epic that is not on this board is never
+    linked to. A task already on the board is left as it is: a person may have
+    edited it, and a run may have moved it on.
+    """
+    if not isinstance(board, _TaskEnsurer):  # pragma: no cover - both shipped boards are
+        raise TypeError(f"{type(board).__name__} cannot hold generated tasks")
+    placed: list[TaskDTO] = []
+    for task in tasks:
+        epic_id, project_id = task.epic_id, None
+        if epic_id is not None:
+            try:
+                project_id = board.get_epic(epic_id).project_id
+            except EntityNotFoundError:
+                epic_id = None
+        placed.append(
+            board.ensure_task(
+                task.model_copy(update={"epic_id": epic_id, "project_id": project_id})
+            )
+        )
+    return placed
+
+
 @router.post("/specs/{spec_id}/tasks", response_model=list[TaskDTO], dependencies=[WriteGate])
-def spec_tasks(engine: EngineDep, spec_id: SpecRef) -> list[TaskDTO]:
-    """Generate implementation tasks from an approved spec (gated)."""
+def spec_tasks(engine: EngineDep, board: BoardServiceDep, spec_id: SpecRef) -> list[TaskDTO]:
+    """Generate implementation tasks from an approved spec (gated) and put them on the board.
+
+    Returns the board's copy of each task. 409 when another workspace already
+    holds a generated task id (the ids derive from the spec key alone).
+    """
     with _spec_errors():
-        return engine.spec_tasks(spec_id)
+        tasks = engine.spec_tasks(spec_id)
+    try:
+        return _put_on_board(board, tasks)
+    except TaskIdTakenError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except NoProjectError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
 
 
 @router.post(
