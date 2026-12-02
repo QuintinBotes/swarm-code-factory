@@ -346,6 +346,9 @@ class AgentRunner:
         accepted = arguments.get("acceptance_criteria_satisfied") or arguments.get("acceptance")
         if isinstance(accepted, list):
             state.acceptance_satisfied = [str(item) for item in accepted]
+        proof = arguments.get("criterion_proof")
+        if isinstance(proof, dict):  # the gate checks it; it never trusts it (#384)
+            state.artifacts["criterion_proof"] = proof
         if arguments.get("needs_human"):
             state.needs_human = True
         risks = arguments.get("risks")

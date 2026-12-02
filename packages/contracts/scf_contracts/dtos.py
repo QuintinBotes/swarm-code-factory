@@ -672,6 +672,8 @@ class Policy(_Model):
     languages: list[str] = Field(default_factory=list)
     entrypoints: list[str] = Field(default_factory=list)
     commands: dict[str, str] = Field(default_factory=dict)
+    #: Runs one test: the criterion-proof gate appends one test path or node id (#384).
+    tests_command: str | None = None
     write_rules: WriteRules = Field(default_factory=WriteRules)
     review_rules: ReviewRules = Field(default_factory=ReviewRules)
     deploy_rules: DeployRules = Field(default_factory=DeployRules)

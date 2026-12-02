@@ -424,6 +424,55 @@ the builder's objective.
     `held_out` as the verdict and the counts `defined`, `passed` and `failed`,
     never a scenario id or title.
 
+### Criterion proof (#384)
+
+A task's acceptance criteria are proven by the gate itself, not claimed by the
+builder. In `forge.run_checks`, once the declared checks and the diff gates pass
+and before the independent review, each criterion is proven on the change. The
+result is one more check, `criterion_proof`, so a failure takes the existing
+`checks_failed` route.
+
+- **The test command:** the default branch's `.forge/policy.yaml` declares
+  `tests_command`. The gate appends one test path or node id to it as a single,
+  shell-quoted argument. A test id that is absolute, contains `..` or starts with
+  `-` is refused (`invalid_test_id`).
+- **The map:** the builder passes `criterion_proof` to `finish`, mapping each
+  criterion id to `{"kind", "tests"}` (and `"check"` for kind `check`). The kinds:
+  - `change` (the default): each test must fail on the code before the change and
+    pass on the change;
+  - `keep`: each test must pass on both;
+  - `check`: proven when the named declared policy command passed on the head in
+    the same run;
+  - `person`: neither run nor proven; listed as waiting for a person.
+
+  An unknown criterion id or a malformed entry invalidates the whole map
+  (`invalid_map`). A criterion the map leaves out is `not_mapped`. A mapped test
+  whose file is not in the head commit is `test_not_in_head: <file>`.
+- **The two trees:** each `change` and `keep` test runs alone, in the sandbox the
+  declared checks get, with no network. Before: a fresh worktree of the merge base
+  with the head's test files laid over it (the files the head adds or changes
+  matching `tests/**`, `**/test_*.py`, `**/*_test.*`, `**/*.test.*` or
+  `**/*.spec.*`, overlaid as held-out scenario files are). After: a fresh worktree
+  of the head commit. Only the exit status is read. Any other outcome leaves the
+  criterion unproven with its reason: `passed_before`, `failed_before` (a `keep`
+  test), `failed_after` or `could_not_run` (a timeout, an exit of `126` or `127`,
+  a sandbox or overlay failure, more than 10 tests, or the time budget
+  `FORGE_CRITERION_PROOF_BUDGET_SECONDS`, 900 s by default, ran out).
+- **Pauses:** a task with criteria on a repository whose default branch declares
+  no `tests_command` pauses for a person with `no_tests_command`; the builder is
+  not retried. A change to a test hook, as the held-out guard defines it, pauses
+  with `could_not_verify: <files>`. A task with no criteria runs no proof.
+- **What the builder learns:** its next attempt gets the failing check's output:
+  each unproven criterion id with its reason.
+- **Where the results go:** each check attempt records `criteria`: per criterion
+  its `id`, `kind`, `tests`, `before` and `after` exit statuses, `verdict`
+  (`proven`, `unproven` or `waiting_for_person`) and `reason`. The attestation's
+  verification summary records `criteria`: the proven, unproven and
+  person-waiting counts and their criterion ids.
+- **Limits:** the builder chooses the map; a test that fails for the wrong reason
+  is #399's to catch. As for the checks, only the container tiers enforce the
+  no-network sandbox (#184).
+
 ---
 
 ## Attested Changesets

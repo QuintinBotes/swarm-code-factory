@@ -65,6 +65,7 @@ __all__ = [
     "AssistanceIdentity",
     "ChangesetProvenance",
     "CheckOutcome",
+    "CriteriaSummary",
     "DigestSet",
     "DsseEnvelope",
     "DsseSignature",
@@ -199,6 +200,22 @@ class HeldOutSummary(_Model):
     failed: int = 0
 
 
+class CriteriaSummary(_Model):
+    """Each acceptance criterion's proof on the head commit, by verdict (#384).
+
+    ``proven`` criteria were proven by SCF itself; ``unproven`` were not, whatever the
+    reason; ``waiting_for_person`` only a person can satisfy. All zero when the
+    stage was not reached or the task has no criteria.
+    """
+
+    proven: int = 0
+    unproven: int = 0
+    waiting_for_person: int = 0
+    proven_ids: list[str] = Field(default_factory=list)
+    unproven_ids: list[str] = Field(default_factory=list)
+    waiting_for_person_ids: list[str] = Field(default_factory=list)
+
+
 class Verification(_Model):
     """What SCF verified about the change before a person reviewed it (#175)."""
 
@@ -210,6 +227,7 @@ class Verification(_Model):
     reviewer: StageVerdict
     red_team: StageVerdict
     held_out: HeldOutSummary = Field(default_factory=HeldOutSummary)
+    criteria: CriteriaSummary = Field(default_factory=CriteriaSummary)
 
 
 #: The agent name SCF writes in each commit's ``Assisted-by:`` trailer (#214).

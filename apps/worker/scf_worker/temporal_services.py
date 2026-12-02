@@ -37,6 +37,8 @@ from scf_contracts import RunStatus as ResultStatus
 from scf_contracts.review import ReviewVerdict
 from scf_contracts.run_context import (
     CHECKS_KEY,
+    CRITERIA_KEY,
+    CRITERION_PROOF_CHECK,
     HELD_OUT_CHECK,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
@@ -59,6 +61,12 @@ from scf_integrations.github import GitHubClient
 from scf_policy.dependency_gate import RegistryClient
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
 from scf_worker.approval_activity import make_create_approval_fn
+from scf_worker.criterion_proof import (
+    NO_TESTS_COMMAND,
+    UNPROVEN,
+    proof_summary,
+    prove_criteria,
+)
 from scf_worker.diff_gates import PublicRegistry, diff_gate_checks
 from scf_worker.dispatch import (
     RepositoryUnavailable,
@@ -597,6 +605,8 @@ def run_checks_service(
     cannot change its own checks. A repository that declares none fails. Beside them
     run the gates on the diff (#187): ``secret_scan``, ``dependency_check`` (asking
     ``registry``, PyPI and npm by default, about added dependencies) and ``sast``.
+    When they pass and the task has acceptance criteria, each criterion is proven on
+    the change from the builder's map (#384): the check ``criterion_proof``.
 
     When every check passes, an independent reviewer judges the change (#173): its
     verdict is the check ``independent_review``. When it approves, an adversary
@@ -655,6 +665,19 @@ def run_checks_service(
             _record_checks(factory, inp, head=str(head), runs=runs)
             results = {r.id: r.passed for r in runs} or dict(NO_DECLARED_CHECKS)
             return ChecksResult(results=results, pause_reason=gates_pause)
+        proof, criteria, proof_pause = _criterion_proof(
+            inp,
+            mirror=mirror,
+            base=target.base_branch,
+            head=str(head),
+            builder=agent_run,
+            policy=policy,
+            runs=runs,
+        )
+        runs += [proof] if proof is not None else []
+        if proof_pause is not None or not all(r.passed for r in runs):
+            _record_checks(factory, inp, head=str(head), runs=runs, criteria=criteria)
+            return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=proof_pause)
         try:
             review = _independent_review(
                 factory,
@@ -667,7 +690,7 @@ def run_checks_service(
                 reviewer=reviewer,
             )
         except ReviewerRefused as refused:
-            _record_checks(factory, inp, head=str(head), runs=runs)
+            _record_checks(factory, inp, head=str(head), runs=runs, criteria=criteria)
             _record_review(factory, inp, {"refused": refused.reason, "detail": str(refused)})
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=refused.reason)
         runs = [*runs, review]
@@ -699,10 +722,70 @@ def run_checks_service(
                 policy=policy,
             )
             runs += [hidden] if hidden is not None else []
-        _record_checks(factory, inp, head=str(head), runs=runs, held_out=held_out)
+        _record_checks(
+            factory, inp, head=str(head), runs=runs, held_out=held_out, criteria=criteria
+        )
         return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=pause)
 
     return run
+
+
+def _named(paths: list[str]) -> str:
+    """The first ten of ``paths``, and how many more."""
+    return ", ".join(paths[:10]) + (f" and {len(paths) - 10} more" if len(paths) > 10 else "")
+
+
+def _criterion_proof(
+    inp: RunChecksInput,
+    *,
+    mirror: Path,
+    base: str,
+    head: str,
+    builder: AgentRun,
+    policy: Policy | None,
+    runs: list[CheckRun],
+) -> tuple[CheckRun | None, list[dict[str, Any]] | None, str | None]:
+    """Prove each of the task's acceptance criteria on the head commit, as one check (#384).
+
+    Returns the check ``criterion_proof`` (none when the task has no criteria), each
+    criterion's result as the attempt records it, and the reason to pause for a
+    person, if any: ``no_tests_command`` when the default branch declares no
+    ``tests_command``, ``could_not_verify`` when the change touches a file that hooks
+    into the test run. ``runs`` are the checks that ran on the head in this run.
+    """
+    criteria = [str(c.get("id")) for c in (builder.inputs or {}).get("acceptance_criteria") or []]
+    if not criteria:
+        return None, None, None
+    if policy is None or not policy.tests_command:
+        return None, None, NO_TESTS_COMMAND
+    hooks = changed_test_hooks(mirror, base, head, [policy.tests_command])
+    if hooks:
+        return None, None, f"could_not_verify: {_named(hooks)}"
+    started_at = datetime.now(UTC)
+    results = prove_criteria(
+        mirror,
+        base=base,
+        head=head,
+        criteria=criteria,
+        proof_map=((builder.output or {}).get("artifacts") or {}).get("criterion_proof"),
+        policy=policy,
+        passed_checks=[r.id for r in runs if r.passed],
+        run_id=builder.id,
+        workspace_id=inp.workspace_id,
+    )
+    unproven = any(r.verdict == UNPROVEN for r in results)
+    return (
+        CheckRun(
+            id=CRITERION_PROOF_CHECK,
+            exit_code=1 if unproven else 0,
+            timed_out=False,
+            started_at=started_at,
+            duration_ms=int((datetime.now(UTC) - started_at).total_seconds() * 1000),
+            output_tail=proof_summary(results),
+        ),
+        [asdict(r) for r in results],
+        None,
+    )
 
 
 def _held_out(
@@ -740,8 +823,7 @@ def _held_out(
         return None, {"verdict": "none_approved" if scenarios else "none_defined", **counts}, None
     hooks = changed_test_hooks(mirror, base, head, [s.command for s in approved])
     if hooks:
-        named = ", ".join(hooks[:10]) + (f" and {len(hooks) - 10} more" if len(hooks) > 10 else "")
-        return None, {"verdict": "could_not_verify", **counts}, f"{HOOKS_CHANGED}: {named}"
+        return None, {"verdict": "could_not_verify", **counts}, f"{HOOKS_CHANGED}: {_named(hooks)}"
     for scenario in approved:
         outcome = run_scenario(
             mirror,
@@ -959,13 +1041,15 @@ def _record_checks(
     head: str,
     runs: list[CheckRun],
     held_out: dict[str, Any] | None = None,
+    criteria: list[dict[str, Any]] | None = None,
 ) -> None:
     """Record one check attempt on the workflow run, replacing a retry of the same one.
 
     Each check keeps its command id, exit status, start time, duration and a redacted
     tail of its output; the attempt keeps the commit it checked and, once the held-out
-    scenarios were reached, their counts (#286). ``GET /workflow/runs/{id}`` returns
-    them with the run's context.
+    scenarios were reached, their counts (#286), and once the criteria were proven,
+    each criterion's result (#384). ``GET /workflow/runs/{id}`` returns them with the
+    run's context.
     """
     attempt = {
         "attempt": inp.attempt,
@@ -984,6 +1068,7 @@ def _record_checks(
             for run in runs
         ],
         **({HELD_OUT_KEY: held_out} if held_out is not None else {}),
+        **({CRITERIA_KEY: criteria} if criteria is not None else {}),
     }
     with factory() as session:
         workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)

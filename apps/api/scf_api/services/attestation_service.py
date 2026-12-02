@@ -55,6 +55,7 @@ from scf_contracts.attestation import (
     AssistanceIdentity,
     ChangesetProvenance,
     CheckOutcome,
+    CriteriaSummary,
     DigestSet,
     HeldOutSummary,
     StageVerdict,
@@ -66,6 +67,7 @@ from scf_contracts.attestation import (
 from scf_contracts.audit import AuditEvent, canonical_json
 from scf_contracts.run_context import (
     CHECKS_KEY,
+    CRITERIA_KEY,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
     REVIEWS_KEY,
@@ -152,6 +154,22 @@ def _tool_calls(steps: list[Any]) -> list[str]:
             if isinstance(tool, str) and tool:
                 names.append(tool)
     return names
+
+
+def _criteria_summary(criteria: list[Mapping[str, Any]]) -> CriteriaSummary:
+    """The proven, unproven and person-waiting criteria a check attempt recorded (#384)."""
+    ids = {
+        verdict: [str(c.get("id")) for c in criteria if c.get("verdict") == verdict]
+        for verdict in ("proven", "unproven", "waiting_for_person")
+    }
+    return CriteriaSummary(
+        proven=len(ids["proven"]),
+        unproven=len(ids["unproven"]),
+        waiting_for_person=len(ids["waiting_for_person"]),
+        proven_ids=ids["proven"],
+        unproven_ids=ids["unproven"],
+        waiting_for_person_ids=ids["waiting_for_person"],
+    )
 
 
 def _model_version(output: Mapping[str, Any] | None) -> str | None:
@@ -365,7 +383,7 @@ class AttestationService:
         return target.primary_repo_target.repo if target.primary_repo_target else None
 
     def _verification(self, run: WorkflowRun, head_commit: str | None) -> Verification:
-        """The checks, CI, reviewer, red-team and held-out verdicts recorded on ``run``.
+        """The checks, CI, reviewer, red-team, held-out and criterion verdicts on ``run``.
 
         A stage with nothing recorded is ``not_run``: never omitted, never a pass.
         """
@@ -409,6 +427,7 @@ class AttestationService:
             else StageVerdict(verdict="not_run"),
             # Counts only (#286): the per-scenario results are not on the run.
             held_out=HeldOutSummary.model_validate((last or {}).get(HELD_OUT_KEY) or {}),
+            criteria=_criteria_summary((last or {}).get(CRITERIA_KEY) or []),
         )
 
     def _representative_agent_run(
