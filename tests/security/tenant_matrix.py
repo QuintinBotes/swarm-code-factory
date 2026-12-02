@@ -216,6 +216,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("RepositoryConnection", "RepositoryConnection", {"repo_id": "a/repo", "name": "a-repo"}),
+    ("PolicyProfile", "PolicyProfile", {"name": "a-policy"}),
     (
         "Attestation",
         "Attestation",
@@ -469,7 +470,15 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ],
         ("SuiteSlug", "SuiteVersion"),
     ),
-    "POST /integration/github/repos/{connection_id}/sync": ("RepositoryConnection",),
+    **dict.fromkeys(
+        [
+            "POST /integration/github/repos/{connection_id}/sync",
+            "GET /integration/repositories/{connection_id}",
+            "PATCH /integration/repositories/{connection_id}",
+            "DELETE /integration/repositories/{connection_id}",
+        ],
+        ("RepositoryConnection",),
+    ),
     **dict.fromkeys(
         [
             "POST /integration/slack/approvals/{approval_id}/notify",
@@ -673,6 +682,7 @@ NAMED: dict[str, str] = {
     "PATCH /board/tasks/{task_id} milestone_id": "Milestone",
     "PATCH /board/tasks/{task_id} project_id": "Project",
     "PATCH /board/tasks/{task_id} sprint_id": "Sprint",
+    "PATCH /integration/repositories/{connection_id} policy_profile_id": "PolicyProfile",
     "PATCH /board/epics/{epic_id} project_id": "Project",
     "PATCH /board/sprints/{sprint_id} project_id": "Project",
     "PATCH /board/sprints/{sprint_id} task_ids": "Task",
@@ -738,6 +748,7 @@ NAMED: dict[str, str] = {
 #: Routes listing the caller's resources, and the types whose instances they list.
 LISTS: dict[str, tuple[str, ...]] = {
     "GET /auth/api-keys": ("PlatformAPIKey",),
+    "GET /integration/repositories": ("RepositoryConnection",),
     "GET /auth/secrets": ("Secret",),
     "GET /board/tasks": ("Task",),
     "GET /board/epics": ("Epic",),
@@ -936,6 +947,7 @@ B_SEEDS = {
     "AgentRun",
     "WorkflowRun",
     "Pipeline",
+    "RepositoryConnection",
 }
 
 #: Models the API serves only under a parent's identifier (swept in :data:`ROUTES`) or for
@@ -1001,7 +1013,7 @@ NO_API_SURFACE: dict[str, str] = {
         "(IncidentServiceRegistry), swept as DeclaredIncident; no API code reads this table",
     ),
     **dict.fromkeys(
-        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument", "PolicyProfile"],
+        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument"],
         "No code outside its model and migrations reads or writes this table",
     ),
     "APIKey": "No code reads or writes this table; the API keeps its keys in platform_api_key",

@@ -1,0 +1,237 @@
+"""Register, list, change and remove repository connections (#372).
+
+Role and cross-workspace refusal for every route also run in the enforcement matrix
+(``tests/security``); this file covers what the routes store, ask GitHub and return.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Iterator
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import StaticPool, create_engine
+from sqlalchemy.orm import Session
+
+from scf_api.auth.service import AuthService, get_auth_service
+from scf_api.db import get_db
+from scf_api.deps import Principal, get_current_principal
+from scf_api.main import create_app
+from scf_api.routers.integration import get_repository_host_transport
+from scf_contracts import UserRole
+from scf_contracts.audit import AuditEvent
+from scf_contracts.enums import APIKeyKind
+from scf_db.base import Base
+from scf_db.models import Workspace
+from scf_db.models.connections import RepositoryConnection
+from scf_db.models.profiles import PolicyProfile
+from scf_integrations.github_auth import WORKSPACE_SECRET_NAME
+
+WS = uuid.UUID("00000000-0000-0000-0000-0000000372a1")
+OTHER_WS = uuid.UUID("00000000-0000-0000-0000-0000000372b2")
+ROUTE = "/integration/repositories"
+
+
+class Sink:
+    def __init__(self) -> None:
+        self.events: list[AuditEvent] = []
+
+    def emit(self, event: AuditEvent) -> None:
+        self.events.append(event)
+
+
+class GitHub:
+    """GitHub's answers: the App's installation sees ``acme/api`` and nothing else."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict | None]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        self.calls.append((request.method, request.url.path, body))
+        routes = {
+            ("GET", "/repos/acme/api/installation"): (200, {"id": 4242}),
+            ("POST", "/app/installations/4242/access_tokens"): (
+                201,
+                {"token": "ghs_narrow", "expires_at": "2099-01-01T00:00:00Z"},
+            ),
+            ("GET", "/repos/acme/api"): (200, {"id": 99, "default_branch": "trunk"}),
+        }
+        code, payload = routes.get((request.method, request.url.path), (404, {"message": "Nope"}))
+        return httpx.Response(code, json=payload)
+
+
+@pytest.fixture(scope="module")
+def pem() -> str:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode()
+
+
+@pytest.fixture
+def sink() -> Sink:
+    return Sink()
+
+
+@pytest.fixture
+def auth(sink: Sink, pem: str) -> AuthService:
+    service = AuthService(secret_key=b"r" * 32, audit_sink=sink)
+    service.vault.put_secret(
+        workspace_id=WS,
+        name=WORKSPACE_SECRET_NAME,
+        secret=json.dumps({"app_id": "1", "installation_id": None, "private_key_pem": pem}),
+        kind=APIKeyKind.INTEGRATION_TOKEN,
+        provider="github",
+    )
+    return service
+
+
+@pytest.fixture
+def session() -> Iterator[Session]:
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    with Session(engine, expire_on_commit=False) as s:
+        s.add_all(
+            [
+                Workspace(id=WS, name="Repos", slug="repos-372"),
+                Workspace(id=OTHER_WS, name="Other", slug="other-372"),
+            ]
+        )
+        s.commit()
+        yield s
+    engine.dispose()
+
+
+@pytest.fixture
+def github() -> GitHub:
+    return GitHub()
+
+
+@pytest.fixture
+def app(auth: AuthService, session: Session, github: GitHub) -> FastAPI:
+    app = create_app()
+    app.dependency_overrides[get_auth_service] = lambda: auth
+    app.dependency_overrides[get_db] = lambda: session
+    app.dependency_overrides[get_repository_host_transport] = lambda: httpx.MockTransport(github)
+    act_as(app, UserRole.ADMIN)
+    return app
+
+
+@pytest.fixture
+def client(app: FastAPI) -> Iterator[TestClient]:
+    with TestClient(app) as c:
+        yield c
+
+
+def act_as(app: FastAPI, role: UserRole, workspace_id: uuid.UUID = WS) -> None:
+    app.dependency_overrides[get_current_principal] = lambda: Principal(
+        user_id=uuid.uuid4(), workspace_id=workspace_id, role=role, auth_method="test"
+    )
+
+
+def test_register_takes_the_installation_and_ids_from_github(
+    client: TestClient, github: GitHub, sink: Sink, session: Session
+) -> None:
+    resp = client.post(ROUTE, json={"path": "acme/api", "installation_id": "666"})
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["installation_id"] == "4242"  # GitHub's, not the caller's 666
+    assert (body["repo_id"], body["default_branch"]) == ("99", "trunk")
+    assert (body["provider"], body["host"], body["path"]) == ("github", "github.com", "acme/api")
+    token_request = next(c for c in github.calls if c[0] == "POST")
+    assert token_request[2] == {"repositories": ["api"], "permissions": {"metadata": "read"}}
+    assert [e.action for e in sink.events] == ["repository.registered"]
+    assert session.get(RepositoryConnection, uuid.UUID(body["id"])) is not None
+
+
+def test_a_given_default_branch_is_kept(client: TestClient) -> None:
+    resp = client.post(ROUTE, json={"path": "acme/api", "default_branch": "release"})
+    assert resp.json()["default_branch"] == "release"
+
+
+def test_registering_needs_the_admin_role(app: FastAPI, client: TestClient) -> None:
+    act_as(app, UserRole.MEMBER)
+    assert client.post(ROUTE, json={"path": "acme/api"}).status_code == 403
+
+
+def test_a_repository_the_app_cannot_see_is_refused_and_not_stored(
+    client: TestClient, session: Session
+) -> None:
+    resp = client.post(ROUTE, json={"path": "acme/hidden"})
+    assert resp.status_code == 422
+    assert "cannot see acme/hidden" in resp.json()["detail"]
+    assert session.query(RepositoryConnection).count() == 0
+
+
+def test_a_workspace_without_a_github_app_is_refused(app: FastAPI, client: TestClient) -> None:
+    act_as(app, UserRole.ADMIN, OTHER_WS)
+    resp = client.post(ROUTE, json={"path": "acme/api"})
+    assert resp.status_code == 422
+    assert "no GitHub App" in resp.json()["detail"]
+
+
+def test_a_provider_without_a_code_host_is_refused_by_name(client: TestClient) -> None:
+    resp = client.post(ROUTE, json={"provider": "gitlab", "path": "acme/api"})
+    assert resp.status_code == 422
+    assert "'gitlab'" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("path", ["acme", "acme/../admin", "acme/a b", "/acme/api"])
+def test_a_malformed_path_is_refused(client: TestClient, path: str) -> None:
+    assert client.post(ROUTE, json={"path": path}).status_code == 422
+
+
+def test_the_same_repository_twice_is_409(client: TestClient) -> None:
+    assert client.post(ROUTE, json={"path": "acme/api"}).status_code == 201
+    assert client.post(ROUTE, json={"path": "acme/api"}).status_code == 409
+
+
+def test_list_and_get_stay_in_the_callers_workspace(app: FastAPI, client: TestClient) -> None:
+    created = client.post(ROUTE, json={"path": "acme/api"}).json()
+    act_as(app, UserRole.VIEWER)
+    assert [r["id"] for r in client.get(ROUTE).json()] == [created["id"]]
+    assert client.get(f"{ROUTE}/{created['id']}").json()["path"] == "acme/api"
+    act_as(app, UserRole.ADMIN, OTHER_WS)
+    assert client.get(ROUTE).json() == []
+    assert client.get(f"{ROUTE}/{created['id']}").status_code == 404
+    assert client.patch(f"{ROUTE}/{created['id']}", json={}).status_code == 404
+    assert client.delete(f"{ROUTE}/{created['id']}").status_code == 404
+
+
+def test_patch_changes_branch_profile_and_active_flag(
+    client: TestClient, session: Session, sink: Sink
+) -> None:
+    created = client.post(ROUTE, json={"path": "acme/api"}).json()
+    mine = PolicyProfile(workspace_id=WS, name="strict")
+    theirs = PolicyProfile(workspace_id=OTHER_WS, name="theirs")
+    session.add_all([mine, theirs])
+    session.commit()
+    url = f"{ROUTE}/{created['id']}"
+
+    resp = client.patch(
+        url, json={"default_branch": "dev", "policy_profile_id": str(mine.id), "is_active": False}
+    )
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["default_branch"], resp.json()["is_active"]) == ("dev", False)
+    assert resp.json()["policy_profile_id"] == str(mine.id)
+    assert client.patch(url, json={"policy_profile_id": str(theirs.id)}).status_code == 404
+    assert client.patch(url, json={"installation_id": "1"}).status_code == 422
+    assert sink.events[-1].action == "repository.updated"
+
+
+def test_delete_deactivates_and_keeps_the_row(client: TestClient, sink: Sink) -> None:
+    created = client.post(ROUTE, json={"path": "acme/api"}).json()
+    removed = client.delete(f"{ROUTE}/{created['id']}")
+    assert removed.status_code == 200
+    assert removed.json()["is_active"] is False
+    assert client.get(f"{ROUTE}/{created['id']}").json()["is_active"] is False
+    assert sink.events[-1].action == "repository.removed"
