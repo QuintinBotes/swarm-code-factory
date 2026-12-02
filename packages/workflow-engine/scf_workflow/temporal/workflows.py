@@ -38,6 +38,7 @@ with workflow.unsafe.imports_passed_through():
     from scf_workflow.temporal.ids import transition_idempotency_key
     from scf_workflow.temporal.payloads import (
         EVENT_CANCEL,
+        EVENT_CHANGES_REQUESTED,
         EVENT_PLAN_APPROVED,
         EVENT_RESUME,
         EVENT_REVIEW_APPROVED,
@@ -87,6 +88,8 @@ CI_READ_BACK_PATCH = "ci-read-back-280"
 RECORD_FAILURE_PATCH = "record-failure-278"
 #: The control event of that transition (the DSL has no edge for it).
 EVENT_ACTIVITY_FAILED = "activity_failed"
+#: #387: a reviewer's requested changes send the run back to work on its branch.
+CHANGES_REQUESTED_PATCH = "changes-requested-387"
 _DEFAULT_AGENT_TIMEOUT = timedelta(seconds=7200)
 _AGENT_HEARTBEAT = timedelta(seconds=120)
 
@@ -131,6 +134,8 @@ class FeatureWorkflow:
         self._merge_guard: GuardInputs | None = None
         self._params: WorkflowParams | None = None
         self._failure_reason: str | None = None
+        self._next_attempt = 0
+        self._revisions = 0
 
     # ------------------------------------------------------------------ #
     # Main durable body                                                   #
@@ -218,8 +223,25 @@ class FeatureWorkflow:
 
             # merge gate (deterministic merge_ready over the Update payload).
             await self._create_approval("pr")
+            gate = [EVENT_REVIEW_APPROVED]
+            if workflow.patched(CHANGES_REQUESTED_PATCH):
+                gate.append(EVENT_CHANGES_REQUESTED)
             while True:
-                ev = await self._await_gate([EVENT_REVIEW_APPROVED])
+                ev = await self._await_gate(gate)
+                if ev.type == EVENT_CHANGES_REQUESTED:
+                    # awaiting_review → executing, or → needs_human_input once the
+                    # revision budget is spent (#387). The pending pr request stays.
+                    await self._apply_event(ev)
+                    self._revisions += 1
+                    if self._state == WorkflowState.NEEDS_HUMAN_INPUT:
+                        await self._notify("pause_and_notify", "revision budget exhausted")
+                        self._failure_reason = "revision_budget_exhausted"
+                        return self._result()
+                    await self._attempts(review=ev.payload)
+                    if self._state in _TERMINAL:
+                        return self._result()
+                    await self._auto("request_reviews")  # pr_opened → awaiting_review
+                    continue
                 if workflow.patched(CI_READ_BACK_PATCH):
                     # Read for each approval: a caller's say-so about CI never counts.
                     self._merge_guard = await self._load_guard_inputs("merge")
@@ -255,11 +277,21 @@ class FeatureWorkflow:
 
         # task_ready → executing (first entry)
         await self._advance("start_agent_run")
+        await self._attempts()
 
+    async def _attempts(self, review: dict[str, Any] | None = None) -> None:
+        """Build, check and deliver from ``executing`` until a pull request or a pause.
+
+        Attempt numbers run on across revisions, so each attempt keys its own agent
+        run; ``review`` is the review a revision answers (#387).
+        """
+        assert self._params is not None
         retries_done = 0
         while True:
             self._retry_count = retries_done
-            agent = await self._run_agent(retries_done)
+            attempt = self._next_attempt
+            self._next_attempt += 1
+            agent = await self._run_agent(attempt, review)
 
             while agent.status == "awaiting_input":
                 # executing → needs_human_input (DSL low_confidence edge)
@@ -275,7 +307,7 @@ class FeatureWorkflow:
                     WorkflowState.EXECUTING, EVENT_RESUME, ["resume_agent"], actor=ev.actor
                 )
                 self._resolve_pending_ok()
-                agent = await self._resume_agent(retries_done)
+                agent = await self._resume_agent(attempt)
 
             if agent.status == "failed":
                 await self._advance(
@@ -288,7 +320,7 @@ class FeatureWorkflow:
             self._last_confidence = agent.confidence
 
             # executing → verifying
-            checks = await self._run_checks(retries_done)
+            checks = await self._run_checks(attempt)
             self._last_checks = checks.results
             if checks.pause_reason:
                 # #173: the change passed its checks but cannot be reviewed without a
@@ -304,7 +336,7 @@ class FeatureWorkflow:
             if checks.all_passed:
                 # verifying → pr_opened (open_pr_with_spec_traceability)
                 await self._advance("all_checks_passed")
-                await self._open_pr(agent.branch_name, retries_done)
+                await self._open_pr(agent.branch_name, attempt, review)
                 return
 
             # Failure: the evaluator is the single source of truth for whether the
@@ -554,6 +586,8 @@ class FeatureWorkflow:
             confidence_threshold=self._params.escalation_policy.confidence_threshold,
             preconditions=(self._exec_guard.preconditions if self._exec_guard else {}),
             plan_required=(self._plan_guard.plan_required if self._plan_guard else True),
+            revision_count=self._revisions,
+            max_revisions=self._params.max_revisions,
         )
 
     def _pure_ctx(self, ev: WorkflowEventPayload) -> PureGuardContext:
@@ -589,7 +623,9 @@ class FeatureWorkflow:
             result_type=GuardInputs,
         )
 
-    async def _run_agent(self, attempt: int) -> AgentRunResultDTO:
+    async def _run_agent(
+        self, attempt: int, review: dict[str, Any] | None = None
+    ) -> AgentRunResultDTO:
         assert self._params is not None
         return await workflow.execute_activity(
             "forge.run_agent",
@@ -599,6 +635,7 @@ class FeatureWorkflow:
                 workspace_id=self._params.workspace_id,
                 attempt=attempt,
                 idempotency_key=f"{self._params.workflow_run_id}:run_agent:{attempt}",
+                review=review,
             ),
             start_to_close_timeout=_DEFAULT_AGENT_TIMEOUT,
             heartbeat_timeout=_AGENT_HEARTBEAT,
@@ -644,7 +681,9 @@ class FeatureWorkflow:
             result_type=ChecksResult,
         )
 
-    async def _open_pr(self, branch_name: str | None, attempt: int) -> None:
+    async def _open_pr(
+        self, branch_name: str | None, attempt: int, review: dict[str, Any] | None = None
+    ) -> None:
         assert self._params is not None
         await workflow.execute_activity(
             "forge.open_pr_with_spec_traceability",
@@ -653,6 +692,7 @@ class FeatureWorkflow:
                 workspace_id=self._params.workspace_id,
                 branch_name=branch_name,
                 idempotency_key=f"{self._params.workflow_run_id}:open_pr",
+                review=review,
             ),
             start_to_close_timeout=_PR_TIMEOUT,
             retry_policy=_THRICE,
