@@ -42,6 +42,7 @@ from scf_contracts.run_context import (
     INDEPENDENT_REVIEW_CHECK,
     PULL_REQUEST_KEY,
     REVIEWS_KEY,
+    TESTS_MODIFIED_KEY,
 )
 from scf_contracts.run_events import RunEventDraft, RunEventType
 from scf_db.models import (
@@ -132,6 +133,11 @@ __all__ = [
 
 #: The run-context key naming the optional preconditions a workspace has not configured.
 NOT_IN_USE_KEY = "preconditions_not_in_use"
+#: Why the reviewer reads the test files the change modifies before the rest (#390).
+_TESTS_MODIFIED_WHY = (
+    "The change modifies these tests without deleting or skipping any: "
+    "check that each still tests what it did before."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -642,19 +648,21 @@ def run_checks_service(
             mirror, str(head), policy, run_id=agent_run.id, workspace_id=inp.workspace_id
         )
         gates_pause: str | None = None  # a gate the worker could not run asks a person
+        facts: dict[str, Any] = {}  # what the gates found beyond pass or fail
         if runs and policy is not None:  # none declared still fails as no_checks_declared
-            gates, gates_pause = diff_gate_checks(
+            gates, gates_pause, facts = diff_gate_checks(
                 mirror,
                 base=target.base_branch,
                 head=str(head),
-                rules=policy.diff_gates,
+                policy=policy,
                 registry=registry or PublicRegistry(),
             )
             runs += gates
         if not runs or not all(r.passed for r in runs):
-            _record_checks(factory, inp, head=str(head), runs=runs)
+            _record_checks(factory, inp, head=str(head), runs=runs, facts=facts)
             results = {r.id: r.passed for r in runs} or dict(NO_DECLARED_CHECKS)
             return ChecksResult(results=results, pause_reason=gates_pause)
+        read_first = [(_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or [])]
         try:
             review = _independent_review(
                 factory,
@@ -665,9 +673,10 @@ def run_checks_service(
                 builder=agent_run,
                 project_id=task.project_id,
                 reviewer=reviewer,
+                read_first=read_first,
             )
         except ReviewerRefused as refused:
-            _record_checks(factory, inp, head=str(head), runs=runs)
+            _record_checks(factory, inp, head=str(head), runs=runs, facts=facts)
             _record_review(factory, inp, {"refused": refused.reason, "detail": str(refused)})
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=refused.reason)
         runs = [*runs, review]
@@ -699,7 +708,7 @@ def run_checks_service(
                 policy=policy,
             )
             runs += [hidden] if hidden is not None else []
-        _record_checks(factory, inp, head=str(head), runs=runs, held_out=held_out)
+        _record_checks(factory, inp, head=str(head), runs=runs, held_out=held_out, facts=facts)
         return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=pause)
 
     return run
@@ -866,6 +875,7 @@ def _independent_review(
     builder: AgentRun,
     project_id: uuid.UUID,
     reviewer: Callable[[str], ModelClient],
+    read_first: list[tuple[str, list[str]]],
 ) -> CheckRun:
     """Judge the change with a reviewer of another model family, as one check (#173).
 
@@ -895,6 +905,7 @@ def _independent_review(
             client=reviewer(model),
             reviewer=model,
             builder_model=str(builder.model),
+            read_first=read_first,
         )
         with factory() as session:
             session.merge(
@@ -959,15 +970,18 @@ def _record_checks(
     head: str,
     runs: list[CheckRun],
     held_out: dict[str, Any] | None = None,
+    facts: dict[str, Any] | None = None,
 ) -> None:
     """Record one check attempt on the workflow run, replacing a retry of the same one.
 
     Each check keeps its command id, exit status, start time, duration and a redacted
     tail of its output; the attempt keeps the commit it checked and, once the held-out
     scenarios were reached, their counts (#286). ``GET /workflow/runs/{id}`` returns
-    them with the run's context.
+    them with the run's context. ``facts`` are what the diff gates found beside their
+    checks, such as the tests the change weakened or modified (#390).
     """
     attempt = {
+        **(facts or {}),
         "attempt": inp.attempt,
         "head_commit": head,
         "no_checks_declared": not runs,
