@@ -8,8 +8,8 @@ each repository once.
 Idempotent like 0051: ``upgrade`` adds only what is missing (a fresh chain's
 metadata-driven baseline already has both); ``downgrade`` drops only them.
 
-Revision ID: 0058_repository_connection_host
-Revises: 0057_task_spec_id_mirror
+Revision ID: 0059_repository_connection_host
+Revises: 0058_pm_provider_boards
 Create Date: 2026-12-02
 """
 
@@ -21,8 +21,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0058_repository_connection_host"
-down_revision: str | None = "0057_task_spec_id_mirror"
+revision: str = "0059_repository_connection_host"
+down_revision: str | None = "0058_pm_provider_boards"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
