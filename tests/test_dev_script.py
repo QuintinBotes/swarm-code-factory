@@ -1,0 +1,74 @@
+"""Tests for the model-provider notice ``scripts/dev.sh up`` prints (#445).
+
+The script runs against a fake ``docker`` on ``PATH`` whose ``logs`` answer carries a
+seed API key, so ``up`` reaches ``print_urls`` without a Docker daemon.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "dev.sh"
+
+FAKE_DOCKER = """#!/usr/bin/env bash
+case "$*" in
+  *" logs "*) echo "forge_admin_abcdefghijklmnopqrstuvwxyz" ;;
+esac
+exit 0
+"""
+
+REFUSED = "agent runs will be REFUSED (HTTP 503)"
+
+
+def _up(tmp_path: Path, **env: str) -> str:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "docker"
+    fake.write_text(FAKE_DOCKER)
+    fake.chmod(0o755)
+    keep = {k: v for k, v in os.environ.items() if not k.startswith("FORGE_")}
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "up"],
+        env={**keep, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", **env},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout
+
+
+def test_scripted_model_is_reported_not_refused(tmp_path: Path) -> None:
+    out = _up(tmp_path, FORGE_ALLOW_SCRIPTED_AGENT="1")
+    assert "offline scripted model" in out
+    assert REFUSED not in out
+
+
+def test_local_cli_bridge_is_reported_with_its_url(tmp_path: Path) -> None:
+    out = _up(
+        tmp_path,
+        FORGE_LOCAL_CLI_ENABLED="true",
+        FORGE_CLI_BRIDGE_URL="http://host.docker.internal:8099",
+        FORGE_CLI_BRIDGE_TOKEN="tok",
+    )
+    assert "local CLI bridge at http://host.docker.internal:8099" in out
+    assert REFUSED not in out
+
+
+def test_no_provider_still_warns_runs_are_refused(tmp_path: Path) -> None:
+    out = _up(tmp_path)
+    assert REFUSED in out
+    assert "offline scripted model" not in out
+    assert "local CLI bridge at" not in out
+
+
+def test_bridge_without_token_still_warns(tmp_path: Path) -> None:
+    # The API refuses a bridge with a blank token, so the notice must not claim it works.
+    out = _up(
+        tmp_path,
+        FORGE_LOCAL_CLI_ENABLED="1",
+        FORGE_CLI_BRIDGE_URL="http://host.docker.internal:8099",
+    )
+    assert REFUSED in out
