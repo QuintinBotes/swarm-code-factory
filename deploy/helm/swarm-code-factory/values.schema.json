@@ -272,6 +272,32 @@
         "serviceMonitor": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}
       }
     },
+    "temporal": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "host": {"type": "string"},
+        "dev": {
+          "type": "object",
+          "description": "Evaluation only (#377): temporal server start-dev in the release, SQLite on a PVC.",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {"type": "string"},
+                "tag": {"type": "string"},
+                "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+              }
+            },
+            "persistence": {
+              "type": "object",
+              "properties": {"size": {"type": "string"}, "storageClass": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
     "sandbox": {
       "type": "object",
       "description": "F34 kernel-boundary sandbox isolation: workspace minimum kind, OCI runtime names, and RuntimeClass renderings (the K8s analogue of daemon.json runtimes).",

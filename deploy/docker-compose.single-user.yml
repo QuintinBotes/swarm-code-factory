@@ -15,9 +15,12 @@
 #
 # It fails closed like the production file (ADR-0007): FORGE_ENVIRONMENT is
 # production, no development-only flag is set, and the secrets must be supplied
-# at start (``${VAR:?}``), never defaulted here. Without the durable engine a
-# repository-changing agent run is refused (#277); use the full stack with the
-# `temporal` profile for those.
+# at start (``${VAR:?}``), never defaulted here.
+#
+# THIS STACK CANNOT CHANGE REPOSITORIES (#377). It runs no durable engine, and
+# outside development a repository-changing agent run is refused without one
+# (#277); the API logs this at startup. Use deploy/docker-compose.yml, which runs
+# the engine by default, for those runs.
 
 name: scf-single-user
 

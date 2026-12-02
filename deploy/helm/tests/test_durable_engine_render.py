@@ -244,3 +244,21 @@ def test_engine_workloads_roll_together_when_the_config_changes() -> None:
     production = _checksums(render_docs("production"))
     assert set(production["forge-api"]) == {"checksum/config"}
     assert production["forge-api"] == production["forge-temporal-worker"]
+
+
+def test_the_evaluation_profile_runs_the_dev_engine_and_points_every_client_at_it() -> None:
+    """#377: values.example.yaml can change repositories with no Temporal of its own."""
+    docs = render_docs("example")
+    deployments = _deployments(docs)
+    dev = deployments["forge-temporal-dev"]
+    assert _container(dev)["args"][:2] == ["server", "start-dev"]
+    service = next(
+        d
+        for d in docs
+        if d["kind"] == "Service" and d["metadata"]["name"] == dev["metadata"]["name"]
+    )
+    for name in ENGINE_WORKLOADS:
+        assert _env(docs, deployments[name])["TEMPORAL_HOST"] == (
+            "ConfigMap",
+            f"{service['metadata']['name']}:{service['spec']['ports'][0]['port']}",
+        )

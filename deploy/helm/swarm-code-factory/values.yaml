@@ -512,6 +512,27 @@ temporal:
   host: ""
   namespace: forge
   taskQueue: forge-feature
+  # EVALUATION ONLY (#377): run Temporal's single-process dev server
+  # (`temporal server start-dev`, SQLite on a PersistentVolumeClaim) in the release
+  # and point temporal.host at it. One replica, no HA, no backups. Needs
+  # temporal.enabled=true; refused together with temporal.host, so also with
+  # values-production.yaml, which sets one.
+  dev:
+    enabled: false
+    image:
+      repository: temporalio/temporal
+      tag: "1.10.1"
+      digest: sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225
+    persistence:
+      size: 1Gi
+      storageClass: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
   worker:
     # Keep 1: a run's unpushed branch lives in the pod's own mirror (emptyDir),
     # and the run's later activities can land on any replica. More replicas need

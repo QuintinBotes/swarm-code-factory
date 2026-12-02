@@ -275,14 +275,30 @@ another controller) has no safe default, so it must be named.
 {{- end -}}
 {{- end -}}
 
+{{/* The Temporal frontend: the evaluation dev engine's Service, else temporal.host. */}}
+{{- define "swarm-code-factory.temporalHost" -}}
+{{- if .Values.temporal.dev.enabled -}}
+{{- printf "%s-temporal-dev:7233" (include "swarm-code-factory.fullname" .) -}}
+{{- else -}}
+{{- .Values.temporal.host -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
-Validate the durable engine: the chart bundles no Temporal server, so enabling it
-needs an external frontend, and a chart-created Secret needs the codec key (an
-existingSecret must carry it; that is the operator's responsibility).
+Validate the durable engine: enabling it needs a frontend, either external or the
+evaluation dev engine and never both, and a chart-created Secret needs the codec
+key (an existingSecret must carry it; that is the operator's responsibility).
 */}}
 {{- define "swarm-code-factory.validateTemporal" -}}
+{{- $dev := .Values.temporal.dev.enabled -}}
+{{- if and $dev .Values.temporal.host -}}
+{{- fail "temporal.dev.enabled runs an evaluation Temporal in the release and cannot be combined with temporal.host. The production profile (values-production.yaml) sets temporal.host: production uses Temporal Cloud or a Temporal cluster, never the dev engine." -}}
+{{- end -}}
+{{- if and $dev (not .Values.temporal.enabled) -}}
+{{- fail "temporal.dev.enabled=true needs temporal.enabled=true: the dev engine only serves the durable engine." -}}
+{{- end -}}
 {{- if .Values.temporal.enabled -}}
-{{- $_ := required "temporal.enabled=true requires temporal.host: the host:port of an external Temporal frontend (this chart does not bundle a Temporal server)." .Values.temporal.host -}}
+{{- $_ := required "temporal.enabled=true requires temporal.host (the host:port of Temporal Cloud or a Temporal cluster), or temporal.dev.enabled=true for an evaluation engine in the release." (include "swarm-code-factory.temporalHost" .) -}}
 {{- if and .Values.secrets.create (not (get (.Values.secrets.data | default dict) "TEMPORAL_CODEC_KEY")) -}}
 {{- fail "temporal.enabled=true requires secrets.data.TEMPORAL_CODEC_KEY (workflow payloads are encrypted with it). Generate one (e.g. openssl rand -hex 32) and pass it via --set or a values file." -}}
 {{- end -}}

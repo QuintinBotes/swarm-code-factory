@@ -50,8 +50,16 @@ The production file follows the spec's "Production Docker Compose Requirements":
   route out for sandboxed agent containers, bridged by `sandbox-proxy`.
   `observability` is only populated when the `observability` Compose profile
   is enabled (`otel-collector`, `prometheus`, `grafana`, `loki`, `tempo`,
-  `alertmanager`); `temporal`, `temporal-ui`, and `temporal-worker` similarly
-  only start under the `temporal` profile.
+  `alertmanager`); `temporal-ui` similarly only starts under the `temporal`
+  profile.
+- **Durable engine by default** (#377). `temporal-schema` creates or upgrades
+  Temporal's schemas in the `db` Postgres, then `temporal` (server 1.32.2,
+  pinned by digest) starts. `temporal-namespace` registers the `forge`
+  namespace, and `temporal-worker` starts after it. `api` and `worker` default
+  to `WORKFLOW_ENGINE_BACKEND=temporal`, so agent runs that change a repository
+  work out of the box. Set `WORKFLOW_ENGINE_BACKEND=postgres_fsm` to go back to
+  the in-database engine, which refuses those runs (#277). The schema and
+  namespace steps are idempotent and run again on every `up`.
 
   `minio-data`, `forge-specs`, `forge_repos`, `caddy-data`, `caddy-config`) —
   never bind mounts. `forge-specs` is the spec engine's document store, mounted
