@@ -18,7 +18,7 @@ full stack or the development stack without sharing containers, volumes or ports
 | `redis` | The Celery broker. The worker cannot run without it, so it stays. The API also uses it to fan realtime (`/ws`) events out |
 | `migrate` | One-shot `alembic upgrade head`. The API and the worker start only after it exits successfully |
 | `api` | The API, published on `127.0.0.1` only |
-| `worker` | The Celery worker |
+| `worker` | The Celery worker, which also runs the one beat scheduler for the periodic jobs ([docker-compose.md](docker-compose.md#periodic-jobs-celery-beat)). Do not scale it |
 
 Every long-running service has a healthcheck. The API's healthcheck probes
 `/health/ready`, which returns 503 until the database answers.

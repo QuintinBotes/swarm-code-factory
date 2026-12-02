@@ -1,0 +1,57 @@
+# Google Kubernetes Engine reference values. NOT tested on a live GKE cluster in
+# CI; CI only renders it and checks it with kubeconform. Replace every placeholder.
+#
+#   helm install forge deploy/helm/swarm-code-factory -n forge \
+#     -f deploy/helm/swarm-code-factory/values-production.yaml \
+#     -f deploy/helm/swarm-code-factory/examples/values-gke.yaml
+#
+# Prerequisites (docs/self-hosting/kubernetes.md, "Google GKE"): the GKE Gateway
+# controller (enabled on the cluster); the Filestore CSI driver (its
+# `standard-rwx` StorageClass); Workload Identity Federation for GKE; Cloud SQL
+# for PostgreSQL with `vector` and Memorystore for Redis, on private IPs.
+
+forge:
+  domain: forge.example.com
+
+# --- Edge: GKE Gateway, global external Application Load Balancer.
+ingress:
+  enabled: true
+  api: gateway
+  gateway:
+    create: true
+    gatewayClassName: gke-l7-global-external-managed
+  tls:
+    enabled: true
+    # A Kubernetes TLS Secret for the HTTPS listener (or switch to a Certificate
+    # Manager map with the networking.gke.io/certmap Gateway annotation).
+    secretName: forge-tls
+    certManager:
+      enabled: false
+
+networkPolicy:
+  enabled: true
+  # The load balancer reaches pods from Google's front-end and health-check
+  # ranges, not from a namespace in the cluster.
+  edgeFrom:
+    - ipBlock:
+        cidr: 130.211.0.0/22
+    - ipBlock:
+        cidr: 35.191.0.0/16
+
+# --- Spec store: Filestore gives ReadWriteMany.
+specs:
+  persistence:
+    storageClass: standard-rwx
+    accessMode: ReadWriteMany
+    size: 1Ti  # Filestore's basic HDD tier minimum
+
+# --- Workload identity: the Kubernetes service account impersonates this one.
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: scf@my-project.iam.gserviceaccount.com
+
+# --- Managed datastores (credentials stay in secrets.existingSecret).
+externalDatabase:
+  host: 10.10.0.3
+externalRedis:
+  host: 10.10.0.4

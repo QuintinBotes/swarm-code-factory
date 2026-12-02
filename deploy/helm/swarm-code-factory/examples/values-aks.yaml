@@ -1,0 +1,57 @@
+# Azure Kubernetes Service reference values. NOT tested on a live AKS cluster in
+# CI; CI only renders it and checks it with kubeconform. Replace every placeholder.
+#
+#   helm install forge deploy/helm/swarm-code-factory -n forge \
+#     -f deploy/helm/swarm-code-factory/values-production.yaml \
+#     -f deploy/helm/swarm-code-factory/examples/values-aks.yaml
+#
+# Prerequisites (docs/self-hosting/kubernetes.md, "Azure AKS"): Application
+# Gateway for Containers with its ALB controller (GatewayClass
+# `azure-alb-external`); the built-in `azurefile-csi` StorageClass; Microsoft
+# Entra Workload ID on the cluster; Azure Database for PostgreSQL flexible server
+# with `vector` allow-listed, and Azure Cache for Redis.
+
+forge:
+  domain: forge.example.com
+
+# --- Edge: Application Gateway for Containers through Gateway API.
+ingress:
+  enabled: true
+  api: gateway
+  gateway:
+    create: true
+    gatewayClassName: azure-alb-external
+    annotations:
+      # The ApplicationLoadBalancer resource the ALB controller manages.
+      alb.networking.azure.io/alb-namespace: alb-infra
+      alb.networking.azure.io/alb-name: forge-alb
+  tls:
+    enabled: true
+    certManager:
+      enabled: true
+      clusterIssuer: letsencrypt-prod
+
+networkPolicy:
+  enabled: true
+  # Application Gateway for Containers reaches pods from its delegated subnet.
+  edgeFrom:
+    - ipBlock:
+        cidr: 10.225.0.0/24
+
+# --- Spec store: Azure Files gives ReadWriteMany.
+specs:
+  persistence:
+    storageClass: azurefile-csi
+    accessMode: ReadWriteMany
+
+# --- Workload identity: Microsoft Entra Workload ID. The pods also need the
+#     label azure.workload.identity/use: "true" for the token to be injected.
+serviceAccount:
+  annotations:
+    azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
+
+# --- Managed datastores (credentials stay in secrets.existingSecret).
+externalDatabase:
+  host: forge.postgres.database.azure.com
+externalRedis:
+  host: forge.redis.cache.windows.net

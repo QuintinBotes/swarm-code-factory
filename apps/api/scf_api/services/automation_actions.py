@@ -34,7 +34,6 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
@@ -45,18 +44,22 @@ from sqlalchemy.orm import Session
 
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.realtime.approval_events import create_published, relay_url
-from scf_api.security.ssrf import assert_safe_url
+from scf_api.security.ssrf import SsrfPinnedTransport
 from scf_api.services.incident_service import IncidentService
 from scf_api.settings import get_settings
 from scf_approval import ApprovalAuditSink, ApprovalService
 from scf_approval.models import (
+    ApprovalAction,
+    ApprovalContext,
     ApprovalDecisionRequest,
     ApprovalRequest,
     GateStatus,
     GateType,
     Principal,
     ResolutionOutcome,
+    RiskFlag,
 )
+from scf_approval.registry import default_actions
 from scf_approval.service import past_deadline
 from scf_board.automation.executor import ActionContext, ExternalActionExecutor
 from scf_board.automation.schemas import ActionSpec
@@ -420,13 +423,14 @@ def release_executor(workspace_id: uuid.UUID, actor: str) -> ExternalActionExecu
     from scf_api.observability.service import get_observability_service
 
     settings = get_settings()
-    guard = partial(
-        assert_safe_url,
-        allow_private=settings.ssrf_allow_private,
-        allowlist=settings.outbound_allowlist,
+    # The pinned transport checks each request and connects to the address it approved.
+    guarded = httpx.Client(
+        transport=SsrfPinnedTransport(
+            allow_private=settings.ssrf_allow_private, allowlist=settings.outbound_allowlist
+        )
     )
     return ExternalActionExecutor(
-        webhook=HttpxWebhookSender(url_validator=guard),
+        webhook=HttpxWebhookSender(client=guarded),
         deploys=MockDeployDispatcher(),
         merges=MockGitHubMergeDispatcher(),
         audit=AutomationActionAuditSink(
@@ -439,6 +443,38 @@ def _default_session_factory() -> Session:
     from scf_api.db import get_session_factory
 
     return get_session_factory()()
+
+
+class HeldActionGateProvider:
+    """The ``automation_action`` gate's context: what would run, and that it is final.
+
+    The approval service adds the precedents (people's earlier decisions on the
+    same action type) to this context; they inform the person and decide nothing.
+    """
+
+    gate_type: ClassVar[GateType] = GateType.AUTOMATION_ACTION
+
+    async def build_context(
+        self, request: ApprovalRequest, *, session: Any = None
+    ) -> ApprovalContext:
+        return ApprovalContext(
+            approval_id=request.id,
+            gate_type=request.gate_type,
+            goal=request.title or "An automatic action is waiting for a person",
+            risk_flags=[
+                RiskFlag(
+                    severity="warning",
+                    category="impact",
+                    message="Irreversible and outside SCF: it runs only if a person approves.",
+                    source="impact_gate",
+                )
+            ],
+            available_actions=self.available_actions(request),
+            gate_payload=request.gate_payload,
+        )
+
+    def available_actions(self, request: ApprovalRequest) -> list[ApprovalAction]:
+        return default_actions(request.gate_type)
 
 
 class HeldActionResolutionHook:
@@ -521,6 +557,7 @@ __all__ = [
     "HELD_ACTION_WITHHELD",
     "ApprovalActionHolder",
     "AutomationActionAuditSink",
+    "HeldActionGateProvider",
     "HeldActionResolutionHook",
     "HttpxWebhookSender",
     "IncidentServiceDeclarer",

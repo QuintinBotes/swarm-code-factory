@@ -68,3 +68,9 @@ secrets:
   create: true
   data:
     POSTGRES_PASSWORD: forge
+
+# Kind's default storage class (local-path) is ReadWriteOnce only; every pod that
+# mounts the spec store runs a single replica above, which the chart requires.
+specs:
+  persistence:
+    accessMode: ReadWriteOnce
