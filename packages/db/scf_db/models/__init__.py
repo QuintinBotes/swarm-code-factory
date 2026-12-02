@@ -90,6 +90,7 @@ from scf_db.models.enums import (
 from scf_db.models.factory_metrics import ChangeOutcome, RunIntervention
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
+from scf_db.models.inbox import InboxItemState
 from scf_db.models.incidents import (
     IncidentAlert,
     IncidentEvent,
@@ -267,6 +268,7 @@ __all__ = [
     "HeldAutomationAction",
     "HeldOutScenario",
     "IdempotencyKey",
+    "InboxItemState",
     "Incident",
     "IncidentAlert",
     "IncidentEvent",
