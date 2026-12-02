@@ -34,12 +34,13 @@ spec:
           command: ["python", "-m", "scf_worker.temporal_main"]
           envFrom:
             {{- include "swarm-code-factory.envFrom" . | nindent 12 }}
-          {{- include "swarm-code-factory.engineEnv" . | nindent 10 }}
+          {{- include "swarm-code-factory.podEnv" (dict "ctx" . "engine" true) | nindent 10 }}
           resources:
             {{- toYaml .Values.temporal.worker.resources | nindent 12 }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "swarm-code-factory.dbCaVolumeMount" . | nindent 12 }}
             - name: specs
               mountPath: /srv/forge/specs
             - name: worktrees
@@ -50,6 +51,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "swarm-code-factory.dbCaVolume" . | nindent 8 }}
         - name: specs
           persistentVolumeClaim:
             claimName: {{ include "swarm-code-factory.specsClaimName" . }}

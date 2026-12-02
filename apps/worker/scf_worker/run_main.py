@@ -148,6 +148,9 @@ RUN_PROCESS_DENIED_ENV = frozenset(
         "SLACK_BOT_TOKEN",
         "POSTGRES_PASSWORD",
         "REDIS_PASSWORD",
+        # The external datastores' passwords as the Helm chart passes them (#405).
+        "PGPASSWORD",
+        "FORGE_REDIS_PASSWORD",
         "MINIO_ROOT_PASSWORD",
         "FORGE_VAULT_KEYS",
         "TEMPORAL_CODEC_KEY",

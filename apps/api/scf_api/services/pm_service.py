@@ -25,7 +25,6 @@ from __future__ import annotations
 import builtins
 import hashlib
 import logging
-import os
 import secrets
 import time
 import uuid
@@ -83,7 +82,9 @@ PROCESS_WEBHOOK_TASK = "forge.pm.process_webhook"
 def _celery_app() -> object:  # pragma: no cover - prod seam
     from celery import Celery
 
-    url = os.environ.get("FORGE_REDIS_URL", "redis://localhost:6379/0")
+    from scf_api.settings import redis_url_from_env
+
+    url = redis_url_from_env()
     return Celery("forge-api-enqueue", broker=url, backend=url)
 
 

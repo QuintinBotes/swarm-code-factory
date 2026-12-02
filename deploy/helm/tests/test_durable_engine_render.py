@@ -138,9 +138,11 @@ def test_production_profile_runs_the_engine_from_the_operator_secret() -> None:
     assert sources[0] == sources[1] == sources[2]
     assert {"secretRef": {"name": "forge-external"}} in sources[0]
     for name in ENGINE_WORKLOADS:
-        # Only the required codec-key ref (from that same Secret) sits beside envFrom.
+        # Only refs into that same Secret sit beside envFrom: the required codec key
+        # and the datastore passwords (#405).
         env = _container(deployments[name]).get("env")
-        assert env == [_codec_key_ref("forge-external")], f"{name} env: {env}"
+        assert _codec_key_ref("forge-external") in env, f"{name} env: {env}"
+        assert {e["valueFrom"]["secretKeyRef"]["name"] for e in env} == {"forge-external"}
     cm = next(d for d in docs if d.get("kind") == "ConfigMap")["data"]
     assert cm["WORKFLOW_ENGINE_BACKEND"] == "temporal"
     assert cm["TEMPORAL_HOST"]

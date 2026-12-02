@@ -12,6 +12,7 @@ import os
 import warnings
 from functools import lru_cache
 from typing import Any
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -22,6 +23,30 @@ from scf_api import __version__
 # layer resolve to the same database when ``FORGE_DATABASE_URL`` is unset.
 DEFAULT_DATABASE_URL = "postgresql+psycopg://forge:forge@localhost:5432/forge"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
+
+
+def with_redis_password(url: str, password: str) -> str:
+    """``url`` with ``password`` percent-encoded into it, unless it carries one already.
+
+    The Helm chart (#405) gives a Redis URL without credentials and the password
+    apart, from the operator's secret. Escaping lets a generated password hold
+    ``@ / : #`` (redis-py and kombu unquote it again); a URL that already has a
+    password wins, so an operator who still writes the full URL is unaffected.
+    """
+    parts = urlsplit(url)
+    if not password or parts.password is not None:
+        return url
+    host = parts.netloc.rpartition("@")[2]
+    netloc = f"{parts.username or ''}:{quote(password, safe='')}@{host}"
+    return urlunsplit(parts._replace(netloc=netloc))
+
+
+def redis_url_from_env() -> str:
+    """The Redis URL every process uses: ``FORGE_REDIS_URL`` plus ``FORGE_REDIS_PASSWORD``."""
+    return with_redis_password(
+        os.environ.get("FORGE_REDIS_URL", DEFAULT_REDIS_URL),
+        os.environ.get("FORGE_REDIS_PASSWORD", ""),
+    )
 
 
 class Settings(BaseSettings):
@@ -132,6 +157,8 @@ class Settings(BaseSettings):
 
     database_url: str = DEFAULT_DATABASE_URL
     redis_url: str = DEFAULT_REDIS_URL
+    # Inserted into ``redis_url`` (see ``with_redis_password``); never logged.
+    redis_password: str = Field(default="", repr=False)
 
     # F01 board backend selection. ``memory`` (default) keeps the hermetic,
     # process-memory ``InMemoryBoardService`` (unit-test default, no Postgres);
@@ -424,6 +451,11 @@ class Settings(BaseSettings):
     # unconfigured instance (no private suite / no baseline) is never gated; the
     # gate is additionally a no-op on cold start. See docs/self-hosting.
     self_eval_enforce: bool = False
+
+    @model_validator(mode="after")
+    def _redis_url_carries_the_password(self) -> Settings:
+        self.redis_url = with_redis_password(self.redis_url, self.redis_password)
+        return self
 
     @model_validator(mode="after")
     def _production_stores_are_durable(self) -> Settings:
