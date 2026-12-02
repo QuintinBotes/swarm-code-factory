@@ -8,7 +8,7 @@ default branch through a token narrowed to it. Neither id ever comes from the ca
 from __future__ import annotations
 
 import json
-import re
+import string
 import uuid
 
 import httpx
@@ -33,8 +33,20 @@ from scf_integrations.github_auth import (
 
 #: Providers with a code host SCF can reach today (GitLab follows with its code host).
 SUPPORTED = frozenset({RepoProvider.GITHUB})
-#: A GitHub ``owner/name``: the only path ever put into a GitHub API URL.
-_GITHUB_PATH = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?$)[A-Za-z0-9_.-]+")
+_OWNER_CHARS = frozenset(string.ascii_letters + string.digits + "-")
+_NAME_CHARS = _OWNER_CHARS | {"_", "."}
+
+
+def _is_github_path(path: str) -> bool:
+    """A GitHub ``owner/name``: the only path ever put into a GitHub API URL."""
+    owner, sep, name = path.partition("/")
+    return bool(
+        sep
+        and owner
+        and name not in {"", ".", ".."}
+        and set(owner) <= _OWNER_CHARS
+        and set(name) <= _NAME_CHARS
+    )
 
 
 class RepositoryRefused(ValueError):
@@ -69,7 +81,7 @@ def lookup_github(
     transport: httpx.BaseTransport | None = None,
 ) -> tuple[str, str, str]:
     """``(installation id, repository id, default branch)`` as the workspace's App sees them."""
-    if not _GITHUB_PATH.fullmatch(path):
+    if not _is_github_path(path):
         raise RepositoryRefused("a GitHub repository path is owner/name")
     stored = next(
         (s for s in vault.list_secrets(workspace_id) if s.name == WORKSPACE_SECRET_NAME), None
