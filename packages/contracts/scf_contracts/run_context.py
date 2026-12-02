@@ -11,8 +11,10 @@ __all__ = [
     "HELD_OUT_CHECK",
     "HELD_OUT_KEY",
     "INDEPENDENT_REVIEW_CHECK",
+    "INSTRUCTION_FILES_KEY",
     "PULL_REQUEST_KEY",
     "REVIEWS_KEY",
+    "SCOPE_KEY",
     "TESTS_MODIFIED_KEY",
     "TEST_INTEGRITY_KEY",
 ]
@@ -37,3 +39,9 @@ TEST_INTEGRITY_KEY = "test_integrity"
 #: On a check attempt, the test files the change modifies without weakening them
 #: (#390): the independent reviewer reads their diffs first.
 TESTS_MODIFIED_KEY = "tests_modified"
+#: On a check attempt, the ``scope`` gate's result (#396): ``passed`` within the task's
+#: ``allowed_paths``, ``undeclared`` when the task has none and ``write_rules`` passed,
+#: ``failed``, ``could_not_verify`` or ``out_of_scope``.
+SCOPE_KEY = "scope"
+#: On a check attempt, the agent instruction files the change touches (#396).
+INSTRUCTION_FILES_KEY = "instruction_files"

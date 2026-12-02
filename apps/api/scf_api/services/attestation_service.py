@@ -57,6 +57,7 @@ from scf_contracts.attestation import (
     CheckOutcome,
     DigestSet,
     HeldOutSummary,
+    ScopeSummary,
     StageVerdict,
     Statement,
     Subject,
@@ -69,7 +70,9 @@ from scf_contracts.run_context import (
     CHECKS_KEY,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
+    INSTRUCTION_FILES_KEY,
     REVIEWS_KEY,
+    SCOPE_KEY,
     TEST_INTEGRITY_KEY,
 )
 from scf_contracts.sandbox import SandboxKind
@@ -413,6 +416,10 @@ class AttestationService:
             held_out=HeldOutSummary.model_validate((last or {}).get(HELD_OUT_KEY) or {}),
             test_integrity=WeakenedTestsSummary.model_validate(
                 (last or {}).get(TEST_INTEGRITY_KEY) or {}
+            ),
+            scope=ScopeSummary(
+                verdict=(last or {}).get(SCOPE_KEY) or "not_run",
+                instruction_files=len((last or {}).get(INSTRUCTION_FILES_KEY) or []),
             ),
         )
 

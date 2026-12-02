@@ -44,9 +44,16 @@ from scf_workflow.temporal.payloads import ChecksResult, NotifyInput, RunChecksI
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000a7")
 REPO = "acme/app"
 BRANCH = "scf/run-0123456789ab"
-POLICY = 'repo_id: app\ncommands:\n  marker: "test -f MARKER"\n  lint: "true"\n'
+WRITE_ANYWHERE = 'write_rules:\n  allow: ["*"]\n'
+POLICY = 'repo_id: app\ncommands:\n  marker: "test -f MARKER"\n  lint: "true"\n' + WRITE_ANYWHERE
 #: The gates on the diff (#187) beside the declared checks, passing on this change.
-GATES = {"secret_scan": True, "dependency_check": True, "sast": True, "test_integrity": True}
+GATES = {
+    "secret_scan": True,
+    "dependency_check": True,
+    "sast": True,
+    "test_integrity": True,
+    "scope": True,
+}
 
 
 @pytest.fixture
@@ -308,7 +315,7 @@ def _recorded(factory: sessionmaker[Session], run_id: uuid.UUID) -> list[dict[st
 
 def _set_policy(work: Path, mirror: Path, policy: str) -> None:
     _git(work, "checkout", "-q", "main")
-    (work / ".forge" / "policy.yaml").write_text(policy)
+    (work / ".forge" / "policy.yaml").write_text(policy + WRITE_ANYWHERE)
     _git(work, "commit", "-q", "-am", "policy")
     _git(work, "push", "-q", str(mirror), "main")
 

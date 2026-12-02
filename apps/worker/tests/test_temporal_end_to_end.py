@@ -90,7 +90,7 @@ REPO = "acme/app"
 TASK_QUEUE = "scf-253-end-to-end"
 TOKEN = "ghs_" + "t" * 36
 #: The repository's one declared check passes only on the agent's commit.
-POLICY = 'repo_id: app\ncommands:\n  tests: "test -f health.py"\n'
+POLICY = 'repo_id: app\nwrite_rules:\n  allow: ["*"]\ncommands:\n  tests: "test -f health.py"\n'
 
 
 @pytest.fixture

@@ -234,6 +234,8 @@ class Task(WorkspaceScopedModel):
     skill_profile: Mapped[str | None] = mapped_column(String(128), nullable=True)
     allowed_actions: Mapped[list[str]] = mapped_column(json_type(), default=list, nullable=False)
     restricted_actions: Mapped[list[str]] = mapped_column(json_type(), default=list, nullable=False)
+    #: Globs of the paths the task's change may touch; empty when undeclared (#396).
+    allowed_paths: Mapped[list[str]] = mapped_column(json_type(), default=list, nullable=False)
     requires_approval: Mapped[dict[str, Any]] = mapped_column(
         json_type(), default=dict, nullable=False
     )
