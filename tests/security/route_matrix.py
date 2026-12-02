@@ -405,6 +405,7 @@ DECLARED: dict[str, Permission] = {
             "GET /integrations/pm/connections",
             "GET /integrations/pm/connections/{connection_id}",
             "GET /integrations/pm/connections/{connection_id}/links",
+            "GET /integrations/pm/connections/{connection_id}/queue",
             "GET /automations/catalog",
             "GET /projects/{project_id}/automations",
             "GET /automations/{rule_id}",
