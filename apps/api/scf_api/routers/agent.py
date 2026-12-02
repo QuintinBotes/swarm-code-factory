@@ -43,6 +43,7 @@ from scf_api.services.agent_dispatch import (
     DurableEngineUnavailable,
     GovernedRunRefused,
     RepoNotConnected,
+    SpendCapRefused,
     TaskNotFound,
     TrackerRefNotFound,
     build_tracker_objective,
@@ -476,7 +477,8 @@ def run(
 
     Under the Temporal backend a run that names a repository starts a workflow run
     and its agent runs behind the workflow's gates (#276); any other run is
-    enqueued for the worker.
+    enqueued for the worker. A run under a spent hard spend cap is refused with
+    402 and a detail naming the cap (#230).
     """
     server_context: dict | None = None
     if body.tracker_ref:
@@ -529,6 +531,12 @@ def run(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task not found") from exc
     except GovernedRunRefused as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.reason) from exc
+    except SpendCapRefused as exc:
+        # 402, not 429 or 503: the refusal holds until the cap's period rolls over or
+        # an owner raises it; retrying sooner cannot succeed.
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=exc.reason
+        ) from exc
     except DurableEngineUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="durable_engine_unavailable"
