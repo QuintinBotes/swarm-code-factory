@@ -210,6 +210,12 @@ def build_system_prompt(
         parts.append("# Acceptance criteria\n" + criteria_rendered)
     if criteria_rendered:
         parts.append(CRITERION_PROOF_INSTRUCTIONS)
+        tests_command = context.get("tests_command")
+        if isinstance(tests_command, str) and tests_command:
+            parts.append(
+                f"Each mapped test runs alone as `{tests_command} <test>`: write every "
+                "test id in the form that command accepts."
+            )
     if objective.allowed_actions:
         parts.append("Allowed actions: " + ", ".join(objective.allowed_actions))
     if objective.restricted_actions:
