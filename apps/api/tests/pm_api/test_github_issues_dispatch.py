@@ -78,6 +78,7 @@ def test_create_github_issues_connection_defaults_tracker_wins(client, project_i
         "allowed_senders": [],
         "max_active_runs": 2,
         "status_on_pr_opened": None,
+        "triage": {"enabled": False, "label": "scf:possible-duplicate", "threshold": 0.65},
     }
 
 

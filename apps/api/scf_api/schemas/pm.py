@@ -24,6 +24,21 @@ from scf_db.models.enums import (
 )
 
 
+class PMTriageConfig(BaseModel):
+    """Duplicate and already-fixed checks on newly opened issues (#398).
+
+    ``threshold`` is the cosine similarity a passage must reach in the
+    knowledge vector leg; the default is set by the evaluation in
+    ``apps/worker/tests/test_triage.py``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    label: str = Field(default="scf:possible-duplicate", min_length=1, max_length=100)
+    threshold: float = Field(default=0.65, gt=0, le=1)
+
+
 class PMDispatchConfig(BaseModel):
     """Issue-driven dispatch config (spec M, M3).
 
@@ -45,6 +60,7 @@ class PMDispatchConfig(BaseModel):
     # status *category* mapped through the connection's status map when a run
     # opens a pull request; ``None`` means SCF never transitions the issue.
     status_on_pr_opened: StatusCategory | None = None
+    triage: PMTriageConfig = Field(default_factory=PMTriageConfig)
 
     @field_validator("repository")
     @classmethod

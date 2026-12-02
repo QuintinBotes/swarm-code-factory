@@ -66,6 +66,8 @@ def parse_github_issues(body: bytes, headers: dict[str, str], *, repo: str) -> W
             # whether the "issue" is really a pull request. The objective is
             # never built from these — state is re-fetched through the adapter.
             "sender_login": sender_login if isinstance(sender_login, str) else None,
+            # A GitHub App acts as a ``Bot`` account: triage skips what it opened (#398).
+            "sender_type": sender.get("type") if isinstance(sender.get("type"), str) else None,
             "repository_full_name": repository_name if isinstance(repository_name, str) else None,
             "is_pull_request": "pull_request" in issue,
             # Spec M M2: SCF's own run-state comments carry a hidden marker;
