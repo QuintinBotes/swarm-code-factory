@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import subprocess
+import sys
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -116,6 +117,42 @@ def _prove(work: Path, proof_map: Any, *, passed: tuple[str, ...] = ("lint",)) -
         workspace_id=WS,
     )
     return {r.id: r for r in results}
+
+
+def test_a_dotted_unittest_id_is_found_in_the_head_and_proven(tmp_path: Path) -> None:
+    """``python -m unittest`` names one test by its dotted id, not by its path."""
+    unittest_policy = f"repo_id: app\ntests_command: {sys.executable} -m unittest\n"
+    test_file = (
+        "import unittest\nfrom health import health\n\n\n"
+        "class HealthTests(unittest.TestCase):\n"
+        "    def test_ok(self):\n        self.assertEqual(health(), 'ok')\n"
+    )
+    work = _work(
+        tmp_path,
+        policy=unittest_policy,
+        change={
+            "health.py": "def health():\n    return 'ok'\n",
+            "tests/__init__.py": "",
+            "tests/test_health.py": test_file,
+        },
+    )
+    results = prove_criteria(
+        work,
+        base="main",
+        head=_git(work, "rev-parse", BRANCH),
+        criteria=["AC-1", "AC-2"],
+        proof_map={
+            "AC-1": {"tests": ["tests.test_health.HealthTests.test_ok"]},
+            "AC-2": {"tests": ["tests.test_gone.GoneTests.test_ok"]},
+        },
+        policy=Policy.model_validate(yaml.safe_load(unittest_policy)),
+        passed_checks=(),
+        run_id=uuid.uuid4(),
+        workspace_id=WS,
+    )
+
+    assert (results[0].verdict, results[0].reason) == ("proven", None)
+    assert results[1].reason == "test_not_in_head: tests.test_gone.GoneTests.test_ok"
 
 
 # --------------------------------------------------------------------------- #

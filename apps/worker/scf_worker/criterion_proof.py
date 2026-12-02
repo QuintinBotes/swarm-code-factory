@@ -151,12 +151,30 @@ def _refused(repo: Path, head: str, tests_command: str, tests: list[str]) -> str
             single_test_command(tests_command, test)
         except ValueError:
             return INVALID_TEST_ID
-        path = test.split("::")[0]
-        try:
-            _git_out(repo, "cat-file", "-e", f"{head}:{path}")
-        except subprocess.CalledProcessError:
-            return f"{TEST_NOT_IN_HEAD}: {path}"
+        if not any(_in_tree(repo, head, path) for path in _test_paths(test)):
+            return f"{TEST_NOT_IN_HEAD}: {test.split('::')[0]}"
     return None
+
+
+def _test_paths(test: str) -> list[str]:
+    """Where ``test`` may live in the tree, most specific first.
+
+    A pytest id is a path (``tests/test_a.py::test_b``). A dotted unittest id
+    (``tests.test_a.ATests.test_b``) lives in the module its longest prefix names.
+    """
+    path = test.split("::")[0]
+    if "/" in path or path.endswith(".py") or "." not in path:
+        return [path]
+    parts = path.split(".")
+    return [path, *("/".join(parts[:i]) + ".py" for i in range(len(parts), 0, -1))]
+
+
+def _in_tree(repo: Path, head: str, path: str) -> bool:
+    try:
+        _git_out(repo, "cat-file", "-e", f"{head}:{path}")
+    except subprocess.CalledProcessError:
+        return False
+    return True
 
 
 def _run_tests(
