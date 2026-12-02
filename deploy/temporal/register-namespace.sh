@@ -1,5 +1,5 @@
 #!/bin/sh
-# Register forge's Temporal namespace once the server answers (#377). Idempotent:
+# Register SCF's Temporal namespace once the server answers (#377). Idempotent:
 # an existing namespace is left as it is.
 set -eu
 

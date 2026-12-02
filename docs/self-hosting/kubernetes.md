@@ -128,11 +128,11 @@ Then set:
 | `temporal.host` | The frontend as `host:port`, for example `<namespace>.<account>.tmprl.cloud:7233` |
 | `temporal.namespace` | A namespace that already exists on that server (default `forge`) |
 | `temporal.taskQueue` | Default `forge-feature` |
-| `TEMPORAL_CODEC_KEY` in the forge Secret | Required. It encrypts workflow payloads before they leave the pod. |
-| `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `TEMPORAL_TLS_CA` in the forge Secret | The mTLS client certificate, its key and the server CA, when the server requires mTLS (Temporal Cloud does) |
+| `TEMPORAL_CODEC_KEY` in the SCF Secret | Required. It encrypts workflow payloads before they leave the pod. |
+| `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `TEMPORAL_TLS_CA` in the SCF Secret | The mTLS client certificate, its key and the server CA, when the server requires mTLS (Temporal Cloud does) |
 
-Forge does not create the namespace on an external server. Create it there with
-the retention you want; forge's own default is 30 days.
+SCF does not create the namespace on an external server. Create it there with
+the retention you want; SCF's own default is 30 days.
 
 ## Durable state and the spec store
 

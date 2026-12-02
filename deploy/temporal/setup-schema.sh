@@ -3,7 +3,7 @@
 #
 # Runs in temporalio/admin-tools before the server starts, on every `up`. On a
 # fresh stack it creates the `temporal` and `temporal_visibility` databases and
-# their schemas. On an existing one, including one an earlier forge release made, the
+# their schemas. On an existing one, including one an earlier SCF release made, the
 # first two steps change nothing and update-schema applies only the versions the
 # image's server needs, so workflow history stays.
 set -eu

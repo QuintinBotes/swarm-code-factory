@@ -672,7 +672,7 @@ services:
   # F25/#377 — Temporal durable workflow engine, on by default. The schema  #
   # step (admin-tools) creates or updates the `temporal` and               #
   # `temporal_visibility` databases before the server starts; the namespace #
-  # step registers TEMPORAL_NAMESPACE before the forge workers start.       #
+  # step registers TEMPORAL_NAMESPACE before the SCF workers start.         #
   # Inherits F14's hardening matrix: pinned images, healthchecks, resource  #
   # limits, capped logs, autoheal, internal-only networks, no host ports    #
   # (the Web UI, opt-in via the `temporal` profile, is reached only via     #

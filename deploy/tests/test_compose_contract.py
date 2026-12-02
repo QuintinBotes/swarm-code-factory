@@ -167,7 +167,7 @@ def test_the_engine_runs_on_supported_digest_pinned_images() -> None:
 
 def test_the_schema_step_runs_before_the_server_and_the_namespace_before_the_workers() -> None:
     """#377 — schemas are created or updated in the stack's Postgres before the server
-    starts; the namespace is registered once it answers, before forge uses it."""
+    starts; the namespace is registered once it answers, before SCF uses it."""
     schema = _service("temporal-schema")
     assert schema["depends_on"]["db"]["condition"] == "service_healthy"
     assert schema["environment"]["POSTGRES_SEEDS"] == "db"

@@ -46,7 +46,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: temporal
-          # Not under image.registry, which holds the forge images: mirror by repository.
+          # Not under image.registry, which holds the SCF images: mirror by repository.
           image: {{ printf "%s:%s@%s" $dev.image.repository $dev.image.tag $dev.image.digest }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
