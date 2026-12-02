@@ -739,11 +739,14 @@ def check_security_headers() -> None:
 
 
 def check_docs_lockdown_prod() -> None:
-    with _client(None, Settings(environment="production")) as client:
+    # model_construct: these in-memory stores would fail the production boot guard (#366).
+    with _client(None, Settings.model_construct(environment="production")) as client:
         for path in ("/docs", "/redoc", "/openapi.json"):
             assert client.get(path).status_code == 404, path
     # Explicit operator opt-in still works.
-    with _client(None, Settings(environment="production", docs_enabled=True)) as client:
+    with _client(
+        None, Settings.model_construct(environment="production", docs_enabled=True)
+    ) as client:
         assert client.get("/docs").status_code == 200
     # Non-production keeps the default developer experience.
     with _client(None, Settings()) as client:

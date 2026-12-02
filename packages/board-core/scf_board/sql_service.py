@@ -68,8 +68,17 @@ from scf_contracts import (
     TaskStatus,
 )
 from scf_contracts import enums as ce
-from scf_db.base import WorkspaceScopedModel
-from scf_db.models import Epic, Incident, Milestone, Project, Sprint, Task, TaskDependency
+from scf_db.base import WorkspaceScopedModel, in_workspace
+from scf_db.models import (
+    Epic,
+    Incident,
+    Milestone,
+    Project,
+    Sprint,
+    Task,
+    TaskDependency,
+    User,
+)
 from scf_db.models import enums as dbe
 
 if TYPE_CHECKING:
@@ -119,10 +128,18 @@ class SqlAlchemyBoardService:
     def _get[M: WorkspaceScopedModel](
         self, session: Session, model: type[M], entity_id: uuid.UUID, entity: str
     ) -> M:
-        row = session.get(model, entity_id)
-        if row is None or row.workspace_id != self._ws:
+        row = in_workspace(session, model, entity_id, self._ws)
+        if row is None:
             raise EntityNotFoundError(entity, entity_id)
         return row
+
+    def _check_refs(
+        self, session: Session, *refs: tuple[type[WorkspaceScopedModel], uuid.UUID | None, str]
+    ) -> None:
+        """Every parent named (``None`` names none) is one of this workspace's (PT-13)."""
+        for model, ref, entity in refs:
+            if ref is not None:
+                self._get(session, model, ref, entity)
 
     def _next_key(
         self, session: Session, model: type[Epic] | type[Task] | type[Incident], prefix: str
@@ -293,11 +310,20 @@ class SqlAlchemyBoardService:
         IntegrityError surfacing as a bare HTTP 500 — which is what
         ``POST /board/epics`` with only a title used to do.
         """
-        return project_id if project_id is not None else self._default_project_id(session)
+        if project_id is None:
+            return self._default_project_id(session)
+        return self._get(session, Project, project_id, "project").id
 
     def _apply_task_fields(self, row: Task, data: TaskDTO, session: Session) -> None:
         # Required FK, loosely Optional on the DTO (see _resolve_project_id).
         row.project_id = self._resolve_project_id(session, data.project_id)
+        self._check_refs(
+            session,
+            (Epic, data.epic_id, "epic"),
+            (Sprint, data.sprint_id, "sprint"),
+            (Milestone, data.milestone_id, "milestone"),
+            (User, data.assignee_id, "user"),
+        )
         row.epic_id = data.epic_id
         row.spec_id = data.spec_id
         row.sprint_id = data.sprint_id
@@ -478,6 +504,7 @@ class SqlAlchemyBoardService:
 
     def create_sprint(self, data: SprintDTO) -> SprintDTO:
         with self._sf() as session:
+            self._check_refs(session, *((Task, t, "task") for t in data.task_ids))
             now = _now()
             row = Sprint(
                 id=uuid.uuid4(),
@@ -504,6 +531,7 @@ class SqlAlchemyBoardService:
             row = self._get(session, Sprint, sprint_id, "sprint")
             # Required FK, loosely Optional on the DTO (see _resolve_project_id).
             row.project_id = self._resolve_project_id(session, data.project_id)
+            self._check_refs(session, *((Task, t, "task") for t in data.task_ids))
             row.name = data.name
             row.goal = data.goal
             row.start_date = _naive(data.starts_at)
@@ -701,6 +729,11 @@ class SqlAlchemyBoardService:
             planned: list[tuple[BulkUpdate, Task]] = []
             for update in updates:
                 row = self._get(session, Task, update.task_id, "task")
+                self._check_refs(
+                    session,
+                    (Sprint, update.sprint_id, "sprint"),
+                    (User, update.assignee_id, "user"),
+                )
                 if update.status is not None:
                     validate_transition(ce.TaskStatus(_ev(row.status)), update.status)
                 planned.append((update, row))

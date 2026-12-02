@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import builtins
 import hashlib
+import importlib
 import logging
-import os
 import secrets
 import time
 import uuid
@@ -48,6 +48,8 @@ from scf_contracts.pm import (
     WebhookEvent,
 )
 from scf_contracts.pm import PMProvider as ContractsProvider
+from scf_db.base import in_workspace
+from scf_db.models import Project
 from scf_db.models.enums import (
     PMAuthType,
     PMConflictPolicy,
@@ -66,14 +68,12 @@ from scf_db.models.pm import (
     PMWebhookDelivery,
 )
 from scf_integrations.pm import PMError, build_adapter
-from scf_integrations.pm.github_issues import mapping as github_issues_mapping
 from scf_integrations.pm.jira import auth as jira_auth
-from scf_integrations.pm.jira import mapping as jira_mapping
 from scf_integrations.pm.linear import auth as linear_auth
-from scf_integrations.pm.linear import mapping as linear_mapping
 from scf_integrations.pm.transport import (
     HttpxJiraTransport,
     HttpxLinearTransport,
+    HttpxPMTransport,
     PMTransport,
 )
 
@@ -92,7 +92,9 @@ RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
 def _celery_app() -> object:  # pragma: no cover - prod seam
     from celery import Celery
 
-    url = os.environ.get("FORGE_REDIS_URL", "redis://localhost:6379/0")
+    from scf_api.settings import redis_url_from_env
+
+    url = redis_url_from_env()
     return Celery("forge-api-enqueue", broker=url, backend=url)
 
 
@@ -121,10 +123,14 @@ class PMConnectionNotFound(LookupError):
 
 
 class PMConflictExists(ValueError):
-    """Raised when a (project_id, provider) connection already exists."""
+    """Raised when the board (provider + external project key) is already connected."""
 
 
-def _default_transport_factory(connection: PMConnection) -> PMTransport:  # pragma: no cover
+class PMConnectionAmbiguous(LookupError):
+    """Raised when a project holds several connections of the provider asked for."""
+
+
+def _default_transport_factory(connection: PMConnection) -> PMTransport:
     if connection.provider == PMProvider.JIRA:
         base = (
             jira_auth.cloud_api_base(connection.jira_cloud_id or "")
@@ -132,7 +138,10 @@ def _default_transport_factory(connection: PMConnection) -> PMTransport:  # prag
             else (connection.external_base_url or "")
         )
         return HttpxJiraTransport(base_url=base)
-    return HttpxLinearTransport()
+    if connection.provider == PMProvider.LINEAR:
+        return HttpxLinearTransport()
+    # Every other client sends absolute URLs (its API host or the connection's base URL).
+    return HttpxPMTransport()
 
 
 def _now() -> datetime:
@@ -166,15 +175,18 @@ class PMConnectionService:
     def create(self, workspace_id: uuid.UUID, cfg: PMConnectionConfig) -> PMConnection:
         provider = PMProvider(cfg.provider.value)
         with self._sf() as session:
+            if in_workspace(session, Project, cfg.project_id, workspace_id) is None:
+                raise PMConnectionNotFound(f"no project {cfg.project_id}")
             existing = session.execute(
-                select(PMConnection).where(
-                    PMConnection.project_id == cfg.project_id,
+                select(PMConnection.id).where(
+                    PMConnection.workspace_id == workspace_id,
                     PMConnection.provider == provider,
+                    PMConnection.external_project_key == cfg.external_project_key,
                 )
-            ).scalar_one_or_none()
+            ).first()
             if existing is not None:
                 raise PMConflictExists(
-                    f"connection for project {cfg.project_id} + {provider.value} exists"
+                    f"{provider.value} board {cfg.external_project_key!r} is already connected"
                 )
 
             credential_ref = None
@@ -210,6 +222,7 @@ class PMConnectionService:
                 mode="json"
             )
 
+            default_status, default_priority = _default_maps(provider)
             connection = PMConnection(
                 workspace_id=workspace_id,
                 provider=provider,
@@ -224,8 +237,8 @@ class PMConnectionService:
                 granted_scopes=[],
                 sync_direction=PMSyncDirection(cfg.sync_direction.value),
                 conflict_policy=PMConflictPolicy(cfg.conflict_policy.value),
-                status_map=cfg.status_map or self._default_status_map(provider),
-                priority_map=cfg.priority_map or self._default_priority_map(provider),
+                status_map=cfg.status_map or default_status,
+                priority_map=cfg.priority_map or default_priority,
                 field_map=cfg.field_map,
                 webhook_secret_ref=str(wh_info.id),
                 status=PMConnectionStatus.PENDING,
@@ -260,14 +273,29 @@ class PMConnectionService:
         Bridges the F40 ``CREATE_EXTERNAL_ISSUE`` automation action (see
         ``scf_worker.tasks.automations`` / ``automation_actions.py``) to the
         already-connected adapter for the rule's project, never leaking
-        connections across workspaces or projects.
+        connections across workspaces or projects. A project with several
+        boards of ``provider`` is refused rather than guessed: a caller that
+        holds a connection uses :meth:`adapter_for` instead.
         """
-        for conn in self.list(workspace_id):
-            if conn.project_id == project_id and conn.provider.value == provider:
-                return self._build_adapter(conn)
-        raise PMConnectionNotFound(
-            f"no PM connection for provider {provider!r} in project {project_id}"
-        )
+        matches = [
+            conn
+            for conn in self.list(workspace_id)
+            if conn.project_id == project_id and conn.provider.value == provider
+        ]
+        if len(matches) > 1:
+            raise PMConnectionAmbiguous(
+                f"project {project_id} has {len(matches)} {provider!r} connections; "
+                "name the connection to use"
+            )
+        if not matches:
+            raise PMConnectionNotFound(
+                f"no PM connection for provider {provider!r} in project {project_id}"
+            )
+        return self._build_adapter(matches[0])
+
+    def adapter_for(self, connection: PMConnection) -> PMAdapter:
+        """Build the adapter for a connection the caller already holds."""
+        return self._build_adapter(connection)
 
     def get(self, workspace_id: uuid.UUID, connection_id: uuid.UUID) -> PMConnection:
         with self._sf() as session:
@@ -626,30 +654,20 @@ class PMConnectionService:
         except (SecretNotFoundError, ValueError):
             return None
 
-    @staticmethod
-    def _default_status_map(provider: PMProvider) -> dict:
-        if provider == PMProvider.JIRA:
-            table = jira_mapping.STATUS_OUT
-        elif provider == PMProvider.GITHUB_ISSUES:
-            table = github_issues_mapping.STATUS_OUT
-        else:
-            table = linear_mapping.STATUS_OUT
-        return dict(table)
 
-    @staticmethod
-    def _default_priority_map(provider: PMProvider) -> dict:
-        if provider == PMProvider.JIRA:
-            table = jira_mapping.PRIORITY_OUT
-        elif provider == PMProvider.GITHUB_ISSUES:
-            table = github_issues_mapping.PRIORITY_OUT
-        else:
-            table = linear_mapping.PRIORITY_OUT
-        return dict(table)
+def _default_maps(provider: PMProvider) -> tuple[dict, dict]:
+    """The provider's own outbound status and priority tables (``generic`` has none)."""
+    try:
+        mapping = importlib.import_module(f"scf_integrations.pm.{provider.value}.mapping")
+    except ModuleNotFoundError:
+        return {}, {}
+    return dict(mapping.STATUS_OUT), dict(mapping.PRIORITY_OUT)
 
 
 __all__ = [
     "PROCESS_WEBHOOK_TASK",
     "PMConflictExists",
+    "PMConnectionAmbiguous",
     "PMConnectionNotFound",
     "PMConnectionService",
     "PMError",

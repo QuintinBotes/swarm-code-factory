@@ -449,9 +449,7 @@ def _sync_engine(
 ) -> tuple[PMAdapter, PMSyncEngine]:
     # Resolved through the registry seam (``build_adapter``) and scoped to the
     # connection's workspace + project — never a cross-tenant adapter.
-    adapter = connections.get_adapter_for_project(
-        connection.workspace_id, connection.project_id, connection.provider.value
-    )
+    adapter = connections.adapter_for(connection)
     engine = PMSyncEngine(
         adapter=adapter,
         links=DbLinkRepository(session_factory),

@@ -22,6 +22,7 @@ __all__ = [
     "HttpResponse",
     "HttpxJiraTransport",
     "HttpxLinearTransport",
+    "HttpxPMTransport",
     "PMTransport",
     "graphql_operation_name",
     "url_path",
@@ -172,3 +173,7 @@ class HttpxJiraTransport(_HttpxTransport):
 
 class HttpxLinearTransport(_HttpxTransport):
     """Real Linear GraphQL transport (production only)."""
+
+
+class HttpxPMTransport(_HttpxTransport):
+    """Real transport for the providers whose clients send absolute URLs (production only)."""
