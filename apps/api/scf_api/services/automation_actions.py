@@ -34,7 +34,6 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
@@ -45,7 +44,7 @@ from sqlalchemy.orm import Session
 
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.realtime.approval_events import create_published, relay_url
-from scf_api.security.ssrf import assert_safe_url
+from scf_api.security.ssrf import SsrfPinnedTransport
 from scf_api.services.incident_service import IncidentService
 from scf_api.settings import get_settings
 from scf_approval import ApprovalAuditSink, ApprovalService
@@ -420,13 +419,14 @@ def release_executor(workspace_id: uuid.UUID, actor: str) -> ExternalActionExecu
     from scf_api.observability.service import get_observability_service
 
     settings = get_settings()
-    guard = partial(
-        assert_safe_url,
-        allow_private=settings.ssrf_allow_private,
-        allowlist=settings.outbound_allowlist,
+    # The pinned transport checks each request and connects to the address it approved.
+    guarded = httpx.Client(
+        transport=SsrfPinnedTransport(
+            allow_private=settings.ssrf_allow_private, allowlist=settings.outbound_allowlist
+        )
     )
     return ExternalActionExecutor(
-        webhook=HttpxWebhookSender(url_validator=guard),
+        webhook=HttpxWebhookSender(client=guarded),
         deploys=MockDeployDispatcher(),
         merges=MockGitHubMergeDispatcher(),
         audit=AutomationActionAuditSink(

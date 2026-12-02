@@ -519,7 +519,7 @@ def test_an_approved_webhook_to_an_internal_address_is_refused_unsent(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
     posts: list[Any] = []
-    monkeypatch.setattr(httpx, "post", lambda *a, **kw: posts.append(a))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *a: posts.append(a))
     stack = Stack(factory, release=release_executor)
     approval_id = stack.hold(WebhookPostAction(url=url))
 
