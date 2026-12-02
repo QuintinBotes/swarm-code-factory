@@ -3,7 +3,8 @@
 A board is a tracker connection or a native project of the caller's workspace. Every
 target must be an active repository connection of that workspace. The matching
 itself is :func:`scf_integrations.routing.resolve`; this module only stores routes and
-reads them back in the form it takes.
+reads them back in the form it takes, and turns its decision into a run's repository
+(:func:`routed_target`) for dispatch, ``POST /agent/runs`` and native task runs (#374).
 """
 
 from __future__ import annotations
@@ -14,12 +15,17 @@ from collections.abc import Sequence
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from scf_contracts import RepoTarget
 from scf_contracts.pm import BoardRoute as RouteContract
-from scf_contracts.pm import RouteMatch, RouteTarget
+from scf_contracts.pm import RouteMatch, RouteTarget, RoutingFacts
 from scf_db.models.connections import RepositoryConnection
 from scf_db.models.pm import PMConnection
 from scf_db.models.project import Project
 from scf_db.models.routing import BoardRoute, BoardRouteTarget
+from scf_integrations.routing import resolve
+
+#: The reason a route with several targets is refused while a run takes one repository.
+MULTI_REPOSITORY_ROUTE = "multi_repository_route"
 
 
 class RouteNotFound(LookupError):
@@ -28,6 +34,10 @@ class RouteNotFound(LookupError):
 
 class RouteRefused(ValueError):
     """The route cannot be stored as asked (422)."""
+
+
+class NotRouted(ValueError):
+    """The board's routes give the item no single repository; the message says why."""
 
 
 def find_board(
@@ -195,15 +205,74 @@ def repository_paths(
     return {r.id: f"{r.host}/{r.name}" for r in rows}
 
 
+def routed_target(
+    session: Session,
+    workspace_id: uuid.UUID,
+    facts: RoutingFacts,
+    *,
+    pm_connection_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
+) -> RepoTarget:
+    """The repository the board's routes send an item with ``facts`` to, or ``NotRouted``.
+
+    Unroutable and ambiguous items carry the resolver's reason. A route with several
+    targets is refused (:data:`MULTI_REPOSITORY_ROUTE`) until runs take several
+    repositories. The caller still checks the repository is connected: a route can
+    outlive a deactivated repository.
+    """
+    routes = board_routes(
+        session, workspace_id, pm_connection_id=pm_connection_id, project_id=project_id
+    )
+    decision = resolve(routes, facts)
+    if decision.outcome != "routed":
+        raise NotRouted(f"{decision.outcome}: {decision.reason}")
+    if len(decision.targets) > 1:
+        raise NotRouted(
+            f"{MULTI_REPOSITORY_ROUTE}: route {decision.route_id} names "
+            f"{len(decision.targets)} repositories and a run takes one"
+        )
+    target = decision.targets[0]
+    repo = session.get(RepositoryConnection, target.repository_connection_id)
+    assert repo is not None  # a foreign key; targets are checked against the workspace
+    return RepoTarget(repo=repo.name, base_branch=target.base_branch or repo.default_branch)
+
+
+def board_repositories(
+    session: Session,
+    workspace_id: uuid.UUID,
+    *,
+    pm_connection_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
+) -> set[str]:
+    """The lower-cased path of every repository any of the board's routes targets."""
+    ids = [
+        t.repository_connection_id
+        for r in routes_of(
+            session, workspace_id, pm_connection_id=pm_connection_id, project_id=project_id
+        )
+        for t in r.targets
+    ]
+    if not ids:
+        return set()
+    rows = session.scalars(
+        select(RepositoryConnection.name).where(RepositoryConnection.id.in_(set(ids)))
+    )
+    return {name.lower() for name in rows}
+
+
 __all__ = [
+    "MULTI_REPOSITORY_ROUTE",
+    "NotRouted",
     "RouteNotFound",
     "RouteRefused",
+    "board_repositories",
     "board_routes",
     "create_route",
     "delete_route",
     "find_board",
     "find_route",
     "repository_paths",
+    "routed_target",
     "routes_of",
     "to_contract",
     "update_route",

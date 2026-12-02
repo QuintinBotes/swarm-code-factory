@@ -34,6 +34,7 @@ ROUTES = [
     route(20, WEB, project_field={"field": "Repo", "value": "web"}),
     route(30, WEB, jira_component="Frontend"),
     route(40, API, linear_team="ENG", linear_project="Platform"),
+    route(50, WEB, repository="acme/web"),
     route(1000, DEFAULT),
 ]
 
@@ -49,6 +50,7 @@ ROUTES = [
         (RoutingFacts(linear_team="ENG", linear_project="Platform"), "routed", API),
         (RoutingFacts(linear_team="ENG", linear_project="Mobile"), "routed", DEFAULT),  # all keys
         (RoutingFacts(labels=["api"], jira_components=["Frontend"]), "routed", API),  # priority
+        (RoutingFacts(repository="Acme/Web"), "routed", WEB),  # a GitHub issue's own repo (#374)
     ],
 )
 def test_the_first_matching_route_by_priority_wins(

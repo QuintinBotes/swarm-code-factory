@@ -50,10 +50,13 @@ def test_linear_without_a_team_on_the_issue_uses_the_connections_team(
     assert linear_adapter._issue_to_external(issue).routing.linear_team == "ENG"
 
 
-async def test_github_issues_fills_labels(github_issues_adapter: GitHubIssuesAdapter) -> None:
+async def test_github_issues_fills_labels_and_its_repository(
+    github_issues_adapter: GitHubIssuesAdapter,
+) -> None:
     task = await github_issues_adapter.fetch_external("42")
     assert task.labels
     assert task.routing.labels == task.labels
+    assert task.routing.repository == "acme/widgets"  # the connection's, not the issue text's
 
 
 async def test_github_projects_fills_single_select_values(

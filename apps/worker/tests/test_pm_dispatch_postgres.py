@@ -35,6 +35,7 @@ from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.pm import PMConnection, PMWebhookDelivery
+from scf_db.models.routing import BoardRoute, BoardRouteTarget
 from scf_worker.tasks.pm_dispatch import DispatchOutcome, maybe_dispatch
 
 pytestmark = [pytest.mark.postgres, pytest.mark.usefixtures("pg_engine")]
@@ -128,11 +129,10 @@ def _seed(
         project = Project(workspace_id=WS_ID, name="Core", key=f"CORE{uuid.uuid4().hex[:4]}")
         session.add(project)
         session.flush()
-        session.add(
-            RepositoryConnection(
-                workspace_id=WS_ID, repo_id="acme/widgets", name="widgets", is_active=True
-            )
+        repo = RepositoryConnection(
+            workspace_id=WS_ID, repo_id="acme/widgets", name="acme/widgets", is_active=True
         )
+        session.add(repo)
         conn = PMConnection(
             workspace_id=WS_ID,
             provider=DbPMProvider.GITHUB_ISSUES,
@@ -144,7 +144,6 @@ def _seed(
                 "dispatch": {
                     "enabled": True,
                     "label": "forge:run",
-                    "repository": "acme/widgets",
                     "allowed_senders": ["octocat"],
                     "max_active_runs": max_active_runs,
                     "status_on_pr_opened": None,
@@ -153,6 +152,19 @@ def _seed(
             status=PMConnectionStatus.CONNECTED,
         )
         session.add(conn)
+        session.flush()
+        # Its board's default route (#374) sends every issue to acme/widgets.
+        session.add(
+            BoardRoute(
+                workspace_id=WS_ID,
+                pm_connection_id=conn.id,
+                priority=1000,
+                match={},
+                targets=[
+                    BoardRouteTarget(repository_connection_id=repo.id, role="primary", position=0)
+                ],
+            )
+        )
         session.commit()
         return project.id, conn.id
 

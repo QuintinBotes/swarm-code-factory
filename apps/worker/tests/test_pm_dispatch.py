@@ -40,7 +40,7 @@ from scf_api.services.agent_dispatch import TaskNotFound
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
 from scf_contracts.enums import Direction
-from scf_contracts.pm import ExternalTask, StatusCategory
+from scf_contracts.pm import ExternalTask, RoutingFacts, StatusCategory
 from scf_contracts.pm import PMProvider as ContractsProvider
 from scf_db.base import Base
 from scf_db.models import AgentRun, Project, RepositoryConnection, Task, Workspace
@@ -48,6 +48,7 @@ from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus, PMSyncDire
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.pm import PMConnection, PMWebhookDelivery
+from scf_db.models.routing import BoardRoute, BoardRouteTarget
 from scf_worker.agent_runner import _maybe_tracker_writeback
 from scf_worker.celery_app import celery_app
 from scf_worker.run_record import EXECUTOR_KEY
@@ -145,6 +146,7 @@ def fake_adapter(monkeypatch: pytest.MonkeyPatch) -> FakeGitHubAdapter:
         status_category=StatusCategory.unstarted,
         labels=["forge:run", "bug"],
         external_updated_at=datetime(2026, 11, 7, 10, 0, 0, tzinfo=UTC),
+        routing=RoutingFacts(labels=["forge:run", "bug"], repository="acme/widgets"),
     )
 
     def _fake_build_adapter(
@@ -171,7 +173,6 @@ def _dispatch_config(**overrides: Any) -> dict:
     config: dict[str, Any] = {
         "enabled": True,
         "label": "forge:run",
-        "repository": "acme/widgets",
         "allowed_senders": ["octocat"],
         "max_active_runs": 2,
         "status_on_pr_opened": "started",
@@ -187,14 +188,21 @@ def _seed_connection(
     dispatch: dict | None = None,
     connect_repo: bool = True,
     external_project_key: str = "acme/widgets",
+    routes: list[tuple[int, dict, list[str]]] | None = None,
 ) -> uuid.UUID:
+    """A GitHub Issues board whose routes (default: everything to acme/widgets) target
+    repository connections; ``connect_repo=False`` deactivates acme/widgets (#374)."""
     with factory() as session:
-        if connect_repo:
-            session.add(
-                RepositoryConnection(
-                    workspace_id=WS_ID, repo_id="acme/widgets", name="widgets", is_active=True
-                )
+        repos = {
+            path: RepositoryConnection(
+                workspace_id=WS_ID,
+                repo_id=path,
+                name=path,
+                is_active=connect_repo or path != "acme/widgets",
             )
+            for path in ("acme/widgets", "acme/web", "acme/docs")
+        }
+        session.add_all(repos.values())
         conn = PMConnection(
             workspace_id=WS_ID,
             provider=DbPMProvider.GITHUB_ISSUES,
@@ -206,6 +214,24 @@ def _seed_connection(
             status=PMConnectionStatus.CONNECTED,
         )
         session.add(conn)
+        session.flush()
+        for priority, match, paths in [(1000, {}, ["acme/widgets"])] if routes is None else routes:
+            session.add(
+                BoardRoute(
+                    workspace_id=WS_ID,
+                    pm_connection_id=conn.id,
+                    priority=priority,
+                    match=match,
+                    targets=[
+                        BoardRouteTarget(
+                            repository_connection_id=repos[path].id,
+                            role="primary" if i == 0 else "secondary",
+                            position=i,
+                        )
+                        for i, path in enumerate(paths)
+                    ],
+                )
+            )
         session.commit()
         return conn.id
 
@@ -366,7 +392,6 @@ def test_requeued_dispatch_cannot_enqueue_twice(
         ({}, {"sender_login": "mallory"}, "42", True, "sender_not_allowed"),
         ({}, {"sender_login": None}, "42", True, "sender_not_allowed"),
         ({}, {}, "42", False, "repository_not_connected"),
-        ({"repository": None}, {}, "42", True, "repository_not_configured"),
         ({}, {"is_pull_request": True}, None, True, "pull_request"),
         ({}, {"repository_full_name": "other/repo"}, None, True, "repository_mismatch"),
         ({}, {"label": "enhancement"}, "42", True, "label_mismatch"),
@@ -406,6 +431,67 @@ def test_dispatch_refusals_enqueue_none_and_record_why(
     assert enqueued == []
     assert _runs(factory) == []
     assert _delivery(factory, row_id).error == f"dispatch_skipped: {reason}"
+
+
+def test_the_route_matching_the_issue_starts_one_run_on_its_repository(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+) -> None:
+    connection_id = _seed_connection(
+        factory,
+        project_id,
+        routes=[(10, {"labels": ["bug"]}, ["acme/web"]), (1000, {}, ["acme/widgets"])],
+    )
+    row_id = _seed_delivery(factory, connection_id)
+    enqueued: list[AgentObjective] = []
+    result = process_webhook(
+        factory, row_id, connections=connections, payload=_payload(), enqueue_run=enqueued.append
+    )
+    assert result["dispatch_action"] == "dispatched"
+    assert [[t.repo for t in o.repo_targets] for o in enqueued] == [["acme/web"]]  # label "bug"
+
+
+@pytest.mark.parametrize(
+    ("routes", "reason"),
+    [
+        ([], "unroutable: the board has no routes"),
+        ([(1, {"labels": ["docs"]}, ["acme/docs"])], "unroutable: no route of the board matches"),
+        (
+            [(1, {"labels": ["bug"]}, ["acme/web"]), (1, {}, ["acme/widgets"])],
+            "ambiguous: 2 routes of priority 1 match the item",
+        ),
+        ([(1, {}, ["acme/widgets", "acme/web"])], "multi_repository_route: route "),
+    ],
+    ids=["no-routes", "no-match", "ambiguous", "two-repositories"],
+)
+def test_an_issue_the_routes_do_not_place_is_skipped_with_the_reason(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    routes: list[tuple[int, dict, list[str]]],
+    reason: str,
+) -> None:
+    connection_id = _seed_connection(factory, project_id, routes=routes)
+    row_id = _seed_delivery(factory, connection_id)
+    enqueued: list[AgentObjective] = []
+    audit = AuditLog()
+    result = process_webhook(
+        factory,
+        row_id,
+        connections=connections,
+        audit=audit,
+        payload=_payload(),
+        enqueue_run=enqueued.append,
+    )
+    assert result["dispatch_action"] == "skipped"
+    assert str(result["dispatch_reason"]).startswith(reason)
+    assert enqueued == [] and _runs(factory) == []
+    assert _delivery(factory, row_id).error == f"dispatch_skipped: {result['dispatch_reason']}"
+    skips = [e for e in audit.store.all() if e.action == "pm_dispatch_skipped"]
+    assert [e.status for e in skips] == [result["dispatch_reason"]]
 
 
 def test_allowed_sender_match_is_case_insensitive(
