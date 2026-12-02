@@ -70,7 +70,7 @@ describe("ScfApiClient credentials in the browser", () => {
   });
 });
 
-describe("no module keeps a forge credential in browser storage", () => {
+describe("no module keeps an API credential in browser storage", () => {
   it("names the old storage key nowhere in the app's source", () => {
     const sources = import.meta.glob(["/src/**/*.{ts,tsx}", "!/src/**/*.test.{ts,tsx}"], {
       query: "?raw",

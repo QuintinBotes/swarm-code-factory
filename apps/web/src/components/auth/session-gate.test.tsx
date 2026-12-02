@@ -49,7 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // Criterion 3: no flow in this file may write a forge credential to browser storage.
+  // Criterion 3: no flow in this file may write an API credential to browser storage.
   for (const [key] of setItem.mock.calls) {
     expect(key).not.toBe("forge.api.token");
   }
