@@ -200,6 +200,8 @@ EXPECTED_MODELS = [
     # #196: the factory metrics' change outcomes and interventions from GitHub.
     "ChangeOutcome",
     "RunIntervention",
+    # #403: delivered changes sampled for a person's audit, and their verdicts.
+    "ChangeAudit",
     # J retrieval (ADR-0017): incrementally maintained BM25 corpus statistics —
     # per-workspace document frequencies + per-workspace corpus totals.
     "RetrievalTermStat",
