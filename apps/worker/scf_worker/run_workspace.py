@@ -367,9 +367,7 @@ def run_declared_checks(
         runs: list[CheckRun] = []
         for name, command in commands.items():
             tries = [attempt(name, command)]
-            while (
-                not tries[-1].passed and len(tries) <= policy.flaky_reruns and fits(tries[-1])
-            ):
+            while not tries[-1].passed and len(tries) <= policy.flaky_reruns and fits(tries[-1]):
                 tries.append(attempt(name, command))
             failures = [t for t in tries if not t.passed]
             shown = failures[-1] if failures else tries[0]
