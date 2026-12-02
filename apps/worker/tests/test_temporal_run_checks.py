@@ -7,6 +7,7 @@ bare mirror and the worktree sandbox (tests only). The agent run is seeded as
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import subprocess
 import uuid
@@ -420,6 +421,133 @@ async def test_a_long_output_keeps_the_last_lines_of_each_stream(
     assert suite["exit_code"] == 1
     lines = suite["output_tail"].splitlines()
     assert "3 failed" in lines and "out900" in lines and "err900" in lines
+
+
+# --------------------------------------------------------------------------- #
+# Flaky checks (#402)                                                          #
+# --------------------------------------------------------------------------- #
+
+#: Fails on its first run in a worktree and passes on every later one there.
+FLAKY = "test -f .ran || { touch .ran; echo race lost; exit 1; }"
+
+
+async def _checks_in_time(factory: sessionmaker[Session], run_id: uuid.UUID) -> ChecksResult:
+    """``_checks`` as a real activity attempt with time left, so a failed check may rerun.
+
+    The bare ``ActivityEnvironment`` started its attempt in 1970 with a one-second limit.
+    """
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(
+        env.info, started_time=datetime.now(UTC), start_to_close_timeout=timedelta(minutes=30)
+    )
+    inp = RunChecksInput(workflow_run_id=run_id, workspace_id=WS, attempt=0, idempotency_key="c0")
+    result = await env.run(build_activities(factory).run_checks, inp)
+    assert isinstance(result, ChecksResult)
+    return result
+
+
+def _flaky_policy(extra: str = "") -> str:
+    return (
+        f'repo_id: app\n{extra}commands:\n  flaky: "{FLAKY}"\n  broken: "exit 2"\n  lint: "true"\n'
+    )
+
+
+async def test_a_failing_check_reruns_in_the_same_worktree_and_a_passing_one_never(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """Criteria 2, 3 and 6: a failing check reruns up to flaky_reruns times; one that then
+    passes is flaky with each attempt recorded, one that never passes fails as today."""
+    work, mirror = repo
+    _set_policy(work, mirror, _flaky_policy("flaky_reruns: 2\n"))
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+
+    result = await _checks_in_time(factory, run_id)
+
+    assert result.results == {"flaky": False, "broken": False, "lint": True, **GATES}
+    [attempt] = _recorded(factory, run_id)
+    by_id = {c["id"]: c for c in attempt["checks"]}
+    flaky, broken, lint = by_id["flaky"], by_id["broken"], by_id["lint"]
+    # Passed on the first rerun: the marker the first run left was still there.
+    assert (flaky["outcome"], flaky["passed"]) == ("flaky", False)
+    assert [a["exit_code"] for a in flaky["attempts"]] == [1, 0]
+    assert all(a["duration_ms"] >= 0 for a in flaky["attempts"])
+    assert flaky["exit_code"] == 1 and "race lost" in flaky["output_tail"]
+    assert broken["outcome"] == "failed"
+    assert [a["exit_code"] for a in broken["attempts"]] == [2, 2, 2]
+    assert (lint["outcome"], len(lint["attempts"])) == ("passed", 1)
+    assert _worktrees(mirror) == 1, "reruns leave no worktree behind"
+
+
+async def test_with_no_reruns_a_failing_check_runs_once(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    work, mirror = repo
+    _set_policy(work, mirror, _flaky_policy("flaky_reruns: 0\n"))
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+
+    await _checks_in_time(factory, run_id)
+
+    [attempt] = _recorded(factory, run_id)
+    assert {c["id"]: len(c["attempts"]) for c in attempt["checks"][:3]} == {
+        "flaky": 1,
+        "broken": 1,
+        "lint": 1,
+    }
+
+
+async def test_a_flaky_check_counts_as_passed_only_when_the_policy_allows_it(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """Criterion 4, allowed: flaky counts as passed but is still recorded as flaky."""
+    work, mirror = repo
+    _set_policy(
+        work,
+        mirror,
+        f'repo_id: app\nallow_flaky_pass: true\ncommands:\n  flaky: "{FLAKY}"\n',
+    )
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+
+    result = await _checks_in_time(factory, run_id)
+
+    assert result.results["flaky"] is True
+    [attempt] = _recorded(factory, run_id)
+    assert (attempt["checks"][0]["outcome"], attempt["checks"][0]["passed"]) == ("flaky", True)
+
+
+async def test_the_builder_is_told_which_failed_check_was_flaky(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """Criterion 4, not allowed: the next attempt receives the check id, marked flaky."""
+    from scf_agent.context import _failed_checks_section
+
+    work, mirror = repo
+    _set_policy(work, mirror, _flaky_policy())
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    await _checks_in_time(factory, run_id)
+
+    failing = _failing_checks(_context(factory, run_id), before_attempt=1)
+
+    assert {c["id"]: c.get("flaky", False) for c in failing} == {"flaky": True, "broken": False}
+    [section] = _failed_checks_section({"failing_checks": failing})
+    assert "Check flaky (exit 1; flaky: it failed, then passed on a rerun" in section
+
+
+async def test_reruns_stop_when_the_activity_has_no_time_left(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """The bare environment's attempt timed out long ago: no rerun, the check fails."""
+    work, mirror = repo
+    _set_policy(work, mirror, _flaky_policy("flaky_reruns: 3\n"))
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+
+    result = await _checks(factory, run_id)
+
+    assert result.results["flaky"] is False
+    [attempt] = _recorded(factory, run_id)
+    assert (attempt["checks"][0]["outcome"], len(attempt["checks"][0]["attempts"])) == (
+        "failed",
+        1,
+    )
 
 
 # --------------------------------------------------------------------------- #

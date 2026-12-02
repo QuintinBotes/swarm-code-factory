@@ -41,8 +41,14 @@ binds every activity except `forge.resume_agent`:
   with `no_checks_declared`. Each check is recorded on the run's context under
   `checks` (command id, exit status, commit, start time, duration and a redacted
   tail of at most 400 lines of each output stream), and the agent's next attempt
-  sees the failing ones in its prompt, as data. The check stage's time limit is
-  `CHECKS_ACTIVITY_TIMEOUT` (30 minutes by default).
+  sees the failing ones in its prompt, as data. A declared check that fails runs
+  again in the same worktree, up to the policy's `flaky_reruns` times (0 to 3,
+  default 1), while the stage's time allows (#402). One that passes only on a
+  rerun is `flaky`, with every attempt's exit status and duration recorded; it
+  counts as failed and reaches the builder marked flaky, unless the policy sets
+  `allow_flaky_pass: true`, when it counts as passed and the pull request body
+  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (30 minutes
+  by default).
 - **The diff gates** (#187, #316) run beside the declared checks, in the worker, on
   the diff from the merge base to the head commit
   (`apps/worker/scf_worker/diff_gates.py` over `scf_policy`'s `secret_gate`,
@@ -549,7 +555,8 @@ Forge-Run: 6f1c...  (the agent run id)
 
 **What was verified (#175).** The predicate's `verification` block records:
 
-- **`checks`:** each declared check's id and outcome, with a `checks_verdict`;
+- **`checks`:** each declared check's id, outcome (`passed`, `failed` or
+  `flaky`) and number of attempts, with a `checks_verdict`;
 - **`ci`:** `not_run` until CI is read back (#280);
 - **`reviewer`:** the independent reviewer's verdict and model;
 - **`red_team`:** the verdict and model of a scan at the `pr` phase;

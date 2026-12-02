@@ -168,10 +168,15 @@ class Statement(_Model):
 
 
 class CheckOutcome(_Model):
-    """One service-side check SCF ran on the head commit (#172)."""
+    """One service-side check SCF ran on the head commit (#172).
+
+    ``flaky`` when it failed and then passed on a rerun of the same commit (#402);
+    ``attempts`` counts its runs.
+    """
 
     id: str
-    outcome: Literal["passed", "failed"]
+    outcome: Literal["passed", "failed", "flaky"]
+    attempts: int = 1
 
 
 class StageVerdict(_Model):

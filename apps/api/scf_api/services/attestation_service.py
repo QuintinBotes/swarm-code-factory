@@ -376,17 +376,27 @@ class AttestationService:
         for_head = [a for a in attempts if head_commit and a.get("head_commit") == head_commit]
         chosen = for_head or attempts
         last = max(chosen, key=lambda a: a.get("attempt", 0)) if chosen else None
-        checks = [
-            CheckOutcome(id=c["id"], outcome="passed" if c.get("passed") else "failed")
+        recorded = [
+            c
             for c in (last or {}).get("checks", [])
             if c.get("id") != INDEPENDENT_REVIEW_CHECK  # the reviewer has its own verdict
+        ]
+        checks = [
+            CheckOutcome(
+                id=c["id"],
+                # A record from before #402 has no outcome and ran once.
+                outcome=c.get("outcome") or ("passed" if c.get("passed") else "failed"),
+                attempts=len(c.get("attempts") or [c]),
+            )
+            for c in recorded
         ]
         if last is None:
             checks_verdict = "not_run"
         elif last.get("no_checks_declared") or not checks:
             checks_verdict = "failed"
         else:
-            checks_verdict = "passed" if all(c.outcome == "passed" for c in checks) else "failed"
+            # ``passed`` already says whether a flaky check counted (allow_flaky_pass).
+            checks_verdict = "passed" if all(c.get("passed") for c in recorded) else "failed"
 
         reviews = [r for r in context.get(REVIEWS_KEY) or [] if r.get("verdict")]
         review = max(reviews, key=lambda r: r.get("attempt", 0)) if reviews else None

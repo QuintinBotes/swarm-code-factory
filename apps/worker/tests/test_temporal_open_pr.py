@@ -432,8 +432,46 @@ async def test_the_pull_request_names_its_signed_attestation(
     ] == [(f"{REPO}@refs/heads/{BRANCH}", HEAD)]
     verification = statement.predicate["verification"]
     assert verification["checks_verdict"] == "passed"
-    assert verification["checks"] == [{"id": "tests", "outcome": "passed"}]
+    assert verification["checks"] == [{"id": "tests", "outcome": "passed", "attempts": 1}]
     assert verification["reviewer"] == {"verdict": "approve", "model": "gpt-6-astra"}
     # Stages that did not run are named, never omitted and never a pass.
     assert verification["ci"] == "not_run"
     assert verification["red_team"] == {"verdict": "not_run", "model": None}
+
+
+async def test_a_flaky_check_that_counted_as_passed_is_named_in_the_pr_and_attestation(
+    factory: sessionmaker[Session], remotes: Path, pem: str
+) -> None:
+    """#402 criteria 4 and 5: with allow_flaky_pass a flaky check lets the change
+    through, but the pull request body and the attestation still say it was flaky."""
+    run_id = _seed(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        flaky = {
+            "id": "tests",
+            "passed": True,
+            "outcome": "flaky",
+            "exit_code": 1,
+            "attempts": [
+                {"exit_code": 1, "timed_out": False, "duration_ms": 40},
+                {"exit_code": 0, "timed_out": False, "duration_ms": 35},
+            ],
+        }
+        run.context = {
+            **run.context,
+            "checks": [{"attempt": 0, "head_commit": HEAD, "checks": [flaky]}],
+        }
+        s.commit()
+    github = FakeGitHub()
+
+    await ActivityEnvironment().run(
+        _activities(factory, remotes, pem, github).open_pr_with_spec_traceability, _input(run_id)
+    )
+
+    body = str(github.created[0]["body"])
+    assert "Flaky checks, failed and then passed on a rerun of the same commit: `tests`." in body
+    [attestation] = _attestations(factory, run_id)
+    verification = decode_statement(attestation.envelope["payload"]).predicate["verification"]
+    assert verification["checks"] == [{"id": "tests", "outcome": "flaky", "attempts": 2}]
+    assert verification["checks_verdict"] == "passed"
