@@ -87,6 +87,12 @@ reason = "The upgrade note lists the old names a self-hoster still uses."
 # --------------------------------------------------------------------------- #
 
 [[spans]]
+pattern = '\{name: forge\}'
+paths = '^deploy/helm/swarm-code-factory/tests/'
+category = "compatibility"
+reason = "The Gateway the chart renders is named after the Helm release (forge, pinned by the chart tests), and the HTTPRoute's parentRefs must name it."
+
+[[spans]]
 pattern = '\b[A-Z0-9_]*FORGE_[A-Z0-9_]*'
 category = "compatibility"
 reason = "FORGE_* environment variables (deployment .env files and CI secrets use these names), and the constants named after them."
