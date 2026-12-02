@@ -56,13 +56,15 @@ docker compose -f deploy/docker-compose.yml run --rm api \
 # 4. Recreate services with the new images
 docker compose -f deploy/docker-compose.yml up -d --remove-orphans
 
-# 5. Confirm health
+# 5. Confirm health (through the Caddy edge: the production stack publishes no API port)
 docker compose -f deploy/docker-compose.yml ps
-curl -fsS http://localhost:8000/health
+curl -fsS "https://$DOMAIN/api/health"
 ```
 
 SCF migrations are written to be backward compatible (additive) so the running
-old containers tolerate the new schema during the brief window in step 3-4.
+old containers tolerate the new schema during the brief window in step 3-4. The
+upgrade test below checks this: after step 3 it reads every seeded item back
+through the old API before step 4 replaces it.
 Avoid destructive column drops in the same release that deploys the code which
 stops using them — split them across two releases.
 
@@ -72,13 +74,40 @@ agent, so no API that starts lines may run beside one.
 
 ## Verify after upgrading
 
-- `GET /health` returns 200 on `api` and `mcp-gateway`.
+- `GET /health` returns 200 on `api` and `mcp-gateway` (`https://$DOMAIN/api/health`
+  for the API).
 - The web UI loads and a known board renders.
 - `alembic -c packages/db/alembic.ini current` matches `... heads`.
 - A `/knowledge/search` query returns attributed results (proves the worker,
   vault, and vector store all came back).
 - Tail logs for new errors:
   `docker compose -f deploy/docker-compose.yml logs --since 5m`.
+
+## Tested upgrade path
+
+The oldest version from which a direct upgrade is tested is **the previous
+release**, one version back. No release has been tagged yet, so today no
+upgrade from a release is tested; the first tested path will be from the first
+release to the second. Upgrade across several releases one release at a time.
+
+`deploy/scripts/upgrade-test.sh` runs this page on a populated stack: it starts
+the previous release (the newest `v*` tag), seeds a board with tasks, a decided
+and a pending approval, an API key, a vault secret and a spec through the API,
+takes a backup, follows the procedure above, and checks that `alembic current`
+equals `heads`, every item reads back, the old API key still signs in and the
+vault secret still decrypts. It then restores the pre-upgrade backup into a
+fresh stack with the same `FORGE_SECRET_KEY` ([restore.md](restore.md)) and
+checks the same again. It does not yet seed a completed run (#369).
+
+```bash
+deploy/scripts/upgrade-test.sh                       # from the previous release
+UPGRADE_FROM=<git ref> deploy/scripts/upgrade-test.sh  # from any commit
+```
+
+It uses compose project `forge-upgrade` and edge ports 18080/18443, so it does
+not touch a running stack. The kind equivalent, from the previous released
+chart, is `test_upgrade_from_previous_release_keeps_data` in
+`deploy/helm/tests/e2e/test_kind_install.py`.
 
 ## Rollback
 
