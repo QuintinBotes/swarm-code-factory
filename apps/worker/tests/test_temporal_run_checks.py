@@ -191,6 +191,38 @@ async def test_a_retry_checks_the_same_commit_after_the_branch_moved(
     assert _worktrees(mirror) == 1
 
 
+async def test_an_attempt_checks_its_own_commit_when_an_earlier_attempt_sorts_later(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """A revision (#387) starts in the same clock tick as attempt 0 (SQLite keeps
+    seconds), so "latest by created_at" can name attempt 0: attempt 1 must check its
+    own commit."""
+    _, mirror = repo
+    old, new = _git(mirror, "rev-parse", "main"), _git(mirror, "rev-parse", BRANCH)
+    run_id = _seed(factory, old)
+    tick = datetime(2026, 1, 1, tzinfo=UTC)
+    with factory() as s:
+        [first] = s.query(AgentRun).filter_by(workflow_run_id=run_id).all()
+        first.created_at = tick + timedelta(seconds=1)
+        s.add(
+            AgentRun(
+                id=uuid.uuid5(run_id, f"{run_id}:run_agent:1"),
+                workspace_id=WS,
+                workflow_run_id=run_id,
+                task_id=first.task_id,
+                status=RunStatus.SUCCEEDED,
+                output={"status": "succeeded", "artifacts": {"branch": BRANCH, "head_commit": new}},
+                created_at=tick,
+            )
+        )
+        s.commit()
+
+    result = await _checks(factory, run_id, attempt=1)
+
+    assert result.results == {"marker": True, "lint": True, **GATES}
+    assert [(a["attempt"], a["head_commit"]) for a in _recorded(factory, run_id)] == [(1, new)]
+
+
 async def test_a_repository_that_declares_no_command_fails(
     factory: sessionmaker[Session], repo: tuple[Path, Path]
 ) -> None:
