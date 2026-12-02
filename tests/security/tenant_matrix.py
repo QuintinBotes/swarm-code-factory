@@ -792,6 +792,8 @@ BODIES: dict[str, Any] = {
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
     "POST /approvals": {"gate_type": "spec", "subject_type": "task"},
+    # The caller's own project, so the commander and repository are what decide the answer.
+    "POST /incidents": {"title": "x", "project_id": "{Project}"},
     "POST /projects/{project_id}/automations": _RULE,
     "POST /workflow/editor/definitions/{name}/fork": {"name": "b_fork", "title": "B"},
     "PUT /spec/specs/{spec_id}": {"id": "SPEC-1", "name": "x"},
@@ -819,27 +821,6 @@ WORLD_PROPOSE = ("POST /world/proposals", "MCP world_propose")
 #: behaviour required. Every entry must still fail: once fixed, it must be removed here.
 OPEN_DEFECTS: dict[str, str] = {
     **dict.fromkeys(
-        [
-            *(f"POST /board/tasks {p}" for p in ("project_id", "epic_id", "sprint_id")),
-            *(f"POST /board/tasks {p}" for p in ("milestone_id", "assignee_id")),
-            *(f"POST /board/tasks/bulk {p}" for p in ("sprint_id", "assignee_id")),
-            *(f"POST /board/{kind}s project_id" for kind in ("epic", "sprint", "milestone")),
-            "POST /board/incidents project_id",
-            "POST /board/sprints task_ids",
-            *(f"PATCH /board/tasks/{{task_id}} {p}" for p in ("project_id", "epic_id")),
-            *(f"PATCH /board/tasks/{{task_id}} {p}" for p in ("sprint_id", "milestone_id")),
-            "PATCH /board/tasks/{task_id} assignee_id",
-            "PATCH /board/epics/{epic_id} project_id",
-            "PATCH /board/sprints/{sprint_id} project_id",
-            "PATCH /board/sprints/{sprint_id} task_ids",
-            "PATCH /board/milestones/{milestone_id} project_id",
-            "PATCH /board/incidents/{incident_id} project_id",
-            "GET /sprints/{sprint_id}/goal-alignment (A changed)",
-        ],
-        "#336 Board items (the database board): a task, epic, sprint, milestone or incident must "
-        "refuse a project, epic, sprint, milestone, task or assignee of another workspace",
-    ),
-    **dict.fromkeys(
         ["POST /spec/constitution project_id", *SPEC_EPIC],
         "#337 Specs: a spec or constitution must refuse an epic or project of another workspace",
     ),
@@ -855,34 +836,6 @@ OPEN_DEFECTS: dict[str, str] = {
         "#337 Approvals: a gate must refuse a project, task or run of another workspace; "
         "B's pending gate on A's subject also blocks A's own gate (the pending-unique index "
         "has no workspace)",
-    ),
-    **dict.fromkeys(
-        [
-            *(f"POST /incidents {p}" for p in ("project_id", "commander_id", "repo_id")),
-            "POST /integrations/alerts/manual project_id",
-        ],
-        "#338 Incidents: an incident must refuse a project, person or repository of another "
-        "workspace",
-    ),
-    "POST /integrations/pm/connections project_id": "#338 PM connections: must refuse a project "
-    "of another workspace, answering as for a project that does not exist; B's connection on "
-    "A's project also blocks A's own (project and provider are unique across workspaces)",
-    **dict.fromkeys(
-        [
-            f"POST /projects/{{project_id}}/deployments {p}"
-            for p in ("agent_run_id", "workflow_run_id")
-        ],
-        "#338 Deployments: must refuse a run of another workspace",
-    ),
-    "POST /estimation-scales project_id": "#338 Estimation scales: must refuse a project of "
-    "another workspace",
-    "PUT /sprints/{sprint_id}/capacity member_id": "#338 Sprint capacity: must refuse a member who "
-    "is not a person of the workspace",
-    "POST /teams/{team_id}/members user_id": "#338 Teams: must refuse a person of another "
-    "workspace",
-    **dict.fromkeys(
-        ["PUT /ao/role-config/{role} project_id", "DELETE /ao/role-config/{role} project_id"],
-        "#338 Role configuration: must refuse a project of another workspace",
     ),
 }
 
