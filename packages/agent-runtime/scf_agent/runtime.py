@@ -10,6 +10,7 @@ dispatch), ``observe`` (model reaction to observations), and ``finalize``
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -20,7 +21,7 @@ from scf_agent.graph import END, CompiledGraph, StateGraph
 from scf_agent.policy_gate import ActionPolicyGate, PolicyGate
 from scf_agent.sandbox import SandboxError, WorktreeSandbox, load_agents_md
 from scf_agent.state import AgentState
-from scf_agent.tools import FINISH_TOOL, ToolRegistry
+from scf_agent.tools import FINISH_TOOL, FINISH_TOOL_SCHEMA, ToolRegistry
 from scf_contracts import (
     PROVIDER_FAILURE_STOP_REASONS,
     AgentObjective,
@@ -38,6 +39,8 @@ from scf_contracts import (
 )
 
 __all__ = ["AgentRunner"]
+
+logger = logging.getLogger(__name__)
 
 
 class AgentRunner:
@@ -157,7 +160,7 @@ class AgentRunner:
             model=state.objective.model or "",
             system=state.system,
             messages=list(state.messages),
-            tools=self._tools.schemas(),
+            tools=[*self._tools.schemas(), FINISH_TOOL_SCHEMA],
         )
         response: ModelResponse = self._model.complete(request)
         # HARD-02: fold per-turn token usage and remember the real model id the
@@ -345,7 +348,16 @@ class AgentRunner:
             state.confidence = float(confidence)
         accepted = arguments.get("acceptance_criteria_satisfied") or arguments.get("acceptance")
         if isinstance(accepted, list):
-            state.acceptance_satisfied = [str(item) for item in accepted]
+            claimed = [str(item) for item in accepted]
+            objective = state.objective
+            if objective.task_id is not None or objective.acceptance_criteria:
+                # A run for a task may only claim the task's own criteria (#433).
+                known = {ac.id for ac in objective.acceptance_criteria}
+                unknown = [item for item in claimed if item not in known]
+                if unknown:
+                    logger.warning("dropped %d unknown acceptance criterion id(s)", len(unknown))
+                claimed = [item for item in claimed if item in known]
+            state.acceptance_satisfied = claimed
         if arguments.get("needs_human"):
             state.needs_human = True
         risks = arguments.get("risks")

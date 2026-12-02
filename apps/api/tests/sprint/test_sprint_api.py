@@ -10,10 +10,13 @@ import uuid
 from collections.abc import Callable
 
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import UserRole
+from scf_db.models import User
 
 API = ""
+_WS = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 
 
 def _create(client: TestClient, project_id: uuid.UUID, **over) -> dict:
@@ -179,10 +182,17 @@ def test_create_with_calendar_round_trips(client: TestClient, project_id: uuid.U
     assert got["calendar_weekend_days"] == [5, 6]
 
 
-def test_capacity_report_round_trips(client: TestClient, project_id: uuid.UUID) -> None:
+def test_capacity_report_round_trips(
+    client: TestClient, project_id: uuid.UUID, session_factory: sessionmaker[Session]
+) -> None:
     created = _create(client, project_id)
     sid = created["id"]
-    member_id = str(uuid.uuid4())
+    # A person of the workspace: capacity names only its own (PT-13, #338).
+    with session_factory() as session:
+        member = User(workspace_id=_WS, email="member@acme.test")
+        session.add(member)
+        session.commit()
+        member_id = str(member.id)
     resp = client.put(
         f"{API}/sprints/{sid}/capacity", json={"member_id": member_id, "capacity_points": 8}
     )

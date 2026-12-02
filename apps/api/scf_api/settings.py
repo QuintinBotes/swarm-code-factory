@@ -233,6 +233,8 @@ class Settings(BaseSettings):
     github_app_id: str | None = None
     github_app_private_key_path: str = "deploy/secrets/github-app.pem"
     github_installation_id: str | None = None
+    # How long a run's pull request status (#388) is served from cache for one head.
+    pull_request_status_ttl_seconds: float = Field(default=30.0, ge=0)
     # ``owner/repo`` used ONLY by the creds-gated live integration lane.
     github_test_repo: str | None = None
     slack_token: str | None = None
@@ -292,6 +294,8 @@ class Settings(BaseSettings):
     ratelimit_overrides: dict[str, str] = {}
     # Maximum request body size before 413 (1 MiB default).
     max_body_bytes: int = 1_048_576
+    # A run's handoff carries every step, tool output included, so it gets its own bound.
+    run_handoff_max_body_bytes: int = Field(default=16 * 1_048_576, gt=0)
 
     # --- HARD-11 reliability primitives -------------------------------------
     # Request idempotency: a retry carrying the same ``Idempotency-Key`` returns

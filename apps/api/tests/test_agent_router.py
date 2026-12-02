@@ -12,14 +12,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_agent import AgentRunner
+from scf_agent.context import build_system_prompt
 from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.db import get_db
 from scf_api.deps import get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.agent import get_agent_enqueue, get_agent_runner
 from scf_contracts import AgentObjective
-from scf_db.models import AgentRun
+from scf_db.models import AgentRun, Project, Task, Workspace
 from scf_db.models.enums import RunStatus
+
+#: conftest's test workspace.
+TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 
 
 @pytest.fixture
@@ -227,3 +231,60 @@ def test_connected_repository_is_named_server_side(
     assert resp.status_code == 202, resp.text
     assert enqueued[0].context["repo_full_name"] == "acme/widgets"
     assert "repo_path" not in enqueued[0].context
+
+
+_CRITERIA = [
+    {"id": "AC-1", "text": "slugify lowercases its input"},
+    {"id": "AC-2", "text": "slugify joins words with hyphens"},
+]
+
+
+def _board_task(session: Session, workspace_id: uuid.UUID) -> Task:
+    project = Project(workspace_id=workspace_id, name="Core", key=f"C{uuid.uuid4().hex[:4]}")
+    session.add(project)
+    session.flush()
+    task = Task(
+        workspace_id=workspace_id,
+        project_id=project.id,
+        key="TASK-1",
+        title="Add slugify",
+        description="Add a slugify helper to the sample package.",
+        acceptance_criteria=_CRITERIA,
+    )
+    session.add(task)
+    session.commit()
+    return task
+
+
+def test_a_run_from_a_task_prompts_with_its_title_description_and_criteria(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    """#433 criterion 1: the agent's first prompt carries the task's spec."""
+    task = _board_task(agent_session, TEST_WORKSPACE_ID)
+
+    resp = client.post("/agent/runs", json={"objective": "Do TASK-1", "task_id": str(task.id)})
+
+    assert resp.status_code == 202, resp.text
+    [objective] = enqueued
+    prompt = build_system_prompt(objective, context=objective.context)
+    for needle in ("TASK-1", "Add slugify", "Add a slugify helper to the sample package."):
+        assert needle in prompt
+    for criterion in _CRITERIA:
+        assert f"{criterion['id']}: {criterion['text']}" in prompt
+
+
+def test_a_run_for_another_workspaces_task_is_refused(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    """#433 criterion 3: no task data crosses workspaces, and nothing is stored."""
+    other = uuid.uuid4()
+    agent_session.add(Workspace(id=other, name="Other", slug="other"))
+    agent_session.commit()
+    foreign = _board_task(agent_session, other)
+
+    resp = client.post("/agent/runs", json={"objective": "x", "task_id": str(foreign.id)})
+
+    assert resp.status_code == 404, resp.text
+    assert "slugify" not in resp.text
+    assert enqueued == []
+    assert agent_session.scalars(select(AgentRun)).all() == []
