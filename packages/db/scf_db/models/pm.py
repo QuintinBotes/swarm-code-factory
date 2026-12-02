@@ -43,11 +43,14 @@ from scf_db.models.enums import (
 
 
 class PMConnection(WorkspaceScopedModel):
-    """A connected external PM project/team synced to an SCF project."""
+    """A connected external PM project/team synced to an SCF project.
+
+    A project may hold several connections of one provider (several boards);
+    one board (provider + external key) connects once per workspace.
+    """
 
     __tablename__ = "pm_connection"
     __table_args__ = (
-        UniqueConstraint("project_id", "provider", name="uq_pm_connection_project_provider"),
         UniqueConstraint(
             "workspace_id",
             "provider",

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import os
 import uuid
 from collections.abc import Callable
 from functools import lru_cache
@@ -256,7 +255,9 @@ def get_agent_store(session: SessionDep) -> AgentRunStore:
 def _celery_app() -> Any:
     from celery import Celery
 
-    url = os.environ.get("FORGE_REDIS_URL", "redis://localhost:6379/0")
+    from scf_api.settings import redis_url_from_env
+
+    url = redis_url_from_env()
     return Celery("forge-api-enqueue", broker=url, backend=url)
 
 
@@ -409,9 +410,7 @@ def get_tracker_adapter_factory() -> Callable[[Any], Any]:
     def _factory(connection: Any) -> Any:
         from scf_api.routers.pm import get_pm_service
 
-        return get_pm_service().get_adapter_for_project(
-            connection.workspace_id, connection.project_id, connection.provider.value
-        )
+        return get_pm_service().adapter_for(connection)
 
     return _factory
 

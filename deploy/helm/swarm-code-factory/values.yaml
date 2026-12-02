@@ -6,7 +6,7 @@
 # (bundled OFF, managed Postgres/Redis/S3, HA replica counts, digest-pinned
 # images). See docs/self-hosting/kubernetes.md.
 #
-# SECURITY: the dev secret values below (SECRET_KEY, AUTH_SECRET, ...) are
+# SECURITY: the dev secret values below (FORGE_SECRET_KEY, AUTH_SECRET, ...) are
 # PLACEHOLDERS. Generate real ones with `openssl rand -hex 32` and pass them via
 # --set / a private values file, or (recommended) use secrets.existingSecret with
 # an operator-managed Secret (External Secrets Operator / sealed-secrets / Vault).
@@ -252,7 +252,9 @@ secrets:
   data:
     # Boot-critical (api/worker fail closed without these — F37). The dev
     # placeholders below MUST be replaced for any real deployment.
-    SECRET_KEY: "dev-change-me-SECRET_KEY"
+    # The instance master key. SECRET_KEY is still accepted as input for one
+    # release and is written to the Secret as FORGE_SECRET_KEY.
+    FORGE_SECRET_KEY: "dev-change-me-FORGE_SECRET_KEY"
     AUTH_SECRET: "dev-change-me-AUTH_SECRET"
     # Versioned KEK map "1:<b64-32B>[,2:<b64-32B>]" (BYOK vault master key).
     FORGE_VAULT_KEYS: "1:ZGV2LWNoYW5nZS1tZS0zMi1ieXRlLXZhdWx0LWtleS0xMjM="
@@ -288,6 +290,23 @@ config:
   rerankEnabled: "false"
 
 # --------------------------------------------------------------------------- #
+# Spec store (#366). The spec engine keeps its documents on a filesystem, so   #
+# the api, Celery worker, Temporal worker and MCP gateway share one volume,    #
+# mounted at /srv/forge/specs (FORGE_SPEC_ROOT). Pods on different nodes need  #
+# ReadWriteMany: EFS (EKS), Filestore (GKE), Azure Files (AKS) or an NFS        #
+# provisioner. ReadWriteOnce renders only when every workload that mounts it   #
+# runs a single replica (e.g. kind). The claim is kept on `helm uninstall`.    #
+# --------------------------------------------------------------------------- #
+specs:
+  persistence:
+    # Use an operator-created claim instead of rendering one.
+    existingClaim: ""
+    size: 10Gi
+    # Empty -> global.storageClass, else the cluster default class.
+    storageClass: ""
+    accessMode: ReadWriteMany
+
+# --------------------------------------------------------------------------- #
 # Datastores — BUNDLED (subcharts) XOR EXTERNAL (managed). Exactly one of each  #
 # pair must be configured; a template guard fails fast otherwise.              #
 # --------------------------------------------------------------------------- #
@@ -310,6 +329,10 @@ postgresql:
     persistence:
       enabled: true
       size: 8Gi
+# A managed or self-run Postgres (#405). The chart puts FORGE_DATABASE_URL without
+# a password in the ConfigMap; every pod that talks to Postgres reads the password
+# as PGPASSWORD from existingSecret (empty: the chart's own Secret) under
+# passwordKey. A FORGE_DATABASE_URL in the operator Secret still wins.
 externalDatabase:
   host: ""
   port: 5432
@@ -317,6 +340,12 @@ externalDatabase:
   database: forge
   existingSecret: ""
   passwordKey: POSTGRES_PASSWORD
+  # libpq sslmode, set as PGSSLMODE: prefer, require, verify-ca or verify-full.
+  sslMode: prefer
+  # Secret holding the server's CA bundle under caKey. Mounted read-only and set
+  # as PGSSLROOTCERT; needed for verify-ca and verify-full.
+  caSecret: ""
+  caKey: ca.crt
 
 redis:
   enabled: true
@@ -329,11 +358,19 @@ redis:
     persistence:
       enabled: true
       size: 8Gi
+# A managed or self-run Redis (#405). FORGE_REDIS_URL (no password) goes in the
+# ConfigMap; the password is read as FORGE_REDIS_PASSWORD from existingSecret
+# (empty: the chart's own Secret) under passwordKey, and SCF inserts it into the
+# URL escaped. A FORGE_REDIS_URL in the operator Secret still wins.
 externalRedis:
   host: ""
   port: 6379
   existingSecret: ""
   passwordKey: REDIS_PASSWORD
+  tls:
+    # rediss:// with ssl_cert_reqs=required (the server certificate is verified
+    # against the image's system CA bundle).
+    enabled: false
 
 minio:
   enabled: true
@@ -377,14 +414,51 @@ reranker:
 # --------------------------------------------------------------------------- #
 ingress:
   enabled: true
-  # "ingress" (classic, CI-verified) or "gateway" (HTTPRoute, experimental).
+  # "ingress" (networking.k8s.io Ingress) or "gateway" (Gateway API HTTPRoute).
   api: ingress
+  # Ingress class. The nginx-only annotations below render only for "nginx".
   className: nginx
   annotations: {}
-  # Read timeout (seconds) for SSE run-trace streams (nginx).
+  # Seconds a long-lived SSE stream or WebSocket may stay open (both renderers).
   sseReadTimeout: 3600
+  # The edge routing table, the same as deploy/caddy/Caddyfile (a test compares
+  # them). Each route: path prefix, target service (api | web), whether the
+  # prefix is stripped before the request reaches the service, whether the body
+  # must reach it raw and unbuffered (webhook HMACs), and whether it carries
+  # long-lived SSE/WebSocket traffic. Order does not matter (longest prefix wins).
+  routes:
+    # The API surface; the web client calls same-origin /api and every webhook
+    # (GitHub, alerts, PM trackers) is under it.
+    - {path: /api, service: api, stripPrefix: true, rawBody: true, stream: true}
+    # Realtime sockets: the API serves /ws and /ws/spec/{id} at its root.
+    - {path: /ws, service: api, stripPrefix: false, rawBody: false, stream: true}
+    # The public leaderboard (404 unless enabled), served at the API root.
+    - {path: /public, service: api, stripPrefix: false, rawBody: false, stream: false}
+    # Health probes, served at the API root.
+    - {path: /healthz, service: api, stripPrefix: false, rawBody: false, stream: false}
+    - {path: /readyz, service: api, stripPrefix: false, rawBody: false, stream: false}
+    - {path: /, service: web, stripPrefix: false, rawBody: false, stream: false}
+  # Controller-specific settings for ingress-nginx (className: nginx).
+  nginx:
+    annotations: {}
+  # A classic Ingress has no portable prefix rewrite. For a controller other than
+  # nginx, put the annotations that make it strip the prefix of the stripPrefix
+  # routes here (they go on a separate Ingress holding only those routes), or use
+  # api: gateway, whose HTTPRoute rewrites the prefix portably.
+  stripPrefixAnnotations: {}
+  gateway:
+    # Gateways the HTTPRoute attaches to, e.g.
+    # [{name: shared-gateway, namespace: gateway-system, sectionName: https}].
+    parentRefs: []
+    # Render a Gateway for this release and attach to it instead.
+    create: false
+    # GatewayClass of the rendered Gateway (required with create: true).
+    gatewayClassName: ""
+    annotations: {}
   tls:
     enabled: true
+    # TLS certificate Secret (Ingress tls, or the rendered Gateway's HTTPS
+    # listener); defaults to <fullname>-tls.
     secretName: ""
     certManager:
       # cert-manager-issued TLS by default (requires cert-manager in the cluster).
@@ -399,10 +473,13 @@ ingress:
 # --------------------------------------------------------------------------- #
 networkPolicy:
   enabled: true
-  # Label selector identifying the ingress-controller namespace/pods allowed to
-  # reach web/api. Defaults to the common nginx-ingress namespace label.
-  ingressControllerNamespaceSelector:
-    kubernetes.io/metadata.name: ingress-nginx
+  # Where edge traffic to web and api comes from, as NetworkPolicy peers, e.g.
+  # [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: envoy-gateway-system}}}]
+  # or [{ipBlock: {cidr: 10.0.0.0/24}}] for a load balancer outside the cluster.
+  edgeFrom: []
+  # Shorthand: labels of the edge's namespace. With both empty, a classic nginx
+  # Ingress gets the ingress-nginx namespace; any other edge must set one.
+  ingressControllerNamespaceSelector: {}
 
 # --------------------------------------------------------------------------- #
 # Migration + admin hooks                                                     #
@@ -434,7 +511,7 @@ metrics:
 # --------------------------------------------------------------------------- #
 # Durable workflow engine (Temporal, F25 / #277).                              #
 # --------------------------------------------------------------------------- #
-# OFF by default. This chart always sets FORGE_ENV=production, and in production
+# OFF by default. This chart always sets FORGE_ENVIRONMENT=production, and in production
 # a repository-changing agent run is REFUSED while the durable engine is off
 # (`ungoverned_run_refused: the durable engine is not selected`, spec FR-005).
 # Runs that change no repository, the board, specs, approvals and knowledge still
