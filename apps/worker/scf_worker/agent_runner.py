@@ -68,13 +68,15 @@ from scf_contracts import (
     RunStatus,
     Step,
 )
-from scf_db.models import AgentRun, RunRecording
+from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
 from scf_obs.genai import agent_span
 from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.finalizer import push_and_open_pr, workspace_credentials
+from scf_worker.observability import process_usage_meter
+from scf_worker.observability.cost import MeteredModelClient, RunCostScope
 from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
 from scf_worker.reliability import ScfTask
 from scf_worker.risk_classification import classify_change
@@ -229,11 +231,17 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
     return _scripted_client()
 
 
+def _provider_label(resolved: ModelClient) -> str:
+    """The provider ``resolved`` calls, as spans and the cost ledger name it."""
+    config = None if isinstance(resolved, ScriptedModelClient) else ModelClientConfig.from_env()
+    return config.provider.value if config is not None else "scf.scripted"
+
+
 def traced_model_client(client: ModelClient, resolved: ModelClient) -> TracedModelClient:
     """``client`` with an inference span per call, labelled from the ``resolved`` client (#213)."""
-    config = None if isinstance(resolved, ScriptedModelClient) else ModelClientConfig.from_env()
-    provider = config.provider.value if config is not None else "scf.scripted"
-    return TracedModelClient(client, provider=provider, model=assisted_model(resolved, None))
+    return TracedModelClient(
+        client, provider=_provider_label(resolved), model=assisted_model(resolved, None)
+    )
 
 
 def build_agent_runner(
@@ -245,6 +253,7 @@ def build_agent_runner(
     token_budget: int | None = None,
     on_step: Callable[[Step], None] | None = None,
     genai_spans: bool = False,
+    cost_scope: RunCostScope | None = None,
 ) -> AgentRunner:
     """Build the agent runner, resolving a real BYOK ``ModelClient`` when possible.
 
@@ -271,9 +280,20 @@ def build_agent_runner(
 
     ``genai_spans`` wraps both boundaries, outermost, in the GenAI span wrappers
     (#213); the caller opens the run's agent span.
+
+    ``cost_scope`` records each model call in the cost ledger (#467), innermost so
+    only calls that reached the provider are recorded. Canned scripted output calls
+    no model, so it is not recorded.
     """
     del workspace_id  # env-based resolution below; vault path lives in the API
     resolved = client = _resolve_model_client(model_client)
+    if cost_scope is not None and not isinstance(resolved, ScriptedModelClient):
+        client = MeteredModelClient(
+            client,
+            cost_scope,
+            provider=_provider_label(resolved),
+            model=assisted_model(resolved, None),
+        )
     if token_budget is not None:
         client = BudgetedModelClient(client, max_tokens=token_budget)
     registry = tools if tools is not None else ToolRegistry()
@@ -509,7 +529,9 @@ def run_agent_objective(
     result = refused
     if result is None:
         with _closed_out_on_failure(run):
-            result = execute_run(run)
+            result = execute_run(
+                run, cost_scope=_run_cost_scope(run) if run.persisted_row else None
+            )
     close_out_run(run, result, deliver=deliver)
     return result, run.objective
 
@@ -551,8 +573,13 @@ def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | N
     return run, None
 
 
-def execute_run(run: PreparedRun, *, persist_recording: bool = True) -> AgentRunResult:
+def execute_run(
+    run: PreparedRun, *, persist_recording: bool = True, cost_scope: RunCostScope | None = None
+) -> AgentRunResult:
     """The loop: workspace, model loop, step events and (best effort) recording.
+
+    ``cost_scope`` records each model call in the cost ledger (#467); a run process,
+    which holds no database credential, passes none.
 
     Needs model access, the run's event stream and the sandbox, never source-control
     application credentials. The agent works in a per-run worktree of the resolved
@@ -585,6 +612,7 @@ def execute_run(run: PreparedRun, *, persist_recording: bool = True) -> AgentRun
             token_budget=_run_token_budget(),
             on_step=events.on_step if events is not None else None,
             genai_spans=True,
+            cost_scope=cost_scope,
         )
         with agent_span(run_id=run.run_id, workspace_id=run.workspace_id):
             result = run_objective(runner, parsed)
@@ -597,6 +625,22 @@ def execute_run(run: PreparedRun, *, persist_recording: bool = True) -> AgentRun
     if persist_recording:
         _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
     return result
+
+
+def _run_cost_scope(run: PreparedRun) -> RunCostScope:
+    """The ledger keys of a persisted run's model calls, through the process meter (#467)."""
+    task = None
+    if run.objective.task_id is not None:
+        with create_session_factory()() as session:
+            task = session.get(Task, run.objective.task_id)
+    return RunCostScope(
+        process_usage_meter(),
+        workspace_id=run.workspace_id,
+        agent_run_id=run.run_id,
+        # Keys only a row that exists: the ledger's foreign keys refuse any other.
+        task_id=task.id if task is not None else None,
+        project_id=task.project_id if task is not None else None,
+    )
 
 
 def close_out_run(
