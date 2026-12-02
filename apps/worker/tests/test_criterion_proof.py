@@ -41,6 +41,7 @@ from scf_db.models import (
 from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
 from scf_worker import temporal_main
+from scf_worker.agent_runner import with_tests_command
 from scf_worker.criterion_proof import prove_criteria, single_test_command
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import _failing_checks, run_checks_service
@@ -470,6 +471,21 @@ async def test_a_task_with_no_criteria_runs_no_proof(
 # --------------------------------------------------------------------------- #
 # Criterion 2: the builder is asked for the map and its finish carries it      #
 # --------------------------------------------------------------------------- #
+
+
+def test_the_builder_is_told_the_command_its_test_ids_are_appended_to(tmp_path: Path) -> None:
+    """Without it the builder guesses the id form: pytest ids for a unittest repo fail."""
+    work = _work(tmp_path, policy='repo_id: app\ntests_command: "python -m unittest"\n')
+    criteria = [AcceptanceCriterion(id="AC-1", text="ok")]
+    objective = AgentObjective(
+        objective="health", acceptance_criteria=criteria, context={"repo_path": str(work)}
+    )
+
+    told = with_tests_command(objective)
+
+    assert told.context["tests_command"] == "python -m unittest"
+    assert "`python -m unittest <test>`" in build_system_prompt(told, context=told.context)
+    assert "tests_command" not in with_tests_command(AgentObjective(objective="x")).context
 
 
 def test_the_builder_is_asked_for_the_map_and_its_finish_report_carries_it() -> None:
