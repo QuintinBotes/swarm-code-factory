@@ -12,8 +12,8 @@ Adds nullable columns and one index:
 Idempotent like 0055: ``upgrade`` adds a column only when it is missing (a fresh
 chain's metadata-driven 0002 already has them); ``downgrade`` drops only those present.
 
-Revision ID: 0060_pm_reprocess_and_poll
-Revises: 0057_task_spec_id_mirror
+Revision ID: 0059_pm_reprocess_and_poll
+Revises: 0058_pm_provider_boards
 Create Date: 2026-12-02
 """
 
@@ -27,8 +27,8 @@ from alembic import op
 from scf_db.base import json_type
 
 # revision identifiers, used by Alembic.
-revision: str = "0060_pm_reprocess_and_poll"
-down_revision: str | None = "0057_task_spec_id_mirror"
+revision: str = "0059_pm_reprocess_and_poll"
+down_revision: str | None = "0058_pm_provider_boards"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
