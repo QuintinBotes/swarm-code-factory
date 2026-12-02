@@ -1,7 +1,7 @@
 """External PM-adapter router (F18), mounted at ``/integrations/pm``.
 
-Connection management (admin), health probe, link listing (members), and the two
-signature/secret-verified webhook intake routes (no bearer). All queries are
+Connection management (admin), health probe, link listing (members), and the
+signature/secret-verified webhook intake route, one path per provider (no bearer). All queries are
 workspace-scoped (cross-workspace ids -> 404, no existence leak).
 
 An accepted webhook now completes the inbound loop: the service persists the
@@ -38,7 +38,7 @@ from scf_api.services.pm_service import (
     PMConnectionNotFound,
     PMConnectionService,
 )
-from scf_contracts.pm import PMConnectionConfig
+from scf_contracts.pm import PMConnectionConfig, PMProvider
 from scf_db.models.enums import PMSyncState
 from scf_db.models.pm import PMConnection
 
@@ -190,44 +190,38 @@ def list_links(
 # --------------------------------------------------------------------------- #
 
 
-# Headers that carry a webhook's authenticity proof. An inbound request lacking
-# all of them is rejected up-front (cheap, no DB) as unsigned — both correct
+# The header that carries each provider's webhook authenticity proof. A delivery
+# lacking it is rejected up-front (cheap, no DB) as unsigned: both correct
 # security behaviour and what keeps a bare/unsigned probe from reaching storage.
-_SIGNATURE_HEADERS = ("linear-signature", "x-forge-pm-secret", "x-hub-signature-256")
+# ``generic`` is absent: its signature scheme lives in a per-connection config.
+_SIGNATURE_HEADERS: dict[PMProvider, str] = {
+    PMProvider.jira: "x-forge-pm-secret",
+    PMProvider.linear: "linear-signature",
+    PMProvider.asana: "x-hook-signature",
+    PMProvider.monday: "x-forge-pm-secret",
+    PMProvider.github_projects: "x-hub-signature-256",
+    PMProvider.github_issues: "x-hub-signature-256",
+    PMProvider.clickup: "x-signature",
+    PMProvider.trello: "x-trello-webhook",
+    PMProvider.gitlab: "x-gitlab-token",
+}
 
 
-async def _intake(
-    connection_id: uuid.UUID, request: Request, service: PMConnectionService
+@router.post("/webhooks/{provider}/{connection_id}")
+async def webhook(
+    provider: PMProvider, connection_id: uuid.UUID, request: Request, service: PMServiceDep
 ) -> Response:
-    headers = {k.lower(): v for k, v in request.headers.items()}
-    if not any(headers.get(h) for h in _SIGNATURE_HEADERS):
+    header = _SIGNATURE_HEADERS.get(provider)
+    if header is None:
+        raise HTTPException(status_code=404, detail="no webhook intake for this provider")
+    if not request.headers.get(header):
         raise HTTPException(status_code=401, detail="missing webhook signature")
     connection = service.get_connection_any_workspace(connection_id)
-    if connection is None:
+    if connection is None or connection.provider.value != provider.value:
         raise HTTPException(status_code=404, detail="connection not found")
     body = await request.body()
+    headers = {k.lower(): v for k, v in request.headers.items()}
     code, _event = service.receive_webhook(connection, body, headers)
     if code == 401:
         raise HTTPException(status_code=401, detail="invalid signature")
     return Response(status_code=202)
-
-
-@router.post("/webhooks/jira/{connection_id}")
-async def jira_webhook(
-    connection_id: uuid.UUID, request: Request, service: PMServiceDep
-) -> Response:
-    return await _intake(connection_id, request, service)
-
-
-@router.post("/webhooks/linear/{connection_id}")
-async def linear_webhook(
-    connection_id: uuid.UUID, request: Request, service: PMServiceDep
-) -> Response:
-    return await _intake(connection_id, request, service)
-
-
-@router.post("/webhooks/github_issues/{connection_id}")
-async def github_issues_webhook(
-    connection_id: uuid.UUID, request: Request, service: PMServiceDep
-) -> Response:
-    return await _intake(connection_id, request, service)
