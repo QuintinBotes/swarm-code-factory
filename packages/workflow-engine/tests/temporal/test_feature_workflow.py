@@ -393,6 +393,30 @@ async def test_a_change_no_reviewer_can_judge_pauses_for_a_person_without_a_pr(
     assert opened == []
 
 
+async def test_a_change_that_weakened_tests_waits_for_a_person_without_a_retry(
+    harness: Any,
+) -> None:
+    """#390 criterion 2: a failed ``test_integrity`` check with ``tests_weakened`` pauses
+    the run for a person; the builder is not sent back to try again."""
+    calls: list[RunChecksInput] = []
+    reason = "tests_weakened: tests/test_math.py"
+
+    def weakened(inp: RunChecksInput) -> ChecksResult:
+        calls.append(inp)
+        return ChecksResult(results={"tests": True, "test_integrity": False}, pause_reason=reason)
+
+    h = harness(run_checks_fn=weakened)
+    async with h.worker():
+        run = await h.start()
+        await h.wait_awaiting(run, {"spec_approved_by_human"})
+        await h.engine.atransition(run.id, "spec_approved_by_human")
+        result = await h.handle(run).result()
+
+    assert result.final_state == WorkflowState.NEEDS_HUMAN_INPUT
+    assert result.failure_reason == reason
+    assert len(calls) == 1
+
+
 async def test_an_activity_that_refuses_records_the_run_failed_with_why(harness: Any) -> None:
     """#278: a non-retryable activity error still fails the execution, and the run
     records ``failed`` with the reason first, so the issue it came from hears it."""
