@@ -200,3 +200,17 @@ def test_requested_changes_render_as_bounded_data_apart_from_the_objective() -> 
     assert "y" * 4_001 not in prompt
     assert "On f18.py" in prompt and "On f19.py" not in prompt  # 20 comments at most
     assert "requested changes" not in build_system_prompt(objective)
+
+
+def test_the_diffs_to_read_first_come_before_the_rest_with_why() -> None:
+    """#390: the reviewer reads the modified tests first, told why in one line."""
+    objective = AgentObjective(objective="Review the change below.")
+    review = {
+        "read_first": [{"why": "These are tests.", "diff": "+++ b/tests/test_a.py"}],
+        "diff": "+++ b/app/a.py",
+    }
+    prompt = build_system_prompt(objective, context={"review": review})
+
+    assert prompt.index("Read these first. These are tests.\n+++ b/tests/test_a.py") < (
+        prompt.index("The rest of the diff:\n+++ b/app/a.py")
+    )
