@@ -16,7 +16,7 @@ from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_board.exceptions import ActiveSprintExistsError
-from scf_board.sprint_service import SprintService
+from scf_board.sprint_service import SprintNotFound, SprintService
 from scf_contracts.automation import (
     AutomationEntityType,
     AutomationTriggerEnvelope,
@@ -668,3 +668,36 @@ def test_goal_alignment_flags_unrelated_tasks(sf: sessionmaker[Session]) -> None
     assert result.total_count == 2
     assert result.aligned_count == 1
     assert str(unrelated.id) in result.unaligned_task_ids
+
+
+def test_scale_and_capacity_refuse_another_workspaces_records_as_none(
+    sf: sessionmaker[Session],
+) -> None:
+    """PT-13 (#338): another workspace's project or person answers as one of nothing."""
+    other_ws, their_project, their_user = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    with sf() as session:
+        session.add(Workspace(id=other_ws, name="Other", slug="other"))
+        session.flush()
+        session.add(Project(id=their_project, workspace_id=other_ws, name="O", key="O"))
+        session.add(User(id=their_user, workspace_id=other_ws, email="o@other.test"))
+        sid = _make_sprint(session).id
+        session.commit()
+    svc = SprintService(sf)
+
+    def refused(write, ref: uuid.UUID) -> str:
+        with pytest.raises(SprintNotFound) as exc:
+            write(ref)
+        return str(exc.value).replace(str(ref), "<id>")
+
+    def scale(ref: uuid.UUID) -> object:
+        return svc.create_estimation_scale(workspace_id=WS, project_id=ref, name="s")
+
+    def capacity(ref: uuid.UUID) -> object:
+        return svc.set_member_capacity(
+            workspace_id=WS, sprint_id=sid, member_id=ref, capacity_points=3.0
+        )
+
+    assert refused(scale, their_project) == refused(scale, uuid.uuid4())
+    assert refused(capacity, their_user) == refused(capacity, uuid.uuid4())
+    assert svc.list_estimation_scales(workspace_id=WS, project_id=their_project) == []
+    assert svc.capacity_report(workspace_id=WS, sprint_id=sid) == []

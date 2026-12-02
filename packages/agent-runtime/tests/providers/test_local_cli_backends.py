@@ -25,6 +25,31 @@ def test_claude_argv_disables_tools_and_prints():
     assert "--dangerously-skip-permissions" not in argv
 
 
+def test_claude_argv_is_pinned_and_never_uses_plan_mode():
+    """#432: plan mode makes the CLI tell the model not to make changes, which
+    it then applied to the write tools SCF asks it to propose. ``dontAsk``
+    still refuses every tool not pre-approved (none are), with no such text.
+    """
+    argv = backend_for(CliName.claude).argv(system="S", user="U", schema_path=None)
+    assert argv == [
+        "claude",
+        "--print",
+        "--output-format",
+        "json",
+        "--allowedTools",
+        "",
+        "--disallowedTools",
+        "Bash,Edit,Write,Read,Glob,Grep,NotebookEdit,WebFetch,WebSearch,Task,TodoWrite",
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--append-system-prompt",
+        "S",
+    ]
+    assert "plan" not in argv
+
+
 #: claude's --allowedTools/--disallowedTools are documented as variadic
 #: (`<tools...>`): each greedily consumes every following bare argv token as
 #: another tool name, right up to the next `--`-prefixed flag. Verified live
