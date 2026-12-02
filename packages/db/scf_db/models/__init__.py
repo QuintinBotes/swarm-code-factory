@@ -14,6 +14,7 @@ from scf_db.models.attestation_key import AttestationSigningKey
 from scf_db.models.audit import AuditChainHead, AuditLog, AuditLogImmutableError
 from scf_db.models.automation import AutomationExecution, AutomationRule, HeldAutomationAction
 from scf_db.models.benchmark import BenchmarkSubmission, BenchmarkSuite, SelfEvalBaseline
+from scf_db.models.change_audit import ChangeAudit
 from scf_db.models.connections import MCPConnection, RepositoryConnection
 from scf_db.models.cost import CostEvent, ModelPrice
 from scf_db.models.deployment import (
@@ -236,6 +237,7 @@ __all__ = [
     "Budget",
     "BudgetPeriod",
     "BudgetScope",
+    "ChangeAudit",
     "ChangeOutcome",
     "ChunkType",
     "Constitution",

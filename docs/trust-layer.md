@@ -437,6 +437,24 @@ the builder's objective.
     `held_out` as the verdict and the counts `defined`, `passed` and `failed`,
     never a scenario id or title.
 
+### Audit sampling: how often each gate is wrong (#403)
+
+When a governed run's `pr` gate opens, the run may be selected for a person's
+audit. It is selected when a hash of its id falls under the workspace's
+`audit_sample_rate` (0 to 1, default 0.1, set with `PUT /change-audits/settings`
+by an admin), and always when a shadow-mode risk gate disagreed with what it let
+through (#194). The selection is stored only in `change_audit`, with each gate's
+outcome at that moment (`criterion_proof`, `criterion_audit`,
+`independent_review`, `red_team`, `held_out_scenarios`: passed last, failed
+before). No agent sees it. A person with write access lists the selected changes
+(`GET /change-audits`) and records one verdict per criterion (`met`, `not_met`,
+`cannot_tell`), whether they would accept the change, and a note
+(`PUT /change-audits/{id}`). `GET /change-audits/report?since&until` returns, per
+gate, the audited changes, the false accepts (the gate passed, the person found a
+criterion `not_met` or would not accept) and the false rejects (the gate failed
+earlier on the run, and the person accepted). It never names the auditor.
+`failed_outcomes` stays `unmeasured` until #228 records outcome verdicts.
+
 ---
 
 ## Attested Changesets
