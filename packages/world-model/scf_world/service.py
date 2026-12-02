@@ -1352,6 +1352,12 @@ class WorldModelService:
             raise NotFoundError(f"no proposal {proposal_id}")
         return proposal
 
+    def add_proposal_evidence(
+        self, workspace_id: uuid.UUID, proposal_id: uuid.UUID, ref: str
+    ) -> ProposalData:
+        """Record one more source (such as a run) for an open proposal, once."""
+        return self._repo.add_proposal_evidence(workspace_id, proposal_id, ref, now=self._now())
+
     def decide_proposal(
         self,
         workspace_id: uuid.UUID,
