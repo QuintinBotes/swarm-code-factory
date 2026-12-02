@@ -42,6 +42,7 @@ API="https://localhost:${CADDY_HTTPS_PORT}/api"
 SCRATCH="$(mktemp -d)"
 WORK="$SCRATCH/checkout"
 STATE="$SCRATCH/seed.json"
+CA="$SCRATCH/edge-ca.crt"
 START=$(date +%s)
 
 dc() { docker compose -f deploy/docker-compose.yml "$@"; }
@@ -70,9 +71,10 @@ bring_up() {
   dc up -d --wait
 }
 
-wait_edge() {
+wait_edge() { # also fetches this stack's Caddy root, so every call verifies TLS
   local deadline=$(( $(date +%s) + 180 ))
-  until curl -fsSk "$API/health" >/dev/null 2>&1; do
+  until dc cp caddy:/data/caddy/pki/authorities/local/root.crt "$CA" >/dev/null 2>&1 &&
+    curl -fsS --cacert "$CA" "$API/health" >/dev/null 2>&1; do
     (( $(date +%s) < deadline )) || { echo "edge $API/health never answered" >&2; return 1; }
     sleep 3
   done
@@ -95,7 +97,7 @@ echo "== 2/6 seed through the API =="
 ADMIN_KEY="$(dc exec -T -e FORGE_SEED_ADMIN_KEY=1 api python -m scf_api.scripts.seed |
   sed -n '/Admin API key/{n;n;p;}' | tr -d '[:space:]')"
 [[ -n "$ADMIN_KEY" ]] || { echo "seed printed no admin key" >&2; exit 1; }
-"${SEED[@]}" seed --base-url "$API" --token "$ADMIN_KEY" --state "$STATE" --insecure
+"${SEED[@]}" seed --base-url "$API" --token "$ADMIN_KEY" --state "$STATE" --cacert "$CA"
 
 echo "== 3/6 upgrade.md: before you start =="
 deploy/scripts/backup.sh ./backups
@@ -110,7 +112,7 @@ export FORGE_VERSION=upgrade-to
 dc build
 dc run --rm api alembic -c packages/db/alembic.ini upgrade head
 echo "-- the old app, still serving, reads the data on the new schema"
-"${SEED[@]}" verify --base-url "$API" --token "$ADMIN_KEY" --state "$STATE" --insecure
+"${SEED[@]}" verify --base-url "$API" --token "$ADMIN_KEY" --state "$STATE" --cacert "$CA"
 dc up -d --remove-orphans
 dc up -d --wait
 wait_edge
@@ -119,7 +121,7 @@ echo "== 5/6 upgrade.md: verify after upgrading =="
 current="$(revisions current)" heads="$(revisions heads)"
 echo "alembic current: ${current} heads: ${heads}"
 [[ -n "$heads" && "$current" == "$heads" ]] || { echo "alembic current != heads" >&2; exit 1; }
-"${SEED[@]}" verify --base-url "$API" --token "$ADMIN_KEY" --state "$STATE" --insecure
+"${SEED[@]}" verify --base-url "$API" --token "$ADMIN_KEY" --state "$STATE" --cacert "$CA"
 
 echo "== 6/6 restore.md: pre-upgrade backup into a fresh stack, same key =="
 dc down -v --remove-orphans
@@ -130,6 +132,6 @@ dc up -d
 dc exec -T api alembic -c packages/db/alembic.ini upgrade head
 dc up -d --wait
 wait_edge
-"${SEED[@]}" verify --base-url "$API" --token "$ADMIN_KEY" --state "$STATE" --insecure
+"${SEED[@]}" verify --base-url "$API" --token "$ADMIN_KEY" --state "$STATE" --cacert "$CA"
 
 RESULT="PASS"

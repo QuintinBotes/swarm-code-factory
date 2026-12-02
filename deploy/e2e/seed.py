@@ -34,10 +34,10 @@ from typing import Any
 Call = Callable[..., Any]
 
 
-def make_call(base_url: str, token: str, *, insecure: bool = False) -> Call:
+def make_call(base_url: str, token: str, *, cafile: str | None = None) -> Call:
     """Return ``call(method, path, body=None, token=None)`` that raises on a non-2xx."""
-    # The compose edge serves https://localhost from Caddy's internal CA.
-    ctx = ssl._create_unverified_context() if insecure else None
+    # The compose edge serves https://localhost from Caddy's internal CA: trust that root.
+    ctx = ssl.create_default_context(cafile=cafile)
 
     def call(method: str, path: str, body: Any = None, token_: str | None = None) -> Any:
         req = urllib.request.Request(
@@ -162,9 +162,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url", required=True, help="API root, e.g. https://localhost/api")
     parser.add_argument("--token", required=True, help="an admin API key")
     parser.add_argument("--state", required=True, type=Path)
-    parser.add_argument("--insecure", action="store_true", help="skip TLS verification")
+    parser.add_argument("--cacert", help="CA bundle for the edge (Caddy's local root)")
     args = parser.parse_args(argv)
-    call = make_call(args.base_url, args.token, insecure=args.insecure)
+    call = make_call(args.base_url, args.token, cafile=args.cacert)
 
     if args.command == "seed":
         args.state.write_text(json.dumps(seed(call), indent=2))
