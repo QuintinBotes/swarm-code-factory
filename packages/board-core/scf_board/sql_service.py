@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, select
 
-from scf_board.exceptions import EntityNotFoundError, NoProjectError
+from scf_board.exceptions import EntityNotFoundError, NoProjectError, TaskIdTakenError
 from scf_board.graph import has_cycle, would_create_cycle
 from scf_board.service import (
     _epic_matches,
@@ -392,6 +392,35 @@ class SqlAlchemyBoardService:
     def get_task(self, task_id: uuid.UUID) -> TaskDTO:
         with self._sf() as session:
             return self._task_to_dto(session, self._get(session, Task, task_id, "task"))
+
+    def ensure_task(self, data: TaskDTO) -> TaskDTO:
+        """Store ``data`` under its own id and key unless that id is already on the board.
+
+        An existing task is returned unchanged, so a person's edits survive (#449).
+        Another workspace's task under the same id is never touched.
+        """
+        if data.id is None or data.key is None:
+            raise ValueError("ensure_task needs the task's id and key")
+        with self._sf() as session:
+            row = session.get(Task, data.id)
+            if row is not None:
+                if row.workspace_id != self._ws:
+                    raise TaskIdTakenError(data.id)
+                return self._task_to_dto(session, row)
+            now = _now()
+            row = Task(
+                id=data.id,
+                workspace_id=self._ws,
+                key=data.key,
+                created_at=now,
+                updated_at=now,
+            )
+            self._apply_task_fields(row, data, session)
+            session.add(row)
+            session.flush()
+            self._set_edges(session, data.id, data.depends_on)
+            session.commit()
+            return self._task_to_dto(session, row)
 
     def update_task(self, task_id: uuid.UUID, data: TaskDTO) -> TaskDTO:
         with self._sf() as session:

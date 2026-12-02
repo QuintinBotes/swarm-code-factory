@@ -366,3 +366,22 @@ def test_list_epics_filter_by_project(svc: InMemoryBoardService) -> None:
     svc.create_epic(EpicDTO(title="a", project_id=PROJECT_A))
     svc.create_epic(EpicDTO(title="b", project_id=PROJECT_B))
     assert len(svc.list_epics(BoardFilter(project_id=PROJECT_A))) == 1
+
+
+# --------------------------------------------------------------------------- #
+# ensure_task (spec-generated tasks, #449)                                     #
+# --------------------------------------------------------------------------- #
+
+
+def test_ensure_task_keeps_the_given_id_and_key_and_leaves_an_existing_task_alone(
+    svc: InMemoryBoardService,
+) -> None:
+    task_id = uuid.uuid4()
+    placed = svc.ensure_task(TaskDTO(id=task_id, key="SPEC-1-T1", title="Generated"))
+    assert (placed.id, placed.key) == (task_id, "SPEC-1-T1")
+    svc.update_task(task_id, placed.model_copy(update={"title": "Edited"}))
+
+    again = svc.ensure_task(TaskDTO(id=task_id, key="SPEC-1-T1", title="Generated"))
+
+    assert again.title == "Edited"
+    assert len(svc.list_tasks()) == 1
