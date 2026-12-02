@@ -85,7 +85,7 @@ REDIS_PORT: "6379"
 {{- else }}
 {{- $r := .Values.externalRedis }}
 REDIS_PORT: {{ $r.port | quote }}
-# External Redis (#405): forge inserts FORGE_REDIS_PASSWORD, escaped. Celery
+# External Redis (#405): SCF inserts FORGE_REDIS_PASSWORD, escaped. Celery
 # refuses a rediss:// URL without ssl_cert_reqs. The operator Secret's URL wins.
 FORGE_REDIS_URL: {{ ternary (printf "rediss://%s:%v/0?ssl_cert_reqs=required" $r.host $r.port) (printf "redis://%s:%v/0" $r.host $r.port) $r.tls.enabled | quote }}
 {{- end }}

@@ -1,4 +1,4 @@
-"""forge reaches a TLS-only Postgres with only the Helm chart's environment (#405).
+"""SCF reaches a TLS-only Postgres with only the Helm chart's environment (#405).
 
 The chart gives every Postgres client a URL without the password, ``PGPASSWORD``
 by secretKeyRef, ``PGSSLMODE`` and ``PGSSLROOTCERT``; libpq, under psycopg, reads

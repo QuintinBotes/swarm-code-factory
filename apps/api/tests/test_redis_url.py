@@ -1,4 +1,4 @@
-"""The Redis URL forge builds from the chart's parts (#405).
+"""The Redis URL SCF builds from the chart's parts (#405).
 
 The chart gives ``FORGE_REDIS_URL`` without credentials and ``FORGE_REDIS_PASSWORD``
 from the operator's secret. A generated password may hold any URL-reserved

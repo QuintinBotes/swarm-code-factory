@@ -153,7 +153,7 @@ env:
 {{/*
 The external datastores' passwords (#405), by secretKeyRef so the operator's
 secret manager fills them and no URL carries them: PGPASSWORD (libpq reads it)
-and FORGE_REDIS_PASSWORD (forge escapes it into the Redis URL). Optional, so an
+and FORGE_REDIS_PASSWORD (SCF escapes it into the Redis URL). Optional, so an
 operator Secret that still carries full URLs, which win, keeps working.
 */}}
 {{- define "swarm-code-factory.datastoreEnv" -}}

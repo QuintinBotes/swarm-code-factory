@@ -105,7 +105,7 @@ digest. No bundled stateful pods are rendered; the only claim is the spec store.
 
 ## Managed datastores
 
-forge works with any managed or self-run Postgres 16+ and Redis 7+: RDS or Aurora,
+SCF works with any managed or self-run Postgres 16+ and Redis 7+: RDS or Aurora,
 Cloud SQL, Azure Database for PostgreSQL, ElastiCache, Memorystore, Azure Cache
 for Redis. You give the chart host names and a Secret that holds the passwords.
 You do not write connection URLs.
@@ -120,7 +120,7 @@ environment. With `redis.enabled=false`, the ConfigMap holds
 `FORGE_REDIS_URL=redis://<host>:<port>/0`. With `externalRedis.tls.enabled` it is
 `rediss://<host>:<port>/0?ssl_cert_reqs=required`, because Celery refuses
 `rediss://` without that parameter. The same pods read `FORGE_REDIS_PASSWORD` from
-`externalRedis.existingSecret` under `externalRedis.passwordKey`, and forge
+`externalRedis.existingSecret` under `externalRedis.passwordKey`, and SCF
 percent-encodes it into the URL. A generated password can therefore contain
 `@ / : #` or any other character. When `existingSecret` is empty, the chart's own
 Secret is used.
@@ -143,11 +143,11 @@ are `optional`, so a Secret without them still starts the pods.
 
 **Postgres extension and privileges.** The migrations run
 `CREATE EXTENSION IF NOT EXISTS vector`, then create tables, types and indexes in
-`public`. Before the first install, create the extension once in the forge database
+`public`. Before the first install, create the extension once in the `forge` database
 as the provider's admin role (`rds_superuser` on RDS and Aurora,
 `cloudsqlsuperuser` on Cloud SQL, the server admin on Azure, where you must first
 add `VECTOR` to the `azure.extensions` server parameter). After that, the
-migration's statement does nothing. The forge user should own the database, or at
+migration's statement does nothing. The `forge` user should own the database, or at
 least hold `CREATE` on it and on schema `public`:
 
 ```sql
@@ -168,7 +168,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 `require` encrypts the connection but does not check who the server is. Use
 `verify-ca` or `verify-full` when you can provide the CA.
 
-**Secret keys forge reads.** The operator Secret (`secrets.existingSecret`) holds:
+**Secret keys SCF reads.** The operator Secret (`secrets.existingSecret`) holds:
 `FORGE_SECRET_KEY`, `AUTH_SECRET`, `FORGE_VAULT_KEYS`, `API_KEY_PEPPER` and
 `INTERNAL_SERVICE_TOKEN` (boot-critical); `TEMPORAL_CODEC_KEY` (with
 `temporal.enabled`); `POSTGRES_PASSWORD` and `REDIS_PASSWORD` (or whatever
