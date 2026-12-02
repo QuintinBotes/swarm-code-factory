@@ -1,4 +1,4 @@
-"""Migration 0057: ``change_outcome.merge_commit_sha`` (#335)."""
+"""Migration 0058: ``change_outcome.merge_commit_sha`` (#335)."""
 
 from __future__ import annotations
 
@@ -25,12 +25,12 @@ def test_migration_0057_adds_and_drops_the_merge_commit(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
 
-    command.upgrade(cfg, "0057_change_outcome_merge_commit")
+    command.upgrade(cfg, "0058_change_outcome_merge_commit")
     assert "merge_commit_sha" in _columns(url)
 
-    command.downgrade(cfg, "0056_held_automation_action")
+    command.downgrade(cfg, "0057_task_spec_id_mirror")
     assert "merge_commit_sha" not in _columns(url)
     assert "outcome" in _columns(url)  # the table itself stays
 
-    command.upgrade(cfg, "0057_change_outcome_merge_commit")
+    command.upgrade(cfg, "0058_change_outcome_merge_commit")
     assert "merge_commit_sha" in _columns(url)
