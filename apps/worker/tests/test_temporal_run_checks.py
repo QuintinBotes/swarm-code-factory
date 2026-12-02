@@ -8,6 +8,7 @@ bare mirror and the worktree sandbox (tests only). The agent run is seeded as
 from __future__ import annotations
 
 import functools
+import hashlib
 import subprocess
 import uuid
 from collections.abc import Iterator
@@ -22,6 +23,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
+from scf_contracts import Policy
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
 from scf_db.models import (
@@ -38,7 +40,7 @@ from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
 from scf_worker import temporal_main
 from scf_worker.temporal_main import build_activities
-from scf_worker.temporal_services import _failing_checks, run_checks_service
+from scf_worker.temporal_services import _failing_checks, _sandbox_facts, run_checks_service
 from scf_workflow.temporal.payloads import ChecksResult, NotifyInput, RunChecksInput
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000a7")
@@ -332,6 +334,49 @@ async def test_each_check_is_recorded_on_the_run_and_a_retry_replaces_it(
     assert set(by_id) == {"marker", "lint", *GATES}
     assert (by_id["marker"]["exit_code"], by_id["marker"]["passed"]) == (0, True)
     assert by_id["marker"]["started_at"] and by_id["marker"]["duration_ms"] >= 0
+
+
+async def test_each_check_names_its_source_and_what_it_ran(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """#394 criteria 1 and 2: a check SCF ran is a ``gate`` entry with the sha256 of its
+    command, the sandbox tier and no image digest on the worktree tier; the attempt keeps
+    the commit. A gate on the diff hashes its rules and names no sandbox."""
+    _, mirror = repo
+    head = _git(mirror, "rev-parse", BRANCH)
+    run_id = _seed(factory, head)
+
+    await _checks(factory, run_id)
+
+    [attempt] = _recorded(factory, run_id)
+    by_id = {c["id"]: c for c in attempt["checks"]}
+    assert attempt["head_commit"] == head
+    assert by_id["marker"]["source"] == "gate"
+    assert by_id["marker"]["command_sha256"] == hashlib.sha256(b"test -f MARKER").hexdigest()
+    assert by_id["lint"]["command_sha256"] == hashlib.sha256(b"true").hexdigest()
+    assert (by_id["marker"]["sandbox_tier"], by_id["marker"]["image_digest"]) == ("worktree", None)
+    for gate in GATES:
+        assert by_id[gate]["source"] == "gate" and len(by_id[gate]["command_sha256"]) == 64
+        assert "sandbox_tier" not in by_id[gate]
+
+
+def test_a_container_tier_records_its_image_digest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#394 criterion 2: the digest of a digest-pinned image; none for a tag."""
+    pinned = "ghcr.io/acme/sandbox-python@sha256:" + "ab" * 32
+    monkeypatch.setenv("FORGE_SANDBOX_KIND", "container")
+    monkeypatch.setenv("FORGE_SANDBOX_IMAGE_PYTHON", pinned)
+    policy = Policy(repo_id="app", commands={"tests": "pytest"})
+
+    facts = _sandbox_facts(tmp_path, policy, run_id=uuid.uuid4(), workspace_id=WS)
+
+    assert facts == {"sandbox_tier": "container", "image_digest": "sha256:" + "ab" * 32}
+    monkeypatch.setenv("FORGE_SANDBOX_IMAGE_PYTHON", "ghcr.io/acme/sandbox-python:1.0")
+    assert (
+        _sandbox_facts(tmp_path, policy, run_id=uuid.uuid4(), workspace_id=WS)["image_digest"]
+        is None
+    )
 
 
 async def test_a_checks_output_is_kept_as_a_redacted_tail(
@@ -755,6 +800,13 @@ async def test_a_reviewed_change_is_attacked_on_its_head_commit_before_its_pull_
     assert (scan.adversary_model, scan.coder_model) == (ADVERSARY, "claude-opus-5-5")
     assert scan.evidence["truncated"] is False
     assert _worktrees(mirror) == 1, "the adversary's worktree is removed"
+    # #394 criterion 1: a verdict a model gave is a ``model`` entry, not a gate.
+    sources = {c["id"]: c["source"] for c in _recorded(factory, run_id)[-1]["checks"]}
+    assert (sources["red_team"], sources["independent_review"], sources["marker"]) == (
+        "model",
+        "model",
+        "gate",
+    )
     assert "test_attack.py" not in _git(mirror, "ls-tree", "-r", "--name-only", BRANCH)
 
 
