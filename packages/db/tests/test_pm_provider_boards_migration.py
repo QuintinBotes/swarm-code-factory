@@ -27,7 +27,7 @@ def _uniques(url: str) -> set[str | None]:
         engine.dispose()
 
 
-def test_migration_0057_drops_and_restores_the_project_provider_key(tmp_path: Path) -> None:
+def test_migration_0058_drops_and_restores_the_project_provider_key(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
