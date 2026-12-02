@@ -15,7 +15,7 @@ SCRIPT = ROOT / "scripts" / "dev.sh"
 
 FAKE_DOCKER = """#!/usr/bin/env bash
 case "$*" in
-  *" logs "*) echo "forge_admin_abcdefghijklmnopqrstuvwxyz" ;;
+  *" logs "*) echo "forge_pat_abcdefghijklmnopqrstuvwxyz" ;;
 esac
 exit 0
 """
