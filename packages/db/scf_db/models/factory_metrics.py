@@ -59,6 +59,9 @@ class ChangeOutcome(WorkspaceScopedModel):
     #: The full hash of the commit the merge put on the base branch, which a deploy
     #: names: a squash merge's hash is not the classified head's (#335).
     merge_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: When the change's first commit was authored, from the run that made it (#227).
+    #: Recorded with a landing; ``None`` when the run did not report it.
+    first_commit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class RunIntervention(WorkspaceScopedModel):
