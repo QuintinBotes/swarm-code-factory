@@ -48,7 +48,7 @@ specs:
 # --- Workload identity: the Kubernetes service account impersonates this one.
 serviceAccount:
   annotations:
-    iam.gke.io/gcp-service-account: forge@my-project.iam.gserviceaccount.com
+    iam.gke.io/gcp-service-account: scf@my-project.iam.gserviceaccount.com
 
 # --- Managed datastores (credentials stay in secrets.existingSecret).
 externalDatabase:
