@@ -159,6 +159,7 @@ from scf_db.models.runs import (
 )
 from scf_db.models.sandbox import SandboxInstance
 from scf_db.models.secret import Secret
+from scf_db.models.slack_digest import SlackDigestDelivery, SlackDigestSetting
 from scf_db.models.spec_version import SpecVersion
 from scf_db.models.sprint_velocity import (
     SprintBurndownSnapshot,
@@ -348,6 +349,8 @@ __all__ = [
     "SignInLink",
     "SkillProfile",
     "SkillProfileSnapshot",
+    "SlackDigestDelivery",
+    "SlackDigestSetting",
     "SpecDocument",
     "SpecStatus",
     "SpecVersion",

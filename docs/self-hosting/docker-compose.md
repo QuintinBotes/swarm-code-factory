@@ -100,6 +100,7 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Dispatch due scheduled (cron) automation rules | every minute | none |
 | Reap orphaned sandbox containers | 300s | `FORGE_SANDBOX_REAP_INTERVAL_SECONDS` |
 | Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
+| Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `FORGE_SLACK_DIGEST_INTERVAL_SECONDS` |
 | Purge expired role grants | 300s | `FORGE_AUTHZ_PURGE_INTERVAL_SECONDS` |
 | Revoke expired platform API keys | 900s | `FORGE_AUTH_PURGE_KEYS_INTERVAL_SECONDS` |
 | Evict expired SAML replay ids | 900s | `FORGE_SSO_REPLAY_CLEANUP_SECONDS` |
