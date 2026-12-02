@@ -12,8 +12,8 @@ the new shape, so ``upgrade`` changes only what differs. ``downgrade`` restores
 the unique key (it fails if a project already holds two boards of one
 provider, which the old schema cannot represent) and keeps the wider columns.
 
-Revision ID: 0057_pm_provider_boards
-Revises: 0056_held_automation_action
+Revision ID: 0058_pm_provider_boards
+Revises: 0057_task_spec_id_mirror
 Create Date: 2026-12-02
 """
 
@@ -25,8 +25,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0057_pm_provider_boards"
-down_revision: str | None = "0056_held_automation_action"
+revision: str = "0058_pm_provider_boards"
+down_revision: str | None = "0057_task_spec_id_mirror"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
