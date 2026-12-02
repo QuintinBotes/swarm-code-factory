@@ -999,13 +999,8 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
         "in the path gets the same 401, so B's admin is refused whatever it names; "
         "test_run_token.py refuses another workspace's run token alike for any run id",
     ),
-    **dict.fromkeys(
-        [
-            "POST /integrations/pm/webhooks/jira/{connection_id}",
-            "POST /integrations/pm/webhooks/linear/{connection_id}",
-            "POST /integrations/pm/webhooks/github_issues/{connection_id}",
-        ],
-        "Webhook (a non-goal of #189): authenticated by the connection's own shared secret",
+    "POST /integrations/pm/webhooks/{provider}/{connection_id}": (
+        "Webhook (a non-goal of #189): authenticated by the connection's own shared secret"
     ),
     **dict.fromkeys(
         [

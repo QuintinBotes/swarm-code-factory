@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from scf_api.settings import get_settings
+from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
 from scf_worker import agent_runner as agent_runner_module
 from scf_worker import multi_agent
@@ -25,6 +25,10 @@ REPO_OBJECTIVE: dict[str, Any] = {
 def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], None]]:
     def _set(name: str) -> None:
         monkeypatch.setenv("FORGE_ENVIRONMENT", name)
+        if name == "production":  # production refuses in-memory stores at load (#366)
+            for store in DURABLE_STORE_BACKENDS:
+                monkeypatch.setenv(f"FORGE_{store.upper()}", "db")
+            monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
         get_settings.cache_clear()
 
     yield _set
