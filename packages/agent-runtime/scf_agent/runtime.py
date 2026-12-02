@@ -20,7 +20,7 @@ from scf_agent.graph import END, CompiledGraph, StateGraph
 from scf_agent.policy_gate import ActionPolicyGate, PolicyGate
 from scf_agent.sandbox import SandboxError, WorktreeSandbox, load_agents_md
 from scf_agent.state import AgentState
-from scf_agent.tools import FINISH_TOOL, ToolRegistry
+from scf_agent.tools import FINISH_TOOL, FINISH_TOOL_SCHEMA, ToolRegistry
 from scf_contracts import (
     PROVIDER_FAILURE_STOP_REASONS,
     AgentObjective,
@@ -157,7 +157,7 @@ class AgentRunner:
             model=state.objective.model or "",
             system=state.system,
             messages=list(state.messages),
-            tools=self._tools.schemas(),
+            tools=[*self._tools.schemas(), FINISH_TOOL_SCHEMA],
         )
         response: ModelResponse = self._model.complete(request)
         # HARD-02: fold per-turn token usage and remember the real model id the
