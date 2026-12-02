@@ -1,173 +1,221 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SessionGate, SessionMenu } from "./session-gate";
 import { ScfApiClient } from "@/lib/api/client";
-import { API_TOKEN_STORAGE_KEY, writeApiToken } from "@/lib/api/session";
 
-/** A client whose transport is a stub, so no test touches the network. */
-function stubClient(fetchImpl: typeof fetch) {
-  return new ScfApiClient({ fetch: fetchImpl });
+type Route = { status: number; body?: unknown };
+
+/** A client whose transport answers by path, so no test touches the network. */
+function stubClient(routes: Record<string, Route>) {
+  const fetchImpl = vi.fn<typeof fetch>((input) => {
+    const path = new URL(String(input)).pathname;
+    const route = routes[path] ?? { status: 404 };
+    return Promise.resolve(
+      new Response(route.body === undefined ? null : JSON.stringify(route.body), {
+        status: route.status,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  });
+  return { client: new ScfApiClient({ baseUrl: "http://scf.test/api", fetch: fetchImpl }), fetchImpl };
 }
 
+const SIGNED_IN: Record<string, Route> = {
+  "/api/auth/me": { status: 200, body: { email: "ada@example.com", role: "admin" } },
+  "/api/auth/logout": { status: 204 },
+};
+const SIGNED_OUT: Record<string, Route> = {
+  "/api/auth/me": { status: 401, body: { detail: "not signed in" } },
+};
+
 function wrap(ui: ReactNode) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
 }
 
+function headersOf(call: Parameters<typeof fetch>) {
+  return (call[1]?.headers ?? {}) as Record<string, string>;
+}
+
+let setItem: ReturnType<typeof vi.spyOn>;
+
 beforeEach(() => {
-  window.sessionStorage.clear();
-  window.localStorage.clear();
+  window.history.replaceState(null, "", "/board?view=mine");
+  setItem = vi.spyOn(Storage.prototype, "setItem");
+});
+
+afterEach(() => {
+  // Criterion 3: no flow in this file may write a forge credential to browser storage.
+  for (const [key] of setItem.mock.calls) {
+    expect(key).not.toBe("forge.api.token");
+  }
+  setItem.mockRestore();
 });
 
 describe("SessionGate", () => {
-  it("names the missing credential instead of rendering an unresolvable view", async () => {
-    // The finding this closes: every list stayed a skeleton and the page never
-    // said the requests were 401ing.
+  it("shows the sign-in screen, with no API-key input, to a visitor without a session", async () => {
+    const { client } = stubClient(SIGNED_OUT);
     wrap(
-      <SessionGate>
+      <SessionGate client={client}>
         <p>board contents</p>
       </SessionGate>,
     );
 
-    expect(await screen.findByTestId("session-gate")).toBeInTheDocument();
+    expect(await screen.findByTestId("sign-in-screen")).toBeInTheDocument();
     expect(screen.queryByText("board contents")).not.toBeInTheDocument();
-    expect(screen.getByText(/Connect to this SCF instance/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Work email")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
   });
 
-  it("names the API URL it is trying to reach", async () => {
+  it("calls discovery and sends the browser to the login address with the current path as next", async () => {
+    const user = userEvent.setup();
+    const { client, fetchImpl } = stubClient({
+      ...SIGNED_OUT,
+      "/api/auth/saml/discover": {
+        status: 200,
+        body: { sso: true, redirect: "/auth/oidc/acme/login" },
+      },
+    });
+    const navigate = vi.fn();
     wrap(
-      <SessionGate>
+      <SessionGate client={client} navigate={navigate}>
         <p>board contents</p>
       </SessionGate>,
     );
 
-    const gate = await screen.findByTestId("session-gate");
-    expect(gate.textContent).toContain(new ScfApiClient().baseUrl);
+    await user.type(await screen.findByLabelText("Work email"), "ada@acme.com");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+    const target = new URL(navigate.mock.calls[0]![0] as string);
+    expect(`${target.origin}${target.pathname}`).toBe("http://scf.test/api/auth/oidc/acme/login");
+    expect(target.searchParams.get("next")).toBe("/board?view=mine");
+    const discover = fetchImpl.mock.calls.find(([url]) => String(url).endsWith("/discover"));
+    expect(JSON.parse(String(discover?.[1]?.body))).toEqual({ email: "ada@acme.com" });
   });
 
-  it("says so when the stored key has been revoked", async () => {
-    // Re-running the seed retires the previous bootstrap key, so a browser can
-    // easily be holding one the API no longer accepts. Showing empty lists
-    // behind a valid-looking session is the worst of both worlds.
-    writeApiToken("forge_system_revoked");
-    const fetchImpl = vi.fn<typeof fetch>(() =>
-      Promise.resolve(new Response("{}", { status: 401 })),
-    );
+  it("says when no identity provider exists, and that the first administrator uses a link from the server", async () => {
+    const user = userEvent.setup();
+    const { client } = stubClient({
+      ...SIGNED_OUT,
+      "/api/auth/saml/discover": { status: 200, body: { sso: false } },
+    });
+    const navigate = vi.fn();
     wrap(
-      <SessionGate client={stubClient(fetchImpl)}>
+      <SessionGate client={client} navigate={navigate}>
         <p>board contents</p>
       </SessionGate>,
     );
 
-    expect(await screen.findByText(/This API key was rejected/)).toBeInTheDocument();
-    expect(screen.queryByText("board contents")).not.toBeInTheDocument();
+    await user.type(await screen.findByLabelText("Work email"), "ada@nowhere.com");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+
+    const message = await screen.findByTestId("sign-in-no-provider");
+    expect(message).toHaveTextContent(/No identity provider/);
+    expect(message).toHaveTextContent(/single-use link printed by a command on the server/);
+    expect(screen.queryByTestId("sign-in-error")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
+    expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("renders the view once a credential exists", async () => {
-    writeApiToken("forge_system_abc");
-    const fetchImpl = vi.fn<typeof fetch>(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ role: "admin" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
-      ),
-    );
+  it("shows a distinct message when the sign-in callback returned an error", async () => {
+    window.history.replaceState(null, "", "/board?error=access_denied");
+    const { client } = stubClient(SIGNED_OUT);
     wrap(
-      <SessionGate client={stubClient(fetchImpl)}>
+      <SessionGate client={client}>
+        <p>board contents</p>
+      </SessionGate>,
+    );
+
+    expect(await screen.findByTestId("sign-in-error")).toHaveTextContent(
+      /Sign-in did not complete/,
+    );
+    expect(screen.queryByTestId("sign-in-no-provider")).not.toBeInTheDocument();
+  });
+
+  it("renders the app from the session cookie alone, with no Authorization header", async () => {
+    // Also the sign-in link's case: its redemption sets the same cookie.
+    const { client, fetchImpl } = stubClient(SIGNED_IN);
+    wrap(
+      <SessionGate client={client}>
         <p>board contents</p>
       </SessionGate>,
     );
 
     expect(await screen.findByText("board contents")).toBeInTheDocument();
-    expect(screen.queryByTestId("session-gate")).not.toBeInTheDocument();
+    for (const call of fetchImpl.mock.calls) {
+      expect(headersOf(call).Authorization).toBeUndefined();
+      expect(String(call[0])).not.toContain("token=");
+    }
+  });
+
+  it("returns to the sign-in screen when any request is answered 401", async () => {
+    const { client } = stubClient({ ...SIGNED_IN, "/api/board/tasks": { status: 401 } });
+    wrap(
+      <SessionGate client={client}>
+        <p>board contents</p>
+      </SessionGate>,
+    );
+    expect(await screen.findByText("board contents")).toBeInTheDocument();
+
+    await act(async () => {
+      await client.listTasks().catch(() => undefined);
+    });
+
+    expect(await screen.findByTestId("sign-in-screen")).toBeInTheDocument();
+    expect(screen.queryByText("board contents")).not.toBeInTheDocument();
+  });
+
+  it("names the API address when the API cannot be reached", async () => {
+    const client = new ScfApiClient({
+      baseUrl: "http://scf.test/api",
+      fetch: () => Promise.reject(new TypeError("fetch failed")),
+    });
+    wrap(
+      <SessionGate client={client}>
+        <p>board contents</p>
+      </SessionGate>,
+    );
+
+    expect(await screen.findByTestId("session-unreachable")).toHaveTextContent(
+      "http://scf.test/api",
+    );
   });
 });
 
 describe("SessionMenu", () => {
-  it("offers a way in when disconnected", async () => {
-    wrap(<SessionMenu />);
-    expect(await screen.findByTestId("connect-button")).toBeInTheDocument();
+  it("shows the signed-in identity and signs out through POST /auth/logout", async () => {
+    const user = userEvent.setup();
+    const { client, fetchImpl } = stubClient(SIGNED_IN);
+    wrap(
+      <>
+        <SessionMenu client={client} />
+        <SessionGate client={client}>
+          <p>board contents</p>
+        </SessionGate>
+      </>,
+    );
+
+    expect(await screen.findByTestId("session-menu")).toHaveTextContent("ada@example.com");
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+
+    expect(await screen.findByTestId("sign-in-screen")).toBeInTheDocument();
+    expect(screen.queryByTestId("session-menu")).not.toBeInTheDocument();
+    const logout = fetchImpl.mock.calls.find(([url]) => String(url).endsWith("/auth/logout"));
+    expect(logout?.[1]?.method).toBe("POST");
+    expect(headersOf(logout!).Authorization).toBeUndefined();
   });
 
-  it("verifies the key against /auth/me before storing it", async () => {
-    const user = userEvent.setup();
-    const fetchImpl = vi.fn<typeof fetch>(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ email: "admin@forge.local", role: "admin" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
-      ),
-    );
-    wrap(<SessionMenu client={stubClient(fetchImpl)} />);
+  it("renders nothing without a session", async () => {
+    const { client, fetchImpl } = stubClient(SIGNED_OUT);
+    wrap(<SessionMenu client={client} />);
 
-    await user.click(await screen.findByTestId("connect-button"));
-    await user.type(await screen.findByLabelText("API key"), "forge_system_valid");
-    await user.click(screen.getByRole("button", { name: "Connect" }));
-
-    await waitFor(() => {
-      expect(window.sessionStorage.getItem(API_TOKEN_STORAGE_KEY)).toBe(
-        "forge_system_valid",
-      );
-    });
-
-    // Verified with the pasted key, which the client does not yet know about.
-    const call = fetchImpl.mock.calls[0];
-    expect(String(call?.[0])).toContain("/auth/me");
-    expect((call?.[1]?.headers as Record<string, string>).Authorization).toBe(
-      "Bearer forge_system_valid",
-    );
-  });
-
-  it("refuses a rejected key rather than storing it", async () => {
-    const user = userEvent.setup();
-    const fetchImpl = vi.fn<typeof fetch>(() =>
-      Promise.resolve(new Response("{}", { status: 401 })),
-    );
-    wrap(<SessionMenu client={stubClient(fetchImpl)} />);
-
-    await user.click(await screen.findByTestId("connect-button"));
-    await user.type(await screen.findByLabelText("API key"), "forge_system_revoked");
-    await user.click(screen.getByRole("button", { name: "Connect" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(/rejected/);
-    expect(window.sessionStorage.getItem(API_TOKEN_STORAGE_KEY)).toBeNull();
-  });
-
-  it("does not store a key when the API is unreachable", async () => {
-    const user = userEvent.setup();
-    const fetchImpl = vi.fn<typeof fetch>(() =>
-      Promise.reject(new TypeError("fetch failed")),
-    );
-    wrap(<SessionMenu client={stubClient(fetchImpl)} />);
-
-    await user.click(await screen.findByTestId("connect-button"));
-    await user.type(await screen.findByLabelText("API key"), "forge_system_abc");
-    await user.click(screen.getByRole("button", { name: "Connect" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not reach/);
-    expect(window.sessionStorage.getItem(API_TOKEN_STORAGE_KEY)).toBeNull();
-  });
-
-  it("clears the credential on disconnect", async () => {
-    const user = userEvent.setup();
-    writeApiToken("forge_system_abc", "local");
-    wrap(<SessionMenu />);
-
-    await user.click(
-      await screen.findByRole("button", {
-        name: "Disconnect from this SCF instance",
-      }),
-    );
-
-    expect(window.localStorage.getItem(API_TOKEN_STORAGE_KEY)).toBeNull();
-    expect(await screen.findByTestId("connect-button")).toBeInTheDocument();
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalled());
+    expect(screen.queryByTestId("session-menu")).not.toBeInTheDocument();
   });
 });

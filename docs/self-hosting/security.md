@@ -284,9 +284,27 @@ the gate closed) in [`../../security/waivers.yaml`](../../security/waivers.yaml)
 the triage of every automated finding is in
 [`../../SECURITY_FINDINGS.md`](../../SECURITY_FINDINGS.md).
 
+## Signing in to the web app
+
+The web app keeps no credential in the browser and has no API-key field. A
+visitor enters a work email; the app asks the API which identity provider owns
+that address (`POST /auth/saml/discover`) and sends the browser to its login
+address. When sign-in completes, the API sets the HTTP-only `forge_session`
+cookie, which page scripts cannot read, and every request and WebSocket carries
+it by itself. Any `401` returns the visitor to the sign-in screen, and after
+signing in they land on the page they asked for. Until an identity provider is
+set up, the first administrator signs in with
+[a sign-in link from the CLI](#first-administrator-a-sign-in-link-from-the-cli).
+
+**Run one API process while people sign in through OIDC.** The API keeps each
+OIDC sign-in in progress (state, nonce, PKCE verifier) in the memory of the
+process that started it (`InMemoryOidcStateStore`). A callback that reaches a
+different API process or replica fails, so sign-in needs a single API process
+until that store is shared.
+
 ## Browser storage on `localhost`
 
-SCF holds the API key you paste into the Connect dialog in browser storage.
+SCF keeps no credential in browser storage, but it does keep view state there.
 Browser storage is scoped to an **origin** — scheme, host *and* port — and
 `http://localhost:8080` is not a private origin. It is the same origin as every
 other local application that has ever been served from that port on this
@@ -300,11 +318,11 @@ apps, and theirs by SCF.
 
 What SCF does about it:
 
-- **The key is held per-tab by default.** The Connect dialog uses
-  `sessionStorage`, so the credential dies when the tab closes. "Remember on
-  this browser" opts into `localStorage`; the dialog says what that means.
-- **Every key SCF writes is namespaced** under `forge.` (`forge.api.token`,
-  `forge.board.savedViews`, …), so SCF cannot silently collide with another
+- **No credential in storage.** The session is an HTTP-only cookie. Earlier
+  versions kept a pasted key under `forge.api.token`; it is no longer read or
+  written, and you can clear it from the browser's site data.
+- **Every key SCF writes is namespaced** under `forge.`
+  (`forge.board.savedViews`, …), so SCF cannot silently collide with another
   app's state on a shared origin. Namespacing prevents collisions; it does not
   and cannot prevent reads.
 
@@ -313,10 +331,8 @@ What you should do about it:
 - **Prefer a real hostname over `localhost`, even locally.** Point a hostname at
   your machine (`forge.localhost`, an `/etc/hosts` entry, or a LAN name), set
   `DOMAIN`, and browse that. A distinct origin is a distinct storage bucket.
-- **Do not tick "remember" for an admin key** on a machine that runs other local
-  web apps. A tab-scoped token is a much smaller window.
-- **Mint per-person, least-privilege keys** for anything beyond evaluation, and
-  revoke the shared bootstrap key (`DELETE /auth/api-keys/{id}`).
+- **Mint per-person, least-privilege keys** for scripts and the CLI, and revoke
+  the development bootstrap key (`DELETE /auth/api-keys/{id}`).
 
 This is a property of browsers, not of SCF's deployment posture: the same
 reasoning applies to any app you run on `localhost`.
