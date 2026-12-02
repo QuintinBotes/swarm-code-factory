@@ -19,6 +19,6 @@ spec:
         address: {{ printf "%s:%s" (include "swarm-code-factory.redisHost" .) (.Values.redis.enabled | ternary "6379" (.Values.externalRedis.port | toString)) | quote }}
         listName: {{ .Values.worker.keda.listName | quote }}
         listLength: {{ .Values.worker.keda.lagThreshold | quote }}
-        enableTLS: "false"
+        enableTLS: {{ and (not .Values.redis.enabled) .Values.externalRedis.tls.enabled | quote }}
 {{- end }}
 
