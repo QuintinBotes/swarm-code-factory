@@ -232,6 +232,47 @@ secret name.
 {{- fail "ingress.tls.enabled=true requires either ingress.tls.certManager.enabled=true or ingress.tls.secretName." -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.ingress.enabled -}}
+{{- $gw := .Values.ingress.gateway -}}
+{{- if eq .Values.ingress.api "gateway" -}}
+{{- if and (not $gw.create) (not $gw.parentRefs) -}}
+{{- fail "ingress.api=gateway needs a Gateway to attach to: set ingress.gateway.parentRefs, or ingress.gateway.create=true with ingress.gateway.gatewayClassName." -}}
+{{- end -}}
+{{- if and $gw.create (not $gw.gatewayClassName) -}}
+{{- fail "ingress.gateway.create=true requires ingress.gateway.gatewayClassName." -}}
+{{- end -}}
+{{- else if and (ne .Values.ingress.className "nginx") (not .Values.ingress.stripPrefixAnnotations) -}}
+{{- range .Values.ingress.routes -}}
+{{- if .stripPrefix -}}
+{{- fail (printf "ingress.routes %s strips its prefix, which a classic Ingress can do portably only on nginx. For ingress.className=%q set ingress.stripPrefixAnnotations to your controller's prefix-strip annotations, or use ingress.api=gateway." .path $.Values.ingress.className) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The NetworkPolicy peers allowed to reach web and api from the edge:
+networkPolicy.edgeFrom, else the namespace in
+networkPolicy.ingressControllerNamespaceSelector, else ingress-nginx for a classic
+nginx Ingress. Any other edge (a Gateway data plane, a cloud load balancer,
+another controller) has no safe default, so it must be named.
+*/}}
+{{- define "swarm-code-factory.edgePeers" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- if $np.edgeFrom -}}
+{{- toYaml $np.edgeFrom -}}
+{{- else if $np.ingressControllerNamespaceSelector -}}
+- namespaceSelector:
+    matchLabels:
+      {{- toYaml $np.ingressControllerNamespaceSelector | nindent 6 }}
+{{- else if and (eq .Values.ingress.api "ingress") (eq .Values.ingress.className "nginx") -}}
+- namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: ingress-nginx
+{{- else -}}
+{{- fail (printf "networkPolicy.edgeFrom (NetworkPolicy peers) or networkPolicy.ingressControllerNamespaceSelector is required with ingress.api=%s and className %q: name where your edge's traffic comes from (the Gateway data-plane namespace, or the load balancer's source ranges as ipBlock)." .Values.ingress.api .Values.ingress.className) -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

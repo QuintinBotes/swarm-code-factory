@@ -1,41 +1,53 @@
-suite: ingress routing + webhook raw body + TLS (AC13)
+suite: edge routing (Ingress + Gateway API), webhook raw body and TLS (AC13, #409)
 release:
   name: forge
   namespace: forge
 templates:
   - templates/ingress.yaml
 tests:
-  - it: routes api/health/webhook paths to the api service and / to web
+  # --- classic Ingress (nginx) ---
+  - it: sends the root-mounted api paths to the api and / to web
+    documentIndex: 0
     asserts:
+      - equal: {path: metadata.name, value: forge}
+      - contains:
+          path: spec.rules[0].http.paths
+          content:
+            path: /ws
+            pathType: Prefix
+            backend: {service: {name: forge-api, port: {number: 8000}}}
+      - contains:
+          path: spec.rules[0].http.paths
+          content:
+            path: /public
+            pathType: Prefix
+            backend: {service: {name: forge-api, port: {number: 8000}}}
+      - contains:
+          path: spec.rules[0].http.paths
+          content:
+            path: /
+            pathType: Prefix
+            backend: {service: {name: forge-web, port: {number: 3000}}}
+  - it: strips /api on its own Ingress, as the compose edge does
+    documentIndex: 1
+    asserts:
+      - equal: {path: metadata.name, value: forge-strip}
       - equal:
-          path: spec.rules[0].http.paths[0].path
-          value: /api
+          path: spec.rules[0].http.paths
+          value:
+            - path: /api(/|$)(.*)
+              pathType: ImplementationSpecific
+              backend: {service: {name: forge-api, port: {number: 8000}}}
       - equal:
-          path: spec.rules[0].http.paths[0].backend.service.name
-          value: forge-api
-      - equal:
-          path: spec.rules[0].http.paths[0].backend.service.port.number
-          value: 8000
-      - equal:
-          path: spec.rules[0].http.paths[3].path
-          value: /integrations/github/webhook
-      - equal:
-          path: spec.rules[0].http.paths[3].backend.service.name
-          value: forge-api
-      - equal:
-          path: spec.rules[0].http.paths[4].path
-          value: /
-      - equal:
-          path: spec.rules[0].http.paths[4].backend.service.name
-          value: forge-web
-  - it: preserves the webhook raw body and sets no body-mutating annotation
+          path: metadata.annotations["nginx.ingress.kubernetes.io/rewrite-target"]
+          value: /$2
+  - it: preserves the webhook raw body on the api routes
+    documentIndex: 1
     asserts:
       - equal:
           path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-request-buffering"]
           value: "off"
-      - notExists:
-          path: metadata.annotations["nginx.ingress.kubernetes.io/rewrite-target"]
-  - it: renders a cert-manager cluster-issuer annotation when enabled
+  - it: renders a cert-manager cluster-issuer annotation on one Ingress only
     set:
       ingress.tls.enabled: true
       ingress.tls.certManager.enabled: true
@@ -44,3 +56,57 @@ tests:
       - equal:
           path: metadata.annotations["cert-manager.io/cluster-issuer"]
           value: letsencrypt-prod
+        documentIndex: 0
+      - notExists:
+          path: metadata.annotations["cert-manager.io/cluster-issuer"]
+        documentIndex: 1
+  - it: adds ingress.nginx.annotations for the nginx class
+    set:
+      ingress.nginx.annotations:
+        nginx.ingress.kubernetes.io/proxy-body-size: 8m
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-body-size"]
+          value: 8m
+
+  # --- criterion 3: nginx annotations only for the nginx class ---
+  - it: renders no nginx annotation for another Ingress class
+    set:
+      ingress.className: traefik
+      ingress.nginx.annotations:
+        nginx.ingress.kubernetes.io/proxy-body-size: 8m
+      ingress.stripPrefixAnnotations:
+        traefik.ingress.kubernetes.io/router.middlewares: forge-strip-api@kubernetescrd
+      networkPolicy.edgeFrom:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: traefik}}
+    asserts:
+      - notExists:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-body-size"]
+        documentIndex: 0
+      - notExists:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-read-timeout"]
+        documentIndex: 0
+      - notExists:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/ssl-redirect"]
+        documentIndex: 0
+      - notExists:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-request-buffering"]
+        documentIndex: 1
+      - equal:
+          path: metadata.annotations
+          value:
+            traefik.ingress.kubernetes.io/router.middlewares: forge-strip-api@kubernetescrd
+        documentIndex: 1
+      - equal:
+          path: spec.rules[0].http.paths[0].path
+          value: /api
+        documentIndex: 1
+  - it: renders no Ingress on the Gateway API path
+    set:
+      ingress.api: gateway
+      ingress.gateway.parentRefs: [{name: shared}]
+      networkPolicy.edgeFrom:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateway-system}}
+    asserts:
+      - hasDocuments: {count: 0}

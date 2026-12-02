@@ -32,3 +32,28 @@ tests:
     asserts:
       - isNotNull:
           path: spec.ingress[0].from[0].namespaceSelector
+  # --- #409 criterion 3: the edge source is a value, nginx only by default ---
+  - it: defaults the edge source to ingress-nginx only for a classic nginx Ingress
+    template: templates/web/networkpolicy.yaml
+    asserts:
+      - equal:
+          path: spec.ingress[0].from
+          value: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+  - it: takes the edge source from networkPolicy.edgeFrom
+    template: templates/api/networkpolicy.yaml
+    set:
+      ingress.api: gateway
+      ingress.gateway.parentRefs: [{name: shared}]
+      networkPolicy.edgeFrom: [{ipBlock: {cidr: 10.0.0.0/24}}]
+    asserts:
+      - equal:
+          path: spec.ingress[0].from
+          value: [{ipBlock: {cidr: 10.0.0.0/24}}]
+  - it: has no nginx default on the Gateway API path
+    template: templates/web/networkpolicy.yaml
+    set:
+      ingress.api: gateway
+      ingress.gateway.parentRefs: [{name: shared}]
+    asserts:
+      - failedTemplate:
+          errorMessage: 'networkPolicy.edgeFrom (NetworkPolicy peers) or networkPolicy.ingressControllerNamespaceSelector is required with ingress.api=gateway and className "nginx": name where your edge''s traffic comes from (the Gateway data-plane namespace, or the load balancer''s source ranges as ipBlock).'

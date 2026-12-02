@@ -386,14 +386,51 @@ reranker:
 # --------------------------------------------------------------------------- #
 ingress:
   enabled: true
-  # "ingress" (classic, CI-verified) or "gateway" (HTTPRoute, experimental).
+  # "ingress" (networking.k8s.io Ingress) or "gateway" (Gateway API HTTPRoute).
   api: ingress
+  # Ingress class. The nginx-only annotations below render only for "nginx".
   className: nginx
   annotations: {}
-  # Read timeout (seconds) for SSE run-trace streams (nginx).
+  # Seconds a long-lived SSE stream or WebSocket may stay open (both renderers).
   sseReadTimeout: 3600
+  # The edge routing table, the same as deploy/caddy/Caddyfile (a test compares
+  # them). Each route: path prefix, target service (api | web), whether the
+  # prefix is stripped before the request reaches the service, whether the body
+  # must reach it raw and unbuffered (webhook HMACs), and whether it carries
+  # long-lived SSE/WebSocket traffic. Order does not matter (longest prefix wins).
+  routes:
+    # The API surface; the web client calls same-origin /api and every webhook
+    # (GitHub, alerts, PM trackers) is under it.
+    - {path: /api, service: api, stripPrefix: true, rawBody: true, stream: true}
+    # Realtime sockets: the API serves /ws and /ws/spec/{id} at its root.
+    - {path: /ws, service: api, stripPrefix: false, rawBody: false, stream: true}
+    # The public leaderboard (404 unless enabled), served at the API root.
+    - {path: /public, service: api, stripPrefix: false, rawBody: false, stream: false}
+    # Health probes, served at the API root.
+    - {path: /healthz, service: api, stripPrefix: false, rawBody: false, stream: false}
+    - {path: /readyz, service: api, stripPrefix: false, rawBody: false, stream: false}
+    - {path: /, service: web, stripPrefix: false, rawBody: false, stream: false}
+  # Controller-specific settings for ingress-nginx (className: nginx).
+  nginx:
+    annotations: {}
+  # A classic Ingress has no portable prefix rewrite. For a controller other than
+  # nginx, put the annotations that make it strip the prefix of the stripPrefix
+  # routes here (they go on a separate Ingress holding only those routes), or use
+  # api: gateway, whose HTTPRoute rewrites the prefix portably.
+  stripPrefixAnnotations: {}
+  gateway:
+    # Gateways the HTTPRoute attaches to, e.g.
+    # [{name: shared-gateway, namespace: gateway-system, sectionName: https}].
+    parentRefs: []
+    # Render a Gateway for this release and attach to it instead.
+    create: false
+    # GatewayClass of the rendered Gateway (required with create: true).
+    gatewayClassName: ""
+    annotations: {}
   tls:
     enabled: true
+    # TLS certificate Secret (Ingress tls, or the rendered Gateway's HTTPS
+    # listener); defaults to <fullname>-tls.
     secretName: ""
     certManager:
       # cert-manager-issued TLS by default (requires cert-manager in the cluster).
@@ -408,10 +445,13 @@ ingress:
 # --------------------------------------------------------------------------- #
 networkPolicy:
   enabled: true
-  # Label selector identifying the ingress-controller namespace/pods allowed to
-  # reach web/api. Defaults to the common nginx-ingress namespace label.
-  ingressControllerNamespaceSelector:
-    kubernetes.io/metadata.name: ingress-nginx
+  # Where edge traffic to web and api comes from, as NetworkPolicy peers, e.g.
+  # [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: envoy-gateway-system}}}]
+  # or [{ipBlock: {cidr: 10.0.0.0/24}}] for a load balancer outside the cluster.
+  edgeFrom: []
+  # Shorthand: labels of the edge's namespace. With both empty, a classic nginx
+  # Ingress gets the ingress-nginx namespace; any other edge must set one.
+  ingressControllerNamespaceSelector: {}
 
 # --------------------------------------------------------------------------- #
 # Migration + admin hooks                                                     #

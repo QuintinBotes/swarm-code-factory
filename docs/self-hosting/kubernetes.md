@@ -36,7 +36,10 @@ the `vector` extension, managed Redis, S3) for production.
 
 - Kubernetes >= 1.28 and `kubectl` configured for the cluster.
 - `helm` >= 3.14.
-- An ingress controller (nginx-ingress assumed) for `Ingress`/TLS.
+- An edge: a Gateway API implementation (`ingress.api=gateway`, recommended;
+  Kubernetes retired Ingress NGINX in March 2026) or an Ingress controller
+  (`ingress.api=ingress`, nginx by default). See
+  [Edge routing](#edge-routing-ingress-or-gateway-api).
 - A NetworkPolicy-enforcing CNI (Calico/Cilium) for network segmentation.
 - (Recommended) cert-manager for automatic TLS.
 - (Optional) the KEDA operator for Redis-queue-length worker autoscaling.
@@ -151,8 +154,8 @@ Key blocks:
 | `postgresql` / `externalDatabase` | Bundled XOR external Postgres. |
 | `redis` / `externalRedis` | Bundled XOR external Redis. |
 | `minio` / `externalObjectStore` | Bundled XOR external object store. |
-| `ingress` | Host, class, TLS (cert-manager or `secretName`). |
-| `networkPolicy.enabled` | Data-tier segmentation. |
+| `ingress` | Edge: `api` (ingress or gateway), routing table, class, Gateway, TLS (cert-manager or `secretName`). |
+| `networkPolicy` | Data-tier segmentation; `edgeFrom` names where edge traffic comes from. |
 | `migrations` / `createAdmin` | Migration hook + opt-in first-admin hook. |
 | `metrics.serviceMonitor.enabled` | Prometheus Operator scraping. |
 | `specs.persistence` | The spec-store claim (see [Durable state and the spec store](#durable-state-and-the-spec-store)). |
@@ -202,14 +205,96 @@ it with `scf-cli secrets rotate-key`. A Postgres restore of encrypted rows is
 useless without the same `FORGE_VAULT_KEYS` material. See
 [security.md](security.md) for the full posture.
 
-## Ingress, TLS and the GitHub webhook
+## Edge routing: Ingress or Gateway API
 
-The `Ingress` routes `/api`, `/healthz`, `/readyz`, `/integrations/github/webhook`
-and WebSocket/SSE paths to `forge-api:8000`, and everything else to
-`forge-web:3000`. The webhook route preserves the **raw request body** for HMAC
-verification (`proxy-request-buffering: "off"`, no body rewrite). TLS is provided
-by cert-manager (`ingress.tls.certManager.enabled=true`) or an existing TLS
-secret (`ingress.tls.secretName`).
+One routing table, `ingress.routes` in `values.yaml`, drives both renderers and
+matches the compose edge (`deploy/caddy/Caddyfile`); `deploy/helm/tests/test_edge_parity.py`
+fails when a path Caddy sends to the API is routed or rewritten differently.
+
+| Path | Service | Prefix stripped | Notes |
+|---|---|---|---|
+| `/api` | `api` | yes | The web client calls same-origin `/api`. Every webhook is under it, body unbuffered: GitHub at `/api/integration/github/webhooks`, alerts at `/api/integrations/alerts/{provider}/webhook`, trackers at `/api/integrations/pm/webhooks/...`. |
+| `/ws` | `api` | no | Realtime sockets (`/ws`, `/ws/spec/{id}`), long timeout. |
+| `/public` | `api` | no | Public leaderboard (404 unless enabled). |
+| `/healthz`, `/readyz` | `api` | no | Probes. |
+| `/` | `web` | no | Everything else. |
+
+The MCP gateway is not exposed: only the api and workers reach it.
+
+**Gateway API** (`ingress.api: gateway`). The chart renders an `HTTPRoute` that
+strips `/api` with a `URLRewrite` filter and gives `/api` and `/ws` a request
+timeout of `ingress.sseReadTimeout` seconds. It attaches to
+`ingress.gateway.parentRefs` (a Gateway you run), or to a `Gateway` the chart
+renders with `ingress.gateway.create: true` and `ingress.gateway.gatewayClassName`.
+That Gateway's HTTPS listener uses `ingress.tls.secretName` (default
+`<release>-tls`), issued by cert-manager when `ingress.tls.certManager.enabled`.
+The implementation must support `URLRewrite` and HTTPRoute `timeouts`.
+
+**Classic Ingress** (`ingress.api: ingress`). A classic Ingress has no portable
+prefix rewrite, so the `/api` route goes on its own Ingress (`<release>-strip`).
+With `className: nginx` the chart strips it with a regex `rewrite-target` and adds
+the nginx annotations (unbuffered body, long timeouts, SSL redirect, plus
+`ingress.nginx.annotations`); those render only for the nginx class. For any other
+controller, set `ingress.stripPrefixAnnotations` to that controller's prefix-strip
+annotations (for example a Traefik `StripPrefix` middleware); the chart refuses to
+render without them.
+
+**Network policy.** `networkPolicy.edgeFrom` lists the NetworkPolicy peers the
+edge's traffic comes from (a namespace selector for an in-cluster data plane, or
+`ipBlock` ranges for a cloud load balancer); `networkPolicy.ingressControllerNamespaceSelector`
+is a shorthand for one namespace. Only a classic nginx Ingress has a default (the
+`ingress-nginx` namespace); any other edge must name its source.
+
+**Upgrading from an earlier chart.** The `/integrations/github/webhook` route is
+gone: the API never served it. Point the GitHub App webhook at
+`https://<domain>/api/integration/github/webhooks`. The chart now strips `/api`,
+which the web client always expected.
+
+## Managed Kubernetes reference values
+
+`deploy/helm/swarm-code-factory/examples/` holds reference values for EKS, GKE and
+AKS. Layer one on the production profile and replace every placeholder:
+
+```bash
+helm install forge deploy/helm/swarm-code-factory -n forge \
+  -f deploy/helm/swarm-code-factory/values-production.yaml \
+  -f deploy/helm/swarm-code-factory/examples/values-<platform>.yaml
+```
+
+CI renders each file and checks it with kubeconform. **Live installs on EKS, GKE
+and AKS are not yet tested in CI.**
+
+### Amazon EKS ([`values-eks.yaml`](../../deploy/helm/swarm-code-factory/examples/values-eks.yaml))
+
+- Edge: the Gateway API CRDs and an implementation that supports `URLRewrite`.
+  The file assumes Envoy Gateway (GatewayClass `eg`, proxies in
+  `envoy-gateway-system`) behind an AWS NLB. The AWS Load Balancer Controller's
+  ALB Ingress cannot strip `/api`.
+- Spec store: the EFS CSI driver and an `efs-sc` StorageClass (`ReadWriteMany`).
+- Identity: IRSA (`eks.amazonaws.com/role-arn` on the service account) or EKS Pod
+  Identity.
+- Datastores: RDS for PostgreSQL with `vector`, ElastiCache for Redis.
+
+### Google GKE ([`values-gke.yaml`](../../deploy/helm/swarm-code-factory/examples/values-gke.yaml))
+
+- Edge: the GKE Gateway controller, GatewayClass `gke-l7-global-external-managed`,
+  with a TLS Secret (or a Certificate Manager map). The network policy admits
+  Google's front-end and health-check ranges (`130.211.0.0/22`, `35.191.0.0/16`).
+- Spec store: the Filestore CSI driver (`standard-rwx`, 1 TiB minimum on the basic
+  tier).
+- Identity: Workload Identity Federation for GKE (`iam.gke.io/gcp-service-account`).
+- Datastores: Cloud SQL for PostgreSQL with `vector`, Memorystore for Redis.
+
+### Azure AKS ([`values-aks.yaml`](../../deploy/helm/swarm-code-factory/examples/values-aks.yaml))
+
+- Edge: Application Gateway for Containers and its ALB controller, GatewayClass
+  `azure-alb-external`; the network policy admits its delegated subnet.
+- Spec store: the built-in `azurefile-csi` StorageClass (`ReadWriteMany`).
+- Identity: Microsoft Entra Workload ID (`azure.workload.identity/client-id`). Its
+  webhook also needs the pod label `azure.workload.identity/use: "true"`, which the
+  chart does not set yet.
+- Datastores: Azure Database for PostgreSQL flexible server with `vector`
+  allow-listed, Azure Cache for Redis.
 
 ## Scaling and high availability
 
