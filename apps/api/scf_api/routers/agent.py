@@ -55,6 +55,14 @@ from scf_api.services.fork_service import (
     PromptOverrideModelClient,
     fork_recording,
 )
+from scf_api.services.pull_request_status import (
+    ClientFactory,
+    PullRequestStatus,
+    PullRequestUnavailable,
+    StatusCache,
+    run_pull_request_status,
+    workspace_github_client,
+)
 from scf_api.services.replay_service import replay_recording
 from scf_api.services.workflow_engine import resolve_backend
 from scf_api.settings import get_settings
@@ -533,6 +541,55 @@ def get_run(store: StoreDep, principal: ReaderDep, run_id: uuid.UUID) -> AgentRu
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no agent run {run_id}")
     return result
+
+
+_STATUS_CACHE = StatusCache()
+
+
+def get_pull_request_client_factory() -> ClientFactory:
+    """How a status read reaches GitHub (override in tests)."""
+    return workspace_github_client
+
+
+def get_pull_request_status_cache() -> StatusCache:
+    return _STATUS_CACHE
+
+
+@router.get("/runs/{run_id}/pull-request", response_model=PullRequestStatus)
+def get_run_pull_request(
+    session: SessionDep,
+    principal: ReaderDep,
+    run_id: uuid.UUID,
+    client_for: Annotated[ClientFactory, Depends(get_pull_request_client_factory)],
+    cache: Annotated[StatusCache, Depends(get_pull_request_status_cache)],
+) -> PullRequestStatus:
+    """The run's pull request: state, checks, reviews and what blocks its merge (#388)."""
+    run = session.scalar(
+        select(AgentRun).where(
+            AgentRun.id == run_id, AgentRun.workspace_id == principal.workspace_id
+        )
+    )
+    try:
+        found = (
+            run_pull_request_status(
+                session,
+                run,
+                client_for=client_for,
+                cache=cache,
+                ttl=get_settings().pull_request_status_ttl_seconds,
+            )
+            if run is not None
+            else None
+        )
+    except PullRequestUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="github_unavailable"
+        ) from exc
+    if found is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"no pull request for run {run_id}"
+        )
+    return found
 
 
 @router.post("/runs/{run_id}/replay", response_model=ReplayRunResponse)
