@@ -166,7 +166,7 @@ def test_spec_list_and_get_return_the_projects_specs(world: World) -> None:
     created = client.post(
         "/spec/specs",
         json={
-            "epic_id": str(uuid.uuid4()),
+            "epic_id": client.post("/board/epics", json={"title": "e"}).json()["id"],
             "name": "Customer search",
             "requirements": [{"id": "R1", "text": "Search customers by name"}],
         },

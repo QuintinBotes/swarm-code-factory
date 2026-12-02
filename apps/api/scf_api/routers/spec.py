@@ -44,8 +44,10 @@ from scf_api.services import spec_version_service
 from scf_api.services.spec_draft_service import SpecDraft, draft_spec
 from scf_api.services.spec_import_service import SpecImport, SpecImportRequest, import_spec
 from scf_api.settings import get_settings
+from scf_board.exceptions import EntityNotFoundError
 from scf_contracts import (
     BoardFilter,
+    BoardService,
     Constitution,
     ModelClient,
     Requirement,
@@ -54,6 +56,7 @@ from scf_contracts import (
     ValidationReport,
 )
 from scf_contracts.exceptions import SpecGateError
+from scf_db.base import in_workspace
 from scf_db.models import Project, SpecVersion
 from scf_orchestration_policy import Tier
 from scf_spec import (
@@ -174,6 +177,16 @@ def _spec_errors() -> Iterator[None]:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=[{"msg": f"manifest is not valid YAML: {exc}", "type": "yaml_error"}],
         ) from exc
+
+
+def _require_epic(board: BoardService, epic_id: uuid.UUID | None) -> None:
+    """A spec's epic is one of the caller's board's: another workspace's is refused as none."""
+    if epic_id is None:
+        return
+    try:
+        board.get_epic(epic_id)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 def resolve_spec_ref(spec_id: str) -> uuid.UUID:
@@ -343,8 +356,15 @@ class DraftSpecRequest(BaseModel):
     status_code=status.HTTP_201_CREATED,
     dependencies=[WriteGate],
 )
-def constitution_init(engine: EngineDep, request: ConstitutionInitRequest) -> Constitution:
+def constitution_init(
+    engine: EngineDep,
+    request: ConstitutionInitRequest,
+    db: DbSession,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+) -> Constitution:
     """Initialise a project constitution."""
+    if in_workspace(db, Project, request.project_id, principal.workspace_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
     return engine.constitution_init(request.project_id, request.principles)
 
 
@@ -359,6 +379,7 @@ def spec_create(
     request: SpecCreateRequest,
     db: DbSession,
     principal: Annotated[Principal, Depends(get_current_principal)],
+    board: BoardServiceDep,
 ) -> SpecManifest:
     """Create a draft spec for an epic (recorded as version 1).
 
@@ -366,6 +387,7 @@ def spec_create(
     spec on every ``/spec/specs/{spec_id}`` route — so the identifier this call
     hands back can be fed straight back in.
     """
+    _require_epic(board, request.epic_id)
     with _spec_errors():
         manifest = engine.spec_create(
             request.epic_id, request.name, request.requirements, key=request.key
@@ -388,8 +410,10 @@ def write_manifest(
     manifest: SpecManifest,
     db: DbSession,
     principal: Annotated[Principal, Depends(get_current_principal)],
+    board: BoardServiceDep,
 ) -> SpecManifest:
     """Persist (create or update) a spec manifest; records a new version."""
+    _require_epic(board, manifest.epic_id)
     with _spec_errors():
         updated = engine.write_manifest(manifest)
     _record_version(engine, db, principal, updated)
