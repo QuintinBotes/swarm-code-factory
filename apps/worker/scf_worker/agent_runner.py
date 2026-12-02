@@ -595,6 +595,8 @@ def close_out_run(
     ``reuse_existing`` delivers to a pull request already open for the branch, for a
     close-out that may be a retry.
     """
+    if deliver:  # a workflow run (deliver=False) is judged by its own gates
+        _escalate_unproven_work(run.objective, result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -622,6 +624,26 @@ def close_out_run(
         events=run.events,
         persisted_row=run.persisted_row,
     )
+
+
+def _escalate_unproven_work(objective: AgentObjective, result: AgentRunResult) -> None:
+    """A task run with acceptance criteria that changed nothing or proved none did
+    not do the work: escalate it instead of reporting success (#434).
+
+    A run with no criteria (a question, an investigation) is left as it is.
+    """
+    if result.status != RunStatus.SUCCEEDED or not objective.acceptance_criteria:
+        return
+    no_diff = result.artifacts.get("head_commit") == result.artifacts.get("base_commit")
+    if objective.primary_repo_target is not None and no_diff:
+        reason = "no changes: the run made no commit to its repository"
+    elif not result.acceptance_criteria_satisfied:
+        reason = "no acceptance criterion proven"
+    else:
+        return
+    result.status = RunStatus.ESCALATED
+    result.needs_human = True
+    result.error = reason
 
 
 def failure_result(
