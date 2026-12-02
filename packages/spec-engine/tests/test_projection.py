@@ -1,7 +1,9 @@
 """Projector tests against fakes + the in-memory repository.
 
 Covers AC #1 (one rollup + one link per AC, version bumped), #3/#15 (staleness
-lifecycle), #16 (idempotency), #17 (reconcile-from-empty == event-driven).
+lifecycle), #16 (idempotency), #17 (reconcile-from-empty == event-driven). Since
+#392 only the gate's own proof validates a criterion; a report's test reference
+alone is a claim.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from scf_contracts import (
     SpecManifest,
     ValidationReport,
 )
-from scf_spec.dashboard_schemas import CellStatus, SpecHeader
+from scf_spec.dashboard_schemas import CellStatus, CriterionProof, EvidenceIndex, SpecHeader
 from scf_spec.projection import (
     InMemoryProjectionRepository,
     NoOpEvidencePort,
@@ -45,6 +47,18 @@ class FakeSpecSource:
 
     def project_spec_ids(self, project_id: str) -> list[str]:
         return self.project_map.get(project_id, [])
+
+
+@dataclass
+class FakeProofs:
+    """The gate proved every criterion at ``version`` on commit ``c1``."""
+
+    version: int
+    proven: bool = True
+
+    def evidence_for_spec(self, spec_id: str) -> EvidenceIndex:
+        proof = CriterionProof(proven=self.proven, spec_version=self.version, commit="c1")
+        return EvidenceIndex(proofs=dict.fromkeys(["A1", "A2", "A3"], proof))
 
 
 def _manifest() -> SpecManifest:
@@ -110,7 +124,7 @@ def _source(*, version: int, report_version: int | None, satisfied: bool) -> Fak
 def test_refresh_writes_one_row_per_ac_and_bumps_version() -> None:
     repo = InMemoryProjectionRepository()
     projector = TraceabilityProjector(
-        _source(version=1, report_version=1, satisfied=True), NoOpEvidencePort(), repo
+        _source(version=1, report_version=1, satisfied=True), FakeProofs(version=1), repo
     )
     new_version = projector.refresh_spec("spec-uuid")
     assert new_version == 1
@@ -124,7 +138,7 @@ def test_refresh_writes_one_row_per_ac_and_bumps_version() -> None:
 def test_refresh_is_idempotent_except_version() -> None:
     repo = InMemoryProjectionRepository()
     projector = TraceabilityProjector(
-        _source(version=1, report_version=1, satisfied=True), NoOpEvidencePort(), repo
+        _source(version=1, report_version=1, satisfied=True), FakeProofs(version=1), repo
     )
     projector.refresh_spec("spec-uuid")
     first = repo.get_rollup("spec-uuid")
@@ -139,18 +153,18 @@ def test_refresh_is_idempotent_except_version() -> None:
 
 def test_staleness_lifecycle() -> None:
     repo = InMemoryProjectionRepository()
-    # Report built at v2, but the spec has advanced to v3 -> stale.
+    # Proven at v2, but the spec has advanced to v3 -> stale.
     projector = TraceabilityProjector(
-        _source(version=3, report_version=2, satisfied=True), NoOpEvidencePort(), repo
+        _source(version=3, report_version=3, satisfied=True), FakeProofs(version=2), repo
     )
     projector.refresh_spec("spec-uuid")
     rollup = repo.get_rollup("spec-uuid")
     assert rollup.stale_criteria == 3
     assert all(link.status is CellStatus.STALE for link in repo.get_links("spec-uuid"))
 
-    # Re-validate at v3 -> cells clear to validated, stale count drops (AC #15).
+    # Proven again at v3 -> cells clear to validated, stale count drops (AC #15).
     projector_fresh = TraceabilityProjector(
-        _source(version=3, report_version=3, satisfied=True), NoOpEvidencePort(), repo
+        _source(version=3, report_version=3, satisfied=True), FakeProofs(version=3), repo
     )
     projector_fresh.refresh_spec("spec-uuid")
     rollup = repo.get_rollup("spec-uuid")
@@ -158,29 +172,30 @@ def test_staleness_lifecycle() -> None:
     assert all(link.status is CellStatus.VALIDATED for link in repo.get_links("spec-uuid"))
 
 
-def test_failed_report_classifies_failed() -> None:
+def test_failed_proof_classifies_failed() -> None:
     repo = InMemoryProjectionRepository()
     projector = TraceabilityProjector(
-        _source(version=1, report_version=1, satisfied=False), NoOpEvidencePort(), repo
+        _source(version=1, report_version=1, satisfied=True),
+        FakeProofs(version=1, proven=False),
+        repo,
     )
     projector.refresh_spec("spec-uuid")
     rollup = repo.get_rollup("spec-uuid")
-    # Unsatisfied verdicts with test refs -> failed.
+    # The latest proof failed -> failed, whatever the report says.
     assert rollup.failed_criteria == 3
     assert rollup.validation_status.value == "failing"
 
 
 def test_reconcile_from_empty_equals_event_driven() -> None:
     # Event-driven path (one repo) vs reconcile-from-empty (fresh repo): identical.
-    source = _source(version=2, report_version=1, satisfied=True)
+    source = _source(version=2, report_version=2, satisfied=True)
+    proofs = FakeProofs(version=1)
 
     event_repo = InMemoryProjectionRepository()
-    TraceabilityProjector(source, NoOpEvidencePort(), event_repo).refresh_spec("spec-uuid")
+    TraceabilityProjector(source, proofs, event_repo).refresh_spec("spec-uuid")
 
     reconcile_repo = InMemoryProjectionRepository()
-    count = TraceabilityProjector(source, NoOpEvidencePort(), reconcile_repo).reconcile_project(
-        "proj-1"
-    )
+    count = TraceabilityProjector(source, proofs, reconcile_repo).reconcile_project("proj-1")
 
     assert count == 1
     assert event_repo.get_rollup("spec-uuid") == reconcile_repo.get_rollup("spec-uuid")
@@ -196,3 +211,17 @@ def test_uncovered_when_no_report() -> None:
     rollup = repo.get_rollup("spec-uuid")
     assert rollup.uncovered_criteria == 3
     assert rollup.validation_status.value == "none"
+
+
+def test_a_test_reference_without_a_proof_is_only_a_claim() -> None:
+    """#392: a satisfied structural report validates nothing; the cells are claimed."""
+    repo = InMemoryProjectionRepository()
+    projector = TraceabilityProjector(
+        _source(version=1, report_version=1, satisfied=True), NoOpEvidencePort(), repo
+    )
+    projector.refresh_spec("spec-uuid")
+    rollup = repo.get_rollup("spec-uuid")
+    assert rollup is not None
+    assert (rollup.claimed_criteria, rollup.validated_criteria) == (3, 0)
+    assert rollup.validation_status.value == "none"
+    assert {link.status for link in repo.get_links("spec-uuid")} == {CellStatus.CLAIMED}

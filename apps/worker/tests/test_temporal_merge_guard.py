@@ -2,8 +2,9 @@
 
 SCF, not a caller, decides whether the pull request's CI passed (spec FR-011): the
 check runs on the agent's head commit, read with a token for the one repository.
-``spec_validated`` is the spec engine's rollup for the task's spec, or true for a
-run with no spec; the run records which, and why CI was or was not green.
+``spec_validated`` comes from the gate's criterion proof on the head commit (#392), or is
+true for a run with no spec and no criteria; the run records which, and why CI was or
+was not green.
 """
 
 from __future__ import annotations
@@ -189,16 +190,21 @@ async def test_without_github_app_credentials_ci_reads_as_not_green(
     assert _recorded(factory, run_id)["ci_reason"].startswith("ci_unreadable:")
 
 
+#: #392: a rollup's status alone never validates; a proof of each criterion on the head
+#: commit does (``test_spec_validated.py``). These specs name no criterion.
+NO_CRITERIA = "spec_rollup: no criteria: the spec has none"
+
+
 @pytest.mark.parametrize(
     ("spec", "validated", "source"),
     [
         (None, True, "no_spec"),
-        ("passing", True, "spec_rollup"),
-        ("partial", False, "spec_rollup"),
-        ("failing", False, "spec_rollup"),
-        ("stale", False, "spec_rollup"),
-        ("none", False, "spec_rollup"),
-        ("no_rollup", False, "spec_rollup"),
+        ("passing", False, NO_CRITERIA),
+        ("partial", False, NO_CRITERIA),
+        ("failing", False, NO_CRITERIA),
+        ("stale", False, NO_CRITERIA),
+        ("none", False, NO_CRITERIA),
+        ("no_rollup", False, NO_CRITERIA),
     ],
 )
 async def test_spec_validated_is_the_spec_engines_rollup_or_true_with_no_spec(
