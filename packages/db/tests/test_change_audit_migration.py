@@ -1,4 +1,4 @@
-"""Migration 0058: the ``change_audit`` table (#403 criterion 6)."""
+"""Migration 0059: the ``change_audit`` table (#403 criterion 6)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-REVISION = "0058_change_audit"
+REVISION = "0059_change_audit"
 TABLE = "change_audit"
 COLUMNS = {
     "id",
@@ -29,7 +29,7 @@ COLUMNS = {
 }
 
 
-def test_migration_0058_creates_and_drops_the_change_audit_table(tmp_path: Path) -> None:
+def test_migration_0059_creates_and_drops_the_change_audit_table(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
