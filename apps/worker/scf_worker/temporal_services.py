@@ -750,16 +750,22 @@ def _criterion_proof(
     Returns the check ``criterion_proof`` (none when the task has no criteria), each
     criterion's result as the attempt records it, and the reason to pause for a
     person, if any: ``no_tests_command`` when the default branch declares no
-    ``tests_command``, ``could_not_verify`` when the change touches a file that hooks
-    into the test run. ``runs`` are the checks that ran on the head in this run.
+    ``tests_command``, ``could_not_verify`` when a mapped test would run and the change
+    touches a file that hooks into the test run. ``runs`` are the checks that ran on
+    the head in this run.
     """
     criteria = [str(c.get("id")) for c in (builder.inputs or {}).get("acceptance_criteria") or []]
     if not criteria:
         return None, None, None
     if policy is None or not policy.tests_command:
         return None, None, NO_TESTS_COMMAND
-    hooks = changed_test_hooks(mirror, base, head, [policy.tests_command])
-    if hooks:
+    proof_map = ((builder.output or {}).get("artifacts") or {}).get("criterion_proof")
+    runs_tests = isinstance(proof_map, dict) and any(
+        isinstance(e, dict) and e.get("kind", "change") in ("change", "keep")
+        for e in proof_map.values()
+    )
+    hooks = changed_test_hooks(mirror, base, head, [policy.tests_command]) if runs_tests else []
+    if hooks:  # a hook could make any mapped test pass or fail
         return None, None, f"could_not_verify: {_named(hooks)}"
     started_at = datetime.now(UTC)
     results = prove_criteria(
@@ -767,7 +773,7 @@ def _criterion_proof(
         base=base,
         head=head,
         criteria=criteria,
-        proof_map=((builder.output or {}).get("artifacts") or {}).get("criterion_proof"),
+        proof_map=proof_map,
         policy=policy,
         passed_checks=[r.id for r in runs if r.passed],
         run_id=builder.id,

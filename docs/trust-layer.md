@@ -460,8 +460,9 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   `FORGE_CRITERION_PROOF_BUDGET_SECONDS`, 900 s by default, ran out).
 - **Pauses:** a task with criteria on a repository whose default branch declares
   no `tests_command` pauses for a person with `no_tests_command`; the builder is
-  not retried. A change to a test hook, as the held-out guard defines it, pauses
-  with `could_not_verify: <files>`. A task with no criteria runs no proof.
+  not retried. When the map would run a `change` or `keep` test, a change to a
+  test hook, as the held-out guard defines it, pauses with
+  `could_not_verify: <files>`. A task with no criteria runs no proof.
 - **What the builder learns:** its next attempt gets the failing check's output:
   each unproven criterion id with its reason.
 - **Where the results go:** each check attempt records `criteria`: per criterion
