@@ -70,7 +70,10 @@ def _review_section(context: dict[str, Any]) -> list[str]:
     if isinstance(criteria, list) and criteria:
         body.append("Acceptance criteria:\n" + "\n".join(f"- {c}" for c in criteria))
     cut = " (truncated: only its start is shown)" if review.get("truncated") else ""
-    body.append(f"Diff against the base branch{cut}:\n{review.get('diff') or ''}")
+    first = [f for f in review.get("read_first") or [] if isinstance(f, dict)]
+    body += [f"Read these first. {f.get('why')}\n{f.get('diff') or ''}" for f in first]
+    rest = "The rest of the diff" if first else "Diff against the base branch"
+    body.append(f"{rest}{cut}:\n{review.get('diff') or ''}")
     return [
         _fenced(
             "Change under review",

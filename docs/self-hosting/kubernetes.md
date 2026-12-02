@@ -28,6 +28,15 @@ a `PodDisruptionBudget`, liveness/readiness probes, a hardened `securityContext`
 | `web` | `ghcr.io/quintinbotes/swarm-code-factory/web` | liveness/readiness `GET /healthz` |
 | `mcp-gateway` | `ghcr.io/quintinbotes/swarm-code-factory/mcp-gateway` | liveness/readiness `GET /health` |
 
+Next to them runs one `beat` Deployment: the Celery beat scheduler that
+enqueues the periodic jobs (approval SLA sweep, launched-run reconciler,
+scheduled automations and the rest, listed in
+[docker-compose.md](docker-compose.md#periodic-jobs-celery-beat)). It uses the
+worker image and environment, has exactly one replica and is replaced with the
+`Recreate` strategy, because only one scheduler may run: a second one runs
+every job twice. Do not scale it; scale the `worker` Deployment instead. Its
+resources are `worker.beat.resources`.
+
 Datastores run in **bundled mode** (pinned `pgvector`/`redis`/`minio` subcharts
 with PVCs) for evaluation, or **external/managed mode** (managed Postgres with
 the `vector` extension, managed Redis, S3) for production.

@@ -105,11 +105,14 @@ class ClaudeCliBackend:
       hardcoded deny-list (which is fail-open by construction).
     * ``--disallowedTools <known names>`` — kept as a second, defence-in-depth
       layer naming today's known tools explicitly.
-    * ``--permission-mode plan`` / ``--permission-prompts none`` — intended to
-      guard the case where a permission request arises anyway: under
-      ``--print`` there is no human and no SDK host to answer one, so without
-      ``--permission-prompts none`` the subprocess would hang until the
-      timeout instead of failing fast.
+    * ``--permission-mode dontAsk`` / ``--permission-prompts none`` — intended
+      to guard the case where a permission request arises anyway: ``dontAsk``
+      denies any tool not pre-approved, and under ``--print`` there is no
+      human and no SDK host to answer one, so without ``--permission-prompts
+      none`` the subprocess would hang until the timeout instead of failing
+      fast. Not ``plan`` (#432): plan mode adds the CLI's own "do not make
+      changes" instruction, which the model then applied to the write tools
+      SCF asks it to *propose*, so runs read files and never wrote any.
 
     **What is proven vs. what is configured:** as of this commit, only flag
     *acceptance* has been verified against the real CLI — a live call with
@@ -177,7 +180,7 @@ class ClaudeCliBackend:
             "--disallowedTools",
             _CLAUDE_TOOLS,
             "--permission-mode",
-            "plan",
+            "dontAsk",
             "--permission-prompts",
             "none",
             "--append-system-prompt",

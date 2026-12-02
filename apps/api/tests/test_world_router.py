@@ -754,3 +754,23 @@ def test_fact_feedback_offset_beyond_integer_range_is_422(factory, clock) -> Non
     assert client.get(f"/world/facts/{fact_id}/feedback", params={"offset": 2**31 - 1}).json() == {
         "items": []
     }
+
+
+_LIST_ROUTES = ["/world/entities", "/world/facts", "/world/proposals"]
+
+
+@pytest.mark.parametrize("path", _LIST_ROUTES)
+def test_list_offset_beyond_integer_range_is_422(factory, clock, path: str) -> None:
+    client = _client(factory, clock, _principal(UserRole.VIEWER))
+    assert client.get(path, params={"offset": 2**63}).status_code == 422
+
+
+@pytest.mark.parametrize("path", _LIST_ROUTES)
+def test_list_offset_zero_still_answers(factory, clock, path: str) -> None:
+    client = _client(factory, clock, _principal())
+    _declare_based_in(client)
+    _assert_based(client, "Berlin")
+    _propose_based(client, value="Paris")
+    resp = client.get(path, params={"offset": 0, "limit": 50})
+    assert resp.status_code == 200
+    assert resp.json()["items"]
