@@ -1,0 +1,189 @@
+suite: managed Postgres and Redis over TLS, passwords from operator secrets (#405)
+release:
+  name: forge
+  namespace: forge
+set:
+  postgresql.enabled: false
+  externalDatabase.host: db.example.com
+  externalDatabase.existingSecret: ops-db
+  externalDatabase.passwordKey: db-password
+  redis.enabled: false
+  externalRedis.host: cache.example.com
+  externalRedis.existingSecret: ops-redis
+  externalRedis.passwordKey: redis-password
+  # Every pod and hook that talks to Postgres renders.
+  temporal.enabled: true
+  temporal.host: temporal-frontend.example.com:7233
+  secrets.data.TEMPORAL_CODEC_KEY: chart-test-codec-key
+  createAdmin.enabled: true
+  createAdmin.email: admin@example.com
+tests:
+  # --- criterion 1: a URL without a password, PGPASSWORD by secretKeyRef ---
+  - it: puts a Postgres URL without a password in the ConfigMap
+    template: templates/configmap-env.yaml
+    asserts:
+      - equal:
+          path: data.FORGE_DATABASE_URL
+          value: postgresql+psycopg://forge@db.example.com:5432/forge
+      - equal: {path: data.PGSSLMODE, value: prefer}
+      - isNull: {path: data.PGSSLROOTCERT}
+  - it: leaves the external URLs out of the chart's Secret
+    template: templates/secret.yaml
+    asserts:
+      - isNull: {path: stringData.FORGE_DATABASE_URL}
+      - isNull: {path: stringData.FORGE_REDIS_URL}
+  - it: gives every pod and hook that talks to Postgres PGPASSWORD from the operator secret
+    templates:
+      - templates/api/deployment.yaml
+      - templates/worker/deployment.yaml
+      - templates/temporal-worker/deployment.yaml
+      - templates/mcp-gateway/deployment.yaml
+      - templates/job-migrate.yaml
+      - templates/job-create-admin.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PGPASSWORD
+            valueFrom:
+              secretKeyRef: {name: ops-db, key: db-password, optional: true}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: FORGE_REDIS_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: ops-redis, key: redis-password, optional: true}
+  - it: reads the password from the chart's own Secret when no existingSecret is named
+    template: templates/api/deployment.yaml
+    set:
+      externalDatabase.existingSecret: ""
+      externalDatabase.passwordKey: POSTGRES_PASSWORD
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PGPASSWORD
+            valueFrom:
+              secretKeyRef: {name: forge-secret, key: POSTGRES_PASSWORD, optional: true}
+  - it: keeps the codec key on the engine workloads alongside the passwords
+    template: templates/api/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TEMPORAL_CODEC_KEY
+            valueFrom:
+              secretKeyRef: {name: forge-secret, key: TEMPORAL_CODEC_KEY, optional: false}
+  - it: sets no datastore env with the bundled datastores
+    template: templates/mcp-gateway/deployment.yaml
+    set:
+      postgresql.enabled: true
+      externalDatabase.host: ""
+      redis.enabled: true
+      externalRedis.host: ""
+    asserts:
+      - isNull: {path: "spec.template.spec.containers[0].env"}
+
+  # --- criterion 2: sslMode and the CA bundle ---
+  - it: sets PGSSLMODE and PGSSLROOTCERT from values
+    template: templates/configmap-env.yaml
+    set:
+      externalDatabase.sslMode: verify-full
+      externalDatabase.caSecret: rds-ca
+      externalDatabase.caKey: global-bundle.pem
+    asserts:
+      - equal: {path: data.PGSSLMODE, value: verify-full}
+      - equal: {path: data.PGSSLROOTCERT, value: /etc/forge/db-ca/global-bundle.pem}
+  - it: mounts the CA bundle in every pod and hook that talks to Postgres
+    templates:
+      - templates/api/deployment.yaml
+      - templates/worker/deployment.yaml
+      - templates/temporal-worker/deployment.yaml
+      - templates/mcp-gateway/deployment.yaml
+      - templates/job-migrate.yaml
+      - templates/job-create-admin.yaml
+    set:
+      externalDatabase.caSecret: rds-ca
+      externalDatabase.caKey: global-bundle.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: db-ca
+            secret:
+              secretName: rds-ca
+              items: [{key: global-bundle.pem, path: global-bundle.pem}]
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: db-ca, mountPath: /etc/forge/db-ca, readOnly: true}
+  - it: rejects an unknown sslMode
+    template: templates/configmap-env.yaml
+    set:
+      externalDatabase.sslMode: allow
+    asserts:
+      - failedTemplate:
+          errorPattern: "sslMode"
+
+  # --- criterion 3: Redis over TLS ---
+  - it: renders a redis:// URL without a password by default
+    template: templates/configmap-env.yaml
+    asserts:
+      - equal: {path: data.FORGE_REDIS_URL, value: "redis://cache.example.com:6379/0"}
+  - it: renders rediss:// with the certificate requirement Celery needs
+    template: templates/configmap-env.yaml
+    set:
+      externalRedis.tls.enabled: true
+      externalRedis.port: 6380
+    asserts:
+      - equal:
+          path: data.FORGE_REDIS_URL
+          value: "rediss://cache.example.com:6380/0?ssl_cert_reqs=required"
+  - it: tells the KEDA scaler to use TLS
+    template: templates/worker/scaledobject.yaml
+    set:
+      worker.keda.enabled: true
+      externalRedis.tls.enabled: true
+    asserts:
+      - equal: {path: "spec.triggers[0].metadata.enableTLS", value: "true"}
+
+---
+suite: the production profile reaches managed datastores without URLs in its Secret (#405)
+release:
+  name: forge
+  namespace: forge
+values:
+  - ../values-production.yaml
+tests:
+  - it: production builds both URLs, with TLS, from values
+    template: templates/configmap-env.yaml
+    asserts:
+      - equal:
+          path: data.FORGE_DATABASE_URL
+          value: postgresql+psycopg://forge@forge-postgres.managed.example.com:5432/forge
+      - equal: {path: data.PGSSLMODE, value: require}
+      - equal:
+          path: data.FORGE_REDIS_URL
+          value: "rediss://forge-redis.managed.example.com:6379/0?ssl_cert_reqs=required"
+  - it: production reads only the passwords from the operator secret, and lets its URLs win
+    template: templates/api/deployment.yaml
+    asserts:
+      # Explicit env beats envFrom, so no URL may be here; the Secret is the last
+      # envFrom source, so a FORGE_DATABASE_URL/FORGE_REDIS_URL in it overrides the
+      # ConfigMap's.
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: {name: forge-external, key: POSTGRES_PASSWORD, optional: true}
+            - name: FORGE_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: forge-external, key: REDIS_PASSWORD, optional: true}
+            - name: TEMPORAL_CODEC_KEY
+              valueFrom:
+                secretKeyRef: {name: forge-external, key: TEMPORAL_CODEC_KEY, optional: false}
+      - equal:
+          path: spec.template.spec.containers[0].envFrom
+          value:
+            - configMapRef: {name: forge-env}
+            - secretRef: {name: forge-external}

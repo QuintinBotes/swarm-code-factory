@@ -12,11 +12,9 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # Ingress controller reaches the api.
+    # The edge (Ingress controller or Gateway data plane) reaches the api.
     - from:
-        - namespaceSelector:
-            matchLabels:
-              {{- toYaml .Values.networkPolicy.ingressControllerNamespaceSelector | nindent 14 }}
+        {{- include "swarm-code-factory.edgePeers" . | nindent 8 }}
       ports:
         - protocol: TCP
           port: {{ .Values.api.service.port }}

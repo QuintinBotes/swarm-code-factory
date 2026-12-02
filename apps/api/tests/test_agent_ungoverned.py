@@ -22,7 +22,7 @@ from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.db import get_db
 from scf_api.main import create_app
 from scf_api.routers.agent import get_agent_enqueue, get_agent_runner
-from scf_api.settings import get_settings
+from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
 from scf_contracts import AgentObjective
 from scf_db.models import AgentRun, Project, RepositoryConnection, Task
 from scf_db.models.runs import WorkflowRun
@@ -36,6 +36,11 @@ REPO = "acme/widgets"
 def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], None]]:
     def _set(name: str) -> None:
         monkeypatch.setenv("FORGE_ENVIRONMENT", name)
+        if name == "production":
+            # Production refuses in-memory stores at load (#366); the app's are already built.
+            for store in DURABLE_STORE_BACKENDS:
+                monkeypatch.setenv(f"FORGE_{store.upper()}", "db")
+            monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
         get_settings.cache_clear()
 
     yield _set

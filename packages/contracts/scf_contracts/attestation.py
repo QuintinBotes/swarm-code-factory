@@ -75,6 +75,7 @@ __all__ = [
     "Statement",
     "Subject",
     "Verification",
+    "WeakenedTestsSummary",
     "decode_statement",
     "encode_statement",
 ]
@@ -227,6 +228,21 @@ class HeldOutSummary(_Model):
     failed: int = 0
 
 
+class WeakenedTestsSummary(_Model):
+    """What the ``test_integrity`` gate found in the change, as counts of each kind (#390).
+
+    ``verdict`` is ``passed`` with no finding, ``held`` when the findings paused the
+    run for a person, ``reported`` when the policy only records them, and ``not_run``
+    when the gate was not reached.
+    """
+
+    verdict: str = "not_run"
+    deleted_test_file: int = 0
+    removed_test: int = 0
+    skip_marker: int = 0
+    test_hook: int = 0
+
+
 class Verification(_Model):
     """What SCF verified about the change before a person reviewed it (#175).
 
@@ -247,6 +263,7 @@ class Verification(_Model):
     phase: Literal["pr", "merge"] = "pr"
     #: The spec engine's validation as the merge guard read it; ``None`` before then.
     spec_validated: bool | None = None
+    test_integrity: WeakenedTestsSummary = Field(default_factory=WeakenedTestsSummary)
 
 
 #: The agent name SCF writes in each commit's ``Assisted-by:`` trailer (#214).

@@ -13,7 +13,7 @@ from __future__ import annotations
 import enum
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     DDL,
@@ -33,6 +33,9 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql.expression import FromClause
 from sqlalchemy.types import TypeEngine
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 # Constraint naming convention — keeps Alembic migrations stable across runs.
 NAMING_CONVENTION = {
@@ -172,3 +175,15 @@ class WorkspaceScopedModel(WorkspaceScopedMixin, ScfModel):
     """Base for tenant models (UUID PK + timestamps + workspace scoping)."""
 
     __abstract__ = True
+
+
+def in_workspace[M: WorkspaceScopedModel](
+    session: Session, model: type[M], ident: uuid.UUID, workspace_id: uuid.UUID
+) -> M | None:
+    """``model``'s row ``ident`` if it belongs to ``workspace_id``, else ``None``.
+
+    A write naming a parent record resolves it here, so another workspace's row is
+    refused exactly as one that does not exist (PT-13).
+    """
+    row = session.get(model, ident)
+    return row if row is not None and row.workspace_id == workspace_id else None

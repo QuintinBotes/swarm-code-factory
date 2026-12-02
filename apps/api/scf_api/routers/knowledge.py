@@ -50,7 +50,7 @@ from scf_api.schemas.knowledge import (
     KnowledgeSourceSummary,
     KnowledgeSyncEnqueued,
 )
-from scf_api.security.ssrf import assert_safe_url
+from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url
 from scf_api.services.context_service import chunk_label, count_tokens, source_label
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
@@ -142,7 +142,8 @@ def get_configured_embedder() -> EmbeddingClient | None:
     dimension, unloadable local model) must refuse the *process* at boot
     (ADR-0018), not 500 every ``/knowledge/*`` call while health stays 200.
     Warming only the embedder avoids building the DB engine at boot. The
-    base_url goes through the api's SSRF guard seam; the key is read from
+    base_url goes through the api's SSRF guard seam, and every request
+    connects to the address the guard approved; the key is read from
     the env on demand, never stored on settings.
     """
     settings = get_settings()
@@ -153,6 +154,9 @@ def get_configured_embedder() -> EmbeddingClient | None:
             assert_safe_url,
             allow_private=settings.ssrf_allow_private,
             allowlist=settings.outbound_allowlist,
+        ),
+        transport=SsrfPinnedTransport(
+            allow_private=settings.ssrf_allow_private, allowlist=settings.outbound_allowlist
         ),
     )
 

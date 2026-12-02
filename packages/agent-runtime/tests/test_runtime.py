@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
+
+import pytest
 
 from scf_agent.runtime import AgentRunner
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
 from scf_agent.tools import ToolRegistry, ToolResult
 from scf_contracts import (
+    AcceptanceCriterion,
     AgentObjective,
     AgentRunResult,
     AgentRuntime,
@@ -200,3 +204,30 @@ def test_worktree_used_when_enabled(tmp_path: Path) -> None:
     assert "worktree-marker-123" in (model.requests[0].system or "")
     # Worktree must be cleaned up after the run.
     assert result.artifacts.get("worktree_cleaned") is True
+
+
+def test_a_task_run_only_claims_the_tasks_own_criteria(caplog: pytest.LogCaptureFixture) -> None:
+    """#433 criterion 2: unknown criterion ids are dropped and logged."""
+    model = ScriptedModelClient(
+        [finish_response("done", confidence=0.95, acceptance_criteria_satisfied=["AC-1", "AC-9"])]
+    )
+    objective = AgentObjective(
+        objective="add slugify",
+        task_id=uuid.uuid4(),
+        acceptance_criteria=[AcceptanceCriterion(id="AC-1", text="lowercases")],
+    )
+
+    with caplog.at_level("WARNING", logger="scf_agent.runtime"):
+        result = AgentRunner(model=model).run(objective)
+
+    assert result.acceptance_criteria_satisfied == ["AC-1"]
+    assert "dropped 1 unknown acceptance criterion id" in caplog.text
+
+
+def test_a_task_run_without_criteria_claims_none() -> None:
+    model = ScriptedModelClient(
+        [finish_response("done", confidence=0.95, acceptance_criteria_satisfied=["A1"])]
+    )
+    result = AgentRunner(model=model).run(AgentObjective(objective="x", task_id=uuid.uuid4()))
+
+    assert result.acceptance_criteria_satisfied == []
