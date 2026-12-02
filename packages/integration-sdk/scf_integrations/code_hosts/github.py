@@ -1,0 +1,130 @@
+"""GitHub as a code host (#375): the workspace's App and the REST client.
+
+Tokens come from ``mint``, which the worker binds to its audited, one-repository
+minting (#186), so token scoping and the audit record stay with this host.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from scf_contracts import PullRequest, PullRequestRequest
+from scf_integrations.code_hosts.base import token_git_env
+from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient
+
+
+@dataclass(frozen=True, repr=False)
+class GitHubAppCredentials:
+    app_id: str
+    installation_id: str
+    private_key_pem: str
+    api_base_url: str = DEFAULT_BASE_URL
+    git_base_url: str = "https://github.com"
+
+    def __repr__(self) -> str:  # never print the key
+        return f"GitHubAppCredentials(app={self.app_id!r}, installation={self.installation_id!r})"
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> GitHubAppCredentials | None:
+        """Credentials from the ``FORGE_GITHUB_*`` variables, or ``None`` when unset."""
+        e = os.environ if env is None else env
+        app_id = e.get("FORGE_GITHUB_APP_ID")
+        installation_id = e.get("FORGE_GITHUB_INSTALLATION_ID")
+        key_path = e.get("FORGE_GITHUB_APP_PRIVATE_KEY_PATH")
+        if not (app_id and installation_id and key_path and Path(key_path).is_file()):
+            return None
+        return cls(
+            app_id=app_id,
+            installation_id=installation_id,
+            private_key_pem=Path(key_path).read_text(),
+        )
+
+
+#: Completed conclusions that do not fail CI; any other (failure, cancelled,
+#: timed_out, action_required, stale, startup_failure) does.
+_CI_PASSING = frozenset({"success", "neutral", "skipped"})
+
+
+def check_runs_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str]:
+    """Green only when there are check runs and every one completed and passed."""
+    if not runs:
+        return False, "ci_no_check_runs"
+    pending = sorted(str(r.get("name")) for r in runs if r.get("status") != "completed")
+    if pending:  # read once per approval: gates/pr/sync re-reads it later
+        return False, f"ci_pending: {', '.join(pending)}"
+    failed = sorted(str(r.get("name")) for r in runs if r.get("conclusion") not in _CI_PASSING)
+    if failed:
+        return False, f"ci_failed: {', '.join(failed)}"
+    return True, "ci_green"
+
+
+def git_env(token: str) -> dict[str, str]:
+    """An installation token as git credentials (GitHub's documented user name)."""
+    return token_git_env("x-access-token", token)
+
+
+#: ``(repo, permissions) -> token``: one repository, those permissions, audited.
+Minter = Callable[[str, dict[str, str]], str]
+
+
+@dataclass(frozen=True)
+class GitHubCodeHost:
+    credentials: GitHubAppCredentials
+    mint: Minter
+    transport: httpx.BaseTransport | None = None
+
+    def token(self, repo: str, permissions: Mapping[str, str]) -> str:
+        return self.mint(repo, dict(permissions))
+
+    def git_remote(self, repo: str) -> str:
+        return f"{self.credentials.git_base_url}/{repo}.git"
+
+    def git_env(self, token: str) -> dict[str, str]:
+        return git_env(token)
+
+    @contextmanager
+    def _client(self, token: str) -> Iterator[GitHubClient]:
+        with GitHubClient(
+            token=token, base_url=self.credentials.api_base_url, transport=self.transport
+        ) as client:
+            yield client
+
+    def find_pr(self, repo: str, head: str, *, token: str) -> PullRequest | None:
+        with self._client(token) as client:
+            return client.find_pr_for_head(repo, head)
+
+    def open_pr(self, request: PullRequestRequest, *, token: str) -> PullRequest:
+        with self._client(token) as client:
+            return client.open_pr(request)
+
+    def comment_pr(self, repo: str, number: int, body: str, *, token: str) -> None:
+        with self._client(token) as client:
+            client.create_issue_comment(repo, number, body)
+
+    def ci_verdict(self, repo: str, ref: str, *, token: str) -> tuple[bool, str]:
+        with self._client(token) as client:
+            return check_runs_verdict(client.check_runs_for_ref(repo, ref))
+
+    def close_pr(self, repo: str, number: int, *, token: str) -> None:
+        with self._client(token) as client:
+            client.close_pr(PullRequest(repo=repo, number=number))
+
+    def delete_branch(self, repo: str, branch: str, *, token: str) -> None:
+        with self._client(token) as client:
+            client.delete_branch(repo, branch)
+
+
+__all__ = [
+    "GitHubAppCredentials",
+    "GitHubCodeHost",
+    "Minter",
+    "check_runs_verdict",
+    "git_env",
+]

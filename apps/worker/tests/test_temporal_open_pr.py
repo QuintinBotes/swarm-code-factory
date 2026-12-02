@@ -444,3 +444,31 @@ async def test_the_pull_request_names_its_signed_attestation(
     # Stages that did not run are named, never omitted and never a pass.
     assert verification["ci"] == "not_run"
     assert verification["red_team"] == {"verdict": "not_run", "model": None}
+
+
+async def test_a_provider_with_no_code_host_fails_closed_and_names_it(
+    factory: sessionmaker[Session], remotes: Path, vault: Any
+) -> None:
+    """#375 criterion 2: the connection's provider picks the code host; none refuses."""
+    from scf_contracts.enums import APIKeyKind
+    from scf_db.models.enums import RepoProvider
+
+    vault.put_secret(
+        workspace_id=WS, name="bitbucket-token", secret="t", kind=APIKeyKind.INTEGRATION_TOKEN
+    )
+    run_id = _seed(factory)
+    with factory() as s:
+        connection = s.query(RepositoryConnection).one()
+        connection.provider = RepoProvider.BITBUCKET
+        s.commit()
+    github = FakeGitHub()
+    service = open_pr_service(factory, transport=httpx.MockTransport(github.handler))
+
+    with pytest.raises(ApplicationError) as caught:
+        await ActivityEnvironment().run(
+            WorkflowActivities(open_pr_fn=service).open_pr_with_spec_traceability, _input(run_id)
+        )
+
+    assert caught.value.type == "CodeHostUnsupported" and caught.value.non_retryable
+    assert "'bitbucket'" in str(caught.value)
+    assert github.mints == [] and github.created == []
