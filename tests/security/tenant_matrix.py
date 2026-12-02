@@ -792,6 +792,8 @@ BODIES: dict[str, Any] = {
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
     "POST /approvals": {"gate_type": "spec", "subject_type": "task"},
+    # The caller's own project, so the commander and repository are what decide the answer.
+    "POST /incidents": {"title": "x", "project_id": "{Project}"},
     "POST /projects/{project_id}/automations": _RULE,
     "POST /workflow/editor/definitions/{name}/fork": {"name": "b_fork", "title": "B"},
     "PUT /spec/specs/{spec_id}": {"id": "SPEC-1", "name": "x"},
@@ -834,34 +836,6 @@ OPEN_DEFECTS: dict[str, str] = {
         "#337 Approvals: a gate must refuse a project, task or run of another workspace; "
         "B's pending gate on A's subject also blocks A's own gate (the pending-unique index "
         "has no workspace)",
-    ),
-    **dict.fromkeys(
-        [
-            *(f"POST /incidents {p}" for p in ("project_id", "commander_id", "repo_id")),
-            "POST /integrations/alerts/manual project_id",
-        ],
-        "#338 Incidents: an incident must refuse a project, person or repository of another "
-        "workspace",
-    ),
-    "POST /integrations/pm/connections project_id": "#338 PM connections: must refuse a project "
-    "of another workspace, answering as for a project that does not exist; B's connection on "
-    "A's project also blocks A's own (project and provider are unique across workspaces)",
-    **dict.fromkeys(
-        [
-            f"POST /projects/{{project_id}}/deployments {p}"
-            for p in ("agent_run_id", "workflow_run_id")
-        ],
-        "#338 Deployments: must refuse a run of another workspace",
-    ),
-    "POST /estimation-scales project_id": "#338 Estimation scales: must refuse a project of "
-    "another workspace",
-    "PUT /sprints/{sprint_id}/capacity member_id": "#338 Sprint capacity: must refuse a member who "
-    "is not a person of the workspace",
-    "POST /teams/{team_id}/members user_id": "#338 Teams: must refuse a person of another "
-    "workspace",
-    **dict.fromkeys(
-        ["PUT /ao/role-config/{role} project_id", "DELETE /ao/role-config/{role} project_id"],
-        "#338 Role configuration: must refuse a project of another workspace",
     ),
 }
 
