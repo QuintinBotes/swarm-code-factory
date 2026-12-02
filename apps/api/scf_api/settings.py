@@ -425,6 +425,46 @@ class Settings(BaseSettings):
     # gate is additionally a no-op on cold start. See docs/self-hosting.
     self_eval_enforce: bool = False
 
+    @model_validator(mode="after")
+    def _production_stores_are_durable(self) -> Settings:
+        """Refuse a production process whose state would live in its own memory.
+
+        The ``memory`` backends and the relative ``spec_root`` are test defaults
+        (ADR-0007): a deployment that forgets one loses that state on restart and
+        diverges between replicas, so it fails at boot instead (#366).
+        """
+        if self.environment != "production":
+            return self
+        offending = [
+            f"FORGE_{name.upper()}={getattr(self, name)}"
+            for name in DURABLE_STORE_BACKENDS
+            if getattr(self, name) == "memory"
+        ]
+        if not os.path.isabs(self.spec_root):
+            offending.append(f"FORGE_SPEC_ROOT={self.spec_root} (must be an absolute path)")
+        if offending:
+            raise ValueError(
+                "production refuses in-memory stores; set a durable backend for: "
+                + ", ".join(offending)
+            )
+        return self
+
+
+#: Store seams production refuses to leave at ``memory``: the set the compose
+#: stacks select (``x-persistence-env`` in deploy/docker-compose.yml).
+DURABLE_STORE_BACKENDS = (
+    "apikey_backend",
+    "approval_backend",
+    "audit_backend",
+    "board_backend",
+    "override_grant_backend",
+    "pm_link_backend",
+    "policy_audit_backend",
+    "projection_backend",
+    "secret_backend",
+    "realtime_backend",
+)
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

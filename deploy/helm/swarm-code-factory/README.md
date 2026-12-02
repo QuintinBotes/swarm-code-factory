@@ -12,7 +12,7 @@ See the full operator guide: [`docs/self-hosting/kubernetes.md`](../../../docs/s
 helm dependency build deploy/helm/swarm-code-factory
 helm install forge deploy/helm/swarm-code-factory -n forge --create-namespace \
   --set forge.domain=forge.example.com \
-  --set-string secrets.data.SECRET_KEY="$(openssl rand -hex 32)" \
+  --set-string secrets.data.FORGE_SECRET_KEY="$(openssl rand -hex 32)" \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
   --set-string secrets.data.API_KEY_PEPPER="$(openssl rand -hex 32)" \
   --set-string secrets.data.INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" \

@@ -6,7 +6,7 @@
 # (bundled OFF, managed Postgres/Redis/S3, HA replica counts, digest-pinned
 # images). See docs/self-hosting/kubernetes.md.
 #
-# SECURITY: the dev secret values below (SECRET_KEY, AUTH_SECRET, ...) are
+# SECURITY: the dev secret values below (FORGE_SECRET_KEY, AUTH_SECRET, ...) are
 # PLACEHOLDERS. Generate real ones with `openssl rand -hex 32` and pass them via
 # --set / a private values file, or (recommended) use secrets.existingSecret with
 # an operator-managed Secret (External Secrets Operator / sealed-secrets / Vault).
@@ -242,7 +242,9 @@ secrets:
   data:
     # Boot-critical (api/worker fail closed without these — F37). The dev
     # placeholders below MUST be replaced for any real deployment.
-    SECRET_KEY: "dev-change-me-SECRET_KEY"
+    # The instance master key. SECRET_KEY is still accepted as input for one
+    # release and is written to the Secret as FORGE_SECRET_KEY.
+    FORGE_SECRET_KEY: "dev-change-me-FORGE_SECRET_KEY"
     AUTH_SECRET: "dev-change-me-AUTH_SECRET"
     # Versioned KEK map "1:<b64-32B>[,2:<b64-32B>]" (BYOK vault master key).
     FORGE_VAULT_KEYS: "1:ZGV2LWNoYW5nZS1tZS0zMi1ieXRlLXZhdWx0LWtleS0xMjM="
@@ -276,6 +278,23 @@ config:
   # Where the GitHub App PEM is mounted from the Secret (file, not env value).
   githubAppPrivateKeyPath: /etc/forge/secrets/github-app-private-key.pem
   rerankEnabled: "false"
+
+# --------------------------------------------------------------------------- #
+# Spec store (#366). The spec engine keeps its documents on a filesystem, so   #
+# the api, Celery worker, Temporal worker and MCP gateway share one volume,    #
+# mounted at /srv/forge/specs (FORGE_SPEC_ROOT). Pods on different nodes need  #
+# ReadWriteMany: EFS (EKS), Filestore (GKE), Azure Files (AKS) or an NFS        #
+# provisioner. ReadWriteOnce renders only when every workload that mounts it   #
+# runs a single replica (e.g. kind). The claim is kept on `helm uninstall`.    #
+# --------------------------------------------------------------------------- #
+specs:
+  persistence:
+    # Use an operator-created claim instead of rendering one.
+    existingClaim: ""
+    size: 10Gi
+    # Empty -> global.storageClass, else the cluster default class.
+    storageClass: ""
+    accessMode: ReadWriteMany
 
 # --------------------------------------------------------------------------- #
 # Datastores — BUNDLED (subcharts) XOR EXTERNAL (managed). Exactly one of each  #
@@ -424,7 +443,7 @@ metrics:
 # --------------------------------------------------------------------------- #
 # Durable workflow engine (Temporal, F25 / #277).                              #
 # --------------------------------------------------------------------------- #
-# OFF by default. This chart always sets FORGE_ENV=production, and in production
+# OFF by default. This chart always sets FORGE_ENVIRONMENT=production, and in production
 # a repository-changing agent run is REFUSED while the durable engine is off
 # (`ungoverned_run_refused: the durable engine is not selected`, spec FR-005).
 # Runs that change no repository, the board, specs, approvals and knowledge still

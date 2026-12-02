@@ -4,7 +4,22 @@ helm-unittest loads partials but not the other template files.
 */}}
 {{- define "swarm-code-factory.configEnv" -}}
 # --- runtime ---
-FORGE_ENV: "production"
+FORGE_ENVIRONMENT: "production"
+# --- Durable stores (#366): the selection deploy/docker-compose.yml makes in its
+#     x-persistence-env block (a parity test holds the two together). Production
+#     refuses to boot with any store left at its in-memory test default. ---
+FORGE_APIKEY_BACKEND: "db"
+FORGE_APPROVAL_BACKEND: "db"
+FORGE_AUDIT_BACKEND: "db"
+FORGE_BOARD_BACKEND: "db"
+FORGE_OVERRIDE_GRANT_BACKEND: "db"
+FORGE_PM_LINK_BACKEND: "db"
+FORGE_POLICY_AUDIT_BACKEND: "db"
+FORGE_PROJECTION_BACKEND: "db"
+FORGE_SECRET_BACKEND: "db"
+FORGE_REALTIME_BACKEND: "redis"
+# The spec engine's store: the shared spec-store volume (templates/pvc-specs.yaml).
+FORGE_SPEC_ROOT: "/srv/forge/specs"
 LOG_LEVEL: {{ .Values.forge.logLevel | quote }}
 FORGE_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
 # --- BYOK model provider. FORGE_MODEL_PROVIDER is the master switch; the key

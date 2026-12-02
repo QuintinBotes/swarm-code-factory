@@ -85,6 +85,8 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: specs
+              mountPath: /srv/forge/specs
             - name: worktrees
               mountPath: /srv/forge/worktrees
             - name: github-app-key
@@ -93,6 +95,9 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        - name: specs
+          persistentVolumeClaim:
+            claimName: {{ include "swarm-code-factory.specsClaimName" . }}
         - name: worktrees
           emptyDir: {}
         - name: github-app-key

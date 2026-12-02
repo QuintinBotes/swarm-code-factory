@@ -42,6 +42,8 @@ the `vector` extension, managed Redis, S3) for production.
 - (Optional) the KEDA operator for Redis-queue-length worker autoscaling.
 - (Production) managed Postgres with `CREATE EXTENSION vector`, managed Redis,
   and an S3 bucket.
+- A storage class for the spec store (below). On more than one node it must
+  offer `ReadWriteMany`.
 
 ## Quick evaluation install (bundled datastores)
 
@@ -51,7 +53,7 @@ kubectl create namespace forge
 helm install forge deploy/helm/swarm-code-factory -n forge \
   --set forge.domain=forge.example.com \
   --set ingress.tls.certManager.enabled=true \
-  --set-string secrets.data.SECRET_KEY="$(openssl rand -hex 32)" \
+  --set-string secrets.data.FORGE_SECRET_KEY="$(openssl rand -hex 32)" \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
   --set-string secrets.data.API_KEY_PEPPER="$(openssl rand -hex 32)" \
   --set-string secrets.data.INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" \
@@ -96,7 +98,41 @@ helm install forge deploy/helm/swarm-code-factory -n forge -f values-production.
 sets `postgresql.enabled=false`, `redis.enabled=false`, `minio.enabled=false`,
 points `externalDatabase`/`externalRedis`/`externalObjectStore` at the managed
 endpoints, sets `secrets.existingSecret`, and pins every image by `@sha256`
-digest. No bundled stateful pods or PVCs are rendered.
+digest. No bundled stateful pods are rendered; the only claim is the spec store.
+
+## Durable state and the spec store
+
+The chart's ConfigMap selects the same durable stores as the compose stack's
+`x-persistence-env` block (a test holds the two together): `FORGE_APIKEY_BACKEND`,
+`FORGE_APPROVAL_BACKEND`, `FORGE_AUDIT_BACKEND`, `FORGE_BOARD_BACKEND`,
+`FORGE_OVERRIDE_GRANT_BACKEND`, `FORGE_PM_LINK_BACKEND`, `FORGE_POLICY_AUDIT_BACKEND`,
+`FORGE_PROJECTION_BACKEND` and `FORGE_SECRET_BACKEND` are `db`,
+`FORGE_REALTIME_BACKEND` is `redis`, and `FORGE_SPEC_ROOT` is `/srv/forge/specs`.
+With `FORGE_ENVIRONMENT=production` (which the chart always sets) the API refuses
+to start while any of these stores is `memory` or `FORGE_SPEC_ROOT` is a relative
+path, and names each offending setting.
+
+The spec engine keeps its documents on a filesystem, so the chart renders a
+`PersistentVolumeClaim` (`<release>-specs`) and mounts it at `/srv/forge/specs` in
+the `api`, `worker`, Temporal worker and `mcp-gateway` pods. The claim is kept on
+`helm uninstall`.
+
+| Value | Default | Purpose |
+|---|---|---|
+| `specs.persistence.size` | `10Gi` | Requested size. |
+| `specs.persistence.storageClass` | `""` | Storage class; empty uses `global.storageClass`, then the cluster default. |
+| `specs.persistence.accessMode` | `ReadWriteMany` | `ReadWriteOnce` renders only when every pod that mounts it runs one replica with autoscaling off. |
+| `specs.persistence.existingClaim` | `""` | Mount an operator-created claim instead of rendering one. |
+
+Pods spread across nodes need a `ReadWriteMany` class:
+
+| Platform | `ReadWriteMany` storage |
+|---|---|
+| EKS | Amazon EFS through the EFS CSI driver |
+| GKE | Filestore through the Filestore CSI driver |
+| AKS | Azure Files (`azurefile-csi`) |
+| Any cluster | An NFS provisioner (for example `nfs-subdir-external-provisioner`) |
+| kind, single node | `ReadWriteOnce` on the default `standard` class with single replicas (`tests/e2e/values.kind.yaml`) |
 
 ## Values reference
 
@@ -119,6 +155,7 @@ Key blocks:
 | `networkPolicy.enabled` | Data-tier segmentation. |
 | `migrations` / `createAdmin` | Migration hook + opt-in first-admin hook. |
 | `metrics.serviceMonitor.enabled` | Prometheus Operator scraping. |
+| `specs.persistence` | The spec-store claim (see [Durable state and the spec store](#durable-state-and-the-spec-store)). |
 | `sandbox` | F34 kernel-boundary isolation: workspace minimum `kind`, runtime names, `RuntimeClass` renderings (below). |
 
 ## Stronger sandbox isolation (gVisor / Kata-Firecracker) — F34
@@ -154,13 +191,13 @@ sandbox:
 ## Secrets and the BYOK vault
 
 No secret value is ever rendered into a `ConfigMap`. The boot-critical keys
-(`SECRET_KEY`, `AUTH_SECRET`, `FORGE_VAULT_KEYS`, `API_KEY_PEPPER`,
+(`FORGE_SECRET_KEY`, `AUTH_SECRET`, `FORGE_VAULT_KEYS`, `API_KEY_PEPPER`,
 `INTERNAL_SERVICE_TOKEN`) are required — the chart fails fast at template time if
 any is missing, mirroring the application's fail-closed startup. The BYOK model
 key (`FORGE_MODEL_API_KEY`) is **not** boot-critical: the worker/api boot without
 it and fall back to the offline scripted model, so it is optional. `FORGE_VAULT_KEYS`
 is the AES-256-GCM envelope-vault master key (KEK)
-and is distinct from `SECRET_KEY`; store it in a managed secret store and rotate
+and is distinct from `FORGE_SECRET_KEY`; store it in a managed secret store and rotate
 it with `scf-cli secrets rotate-key`. A Postgres restore of encrypted rows is
 useless without the same `FORGE_VAULT_KEYS` material. See
 [security.md](security.md) for the full posture.
@@ -195,6 +232,13 @@ helm upgrade forge deploy/helm/swarm-code-factory -n forge -f values-production.
 after it succeeds do the workloads roll. If the hook fails, the release does not
 roll — run `helm rollback forge <rev>`. Verify and bump image digests against the
 release notes before upgrading; see [upgrade.md](upgrade.md).
+
+> **Canonical names:** the chart sets `FORGE_ENVIRONMENT` (not the deprecated
+> `FORGE_ENV`) and writes the master key to its Secret as `FORGE_SECRET_KEY`.
+> `secrets.data.SECRET_KEY` is still accepted as input for one release and is
+> written as `FORGE_SECRET_KEY`. An operator-managed `secrets.existingSecret`
+> should carry `FORGE_SECRET_KEY`; the application reads `SECRET_KEY` only as a
+> deprecated alias that is due to be removed.
 
 > **Values rename (pre-1.0):** the dead `MODEL_PROVIDER` / `secrets.data.MODEL_PROVIDER_KEY`
 > values were replaced by `forge.modelProvider` (→ `FORGE_MODEL_PROVIDER`) and

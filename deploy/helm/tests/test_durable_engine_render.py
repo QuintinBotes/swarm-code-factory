@@ -1,6 +1,6 @@
 """#293: the chart gives the api, the Celery worker and a Temporal worker one durable engine.
 
-The chart always runs ``FORGE_ENV=production``, where a repository-changing run
+The chart always runs ``FORGE_ENVIRONMENT=production``, where a repository-changing run
 without the durable engine is refused (#277, spec FR-005). So the three workloads
 must see the same ``WORKFLOW_ENGINE_BACKEND`` and ``TEMPORAL_*`` settings, and the
 codec key and the master key must reach them from a Secret, never a ConfigMap.
@@ -34,9 +34,8 @@ ENGINE_KEYS = (
     "TEMPORAL_TASK_QUEUE",
     "TEMPORAL_CODEC_KEY",
 )
-# SECRET_KEY is the master key the chart's Secret carries (the API reads it as the
-# FORGE_SECRET_KEY alias).
-SECRET_KEYS = ("TEMPORAL_CODEC_KEY", "SECRET_KEY")
+# FORGE_SECRET_KEY is the master key the chart's Secret carries.
+SECRET_KEYS = ("TEMPORAL_CODEC_KEY", "FORGE_SECRET_KEY")
 ENGINE_WORKLOADS = ("forge-api", "forge-worker", "forge-temporal-worker")
 
 
@@ -114,7 +113,7 @@ def test_three_workloads_see_the_same_engine_settings_and_master_key() -> None:
     assert api["TEMPORAL_TASK_QUEUE"] == ("ConfigMap", "forge-feature")
     assert api["TEMPORAL_CODEC_KEY"] == ("Secret", CODEC_KEY)
     for name, env in envs.items():
-        for key in (*ENGINE_KEYS, "SECRET_KEY"):
+        for key in (*ENGINE_KEYS, "FORGE_SECRET_KEY"):
             assert env.get(key) == api[key], f"{name} sees a different {key}"
 
 

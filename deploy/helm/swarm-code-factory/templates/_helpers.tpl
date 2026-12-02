@@ -186,17 +186,32 @@ envFrom block shared by every workload + hook: non-secret ConfigMap then Secret.
 {{- end -}}
 
 {{/*
+secrets.data with the deprecated SECRET_KEY input (accepted for one release)
+written under its canonical name FORGE_SECRET_KEY, as YAML. An explicit
+SECRET_KEY wins over the FORGE_SECRET_KEY placeholder default: only an operator
+sets it.
+*/}}
+{{- define "swarm-code-factory.secretData" -}}
+{{- $in := .Values.secrets.data | default dict -}}
+{{- $out := omit $in "SECRET_KEY" -}}
+{{- with get $in "SECRET_KEY" -}}
+{{- $_ := set $out "FORGE_SECRET_KEY" . -}}
+{{- end -}}
+{{- toYaml $out -}}
+{{- end -}}
+
+{{/*
 Validate the secret surface. When the chart creates the Secret, the boot-critical
 keys must be non-empty (mirrors F37 fail-closed). When using an existingSecret,
 its name is required (and the same keys are the operator's responsibility).
 */}}
 {{- define "swarm-code-factory.validateSecrets" -}}
 {{- if .Values.secrets.create -}}
-{{- $data := .Values.secrets.data | default dict -}}
+{{- $data := include "swarm-code-factory.secretData" . | fromYaml -}}
 {{- /* The BYOK model key (FORGE_MODEL_API_KEY) is intentionally NOT here: the
        worker/api boot fine without it (offline scripted fallback), so it is
        optional, not fail-closed. */ -}}
-{{- range $key := (list "SECRET_KEY" "AUTH_SECRET" "FORGE_VAULT_KEYS" "API_KEY_PEPPER" "INTERNAL_SERVICE_TOKEN") -}}
+{{- range $key := (list "FORGE_SECRET_KEY" "AUTH_SECRET" "FORGE_VAULT_KEYS" "API_KEY_PEPPER" "INTERNAL_SERVICE_TOKEN") -}}
 {{- if not (get $data $key) -}}
 {{- fail (printf "secrets.data.%s is required (api/worker fail closed without it — F37). Generate one (e.g. openssl rand -hex 32) and pass it via --set or a values file." $key) -}}
 {{- end -}}
@@ -233,12 +248,41 @@ existingSecret must carry it; that is the operator's responsibility).
 {{- end -}}
 {{- end -}}
 
+{{/* The spec-store claim: the operator's existingClaim or the chart's own. */}}
+{{- define "swarm-code-factory.specsClaimName" -}}
+{{- .Values.specs.persistence.existingClaim | default (printf "%s-specs" (include "swarm-code-factory.fullname" .)) -}}
+{{- end -}}
+
+{{/*
+A ReadWriteOnce spec store attaches to one node, so every pod that mounts it
+must be a single replica: refuse any mounting workload that can scale past one.
+*/}}
+{{- define "swarm-code-factory.validateSpecStore" -}}
+{{- if eq .Values.specs.persistence.accessMode "ReadWriteOnce" -}}
+{{- $multi := list -}}
+{{- range $name, $wl := dict "api" .Values.api "worker" .Values.worker "mcpGateway" .Values.mcpGateway -}}
+{{- $keda := and $wl.keda $wl.keda.enabled (gt (int $wl.keda.maxReplicaCount) 1) -}}
+{{- $hpa := and $wl.autoscaling.enabled (gt (int $wl.autoscaling.maxReplicas) 1) -}}
+{{- if and $wl.enabled (or (gt (int $wl.replicaCount) 1) $hpa $keda) -}}
+{{- $multi = append $multi $name -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.temporal.enabled (gt (int .Values.temporal.worker.replicaCount) 1) -}}
+{{- $multi = append $multi "temporal.worker" -}}
+{{- end -}}
+{{- if $multi -}}
+{{- fail (printf "specs.persistence.accessMode=ReadWriteOnce mounts on one node only, but %s can run more than one replica. Use ReadWriteMany (EFS, Filestore, Azure Files or an NFS provisioner) or run each of them as a single replica with autoscaling off." (join ", " $multi)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Run all validations once, from a single included template. */}}
 {{- define "swarm-code-factory.validate" -}}
 {{- include "swarm-code-factory.validateDatastores" . -}}
 {{- include "swarm-code-factory.validateSecrets" . -}}
 {{- include "swarm-code-factory.validateIngress" . -}}
 {{- include "swarm-code-factory.validateTemporal" . -}}
+{{- include "swarm-code-factory.validateSpecStore" . -}}
 {{- end -}}
 
 {{/* Non-secret Postgres connection host (bundled service or external host). */}}

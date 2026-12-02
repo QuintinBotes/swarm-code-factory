@@ -81,7 +81,12 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: specs
+              mountPath: /srv/forge/specs
       volumes:
         - name: tmp
           emptyDir: {}
+        - name: specs
+          persistentVolumeClaim:
+            claimName: {{ include "swarm-code-factory.specsClaimName" . }}
 {{- end }}

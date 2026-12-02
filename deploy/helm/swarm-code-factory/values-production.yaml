@@ -18,7 +18,7 @@ image:
   pullPolicy: IfNotPresent
 
 # Operator-managed Secret carrying every boot-critical + integration key
-# (SECRET_KEY, AUTH_SECRET, FORGE_VAULT_KEYS, API_KEY_PEPPER,
+# (FORGE_SECRET_KEY, AUTH_SECRET, FORGE_VAULT_KEYS, API_KEY_PEPPER,
 # INTERNAL_SERVICE_TOKEN, FORGE_DATABASE_URL, FORGE_REDIS_URL, object-store creds,
 # GITHUB_*/SLACK_*, TEMPORAL_CODEC_KEY, plus the OPTIONAL BYOK FORGE_MODEL_API_KEY —
 # blank runs the offline scripted model). The chart renders NO Secret of its own.

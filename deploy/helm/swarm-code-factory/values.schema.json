@@ -194,6 +194,22 @@
       }
     },
     "networkPolicy": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+    "specs": {
+      "type": "object",
+      "description": "The spec engine's shared store, mounted at /srv/forge/specs in the api, workers and MCP gateway (#366).",
+      "properties": {
+        "persistence": {
+          "type": "object",
+          "required": ["size", "accessMode"],
+          "properties": {
+            "existingClaim": {"type": "string"},
+            "size": {"type": "string", "minLength": 1},
+            "storageClass": {"type": "string"},
+            "accessMode": {"type": "string", "enum": ["ReadWriteMany", "ReadWriteOnce"]}
+          }
+        }
+      }
+    },
     "migrations": {
       "type": "object",
       "properties": {
