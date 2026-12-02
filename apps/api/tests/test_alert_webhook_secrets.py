@@ -55,7 +55,8 @@ def _client(
     *,
     workspace_id: uuid.UUID = WS_A,
     role: UserRole = UserRole.ADMIN,
-    environment: str = "production",
+    # staging: outside development, without production's durable-store requirement (#420)
+    environment: str = "staging",
 ) -> TestClient:
     app = create_app()
     settings = Settings(environment=environment, datadog_webhook_secret=PROCESS_SECRET)
@@ -207,6 +208,6 @@ def test_the_process_wide_secret_is_a_fallback_only_in_development(
     assert _deliver(dev, PROCESS_SECRET, WS_B) == 401
     assert _deliver(dev, SECRET_B, WS_B) == 202
 
-    for environment in ("production", "staging"):
+    for environment in ("staging", "preview"):
         client = _client(service, registry, environment=environment)
         assert _deliver(client, PROCESS_SECRET, WS_A, environment) == 401
