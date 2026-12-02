@@ -53,7 +53,7 @@ class LinearClient:
             updatedAt
             state { id name type }
             assignee { id email }
-            labels { nodes { name } }
+            labels { nodes { name } } team { key } project { name }
           }
         }
         """
@@ -68,7 +68,7 @@ class LinearClient:
             issue {
               id identifier url title description priority updatedAt
               state { id name type } assignee { id email }
-              labels { nodes { name } }
+              labels { nodes { name } } team { key } project { name }
             }
           }
         }
@@ -85,7 +85,7 @@ class LinearClient:
             issue {
               id identifier url title description priority updatedAt
               state { id name type } assignee { id email }
-              labels { nodes { name } }
+              labels { nodes { name } } team { key } project { name }
             }
           }
         }
@@ -104,7 +104,7 @@ class LinearClient:
               nodes {
                 id identifier url title description priority updatedAt
                 state { id name type } assignee { id email }
-                labels { nodes { name } }
+                labels { nodes { name } } team { key } project { name }
               }
               pageInfo { hasNextPage endCursor }
             }
