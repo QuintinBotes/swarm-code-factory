@@ -416,6 +416,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "POST /agent/runs/{run_id}/replay",
             "POST /agent/runs/{run_id}/fork",
             "GET /agent/runs/{run_id}/events",
+            "GET /agent/runs/{run_id}/pull-request",
             "GET /observability/runs/{run_id}/trace",
             "POST /observability/runs/{run_id}/trace",
         ],
@@ -848,6 +849,8 @@ NOT_SEEDED: dict[str, str] = {
     "once a run has executed the held-out scenarios",
     "GET /observability/audit run_id": "The observability audit trail fills only from a "
     "running agent's events",
+    "GET /agent/runs/{run_id}/pull-request": "A run has a pull request only once its "
+    "finalizer opens one on GitHub; the read answers 404 otherwise",
 }
 
 #: Query parameters a route needs, so a call reaches its handler.
