@@ -244,7 +244,7 @@ These operator knobs default to the safe value; tune only with intent.
 | `FORGE_RATELIMIT_RPM` | `120` | requests/minute per principal (or client IP) |
 | `FORGE_RATELIMIT_BURST` | `60` | token-bucket burst allowance |
 | `FORGE_MAX_BODY_BYTES` | `1048576` | max request body (1 MiB) before 413 |
-| `FORGE_SSRF_ALLOW_PRIVATE` | `false` | allow private/RFC1918 outbound targets (self-hosted embedder/reranker on an internal network) — loopback and the cloud metadata endpoint stay blocked even when `true` |
+| `FORGE_SSRF_ALLOW_PRIVATE` | `false` | allow private/RFC1918 outbound targets (self-hosted embedder/reranker on an internal network) — loopback, unspecified (`0.0.0.0`, `::`) and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`) stay blocked even when `true` |
 | `FORGE_OUTBOUND_ALLOWLIST` | `[]` | JSON list of exact hostnames always permitted outbound |
 | `FORGE_DOCS_ENABLED` | `true` | OpenAPI docs; forced **off** when `FORGE_ENVIRONMENT=production` unless explicitly set |
 
@@ -258,6 +258,12 @@ Notes:
   `mcp` network segmentation below. If your embedder/reranker/MCP endpoints live
   on a private network, add their hostnames to `FORGE_OUTBOUND_ALLOWLIST` (narrow)
   or set `FORGE_SSRF_ALLOW_PRIVATE=true` (broad) — do not disable the guard.
+- The guard **pins the address it approved**: the embedder and the release of a
+  held automation webhook connect to the address the guard checked, not to a
+  second DNS answer (DNS rebinding). The `Host` header and TLS (SNI and
+  certificate verification) still use the host name. Allowlisted hostnames are
+  trusted by name and are not pinned. These guarded clients do not use the
+  `HTTP(S)_PROXY` environment variables.
 - **Security headers** (HSTS, `X-Content-Type-Options`, `X-Frame-Options: DENY`,
   `Referrer-Policy`, a deny-all CSP on JSON) are added at the API edge and
   mirrored for the web app in `apps/web/next.config`.
@@ -657,9 +663,10 @@ A run process that executes one agent run in its own container or Job never
 holds the database credential (spec 011, FR-011). It reaches its run record
 through the API with a **run token**: a token that belongs to exactly one run of
 one workspace and expires. The worker issues one with
-`scf_api.auth.run_token.issue_run_token` and revokes it with `revoke_run_token`.
-Nothing issues one at launch yet, the client a run process uses is #257, and how
-a token reaches a Kubernetes pod is still open (FR-013).
+`scf_api.auth.run_token.issue_run_token` when it launches the run's unit, hands it
+to that unit alone as `FORGE_RUN_TOKEN`, and revokes it with `revoke_run_token` at
+close-out (see [reliability.md](reliability.md#run-executor)). How a token reaches a
+Kubernetes pod is still open (FR-013).
 
 | Route (run token only) | What it does |
 |---|---|

@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
 from scf_approval.models import (
+    ApprovalAction,
     ApprovalDecisionRecord,
     ApprovalRequest,
     GateStatus,
@@ -89,6 +90,37 @@ class ApprovalRepository(Protocol):
     async def decisions_for(
         self, approval_id: uuid.UUID
     ) -> builtins.list[ApprovalDecisionRecord]: ...
+
+    async def held_action_decisions(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        action_type: str,
+        limit: int,
+        exclude: uuid.UUID | None = None,
+    ) -> builtins.list[ApprovalDecisionRecord]:
+        """Decisions on this workspace's ``automation_action`` requests for
+        ``action_type`` (``exclude``'s left out), newest first, at most ``limit``.
+
+        Only votes that :func:`decided_something`: a decision row is written before
+        the conditional status write, so a vote that lost a race stays stored."""
+        ...
+
+
+def decided_something(vote: ApprovalDecisionRecord, request: ApprovalRequest) -> bool:
+    """False for a vote that lost a race: another decision or an expiry resolved
+    ``request`` first, so the vote was refused (409) and decided nothing.
+
+    A vote counts on a still-pending request, as an escalation that took effect,
+    as a partial approval toward a quorum, or as the decision that resolved it.
+    """
+    if request.status is GateStatus.PENDING:
+        return True
+    if vote.decision is ApprovalAction.ESCALATE:
+        return request.escalated
+    if vote.decision is ApprovalAction.APPROVE and request.required_approvals > 1:
+        return True
+    return request.resolver_user_id == vote.approver_user_id
 
 
 class InMemoryApprovalRepository:
@@ -180,6 +212,27 @@ class InMemoryApprovalRepository:
     async def decisions_for(self, approval_id: uuid.UUID) -> builtins.list[ApprovalDecisionRecord]:
         return [v.model_copy(deep=True) for v in self._decisions.get(approval_id, [])]
 
+    async def held_action_decisions(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        action_type: str,
+        limit: int,
+        exclude: uuid.UUID | None = None,
+    ) -> builtins.list[ApprovalDecisionRecord]:
+        held = [
+            i
+            for i in self._items.values()
+            if i.workspace_id == workspace_id
+            and i.gate_type is GateType.AUTOMATION_ACTION
+            and i.gate_payload.get("action_type") == action_type
+            and i.id != exclude
+        ]
+        votes = [v for i in held for v in self._decisions.get(i.id, []) if decided_something(v, i)]
+        # Insertion order breaks equal timestamps, so "newest first" is total.
+        ranked = sorted(enumerate(votes), key=lambda p: (p[1].created_at, p[0]), reverse=True)
+        return [v.model_copy(deep=True) for _, v in ranked[:limit]]
+
 
 __all__ = [
     "AlreadyResolvedError",
@@ -187,4 +240,5 @@ __all__ = [
     "ApprovalRepository",
     "DuplicateDecisionError",
     "InMemoryApprovalRepository",
+    "decided_something",
 ]

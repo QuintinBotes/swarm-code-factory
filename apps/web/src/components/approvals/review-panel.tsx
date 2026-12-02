@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   FileDiff,
   GitBranch,
+  History,
   Target,
   ShieldQuestion,
   XCircle,
@@ -19,12 +20,13 @@ import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type {
   ApprovalContext,
+  ApprovalPrecedent,
   ApprovalSummary,
   RiskFlag,
 } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
-import { riskBadgeClass, riskLabel } from "./approval-meta";
+import { ACTION_META, riskBadgeClass, riskLabel } from "./approval-meta";
 import { humanizeKey } from "./format";
 import { RedTeamBadge } from "./red-team-badge";
 
@@ -175,6 +177,13 @@ export function ReviewPanel({
         )}
       </Section>
 
+      {/* A held action's earlier decisions: they inform this one, never make it (FR-029/030). */}
+      {context.precedents ? (
+        <Section title="Earlier decisions on this kind of action" icon={History}>
+          <Precedents precedents={context.precedents} />
+        </Section>
+      ) : null}
+
       {/* 8 — Run trace */}
       {runTrace ? (
         <Section n={8} title="Run trace" icon={GitBranch}>
@@ -188,7 +197,8 @@ export function ReviewPanel({
 // --- Section shell -------------------------------------------------------- //
 
 interface SectionProps {
-  n: number;
+  /** The must-show item number; a section outside the nine has none. */
+  n?: number;
   title: string;
   icon: LucideIcon;
   children: ReactNode;
@@ -198,13 +208,15 @@ function Section({ n, title, icon: Icon, children }: SectionProps) {
   return (
     <section
       aria-label={title}
-      data-testid={`review-section-${n}`}
+      data-testid={n === undefined ? undefined : `review-section-${n}`}
       className="scroll-mt-4"
     >
       <div className="mb-2 flex items-center gap-2">
-        <span className="flex h-5 w-5 items-center justify-center rounded-full border border-border font-mono text-[11px] text-muted-foreground">
-          {n}
-        </span>
+        {n === undefined ? null : (
+          <span className="flex h-5 w-5 items-center justify-center rounded-full border border-border font-mono text-[11px] text-muted-foreground">
+            {n}
+          </span>
+        )}
         <Icon aria-hidden className="h-4 w-4 text-muted-foreground" />
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           {title}
@@ -534,6 +546,47 @@ function RiskRow({ flag }: { flag: RiskFlag }) {
         </span>
       </span>
     </li>
+  );
+}
+
+// --- Precedents ----------------------------------------------------------- //
+
+function Precedents({ precedents }: { precedents: ApprovalPrecedent[] }) {
+  if (precedents.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        No one has decided this kind of action here before.
+      </p>
+    );
+  }
+  return (
+    <ul className="flex flex-col gap-2" data-testid="precedents">
+      {precedents.map((p) => (
+        <li
+          key={p.decision_id}
+          className="flex flex-col gap-0.5 rounded-md border border-border px-3 py-2"
+        >
+          <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">
+              {ACTION_META[p.decision].label}
+            </span>
+            <span>
+              by <span className="font-mono">{p.decider_id}</span>
+            </span>
+            {p.decided_at ? (
+              <time dateTime={p.decided_at}>
+                {new Date(p.decided_at).toLocaleDateString()}
+              </time>
+            ) : null}
+          </span>
+          <span className="text-sm text-foreground">
+            {p.reason ?? (
+              <span className="text-muted-foreground">No reason given.</span>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

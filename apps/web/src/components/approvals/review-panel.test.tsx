@@ -255,6 +255,62 @@ describe("ReviewPanel — nine must-show items", () => {
     expect(screen.queryByTestId("review-section-2")).not.toBeInTheDocument(); // no diff
     expect(screen.getByTestId("review-section-7")).toBeInTheDocument(); // risks
     expect(screen.getByText("No risks flagged.")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: /earlier decisions/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a held action's earlier decisions with decider, date and reason", () => {
+    renderPanel({
+      approval_id: "a1",
+      gate_type: "automation_action",
+      goal: "Post the release webhook",
+      risk_flags: [],
+      precedents: [
+        {
+          approval_id: "a0",
+          decision_id: "d2",
+          action_type: "webhook_post",
+          decision: "reject",
+          decider_id: "user-two",
+          decided_at: "2026-11-20T10:00:00Z",
+          reason: null,
+        },
+        {
+          approval_id: "a9",
+          decision_id: "d1",
+          action_type: "webhook_post",
+          decision: "approve",
+          decider_id: "user-one",
+          decided_at: "2026-11-18T10:00:00Z",
+          reason: "staging relay, agreed with ops",
+        },
+      ],
+    });
+    const section = screen.getByRole("region", { name: /earlier decisions/i });
+    const rows = within(section).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent(/reject/i);
+    expect(rows[0]).toHaveTextContent("user-two");
+    expect(rows[0]).toHaveTextContent("No reason given.");
+    expect(within(rows[0]).getByText(
+      new Date("2026-11-20T10:00:00Z").toLocaleDateString(),
+    )).toHaveAttribute("datetime", "2026-11-20T10:00:00Z");
+    expect(rows[1]).toHaveTextContent(/approve/i);
+    expect(rows[1]).toHaveTextContent("user-one");
+    expect(rows[1]).toHaveTextContent("staging relay, agreed with ops");
+  });
+
+  it("says so when a held action has no earlier decisions", () => {
+    renderPanel({
+      approval_id: "a1",
+      gate_type: "automation_action",
+      risk_flags: [],
+      precedents: [],
+    });
+    expect(
+      screen.getByText("No one has decided this kind of action here before."),
+    ).toBeInTheDocument();
   });
 
   it("shows a skeleton while loading", () => {

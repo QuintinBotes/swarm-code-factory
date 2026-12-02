@@ -13,11 +13,29 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-__all__ = ["GateFinding", "GateResult", "GateStatus", "added_lines", "gate_result"]
+__all__ = [
+    "TEST_FILE_GLOBS",
+    "GateFinding",
+    "GateResult",
+    "GateStatus",
+    "added_lines",
+    "gate_result",
+    "is_test_file",
+]
+
+#: What a test file is, for every gate that asks (#384, #390): a path relative to the
+#: repository root, ``**`` spanning any number of directories.
+TEST_FILE_GLOBS = ("tests/**", "**/test_*.py", "**/*_test.*", "**/*.test.*", "**/*.spec.*")
+
+
+def is_test_file(path: str) -> bool:
+    return any(PurePosixPath(path).full_match(glob) for glob in TEST_FILE_GLOBS)
+
 
 GateStatus = Literal["passed", "failed", "could_not_verify"]
 

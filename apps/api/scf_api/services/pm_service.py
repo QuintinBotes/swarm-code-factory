@@ -48,6 +48,8 @@ from scf_contracts.pm import (
     WebhookEvent,
 )
 from scf_contracts.pm import PMProvider as ContractsProvider
+from scf_db.base import in_workspace
+from scf_db.models import Project
 from scf_db.models.enums import (
     PMAuthType,
     PMConflictPolicy,
@@ -151,6 +153,8 @@ class PMConnectionService:
     def create(self, workspace_id: uuid.UUID, cfg: PMConnectionConfig) -> PMConnection:
         provider = PMProvider(cfg.provider.value)
         with self._sf() as session:
+            if in_workspace(session, Project, cfg.project_id, workspace_id) is None:
+                raise PMConnectionNotFound(f"no project {cfg.project_id}")
             existing = session.execute(
                 select(PMConnection).where(
                     PMConnection.project_id == cfg.project_id,
