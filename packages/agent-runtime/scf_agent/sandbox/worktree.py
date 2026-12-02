@@ -148,8 +148,11 @@ class WorktreeSandbox:
         *,
         base_branch: str = "main",
         branch_prefix: str = "forge",
+        root: str | Path | None = None,
     ) -> None:
         self.repo_root = Path(repo_root)
+        #: The directory the per-run holder is made in; ``None`` is the system temp directory.
+        self.root = root
         self.base_branch = base_branch
         self.branch_prefix = branch_prefix
         self._holder: Path | None = None
@@ -161,7 +164,7 @@ class WorktreeSandbox:
         if self.worktree_path is not None:
             raise SandboxError("sandbox already created")
         self.branch = branch or f"{self.branch_prefix}/{uuid.uuid4().hex[:8]}"
-        self._holder = Path(tempfile.mkdtemp(prefix="forge-wt-"))
+        self._holder = Path(tempfile.mkdtemp(prefix="forge-wt-", dir=self.root))
         target = self._holder / "tree"
         _git(
             self.repo_root,

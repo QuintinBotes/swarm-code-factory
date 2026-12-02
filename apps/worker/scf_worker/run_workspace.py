@@ -30,6 +30,7 @@ from typing import cast
 
 from scf_agent.sandbox import (
     SandboxError,
+    SandboxStartupError,
     WorktreeSandbox,
     build_sandbox_provider,
     resolve_sandbox_settings,
@@ -37,6 +38,7 @@ from scf_agent.sandbox import (
 from scf_agent.sandbox.settings import SandboxSettings
 from scf_agent.tools import ToolRegistry, agent_tool_belt
 from scf_contracts import (
+    CONTAINER_BACKED_KINDS,
     AgentObjective,
     CommandOutput,
     Policy,
@@ -142,7 +144,13 @@ def prepared_workspace(
     target = objective.primary_repo_target
     base_branch = target.base_branch if target else "main"
     prefix = (target.branch_prefix if target else None) or "forge"
-    worktree_sandbox = WorktreeSandbox(repo_path, base_branch=base_branch, branch_prefix=prefix)
+    settings = settings or SandboxSettings.from_env()
+    worktree_sandbox = WorktreeSandbox(
+        repo_path,
+        base_branch=base_branch,
+        branch_prefix=prefix,
+        root=settings.worktree_root or None,
+    )
     worktree = worktree_sandbox.create(branch=run_branch(prefix, run_id))
     try:
         base_commit = _git_out(worktree, "rev-parse", "HEAD").strip()
@@ -163,6 +171,25 @@ def prepared_workspace(
             )
     finally:
         worktree_sandbox.cleanup()
+
+
+def _volume_subpath(worktree: Path, root: str) -> str:
+    """``worktree`` relative to ``root``: the one directory a container sandbox mounts."""
+    if not root:
+        raise SandboxStartupError(
+            "FORGE_SANDBOX_WORKTREE_ROOT is unset: a container sandbox mounts one run's "
+            "checkout from the worktree volume, so set it to where the worker mounts that volume"
+        )
+    try:
+        subpath = worktree.resolve().relative_to(Path(root).resolve())
+    except ValueError:
+        subpath = Path()
+    if subpath == Path():
+        raise SandboxStartupError(
+            f"the checkout {worktree} is not a directory under FORGE_SANDBOX_WORKTREE_ROOT "
+            f"({root}), so a container sandbox cannot mount it alone"
+        )
+    return subpath.as_posix()
 
 
 def resolve_sandbox(
@@ -186,6 +213,12 @@ def resolve_sandbox(
     )
     if network is not None:  # the caller's posture wins over the policy's (checks: none)
         spec = spec.model_copy(update={"network": network})
+    if spec.kind in CONTAINER_BACKED_KINDS:
+        subpath = _volume_subpath(worktree, resolved_settings.worktree_root)
+        spec = spec.model_copy(update={"worktree_subpath": subpath})
+        # The sandbox runs as another uid; open only this checkout to it. Its holder
+        # directory stays private to the worker (mkdtemp makes it 0700).
+        subprocess.run(["chmod", "-R", "a+rwX", str(worktree)], check=True, capture_output=True)
     provider = build_sandbox_provider(resolved_settings.model_copy(update={"kind": spec.kind}))
     # The provider union widens ``create``'s result; every provider is a SandboxProvider.
     return spec, cast(SandboxProvider, provider)
@@ -261,12 +294,14 @@ class CheckRun:
 
 
 @contextmanager
-def detached_worktree(repo_path: Path, commit: str) -> Iterator[Path]:
+def detached_worktree(repo_path: Path, commit: str, *, root: str | None = None) -> Iterator[Path]:
     """A fresh, detached worktree of ``commit``, removed afterwards (#172, #173).
 
-    It holds only the commit: nothing from the agent's session.
+    It holds only the commit: nothing from the agent's session. It is made under
+    ``root`` (default ``FORGE_SANDBOX_WORKTREE_ROOT``), where a container sandbox can mount it.
     """
-    holder = Path(tempfile.mkdtemp(prefix="scf-checkout-"))
+    root = SandboxSettings.from_env().worktree_root if root is None else root
+    holder = Path(tempfile.mkdtemp(prefix="scf-checkout-", dir=root or None))
     worktree = holder / "tree"
     try:
         _git_out(repo_path, "worktree", "add", "--detach", str(worktree), commit)
@@ -306,8 +341,9 @@ def run_declared_checks(
     commands = policy.commands if policy else {}
     if not commands:
         return []
+    settings = settings or SandboxSettings.from_env()
     with (
-        detached_worktree(repo_path, commit) as worktree,
+        detached_worktree(repo_path, commit, root=settings.worktree_root) as worktree,
         _sandbox_commands(
             worktree,
             policy,
@@ -315,9 +351,7 @@ def run_declared_checks(
             workspace_id=workspace_id,
             # A check's verdict comes last, and the sandbox keeps only the start of an
             # output over its cap; the whole output is in memory already, so keep it all.
-            settings=(settings or SandboxSettings.from_env()).model_copy(
-                update={"output_cap_bytes": sys.maxsize}
-            ),
+            settings=settings.model_copy(update={"output_cap_bytes": sys.maxsize}),
             network=SandboxNetwork.NONE,
         ) as run_command,
     ):

@@ -61,11 +61,11 @@ def _spec(volume: str, subpath: str) -> SandboxSpec:
 
 
 @skip_unless_docker
-async def test_container_inspect_hardening(real_docker) -> None:
+async def test_container_inspect_hardening(real_docker, run_volume) -> None:
     """AC3 — inspect shows the hardening matrix on a real container."""
     client, created = real_docker
     provider = ContainerSandboxProvider(client=client)
-    spec = _spec("forge_repos", "")
+    spec = _spec(run_volume, "run")
     session = await provider.create(spec)
     created.append(f"forge-sbx-{spec.agent_run_id}")
     info = client.containers.get(session.sandbox_id).attrs
@@ -79,11 +79,11 @@ async def test_container_inspect_hardening(real_docker) -> None:
 
 
 @skip_unless_docker
-async def test_network_none_blocks_egress(real_docker) -> None:
+async def test_network_none_blocks_egress(real_docker, run_volume) -> None:
     """AC5 — with network=none, outbound DNS/egress fails inside the container."""
     client, created = real_docker
     provider = ContainerSandboxProvider(client=client)
-    spec = _spec("forge_repos", "")
+    spec = _spec(run_volume, "run")
     session = await provider.create(spec)
     created.append(f"forge-sbx-{spec.agent_run_id}")
     out = await session.run("getent hosts pypi.org", cwd="/workspace", timeout_s=20)
@@ -97,4 +97,4 @@ def test_unreachable_daemon_is_loud() -> None:
 
     provider = ContainerSandboxProvider(docker_host="tcp://127.0.0.1:1")
     with pytest.raises(SandboxStartupError):
-        asyncio.run(provider.create(_spec("forge_repos", "")))
+        asyncio.run(provider.create(_spec("forge_repos", "run")))

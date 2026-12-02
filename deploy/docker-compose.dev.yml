@@ -225,9 +225,14 @@ services:
       dockerfile: deploy/docker/worker.Dockerfile
     image: swarm-code-factory/worker:dev
     command: ["celery", "-A", "scf_worker", "worker", "--loglevel=info"]
-    environment: *python-env
+    environment:
+      <<: *python-env
+      # Run checkouts and repository mirrors, on a volume the image makes writable.
+      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
     volumes:
       - forge-specs:/srv/forge/specs
+      - dev-worktrees:/srv/forge/worktrees
     depends_on:
       db:
         condition: service_healthy
@@ -329,6 +334,7 @@ services:
 
 volumes:
   forge-specs:
+  dev-worktrees:
   dev-db-data:
   dev-redis-data:
   dev-minio-data:

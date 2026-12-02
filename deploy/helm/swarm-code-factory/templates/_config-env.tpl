@@ -43,6 +43,8 @@ FORGE_SANDBOX_JAILER_ROOT: {{ .Values.sandbox.jailerRoot | quote }}
 # request). The root filesystem is read-only, so they live on the workers'
 # worktrees volume, not the app default /var/lib/forge/mirrors.
 FORGE_REPO_MIRRORS_DIR: "/srv/forge/worktrees/mirrors"
+# Run checkouts, one directory each, on the same volume.
+FORGE_SANDBOX_WORKTREE_ROOT: "/srv/forge/worktrees"
 # --- Postgres connection components (password is in the Secret) ---
 POSTGRES_HOST: {{ include "swarm-code-factory.postgresHost" . | quote }}
 {{- if .Values.postgresql.enabled }}

@@ -211,6 +211,19 @@ def test_workers_keep_repository_mirrors_on_a_writable_mount() -> None:
         )
 
 
+def test_workers_keep_run_checkouts_and_mirrors_on_the_worktrees_mount() -> None:
+    """#237: a container sandbox mounts one run's checkout from the worktree volume."""
+    docs = render_docs("engine")
+    for name in ("forge-worker", "forge-temporal-worker"):
+        deploy = _deployments(docs)[name]
+        env = _env(docs, deploy)
+        [mount] = [
+            m["mountPath"] for m in _container(deploy)["volumeMounts"] if m["name"] == "worktrees"
+        ]
+        assert env["FORGE_SANDBOX_WORKTREE_ROOT"][1] == mount
+        assert env["FORGE_REPO_MIRRORS_DIR"][1].startswith(f"{mount}/")
+
+
 def test_production_runs_one_temporal_worker() -> None:
     """A run's unpushed branch lives in one pod's mirror, and its activities can land on
     any replica, so production runs one until mirrors are shared storage (#237)."""
