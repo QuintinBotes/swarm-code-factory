@@ -305,7 +305,9 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         ).primary_repo_target
         builder = _latest_agent_run(session, req.workflow_run_id, req.workspace_id)
         artifacts = ((builder.output or {}).get("artifacts") or {}) if builder else {}
-        head = artifacts.get("head_commit")
+        # The head SCF delivered to the pull request (#387), else the builder's.
+        delivered = (run.context.get(PULL_REQUEST_KEY) or {}).get("head")
+        head = delivered or artifacts.get("head_commit")
         spec_validated, spec_source = _spec_validated(session, task)
     if target is None or not head:
         green, ci_reason = False, "ci_unreadable: the run has no repository or head commit"
@@ -595,6 +597,24 @@ def _latest_agent_run(
     ).first()
 
 
+def _attempt_agent_run(
+    session: Session, workflow_run_id: uuid.UUID, workspace_id: uuid.UUID, attempt: int | None
+) -> AgentRun | None:
+    """The builder run of ``attempt``, else the latest one.
+
+    ``forge.run_agent`` keys each attempt's run by its idempotency key, so the run is
+    found exactly. "Latest" orders by ``created_at``, which ties when two attempts
+    start in the same clock tick (SQLite keeps seconds): a revision (#387) must check
+    and deliver its own commit, never an earlier attempt's.
+    """
+    if attempt is not None:
+        key = f"{workflow_run_id}:run_agent:{attempt}"
+        row = session.get(AgentRun, uuid.uuid5(workflow_run_id, key))
+        if row is not None and row.workspace_id == workspace_id:
+            return row
+    return _latest_agent_run(session, workflow_run_id, workspace_id)
+
+
 def run_checks_service(
     factory: sessionmaker[Session],
     *,
@@ -605,7 +625,7 @@ def run_checks_service(
 ) -> RunChecksFn:
     """Run the repository's declared checks on the agent's commit (#251).
 
-    The commit is the head the latest agent run recorded, so a retry checks the same
+    The commit is the head the attempt's agent run recorded, so a retry checks the same
     code even if the run branch moved. The commands come from the default branch's
     ``.forge/policy.yaml``, as the pull-request gate's review rules do, so an agent
     cannot change its own checks. A repository that declares none fails. Beside them
@@ -625,7 +645,9 @@ def run_checks_service(
     def run(inp: RunChecksInput) -> ChecksResult:
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
-            agent_run = _latest_agent_run(session, inp.workflow_run_id, inp.workspace_id)
+            agent_run = _attempt_agent_run(
+                session, inp.workflow_run_id, inp.workspace_id, inp.attempt
+            )
             artifacts = ((agent_run.output or {}).get("artifacts") or {}) if agent_run else {}
             head = artifacts.get("head_commit")
             task = session.get(Task, workflow_run.task_id)
@@ -1073,7 +1095,9 @@ def open_pr_service(
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             task = session.get(Task, workflow_run.task_id)
-            agent_run = _latest_agent_run(session, inp.workflow_run_id, inp.workspace_id)
+            agent_run = _attempt_agent_run(
+                session, inp.workflow_run_id, inp.workspace_id, inp.attempt
+            )
             artifacts = ((agent_run.output or {}).get("artifacts") or {}) if agent_run else {}
             reviews = [r for r in workflow_run.context.get(REVIEWS_KEY, []) if r.get("verdict")]
         branch = inp.branch_name or artifacts.get("branch")

@@ -276,6 +276,8 @@ class OpenPrInput:
     idempotency_key: str
     # A revision (#387): the review it answers, so the run replies to it once.
     review: dict[str, Any] | None = None
+    # The attempt whose commit is delivered; unset in histories recorded before it.
+    attempt: int | None = None
 
 
 @dataclass

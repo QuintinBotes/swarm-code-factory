@@ -693,6 +693,7 @@ class FeatureWorkflow:
                 branch_name=branch_name,
                 idempotency_key=f"{self._params.workflow_run_id}:open_pr",
                 review=review,
+                attempt=attempt,
             ),
             start_to_close_timeout=_PR_TIMEOUT,
             retry_policy=_THRICE,
