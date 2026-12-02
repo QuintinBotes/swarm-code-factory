@@ -62,6 +62,7 @@ spec:
               containerPort: {{ .Values.mcpGateway.service.port }}
           envFrom:
             {{- include "swarm-code-factory.envFrom" . | nindent 12 }}
+          {{- include "swarm-code-factory.podEnv" (dict "ctx" . "engine" false) | nindent 10 }}
           livenessProbe:
             httpGet:
               path: {{ .Values.mcpGateway.probes.liveness }}
@@ -81,7 +82,14 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "swarm-code-factory.dbCaVolumeMount" . | nindent 12 }}
+            - name: specs
+              mountPath: /srv/forge/specs
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "swarm-code-factory.dbCaVolume" . | nindent 8 }}
+        - name: specs
+          persistentVolumeClaim:
+            claimName: {{ include "swarm-code-factory.specsClaimName" . }}
 {{- end }}

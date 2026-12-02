@@ -38,7 +38,7 @@ def test_implementer_cannot_widen_objective_actions(tmp_path: Path, actions: lis
     names = {schema["name"] for schema in model.requests[0].tools}
     assert not {"write_file", "git_commit"} & names
     if not actions:
-        assert not names
+        assert names == {"finish"}  # only the control tool, which acts on nothing
 
 
 def test_subagent_writes_only_its_own_worktree(tmp_path: Path) -> None:

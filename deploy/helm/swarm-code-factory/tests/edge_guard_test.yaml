@@ -1,0 +1,31 @@
+suite: edge guards (#409)
+release:
+  name: forge
+  namespace: forge
+tests:
+  - it: refuses an HTTPRoute that attaches to nothing
+    template: templates/configmap-env.yaml
+    set:
+      ingress.api: gateway
+      networkPolicy.edgeFrom: [{ipBlock: {cidr: 10.0.0.0/24}}]
+    asserts:
+      - failedTemplate:
+          errorMessage: "ingress.api=gateway needs a Gateway to attach to: set ingress.gateway.parentRefs, or ingress.gateway.create=true with ingress.gateway.gatewayClassName."
+  - it: refuses a rendered Gateway without a class
+    template: templates/configmap-env.yaml
+    set:
+      ingress.api: gateway
+      networkPolicy.edgeFrom: [{ipBlock: {cidr: 10.0.0.0/24}}]
+      ingress.gateway.create: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "ingress.gateway.create=true requires ingress.gateway.gatewayClassName."
+  - it: refuses a non-nginx class that cannot strip the /api prefix
+    template: templates/configmap-env.yaml
+    set:
+      ingress.className: traefik
+      networkPolicy.edgeFrom:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: traefik}}
+    asserts:
+      - failedTemplate:
+          errorMessage: 'ingress.routes /api strips its prefix, which a classic Ingress can do portably only on nginx. For ingress.className="traefik" set ingress.stripPrefixAnnotations to your controller''s prefix-strip annotations, or use ingress.api=gateway.'

@@ -351,6 +351,9 @@ def _decision_out(decision: DecisionData) -> DecisionOut:
 # Entities and facts (reads)                                                  #
 # --------------------------------------------------------------------------- #
 
+# Keeps OFFSET inside a 32-bit signed integer, which every backend binds.
+_MAX_OFFSET = 2**31 - 1
+
 
 @router.get("/entities", response_model=EntityListOut)
 def search_entities(
@@ -361,7 +364,7 @@ def search_entities(
     at: Annotated[datetime | None, Query()] = None,
     as_of: Annotated[datetime | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> EntityListOut:
     """Search entities by name (``known_as`` values and labels)."""
     with _world_errors():
@@ -445,7 +448,7 @@ def query_facts(
     at: Annotated[datetime | None, Query()] = None,
     as_of: Annotated[datetime | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> FactListOut:
     """Facts holding at ``at`` as known at ``as_of``, with evidence."""
     with _world_errors():
@@ -465,10 +468,6 @@ def query_facts(
     return FactListOut(
         items=[_fact_out(fact, evidence, effective_confidence=effective[fact.id]) for fact in facts]
     )
-
-
-# Keeps OFFSET inside a 32-bit signed integer, which every backend binds.
-_MAX_OFFSET = 2**31 - 1
 
 
 @router.get("/facts/{fact_id}/feedback", response_model=FeedbackListOut)
@@ -637,7 +636,7 @@ def list_proposals(
     service: ServiceDep,
     status_filter: Annotated[ProposalStatus | None, Query(alias="status")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> ProposalListOut:
     """The review queue, newest first, optionally filtered by status."""
     with _world_errors():
