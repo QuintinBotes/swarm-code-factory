@@ -33,6 +33,7 @@ from scf_integrations.pm.gitlab import mapping
 from scf_integrations.pm.gitlab.client import GitLabClient
 from scf_integrations.pm.gitlab.webhooks import (
     DELIVERY_ID_HEADER,
+    IDEMPOTENCY_KEY_HEADER,
     parse_gitlab,
     synthesize_delivery_id,
     verify_gitlab,
@@ -52,6 +53,7 @@ def _parse_dt(value: Any) -> datetime:
 
 
 class GitLabAdapter(BaseAdapter):
+    supports_changed_since = True
     provider = PMProvider.gitlab
     status_out_table = mapping.STATUS_OUT
     status_in_table = mapping.STATUS_IN
@@ -182,11 +184,18 @@ class GitLabAdapter(BaseAdapter):
         return self._issue_to_external(updated)
 
     async def list_external(
-        self, *, cursor: str | None = None, limit: int = 50
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        updated_since: datetime | None = None,
     ) -> tuple[list[ExternalTask], str | None]:
         page = int(cursor) if cursor else None
         issues, next_page = await self.client.list_issues(
-            self.ctx.external_project_id, page=page, per_page=limit
+            self.ctx.external_project_id,
+            page=page,
+            per_page=limit,
+            updated_after=updated_since.isoformat() if updated_since else None,
         )
         return [self._issue_to_external(i) for i in issues], next_page
 
@@ -202,7 +211,11 @@ class GitLabAdapter(BaseAdapter):
         except ValueError as exc:
             raise ProviderError(f"invalid gitlab webhook body: {exc}") from exc
         lowered = {k.lower(): v for k, v in headers.items()}
-        delivery_id = lowered.get(DELIVERY_ID_HEADER) or synthesize_delivery_id(body)
+        delivery_id = (
+            lowered.get(IDEMPOTENCY_KEY_HEADER)
+            or lowered.get(DELIVERY_ID_HEADER)
+            or synthesize_delivery_id(body)
+        )
         return parse_gitlab(data, delivery_id=delivery_id, signature_valid=True)
 
     def verify_webhook(self, body: bytes, headers: dict[str, str], secret: str) -> bool:

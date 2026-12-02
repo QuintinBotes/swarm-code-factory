@@ -372,6 +372,8 @@ class PMSyncState(enum.StrEnum):
 
 class PMDeliveryStatus(enum.StrEnum):
     RECEIVED = "received"
+    # A worker has claimed the row (#380); a second worker finds it claimed.
+    PROCESSING = "processing"
     PROCESSED = "processed"
     SKIPPED = "skipped"
     ECHO_SUPPRESSED = "echo_suppressed"

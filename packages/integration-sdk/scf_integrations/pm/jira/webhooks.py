@@ -15,6 +15,9 @@ from typing import Any
 
 from scf_contracts.pm import PMProvider, WebhookEvent
 
+#: Atlassian's delivery id, the same on every retry of one delivery.
+DELIVERY_ID_HEADER = "x-atlassian-webhook-identifier"
+
 # Jira webhookEvent -> normalized F18 event_type.
 _EVENT_MAP: dict[str, str] = {
     "jira:issue_created": "issue.created",
@@ -65,4 +68,4 @@ def parse_jira(body: dict[str, Any], *, delivery_id: str, signature_valid: bool)
     )
 
 
-__all__ = ["parse_jira", "synthesize_delivery_id", "verify_jira"]
+__all__ = ["DELIVERY_ID_HEADER", "parse_jira", "synthesize_delivery_id", "verify_jira"]

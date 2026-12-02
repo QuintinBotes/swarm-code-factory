@@ -21,6 +21,7 @@ from scf_integrations.pm.errors import MappingError, PMAuthError, ProviderError
 from scf_integrations.pm.jira import mapping
 from scf_integrations.pm.jira.client import JiraClient
 from scf_integrations.pm.jira.webhooks import (
+    DELIVERY_ID_HEADER,
     parse_jira,
     synthesize_delivery_id,
     verify_jira,
@@ -45,6 +46,7 @@ def _parse_dt(value: Any) -> datetime:
 
 
 class JiraAdapter(BaseAdapter):
+    supports_changed_since = True
     provider = PMProvider.jira
     status_out_table = mapping.STATUS_OUT
     status_in_table = mapping.STATUS_IN
@@ -142,10 +144,22 @@ class JiraAdapter(BaseAdapter):
         raise ProviderError(f"no jira transition to category {target_category!r} for {external_id}")
 
     async def list_external(
-        self, *, cursor: str | None = None, limit: int = 50
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        updated_since: datetime | None = None,
     ) -> tuple[list[ExternalTask], str | None]:
         start_at = int(cursor) if cursor else 0
         jql = f"project = {self.ctx.external_project_key} ORDER BY created ASC"
+        if updated_since is not None:
+            # Relative JQL is measured on Jira's clock, so the user's profile
+            # timezone (absolute JQL dates are read in it) cannot shift it.
+            minutes = int((datetime.now(UTC) - updated_since).total_seconds() // 60) + 1
+            jql = (
+                f"project = {self.ctx.external_project_key} "
+                f'AND updated >= "-{max(minutes, 1)}m" ORDER BY updated ASC'
+            )
         result = await self.client.search(jql, start_at=start_at, max_results=limit)
         issues = result.get("issues") or []
         tasks = [self._issue_to_external(i) for i in issues]
@@ -165,7 +179,12 @@ class JiraAdapter(BaseAdapter):
             data = json.loads(body or b"{}")
         except ValueError as exc:
             raise ProviderError(f"invalid jira webhook body: {exc}") from exc
-        delivery_id = synthesize_delivery_id(body)
+        # Atlassian's stable delivery id survives retries; it is namespaced by
+        # connection because delivery ids are unique across every provider.
+        stable = {k.lower(): v for k, v in headers.items()}.get(DELIVERY_ID_HEADER)
+        delivery_id = (
+            f"jira:{self.ctx.connection_id}:{stable}" if stable else synthesize_delivery_id(body)
+        )
         return parse_jira(data, delivery_id=delivery_id, signature_valid=True)
 
     def verify_webhook(self, body: bytes, headers: dict[str, str], secret: str) -> bool:

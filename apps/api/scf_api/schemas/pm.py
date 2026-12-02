@@ -95,6 +95,15 @@ class PMConnectionResponse(BaseModel):
 
 class PMConnectionDetail(PMConnectionResponse):
     link_counts: dict[str, int] = {}
+    # #380 connection health: when the latest webhook arrived and the board
+    # was last polled; degraded when no webhook came within the window.
+    last_webhook_at: datetime | None = None
+    last_polled_at: datetime | None = None
+    webhook_degraded: bool = False
+    webhook_window_minutes: int
+    # Trigger labels polling found that no delivery or run answered. Shown to
+    # a person, never acted on.
+    missed_triggers: list[dict] = []
 
 
 class PMConnectionPatch(BaseModel):
@@ -108,6 +117,7 @@ class PMConnectionPatch(BaseModel):
     conflict_policy: PMConflictPolicy | None = None
     dispatch: PMDispatchConfig | None = None
     enabled: bool | None = None
+    webhook_window_minutes: int | None = Field(default=None, ge=5, le=60 * 24 * 30)
 
 
 class PMLinkResponse(BaseModel):

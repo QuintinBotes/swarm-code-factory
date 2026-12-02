@@ -18,6 +18,8 @@ from scf_contracts.pm import PMProvider, WebhookEvent
 
 SECRET_HEADER = "x-gitlab-token"
 DELIVERY_ID_HEADER = "x-gitlab-event-uuid"
+#: GitLab 17.4+: the same on every retry of one delivery (the event UUID is not).
+IDEMPOTENCY_KEY_HEADER = "idempotency-key"
 
 # GitLab issue-hook "object_attributes.action" -> normalized F18/F40 event_type.
 _ACTION_MAP: dict[str, str] = {
@@ -61,6 +63,7 @@ def parse_gitlab(body: dict[str, Any], *, delivery_id: str, signature_valid: boo
 
 __all__ = [
     "DELIVERY_ID_HEADER",
+    "IDEMPOTENCY_KEY_HEADER",
     "SECRET_HEADER",
     "parse_gitlab",
     "synthesize_delivery_id",
