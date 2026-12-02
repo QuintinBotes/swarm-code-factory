@@ -261,6 +261,27 @@ def test_context_manager_closes() -> None:
         assert client.health().healthy is True
 
 
+def test_commit_sha_asks_the_host_for_the_commit_a_ref_names() -> None:
+    rec = RequestRecorder()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rec.record(request)
+        return httpx.Response(200, json={"sha": "a" * 40})
+
+    assert _client(handler).commit_sha("github.com/acme/widgets", "feature/x") == "a" * 40
+    assert rec.requests[0].method == "GET"
+    assert rec.requests[0].url.path == "/repos/acme/widgets/commits/feature/x"
+
+
+@pytest.mark.parametrize("ref", ["", "../../user", "-x", "/etc"])
+def test_commit_sha_refuses_what_is_not_a_ref(ref: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - never called
+        raise AssertionError("no request for a non-ref")
+
+    with pytest.raises(GitHubError, match="not a ref"):
+        _client(handler).commit_sha("acme/widgets", ref)
+
+
 # --------------------------------------------------------------------------- #
 # check_runs_for_ref (#280)                                                    #
 # --------------------------------------------------------------------------- #

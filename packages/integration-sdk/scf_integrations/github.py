@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -548,6 +549,17 @@ class GitHubClient:
                 max_pages=10,
             )
         )
+
+    def commit_sha(self, repo: str, ref: str) -> str:
+        """The full hash of the commit ``ref`` (a branch, tag or abbreviated hash) names (#335)."""
+        if not ref or ref.startswith(("/", "-")) or ".." in ref:  # not a git ref, so never a path
+            raise GitHubError(f"not a ref: {ref!r}")
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "GET", f"/repos/{r}/commits/{quote(ref, safe='/')}", action="commit_sha", repo=r
+        )
+        self._raise_for_status(resp)
+        return str(resp.json().get("sha") or "")
 
     def request_reviews(self, pr: PullRequest, reviewers: list[str]) -> None:
         repo = self.owner_repo(pr.repo)

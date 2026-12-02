@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.deps import Principal
 from scf_api.observability.audit import AuditCategory, AuditLog
+from scf_contracts import RiskRules
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
@@ -39,10 +40,12 @@ from scf_deploy.errors import (
 from scf_deploy.freeze import Clock, SystemClock
 from scf_deploy.gate import (
     CIReader,
+    CommitResolver,
     DeploymentGateEvaluator,
     PolicyReader,
     SecurityReader,
     ValidationReader,
+    resolve_commit,
 )
 from scf_deploy.health import HealthChecker, NullHealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
@@ -73,6 +76,9 @@ class _DefaultPolicyReader:
     def deploy_rules(self, repo_id: str) -> DeployRules:
         return DeployRules()
 
+    def risk_rules(self, repo_id: str) -> RiskRules | None:
+        return None
+
 
 class _DefaultCIReader:
     def get_combined_status(self, repo_id: str, commit_sha: str) -> str | None:
@@ -97,6 +103,7 @@ class DeploymentService:
         ci_reader: CIReader | None = None,
         validation_reader: ValidationReader | None = None,
         security_reader: SecurityReader | None = None,
+        commit_resolver: CommitResolver | None = None,
         provider_resolver: Callable[[dict], DeployProvider] | None = None,
         health_resolver: Callable[[dict], HealthChecker] | None = None,
         clock: Clock | None = None,
@@ -107,6 +114,7 @@ class DeploymentService:
         self._ci = ci_reader or _DefaultCIReader()
         self._validation = validation_reader
         self._security = security_reader
+        self._commits = commit_resolver
         self._provider_resolver = provider_resolver or _default_provider_resolver
         self._health_resolver = health_resolver or _default_health_resolver
         self._clock = clock or SystemClock()
@@ -305,6 +313,9 @@ class DeploymentService:
                     f"an active deployment already exists for {env.name!r}"
                 )
             pred = repo.predecessor(env)
+            commit_sha = resolve_commit(
+                pipeline.repo_id, request.commit_sha, commits=self._commits, policy=self._policy
+            )
             try:
                 dep = repo.create_deployment(
                     project_id=project_id,
@@ -312,7 +323,7 @@ class DeploymentService:
                     environment_id=env.id,
                     environment_name=env.name,
                     repo_id=pipeline.repo_id,
-                    commit_sha=request.commit_sha,
+                    commit_sha=commit_sha,
                     artifact_ref=request.artifact_ref,
                     from_environment_name=pred.name if pred else None,
                     kind=request.kind,
