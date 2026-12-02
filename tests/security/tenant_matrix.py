@@ -969,6 +969,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "RetrievalWorkspaceStat": ("POST /knowledge/search",),
     "PMTaskLink": ("GET /integrations/pm/connections/{connection_id}/links",),
     "PMDispatchQueueEntry": ("GET /integrations/pm/connections/{connection_id}/queue",),
+    # The caller's own workspace's pause, no identifier taken.
+    "PMDispatchPause": ("GET /integrations/pm/dispatch", "POST /integrations/pm/dispatch/resume"),
     "ProjectTeamAccess": ("GET /projects/{project_id}/team-access",),
     "RedTeamRecord": ("GET /workflow/runs/{run_id}/red-team",),
     "RunRecording": ("POST /agent/runs/{run_id}/replay", "POST /agent/runs/{run_id}/fork"),
