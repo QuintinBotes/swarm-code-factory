@@ -51,6 +51,7 @@ from scf_approval.models import (
     Role,
 )
 from scf_approval.providers import InMemoryGrantStore
+from scf_contracts.attestation import decode_statement
 from scf_contracts.enums import Direction
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_contracts.pm import ExternalTask, StatusCategory
@@ -332,6 +333,16 @@ def _attestations(factory: sessionmaker[Session], run_id: uuid.UUID) -> int:
         )
 
 
+def _merge_phase_ci(factory: sessionmaker[Session], run_id: uuid.UUID) -> list[str]:
+    """The CI verdict of each ``merge``-phase attestation of the run (#394), sorted."""
+    with factory() as s:
+        rows = s.scalars(select(Attestation).where(Attestation.workflow_run_id == run_id)).all()
+    verifications = [
+        decode_statement(r.envelope["payload"]).predicate["verification"] for r in rows
+    ]
+    return sorted(v["ci"] for v in verifications if v.get("phase") == "merge")
+
+
 def test_every_activity_but_resume_agent_is_bound(
     factory: sessionmaker[Session], remotes: Path
 ) -> None:
@@ -433,8 +444,10 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
             await approvals.resolve(pr.id, approve, decider, workspace_id=WS)
             unsynced = await approvals.get(pr.id, workspace_id=WS)
             assert unsynced.gate_payload["workflow_event"]["status"] == "failed"
-            # Approving records a further attestation naming the approver (#175 criterion 8).
-            assert _attestations(factory, run.id) == 2
+            # Approving records a further attestation naming the approver (#175 criterion 8),
+            # and the merge guard's read of the pending CI is signed as well (#394).
+            assert _attestations(factory, run.id) == 3
+            assert _merge_phase_ci(factory, run.id) == ["pending"]
 
             # CI reports green on the head commit; sync reads it again and applies the
             # approval with the same attestation.
@@ -452,7 +465,10 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
             synced = await approvals.get(pr.id, workspace_id=WS)
             assert synced.gate_payload["workflow_event"]["status"] == "submitted"
             assert synced.gate_payload["workflow_event"]["actor"] == f"user:{decider.id}"
-            assert _attestations(factory, run.id) == 2, "the attestation is reused, not redone"
+            # The approver's attestation is reused, not redone; only the guard's green read
+            # of CI is signed, as a read with another verdict is (#394).
+            assert _attestations(factory, run.id) == 4
+            assert _merge_phase_ci(factory, run.id) == ["passed", "pending"]
             assert len(ci_reads) == 2 and len(set(ci_reads)) == 1, "both read the head commit"
             result = await engine.workflow_handle(run.id).result()  # type: ignore[union-attr]
 
