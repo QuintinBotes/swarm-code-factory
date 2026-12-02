@@ -84,6 +84,10 @@ DEFERRED_TABLES = frozenset(
         "world_fact_feedback",
         # Spec K station visits — created by 0045_workflow_lines.
         "workflow_station_visit",
+        # #373 board routes (FK -> pm_connection, itself deferred) — created by
+        # 0061_board_routes.
+        "board_route",
+        "board_route_target",
     }
 )
 

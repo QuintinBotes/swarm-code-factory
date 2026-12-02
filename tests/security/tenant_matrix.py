@@ -40,6 +40,9 @@ _RULE = {
     "actions": [{"type": "send_workflow_event", "event": "close"}],
 }
 
+#: A board route's rule, sent to the caller's own repository connection.
+_ROUTE = {"priority": 0, "targets": [{"repository_connection_id": "{RepositoryConnection}"}]}
+
 #: How workspace A's instance of each resource type is made, in order: a create route
 #: called by A's admin (the id is read from the response's ``id``), or a model whose row
 #: is inserted with these columns. ``"{Type}"`` stands for A's instance of that type.
@@ -216,6 +219,8 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("RepositoryConnection", "RepositoryConnection", {"repo_id": "a/repo", "name": "a-repo"}),
+    ("BoardRoute", "POST /integration/routes", {"pm_connection_id": "{PMConnection}", **_ROUTE}),
+    ("PolicyProfile", "PolicyProfile", {"name": "a-policy"}),
     (
         "Attestation",
         "Attestation",
@@ -470,7 +475,19 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ],
         ("SuiteSlug", "SuiteVersion"),
     ),
-    "POST /integration/github/repos/{connection_id}/sync": ("RepositoryConnection",),
+    **dict.fromkeys(
+        [
+            "POST /integration/github/repos/{connection_id}/sync",
+            "GET /integration/repositories/{connection_id}",
+            "PATCH /integration/repositories/{connection_id}",
+            "DELETE /integration/repositories/{connection_id}",
+        ],
+        ("RepositoryConnection",),
+    ),
+    **dict.fromkeys(
+        ["PATCH /integration/routes/{route_id}", "DELETE /integration/routes/{route_id}"],
+        ("BoardRoute",),
+    ),
     **dict.fromkeys(
         [
             "POST /integration/slack/approvals/{approval_id}/notify",
@@ -674,6 +691,7 @@ NAMED: dict[str, str] = {
     "PATCH /board/tasks/{task_id} milestone_id": "Milestone",
     "PATCH /board/tasks/{task_id} project_id": "Project",
     "PATCH /board/tasks/{task_id} sprint_id": "Sprint",
+    "PATCH /integration/repositories/{connection_id} policy_profile_id": "PolicyProfile",
     "PATCH /board/epics/{epic_id} project_id": "Project",
     "PATCH /board/sprints/{sprint_id} project_id": "Project",
     "PATCH /board/sprints/{sprint_id} task_ids": "Task",
@@ -734,11 +752,15 @@ NAMED: dict[str, str] = {
     "PUT /ao/role-config/{role} project_id": "Project",
     "DELETE /ao/role-config/{role} project_id": "Project",
     "POST /mcp/connections id": "MCPConnection",
+    "POST /integration/routes pm_connection_id": "PMConnection",
+    "POST /integration/routes project_id": "Project",
 }
 
 #: Routes listing the caller's resources, and the types whose instances they list.
 LISTS: dict[str, tuple[str, ...]] = {
     "GET /auth/api-keys": ("PlatformAPIKey",),
+    "GET /integration/repositories": ("RepositoryConnection",),
+    "GET /integration/routes/map": ("BoardRoute",),
     "GET /auth/secrets": ("Secret",),
     "GET /board/tasks": ("Task",),
     "GET /board/epics": ("Epic",),
@@ -781,6 +803,10 @@ LISTS: dict[str, tuple[str, ...]] = {
 #: A key ``"METHOD /path param"`` gives the body for naming ``param`` there.
 BODIES: dict[str, Any] = {
     "POST /board/tasks/bulk": [{"task_id": "{Task}"}],
+    **dict.fromkeys(
+        ["POST /integration/routes pm_connection_id", "POST /integration/routes project_id"],
+        _ROUTE,
+    ),
     "POST /world/facts subject_id": {"phrase": "x", "value": "x"},
     "POST /world/facts object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /world/facts/{fact_id}/supersede subject_id": {"phrase": "x", "value": "x"},
@@ -892,6 +918,7 @@ B_SEEDS = {
     "AgentRun",
     "WorkflowRun",
     "Pipeline",
+    "RepositoryConnection",
 }
 
 #: Models the API serves only under a parent's identifier (swept in :data:`ROUTES`) or for
@@ -957,7 +984,7 @@ NO_API_SURFACE: dict[str, str] = {
         "(IncidentServiceRegistry), swept as DeclaredIncident; no API code reads this table",
     ),
     **dict.fromkeys(
-        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument", "PolicyProfile"],
+        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument"],
         "No code outside its model and migrations reads or writes this table",
     ),
     "APIKey": "No code reads or writes this table; the API keeps its keys in platform_api_key",

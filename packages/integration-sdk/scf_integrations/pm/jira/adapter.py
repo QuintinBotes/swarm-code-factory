@@ -12,6 +12,7 @@ from scf_contracts.pm import (
     ExternalTask,
     HealthResult,
     PMProvider,
+    RoutingFacts,
     ScfTask,
     StatusCategory,
     WebhookEvent,
@@ -97,6 +98,12 @@ class JiraAdapter(BaseAdapter):
             labels=list(fields.get("labels") or []),
             external_updated_at=_parse_dt(fields.get("updated")),
             raw={},
+            routing=RoutingFacts(
+                labels=list(fields.get("labels") or []),
+                jira_components=[
+                    c["name"] for c in fields.get("components") or [] if c.get("name")
+                ],
+            ),
         )
 
     def _scf_to_fields(self, scf_task: ScfTask) -> dict[str, Any]:
