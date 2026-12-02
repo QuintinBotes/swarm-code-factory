@@ -106,7 +106,7 @@
       "label": null,
       "kind": "normal",
       "layout": {
-        "x": 9840.0,
+        "x": 17520.0,
         "y": 0.0
       }
     },
@@ -115,7 +115,7 @@
       "label": null,
       "kind": "normal",
       "layout": {
-        "x": 9600.0,
+        "x": 16800.0,
         "y": 0.0
       }
     },
@@ -124,8 +124,8 @@
       "label": null,
       "kind": "human_gate",
       "layout": {
-        "x": 9840.0,
-        "y": 120.0
+        "x": 17520.0,
+        "y": 240.0
       }
     },
     {
@@ -133,8 +133,8 @@
       "label": null,
       "kind": "normal",
       "layout": {
-        "x": 9840.0,
-        "y": 240.0
+        "x": 17040.0,
+        "y": 0.0
       }
     },
     {
@@ -142,7 +142,7 @@
       "label": null,
       "kind": "human_gate",
       "layout": {
-        "x": 10080.0,
+        "x": 17280.0,
         "y": 0.0
       }
     },
@@ -151,8 +151,8 @@
       "label": null,
       "kind": "normal",
       "layout": {
-        "x": 10320.0,
-        "y": 0.0
+        "x": 17520.0,
+        "y": 120.0
       }
     },
     {
@@ -160,7 +160,7 @@
       "label": null,
       "kind": "terminal",
       "layout": {
-        "x": 10560.0,
+        "x": 17760.0,
         "y": 0.0
       }
     }
@@ -386,6 +386,30 @@
     },
     {
       "id": "e17",
+      "from_state": "awaiting_review",
+      "to_state": "executing",
+      "action": null,
+      "when": "changes_requested",
+      "condition": "revision_budget_remaining",
+      "preconditions": [],
+      "checks": [],
+      "record": null,
+      "skill": null
+    },
+    {
+      "id": "e18",
+      "from_state": "awaiting_review",
+      "to_state": "needs_human_input",
+      "action": null,
+      "when": "changes_requested",
+      "condition": "revision_budget_exhausted",
+      "preconditions": [],
+      "checks": [],
+      "record": null,
+      "skill": null
+    },
+    {
+      "id": "e19",
       "from_state": "merged",
       "to_state": "closed",
       "action": "close_task",

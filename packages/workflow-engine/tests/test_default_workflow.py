@@ -64,3 +64,27 @@ def test_happy_path_chain_is_walkable() -> None:
 def test_error_paths_present() -> None:
     graph = TransitionGraph.from_definition(default_feature_definition())
     assert "needs_human_input" in graph.states
+
+
+def test_requested_changes_send_the_run_back_to_work_until_the_revision_budget_is_spent() -> None:
+    """#387: ``awaiting_review`` → ``executing`` on ``changes_requested`` while the
+    per-run revision budget (default 2) has room, else → ``needs_human_input``."""
+    from scf_workflow.temporal.determinism import PureGuardContext, TransitionEvaluator
+    from scf_workflow.temporal.payloads import EVENT_CHANGES_REQUESTED, WorkflowParams
+
+    evaluator = TransitionEvaluator(default_feature_definition())
+    budget = WorkflowParams.__dataclass_fields__["max_revisions"].default
+    assert budget == 2
+
+    def after(revisions: int) -> WorkflowState | str:
+        ctx = PureGuardContext(revision_count=revisions, max_revisions=budget)
+        return evaluator.resolve(
+            "awaiting_review", EVENT_CHANGES_REQUESTED, pure_guard_ctx=ctx
+        ).to_state
+
+    assert [after(n) for n in range(4)] == [
+        WorkflowState.EXECUTING,
+        WorkflowState.EXECUTING,
+        WorkflowState.NEEDS_HUMAN_INPUT,
+        WorkflowState.NEEDS_HUMAN_INPUT,
+    ]

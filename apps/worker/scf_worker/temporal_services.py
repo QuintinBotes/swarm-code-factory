@@ -95,6 +95,7 @@ from scf_worker.run_workspace import (
     E2E_NONE_DECLARED,
     E2E_NOT_REQUIRED,
     NO_DECLARED_CHECKS,
+    REVISION_BRANCH_KEY,
     CheckRun,
     e2e_not_run_reason,
     run_declared_checks,
@@ -316,7 +317,9 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         ).primary_repo_target
         builder = _latest_agent_run(session, req.workflow_run_id, req.workspace_id)
         artifacts = ((builder.output or {}).get("artifacts") or {}) if builder else {}
-        head = artifacts.get("head_commit")
+        # The head SCF delivered to the pull request (#387), else the builder's.
+        delivered = (run.context.get(PULL_REQUEST_KEY) or {}).get("head")
+        head = delivered or artifacts.get("head_commit")
         spec_validated, spec_source = _spec_validated(session, task)
     if target is None or not head:
         green, ci_reason = False, "ci_unreadable: the run has no repository or head commit"
@@ -519,6 +522,15 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             if held_out and held_out.get("failed"):
                 # Of the held-out scenarios, only how many failed (#286).
                 objective.context["held_out_failed"] = held_out["failed"]
+            if inp.review is not None:
+                # A revision (#387): the review as data, on the pull request's branch.
+                objective.context["requested_changes"] = inp.review
+                opened = workflow_run.context.get(PULL_REQUEST_KEY) or {}
+                if opened.get("branch") and opened.get("head"):
+                    objective.context[REVISION_BRANCH_KEY] = {
+                        "branch": opened["branch"],
+                        "head": opened["head"],
+                    }
             session.add(
                 AgentRun(
                     id=agent_run_id,
@@ -597,6 +609,24 @@ def _latest_agent_run(
     ).first()
 
 
+def _attempt_agent_run(
+    session: Session, workflow_run_id: uuid.UUID, workspace_id: uuid.UUID, attempt: int | None
+) -> AgentRun | None:
+    """The builder run of ``attempt``, else the latest one.
+
+    ``forge.run_agent`` keys each attempt's run by its idempotency key, so the run is
+    found exactly. "Latest" orders by ``created_at``, which ties when two attempts
+    start in the same clock tick (SQLite keeps seconds): a revision (#387) must check
+    and deliver its own commit, never an earlier attempt's.
+    """
+    if attempt is not None:
+        key = f"{workflow_run_id}:run_agent:{attempt}"
+        row = session.get(AgentRun, uuid.uuid5(workflow_run_id, key))
+        if row is not None and row.workspace_id == workspace_id:
+            return row
+    return _latest_agent_run(session, workflow_run_id, workspace_id)
+
+
 def run_checks_service(
     factory: sessionmaker[Session],
     *,
@@ -607,7 +637,7 @@ def run_checks_service(
 ) -> RunChecksFn:
     """Run the repository's declared checks on the agent's commit (#251).
 
-    The commit is the head the latest agent run recorded, so a retry checks the same
+    The commit is the head the attempt's agent run recorded, so a retry checks the same
     code even if the run branch moved. The commands come from the default branch's
     ``.forge/policy.yaml``, as the pull-request gate's review rules do, so an agent
     cannot change its own checks. A repository that declares none fails. Beside them
@@ -627,7 +657,9 @@ def run_checks_service(
     def run(inp: RunChecksInput) -> ChecksResult:
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
-            agent_run = _latest_agent_run(session, inp.workflow_run_id, inp.workspace_id)
+            agent_run = _attempt_agent_run(
+                session, inp.workflow_run_id, inp.workspace_id, inp.attempt
+            )
             artifacts = ((agent_run.output or {}).get("artifacts") or {}) if agent_run else {}
             head = artifacts.get("head_commit")
             task = session.get(Task, workflow_run.task_id)
@@ -1069,6 +1101,29 @@ _E2E_SAYS = {
 }
 
 
+#: The reviews a revision already replied to on the pull request (#387).
+REVIEW_REPLIES_KEY = "review_replies"
+
+
+def _review_reply(review: dict[str, Any], head: str) -> str:
+    """The one reply a revision posts: the comments it addressed and the new head (#387).
+
+    Locations only: the reviewer's text is not echoed back onto the pull request.
+    """
+    comments = [c for c in review.get("comments") or [] if isinstance(c, dict)]
+    addressed = [f"- `{c.get('path')}` line {c.get('line')}" for c in comments] or [
+        "- the review's summary"
+    ]
+    return "\n".join(
+        [
+            f"Pushed `{head}` to address review {review.get('review_id')}. Addressed:",
+            *addressed,
+            "",
+            "Checks, the independent review and the adversary ran again on this head.",
+        ]
+    )
+
+
 def open_pr_service(
     factory: sessionmaker[Session],
     *,
@@ -1088,7 +1143,9 @@ def open_pr_service(
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             task = session.get(Task, workflow_run.task_id)
-            agent_run = _latest_agent_run(session, inp.workflow_run_id, inp.workspace_id)
+            agent_run = _attempt_agent_run(
+                session, inp.workflow_run_id, inp.workspace_id, inp.attempt
+            )
             artifacts = ((agent_run.output or {}).get("artifacts") or {}) if agent_run else {}
             reviews = [r for r in workflow_run.context.get(REVIEWS_KEY, []) if r.get("verdict")]
             checked = _last_attempt(workflow_run.context, sys.maxsize) or {}
@@ -1149,6 +1206,9 @@ def open_pr_service(
                 f"`{attestation.payload_hash}`, key `{attestation.keyid}`. Verify it with "
                 f"`scf-verify --run {inp.workflow_run_id} --attestation-id {attestation.id}`."
             )
+        replied = inp.review is not None and inp.review.get("review_id") in (
+            workflow_run.context.get(REVIEW_REPLIES_KEY) or []
+        )
         pr = push_and_open_pr(
             repo_path=mirror,
             branch=str(branch),
@@ -1163,11 +1223,17 @@ def open_pr_service(
             transport=transport,
             push=push,
             reuse_existing=True,
+            reply=None if inp.review is None or replied else _review_reply(inp.review, str(head)),
         )
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
-            opened = {"number": pr.number, "url": pr.url}
-            workflow_run.context = {**workflow_run.context, PULL_REQUEST_KEY: opened}
+            # The branch and head a revision continues from (#387).
+            opened = {"number": pr.number, "url": pr.url, "branch": str(branch), "head": str(head)}
+            update: dict[str, Any] = {PULL_REQUEST_KEY: opened}
+            if inp.review is not None and not replied:
+                done = workflow_run.context.get(REVIEW_REPLIES_KEY) or []
+                update[REVIEW_REPLIES_KEY] = [*done, inp.review.get("review_id")]
+            workflow_run.context = {**workflow_run.context, **update}
             session.commit()
         return OpenPrResult(pr_number=pr.number, pr_url=pr.url)
 

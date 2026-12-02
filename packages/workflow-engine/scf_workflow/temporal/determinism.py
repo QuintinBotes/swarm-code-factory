@@ -59,6 +59,9 @@ class PureGuardContext:
     plan_required: bool = True
     #: Station runs (spec K §4.2): service boolean outputs, keyed ``"<state>.<key>"``.
     station_flags: dict[str, bool] | None = None
+    #: Times a reviewer's requested changes sent the run back to work, and the cap (#387).
+    revision_count: int = 0
+    max_revisions: int = 2
 
     def __post_init__(self) -> None:
         for key in self.station_flags or {}:
@@ -144,6 +147,10 @@ class TransitionEvaluator:
             return ctx.retry_count < ctx.max_retries
         if name == RETRY_BUDGET_EXHAUSTED:
             return ctx.retry_count >= ctx.max_retries
+        if name == "revision_budget_remaining":  # #387
+            return ctx.revision_count < ctx.max_revisions
+        if name == "revision_budget_exhausted":
+            return ctx.revision_count >= ctx.max_revisions
         return bool(flags.get(name, False))
 
     def resolve(

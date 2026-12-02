@@ -20,14 +20,20 @@ from sqlalchemy.orm import Session
 
 from scf_agent import AgentRunner
 from scf_agent.testing import ScriptedModelClient, finish_response
-from scf_contracts import AgentObjective
+from scf_contracts import AgentObjective, AgentRunResult
 from scf_contracts.enums import RunStatus
 from scf_db.base import Base
 from scf_db.models import AgentRun, RunRecording, SubAgentRun, Workspace
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_worker import agent_runner as agent_runner_module
 from scf_worker import multi_agent
-from scf_worker.agent_runner import build_agent_runner, run_agent_task, run_objective
+from scf_worker.agent_runner import (
+    PreparedRun,
+    build_agent_runner,
+    close_out_run,
+    run_agent_task,
+    run_objective,
+)
 
 
 def test_run_objective_completes_offline() -> None:
@@ -379,3 +385,61 @@ def test_supervised_mode_recording_is_honest_noop(
         for r in caplog.records
         if r.name == "forge.multi_agent"
     )
+
+
+_CRITERIA = [{"id": "AC-1", "text": "slugify lowercases its input"}]
+
+
+def _closed_out(
+    *, repo: bool, criteria: list[dict[str, str]], head: str, satisfied: list[str]
+) -> AgentRunResult:
+    """Close a succeeded, non-persisted run out on the ungoverned path (deliver=True)."""
+    objective = AgentObjective.model_validate(
+        {
+            "objective": "add slugify",
+            "task_id": str(uuid.uuid4()),
+            "repo_targets": [{"repo": "acme/app"}] if repo else [],
+            "acceptance_criteria": criteria,
+        }
+    )
+    result = AgentRunResult(
+        run_id=uuid.uuid4(),
+        status=RunStatus.SUCCEEDED,
+        acceptance_criteria_satisfied=satisfied,
+        # No "branch": nothing is delivered, so only the check runs.
+        artifacts={"base_commit": "base", "head_commit": head} if repo else {},
+    )
+    run = PreparedRun(objective, uuid.uuid4(), uuid.uuid4(), persisted_row=False, events=None)
+    close_out_run(run, result)
+    return result
+
+
+def test_a_task_run_that_changed_nothing_needs_a_human() -> None:
+    """#434 criterion 1: head == base, with criteria to meet, is not success."""
+    result = _closed_out(repo=True, criteria=_CRITERIA, head="base", satisfied=["AC-1"])
+
+    assert result.status is RunStatus.ESCALATED
+    assert result.needs_human is True
+    assert result.error is not None and "no changes" in result.error
+
+
+def test_a_task_run_that_proved_no_criterion_is_not_succeeded() -> None:
+    """#434 criterion 2: a commit alone is not the work; a criterion must be met."""
+    result = _closed_out(repo=True, criteria=_CRITERIA, head="new", satisfied=[])
+
+    assert result.status is RunStatus.ESCALATED
+    assert result.error == "no acceptance criterion proven"
+
+
+def test_a_task_run_that_changed_code_and_proved_a_criterion_succeeds() -> None:
+    result = _closed_out(repo=True, criteria=_CRITERIA, head="new", satisfied=["AC-1"])
+
+    assert result.status is RunStatus.SUCCEEDED
+    assert result.needs_human is False
+
+
+def test_a_read_only_run_succeeds_with_no_diff() -> None:
+    """#434 criterion 3: no repository target and no criteria: a question may succeed."""
+    result = _closed_out(repo=False, criteria=[], head="base", satisfied=[])
+
+    assert result.status is RunStatus.SUCCEEDED

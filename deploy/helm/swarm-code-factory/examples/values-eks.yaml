@@ -1,0 +1,55 @@
+# Amazon EKS reference values. NOT tested on a live EKS cluster in CI; CI only
+# renders it and checks it with kubeconform. Replace every placeholder.
+#
+#   helm install forge deploy/helm/swarm-code-factory -n forge \
+#     -f deploy/helm/swarm-code-factory/values-production.yaml \
+#     -f deploy/helm/swarm-code-factory/examples/values-eks.yaml
+#
+# Prerequisites (docs/self-hosting/kubernetes.md, "Amazon EKS"): the Gateway API
+# CRDs and a conformant implementation that supports HTTPRoute URLRewrite (this
+# file assumes Envoy Gateway, GatewayClass `eg`, behind an AWS NLB); the EFS CSI
+# driver with an `efs-sc` StorageClass; EKS Pod Identity or IRSA; RDS for
+# PostgreSQL with the `vector` extension and ElastiCache for Redis.
+
+forge:
+  domain: forge.example.com
+
+# --- Edge: Gateway API (the AWS Load Balancer Controller's ALB Ingress cannot
+#     strip the /api prefix the web client relies on).
+ingress:
+  enabled: true
+  api: gateway
+  gateway:
+    create: true
+    gatewayClassName: eg
+  tls:
+    enabled: true
+    certManager:
+      enabled: true
+      clusterIssuer: letsencrypt-prod
+
+networkPolicy:
+  enabled: true
+  # Envoy Gateway's proxies run in its own namespace.
+  edgeFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system
+
+# --- Spec store: EFS gives ReadWriteMany across nodes and zones.
+specs:
+  persistence:
+    storageClass: efs-sc
+    accessMode: ReadWriteMany
+
+# --- Workload identity (IRSA); with EKS Pod Identity, bind the role to the
+#     service account instead and drop the annotation.
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/forge
+
+# --- Managed datastores (credentials stay in secrets.existingSecret).
+externalDatabase:
+  host: forge.abcdefghijkl.us-east-1.rds.amazonaws.com
+externalRedis:
+  host: forge.abcdef.ng.0001.use1.cache.amazonaws.com
