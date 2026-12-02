@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.vault import SecretNotFoundError, SecretVault
 from scf_api.observability.audit import AuditCategory, AuditLog
-from scf_api.schemas.pm import PMDispatchConfig
+from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig, check_sender_ids
 from scf_contracts.enums import APIKeyKind
 from scf_contracts.pm import (
     AdapterContext,
@@ -159,6 +159,10 @@ class PMConnectionService:
 
     def create(self, workspace_id: uuid.UUID, cfg: PMConnectionConfig) -> PMConnection:
         provider = PMProvider(cfg.provider.value)
+        # Spec M M3: validated by the API schema model before anything is
+        # stored; a bad dispatch dict or sender id raises (the router maps 422).
+        dispatch = PMDispatchConfig.model_validate(cfg.dispatch or {})
+        check_sender_ids(provider, dispatch)
         with self._sf() as session:
             if in_workspace(session, Project, cfg.project_id, workspace_id) is None:
                 raise PMConnectionNotFound(f"no project {cfg.project_id}")
@@ -201,11 +205,7 @@ class PMConnectionService:
             if cfg.api_token_email:
                 config["api_token_email"] = cfg.api_token_email
             config["on_external_delete"] = cfg.on_external_delete
-            # Spec M M3: validated by the API schema model; a bad dispatch dict
-            # raises ValidationError here (the router maps it to 422).
-            config["dispatch"] = PMDispatchConfig.model_validate(cfg.dispatch or {}).model_dump(
-                mode="json"
-            )
+            config["dispatch"] = dispatch.model_dump(mode="json")
 
             default_status, default_priority = _default_maps(provider)
             connection = PMConnection(
@@ -329,6 +329,7 @@ class PMConnectionService:
             if conflict_policy is not None:
                 conn.conflict_policy = conflict_policy
             if dispatch is not None:
+                check_sender_ids(conn.provider, dispatch)
                 conn.config = {**(conn.config or {}), "dispatch": dispatch.model_dump(mode="json")}
             if enabled is not None:
                 conn.status = (
@@ -479,10 +480,10 @@ class PMConnectionService:
         )
         if status == PMDeliveryStatus.RECEIVED:
             try:
-                # Only GitHub Issues (spec M M3) needs the parsed hint subset
-                # downstream (label/sender/repository for dispatch); other
-                # providers' worker path re-derives everything from the row.
-                payload = event.payload if connection.provider == PMProvider.GITHUB_ISSUES else None
+                # Only the label-trigger trackers (spec M M3, #378) need the
+                # parsed hint subset downstream (labels added / sender for
+                # dispatch); other providers re-derive everything from the row.
+                payload = event.payload if connection.provider in LABEL_TRIGGER_PROVIDERS else None
                 self._enqueue_process_webhook(delivery_row_id, payload)
             except Exception:
                 logger.warning(

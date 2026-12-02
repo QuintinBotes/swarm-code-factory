@@ -1,0 +1,15 @@
+{
+  "action": "update",
+  "type": "Issue",
+  "actor": {"id": "2e4f5a10-7b3c-4d2e-9f10-1a2b3c4d5e6f", "type": "user", "name": "Mia Krystof"},
+  "webhookTimestamp": 1767348060000,
+  "webhookId": "wh-1",
+  "data": {
+    "id": "uuid-1",
+    "identifier": "ENG-1",
+    "title": "Make widgets accessible",
+    "labelIds": ["lbl-bug"],
+    "labels": [{"id": "lbl-bug", "color": "#eb5757", "name": "bug"}]
+  },
+  "updatedFrom": {"updatedAt": "2026-01-02T10:00:00.000Z", "labelIds": ["lbl-bug", "lbl-run"]}
+}

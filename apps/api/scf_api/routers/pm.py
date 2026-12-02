@@ -106,6 +106,11 @@ def create_connection(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"invalid dispatch config: {exc.errors()[0]['msg']}",
         ) from exc
+    except ValueError as exc:  # allowed senders not in the provider's user id format
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"invalid dispatch config: {exc}",
+        ) from exc
     return _to_response(service, conn)
 
 
@@ -148,6 +153,11 @@ def patch_connection(
         )
     except PMConnectionNotFound as exc:
         raise HTTPException(status_code=404, detail="connection not found") from exc
+    except ValueError as exc:  # allowed senders not in the provider's user id format
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"invalid dispatch config: {exc}",
+        ) from exc
     return _to_response(service, conn)
 
 
