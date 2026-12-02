@@ -112,3 +112,17 @@ def test_a_spent_cap_stays_spent_without_another_read() -> None:
 def test_a_run_takes_its_own_cost_cap_from_its_context() -> None:
     assert _run_cost_cap(AgentObjective(objective="x", context={"cost_cap_usd": "2.5"})) == 2.5
     assert _run_cost_cap(AgentObjective(objective="x")) is None
+
+
+class _Unreadable:
+    def list(self, **_: Any) -> list[Any]:
+        raise ConnectionError("budget store down")
+
+
+def test_an_unreadable_budget_store_never_fails_a_running_run() -> None:
+    from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
+
+    caps = ObservabilityAnalyticsService.__new__(ObservabilityAnalyticsService)
+    caps._budgets = _Unreadable()  # type: ignore[assignment]
+    guard = spend_cap_guard(caps, workspace_id=WS, project_id=None)
+    assert guard() is None

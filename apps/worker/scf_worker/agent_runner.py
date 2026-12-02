@@ -189,7 +189,9 @@ def spend_cap_guard(
     """A check of the hard caps over a run's workspace and project, cached for ``ttl``.
 
     One ledger read per ``ttl`` at most, however fast the loop calls the model; a
-    spent cap stays spent for the rest of the run. ``hard_cap_refusal`` fails closed.
+    spent cap stays spent for the rest of the run. A known hard cap whose ledger cannot
+    be read stops the run; a budget store that cannot be read shows no cap, so a
+    workspace with no hard cap never fails a run here (admission refused it already).
     """
     read_at: float | None = None
     reason: str | None = None
@@ -199,7 +201,9 @@ def spend_cap_guard(
         now = clock()
         if reason is None and (read_at is None or now - read_at >= ttl):
             read_at = now
-            refusal = caps.hard_cap_refusal(workspace_id=workspace_id, project_id=project_id)
+            refusal = caps.hard_cap_refusal(
+                workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+            )
             reason = refusal.reason if refusal is not None else None
         return reason
 
@@ -214,9 +218,12 @@ def _run_spend_cap(run: PreparedRun) -> Callable[[], str | None]:
     factory = create_session_factory()
     project_id = None
     if run.objective.task_id is not None:
-        with factory() as session:
-            task = session.get(Task, run.objective.task_id)
-            project_id = task.project_id if task is not None else None
+        try:
+            with factory() as session:
+                task = session.get(Task, run.objective.task_id)
+                project_id = task.project_id if task is not None else None
+        except Exception:  # an unreadable store holds no cap to enforce; admission checked
+            logger.exception("could not read the task of run %s for its spend caps", run.run_id)
     return spend_cap_guard(
         build_analytics_service(factory), workspace_id=run.workspace_id, project_id=project_id
     )

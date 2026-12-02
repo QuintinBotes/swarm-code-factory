@@ -137,10 +137,19 @@ class ObservabilityAnalyticsService:
         status = evaluate_budget(budget, Decimal(spend.total_cost_usd), fx=self._fx, at=now)
         return status, spend
 
-    def hard_cap_refusal(self, *, workspace_id: UUID, project_id: UUID | None) -> CapRefusal | None:
+    def hard_cap_refusal(
+        self,
+        *,
+        workspace_id: UUID,
+        project_id: UUID | None,
+        refuse_unreadable_store: bool = True,
+    ) -> CapRefusal | None:
         """The first hard cap covering a run in this workspace/project that is spent (#230).
 
-        Fails closed (ADR-0007): a budget store or ledger that cannot be read refuses.
+        Fails closed (ADR-0007): a ledger that cannot be read under a hard cap refuses,
+        and so, by default, does a budget store that cannot be read. A run already
+        admitted passes ``refuse_unreadable_store=False``: admission checked its caps,
+        and a store it cannot read now shows no hard cap to enforce.
         A workspace with no hard cap never reads the ledger, so it is unaffected.
         """
         try:
@@ -150,6 +159,8 @@ class ObservabilityAnalyticsService:
                 if budget.hard_cap and budget.project_id in (None, project_id)
             ]
         except Exception:
+            if not refuse_unreadable_store:
+                return None
             return CapRefusal(reason="spend_cap_unavailable: the budget store could not be read")
         for budget in caps:
             try:
