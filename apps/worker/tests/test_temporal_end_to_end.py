@@ -272,10 +272,16 @@ def independent_reviewer(monkeypatch: pytest.MonkeyPatch) -> None:
             [tool_response("write_test", attack), finish_response("attacked", confidence=0.9)]
         )
 
+    def verifier(_model: str) -> ScriptedModelClient:  # #399: the tests check the criterion
+        holds = '{"would_still_pass": "no", "reason": "it reads health.py"}'
+        return ScriptedModelClient([], default=finish_response(holds, confidence=0.9))
+
     monkeypatch.setattr(
         tm,
         "run_checks_service",
-        functools.partial(run_checks_service, reviewer=reviewer, adversary=adversary),
+        functools.partial(
+            run_checks_service, reviewer=reviewer, adversary=adversary, verifier=verifier
+        ),
     )
 
 

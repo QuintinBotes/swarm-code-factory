@@ -65,6 +65,7 @@ __all__ = [
     "AssistanceIdentity",
     "ChangesetProvenance",
     "CheckOutcome",
+    "CriteriaAuditSummary",
     "CriteriaSummary",
     "DigestSet",
     "DsseEnvelope",
@@ -200,6 +201,18 @@ class HeldOutSummary(_Model):
     failed: int = 0
 
 
+class CriteriaAuditSummary(_Model):
+    """The proven criteria a verifier audited (#399): a model's judgement, not SCF's own.
+
+    ``failed`` counts the audits that left a criterion unproven (``audit_failed``).
+    """
+
+    source: Literal["model"] = "model"
+    passed: int = 0
+    failed: int = 0
+    failed_ids: list[str] = Field(default_factory=list)
+
+
 class CriteriaSummary(_Model):
     """Each acceptance criterion's proof on the head commit, by verdict (#384).
 
@@ -214,6 +227,7 @@ class CriteriaSummary(_Model):
     proven_ids: list[str] = Field(default_factory=list)
     unproven_ids: list[str] = Field(default_factory=list)
     waiting_for_person_ids: list[str] = Field(default_factory=list)
+    audit: CriteriaAuditSummary = Field(default_factory=CriteriaAuditSummary)
 
 
 class Verification(_Model):
