@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from typing import cast
 
 import httpx
 import pytest
@@ -20,10 +21,12 @@ from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session
 
 from scf_api.auth.service import AuthService, get_auth_service
+from scf_api.auth.vault import SecretVault
 from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.integration import get_repository_host_transport
+from scf_api.services.repositories import RepositoryRefused, lookup_github
 from scf_contracts import UserRole
 from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import APIKeyKind
@@ -188,6 +191,15 @@ def test_a_provider_without_a_code_host_is_refused_by_name(client: TestClient) -
 @pytest.mark.parametrize("path", ["acme", "acme/../admin", "acme/a b", "/acme/api"])
 def test_a_malformed_path_is_refused(client: TestClient, path: str) -> None:
     assert client.post(ROUTE, json={"path": path}).status_code == 422
+
+
+@pytest.mark.parametrize("path", ["acme/api?x=1", "acme/..", "acme/api#f", "acme/a%2Fb", "a/b/c"])
+def test_the_lookup_refuses_a_path_github_cannot_name_before_any_request(path: str) -> None:
+    github = GitHub()
+    vault = cast(SecretVault, None)  # never reached: the path is refused first
+    with pytest.raises(RepositoryRefused, match="owner/name"):
+        lookup_github(vault, WS, "github.com", path, transport=httpx.MockTransport(github))
+    assert github.calls == []
 
 
 def test_the_same_repository_twice_is_409(client: TestClient) -> None:
