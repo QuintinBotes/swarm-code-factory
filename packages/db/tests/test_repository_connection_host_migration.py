@@ -1,4 +1,4 @@
-"""Migration 0057: ``repository_connection.host`` and its unique key (#372), reversible."""
+"""Migration 0058: ``repository_connection.host`` and its unique key (#372), reversible."""
 
 from __future__ import annotations
 
@@ -24,20 +24,20 @@ def _shape(url: str) -> tuple[set[str], set[str | None]]:
         engine.dispose()
 
 
-def test_migration_0057_adds_and_drops_the_host_and_its_key(tmp_path: Path) -> None:
+def test_migration_0058_adds_and_drops_the_host_and_its_key(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
 
-    command.upgrade(cfg, "0057_repository_connection_host")
+    command.upgrade(cfg, "0058_repository_connection_host")
     columns, uniques = _shape(url)
     assert "host" in columns and UNIQUE in uniques
 
-    command.downgrade(cfg, "0056_held_automation_action")
+    command.downgrade(cfg, "0057_task_spec_id_mirror")
     columns, uniques = _shape(url)
     assert "host" not in columns and "name" in columns
     assert UNIQUE not in uniques
 
-    command.upgrade(cfg, "0057_repository_connection_host")
+    command.upgrade(cfg, "0058_repository_connection_host")
     assert "host" in _shape(url)[0]
