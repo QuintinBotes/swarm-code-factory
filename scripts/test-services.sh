@@ -28,7 +28,7 @@ state() {
   local out
   if out="$(docker inspect -f '{{.State.Running}}' "$1" 2>&1)"; then
     [ "${out}" = true ] && echo running || echo stopped
-  elif [[ "${out}" == *"No such"* ]]; then
+  elif [[ "${out}" == *[Nn]"o such"* ]]; then  # Docker says "No such", OrbStack "no such"
     echo absent
   else
     echo "error: docker inspect $1 failed: ${out}" >&2
