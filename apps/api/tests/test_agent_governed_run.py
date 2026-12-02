@@ -174,6 +174,24 @@ def test_a_caller_cannot_set_the_workflow_run_id(
     assert run.context["trigger"]["objective"]["context"] == {"note": "kept"}
 
 
+def test_the_kept_objective_carries_the_tasks_criteria(
+    client: TestClient,
+    agent_session: Session,
+    fake_temporal: Any,
+) -> None:
+    """#433: the workflow's agent step overwrites the task's criteria with the kept
+    objective's, so the kept objective must carry them when the caller gave none."""
+    task = _task(agent_session, acceptance_criteria=[{"id": "AC-1", "text": "labelled"}])
+
+    resp = client.post("/agent/runs", json=_body(task))
+
+    assert resp.status_code == 202, resp.text
+    [run] = _runs(agent_session)
+    kept = AgentObjective.model_validate(run.context["trigger"]["objective"])
+    assert [(c.id, c.text) for c in kept.acceptance_criteria] == [("AC-1", "labelled")]
+    assert kept.key == task.key
+
+
 def test_a_second_run_for_an_active_task_is_refused(
     client: TestClient,
     agent_session: Session,

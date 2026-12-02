@@ -162,6 +162,16 @@ worker:
   tolerations: []
   affinity: {}
   podAnnotations: {}
+  # The single Celery beat scheduler (templates/worker/beat-deployment.yaml,
+  # #346). Always one replica, whatever the worker autoscales to.
+  beat:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
 
 web:
   enabled: true
