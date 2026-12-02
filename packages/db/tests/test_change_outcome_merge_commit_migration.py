@@ -1,4 +1,4 @@
-"""Migration 0058: ``change_outcome.merge_commit_sha`` (#335)."""
+"""Migration 0059: ``change_outcome.merge_commit_sha`` (#335)."""
 
 from __future__ import annotations
 
@@ -19,18 +19,18 @@ def _columns(url: str) -> set[str]:
         engine.dispose()
 
 
-def test_migration_0058_adds_and_drops_the_merge_commit(tmp_path: Path) -> None:
+def test_migration_0059_adds_and_drops_the_merge_commit(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
 
-    command.upgrade(cfg, "0058_change_outcome_merge_commit")
+    command.upgrade(cfg, "0059_change_outcome_merge_commit")
     assert "merge_commit_sha" in _columns(url)
 
-    command.downgrade(cfg, "0057_task_spec_id_mirror")
+    command.downgrade(cfg, "0058_pm_provider_boards")
     assert "merge_commit_sha" not in _columns(url)
     assert "outcome" in _columns(url)  # the table itself stays
 
-    command.upgrade(cfg, "0058_change_outcome_merge_commit")
+    command.upgrade(cfg, "0059_change_outcome_merge_commit")
     assert "merge_commit_sha" in _columns(url)
