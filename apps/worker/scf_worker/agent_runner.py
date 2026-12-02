@@ -33,11 +33,12 @@ import subprocess
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+import yaml
 from sqlalchemy.orm import Session
 
 from scf_agent import AgentRunner
@@ -68,13 +69,17 @@ from scf_contracts import (
     RunStatus,
     Step,
 )
+from scf_contracts.run_context import CRITERIA_KEY
 from scf_db.models import AgentRun, RunRecording
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
 from scf_worker.celery_app import celery_app
+from scf_worker.criterion_proof import NO_TESTS_COMMAND, PROVEN, proof_summary, prove_criteria
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.finalizer import push_and_open_pr, workspace_credentials
+from scf_worker.held_out_check import changed_test_hooks
 from scf_worker.reliability import ScfTask
+from scf_worker.review_rules import default_branch_policy
 from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
@@ -596,6 +601,7 @@ def close_out_run(
     close-out that may be a retry.
     """
     if deliver:  # a workflow run (deliver=False) is judged by its own gates
+        _prove_criteria_on_candidate(run, result)
         _escalate_unproven_work(run.objective, result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
@@ -641,9 +647,62 @@ def _escalate_unproven_work(objective: AgentObjective, result: AgentRunResult) -
         reason = "no acceptance criterion proven"
     else:
         return
+    _escalate(result, reason)
+
+
+def _escalate(result: AgentRunResult, reason: str) -> None:
     result.status = RunStatus.ESCALATED
     result.needs_human = True
     result.error = reason
+
+
+def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> None:
+    """Prove a development-path run's criteria with the repository's declared tests (#444).
+
+    No workflow gate runs on this path, so close-out runs #384's proof itself: each
+    criterion's mapped tests, run with the ``tests_command`` the default branch declares
+    in the run's sandbox, must fail on the base and pass on the candidate. Each result
+    is recorded in ``artifacts["criteria"]``, and the proven ids replace the agent's own
+    claim. Any unproven criterion, or no ``tests_command`` to prove one with, escalates
+    the run as #434 does. A run that changed nothing is left to #434's check.
+    """
+    objective = run.objective
+    base, head = result.artifacts.get("base_commit"), result.artifacts.get("head_commit")
+    repo_path = objective.context.get("repo_path")
+    if (
+        result.status != RunStatus.SUCCEEDED
+        or not objective.acceptance_criteria
+        or not (repo_path and base and head)
+        or head == base
+    ):
+        return
+    repo, base, head = Path(str(repo_path)), str(base), str(head)
+    try:
+        policy = default_branch_policy(repo)
+    except (ValueError, yaml.YAMLError):
+        policy = None  # an unreadable policy declares nothing
+    if policy is None or not policy.tests_command:
+        _escalate(result, f"{NO_TESTS_COMMAND}: the repository's policy declares no tests_command")
+        return
+    hooks = changed_test_hooks(repo, base, head, [policy.tests_command])
+    if hooks:  # a hook could make any mapped test pass or fail
+        _escalate(result, f"could_not_verify: the change touches test hooks: {', '.join(hooks)}")
+        return
+    proofs = prove_criteria(
+        repo,
+        base=base,
+        head=head,
+        criteria=[c.id for c in objective.acceptance_criteria],
+        proof_map=result.artifacts.get("criterion_proof"),
+        policy=policy,
+        passed_checks=(),  # this path runs no declared check, so a `check` entry is unproven
+        run_id=run.run_id,
+        workspace_id=run.workspace_id,
+    )
+    result.artifacts[CRITERIA_KEY] = [asdict(p) for p in proofs]
+    result.acceptance_criteria_satisfied = [p.id for p in proofs if p.verdict == PROVEN]
+    if len(result.acceptance_criteria_satisfied) < len(proofs):
+        _escalate(result, proof_summary(proofs))
 
 
 def failure_result(
