@@ -373,6 +373,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /projects/{project_id}/specs": ("Project",),
     "GET /world/entities/{entity_id}": ("WorldEntity",),
     "GET /world/entities/{entity_id}/changes": ("WorldEntity",),
+    "GET /world/facts/{fact_id}/feedback": ("WorldFact",),
     "POST /world/facts/{fact_id}/supersede": ("WorldFact",),
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
@@ -992,6 +993,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 
 #: Workspace-scoped models with no API surface, each with the reviewed reason.
 NO_API_SURFACE: dict[str, str] = {
+    "HeldAutomationAction": "Read only by the release hook of its approval request, in that "
+    "request's workspace (swept as ApprovalRequest); no route serves it",
     **dict.fromkeys(
         ["IncidentAlert", "IncidentEvent", "RemediationPlan", "Postmortem", "PostmortemActionItem"],
         "The incident routes keep incidents in process memory per workspace "
