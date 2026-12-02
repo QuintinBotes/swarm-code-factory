@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import subprocess
+import sys
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -40,6 +41,7 @@ from scf_db.models import (
 from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
 from scf_worker import temporal_main
+from scf_worker.agent_runner import with_tests_command
 from scf_worker.criterion_proof import prove_criteria, single_test_command
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import _failing_checks, run_checks_service
@@ -116,6 +118,42 @@ def _prove(work: Path, proof_map: Any, *, passed: tuple[str, ...] = ("lint",)) -
         workspace_id=WS,
     )
     return {r.id: r for r in results}
+
+
+def test_a_dotted_unittest_id_is_found_in_the_head_and_proven(tmp_path: Path) -> None:
+    """``python -m unittest`` names one test by its dotted id, not by its path."""
+    unittest_policy = f"repo_id: app\ntests_command: {sys.executable} -m unittest\n"
+    test_file = (
+        "import unittest\nfrom health import health\n\n\n"
+        "class HealthTests(unittest.TestCase):\n"
+        "    def test_ok(self):\n        self.assertEqual(health(), 'ok')\n"
+    )
+    work = _work(
+        tmp_path,
+        policy=unittest_policy,
+        change={
+            "health.py": "def health():\n    return 'ok'\n",
+            "tests/__init__.py": "",
+            "tests/test_health.py": test_file,
+        },
+    )
+    results = prove_criteria(
+        work,
+        base="main",
+        head=_git(work, "rev-parse", BRANCH),
+        criteria=["AC-1", "AC-2"],
+        proof_map={
+            "AC-1": {"tests": ["tests.test_health.HealthTests.test_ok"]},
+            "AC-2": {"tests": ["tests.test_gone.GoneTests.test_ok"]},
+        },
+        policy=Policy.model_validate(yaml.safe_load(unittest_policy)),
+        passed_checks=(),
+        run_id=uuid.uuid4(),
+        workspace_id=WS,
+    )
+
+    assert (results[0].verdict, results[0].reason) == ("proven", None)
+    assert results[1].reason == "test_not_in_head: tests.test_gone.GoneTests.test_ok"
 
 
 # --------------------------------------------------------------------------- #
@@ -433,6 +471,21 @@ async def test_a_task_with_no_criteria_runs_no_proof(
 # --------------------------------------------------------------------------- #
 # Criterion 2: the builder is asked for the map and its finish carries it      #
 # --------------------------------------------------------------------------- #
+
+
+def test_the_builder_is_told_the_command_its_test_ids_are_appended_to(tmp_path: Path) -> None:
+    """Without it the builder guesses the id form: pytest ids for a unittest repo fail."""
+    work = _work(tmp_path, policy='repo_id: app\ntests_command: "python -m unittest"\n')
+    criteria = [AcceptanceCriterion(id="AC-1", text="ok")]
+    objective = AgentObjective(
+        objective="health", acceptance_criteria=criteria, context={"repo_path": str(work)}
+    )
+
+    told = with_tests_command(objective)
+
+    assert told.context["tests_command"] == "python -m unittest"
+    assert "`python -m unittest <test>`" in build_system_prompt(told, context=told.context)
+    assert "tests_command" not in with_tests_command(AgentObjective(objective="x")).context
 
 
 def test_the_builder_is_asked_for_the_map_and_its_finish_report_carries_it() -> None:
