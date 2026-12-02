@@ -819,27 +819,6 @@ WORLD_PROPOSE = ("POST /world/proposals", "MCP world_propose")
 #: behaviour required. Every entry must still fail: once fixed, it must be removed here.
 OPEN_DEFECTS: dict[str, str] = {
     **dict.fromkeys(
-        [
-            *(f"POST /board/tasks {p}" for p in ("project_id", "epic_id", "sprint_id")),
-            *(f"POST /board/tasks {p}" for p in ("milestone_id", "assignee_id")),
-            *(f"POST /board/tasks/bulk {p}" for p in ("sprint_id", "assignee_id")),
-            *(f"POST /board/{kind}s project_id" for kind in ("epic", "sprint", "milestone")),
-            "POST /board/incidents project_id",
-            "POST /board/sprints task_ids",
-            *(f"PATCH /board/tasks/{{task_id}} {p}" for p in ("project_id", "epic_id")),
-            *(f"PATCH /board/tasks/{{task_id}} {p}" for p in ("sprint_id", "milestone_id")),
-            "PATCH /board/tasks/{task_id} assignee_id",
-            "PATCH /board/epics/{epic_id} project_id",
-            "PATCH /board/sprints/{sprint_id} project_id",
-            "PATCH /board/sprints/{sprint_id} task_ids",
-            "PATCH /board/milestones/{milestone_id} project_id",
-            "PATCH /board/incidents/{incident_id} project_id",
-            "GET /sprints/{sprint_id}/goal-alignment (A changed)",
-        ],
-        "#336 Board items (the database board): a task, epic, sprint, milestone or incident must "
-        "refuse a project, epic, sprint, milestone, task or assignee of another workspace",
-    ),
-    **dict.fromkeys(
         ["POST /spec/constitution project_id", *SPEC_EPIC],
         "#337 Specs: a spec or constitution must refuse an epic or project of another workspace",
     ),
