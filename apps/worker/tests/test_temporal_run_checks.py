@@ -1034,6 +1034,7 @@ async def test_the_adversarys_sandbox_is_resolved_like_the_checks_on_a_container
     repo: tuple[Path, Path],
     adversary: Adversary,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     fault: bool,
 ) -> None:
     """Review of #283: on a container tier the adversary's test gets the checks' sandbox
@@ -1061,6 +1062,8 @@ async def test_the_adversarys_sandbox_is_resolved_like_the_checks_on_a_container
     monkeypatch.setattr(ContainerSandboxProvider, "preflight", no_preflight)
     monkeypatch.setattr(ContainerSandboxProvider, "create", create)
     monkeypatch.setenv("FORGE_SANDBOX_KIND", "container")
+    # A container tier mounts one run's checkout from the worktree volume (#237).
+    monkeypatch.setenv("FORGE_SANDBOX_WORKTREE_ROOT", str(tmp_path))
     _, mirror = repo
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
     _configure_review(factory, run_id, adversary_model=ADVERSARY)
