@@ -240,10 +240,14 @@ def test_finalize_failure_fails_the_run_and_redacts(
 
 @pytest.fixture
 def environment(monkeypatch: pytest.MonkeyPatch) -> Any:
-    from scf_api.settings import get_settings
+    from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
 
     def _set(name: str, backend: str = "postgres_fsm") -> None:
         monkeypatch.setenv("FORGE_ENVIRONMENT", name)
+        if name == "production":  # production refuses in-memory stores at load (#366)
+            for store in DURABLE_STORE_BACKENDS:
+                monkeypatch.setenv(f"FORGE_{store.upper()}", "db")
+            monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
         monkeypatch.setenv("WORKFLOW_ENGINE_BACKEND", backend)
         get_settings.cache_clear()
 

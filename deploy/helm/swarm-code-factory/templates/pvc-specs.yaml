@@ -1,0 +1,21 @@
+{{- if not .Values.specs.persistence.existingClaim }}
+{{- $p := .Values.specs.persistence }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "swarm-code-factory.specsClaimName" . }}
+  labels:
+    {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "specs") | nindent 4 }}
+  annotations:
+    # Spec documents outlive a release: `helm uninstall` leaves the claim.
+    "helm.sh/resource-policy": keep
+spec:
+  accessModes:
+    - {{ $p.accessMode }}
+  {{- with ($p.storageClass | default .Values.global.storageClass) }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $p.size }}
+{{- end }}

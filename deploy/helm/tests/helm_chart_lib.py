@@ -18,6 +18,10 @@ CHART_DIR = Path(__file__).resolve().parents[1] / "swarm-code-factory"
 VALUES_DEFAULT = CHART_DIR / "values.yaml"
 VALUES_EXAMPLE = CHART_DIR / "values.example.yaml"
 VALUES_PRODUCTION = CHART_DIR / "values-production.yaml"
+# Managed-cloud reference values (#409), each layered on the production profile.
+PLATFORM_EXAMPLES = {
+    name: CHART_DIR / "examples" / f"values-{name}.yaml" for name in ("eks", "gke", "aks")
+}
 
 # The durable engine on, against an external Temporal frontend (#293).
 ENGINE_HOST = "temporal-frontend.example.com:7233"
@@ -36,6 +40,21 @@ PROFILES: dict[str, list[str]] = {
         "--set",
         f"secrets.data.TEMPORAL_CODEC_KEY={ENGINE_CODEC_KEY}",
     ],
+    # The Gateway API edge with a chart-rendered Gateway (#409).
+    "gateway": [
+        "--set",
+        "ingress.api=gateway",
+        "--set",
+        "ingress.gateway.create=true",
+        "--set",
+        "ingress.gateway.gatewayClassName=example",
+        "--set",
+        r"networkPolicy.ingressControllerNamespaceSelector.kubernetes\.io/metadata\.name=gateway-system",
+    ],
+    **{
+        name: ["-f", str(VALUES_PRODUCTION), "-f", str(path)]
+        for name, path in PLATFORM_EXAMPLES.items()
+    },
 }
 
 # Every stateless workload; "every workload" assertions parametrize over this so

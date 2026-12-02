@@ -183,7 +183,9 @@ def _build_dedup_backend() -> DedupBackend:
     try:
         import redis
 
-        url = os.environ.get("FORGE_REDIS_URL", "redis://localhost:6379/0")
+        from scf_api.settings import redis_url_from_env
+
+        url = redis_url_from_env()
         client = redis.Redis.from_url(url)
         return RedisDedupBackend(client)
     except Exception:
