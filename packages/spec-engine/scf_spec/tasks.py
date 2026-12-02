@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from scf_contracts import (
     AcceptanceCriterion,
+    RepoTarget,
     Requirement,
     SpecManifest,
     TaskDTO,
@@ -91,6 +92,8 @@ def generate_tasks(manifest: SpecManifest) -> list[TaskDTO]:
                 execution_mode=manifest.execution_mode,
                 skill_profile=manifest.skill_profile,
                 acceptance_criteria=criteria,
+                # The spec's repositories: without them a run has nowhere to work (#449).
+                repo_targets=[RepoTarget(repo=repo) for repo in manifest.repos],
             )
         )
     return tasks

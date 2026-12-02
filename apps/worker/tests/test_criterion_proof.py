@@ -372,7 +372,7 @@ async def test_proof_is_one_more_check_after_the_declared_ones_and_before_the_re
     assert result.all_passed
     [attempt] = _context(factory, run_id)["checks"]
     ids = [c["id"] for c in attempt["checks"]]
-    assert ids.index("criterion_proof") == ids.index("sast") + 1
+    assert ids.index("criterion_proof") == ids.index("test_integrity") + 1
     assert ids[-1] == "independent_review"
     recorded = {c["id"]: c for c in attempt["criteria"]}
     assert recorded["AC-1"]["kind"] == "change"
@@ -440,7 +440,10 @@ async def test_a_change_to_a_test_hook_pauses_as_could_not_verify(
     reviews: list[str],
 ) -> None:
     """Criterion 6: a conftest.py could make any test pass, so nothing is proven."""
-    mirror = _mirror(tmp_path, monkeypatch, change={**CHANGE, "conftest.py": "# hook\n"})
+    # test_integrity would hold the run first (#390): only report, to reach the proof
+    policy = f"{POLICY}diff_gates:\n  test_integrity: report\n"
+    change = {**CHANGE, "conftest.py": "# hook\n"}
+    mirror = _mirror(tmp_path, monkeypatch, policy=policy, change=change)
     run_id, _ = _seed(factory, mirror, PROVING)
 
     result = await _checks(factory, run_id)

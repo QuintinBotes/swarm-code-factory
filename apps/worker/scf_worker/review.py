@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -168,20 +169,40 @@ def review_change(
     client: ModelClient,
     reviewer: str,
     builder_model: str,
+    read_first: Sequence[tuple[str, list[str]]] = (),
 ) -> tuple[ReviewVerdict, AgentObjective, AgentRunResult]:
     """Run the reviewer on ``base...head``: its verdict, its objective and how it ended.
 
+    ``read_first`` pairs a one-line reason with the paths whose diffs the reviewer is
+    given before the rest of the diff, such as the tests the change modifies (#390).
     Only a reviewer run that succeeded can approve; one that failed or escalated
     requests changes (``reviewer_run_failed``).
     """
-    diff = _git_out(repo_path, "diff", "--no-color", f"{base}...{head}")
-    truncated = len(diff) > DIFF_CAP_CHARS
+
+    def diff_of(*pathspecs: str) -> str:
+        return _git_out(repo_path, "diff", "--no-color", f"{base}...{head}", "--", *pathspecs)
+
+    room, truncated = DIFF_CAP_CHARS, False
+    first, shown = [], []
+    for why, paths in read_first:
+        if paths:
+            text = diff_of(*(f":(literal){p}" for p in paths))
+            first.append({"why": why, "diff": text[:room]})
+            truncated, room = truncated or len(text) > room, max(0, room - len(text))
+            shown += paths
+    diff = diff_of(*(f":(exclude,literal){p}" for p in shown))
+    truncated = truncated or len(diff) > room
     objective = AgentObjective(
         objective="Review the change below against its acceptance criteria.",
         instructions=_INSTRUCTIONS,
         allowed_actions=["read_repo"],
         context={
-            "review": {"criteria": criteria, "diff": diff[:DIFF_CAP_CHARS], "truncated": truncated},
+            "review": {
+                "criteria": criteria,
+                **({"read_first": first} if first else {}),
+                "diff": diff[:room],
+                "truncated": truncated,
+            },
             # The change may add or edit AGENTS.md files: only the base branch's are
             # instructions, and the runtime would otherwise read the head's.
             "agents_md": file_at(repo_path, base, "AGENTS.md"),

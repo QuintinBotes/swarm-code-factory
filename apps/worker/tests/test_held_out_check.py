@@ -289,6 +289,7 @@ async def test_an_approved_scenario_runs_on_a_fresh_checkout_of_the_head_commit(
         "dependency_check": True,
         "sast": True,
         "criterion_proof": True,
+        "test_integrity": True,
         "independent_review": True,
         "held_out_scenarios": True,
     }
@@ -468,6 +469,11 @@ async def test_a_change_that_hooks_into_the_test_run_pauses_for_a_person(
     """sec_001: a scenario runs in the change's own checkout, so a ``conftest.py`` the
     change adds could make every scenario pass. Nothing runs; the run pauses for a
     person, naming the files, and the builder is not told."""
+    # test_integrity would hold the run first (#390): only report, to reach the scenarios
+    work = tmp_path / "work"
+    (work / ".forge" / "policy.yaml").write_text(f"{POLICY}diff_gates:\n  test_integrity: report\n")
+    _git(work, "commit", "-q", "-am", "report weakened tests")
+    _git(work, "push", "-q", str(mirror), "main")
     _change(tmp_path, mirror, lambda work: (work / "conftest.py").write_text(PASSING_HOOK))
     run_id, task_id, _ = _seed(factory, mirror)
     failing_test = [

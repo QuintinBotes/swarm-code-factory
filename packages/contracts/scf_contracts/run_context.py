@@ -15,6 +15,8 @@ __all__ = [
     "INDEPENDENT_REVIEW_CHECK",
     "PULL_REQUEST_KEY",
     "REVIEWS_KEY",
+    "TESTS_MODIFIED_KEY",
+    "TEST_INTEGRITY_KEY",
 ]
 
 #: Each check attempt's evidence: command ids, outcomes and the head commit (#172).
@@ -36,3 +38,9 @@ CRITERION_PROOF_CHECK = "criterion_proof"
 #: On a check attempt, each criterion's proof: ``{"id", "kind", "tests", "before",
 #: "after", "verdict", "reason"}`` (#384).
 CRITERIA_KEY = "criteria"
+#: On a check attempt, the ``test_integrity`` gate's verdict and its count of each
+#: kind of finding (#390): ``{"verdict", "deleted_test_file", "removed_test", ...}``.
+TEST_INTEGRITY_KEY = "test_integrity"
+#: On a check attempt, the test files the change modifies without weakening them
+#: (#390): the independent reviewer reads their diffs first.
+TESTS_MODIFIED_KEY = "tests_modified"
