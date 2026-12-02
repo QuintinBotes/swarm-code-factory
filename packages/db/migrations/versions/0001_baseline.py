@@ -38,7 +38,7 @@ DEFERRED_TABLES = frozenset(
         # #386 dispatch queue (FK -> pm_connection) — created by
         # 0059_pm_dispatch_queue.
         "pm_dispatch_queue_entry",
-        # #393 dispatch pause — created by 0059_pm_dispatch_pause.
+        # #393 dispatch pause — created by 0060_pm_dispatch_pause.
         "pm_dispatch_pause",
         # F19 container-sandboxing — created by 0003_container_sandboxing.
         "sandbox_instance",
