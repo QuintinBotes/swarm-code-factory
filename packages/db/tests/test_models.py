@@ -71,6 +71,8 @@ EXPECTED_MODELS = [
     "PMConnection",
     "PMTaskLink",
     "PMWebhookDelivery",
+    # #386 labelled issues waiting for a dispatch slot.
+    "PMDispatchQueueEntry",
     # F19 container-sandboxing table.
     "SandboxInstance",
     # F20 MCP sync-and-index tables.

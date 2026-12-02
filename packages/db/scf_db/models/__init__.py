@@ -133,7 +133,12 @@ from scf_db.models.planning import (
     TaskDependency,
 )
 from scf_db.models.platform_api_key import PlatformAPIKey
-from scf_db.models.pm import PMConnection, PMTaskLink, PMWebhookDelivery
+from scf_db.models.pm import (
+    PMConnection,
+    PMDispatchQueueEntry,
+    PMTaskLink,
+    PMWebhookDelivery,
+)
 from scf_db.models.pm_depth import (
     EstimationScale,
     SprintMemberCapacity,
@@ -297,6 +302,7 @@ __all__ = [
     "PMConnection",
     "PMConnectionStatus",
     "PMDeliveryStatus",
+    "PMDispatchQueueEntry",
     "PMProvider",
     "PMSyncDirection",
     "PMSyncState",

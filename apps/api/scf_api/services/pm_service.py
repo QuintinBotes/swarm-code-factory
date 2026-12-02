@@ -57,7 +57,13 @@ from scf_db.models.enums import (
     PMSyncDirection,
     PMSyncState,
 )
-from scf_db.models.pm import PMConnection, PMTaskLink, PMWebhookDelivery
+from scf_db.models.pm import (
+    QUEUE_PICK_ORDER,
+    PMConnection,
+    PMDispatchQueueEntry,
+    PMTaskLink,
+    PMWebhookDelivery,
+)
 from scf_integrations.pm import PMError, build_adapter
 from scf_integrations.pm.github_issues import mapping as github_issues_mapping
 from scf_integrations.pm.jira import auth as jira_auth
@@ -484,6 +490,24 @@ class PMConnectionService:
             if state is not None:
                 stmt = stmt.where(PMTaskLink.sync_state == state)
             rows = session.execute(stmt.order_by(PMTaskLink.created_at)).scalars().all()
+            for r in rows:
+                session.expunge(r)
+            return list(rows)
+
+    def list_queue(
+        self, workspace_id: uuid.UUID, connection_id: uuid.UUID
+    ) -> builtins.list[PMDispatchQueueEntry]:
+        """The connection's waiting dispatch entries, in the order the worker picks them."""
+        with self._sf() as session:
+            self._load(session, workspace_id, connection_id)  # tenant check / 404
+            rows = session.scalars(
+                select(PMDispatchQueueEntry)
+                .where(
+                    PMDispatchQueueEntry.connection_id == connection_id,
+                    PMDispatchQueueEntry.dropped_at.is_(None),
+                )
+                .order_by(*QUEUE_PICK_ORDER)
+            ).all()
             for r in rows:
                 session.expunge(r)
             return list(rows)

@@ -778,7 +778,7 @@ def _maybe_tracker_writeback(
     if not isinstance(tracker, dict) or not tracker.get("connection_id"):
         return
     try:
-        from scf_worker.tasks.pm_dispatch import post_run_writeback
+        from scf_worker.tasks.pm_dispatch import free_slot, post_run_writeback
 
         factory = session_factory or create_session_factory()
         service = connections
@@ -786,7 +786,7 @@ def _maybe_tracker_writeback(
             from scf_worker.tasks.pm_dispatch import _connection_service
 
             service = _connection_service(factory)
-        post_run_writeback(
+        outcome = post_run_writeback(
             factory,
             run_id=run_id,
             workspace_id=workspace_id,
@@ -794,6 +794,10 @@ def _maybe_tracker_writeback(
             tracker=tracker,
             connections=service,
         )
+        # The run's slot is free: start the connection's next queued issue (#386),
+        # once per run (a redelivered outcome finds its write-back recorded).
+        if outcome != "already_recorded":
+            free_slot(factory, tracker, service)
     except Exception:
         logger.exception("tracker write-back seam failed for run %s (non-fatal)", run_id)
 

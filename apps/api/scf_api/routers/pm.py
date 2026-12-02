@@ -32,6 +32,7 @@ from scf_api.schemas.pm import (
     PMConnectionResponse,
     PMDispatchConfig,
     PMLinkResponse,
+    PMQueueEntryResponse,
 )
 from scf_api.services.pm_service import (
     PMConflictExists,
@@ -183,6 +184,18 @@ def list_links(
     except PMConnectionNotFound as exc:
         raise HTTPException(status_code=404, detail="connection not found") from exc
     return [PMLinkResponse.model_validate(link) for link in links]
+
+
+@router.get("/connections/{connection_id}/queue", response_model=list[PMQueueEntryResponse])
+def list_queue(
+    connection_id: uuid.UUID, principal: ReaderDep, service: PMServiceDep
+) -> list[PMQueueEntryResponse]:
+    """Labelled issues waiting for a dispatch slot, in pick order, with why each waits."""
+    try:
+        entries = service.list_queue(principal.workspace_id, connection_id)
+    except PMConnectionNotFound as exc:
+        raise HTTPException(status_code=404, detail="connection not found") from exc
+    return [PMQueueEntryResponse.model_validate(entry) for entry in entries]
 
 
 # --------------------------------------------------------------------------- #
