@@ -61,6 +61,7 @@ from scf_contracts.attestation import (
     Statement,
     Subject,
     Verification,
+    WeakenedTestsSummary,
     decode_statement,
 )
 from scf_contracts.audit import AuditEvent, canonical_json
@@ -69,6 +70,7 @@ from scf_contracts.run_context import (
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
     REVIEWS_KEY,
+    TEST_INTEGRITY_KEY,
 )
 from scf_contracts.sandbox import SandboxKind
 from scf_db.attest.repository import AttestationRepository
@@ -409,6 +411,9 @@ class AttestationService:
             else StageVerdict(verdict="not_run"),
             # Counts only (#286): the per-scenario results are not on the run.
             held_out=HeldOutSummary.model_validate((last or {}).get(HELD_OUT_KEY) or {}),
+            test_integrity=WeakenedTestsSummary.model_validate(
+                (last or {}).get(TEST_INTEGRITY_KEY) or {}
+            ),
         )
 
     def _representative_agent_run(

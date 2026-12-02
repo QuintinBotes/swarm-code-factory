@@ -24,12 +24,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from scf_api.auth.rbac import Permission
-from scf_api.deps import Principal, SettingsDep
+from scf_api.deps import DbSession, Principal, SettingsDep
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.incidents import (
     IncidentServiceRegistry,
     _view,
     get_incident_registry,
+    require_own_project,
 )
 from scf_api.schemas.incidents import (
     AlertAccepted,
@@ -58,8 +59,10 @@ def ingest_manual_alert(
     principal: WriterDep,
     registry: RegistryDep,
     body: ManualAlertRequest,
+    session: DbSession,
 ) -> IncidentView:
     """Declare an incident from a manual alert (authenticated, member+)."""
+    require_own_project(session, body.project_id, principal.workspace_id)
     alert = IncidentAlert(
         provider=AlertProvider.MANUAL,
         dedup_key=body.dedup_key or "",

@@ -115,3 +115,15 @@ def test_the_epic_survives_a_round_trip(engine: FileSpecEngine) -> None:
     spec_id = _approved(engine, epic_id)
 
     assert engine.read_manifest(spec_id).epic_id == epic_id
+
+
+# --- the spec's repositories ------------------------------------------------ #
+
+
+def test_each_task_targets_the_specs_repositories(engine: FileSpecEngine) -> None:
+    """#449: a task generated from a spec naming a repository could not be run."""
+    spec_id = _approved(engine, uuid.uuid4(), repos=["e2e/greeter", "e2e/client"])
+
+    [task] = engine.spec_tasks(spec_id)
+
+    assert [t.repo for t in task.repo_targets] == ["e2e/greeter", "e2e/client"]
