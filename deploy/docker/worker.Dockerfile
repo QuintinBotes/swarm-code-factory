@@ -8,6 +8,12 @@ ENV UV_COMPILE_BYTECODE=1 \
     PATH="/app/.venv/bin:$PATH"
 WORKDIR /app
 
+# git: every repository-changing run clones a mirror, adds a worktree and
+# commits on the run branch; without it no run can change a repository.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY pyproject.toml uv.lock README.md ./
 COPY packages ./packages
 COPY apps ./apps

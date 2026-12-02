@@ -132,10 +132,23 @@ verification.
 | | `claude` | `codex` | `muse` |
 | --- | --- | --- | --- |
 | Implemented + unit-tested | Yes | Yes | Yes |
-| Tool suppression *configured* | Yes — empty `--allowedTools`, an explicit `--disallowedTools` deny-list, `--permission-mode plan`, `--permission-prompts none` | Yes — `--sandbox read-only` | Yes — `--preset empty`, `--disable-shell`, `--disable-write`, `--disable-web-tools`, `--disable-request-user-input`, `--approval-mode untrusted`, and a fresh empty `--workspace` |
+| Tool suppression *configured* | Yes — empty `--allowedTools`, an explicit `--disallowedTools` deny-list, `--permission-mode dontAsk`, `--permission-prompts none` | Yes — `--sandbox read-only` | Yes — `--preset empty`, `--disable-shell`, `--disable-write`, `--disable-web-tools`, `--disable-request-user-input`, `--approval-mode untrusted`, and a fresh empty `--workspace` |
 | Tool suppression *enforced end to end* | **Not yet exercised by a test** (flag *acceptance* only — see "Security posture" below) | **Not yet exercised by a test** (same caveat) | **Not yet exercised by a test** (same caveat) |
 | Run against the real binary at all | **Yes** — this task's own end-to-end verification drove a real `claude` subprocess through the bridge in a real agent run | **No.** Argv construction, `--output-schema` handling, and stdin behavior are inferred from `codex exec --help` text, not from a live invocation | **Offline only.** The exact argv was run against the real binary with muse's offline `echo` provider: it is accepted, and the answer arrives as the `run.terminal.completed` event. `muse exec` cannot read stdin, so the prompt goes in a private (0600) temp file passed with `--prompt-file`. No live `meta` model call yet |
 | Why | — | The operator's `codex` subscription quota has been exhausted since before this sub-project started; every live verification across every task used `claude` only | — |
+
+**`claude` permission mode (#432).** The backend used to pass
+`--permission-mode plan`. Plan mode makes the CLI add its own "do not make
+changes" instruction, and the model applied it to the write tools SCF asks it
+to *propose*: an end-to-end run read files for three iterations, ended with
+"Plan mode is on", and left head commit == base commit. The backend now passes
+`--permission-mode dontAsk`, which refuses any tool not pre-approved (none
+are) without that instruction. Verified on `claude` 2.1.334: `claude --help`
+lists `dontAsk` as a valid mode, and one live call with the backend's exact
+flags returned `subtype: success`, `num_turns: 1`, `permission_denials: []`.
+**Not yet verified:** a full run through the bridge on a sample repository
+that proposes a write tool call and produces a non-empty diff. Record that
+run here when it is done (manual until #383).
 
 Pick the CLI's model with `FORGE_LOCAL_CLI_MODEL` (for example
 `muse-wonder-full-1.0` or `muse-spark-1.3`); it becomes that CLI's `--model`
@@ -207,7 +220,7 @@ which CLI is preferred when more than one is detected; it defaults to
 | CLI credentials | Never read or forwarded by the bridge. They stay in the host's keychain/CLI config and are used directly by the `claude`/`codex` subprocess the bridge spawns; the bridge itself only ever sees the request/response envelope text. |
 | Startup banner | An unconditional warning-level log line restates "DEVELOPMENT / SELF-HOST CONVENIENCE ONLY" every time the process starts, not only when the non-loopback override is set. |
 | Concurrency bound | At most `FORGE_CLI_BRIDGE_MAX_CONCURRENCY` (default 4) `/v1/complete` calls may spawn a CLI subprocess at once — each can run for up to `FORGE_LOCAL_CLI_TIMEOUT_S` (default 600s) and spends real subscription quota, so an unbounded burst is a plausible accident, not only an attack. |
-| CLI tool use | **Configured** off on every invocation (empty `--allowedTools` plus an explicit `--disallowedTools` deny-list, `--permission-mode plan`, `--permission-prompts none` for `claude`; `--sandbox read-only` for `codex`) — the CLI is meant to be a text oracle only. Configuration has been verified to be *accepted* by the real `claude` CLI (it doesn't error on it); the `codex` flags have never been sent to the live binary at all (see "Verification status" above), so for `codex` even acceptance is unverified. **Enforcement has not yet been exercised end to end**: no test sends a prompt engineered to provoke a tool call and asserts none occurs (see the `TODO(local_cli behavioural verification)` in `packages/agent-runtime/scf_agent/providers/local_cli/backends.py`). Treat suppression as the intended, configured design, not as independently proven. |
+| CLI tool use | **Configured** off on every invocation (empty `--allowedTools` plus an explicit `--disallowedTools` deny-list, `--permission-mode dontAsk`, `--permission-prompts none` for `claude`; `--sandbox read-only` for `codex`) — the CLI is meant to be a text oracle only. Configuration has been verified to be *accepted* by the real `claude` CLI (it doesn't error on it); the `codex` flags have never been sent to the live binary at all (see "Verification status" above), so for `codex` even acceptance is unverified. **Enforcement has not yet been exercised end to end**: no test sends a prompt engineered to provoke a tool call and asserts none occurs (see the `TODO(local_cli behavioural verification)` in `packages/agent-runtime/scf_agent/providers/local_cli/backends.py`). Treat suppression as the intended, configured design, not as independently proven. |
 | Stderr redaction | Raw CLI stderr is passed through the shared `scf_api` secret redactor before it ever reaches the host log, when that package is installed; otherwise the bridge logs a loud warning that redaction is unavailable rather than silently skipping it. |
 | `/health` semantics | Reports detected CLIs and whether *this process's own* `FORGE_CLI_BRIDGE_ALLOW_NON_LOOPBACK` was set — it is not, and cannot be, a report of the actual bound socket (that depends on how the process was launched; see "Setup" above). Confirm real exposure with `lsof -i :8099` if you need to. |
 

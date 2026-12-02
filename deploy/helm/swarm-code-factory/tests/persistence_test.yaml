@@ -1,0 +1,133 @@
+suite: durable stores, canonical names and the spec store (#366)
+release:
+  name: forge
+  namespace: forge
+# The Temporal worker renders only with the durable engine on (#293).
+set:
+  temporal.enabled: true
+  temporal.host: temporal-frontend.example.com:7233
+  secrets.data.TEMPORAL_CODEC_KEY: chart-test-codec-key
+tests:
+  # --- criterion 1: the compose x-persistence-env selection, canonical names ---
+  - it: the ConfigMap selects every durable store and the canonical environment name
+    template: templates/configmap-env.yaml
+    asserts:
+      - equal: {path: data.FORGE_ENVIRONMENT, value: production}
+      - isNull: {path: data.FORGE_ENV}
+      - equal: {path: data.FORGE_APIKEY_BACKEND, value: db}
+      - equal: {path: data.FORGE_APPROVAL_BACKEND, value: db}
+      - equal: {path: data.FORGE_AUDIT_BACKEND, value: db}
+      - equal: {path: data.FORGE_BOARD_BACKEND, value: db}
+      - equal: {path: data.FORGE_OVERRIDE_GRANT_BACKEND, value: db}
+      - equal: {path: data.FORGE_PM_LINK_BACKEND, value: db}
+      - equal: {path: data.FORGE_POLICY_AUDIT_BACKEND, value: db}
+      - equal: {path: data.FORGE_PROJECTION_BACKEND, value: db}
+      - equal: {path: data.FORGE_SECRET_BACKEND, value: db}
+      - equal: {path: data.FORGE_REALTIME_BACKEND, value: redis}
+      - equal: {path: data.FORGE_SPEC_ROOT, value: /srv/forge/specs}
+  - it: the Secret carries the master key as FORGE_SECRET_KEY
+    template: templates/secret.yaml
+    asserts:
+      - isNotNull: {path: stringData.FORGE_SECRET_KEY}
+      - isNull: {path: stringData.SECRET_KEY}
+  - it: a deprecated secrets.data.SECRET_KEY input is written as FORGE_SECRET_KEY
+    template: templates/secret.yaml
+    set:
+      secrets.data.SECRET_KEY: operator-master-key
+    asserts:
+      - equal: {path: stringData.FORGE_SECRET_KEY, value: operator-master-key}
+      - isNull: {path: stringData.SECRET_KEY}
+
+  # --- criterion 3: the spec-store claim and its mounts ---
+  - it: renders a ReadWriteMany spec-store claim by default
+    template: templates/pvc-specs.yaml
+    asserts:
+      - isKind: {of: PersistentVolumeClaim}
+      - equal: {path: metadata.name, value: forge-specs}
+      - equal: {path: spec.accessModes, value: [ReadWriteMany]}
+      - equal: {path: spec.resources.requests.storage, value: 10Gi}
+      - isNull: {path: spec.storageClassName}
+  - it: takes size, storage class and access mode from values
+    template: templates/pvc-specs.yaml
+    set:
+      specs.persistence.size: 50Gi
+      specs.persistence.storageClass: efs-sc
+      specs.persistence.accessMode: ReadWriteOnce
+      api.autoscaling.enabled: false
+      worker.autoscaling.enabled: false
+      mcpGateway.autoscaling.enabled: false
+    asserts:
+      - equal: {path: spec.accessModes, value: [ReadWriteOnce]}
+      - equal: {path: spec.resources.requests.storage, value: 50Gi}
+      - equal: {path: spec.storageClassName, value: efs-sc}
+  - it: renders no claim when the operator brings one
+    template: templates/pvc-specs.yaml
+    set:
+      specs.persistence.existingClaim: operator-specs
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: mounts the spec store in the api
+    template: templates/api/deployment.yaml
+    asserts: &mounted
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: specs, mountPath: /srv/forge/specs}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: specs, persistentVolumeClaim: {claimName: forge-specs}}
+  - it: mounts the spec store in the Celery worker
+    template: templates/worker/deployment.yaml
+    asserts: *mounted
+  - it: mounts the spec store in the Temporal worker
+    template: templates/temporal-worker/deployment.yaml
+    asserts: *mounted
+  - it: mounts the spec store in the MCP gateway
+    template: templates/mcp-gateway/deployment.yaml
+    asserts: *mounted
+  - it: mounts the operator's existing claim instead
+    template: templates/api/deployment.yaml
+    set:
+      specs.persistence.existingClaim: operator-specs
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: specs, persistentVolumeClaim: {claimName: operator-specs}}
+
+  # --- criterion 3: ReadWriteOnce only with single replicas ---
+  - it: refuses ReadWriteOnce while the api can autoscale past one replica
+    template: templates/configmap-env.yaml
+    set:
+      specs.persistence.accessMode: ReadWriteOnce
+      worker.autoscaling.enabled: false
+      mcpGateway.autoscaling.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "specs.persistence.accessMode=ReadWriteOnce mounts on one node only, but api can run more than one replica. Use ReadWriteMany (EFS, Filestore, Azure Files or an NFS provisioner) or run each of them as a single replica with autoscaling off."
+  - it: refuses ReadWriteOnce with more than one Temporal worker
+    template: templates/configmap-env.yaml
+    set:
+      specs.persistence.accessMode: ReadWriteOnce
+      api.autoscaling.enabled: false
+      worker.autoscaling.enabled: false
+      mcpGateway.autoscaling.enabled: false
+      temporal.worker.replicaCount: 2
+    asserts:
+      - failedTemplate:
+          errorMessage: "specs.persistence.accessMode=ReadWriteOnce mounts on one node only, but temporal.worker can run more than one replica. Use ReadWriteMany (EFS, Filestore, Azure Files or an NFS provisioner) or run each of them as a single replica with autoscaling off."
+  - it: refuses ReadWriteOnce with a KEDA-scaled worker
+    template: templates/configmap-env.yaml
+    set:
+      specs.persistence.accessMode: ReadWriteOnce
+      api.autoscaling.enabled: false
+      worker.autoscaling.enabled: false
+      worker.keda.enabled: true
+      mcpGateway.autoscaling.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "specs.persistence.accessMode=ReadWriteOnce mounts on one node only, but worker can run more than one replica. Use ReadWriteMany (EFS, Filestore, Azure Files or an NFS provisioner) or run each of them as a single replica with autoscaling off."
+  - it: allows ReadWriteOnce when every mounting workload is a single replica (kind)
+    template: templates/configmap-env.yaml
+    values:
+      - e2e/values.kind.yaml
+    asserts:
+      - notFailedTemplate: {}
