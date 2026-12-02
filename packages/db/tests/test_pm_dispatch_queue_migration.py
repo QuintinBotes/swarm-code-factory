@@ -1,4 +1,4 @@
-"""Migration 0057: the ``pm_dispatch_queue_entry`` table (#386)."""
+"""Migration 0058: the ``pm_dispatch_queue_entry`` table (#386)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-REVISION = "0057_pm_dispatch_queue"
+REVISION = "0058_pm_dispatch_queue"
 TABLE = "pm_dispatch_queue_entry"
 COLUMNS = {
     "id",
@@ -28,7 +28,7 @@ COLUMNS = {
 }
 
 
-def test_migration_0057_creates_and_drops_the_dispatch_queue_table(tmp_path: Path) -> None:
+def test_migration_0058_creates_and_drops_the_dispatch_queue_table(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
