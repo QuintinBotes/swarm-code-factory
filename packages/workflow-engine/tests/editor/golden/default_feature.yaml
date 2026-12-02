@@ -81,6 +81,14 @@ transitions:
   - review_approved_by_human
   - ci_status_green
   - spec_validated
+- condition: revision_budget_remaining
+  from: awaiting_review
+  to: executing
+  when: changes_requested
+- condition: revision_budget_exhausted
+  from: awaiting_review
+  to: needs_human_input
+  when: changes_requested
 - action: close_task
   from: merged
   to: closed
