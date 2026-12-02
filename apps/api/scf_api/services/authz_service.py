@@ -53,12 +53,14 @@ from scf_contracts.authz import (
 from scf_contracts.authz import (
     RoleGrant as RoleGrantDTO,
 )
+from scf_db.base import in_workspace
 from scf_db.models import (
     Project,
     ProjectTeamAccess,
     RoleGrant,
     Team,
     TeamMember,
+    User,
 )
 
 
@@ -500,6 +502,8 @@ class AuthzService:
         team_role: TeamRole = TeamRole.MEMBER,
     ) -> TeamMember:
         self._require_team_member_manage(actor, team_id)
+        if in_workspace(self.session, User, user_id, actor.workspace_id) is None:
+            raise ResourceNotFound("user not found")
         existing = self.session.scalar(
             select(TeamMember).where(TeamMember.team_id == team_id, TeamMember.user_id == user_id)
         )

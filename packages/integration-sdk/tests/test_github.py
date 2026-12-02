@@ -313,3 +313,66 @@ def test_check_runs_for_ref_reads_every_page_of_a_commits_check_runs() -> None:
     first = rec.requests[0]
     assert first.method == "GET"
     assert first.url.path == "/repos/acme/widgets/commits/abc123/check-runs"
+
+
+# --------------------------------------------------------------------------- #
+# get_pull_request + merge_rules (#388)                                        #
+# --------------------------------------------------------------------------- #
+
+
+def test_get_pull_request_returns_the_raw_pull_request() -> None:
+    body = {"number": 7, "draft": True, "mergeable_state": "blocked", "head": {"sha": "abc"}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/repos/org/api/pulls/7"
+        return httpx.Response(200, json=body)
+
+    client = _client(handler)
+    assert client.get_pull_request("org/api", 7) == body
+    assert client.pr_head_commit("org/api", 7) == "abc"
+
+
+def test_merge_rules_join_rulesets_and_classic_protection() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/org/api/rules/branches/main":
+            return httpx.Response(
+                200,
+                json=[
+                    {"type": "pull_request", "parameters": {"required_approving_review_count": 1}},
+                    {
+                        "type": "required_status_checks",
+                        "parameters": {"required_status_checks": [{"context": "ci"}]},
+                    },
+                    {"type": "deletion"},
+                ],
+            )
+        assert request.url.path == "/repos/org/api/branches/main/protection"
+        return httpx.Response(
+            200,
+            json={
+                "required_status_checks": {"contexts": ["lint"], "checks": [{"context": "ci"}]},
+                "required_pull_request_reviews": {"required_approving_review_count": 2},
+            },
+        )
+
+    assert _client(handler).merge_rules("org/api", "main") == (["ci", "lint"], 2)
+
+
+@pytest.mark.parametrize("classic_status", [403, 404])
+def test_unreadable_classic_protection_demands_nothing(classic_status: int) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/rules/branches/main"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(classic_status, json={"message": "nope"})
+
+    assert _client(handler).merge_rules("org/api", "main") == ([], 0)
+
+
+def test_merge_rules_raise_when_classic_protection_errors() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/rules/branches/main"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(500, json={"message": "boom"})
+
+    with pytest.raises(GitHubError):
+        _client(handler).merge_rules("org/api", "main")

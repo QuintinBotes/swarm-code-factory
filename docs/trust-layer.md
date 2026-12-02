@@ -100,6 +100,19 @@ binds every activity except `forge.resume_agent`:
     and fails on a finding at or above `sast_severity` (`high` by default; `low`
     and `medium` are stricter). A changed Python path that is a symlink or not a
     regular file, and a worker without `bandit`, cannot be verified.
+  - **`test_integrity`** (#390) finds tests the change weakens: a deleted test
+    file; a test present at the base and gone at the head (Python `def test_*`,
+    JavaScript and TypeScript `it(`/`test(` names); an added skip,
+    expected-failure or focus marker (`mark.skip`, `skipif`, `xfail`,
+    `pytest.skip(`, `unittest.skip`, `it`/`describe`/`test.skip`, `.only(`,
+    `xit(`, `@Disabled`), matched on any added line, in strings and comments too;
+    and a changed test hook, as the held-out scenarios define one. Test files are
+    `scf_policy.diff_gate.TEST_FILE_GLOBS`. A finding pauses the run for a person
+    with `tests_weakened` and the files; the builder is not retried. With
+    `diff_gates.test_integrity: report` the findings are recorded as allowed and
+    the run goes on. Test files the change modifies without a finding are listed
+    on the attempt as `tests_modified`, and the reviewer reads their diff first.
+    The attestation counts each kind of finding.
 - **The independent reviewer** (#173) judges a change whose checks all pass,
   before its pull request. It is an agent run with role `reviewer` on the
   workflow run, with read-only tools (`read_file`, `list_dir`, `search_code`).

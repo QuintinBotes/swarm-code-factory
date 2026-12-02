@@ -8,7 +8,8 @@
   ``automation_execution`` row per evaluated rule. Idempotency: a rule already
   having an execution for ``(rule_id, trigger_event_id)`` is skipped *before* its
   actions run, so redelivery is safe (side effects apply once).
-* :func:`sweep_unprocessed_triggers` — Celery-beat reconciliation backstop.
+* :func:`sweep_unprocessed_triggers` — reconciliation backstop. Not scheduled:
+  no durable source of pending envelopes exists yet to feed it (#346).
 
 Foundation deviations (noted in the slice report): the concrete executor mutates
 the ``scf_db`` ``Task`` ORM rows directly (the foundation board service is

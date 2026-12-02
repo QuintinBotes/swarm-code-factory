@@ -1,6 +1,6 @@
 # OSS connector template — Jira (F18 PMAdapter).
 # Security notes:
-#   * `api_token` is sent to POST /api/v1/integrations/pm/connections once and
+#   * `api_token` is sent to POST /api/integrations/pm/connections once and
 #     stored ENCRYPTED in the F37 vault; it is never returned or logged.
 #   * Jira REST webhooks are not HMAC-signed by Atlassian, so SCF binds a
 #     per-connection secret to the registered webhook and ALWAYS re-fetches the
