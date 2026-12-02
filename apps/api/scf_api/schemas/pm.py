@@ -140,6 +140,16 @@ class PMQueueEntryResponse(BaseModel):
     reason: str
 
 
+class PMDispatchState(BaseModel):
+    """Whether issue dispatch runs for the workspace, and who or what paused it (#393)."""
+
+    paused: bool
+    reason: str | None = None
+    paused_by: str | None = None
+    paused_at: datetime | None = None
+    run_id: uuid.UUID | None = None
+
+
 class ResolveConflictRequest(BaseModel):
     winner: Literal["forge", "external"]
 

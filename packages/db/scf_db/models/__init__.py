@@ -135,6 +135,7 @@ from scf_db.models.planning import (
 from scf_db.models.platform_api_key import PlatformAPIKey
 from scf_db.models.pm import (
     PMConnection,
+    PMDispatchPause,
     PMDispatchQueueEntry,
     PMTaskLink,
     PMWebhookDelivery,
@@ -302,6 +303,7 @@ __all__ = [
     "PMConnection",
     "PMConnectionStatus",
     "PMDeliveryStatus",
+    "PMDispatchPause",
     "PMDispatchQueueEntry",
     "PMProvider",
     "PMSyncDirection",

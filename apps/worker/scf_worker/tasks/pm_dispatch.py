@@ -17,7 +17,9 @@ Two halves, both driven from data SCF already persists:
   seam for the same logic. An issue that finds its connection at
   ``max_active_runs`` is queued instead (#386); :func:`start_next_queued` starts
   the next one, by priority then age and only once its dependencies are closed,
-  when a dispatched run ends.
+  when a dispatched run ends. While dispatch is paused for the workspace (a run
+  found the model provider out of credit, #393) every allowed issue is queued;
+  :func:`resume_dispatch_queue` starts them once a person resumes.
 
 * :func:`post_run_writeback` — when a run that carries a tracker ref reaches a
   terminal state, post exactly one run-state comment (state, PR link if any,
@@ -44,7 +46,9 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 
+from scf_agent.providers.base import ModelCreditExhausted
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.schemas.pm import PMDispatchConfig
 from scf_api.services.agent_dispatch import (
@@ -66,6 +70,7 @@ from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.pm import (
     QUEUE_PICK_ORDER,
     PMConnection,
+    PMDispatchPause,
     PMDispatchQueueEntry,
     PMTaskLink,
     PMWebhookDelivery,
@@ -87,6 +92,8 @@ logger = logging.getLogger(__name__)
 #: when this module is imported — which ``scf_worker.tasks.pm_sync`` (in the
 #: Celery ``include`` list) does — mirroring ``register_pm_sync_tasks``.
 PM_DISPATCH_TASK = "forge.pm.dispatch_issue"
+#: Starts a workspace's queued issues once a person resumes dispatch (#393).
+PM_RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
 
 _ACTIVE_RUN_STATUSES = (DbRunStatus.PENDING, DbRunStatus.RUNNING)
 #: A workflow run waiting at a gate is still active (it holds its issue's slot).
@@ -357,7 +364,9 @@ def maybe_dispatch(
             payload_hash=delivery.payload_hash,
             max_active_runs=config.max_active_runs,
         )
-        if guard == "max_active_runs_reached":
+        if guard in (None, "max_active_runs_reached") and _paused(session, connection.workspace_id):
+            guard = "dispatch_paused"
+        if guard in ("max_active_runs_reached", "dispatch_paused"):
             return _queue(
                 session,
                 connection=connection,
@@ -548,7 +557,9 @@ def _dispatch_governed(
             payload_hash=delivery.payload_hash,
             max_active_runs=config.max_active_runs,
         )
-        if guard == "max_active_runs_reached":
+        if guard in (None, "max_active_runs_reached") and _paused(session, connection.workspace_id):
+            guard = "dispatch_paused"
+        if guard in ("max_active_runs_reached", "dispatch_paused"):
             return _queue(
                 session,
                 connection=connection,
@@ -666,6 +677,67 @@ async def _read_issue(adapter: Any, external_id: str) -> tuple[ExternalTask, str
         if dependency.status_category not in _TRACKER_CLOSED:
             return issue, number
     return issue, None
+
+
+def _paused(session: Session, workspace_id: uuid.UUID) -> bool:
+    return (
+        session.scalar(
+            select(PMDispatchPause.id).where(PMDispatchPause.workspace_id == workspace_id)
+        )
+        is not None
+    )
+
+
+def pause_dispatch(
+    session_factory: sessionmaker[Session], workspace_id: uuid.UUID, *, run_id: uuid.UUID
+) -> bool:
+    """Pause issue dispatch for the workspace: its model account is spent (#393).
+
+    The first such run records the pause; later ones find it. Runs already in
+    flight are left alone. Returns whether this call set the pause.
+    """
+    with session_factory() as session:
+        if _paused(session, workspace_id):
+            return False
+        session.add(
+            PMDispatchPause(
+                workspace_id=workspace_id,
+                reason=ModelCreditExhausted.reason,
+                paused_by="model_provider",
+                paused_at=datetime.now(UTC),
+                run_id=run_id,
+            )
+        )
+        try:
+            session.commit()
+        except IntegrityError:  # another run paused it first
+            session.rollback()
+            return False
+    logger.warning("issue dispatch paused: the model provider reports no credit (run %s)", run_id)
+    return True
+
+
+def resume_dispatch_queue(
+    session_factory: sessionmaker[Session],
+    workspace_id: uuid.UUID,
+    *,
+    connections: PMConnectionService,
+    enqueue_run: Callable[[AgentObjective], None] | None = None,
+) -> int:
+    """Start each connection's queued issues up to its cap; returns how many started."""
+    started = 0
+    for connection in connections.list(workspace_id):
+        while (
+            start_next_queued(
+                session_factory,
+                connection_id=connection.id,
+                connections=connections,
+                enqueue_run=enqueue_run,
+            ).action
+            == "dispatched"
+        ):
+            started += 1
+    return started
 
 
 def _drop(entry: PMDispatchQueueEntry, reason: str) -> None:
@@ -806,7 +878,13 @@ def post_run_writeback(
         claim=lambda: _claim_writeback(session_factory, run_id),
         record=lambda record: _record_writeback(session_factory, run_id, record),
         run_id=run_id,
-        headline=f"SCF run `{run_id}` finished with state **{result.status.value}**.",
+        headline=(
+            f"SCF run `{run_id}` did not start work: the model provider reports the "
+            f"account is out of credit or quota (`{ModelCreditExhausted.reason}`). "
+            "Issue dispatch is paused until someone resumes it."
+            if result.error == ModelCreditExhausted.reason
+            else f"SCF run `{run_id}` finished with state **{result.status.value}**."
+        ),
         pr_url=pr_url,
         pr_opened=pr_url is not None,
         workspace_id=workspace_id,
@@ -1047,9 +1125,18 @@ def dispatch_issue_task(
     return {"action": outcome.action, "reason": outcome.reason, "run_id": outcome.run_id}
 
 
+def resume_dispatch_task(workspace_id: str) -> int:  # pragma: no cover - prod seam
+    """Start a workspace's queued issues after a person resumed dispatch."""
+    factory = _session_factory()
+    return resume_dispatch_queue(
+        factory, uuid.UUID(workspace_id), connections=_connection_service(factory)
+    )
+
+
 def register_pm_dispatch_tasks() -> None:
-    """Register the dispatch Celery task on the reliability base (idempotent)."""
+    """Register the dispatch Celery tasks on the reliability base (idempotent)."""
     celery_app.task(name=PM_DISPATCH_TASK, base=ScfReliableTask)(dispatch_issue_task)
+    celery_app.task(name=PM_RESUME_DISPATCH_TASK, base=ScfReliableTask)(resume_dispatch_task)
 
 
 register_pm_dispatch_tasks()
@@ -1057,12 +1144,15 @@ register_pm_dispatch_tasks()
 
 __all__ = [
     "PM_DISPATCH_TASK",
+    "PM_RESUME_DISPATCH_TASK",
     "DispatchOutcome",
     "dispatch_issue_task",
     "free_slot",
     "maybe_dispatch",
+    "pause_dispatch",
     "post_run_writeback",
     "post_workflow_writeback",
     "register_pm_dispatch_tasks",
+    "resume_dispatch_queue",
     "start_next_queued",
 ]

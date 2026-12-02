@@ -73,6 +73,8 @@ EXPECTED_MODELS = [
     "PMWebhookDelivery",
     # #386 labelled issues waiting for a dispatch slot.
     "PMDispatchQueueEntry",
+    # #393 issue dispatch paused on an exhausted model account.
+    "PMDispatchPause",
     # F19 container-sandboxing table.
     "SandboxInstance",
     # F20 MCP sync-and-index tables.

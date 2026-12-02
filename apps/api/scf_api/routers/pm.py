@@ -31,6 +31,7 @@ from scf_api.schemas.pm import (
     PMConnectionPatch,
     PMConnectionResponse,
     PMDispatchConfig,
+    PMDispatchState,
     PMLinkResponse,
     PMQueueEntryResponse,
 )
@@ -48,6 +49,7 @@ router = APIRouter(prefix="/integrations/pm", tags=["integrations", "pm"])
 AdminDep = Annotated[Principal, Depends(require_permission(Permission.MANAGE_SECRETS))]
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
 ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
+WorkspaceAdminDep = Annotated[Principal, Depends(require_permission(Permission.ADMIN))]
 
 
 @lru_cache(maxsize=1)
@@ -196,6 +198,37 @@ def list_queue(
     except PMConnectionNotFound as exc:
         raise HTTPException(status_code=404, detail="connection not found") from exc
     return [PMQueueEntryResponse.model_validate(entry) for entry in entries]
+
+
+# --------------------------------------------------------------------------- #
+# dispatch pause (#393)                                                        #
+# --------------------------------------------------------------------------- #
+
+
+def _dispatch_state(service: PMConnectionService, workspace_id: uuid.UUID) -> PMDispatchState:
+    pause = service.dispatch_pause(workspace_id)
+    if pause is None:
+        return PMDispatchState(paused=False)
+    return PMDispatchState(
+        paused=True,
+        reason=pause.reason,
+        paused_by=pause.paused_by,
+        paused_at=pause.paused_at,
+        run_id=pause.run_id,
+    )
+
+
+@router.get("/dispatch", response_model=PMDispatchState)
+def get_dispatch_state(principal: ReaderDep, service: PMServiceDep) -> PMDispatchState:
+    """Whether issue dispatch is paused for the workspace, and why."""
+    return _dispatch_state(service, principal.workspace_id)
+
+
+@router.post("/dispatch/resume", response_model=PMDispatchState)
+def resume_dispatch(principal: WorkspaceAdminDep, service: PMServiceDep) -> PMDispatchState:
+    """Resume issue dispatch; the worker then starts queued issues up to each cap."""
+    service.resume_dispatch(principal.workspace_id, actor=f"user:{principal.user_id}")
+    return _dispatch_state(service, principal.workspace_id)
 
 
 # --------------------------------------------------------------------------- #

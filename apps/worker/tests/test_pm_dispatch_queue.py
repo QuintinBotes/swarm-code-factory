@@ -122,7 +122,7 @@ def enqueued(monkeypatch: pytest.MonkeyPatch) -> list[AgentObjective]:
 def _connection(
     factory: sessionmaker[Session], project_id: uuid.UUID, **dispatch: Any
 ) -> uuid.UUID:
-    config = _base._dispatch_config(max_active_runs=1, **dispatch)
+    config = _base._dispatch_config(**{"max_active_runs": 1, **dispatch})
     return _base._seed_connection(factory, project_id, dispatch=config)
 
 

@@ -60,6 +60,7 @@ from scf_db.models.enums import (
 from scf_db.models.pm import (
     QUEUE_PICK_ORDER,
     PMConnection,
+    PMDispatchPause,
     PMDispatchQueueEntry,
     PMTaskLink,
     PMWebhookDelivery,
@@ -83,6 +84,8 @@ logger = logging.getLogger(__name__)
 #: ``forge-worker`` (the dependency runs the other way); mirrors the
 #: ``FULL_SYNC_TASK`` pattern in ``mcp_index_service.py``.
 PROCESS_WEBHOOK_TASK = "forge.pm.process_webhook"
+#: The worker task that starts a workspace's queued issues after a resume (#393).
+RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
 
 
 @lru_cache(maxsize=1)
@@ -107,6 +110,10 @@ def enqueue_process_webhook(
     _celery_app().send_task(  # type: ignore[attr-defined]
         PROCESS_WEBHOOK_TASK, args=[str(delivery_row_id)], kwargs=kwargs
     )
+
+
+def enqueue_resume_dispatch(workspace_id: uuid.UUID) -> None:  # pragma: no cover - prod seam
+    _celery_app().send_task(RESUME_DISPATCH_TASK, args=[str(workspace_id)])  # type: ignore[attr-defined]
 
 
 class PMConnectionNotFound(LookupError):
@@ -143,12 +150,14 @@ class PMConnectionService:
         process_webhook_enqueue: Callable[[uuid.UUID, dict | None], None] = (
             enqueue_process_webhook
         ),
+        resume_dispatch_enqueue: Callable[[uuid.UUID], None] = enqueue_resume_dispatch,
     ) -> None:
         self._sf = session_factory
         self._vault = vault
         self._audit = audit
         self._transport_factory = transport_factory
         self._enqueue_process_webhook = process_webhook_enqueue
+        self._enqueue_resume_dispatch = resume_dispatch_enqueue
 
     # ------------------------------------------------------------------ #
     # connection CRUD                                                     #
@@ -511,6 +520,41 @@ class PMConnectionService:
             for r in rows:
                 session.expunge(r)
             return list(rows)
+
+    def dispatch_pause(self, workspace_id: uuid.UUID) -> PMDispatchPause | None:
+        """The workspace's issue-dispatch pause (#393), or None when dispatch runs."""
+        with self._sf() as session:
+            pause = session.scalar(
+                select(PMDispatchPause).where(PMDispatchPause.workspace_id == workspace_id)
+            )
+            if pause is not None:
+                session.expunge(pause)
+            return pause
+
+    def resume_dispatch(self, workspace_id: uuid.UUID, *, actor: str) -> bool:
+        """Clear the pause, audit who did, and have the worker start queued issues.
+
+        Returns False when dispatch was not paused (nothing to resume).
+        """
+        with self._sf() as session:
+            pause = session.scalar(
+                select(PMDispatchPause).where(PMDispatchPause.workspace_id == workspace_id)
+            )
+            if pause is None:
+                return False
+            reason, run_id = pause.reason, pause.run_id
+            session.delete(pause)
+            session.commit()
+        self._audit.record(
+            category=AuditCategory.SYSTEM,
+            action="pm_dispatch_resumed",
+            actor=actor,
+            workspace_id=workspace_id,
+            status="resumed",
+            metadata={"paused_for": reason, "paused_by_run": str(run_id) if run_id else None},
+        )
+        self._enqueue_resume_dispatch(workspace_id)
+        return True
 
     # ------------------------------------------------------------------ #
     # internals                                                          #
