@@ -130,7 +130,7 @@ def _span(
     try:
         span = stack.enter_context(traced(name))
     except Exception:
-        _log.warning("could not open GenAI span %s", name, exc_info=True)
+        _log.warning("could not open GenAI span %s", operation, exc_info=True)
         span = Span(name=name, trace_id="", span_id="")
     set_attributes(span, {GEN_AI_OPERATION_NAME: operation, **attributes})
     otel = None
@@ -150,7 +150,7 @@ def _span(
                 span.trace_id = format(context.trace_id, "032x")
                 span.span_id = format(context.span_id, "016x")
     except Exception:
-        _log.warning("could not start OTel span %s", name, exc_info=True)
+        _log.warning("could not start OTel span %s", operation, exc_info=True)
     try:
         yield span
     except BaseException as exc:
