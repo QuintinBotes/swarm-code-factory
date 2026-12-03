@@ -10,6 +10,7 @@ egress proxy is hardened, and ``preflight.sh`` gates Docker Engine < 26.1.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import textwrap
@@ -147,16 +148,67 @@ def _run_preflight_with_stub_docker(tmp_path: Path, reported_version: str) -> in
 
 
 # --------------------------------------------------------------------------- #
-# F25 — Temporal profile services (AC18)                                       #
+# F25 — Temporal services (AC18); on by default since #377                     #
 # --------------------------------------------------------------------------- #
 
 _TEMPORAL_SERVICES = ("temporal", "temporal-ui", "temporal-worker")
+#: One-shot admin-tools steps around the server (#377).
+_TEMPORAL_STEPS = ("temporal-schema", "temporal-namespace")
+TEMPORAL_DIR = DEPLOY / "temporal"
 
 
-def test_temporal_services_are_profile_gated() -> None:
-    """AC18 — every Temporal service is opt-in behind the `temporal` profile."""
-    for name in _TEMPORAL_SERVICES:
-        assert "temporal" in _service(name).get("profiles", []), f"{name} not profile-gated"
+def test_the_engine_starts_without_a_profile_and_only_the_ui_is_opt_in() -> None:
+    """#377 — `docker compose up` runs the durable engine; the Web UI stays opt-in."""
+    for name in ("temporal", "temporal-worker", *_TEMPORAL_STEPS):
+        assert "profiles" not in _service(name), f"{name} still needs a profile flag"
+    assert _service("temporal-ui")["profiles"] == ["temporal"]
+
+
+def test_the_engine_runs_on_supported_digest_pinned_images() -> None:
+    """#377 — temporalio/server plus admin-tools steps; no deprecated auto-setup."""
+    assert _service("temporal")["image"].startswith("temporalio/server:")
+    for name in _TEMPORAL_STEPS:
+        assert _service(name)["image"].startswith("temporalio/admin-tools:")
+    for name in ("temporal", *_TEMPORAL_STEPS):
+        assert re.search(r"@sha256:[0-9a-f]{64}$", _service(name)["image"]), name
+    for path in DEPLOY.rglob("*"):
+        if path.is_file() and path.suffix in {".yml", ".yaml", ".json", ".sh", ""}:
+            assert "auto-setup" not in path.read_text(encoding="utf-8", errors="ignore"), path
+
+
+def test_the_schema_step_runs_before_the_server_and_the_namespace_before_the_workers() -> None:
+    """#377 — schemas are created or updated in the stack's Postgres before the server
+    starts; the namespace is registered once it answers, before SCF uses it."""
+    schema = _service("temporal-schema")
+    assert schema["depends_on"]["db"]["condition"] == "service_healthy"
+    assert schema["environment"]["POSTGRES_SEEDS"] == "db"
+    assert _service("temporal")["depends_on"] == {
+        "temporal-schema": {"condition": "service_completed_successfully"}
+    }
+    namespace = _service("temporal-namespace")
+    assert namespace["depends_on"]["temporal"]["condition"] == "service_healthy"
+    assert (
+        namespace["environment"]["TEMPORAL_NAMESPACE"]
+        == (_service("temporal-worker")["environment"]["TEMPORAL_NAMESPACE"])
+    )
+    assert _service("temporal-worker")["depends_on"]["temporal-namespace"] == {
+        "condition": "service_completed_successfully"
+    }
+    script = (TEMPORAL_DIR / "setup-schema.sh").read_text(encoding="utf-8")
+    for db, dir_ in (("temporal", "temporal"), ("temporal_visibility", "visibility")):
+        assert f"{db}:{dir_}" in script
+    assert "update-schema" in script
+
+
+def test_the_server_keeps_the_existing_cluster_settings() -> None:
+    """#377 — the shard count is fixed at cluster creation, so it stays 4, and the
+    server reads the dynamic config mounted from deploy/."""
+    env = _service("temporal")["environment"]
+    assert env["NUM_HISTORY_SHARDS"] == "4"
+    assert (env["DBNAME"], env["VISIBILITY_DBNAME"]) == ("temporal", "temporal_visibility")
+    assert env["DYNAMIC_CONFIG_FILE_PATH"] == "/etc/forge/temporal/dynamicconfig.yaml"
+    assert "./temporal:/etc/forge/temporal:ro" in _service("temporal")["volumes"]
+    assert (TEMPORAL_DIR / "dynamicconfig.yaml").is_file()
 
 
 def test_temporal_services_publish_no_host_ports() -> None:
@@ -212,7 +264,7 @@ def test_the_api_and_celery_worker_see_the_engine_the_temporal_worker_runs() -> 
     temporal = _service("temporal-worker")["environment"]
     for name in ("api", "worker"):
         env = _service(name)["environment"]
-        assert env["WORKFLOW_ENGINE_BACKEND"] == "${WORKFLOW_ENGINE_BACKEND:-postgres_fsm}"
+        assert env["WORKFLOW_ENGINE_BACKEND"] == "${WORKFLOW_ENGINE_BACKEND:-temporal}"
         for key in ("TEMPORAL_HOST", "TEMPORAL_NAMESPACE", "TEMPORAL_TASK_QUEUE"):
             assert env[key] == temporal[key], f"{name} {key}"
         assert env["TEMPORAL_CODEC_KEY"] == temporal["TEMPORAL_CODEC_KEY"]

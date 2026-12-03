@@ -1,0 +1,94 @@
+{{- /*
+Gateway API edge (ingress.api=gateway), driven by the ingress.routes table. The
+HTTPRoute attaches to ingress.gateway.parentRefs, or to the Gateway rendered here
+when ingress.gateway.create=true (validateIngress requires one of them).
+*/ -}}
+{{- if and .Values.ingress.enabled (eq .Values.ingress.api "gateway") }}
+{{- $fullName := include "swarm-code-factory.fullname" . -}}
+{{- $gw := .Values.ingress.gateway -}}
+{{- $tls := .Values.ingress.tls -}}
+{{- $ports := dict "api" .Values.api.service.port "web" .Values.web.service.port -}}
+{{- if $gw.create }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "ingress") | nindent 4 }}
+  {{- if or (and $tls.enabled $tls.certManager.enabled) $gw.annotations }}
+  annotations:
+    {{- if and $tls.enabled $tls.certManager.enabled }}
+    cert-manager.io/cluster-issuer: {{ $tls.certManager.clusterIssuer | quote }}
+    {{- end }}
+    {{- with $gw.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ $gw.gatewayClassName }}
+  listeners:
+    {{- if $tls.enabled }}
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: {{ .Values.forge.domain | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: {{ $tls.secretName | default (printf "%s-tls" $fullName) }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- else }}
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: {{ .Values.forge.domain | quote }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- end }}
+{{- end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "ingress") | nindent 4 }}
+spec:
+  parentRefs:
+    {{- if $gw.create }}
+    - name: {{ $fullName }}
+    {{- else }}
+    {{- toYaml $gw.parentRefs | nindent 4 }}
+    {{- end }}
+  hostnames:
+    - {{ .Values.forge.domain | quote }}
+  rules:
+    {{- range .Values.ingress.routes }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ .path }}
+      {{- if .stripPrefix }}
+      # Strip the route prefix, as the compose edge's `handle_path` does.
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      {{- end }}
+      backendRefs:
+        - name: {{ $fullName }}-{{ .service }}
+          port: {{ get $ports .service }}
+      {{- if .stream }}
+      # Long-lived SSE run-trace streams and WebSockets.
+      timeouts:
+        request: {{ printf "%ds" (int $.Values.ingress.sseReadTimeout) }}
+      {{- end }}
+    {{- end }}
+{{- end }}

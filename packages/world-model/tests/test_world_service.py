@@ -1494,6 +1494,40 @@ def test_cross_workspace_isolation(service: WorldModelService, session: Session)
         service.get_entity_profile(WS2, result.fact.subject_id)
 
 
+@pytest.mark.parametrize("field", ["subject_id", "object_id"])
+def test_a_proposal_refuses_another_workspaces_entity_as_none(
+    service: WorldModelService, session: Session, field: str
+) -> None:
+    """PT-13 (#337): naming another workspace's entity answers as naming nothing."""
+    theirs = service.assert_input(
+        WS,
+        StatementInput(phrase="sells", subject_name="Acme", value="x"),
+        source_kind=PERSON,
+        actor="u1",
+    )
+    mine = service.assert_input(
+        WS2,
+        StatementInput(phrase="sells", subject_name="Globex", value="x"),
+        source_kind=PERSON,
+        actor="u1",
+    )
+    session.commit()
+
+    def propose(entity_id: uuid.UUID) -> str:
+        base = {"subject_id": mine.fact.subject_id, "object_id": None, "value": "x"}
+        if field == "object_id":
+            base["value"] = None
+        inp = StatementInput(phrase="uses", **{**base, field: entity_id})
+        with pytest.raises(NotFoundError) as refused:
+            service.create_proposal(WS2, inp, proposer_kind=SourceKind.AGENT, proposer="a")
+        return str(refused.value).replace(str(entity_id), "<id>")
+
+    nothing = uuid.uuid4()
+    assert propose(theirs.fact.subject_id) == propose(nothing)
+    assert service.list_proposals(WS2) == []
+    assert service.list_proposals(WS) == []
+
+
 @pytest.mark.usefixtures("based_in")
 def test_search_entities_by_name_and_type(service: WorldModelService, session: Session) -> None:
     service.assert_input(WS, _based("Acme Widgets", "Berlin"), source_kind=PERSON, actor="u1")

@@ -168,10 +168,10 @@ services:
       FORGE_READINESS_REQUIRE_DEPS: ${FORGE_READINESS_REQUIRE_DEPS:-true}
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
-      # #277: the API and the Celery worker must see the engine the Temporal worker
-      # runs. Outside development a repository run without it is refused, so set
-      # WORKFLOW_ENGINE_BACKEND=temporal (and start the `temporal` profile) to run one.
-      WORKFLOW_ENGINE_BACKEND: ${WORKFLOW_ENGINE_BACKEND:-postgres_fsm}
+      # #277/#377: the API and the Celery worker see the engine the Temporal worker
+      # runs. The durable engine is on by default: outside development a repository
+      # run without it is refused.
+      WORKFLOW_ENGINE_BACKEND: ${WORKFLOW_ENGINE_BACKEND:-temporal}
       TEMPORAL_HOST: ${TEMPORAL_HOST:-temporal:7233}
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
       TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
@@ -286,7 +286,10 @@ services:
     # Consume the default queue plus the dedicated F17 `incident` queue, so
     # long-running incident diagnosis / recovery monitoring does not starve the
     # feature/verification/indexing work on the default queue.
-    command: ["celery", "-A", "scf_worker", "worker", "--loglevel=info", "-Q", "forge,incident"]
+    # `-B` (#346): this single worker also runs the stack's one Celery beat
+    # scheduler (approval SLA sweep, run reconciler, scheduled automations...).
+    # Do not scale this service: every replica would schedule each job again.
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "-Q", "forge,incident"]
     environment:
       <<: *persistence-env
       FORGE_ENVIRONMENT: production
@@ -294,10 +297,10 @@ services:
       FORGE_REDIS_URL: redis://redis:6379/0
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
-      # #277: the API and the Celery worker must see the engine the Temporal worker
-      # runs. Outside development a repository run without it is refused, so set
-      # WORKFLOW_ENGINE_BACKEND=temporal (and start the `temporal` profile) to run one.
-      WORKFLOW_ENGINE_BACKEND: ${WORKFLOW_ENGINE_BACKEND:-postgres_fsm}
+      # #277/#377: the API and the Celery worker see the engine the Temporal worker
+      # runs. The durable engine is on by default: outside development a repository
+      # run without it is refused.
+      WORKFLOW_ENGINE_BACKEND: ${WORKFLOW_ENGINE_BACKEND:-temporal}
       TEMPORAL_HOST: ${TEMPORAL_HOST:-temporal:7233}
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
       TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
@@ -672,15 +675,45 @@ services:
         max-file: "5"
 
   # --------------------------------------------------------------------- #
-  # F25 — Temporal durable workflow engine (V2, opt-in via the `temporal`  #
-  # profile + WORKFLOW_ENGINE_BACKEND=temporal). Inherits F14's hardening  #
-  # matrix: pinned images, healthchecks, resource limits, capped logs,     #
-  # autoheal, internal-only networks, no host ports (the Web UI is reached #
-  # only via Caddy's admin-gated /_temporal route).                        #
+  # F25/#377 — Temporal durable workflow engine, on by default. The schema  #
+  # step (admin-tools) creates or updates the `temporal` and               #
+  # `temporal_visibility` databases before the server starts; the namespace #
+  # step registers TEMPORAL_NAMESPACE before the SCF workers start.         #
+  # Inherits F14's hardening matrix: pinned images, healthchecks, resource  #
+  # limits, capped logs, autoheal, internal-only networks, no host ports    #
+  # (the Web UI, opt-in via the `temporal` profile, is reached only via     #
+  # Caddy's admin-gated /_temporal route). Upgrading an older stack:       #
+  # docs/self-hosting/upgrade.md.                                          #
   # --------------------------------------------------------------------- #
+  temporal-schema:
+    image: temporalio/admin-tools:1.32.2@sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754
+    restart: "no"
+    entrypoint: ["/bin/sh", "/etc/forge/temporal/setup-schema.sh"]
+    environment:
+      POSTGRES_SEEDS: db
+      DB_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-forge}
+      SQL_PASSWORD: ${POSTGRES_PASSWORD:-forge}
+    volumes:
+      - ./temporal:/etc/forge/temporal:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - data
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 100m
+        max-file: "5"
+
   temporal:
-    image: temporalio/auto-setup:1.25.2@sha256:b1edc1e20002d958c8182f2ae08dee877a125083683a627a44917683419ba6a8
-    profiles: [temporal]
+    image: temporalio/server:1.32.2@sha256:7bf69188a6232fea14869b9cef3d94aa82a1601d99517f7e86c71f22da4e0670
     restart: unless-stopped
     environment:
       DB: postgres12
@@ -688,21 +721,26 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-forge}
       POSTGRES_PWD: ${POSTGRES_PASSWORD:-forge}
       POSTGRES_SEEDS: db
-      # auto-setup creates the `temporal` / `temporal_visibility` logical DBs.
       DBNAME: temporal
       VISIBILITY_DBNAME: temporal_visibility
+      # Fixed when the cluster is created: never change it on an existing stack.
       NUM_HISTORY_SHARDS: "4"
+      BIND_ON_IP: 0.0.0.0
+      DYNAMIC_CONFIG_FILE_PATH: /etc/forge/temporal/dynamicconfig.yaml
+    volumes:
+      - ./temporal:/etc/forge/temporal:ro
     depends_on:
-      db:
-        condition: service_healthy
+      temporal-schema:
+        condition: service_completed_successfully
     networks:
       - backend
       - data
     healthcheck:
-      test: ["CMD-SHELL", "tctl --address temporal:7233 cluster health || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
+      # The 1.30+ server image ships no CLI; the frontend port answering is the probe.
+      test: ["CMD", "nc", "-z", "localhost", "7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
       start_period: 30s
     labels:
       - autoheal=true
@@ -711,6 +749,32 @@ services:
         limits:
           cpus: "1.0"
           memory: 1g
+    logging:
+      driver: json-file
+      options:
+        max-size: 100m
+        max-file: "5"
+
+  temporal-namespace:
+    image: temporalio/admin-tools:1.32.2@sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754
+    restart: "no"
+    entrypoint: ["/bin/sh", "/etc/forge/temporal/register-namespace.sh"]
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
+      TEMPORAL_RETENTION: ${TEMPORAL_RETENTION:-30d}
+    volumes:
+      - ./temporal:/etc/forge/temporal:ro
+    depends_on:
+      temporal:
+        condition: service_healthy
+    networks:
+      - backend
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
     logging:
       driver: json-file
       options:
@@ -755,7 +819,6 @@ services:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
     image: swarm-code-factory/worker:${FORGE_VERSION:-0.1.0}
-    profiles: [temporal]
     restart: unless-stopped
     user: "1000:1000"
     command: ["python", "-m", "scf_worker.temporal_main"]
@@ -782,8 +845,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      temporal:
-        condition: service_healthy
+      temporal-namespace:
+        condition: service_completed_successfully
     networks:
       - backend
       - data

@@ -224,7 +224,8 @@ services:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
     image: swarm-code-factory/worker:dev
-    command: ["celery", "-A", "scf_worker", "worker", "--loglevel=info"]
+    # `-B` (#346): the one worker also runs the stack's one beat scheduler. Do not scale it.
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info"]
     environment:
       <<: *python-env
       # Run checkouts and repository mirrors, on a volume the image makes writable.

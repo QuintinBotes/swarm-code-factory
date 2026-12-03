@@ -16,7 +16,6 @@ from scf_worker.celery_app import celery_app
 
 SANDBOX_REAP_TASK = "sandbox.reap_orphans"
 MCP_REFRESH_TASK = "forge.knowledge.refresh_stale_mcp_sources"
-AUTOMATION_SWEEP_TASK = "forge.automations.sweep_unprocessed_triggers"
 # F40: minute-resolution cron dispatch for SCHEDULED automation rules.
 AUTOMATION_SCHEDULED_TASK = "forge.automations.dispatch_due_scheduled"
 # F26: daily burndown snapshot for every active sprint (workspace-naive UTC).
@@ -79,11 +78,6 @@ def sso_replay_cleanup_seconds() -> float:
     return float(os.environ.get("FORGE_SSO_REPLAY_CLEANUP_SECONDS", "900"))
 
 
-def automation_sweep_seconds() -> float:
-    """Beat cadence for the F21 trigger reconciliation sweep."""
-    return float(os.environ.get("FORGE_AUTOMATION_SWEEP_INTERVAL_SECONDS", "60"))
-
-
 def approval_expire_seconds() -> float:
     """Beat cadence for the F36 approval-SLA sweep (default 60s)."""
     return float(os.environ.get("FORGE_APPROVAL_EXPIRE_INTERVAL_SECONDS", "60"))
@@ -115,11 +109,6 @@ def configure_beat(app: object) -> dict[str, object]:
         "mcp-refresh-stale-sources": {
             "task": MCP_REFRESH_TASK,
             "schedule": mcp_index_poll_seconds(),
-        },
-        # F21: reconcile any trigger envelopes whose enqueue was lost.
-        "automation-sweep-unprocessed-triggers": {
-            "task": AUTOMATION_SWEEP_TASK,
-            "schedule": automation_sweep_seconds(),
         },
         # F40: dispatch SCHEDULED (cron) automation rules due this minute.
         "automation-dispatch-due-scheduled": {
@@ -193,7 +182,6 @@ __all__ = [
     "AUTHZ_PURGE_TASK",
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
-    "AUTOMATION_SWEEP_TASK",
     "BEAT_SCHEDULE",
     "MARKETPLACE_REFRESH_TASK",
     "MARKETPLACE_SYNC_TASK",
@@ -208,7 +196,6 @@ __all__ = [
     "audit_verify_seconds",
     "auth_purge_keys_seconds",
     "authz_purge_seconds",
-    "automation_sweep_seconds",
     "configure_beat",
     "marketplace_sync_seconds",
     "mcp_index_poll_seconds",

@@ -91,6 +91,17 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("AgentRun", "AgentRun", {"status": "succeeded"}),
     ("WorkflowRun", "WorkflowRun", {"task_id": "{Task}"}),
     (
+        "ChangeOutcome",
+        "ChangeOutcome",
+        {
+            "agent_run_id": "{AgentRun}",
+            "repo_full_name": "a/repo",
+            "pr_number": 1,
+            "outcome": "landed",
+            "outcome_at": datetime(2026, 1, 2, tzinfo=UTC),
+        },
+    ),
+    (
         "ApprovalRequest",
         "ApprovalRequest",
         {"gate": "spec", "workflow_run_id": "{WorkflowRun}", "project_id": "{Project}"},
@@ -416,6 +427,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "POST /agent/runs/{run_id}/replay",
             "POST /agent/runs/{run_id}/fork",
             "GET /agent/runs/{run_id}/events",
+            "GET /agent/runs/{run_id}/pull-request",
             "GET /observability/runs/{run_id}/trace",
             "POST /observability/runs/{run_id}/trace",
         ],
@@ -481,6 +493,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ],
         ("ApprovalRequest",),
     ),
+    "GET /cost/changes/{change_id}": ("ChangeOutcome",),
     "GET /attestations/{attestation_id}": ("Attestation",),
     "GET /attestations/{attestation_id}/envelope": ("Attestation",),
     **dict.fromkeys(
@@ -522,6 +535,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "DELETE /integrations/pm/connections/{connection_id}",
             "POST /integrations/pm/connections/{connection_id}/test",
             "GET /integrations/pm/connections/{connection_id}/links",
+            "GET /integrations/pm/connections/{connection_id}/queue",
         ],
         ("PMConnection",),
     ),
@@ -703,6 +717,7 @@ NAMED: dict[str, str] = {
     "GET /attestations workflow_run_id": "WorkflowRun",
     "GET /cost/summary scope_id": "Project",
     "GET /cost/timeseries scope_id": "Project",
+    "GET /cost/changes project_id": "Project",
     "POST /incidents project_id": "Project",
     "GET /incidents project_id": "Project",
     "GET /incidents/reliability project_id": "Project",
@@ -759,6 +774,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /marketplace/audit": ("MarketplaceAuditLog",),
     "GET /approvals": ("ApprovalRequest",),
     "GET /attestations": ("Attestation",),
+    "GET /cost/changes": ("ChangeOutcome",),
     "GET /audit": ("AuditLog",),
     "GET /incidents": ("DeclaredIncident",),
     "GET /observability/analytics/budgets": ("Budget",),
@@ -792,6 +808,8 @@ BODIES: dict[str, Any] = {
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
     "POST /approvals": {"gate_type": "spec", "subject_type": "task"},
+    # The caller's own project, so the commander and repository are what decide the answer.
+    "POST /incidents": {"title": "x", "project_id": "{Project}"},
     "POST /projects/{project_id}/automations": _RULE,
     "POST /workflow/editor/definitions/{name}/fork": {"name": "b_fork", "title": "B"},
     "PUT /spec/specs/{spec_id}": {"id": "SPEC-1", "name": "x"},
@@ -812,79 +830,9 @@ UPSERTS: dict[str, str] = {
     "traces are kept per workspace",
 }
 
-SPEC_EPIC = ("POST /spec/specs epic_id", "PUT /spec/specs/{spec_id} epic_id")
-WORLD_PROPOSE = ("POST /world/proposals", "MCP world_propose")
-
 #: OPEN DEFECTS the matrix found and this change did not fix (PT-13, #189), each with the
 #: behaviour required. Every entry must still fail: once fixed, it must be removed here.
-OPEN_DEFECTS: dict[str, str] = {
-    **dict.fromkeys(
-        [
-            *(f"POST /board/tasks {p}" for p in ("project_id", "epic_id", "sprint_id")),
-            *(f"POST /board/tasks {p}" for p in ("milestone_id", "assignee_id")),
-            *(f"POST /board/tasks/bulk {p}" for p in ("sprint_id", "assignee_id")),
-            *(f"POST /board/{kind}s project_id" for kind in ("epic", "sprint", "milestone")),
-            "POST /board/incidents project_id",
-            "POST /board/sprints task_ids",
-            *(f"PATCH /board/tasks/{{task_id}} {p}" for p in ("project_id", "epic_id")),
-            *(f"PATCH /board/tasks/{{task_id}} {p}" for p in ("sprint_id", "milestone_id")),
-            "PATCH /board/tasks/{task_id} assignee_id",
-            "PATCH /board/epics/{epic_id} project_id",
-            "PATCH /board/sprints/{sprint_id} project_id",
-            "PATCH /board/sprints/{sprint_id} task_ids",
-            "PATCH /board/milestones/{milestone_id} project_id",
-            "PATCH /board/incidents/{incident_id} project_id",
-            "GET /sprints/{sprint_id}/goal-alignment (A changed)",
-        ],
-        "#336 Board items (the database board): a task, epic, sprint, milestone or incident must "
-        "refuse a project, epic, sprint, milestone, task or assignee of another workspace",
-    ),
-    **dict.fromkeys(
-        ["POST /spec/constitution project_id", *SPEC_EPIC],
-        "#337 Specs: a spec or constitution must refuse an epic or project of another workspace",
-    ),
-    **dict.fromkeys(
-        [f"{route} {p}" for route in WORLD_PROPOSE for p in ("subject_id", "object_id")],
-        "#337 World model: a proposal must refuse an entity of another workspace",
-    ),
-    **dict.fromkeys(
-        [
-            f"POST /approvals {p}"
-            for p in ("project_id", "task_id", "subject_id", "agent_run_id", "workflow_run_id")
-        ],
-        "#337 Approvals: a gate must refuse a project, task or run of another workspace; "
-        "B's pending gate on A's subject also blocks A's own gate (the pending-unique index "
-        "has no workspace)",
-    ),
-    **dict.fromkeys(
-        [
-            *(f"POST /incidents {p}" for p in ("project_id", "commander_id", "repo_id")),
-            "POST /integrations/alerts/manual project_id",
-        ],
-        "#338 Incidents: an incident must refuse a project, person or repository of another "
-        "workspace",
-    ),
-    "POST /integrations/pm/connections project_id": "#338 PM connections: must refuse a project "
-    "of another workspace, answering as for a project that does not exist; B's connection on "
-    "A's project also blocks A's own (project and provider are unique across workspaces)",
-    **dict.fromkeys(
-        [
-            f"POST /projects/{{project_id}}/deployments {p}"
-            for p in ("agent_run_id", "workflow_run_id")
-        ],
-        "#338 Deployments: must refuse a run of another workspace",
-    ),
-    "POST /estimation-scales project_id": "#338 Estimation scales: must refuse a project of "
-    "another workspace",
-    "PUT /sprints/{sprint_id}/capacity member_id": "#338 Sprint capacity: must refuse a member who "
-    "is not a person of the workspace",
-    "POST /teams/{team_id}/members user_id": "#338 Teams: must refuse a person of another "
-    "workspace",
-    **dict.fromkeys(
-        ["PUT /ao/role-config/{role} project_id", "DELETE /ao/role-config/{role} project_id"],
-        "#338 Role configuration: must refuse a project of another workspace",
-    ),
-}
+OPEN_DEFECTS: dict[str, str] = {}
 
 #: Reads whose answer for A's own resource the matrix cannot make differ from one for
 #: nothing, each with why. B's answer must still match the one for nothing.
@@ -895,6 +843,8 @@ NOT_SEEDED: dict[str, str] = {
     "once a run has executed the held-out scenarios",
     "GET /observability/audit run_id": "The observability audit trail fills only from a "
     "running agent's events",
+    "GET /agent/runs/{run_id}/pull-request": "A run has a pull request only once its "
+    "finalizer opens one on GitHub; the read answers 404 otherwise",
 }
 
 #: Query parameters a route needs, so a call reaches its handler.
@@ -967,6 +917,9 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "RetrievalTermStat": ("POST /knowledge/search",),
     "RetrievalWorkspaceStat": ("POST /knowledge/search",),
     "PMTaskLink": ("GET /integrations/pm/connections/{connection_id}/links",),
+    "PMDispatchQueueEntry": ("GET /integrations/pm/connections/{connection_id}/queue",),
+    # The caller's own workspace's pause, no identifier taken.
+    "PMDispatchPause": ("GET /integrations/pm/dispatch", "POST /integrations/pm/dispatch/resume"),
     "ProjectTeamAccess": ("GET /projects/{project_id}/team-access",),
     "RedTeamRecord": ("GET /workflow/runs/{run_id}/red-team",),
     "RunRecording": ("POST /agent/runs/{run_id}/replay", "POST /agent/runs/{run_id}/fork"),
@@ -1036,13 +989,8 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
         "in the path gets the same 401, so B's admin is refused whatever it names; "
         "test_run_token.py refuses another workspace's run token alike for any run id",
     ),
-    **dict.fromkeys(
-        [
-            "POST /integrations/pm/webhooks/jira/{connection_id}",
-            "POST /integrations/pm/webhooks/linear/{connection_id}",
-            "POST /integrations/pm/webhooks/github_issues/{connection_id}",
-        ],
-        "Webhook (a non-goal of #189): authenticated by the connection's own shared secret",
+    "POST /integrations/pm/webhooks/{provider}/{connection_id}": (
+        "Webhook (a non-goal of #189): authenticated by the connection's own shared secret"
     ),
     **dict.fromkeys(
         [

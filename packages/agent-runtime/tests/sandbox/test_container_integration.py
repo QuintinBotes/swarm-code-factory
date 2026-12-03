@@ -91,6 +91,34 @@ async def test_network_none_blocks_egress(real_docker, run_volume) -> None:
     await session.teardown(reason="completed")
 
 
+#: Serves on a loopback port and fetches from it, as an end-to-end check's app would.
+_REACH_LOOPBACK = (
+    'python3 -c "import http.server, threading, urllib.request; '
+    "s = http.server.HTTPServer(('127.0.0.1', 0), http.server.SimpleHTTPRequestHandler); "
+    "threading.Thread(target=s.serve_forever, daemon=True).start(); "
+    "urllib.request.urlopen(f'http://127.0.0.1:{s.server_port}/', timeout=5)\""
+)
+#: Connects to an outside address by IP, so a missing resolver cannot explain a failure.
+_REACH_OUTSIDE = (
+    "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 443), timeout=5)\""
+)
+
+
+@skip_unless_docker
+async def test_network_none_keeps_loopback_and_nothing_else(real_docker) -> None:
+    """#404 criterion 5: the e2e check's posture reaches a local port, not the outside."""
+    client, created = real_docker
+    provider = ContainerSandboxProvider(client=client)
+    spec = _spec("forge_repos", "")
+    session = await provider.create(spec)
+    created.append(f"forge-sbx-{spec.agent_run_id}")
+    local = await session.run(_REACH_LOOPBACK, cwd="/tmp", timeout_s=20)
+    outside = await session.run(_REACH_OUTSIDE, cwd="/tmp", timeout_s=20)
+    assert local.exit_code == 0, local.stderr
+    assert outside.exit_code != 0
+    await session.teardown(reason="completed")
+
+
 def test_unreachable_daemon_is_loud() -> None:
     """AC18 (always-on) — an unreachable proxy raises rather than downgrading."""
     import asyncio

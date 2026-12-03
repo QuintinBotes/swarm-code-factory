@@ -159,8 +159,12 @@ class WorktreeSandbox:
         self.worktree_path: Path | None = None
         self.branch: str | None = None
 
-    def create(self, branch: str | None = None) -> Path:
-        """Create the worktree+branch and return its path."""
+    def create(self, branch: str | None = None, *, reset: bool = False) -> Path:
+        """Create the worktree+branch and return its path.
+
+        ``reset`` puts an existing ``branch`` back at the base instead of refusing it:
+        a revision works on its pull request's branch from the pushed head (#387).
+        """
         if self.worktree_path is not None:
             raise SandboxError("sandbox already created")
         self.branch = branch or f"{self.branch_prefix}/{uuid.uuid4().hex[:8]}"
@@ -170,7 +174,7 @@ class WorktreeSandbox:
             self.repo_root,
             "worktree",
             "add",
-            "-b",
+            "-B" if reset else "-b",
             self.branch,
             str(target),
             self.base_branch,

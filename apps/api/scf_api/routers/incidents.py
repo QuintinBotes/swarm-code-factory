@@ -18,9 +18,11 @@ from functools import lru_cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission
-from scf_api.deps import Principal, get_current_principal
+from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaster
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.incidents import (
@@ -40,6 +42,8 @@ from scf_board.incidents.errors import (
     IncidentNotFound,
 )
 from scf_contracts import RealtimeEvent, RealtimeEventType
+from scf_db.base import in_workspace
+from scf_db.models import Project, RepositoryConnection, User
 from scf_obs.analytics.incidents import IncidentReliabilityMetrics
 from scf_workflow import InvalidTransitionError
 
@@ -188,6 +192,28 @@ def _detail(service: IncidentService, record: IncidentRecord) -> IncidentDetailV
     )
 
 
+def require_own_project(session: Session, project_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
+    """An incident's project is the caller's: another workspace's is refused as none."""
+    if in_workspace(session, Project, project_id, workspace_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
+
+
+def _own_repository(session: Session, repo_id: str, workspace_id: uuid.UUID) -> bool:
+    """``repo_id`` names one of the caller's repository connections, by id or by repo."""
+    try:
+        if in_workspace(session, RepositoryConnection, uuid.UUID(repo_id), workspace_id):
+            return True
+    except ValueError:
+        pass
+    found = session.scalar(
+        select(RepositoryConnection.id).where(
+            RepositoryConnection.workspace_id == workspace_id,
+            RepositoryConnection.repo_id == repo_id,
+        )
+    )
+    return found is not None
+
+
 # --------------------------------------------------------------------------- #
 # Routes                                                                      #
 # --------------------------------------------------------------------------- #
@@ -199,8 +225,15 @@ async def declare_incident(
     principal: WriterDep,
     broadcaster: BroadcasterDep,
     body: IncidentDeclareRequest,
+    session: DbSession,
 ) -> IncidentView:
     """Declare a manual incident (FSM starts at ``incident_created``)."""
+    ws = principal.workspace_id
+    require_own_project(session, body.project_id, ws)
+    if body.commander_id is not None and in_workspace(session, User, body.commander_id, ws) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="commander not found")
+    if body.repo_id is not None and not _own_repository(session, body.repo_id, ws):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="repository not found")
     record = service.declare(
         project_id=body.project_id,
         title=body.title,

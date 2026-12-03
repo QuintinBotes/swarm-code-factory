@@ -1,0 +1,52 @@
+{{- if .Values.worker.enabled }}
+# The one Celery beat scheduler (#346): it enqueues the periodic jobs in
+# scf_worker.beat (approval SLA sweep, launched-run reconciler, scheduled
+# automations...) for the worker Deployment to run. Exactly one may run, so it
+# is pinned to one replica and replaced with Recreate, never a rolling surge.
+# Same image, ConfigMap and Secret as the worker.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "swarm-code-factory.fullname" . }}-beat
+  labels:
+    {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "beat") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "swarm-code-factory.componentSelectorLabels" (dict "ctx" . "component" "beat") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "beat") | nindent 8 }}
+      annotations:
+        {{- include "swarm-code-factory.envChecksums" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "swarm-code-factory.serviceAccountName" . }}
+      {{- include "swarm-code-factory.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: beat
+          image: {{ include "swarm-code-factory.image" (dict "ctx" . "wl" .Values.worker) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          # The schedule state file goes on the writable /tmp emptyDir.
+          command: ["celery", "-A", "scf_worker", "beat", "--loglevel=info", "-s", "/tmp/celerybeat-schedule"]
+          envFrom:
+            {{- include "swarm-code-factory.envFrom" . | nindent 12 }}
+          {{- if .Values.temporal.enabled }}
+          {{- include "swarm-code-factory.engineEnv" . | nindent 10 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.worker.beat.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
