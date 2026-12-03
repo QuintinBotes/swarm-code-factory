@@ -6,7 +6,8 @@
 #
 #   helm install forge deploy/helm/swarm-code-factory -n forge -f values.example.yaml \
 #     --set secrets.data.FORGE_SECRET_KEY="$(openssl rand -hex 32)" \
-#     --set secrets.data.AUTH_SECRET="$(openssl rand -hex 32)"
+#     --set secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
+#     --set secrets.data.TEMPORAL_CODEC_KEY="$(openssl rand -hex 32)"
 
 forge:
   domain: forge.example.com
@@ -32,3 +33,16 @@ web:
 mcpGateway:
   autoscaling:
     enabled: false
+
+# The durable engine, so the evaluation install can change repositories (#377).
+# temporal.dev runs Temporal's single-process dev server in the release: for
+# evaluation only. Production points temporal.host at Temporal Cloud or a Temporal
+# cluster (docs/self-hosting/kubernetes.md, "Durable engine").
+temporal:
+  enabled: true
+  dev:
+    enabled: true
+secrets:
+  data:
+    # Placeholder like the other dev keys in values.yaml: replace it (see above).
+    TEMPORAL_CODEC_KEY: "dev-change-me-TEMPORAL_CODEC_KEY"

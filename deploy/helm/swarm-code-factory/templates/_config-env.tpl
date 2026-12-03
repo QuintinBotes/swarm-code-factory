@@ -38,7 +38,7 @@ MULTI_AGENT_ENABLED: {{ .Values.forge.multiAgentEnabled | quote }}
 #     repository-changing run is refused in production (see values temporal). ---
 WORKFLOW_ENGINE_BACKEND: {{ ternary "temporal" "postgres_fsm" .Values.temporal.enabled | quote }}
 {{- if .Values.temporal.enabled }}
-TEMPORAL_HOST: {{ .Values.temporal.host | quote }}
+TEMPORAL_HOST: {{ include "swarm-code-factory.temporalHost" . | quote }}
 TEMPORAL_NAMESPACE: {{ .Values.temporal.namespace | quote }}
 TEMPORAL_TASK_QUEUE: {{ .Values.temporal.taskQueue | quote }}
 {{- end }}

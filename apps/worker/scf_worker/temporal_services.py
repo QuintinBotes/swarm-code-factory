@@ -6,6 +6,7 @@ activity. An activity with no service here keeps refusing (ADR-0007).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import sys
 import uuid
@@ -21,6 +22,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 
+from scf_agent.sandbox import resolve_sandbox_settings
+from scf_agent.sandbox.settings import SandboxSettings
 from scf_api.observability.redaction import redact_text
 from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repo_connected
 from scf_api.services.attestation_service import AttestationService
@@ -35,6 +38,7 @@ from scf_contracts import (
     RiskReader,
 )
 from scf_contracts import RunStatus as ResultStatus
+from scf_contracts.audit import canonical_json
 from scf_contracts.review import ReviewVerdict
 from scf_contracts.run_context import (
     CHECKS_KEY,
@@ -43,7 +47,9 @@ from scf_contracts.run_context import (
     HELD_OUT_CHECK,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
+    MERGE_GUARD_KEY,
     PULL_REQUEST_KEY,
+    RED_TEAM_CHECK,
     REVIEWS_KEY,
     TESTS_MODIFIED_KEY,
 )
@@ -87,7 +93,7 @@ from scf_worker.finalizer import (
 )
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
-from scf_worker.red_team import RED_TEAM_CHECK, RED_TEAM_OFF, adversary_model, attack_change
+from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
     REVIEWER_ROLE,
     ReviewerRefused,
@@ -245,8 +251,6 @@ CI_TOKEN_PERMISSIONS: dict[str, str] = {"checks": "read"}
 #: Completed conclusions that do not fail CI; any other (failure, cancelled,
 #: timed_out, action_required, stale, startup_failure) does.
 _CI_PASSING = frozenset({"success", "neutral", "skipped"})
-#: The run-context key recording the last merge guard read (FR-011, FR-012).
-MERGE_GUARD_KEY = "merge_guard"
 
 
 class CiUnreadable(RuntimeError):
@@ -294,6 +298,12 @@ def ci_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str]:
     return True, "ci_green"
 
 
+def _ci_outcome(run: dict[str, Any]) -> str:
+    if run.get("status") != "completed":
+        return "pending"
+    return "passed" if run.get("conclusion") in _CI_PASSING else "failed"
+
+
 def _spec_validated(session: Session, task: Task) -> tuple[bool, str]:
     """The spec engine's validation of the task's spec; true when the run has none."""
     if task.spec_id is None:
@@ -329,6 +339,7 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         delivered = (run.context.get(PULL_REQUEST_KEY) or {}).get("head")
         head = delivered or artifacts.get("head_commit")
         spec_validated, spec_source = _spec_validated(session, task)
+    runs: list[dict[str, Any]] = []
     if target is None or not head:
         green, ci_reason = False, "ci_unreadable: the run has no repository or head commit"
     else:
@@ -349,6 +360,11 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         "head_commit": head,
         "ci_status_green": green,
         "ci_reason": ci_reason,
+        # Each check run as read, for the merge-phase attestation (#394).
+        "ci_checks": [
+            {"name": r.get("name"), "conclusion": r.get("conclusion"), "outcome": _ci_outcome(r)}
+            for r in runs
+        ],
         "spec_validated": spec_validated,
         "spec_source": spec_source,
         "read_at": datetime.now(UTC).isoformat(),
@@ -356,6 +372,10 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
     with factory() as session:
         run = _owned_run(session, req.workflow_run_id, req.workspace_id)
         run.context = {**run.context, MERGE_GUARD_KEY: record}
+        if target is not None and head:  # what CI said, signed for the same head (#394)
+            AttestationService(session).attest_pull_request(
+                req.workflow_run_id, repository=target.repo, head_commit=str(head), phase="merge"
+            )
         session.commit()
     return GuardInputs(plan_required=True, ci_status_green=green, spec_validated=spec_validated)
 
@@ -701,7 +721,16 @@ def run_checks_service(
         )
         gates_pause: str | None = None  # a gate the worker could not run asks a person
         facts: dict[str, Any] = {}  # what the gates found beyond pass or fail
+        bound: dict[str, dict[str, Any]] = {}  # what each check SCF ran is bound to (#394)
+        sandbox: dict[str, Any] = {}
         if runs and policy is not None:  # none declared still fails as no_checks_declared
+            sandbox = _sandbox_facts(
+                mirror, policy, run_id=agent_run.id, workspace_id=inp.workspace_id
+            )
+            bound = {
+                name: {**sandbox, "command_sha256": _sha256(command)}
+                for name, command in policy.commands.items()
+            }
             gates, gates_pause, facts = diff_gate_checks(
                 mirror,
                 base=target.base_branch,
@@ -709,6 +738,12 @@ def run_checks_service(
                 policy=policy,
                 registry=registry or PublicRegistry(),
             )
+            rules = policy.diff_gates.model_dump(mode="json")
+            # A gate on the diff runs in the worker, not in a sandbox: its rules are its command.
+            bound |= {
+                g.id: {"command_sha256": _sha256(canonical_json({"gate": g.id, "rules": rules}))}
+                for g in gates
+            }
             runs += gates
             # #404: a change to user-facing paths runs the declared journeys; one that
             # skips them records why, never as a pass.
@@ -725,7 +760,7 @@ def run_checks_service(
                 )
             facts = {**facts, E2E_CHECK: skipped or "ran"}
         if not runs or not all(r.passed for r in runs):
-            _record_checks(factory, inp, head=str(head), runs=runs, facts=facts)
+            _record_checks(factory, inp, head=str(head), runs=runs, facts=facts, bound=bound)
             results = {r.id: r.passed for r in runs} or dict(NO_DECLARED_CHECKS)
             return ChecksResult(results=results, pause_reason=gates_pause)
         proof, criteria, proof_pause = _criterion_proof(
@@ -737,9 +772,22 @@ def run_checks_service(
             policy=policy,
             runs=runs,
         )
-        runs += [proof] if proof is not None else []
+        if proof is not None and policy is not None and policy.tests_command:
+            runs.append(proof)
+            bound[CRITERION_PROOF_CHECK] = {
+                **sandbox,
+                "command_sha256": _sha256(policy.tests_command),
+            }
         if proof_pause is not None or not all(r.passed for r in runs):
-            _record_checks(factory, inp, head=str(head), runs=runs, criteria=criteria, facts=facts)
+            _record_checks(
+                factory,
+                inp,
+                head=str(head),
+                runs=runs,
+                criteria=criteria,
+                facts=facts,
+                bound=bound,
+            )
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=proof_pause)
         read_first = [(_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or [])]
         try:
@@ -755,7 +803,15 @@ def run_checks_service(
                 read_first=read_first,
             )
         except ReviewerRefused as refused:
-            _record_checks(factory, inp, head=str(head), runs=runs, criteria=criteria, facts=facts)
+            _record_checks(
+                factory,
+                inp,
+                head=str(head),
+                runs=runs,
+                criteria=criteria,
+                facts=facts,
+                bound=bound,
+            )
             _record_review(factory, inp, {"refused": refused.reason, "detail": str(refused)})
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=refused.reason)
         runs = [*runs, review]
@@ -776,7 +832,7 @@ def run_checks_service(
             runs += [scan] if scan is not None else []
         held_out: dict[str, Any] | None = None
         if pause is None and all(r.passed for r in runs):
-            hidden, held_out, pause = _held_out(
+            hidden, held_out, pause, commands = _held_out(
                 factory,
                 inp,
                 mirror=mirror,
@@ -787,6 +843,7 @@ def run_checks_service(
                 policy=policy,
             )
             runs += [hidden] if hidden is not None else []
+            bound[HELD_OUT_CHECK] = {**sandbox, "command_sha256": _sha256("\n".join(commands))}
         _record_checks(
             factory,
             inp,
@@ -795,6 +852,7 @@ def run_checks_service(
             held_out=held_out,
             criteria=criteria,
             facts=facts,
+            bound=bound,
         )
         return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=pause)
 
@@ -875,12 +933,13 @@ def _held_out(
     builder: AgentRun,
     task: Task,
     policy: Policy | None,
-) -> tuple[CheckRun | None, dict[str, Any], str | None]:
+) -> tuple[CheckRun | None, dict[str, Any], str | None, list[str]]:
     """Run the run's approved held-out scenarios on the head commit, as one check (#286).
 
     Returns the check ``held_out_scenarios`` (none when no scenario ran), the counts
     the attempt records (``none_defined`` or ``none_approved`` when none is approved),
-    and the reason to pause for a person, if any. A change that touches a file hooking
+    the reason to pause for a person, if any, and the commands that ran (only their
+    hash is recorded, #394). A change that touches a file hooking
     into the test run could make any scenario pass, so then none runs and the run
     pauses, naming the files; the builder is not told (sec_001). Each outcome is
     audited by scenario id (``held_out.ran``) as it finishes, never put on the run,
@@ -897,10 +956,12 @@ def _held_out(
     approved = [s for s in scenarios if s.state == SCENARIO_APPROVED]
     counts = {"defined": len(scenarios), "passed": 0, "failed": 0}
     if not approved:
-        return None, {"verdict": "none_approved" if scenarios else "none_defined", **counts}, None
+        verdict = "none_approved" if scenarios else "none_defined"
+        return None, {"verdict": verdict, **counts}, None, []
     hooks = changed_test_hooks(mirror, base, head, [s.command for s in approved])
     if hooks:
-        return None, {"verdict": "could_not_verify", **counts}, f"{HOOKS_CHANGED}: {_named(hooks)}"
+        unverified = {"verdict": "could_not_verify", **counts}
+        return None, unverified, f"{HOOKS_CHANGED}: {_named(hooks)}", []
     for scenario in approved:
         outcome = run_scenario(
             mirror,
@@ -934,6 +995,7 @@ def _held_out(
         ),
         {"verdict": "failed" if failed else "passed", **counts},
         None,
+        [s.command for s in approved],
     )
 
 
@@ -1113,6 +1175,34 @@ def _record_review(
         session.commit()
 
 
+#: The checks a model judges; SCF runs every other check it records (#394).
+_MODEL_CHECKS = frozenset({INDEPENDENT_REVIEW_CHECK, RED_TEAM_CHECK})
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _sandbox_facts(
+    mirror: Path, policy: Policy, *, run_id: uuid.UUID, workspace_id: uuid.UUID
+) -> dict[str, Any]:
+    """The sandbox tier the checks ran under and its image digest, if it has one (#394).
+
+    The spec ``run_declared_checks`` resolves: the workspace settings strengthened
+    by the policy. A digest is recorded only for a digest-pinned image.
+    """
+    spec = resolve_sandbox_settings(
+        SandboxSettings.from_env(),
+        policy.sandbox,
+        language=policy.languages[0] if policy.languages else "python",
+        agent_run_id=run_id,
+        workspace_id=workspace_id,
+        host_worktree_path=str(mirror),
+    )
+    digest = (spec.image or "").partition("@")[2]
+    return {"sandbox_tier": spec.kind.value, "image_digest": digest or None}
+
+
 def _record_checks(
     factory: sessionmaker[Session],
     inp: RunChecksInput,
@@ -1122,15 +1212,19 @@ def _record_checks(
     held_out: dict[str, Any] | None = None,
     criteria: list[dict[str, Any]] | None = None,
     facts: dict[str, Any] | None = None,
+    bound: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """Record one check attempt on the workflow run, replacing a retry of the same one.
 
     Each check keeps its command id, exit status, start time, duration and a redacted
     tail of its output; the attempt keeps the commit it checked and, once the held-out
     scenarios were reached, their counts (#286), and once the criteria were proven,
-    each criterion's result (#384). ``GET /workflow/runs/{id}`` returns them with the
-    run's context. ``facts`` are what the diff gates found beside their checks, such
-    as the tests the change weakened or modified (#390).
+    each criterion's result (#384). Each check also names its source,
+    ``model`` for a verdict and ``gate`` for what SCF ran, with what it is ``bound``
+    to: the command's sha256, the sandbox tier and image digest (#394).
+    ``GET /workflow/runs/{id}`` returns them with the run's context. ``facts`` are what
+    the diff gates found beside their checks, such as the tests the change weakened or
+    modified (#390).
     """
     attempt = {
         **(facts or {}),
@@ -1146,6 +1240,8 @@ def _record_checks(
                 "started_at": run.started_at.isoformat(),
                 "duration_ms": run.duration_ms,
                 "output_tail": redact_text(run.output_tail),
+                "source": "model" if run.id in _MODEL_CHECKS else "gate",
+                **(bound or {}).get(run.id, {}),
             }
             for run in runs
         ],
