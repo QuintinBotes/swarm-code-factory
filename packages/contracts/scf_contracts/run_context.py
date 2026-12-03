@@ -8,6 +8,8 @@ from __future__ import annotations
 
 __all__ = [
     "CHECKS_KEY",
+    "CRITERIA_KEY",
+    "CRITERION_PROOF_CHECK",
     "HELD_OUT_CHECK",
     "HELD_OUT_KEY",
     "INDEPENDENT_REVIEW_CHECK",
@@ -38,6 +40,11 @@ HELD_OUT_CHECK = "held_out_scenarios"
 #: held-out verdict and counts ``{"verdict", "defined", "passed", "failed"}`` (#286).
 #: Never scenario ids or titles.
 HELD_OUT_KEY = "held_out"
+#: The check id each acceptance criterion's proof is reported under, as one check (#384).
+CRITERION_PROOF_CHECK = "criterion_proof"
+#: On a check attempt, each criterion's proof: ``{"id", "kind", "tests", "before",
+#: "after", "verdict", "reason"}`` (#384).
+CRITERIA_KEY = "criteria"
 #: On a check attempt, the ``test_integrity`` gate's verdict and its count of each
 #: kind of finding (#390): ``{"verdict", "deleted_test_file", "removed_test", ...}``.
 TEST_INTEGRITY_KEY = "test_integrity"

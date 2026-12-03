@@ -46,7 +46,9 @@ from scf_workflow.temporal.payloads import ChecksResult, NotifyInput, RunChecksI
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000a7")
 REPO = "acme/app"
 BRANCH = "scf/run-0123456789ab"
-POLICY = 'repo_id: app\ncommands:\n  marker: "test -f MARKER"\n  lint: "true"\n'
+POLICY = (
+    'repo_id: app\ntests_command: "sh"\ncommands:\n  marker: "test -f MARKER"\n  lint: "true"\n'
+)
 #: The gates on the diff (#187) beside the declared checks, passing on this change.
 GATES = {"secret_scan": True, "dependency_check": True, "sast": True, "test_integrity": True}
 
@@ -659,11 +661,15 @@ def _configure_review(
     adversary_model: str | None = "off",
 ) -> None:
     """The builder ran on Anthropic's model; the workspace names ``reviewer_model`` and
-    ``adversary_model`` (``off`` by default: the red-team scan is #283's tests' own)."""
+    ``adversary_model`` (``off`` by default: the red-team scan is #283's tests' own).
+    The check ``marker`` proves the one criterion (#384)."""
     with factory() as s:
         [builder] = s.query(AgentRun).filter(AgentRun.workflow_run_id == run_id).all()
         builder.model = "claude-opus-5-5"
         builder.inputs = {"acceptance_criteria": [{"id": "AC-1", "text": "MARKER exists"}]}
+        proof = {"AC-1": {"kind": "check", "check": "marker"}}
+        output = dict(builder.output or {})
+        builder.output = {**output, "artifacts": {**output["artifacts"], "criterion_proof": proof}}
         for role, model in (
             (AgentRole.REVIEWER, reviewer_model),
             (AgentRole.ADVERSARY, adversary_model),
@@ -704,7 +710,13 @@ async def test_a_change_that_passes_its_checks_is_reviewed_before_its_pull_reque
 
     result = await _checks(factory, run_id)
 
-    assert result.results == {"marker": True, "lint": True, **GATES, "independent_review": True}
+    assert result.results == {
+        "marker": True,
+        "lint": True,
+        **GATES,
+        "criterion_proof": True,
+        "independent_review": True,
+    }
     assert result.pause_reason is None
     assert reviewer.models == ["gpt-6-astra"]
     [request] = reviewer.clients[0].requests
@@ -932,6 +944,7 @@ async def test_a_reviewed_change_is_attacked_on_its_head_commit_before_its_pull_
         "marker": True,
         "lint": True,
         **GATES,
+        "criterion_proof": True,
         "independent_review": True,
         "red_team": True,
     }
@@ -1110,7 +1123,13 @@ async def test_a_retry_after_a_block_rescans_the_new_head_commit(
                 status=RunStatus.SUCCEEDED,
                 model=builder.model,
                 inputs=builder.inputs,
-                output={"status": "succeeded", "artifacts": {"head_commit": second_head}},
+                output={
+                    "status": "succeeded",
+                    "artifacts": {
+                        "head_commit": second_head,
+                        "criterion_proof": builder.output["artifacts"]["criterion_proof"],
+                    },
+                },
                 created_at=datetime.now(UTC) + timedelta(minutes=1),
             )
         )
