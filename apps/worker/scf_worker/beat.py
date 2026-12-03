@@ -42,6 +42,9 @@ OBS_FRESHNESS_TASK = "obs.refresh_freshness_gauges"
 AUDIT_VERIFY_TASK = "audit.verify_chain_all"
 # #239: close out, fail or stop runs launched to a non-inline executor (default 60s).
 RUN_RECONCILE_TASK = "agent.reconcile_launched_runs"
+# #395: post each workspace's daily Slack digest once its local time has passed
+# (default every 5m; the once-a-day key lives in the database, not the beat).
+SLACK_DIGEST_TASK = "slack.post_daily_digests"
 
 
 def reap_interval_seconds() -> float:
@@ -96,6 +99,11 @@ def audit_verify_seconds() -> float:
 def run_reconcile_seconds() -> float:
     """Beat cadence for the launched-run reconciler (default 60s)."""
     return float(os.environ.get("FORGE_RUN_RECONCILE_INTERVAL_SECONDS", "60"))
+
+
+def slack_digest_seconds() -> float:
+    """Beat cadence for the #395 daily-digest check (default 5m)."""
+    return float(os.environ.get("FORGE_SLACK_DIGEST_INTERVAL_SECONDS", "300"))
 
 
 def configure_beat(app: object) -> dict[str, object]:
@@ -167,6 +175,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": RUN_RECONCILE_TASK,
             "schedule": run_reconcile_seconds(),
         },
+        "slack-post-daily-digests": {
+            "task": SLACK_DIGEST_TASK,
+            "schedule": slack_digest_seconds(),
+        },
     }
     existing = dict(getattr(app.conf, "beat_schedule", {}) or {})  # type: ignore[attr-defined]
     existing.update(schedule)
@@ -189,6 +201,7 @@ __all__ = [
     "OBS_FRESHNESS_TASK",
     "RUN_RECONCILE_TASK",
     "SANDBOX_REAP_TASK",
+    "SLACK_DIGEST_TASK",
     "SPRINT_SNAPSHOT_TASK",
     "SSO_METADATA_REFRESH_TASK",
     "SSO_REPLAY_CLEANUP_TASK",
@@ -202,6 +215,7 @@ __all__ = [
     "obs_freshness_seconds",
     "reap_interval_seconds",
     "run_reconcile_seconds",
+    "slack_digest_seconds",
     "sso_metadata_refresh_seconds",
     "sso_replay_cleanup_seconds",
 ]
