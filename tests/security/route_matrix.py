@@ -388,6 +388,8 @@ DECLARED: dict[str, Permission] = {
             "GET /tasks/{task_id}/cost",
             "GET /cost/summary",
             "GET /cost/timeseries",
+            "GET /cost/changes",
+            "GET /cost/changes/{change_id}",
             "GET /cost/prices",
             "GET /incidents",
             "GET /incidents/reliability",
