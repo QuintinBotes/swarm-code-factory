@@ -1,0 +1,282 @@
+[
+ {
+  "number": 170,
+  "title": "Bind real services to every Temporal workflow activity",
+  "state": "closed",
+  "closed_at": "2026-11-15T08:59:23Z",
+  "body": "## Goal\nThe Temporal worker runs a `FeatureWorkflow` end to end with real effects: it runs the agent in a sandbox, runs the repository's declared checks, creates the pull request through the existing finalizer, and creates approval requests. Every effect is idempotent. An activity whose dependency is missing still refuses. This is the second of three parts of roadmap issue #171.\n\n## Why\n- `apps/worker/forge_worker/temporal_main.py:79-84` passes only a store and `allow_fakes` to `WorkflowActivities`.\n- `packages/workflow-engine/forge_workflow/temporal/activities.py:179-199` then makes nine services refuse with `ActivityNotConfigured`: guard inputs, run agent, resume agent, run checks, create pull request, notify, cleanup, create approval and red-team scan. The roadmap and the audit note list fewer; the code is the reference.\n- The first non-persist activity a run reaches is the red-team scan (`packages/workflow-engine/forge_workflow/temporal/workflows.py:141`), so a production run fails before its first human gate. `docs/trust-layer.md` (Red-Team Gate, current limitations) still describes a parked pass on Temporal; the code refuses."
+ },
+ {
+  "number": 171,
+  "title": "Route issue-triggered and API agent runs through a workflow run",
+  "state": "closed",
+  "closed_at": "2026-11-16T13:46:40Z",
+  "body": "## Goal\nOn a deployment that selects the durable engine, a `forge:run` label or a `POST /agent/runs` call for a repository-changing objective starts a workflow run, and the agent runs inside it. The label only starts the run: the spec gate still creates an approval request and waits for a person. When the durable engine is unavailable, a production deployment refuses the run, and only a development environment may run it ungoverned, labelled as such. Forge no longer delivers a pull request for an agent run that has no workflow run. This completes roadmap issue #171: the acting path and the governed path become one. It is for maintainers who want every agent change to reach an approval gate.\n\n## Why\n- Issue dispatch calls `create_and_enqueue_run` directly (`apps/worker/forge_worker/tasks/pm_dispatch.py:299-305`), as does `POST /agent/runs` (`apps/api/forge_api/routers/agent.py`). That function inserts an `agent_run` with no `workflow_run_id` and enqueues `forge.agent.run` (`apps/api/forge_api/services/agent_dispatch.py:100-149`)."
+ },
+ {
+  "number": 172,
+  "title": "Re-run checks service-side and read CI back as a gate",
+  "state": "closed",
+  "closed_at": "2026-11-16T14:51:05Z",
+  "body": "## Goal\nForge, not the agent, decides whether a change passed its checks. After the agent finishes, forge runs the repository's declared commands from the base branch's policy on a clean checkout and records the evidence. After the pull request exists, forge reads CI for the head commit itself, and the final review transition requires that result. This is for reviewers who need check results they can trust.\n\n## Why\n- On the acting path the agent runs the declared commands as tools (`packages/agent-runtime/forge_agent/tools.py:248-252`) and nothing re-runs them after it finishes.\n- After #170 the `forge.run_checks` activity runs declared commands, but it reads them from the run's worktree. The agent can edit `.forge/policy.yaml` on its branch (`apps/worker/forge_worker/run_workspace.py:43` loads policy from the worktree), so it can replace the test command with one that always passes.\n- The workflow only keeps a map of booleans (`packages/workflow-engine/forge_workflow/temporal/payloads.py`, `ChecksResult`). No command, exit code, commit or output is recorded."
+ },
+ {
+  "number": 173,
+  "title": "Add an independent reviewer station on a different model family",
+  "state": "closed",
+  "closed_at": "2026-11-16T16:23:01Z",
+  "body": "## Goal\nBefore a governed run creates its pull request, a reviewer agent on a model family different from the builder's reads the diff against the acceptance criteria and returns a verdict. A `request_changes` verdict stops the pull request and sends the findings back to the builder. This is for teams that do not accept one model as both author and judge.\n\n## Why\n- No code in forge reviews an agent's change. `GitHubClient` can list reviews but cannot create one (`packages/integration-sdk/forge_integrations/github.py:670-705`), and no worker module produces a verdict.\n- A `REVIEWER` role exists with read-only tools (`packages/contracts/forge_contracts/coordinator.py:73`), used only inside supervised multi-agent runs, where the supervisor and the reviewer share the run's model configuration.\n- Heterogeneity is enforced today only for the adversary: `run_red_team` compares providers and raises `HomogeneousAdversaryError` (`packages/multi-agent-coordinator/forge_coordinator/red_team.py:270-284`)."
+ },
+ {
+  "number": 174,
+  "title": "Replace the parked red-team verdict with a real adversary run",
+  "state": "closed",
+  "closed_at": "2026-11-16T16:42:49Z",
+  "body": "## Goal\nA governed run's red-team verdict comes from an adversary model that attacked the actual diff in a sandbox. A stand-in is never recorded as `survived`. This is for anyone who reads \"survived adversarial review\" on a change and needs it to be true.\n\n## Why\n- The adversary harness is real and unused: `run_red_team` in `packages/multi-agent-coordinator/forge_coordinator/red_team.py:249` takes a diff, a spec, an adversary client, a sandbox provider and a worktree. No app calls it.\n- The API's default is `None`, which records `verdict=survived, kind=parked` (`apps/api/forge_api/routers/workflow.py:150-160`, `packages/workflow-engine/forge_workflow/red_team_gate.py:104-123`).\n- The workflow scans once, at the spec phase, before any code exists (`packages/workflow-engine/forge_workflow/temporal/workflows.py:141`). The harness needs a diff. The scan helper already takes a `phase` argument and the router already maps `pr_opened` and `awaiting_review` to phase `pr` (`apps/api/forge_api/routers/workflow.py:169-173`).\n- `red_team_record` has no phase column (`docs/trust-layer.md`, Red-Team Gate data model); phase can only live in `evidence`."
+ },
+ {
+  "number": 176,
+  "title": "Run held-out acceptance scenarios the implementing agent never sees",
+  "state": "closed",
+  "closed_at": "2026-11-16T19:38:11Z",
+  "body": "## Goal\nA task can carry executable acceptance scenarios that the builder agent never sees. Per the owner decision of 2026-11-15 they are drafted from the spec by a separate verifier agent on a different model family, and a person approves them at the spec gate. This issue builds the store that keeps them away from the builder, their approval state, and the verifier step that runs approved scenarios against the finished change. A failing scenario stops the pull request, and the builder learns only how many failed. The agent that drafts scenarios and the spec-gate step that collects the approval are a follow-up issue. This is for product owners who want a check the agent cannot write its code to fit.\n\n## Why\n- Every acceptance criterion forge holds is given to the builder: issue dispatch parses the `## Acceptance criteria` section into the objective (`apps/api/forge_api/services/agent_dispatch.py:161-176`), and `objective_for_task` copies the task's criteria (`apps/worker/forge_worker/dispatch.py:166-190`).\n- The builder also writes or edits the tests that the declared test command runs, so after #172 forge re-runs checks the builder could shape."
+ },
+ {
+  "number": 187,
+  "title": "Gate agent diffs on secret scan, dependency existence and age, and SAST",
+  "state": "closed",
+  "closed_at": "2026-11-19T14:54:06Z",
+  "body": "## Goal\nBefore an agent change is offered for review, forge's service-side check step scans the diff for secrets, verifies that every dependency the diff adds exists in its registry and is older than a configured minimum age, and runs static analysis on the changed files. A failing or incomplete gate blocks the change and gives the agent and the reviewer a finding with file, line and rule. This is for reviewers, who should not be the first line of defence against an invented package name or a pasted credential.\n\n## Why\n- The only static gate on a produced diff today is the forbidden-shortcuts scanner: `packages/policy-sdk/forge_policy/static_gate.py` (pure, content in, violations out) and `packages/policy-sdk/forge_policy/verification.py`, which folds its result into the run's named check set as `forbidden_shortcuts`. There is no secret, dependency or SAST gate on agent output.\n- Repository-level scanners exist but run on forge's own tree, not on agent diffs: `scripts/security/run.sh` (bandit, custom semgrep rules in `.semgrep/forge.yml`, pip-audit, gitleaks, SBOM), reported in `SECURITY_FINDINGS.md`."
+ },
+ {
+  "number": 189,
+  "title": "Close PT-13 with a cross-workspace isolation matrix over every resource type",
+  "state": "closed",
+  "closed_at": "2026-11-20T05:27:43Z",
+  "body": "## Goal\nPunch-list item PT-13 (Critical, tenant isolation) gets automated regression evidence that covers every workspace-scoped resource type the API exposes, and every isolation defect that evidence reveals is fixed. This is the second of three parts of roadmap issue R18 (see #188 for PT-01 and #190 for PT-02).\n\n## Why\n- PT-13 is listed in `docs/security/pentest-punch-list.md` as Critical and untested. `SECURITY_FINDINGS.md` has no entry for it.\n- The enforcement-matrix row for tenant isolation, `tests/security/matrix_checks.py::check_tenant_isolation`, covers one resource: vault secrets, at the service layer, not through the API.\n- Other coverage is per feature and partial: `apps/api/tests/test_board_tenant_r4.py`, `test_rbac_tenant_r2.py`, `test_rbac_tenant_r3.py`. Features added since the 2026-07-04 baseline (world model, run events, agent runs, context assembly, approvals inbox, the MCP server at `/mcp`) have no entry in any isolation matrix.\n- Tenant models share one base, `WorkspaceScopedModel` in `packages/db/forge_db/base.py`, so the set of resource types can be derived instead of listed by hand."
+ },
+ {
+  "number": 191,
+  "title": "Hold irreversible automatic actions for a person and record a rationale on approvals",
+  "state": "closed",
+  "closed_at": "2026-11-20T06:08:13Z",
+  "body": "## Goal\nAn automatic action whose effects leave forge and cannot be undone is held as an approval request and runs only after a person approves it, whatever the policy allows and however confident the system is. The person may give a reason with the decision; per the owner decision of 2026-11-15 a reason is recorded when given and never required. Later holds of the same kind show the earlier decisions, with any reasons given, to the person and, through forge's own tool surface, to agents. This is for operators who enable automation rules, and it is a native rebuild of two ideas from the world-model research: nothing is copied (ADR-0003, ADR-0010).\n\n## Why\n- `packages/board-core/forge_board/automation/executor.py` (`ExternalActionExecutor`) runs the external action types of `AutomationActionType` (`packages/contracts/forge_contracts/automation.py`): `webhook_post`, `create_external_issue`, `trigger_deploy`, `auto_merge`. `_trigger_deploy` and `_auto_merge` consult policy through `_gate` and then call the dispatcher directly. There is no step where a person is asked."
+ },
+ {
+  "number": 194,
+  "title": "Apply risk-proportionate controls at the five shipping gates in shadow and enforcing modes",
+  "state": "closed",
+  "closed_at": "2026-11-20T04:09:12Z",
+  "body": "## Goal\nThe five shipping gates accept an optional risk input. In shadow mode, the default, each gate returns its own decision unchanged and records what the risk class would have decided. In enforcing mode each gate combines the class's requirements with its own decision so that the result is never more permissive than before. This is the second half of roadmap issue R21. It is for operators, who can then make a dangerous change take more approvals and scrutiny than a trivial one, with evidence gathered first.\n\n## Why\n- The gates exist and none knows about risk. Spec A section 5.4 lists them, and each file is present: `packages/deploy-core/forge_deploy/gate.py`, `packages/workflow-engine/forge_workflow/multi_repo/merge.py`, `packages/approval-sdk/forge_approval/service.py` with `authorizer.py`, `packages/db/forge_db/redteam/repository.py` and its caller, `packages/evaluation/forge_eval/sweval/gate.py`.\n- Spec A excludes `packages/spec-engine/forge_spec/gates.py` (validates specs) and `packages/agent-runtime/forge_agent/policy_gate.py` (authorises agent actions). Neither gates shipping."
+ },
+ {
+  "number": 197,
+  "title": "Add the forge-factory-bench suite contract, harness and seed cases",
+  "state": "closed",
+  "closed_at": "2026-11-17T12:17:47Z",
+  "body": "## Goal\nForge gains an end-to-end benchmark, `forge-factory-bench`, in which each case is an issue, a small repository and held-out tests that the solver never sees. A published harness runs any solver over the suite in a sandbox and writes a report. This issue delivers the case contract, the harness, the report and five seed cases. It is for maintainers who need to compare two factory configurations on the same work.\n\n## Why\n- The only agent benchmark is `packages/evaluation/forge_eval/benchmarks/forge-swe/1.0.0/`: a manifest and two case files of 18 and 19 lines. Its two `agent_task` cases name requirement ids and an expected terminal state and have no repository and no tests.\n- The parts to build on exist. `SweCaseFields` in `packages/evaluation/forge_eval/benchmark/swe_case.py` already models `fail_to_pass`, `pass_to_pass`, `setup_commands` and `base_commit`. `run_swe_case` in `packages/evaluation/forge_eval/sweval/runner.py` applies a solver's patch, strips hidden keys from the case before the solver sees it, and runs the hidden tests in a sandbox. Suites are frozen by content hash through `packages/evaluation/forge_eval/benchmark/manifest.py`."
+ },
+ {
+  "number": 198,
+  "title": "Grow forge-factory-bench to 20 cases, freeze 1.0.0 and publish a baseline",
+  "state": "closed",
+  "closed_at": "2026-11-19T22:16:22Z",
+  "body": "## Goal\n`forge-factory-bench` reaches a first released version: at least 20 cases across several task kinds, frozen by content hash, with a baseline report in the repository. This gives the factory one fixed yardstick that later changes are compared against.\n\n## Why\n- #197 delivers the contract, the harness and five seed cases under `packages/evaluation/forge_eval/benchmarks/forge-factory-bench/0.1.0/`. Five cases are too few to compare configurations, and an unfrozen suite can change under a comparison.\n- Roadmap issue R24 was split in two because the full case set plus the harness exceeds one run's file budget.\n- Frozen suites are enforced by `freeze`, `compute_content_hash` and `load_manifest` in `packages/evaluation/forge_eval/benchmark/manifest.py`: an edited frozen suite is rejected.\n\n## Acceptance criteria\n1. `packages/evaluation/forge_eval/benchmarks/forge-factory-bench/1.0.0/` holds at least 20 cases, and each has an issue text, a repository tree, at least one fail-to-pass test and at least one pass-to-pass test. Check: `python-unit-tests`"
+ },
+ {
+  "number": 205,
+  "title": "Add a single-user compose profile with API, worker and database only",
+  "state": "closed",
+  "closed_at": "2026-11-17T10:47:37Z",
+  "body": "## Goal\nA developer starts a small forge on one machine with one command: the API, the worker, the database and nothing those do not strictly need. This is the forge that runs beside a desktop client such as tervin (spec L section 5), and the base for the paired test (#209) and the quickstart (#224).\n\n## Why\n- Spec L section 5 asks for \"a compose profile that runs api + worker + Postgres only (no MinIO, Caddy or Temporal)\". It does not exist.\n- `deploy/docker-compose.yml` defines `db`, `redis`, `minio`, `api`, `worker`, `mcp-gateway`, `web`, `caddy`, `autoheal`, `docker-proxy` and `sandbox-proxy` with no profile, so all of them start by default. Only the Temporal services (`profiles: [temporal]`) and the observability services (`profiles: [observability]`) are opt-in.\n- `deploy/docker-compose.dev.yml` is a full development stack with web, Caddy, MinIO and a seed step.\n- Roadmap issue R31 names three deliverables (this profile, scoped tokens, device-code auth). It was split into #205, #206 and #207 because they touch unrelated parts of the system and together exceed one run's budget.\n\n## Acceptance criteria"
+ },
+ {
+  "number": 210,
+  "title": "Bring the MCP server to the current revision and run the conformance suite",
+  "state": "closed",
+  "closed_at": "2026-11-17T13:48:55Z",
+  "body": "## Goal\nForge's MCP server at `POST /mcp` speaks the MCP revision marked Current, keeps serving clients on the two earlier revisions it supports today, and the repository can run the published MCP conformance suite against it with a justified baseline. This is for anyone who connects Claude Code, Codex, Cursor or tervin to forge, and for readers who want proof that forge conforms.\n\n## Why\n- `apps/api/forge_api/mcp_server/protocol.py` pins `PROTOCOL_VERSIONS = (\"2025-06-18\", \"2025-03-26\")`. `docs/superpowers/specs/2026-11-07-forge-mcp-server-design.md` section 3 and ADR-0016 (`docs/architecture/adr/0016-interoperability-standards-are-pinned.md`, status Proposed) say the same.\n- The MCP versioning page named `2026-07-28` as the Current revision when checked on 2026-11-14. That revision removes the `initialize` handshake, protocol sessions and `ping`; makes `server/discover` mandatory for servers; requires `MCP-Protocol-Version`, `Mcp-Method` and (for `tools/call`) `Mcp-Name` request headers that must match the body; requires `resultType` on every result; and requires `ttlMs` and `cacheScope` on `tools/list` results."
+ },
+ {
+  "number": 213,
+  "title": "Emit OpenTelemetry GenAI spans for agent runs, model calls and tool calls",
+  "state": "closed",
+  "closed_at": "2026-12-02T22:01:55Z",
+  "body": "## Goal\nEvery agent run produces a trace in the shape the OpenTelemetry GenAI conventions describe: one span for the run, one per model call, one per executed tool call, with token counts under the convention's names and cost under a forge-owned name. This is for operators who send forge's telemetry to their own backend and want to attribute time and money to a run.\n\n## Why\n- No shipped code uses a `gen_ai.*` attribute. A search of `apps/` and `packages/` outside tests finds none.\n- Forge already has the export side. `packages/observability/forge_obs/otel_export.py` installs real tracer, meter and logger providers with OTLP/HTTP exporters and framework auto-instrumentation when an endpoint is configured. `packages/observability/forge_obs/tracing.py` keeps an always-on in-memory span store with W3C-shaped ids. `apps/api/forge_api/observability/otel.py` has a second in-memory recorder and a `RedactingSpanProcessor`."
+ },
+ {
+  "number": 220,
+  "title": "Accept the SSO session cookie for API, WebSocket and event-stream requests",
+  "state": "closed",
+  "closed_at": "2026-11-17T10:50:42Z",
+  "body": "## Goal\nA browser that has completed forge's existing OIDC or SAML sign-in is authenticated by its session cookie on every API route, the WebSocket and the run event stream. Sign-out ends the session on the server. This is the API half of R42 and is for people who sign in through their identity provider.\n\n## Why\n- `apps/api/forge_api/routers/oidc.py` (`oidc_callback`) and `apps/api/forge_api/routers/saml.py` already mint a 12-hour system API key (`SESSION_TTL`) and set it as the HTTP-only cookie `forge_session`.\n- Nothing reads that cookie. `get_authenticated_principal` and `_extract_token` in `apps/api/forge_api/auth/service.py`, and `get_current_principal` in `apps/api/forge_api/deps.py`, accept only `Authorization: Bearer` and `X-API-Key`. `_extract_ws_token` in `apps/api/forge_api/routers/realtime.py` accepts those two headers, `?token=` or a subprotocol value.\n- `POST /auth/logout` in `apps/api/forge_api/routers/auth.py` returns 204 and does nothing; its summary says \"stateless: client discards its token\". A browser cannot discard an HTTP-only cookie."
+ },
+ {
+  "number": 246,
+  "title": "Fix the flaky Temporal red-team gate test that reads state after it has moved on",
+  "state": "closed",
+  "closed_at": "2026-11-16T10:56:27Z",
+  "body": "## Goal\n`test_red_team_block_routes_to_changes_requested` passes or fails for a reason in the code under test, not for timing. This is for everyone who merges to `main`: a failure here turned the `main` CI run red after a documentation-only change.\n\n## Why\n- CI run 43648250563 on `main` (the merge of #232, which changed only documents and one README test) failed with one test: `packages/workflow-engine/tests/temporal/test_red_team_gate.py::test_red_team_block_routes_to_changes_requested`, `AssertionError: assert 'plan_drafting' == 'spec_approved'` at line 140. The same test passed on the pull request's own run.\n- The test calls `await h.engine.atransition(run.id, \"spec_approved_by_human\")` and then asserts the run is in `spec_approved`. `spec_approved` is not a resting state: the workflow moves on to `plan_drafting` by itself, so the assertion holds only when the read wins the race with the next automatic transition.\n\n## Acceptance criteria\n1. The test asserts something that is true whichever side wins: that the run left `spec_review` through `spec_approved_by_human`, read from the recorded transitions, or that it reaches the next resting state. Check: `python-unit-tests`"
+ },
+ {
+  "number": 248,
+  "title": "Rename the project everywhere in one scripted pass",
+  "state": "closed",
+  "closed_at": "2026-11-16T06:46:36Z",
+  "body": "## Goal\nThe project is renamed everywhere in one pass: the repository, the Python packages and their imports, the CLI commands, the `FORGE_*` environment variables, the container images, the Helm chart and the documentation. Compatibility aliases are kept only where a self-hoster would otherwise break. This is for everyone who will build on the project after the rename, and it is done once, early, so that no later roadmap issue is written against names that are about to change. The new name is not chosen yet.\n\n## Why\n- Owner decision of 2026-11-15 (roadmap section 3a, decision 11): rename in one pass covering everything, with compatibility aliases only where a self-hoster would otherwise break. The new name is **scantling**, chosen by the owner on 2026-11-15 from researched candidates. Timing: after #170 has landed and before any other roadmap issue.\n- The roadmap records that other software-factory projects already use the name \"forge\". That is reported, not confirmed.\n- The inventory below was counted on `main` at commit `25d9d10` with `git grep` over tracked text files. It will drift; recount before the run."
+ },
+ {
+  "number": 253,
+  "title": "Bind every Temporal activity and reach awaiting_review end to end",
+  "state": "closed",
+  "closed_at": "2026-11-16T12:49:39Z",
+  "body": "## Goal\nWith every activity bound, a `FeatureWorkflow` on the Temporal worker runs from start to `awaiting_review` with one pull request and one pending `pr` approval request, and an approved `pr` request's attestation is synced to the workflow or visibly marked as not synced. This is the last of five parts of #170.\n\n## Why\n- After #250, #251 and #252, each activity has a real service, but nothing proves the whole sequence."
+ },
+ {
+  "number": 258,
+  "title": "Draft held-out scenarios with a verifier agent, approved at the spec gate",
+  "state": "closed",
+  "closed_at": "2026-11-17T01:41:53Z",
+  "body": "## Goal\nIn a governed run, a verifier agent on a model family different from the builder's drafts held-out acceptance scenarios from the spec before the spec gate opens. The person who decides the spec gate sees the drafts there and approves or rejects each one. Only approved scenarios are later run against the change, and the builder never has access to any of them. This implements the owner decision of 2026-11-15 (roadmap section 3a, decision 5). It is for product owners who want a check the builder cannot write its code to fit.\n\nThis issue authors scenarios and collects their approval. #176 stores them, holds their approval state and runs the approved ones against the finished change.\n\n## Why\n- #176 builds the store, the approval state and the runner. Its non-goals name \"the verifier agent that drafts scenarios from the spec and the spec-gate step where a person approves them\" as a follow-up. After #176 a scenario exists only if someone creates it through the API."
+ },
+ {
+  "number": 260,
+  "title": "Print a single-use sign-in link from the CLI and add the route that redeems it",
+  "state": "closed",
+  "closed_at": "2026-11-17T17:18:12Z",
+  "body": "## Goal\nAn operator with shell access to a forge server runs one CLI command and gets a link. The first administrator opens the link in a browser once, within a short time, and is signed in by the session cookie, with no identity provider and no pasted key. This implements the owner decision of 2026-11-15 (roadmap section 3a, decision 13) and is the API and CLI half that #221's sign-in screen refers to. It is for a self-hoster on a fresh installation who has not configured an identity provider yet.\n\n## Why\n- A fresh installation has no way to sign in without a key. `apps/api/forge_api/scripts/seed.py` says so in its docstring (\"A fresh install has no way to authenticate\") and prints an admin API key when `FORGE_SEED_ADMIN_KEY` is set, for development only. #221 removes key entry from the production web app.\n- `specs/009-product-surface/spec.md` FR-010 records the decision: a CLI command run on the server prints a single-use, short-lived sign-in link. It leaves the command's name and the link's lifetime open."
+ },
+ {
+  "number": 276,
+  "title": "Route POST /agent/runs through a workflow run",
+  "state": "closed",
+  "closed_at": "2026-11-17T04:38:12Z",
+  "body": "## Goal\nWith the Temporal backend selected, `POST /agent/runs` for a repository-changing objective starts a workflow run, and the agent runs inside it, behind the same gates as an issue-triggered run. This is the second of four parts of #171.\n\n## Why\n- `POST /agent/runs` (`apps/api/scf_api/routers/agent.py`) calls `create_and_enqueue_run` (`apps/api/scf_api/services/agent_dispatch.py`), which inserts an `agent_run` with no `workflow_run_id` and enqueues the Celery task. That run finalises itself and opens its pull request with no approval request.\n- #171 makes issue dispatch start a workflow run and persists the objective on the run's context for `forge.run_agent`. This issue uses the same path for the API.\n- A workflow run needs a board task (`workflow_run.task_id` is non-null).\n\n## Acceptance criteria\n1. With the Temporal backend selected, `POST /agent/runs` for an objective with a repository target and a `task_id` returns 202 with the agent run id and the workflow run id. The agent executes inside the workflow, after the gates the workflow opens before execution. Check: `python-unit-tests`"
+ },
+ {
+  "number": 280,
+  "title": "Read CI back for the pull request and gate the final review on it",
+  "state": "closed",
+  "closed_at": "2026-11-17T08:40:21Z",
+  "body": "## Goal\nSCF, not a caller, decides whether the pull request's CI passed. After the pull request exists, SCF reads the CI check runs for its head commit, and the final review transition requires them to be green. This is the second of two parts of #172.\n\n## Why\n- The final gate's `ci_status_green` and `spec_validated` come from the event payload (`packages/workflow-engine/scf_workflow/temporal/workflows.py`, `_pure_ctx`), so on the approval path they come from the `pr` request's payload, which nothing fills (#253 sets them by hand in its test). A caller would be asserting CI status.\n- `GuardInputs` already has `ci_status_green` and `spec_validated`, and `GuardInputsRequest.phase` has a `merge` phase the workflow does not use.\n- CI reads exist only as agent tools (`_register_ci_tools` in `packages/agent-runtime/scf_agent/tools.py`).\n\n## Acceptance criteria\n1. A new service reads check runs for a pull request's head commit through the GitHub client, with a token scoped to the one repository with read permissions. Zero check runs, a pending run past the deadline, or any failed run reads as not green; all completed and successful reads as green. Check: `python-unit-tests`"
+ },
+ {
+  "number": 283,
+  "title": "Run a real adversary on the diff before a governed run's pull request",
+  "state": "closed",
+  "closed_at": "2026-11-19T08:46:19Z",
+  "body": "## Goal\nA governed run's red-team verdict comes from an adversary model that attacked the actual diff in a sandbox, before the pull request is created. This is for anyone who reads \"survived adversarial review\" on a change and needs it to be true.\n\nSplit from #174, which stops recording `survived` without an adversary: the `not_run` verdict, phase-keyed records, the phase on the API and the web badge. This issue is the rest of #174: the real adversary run.\n\n## Why\n- `run_red_team` (`packages/multi-agent-coordinator/scf_coordinator/red_team.py`) takes a diff, a spec, an adversary client, a sandbox provider and a worktree. No app calls it.\n- After #174 every scan records `not_run`: at the `spec` phase there is no code, and nothing scans at the `pr` phase.\n- The per-role configuration has no adversary role: `AgentRole` (`packages/contracts/scf_contracts/orchestration_config.py`) is planner, coder, reviewer, spec_author and coordinator. The column stores the value as a string with no CHECK constraint, so a new member needs no migration.\n- No workspace setting turns the scan off, which spec FR-017 needs.\n\n## Acceptance criteria"
+ },
+ {
+  "number": 286,
+  "title": "Run approved held-out scenarios against the change, hidden from the builder",
+  "state": "closed",
+  "closed_at": "2026-11-19T17:51:21Z",
+  "body": "## Goal\nAfter a governed run's service-side checks pass, forge runs the task's approved held-out scenarios against the change, in a sandbox the builder never touches. A failing scenario stops the pull request, and the builder learns only how many failed. This is for product owners who want a check the agent cannot write its code to fit.\n\nSplit from #176. That issue builds the scenario store, its API and the approval state. This issue builds the runner and proves the content never reaches the builder.\n\n## Acceptance criteria\n1. After the service-side checks (and the independent review, #173) pass, the verifier overlays each **approved** scenario's files onto a fresh checkout of the head commit in a sandbox with no network, runs its command, and records pass or fail per scenario id with exit status and duration. The overlay never reaches the run branch. Check: `python-unit-tests`\n2. A failing scenario stops pull request creation and returns the run to the builder within the retry budget. The builder's next objective contains the count of failing scenarios and nothing else about them; the #172 feedback path (`failing_checks`) excludes this check explicitly. Check: `python-unit-tests`"
+ },
+ {
+  "number": 288,
+  "title": "Decide held-out scenarios at the spec gate, and withdraw them when the spec changes",
+  "state": "closed",
+  "closed_at": "2026-11-19T10:58:34Z",
+  "body": "## Goal\nThe person who decides a governed run's spec gate sees the held-out scenarios a verifier drafted for that spec, and approves or rejects each one there. Only approved scenarios are later run. This is for product owners who want a check the builder cannot write its code to fit.\n\nSplit from #258. That issue drafts the scenarios before the spec gate: a verifier agent on another model family, a draft stored per scenario, and no scenario content in any record. This issue is the gate half.\n\n## Acceptance criteria\n1. The `spec` approval request names the drafted scenarios by id and title. A person with write access reads a scenario's content through the #176 route and approves or rejects it. Check: `python-unit-tests`\n2. An `approved` decision on the spec gate is refused with a typed error while a scenario drafted for that spec is neither approved nor rejected. Once each is decided, the spec gate can be approved. A rejected scenario is never run. Check: `python-unit-tests`"
+ },
+ {
+  "number": 290,
+  "title": "CI hangs: the Temporal test server's newest release stalls the workflow-engine tests",
+  "state": "closed",
+  "closed_at": "2026-11-17T00:50:12Z",
+  "body": "## What happens\n\nSince 2026-11-16 around 19:35 UTC, the `python (lint + types + tests)` CI job hangs in `Test (pytest)` until GitHub cancels it. It hangs at 61%, after the same 4223 tests, on every run:\n- main after #287;\n- both runs of #289.\n\nThe tree of main after #287 is identical to the #176 branch head, which passed this job at 19:32.\n\n## Cause\n\nThe time-skipping test environment downloads the Temporal Java test server at the version `\"default\"`, which follows the newest release. Upstream published `sdk-java` v1.41.0 at 19:02 UTC, and `\"default\"` now resolves to it.\n\nWith that server, `packages/workflow-engine/tests/temporal/test_engine_parity.py::test_both_engines_traverse_identical_state_path` never returns. With the earlier server it passes in under a second. Reproduced locally by pointing the environment at a fresh download of each version.\n\nCI downloads the server on every run. Locally the SDK caches it under a name keyed only by the SDK version, so a machine that downloaded it before 19:02 keeps passing.\n\n## Fix\n\nPin the test server version that every test environment downloads, in one place. Upgrading it then becomes a deliberate change."
+ },
+ {
+  "number": 316,
+  "title": "Gate agent diffs on dependency existence and age (#187 part 2)",
+  "state": "closed",
+  "closed_at": "2026-11-19T21:08:59Z",
+  "body": "## Goal\nA governed run's change cannot add or swap a dependency the registry does not know, or one published more recently than the policy's minimum age, without the run stopping. This is #187's dependency gate, split out because two independent security reviews found it bypassable in ways that do not fit #187's size budget.\n\n## Why\n- #187 gates agent diffs on secrets, dependency existence and age, and SAST. Its pull request keeps the secret and SAST gates; this issue takes its criteria 2 to 4.\n- A first implementation exists in the history of branch `roadmap/187` (commits `92187b2` and `6f19f60`): `packages/policy-sdk/scf_policy/dependency_gate.py`, `PublicRegistry` in `apps/worker/scf_worker/diff_gates.py`, and `packages/policy-sdk/tests/test_dependency_gate.py`. Start from it.\n- The reviews found these bypasses in that implementation. Each needs a test that fails before its fix.\n\n## Acceptance criteria"
+ },
+ {
+  "number": 334,
+  "title": "Apply risk-proportionate controls at the multi-repository merge gate (#194 part 2)",
+  "state": "closed",
+  "closed_at": "2026-11-20T05:02:46Z",
+  "body": "## Goal\nThe multi-repository merge gate takes the change's risk input like the other four shipping gates: in shadow mode it decides as today and records what the class would have decided; in enforcing mode it needs every changed repository reviewed when the class requires approvals, and is never more permissive than its own decision. This is #194's fifth gate, split out to keep #194 within its size budget.\n\n## Why\n- #194 gives the deploy, approval, red-team and self-eval gates an optional `RiskReader` (`scf_contracts.risk`) and one helper, `gate_decision`, that composes a gate's own decision with the class's requirements.\n- A first implementation of this gate exists in the history of #194's pull request (its first commit, `dc29e23`): `MultiRepoMergeGate.evaluate` and `MultiRepoMerger` in `packages/workflow-engine/scf_workflow/multi_repo/merge.py` and `packages/workflow-engine/tests/multi_repo/test_merge_gate_risk.py`. Start from it.\n- No production code constructs `MultiRepoMerger` today, so nothing changes for a running deployment until a caller is wired.\n\n## Acceptance criteria"
+ },
+ {
+  "number": 336,
+  "title": "Refuse another workspace's parents in board writes (#189 part 2)",
+  "state": "closed",
+  "closed_at": "2026-12-02T21:26:39Z",
+  "body": "## Goal\nWrites that name a parent record refuse one from another workspace, answering exactly as for an identifier that names nothing, for: board tasks, epics, sprints, milestones and incidents on the database board. This is part of #189's criterion 6 (no baseline exception), split out because the matrix found more defects than one change could fix within its size budget.\n\n## Why\n- #189 adds `tests/security/tenant_matrix.py`: workspace B's admin names workspace A's identifiers in every route, query, body and MCP tool argument, and each answer must equal the answer for an identifier of nothing.\n- The matrix found these writes still accept another workspace's identifier. Each is listed in `OPEN_DEFECTS` with a description naming this issue, and the matrix keeps failing for each one until it is fixed and removed from the list:\n- `POST /board/tasks` and `PATCH /board/tasks/{task_id}`: project, epic, sprint, milestone and assignee; `POST /board/tasks/bulk`: sprint and assignee.\n- `POST /board/epics`, `/board/sprints`, `/board/milestones`, `/board/incidents` and their `PATCH` routes: project; sprints also `task_ids`."
+ },
+ {
+  "number": 338,
+  "title": "Refuse another workspace's parents in incident, connection, deployment and team writes (#189 part 4)",
+  "state": "closed",
+  "closed_at": "2026-12-02T21:26:05Z",
+  "body": "## Goal\nWrites that name a parent record refuse one from another workspace, answering exactly as for an identifier that names nothing, for: incidents, PM connections, deployment runs, estimation scales, sprint capacity, team members and role configuration. This is part of #189's criterion 6 (no baseline exception), split out because the matrix found more defects than one change could fix within its size budget.\n\n## Why\n- #189 adds `tests/security/tenant_matrix.py`: workspace B's admin names workspace A's identifiers in every route, query, body and MCP tool argument, and each answer must equal the answer for an identifier of nothing.\n- The matrix found these writes still accept another workspace's identifier. Each is listed in `OPEN_DEFECTS` with a description naming this issue, and the matrix keeps failing for each one until it is fixed and removed from the list:\n- `POST /incidents`: project, commander and repository; `POST /integrations/alerts/manual`: project.\n- `POST /integrations/pm/connections`: project (today 409 where an unknown project answers 201).\n- `POST /projects/{project_id}/deployments`: agent run and workflow run."
+ },
+ {
+  "number": 340,
+  "title": "Record an optional reason on approvals and show precedents for held actions (#191 part B)",
+  "state": "closed",
+  "closed_at": "2026-12-02T21:53:05Z",
+  "body": "## Goal\nA person may give a reason with any approval decision: it is recorded when given and never required (owner decision of 2026-11-15). When an irreversible automatic action is held again, the person deciding it sees the earlier decisions on the same kind of action, with any reasons given. Through SCF's own MCP tool surface, agents see the same decisions and can cite them in a proposal. An earlier decision informs the next one and never makes it. This is part B of #191; part A (the hold itself) is on `roadmap/191`.\n\n## Why\n- #191 was split for size. Part A covers #191's criteria 1 to 4 and 9: an irreversible external automatic action is held as an `automation_action` approval request and runs only after a person approves it. This issue covers the rest of #191: criteria 5, 6, 7, 8 and 10.\n- **A first implementation of everything here exists:** commit `146a789` on `roadmap/191`. It was written test-first, mutation-checked and independently reviewed, then taken out of the part A branch. Start from it rather than from scratch."
+ },
+ {
+  "number": 346,
+  "title": "Run one Celery beat scheduler in every shipped deployment",
+  "state": "closed",
+  "closed_at": "2026-12-02T21:54:07Z",
+  "body": "## Goal\nEvery shipped deployment runs exactly one Celery beat scheduler, so the periodic jobs in `scf_worker.beat` run in production: the approval SLA sweep, the launched-run reconciler, scheduled automations and the rest. This is for operators, whose deployments today never run any of them.\n\n## Why\n- `apps/worker/scf_worker/beat.py` defines the beat schedule and `celery_app.py` includes it, but no shipped manifest starts a beat scheduler: `deploy/docker-compose.yml`, `deploy/docker-compose.single-user.yml`, `deploy/docker-compose.dev.yml`, `deploy/helm/swarm-code-factory/templates/worker/deployment.yaml` and `deploy/docker/worker.Dockerfile` all run `celery -A scf_worker worker` without `-B`, and no separate beat service or Deployment exists.\n- So in every shipped deployment: undecided approvals with an `expires_at` never expire (the database-backed sweep is `run_sla_sweep`, scheduled only through beat); `reconcile_launched_runs` (#239) never ends a lost unit's run; scheduled automation rules never fire.\n- Found by the security review of #191, whose held actions rely on the SLA sweep to expire.\n\n## Acceptance criteria"
+ },
+ {
+  "number": 359,
+  "title": "fix(api): /world list routes accept an offset that overflows the database binding and return 500",
+  "state": "closed",
+  "closed_at": "2026-12-02T22:09:15Z",
+  "body": "## Summary\n\nThe `/world` list routes for entities, facts and proposals declare `offset` as `Query(ge=0)` with no upper bound. An offset above the database's integer range (for example `9223372036854775808`) is accepted and overflows the `OFFSET` binding, so the request returns 500 instead of a validation error. Found while reviewing #358, which bounds the new feedback route with `_MAX_OFFSET` (`le=2**31-1`).\n\n## Fix\n\nApply the same bound to every `/world` list route's `offset` (and any `limit` without an upper bound), using the shared `_MAX_OFFSET` constant.\n\n## Acceptance\n\n1. Given `offset=9223372036854775808` on `GET /world/entities`, `/world/facts` and `/world/proposals`, then each returns 422, not 500.\n2. Given `offset=0` and a normal limit, then each route answers as before.\n\nEach scenario needs a test that fails without the change."
+ },
+ {
+  "number": 366,
+  "title": "Make Helm installs persist their state and refuse in-memory stores in production",
+  "state": "closed",
+  "closed_at": "2026-12-02T22:25:29Z",
+  "body": "## Goal\nA Helm install keeps its boards, approvals, audit log, API keys, vault secrets and spec documents across pod restarts and shares them between replicas, exactly as the compose stacks do. The API and workers refuse to start in production when any store is still the in-memory test default, so a deployment that forgets a setting fails at boot instead of losing data. This is for every Kubernetes operator.\n\n## Why\n- `apps/api/scf_api/settings.py` defaults every store seam to process memory: `board_backend`, `audit_backend`, `approval_backend`, `apikey_backend`, `projection_backend`, `policy_audit_backend`, `pm_link_backend`, `override_grant_backend`, `secret_backend`, `idempotency_backend` and `realtime_backend` are all `\"memory\"`, and `spec_root` is the relative path `\"specs\"`. Nothing refuses those defaults in production."
+ },
+ {
+  "number": 384,
+  "title": "Prove each acceptance criterion with a test that fails before the change and passes after",
+  "state": "open",
+  "closed_at": null,
+  "body": "## Goal\nA governed run is not ready for a person until every acceptance criterion of its task has proof that the gate produced itself: each test the builder mapped to a criterion fails on the code before the change and passes on the change. A criterion with no such test is unproven, and the run goes back to the builder with the criterion named. This is for product owners who need \"the tests pass\" to mean \"the ticket's criteria are met\".\n\n## Why\n- \"Validated\" in traceability is structural today. `build_traceability` (`packages/spec-engine/scf_spec/traceability.py`) marks a criterion satisfied when it has a task and a test reference, and the reference is a name made up by `test_ref_for` (`packages/spec-engine/scf_spec/tasks.py`). Nothing runs that test or checks that it exists.\n- `run_checks_service` (`apps/worker/scf_worker/temporal_services.py`) runs the declared `policy.commands` on the head commit only. A suite that passed before the change and still passes says nothing about the new behaviour."
+ },
+ {
+  "number": 392,
+  "title": "Set spec_validated from recorded criterion proof and write the traceability rollup",
+  "state": "open",
+  "closed_at": null,
+  "body": "## Goal\nThe merge guard's `spec_validated` becomes true only when every criterion of the task was proven, by the gate, on the commit being merged. Today it cannot be true for a task that has a spec, and it is always true for a task that has none. This makes the \"validated\" and \"stale\" statuses on the traceability dashboard mean what they say.\n\n## Why\n- `_spec_validated` (`apps/worker/scf_worker/temporal_services.py`) reads `traceability_spec_rollup` and needs `validation_status == \"passing\"`.\n- Nothing in production writes that row:\n  - `build_projection_repository` (`apps/api/scf_api/services/projection_service.py`) and `TraceabilityProjector` are called only from tests.\n  - `SpecEngine.record_verification` (`packages/spec-engine/scf_spec/engine.py`), the only way check results reach `validate()`, has no production caller.\n  - The evidence port has only `NoOpEvidencePort` (`packages/spec-engine/scf_spec/projection.py`).\n- A task with a spec therefore can never pass the merge guard. A task with no spec passes with reason `no_spec`, even when it has acceptance criteria (`Task.acceptance_criteria`, `packages/db/scf_db/models/planning.py`)."
+ },
+ {
+  "number": 397,
+  "title": "Count a criterion as traced only when a declaring test passed on the run's head",
+  "state": "closed",
+  "closed_at": "2026-12-02T16:00:16Z",
+  "body": "## Goal\nAn acceptance criterion counts as traced to a test only when a test in the run's checkout declares that it covers that criterion and the test ran and passed on the run's head commit. Synthesised test paths no longer satisfy traceability. A run whose spec has a criterion with no such test cannot pass the spec-validated merge precondition.\n\n## Why\n- `test_ref_for` in `packages/spec-engine/scf_spec/tasks.py` builds a test reference from the spec id and criterion id (`tests/test_<spec>.py::test_<criterion>`). Its docstring says the agent \"writes the real test at this path\", but nothing checks that it did.\n- `build_traceability` in `packages/spec-engine/scf_spec/traceability.py` sets `satisfied = bool(acceptance_ids and task_refs and test_refs)`. Because `test_refs` is synthesised for every criterion, a requirement is \"satisfied\" as soon as a task addresses it, whether or not any test exists. The projection (`packages/spec-engine/scf_spec/projection.py`) and the `spec_validated` merge guard input (`_spec_validated` in `apps/worker/scf_worker/temporal_services.py`) inherit that verdict."
+ },
+ {
+  "number": 425,
+  "title": "Fix the Caddy webhook routes that send alert and tracker webhooks to paths the API does not serve",
+  "state": "closed",
+  "closed_at": "2026-12-02T21:41:18Z",
+  "body": "## Goal\nAlert and tracker providers pointed at the documented webhook addresses reach the API's handlers.\n\n## Why\n- `deploy/caddy/Caddyfile` has `handle /api/v1/integrations/alerts/*/webhook` and `handle /api/v1/integrations/pm/webhooks/*`. `handle` keeps the path, so the API receives `/api/v1/integrations/...`; the API mounts routers with `api_prefix = \"\"` (`apps/api/scf_api/settings.py`) at `/integrations/alerts/{provider}/webhook` (`routers/alerts.py`) and `/integrations/pm/webhooks/{provider}/{connection_id}` (`routers/pm.py`). Both documented addresses therefore 404.\n- `docs/self-hosting/reverse-proxy.md` (lines 37-38) lists those addresses. The generic `handle_path /api/*` route already streams bodies unchanged, so `/api/integrations/...` works.\n- Found while implementing #409 (the Helm edge had the same class of bug).\n\n## Acceptance criteria\n1. A webhook POST to the address the docs give for alerts and for each tracker reaches the handler through the compose edge, with the body byte-for-byte unchanged (signature verifies). Check: `python-unit-tests` (a Caddyfile route test like the ones under `deploy/tests`) or `e2e`"
+ },
+ {
+  "number": 432,
+  "title": "Stop running the local claude CLI in plan mode so runs can change code",
+  "state": "closed",
+  "closed_at": "2026-12-02T21:10:47Z",
+  "body": "## Goal\nAn agent run that uses the local CLI provider can change a repository: the model proposes SCF's write tools instead of refusing because it believes it is in plan mode.\n\n## Why\n- Found in an end-to-end run on the dev stack (local CLI bridge, `claude`, task \"add slugify to a sample package\"). The run read files for 3 iterations and ended with: \"I haven't written anything yet. Plan mode is on\". It proposed no `write_file`/edit tool call; head commit == base commit.\n- `packages/agent-runtime/scf_agent/providers/local_cli/backends.py` (around lines 97-180) invokes `claude --print ... --allowedTools \"\" --disallowedTools <names> --permission-mode plan`. Plan mode makes the CLI add its own instruction not to make changes, which the model applies to the actions SCF asks it to propose as well. Host-side isolation already comes from the empty `--allowedTools` list and `--disallowedTools`, not from plan mode.\n\n## Acceptance criteria"
+ }
+]

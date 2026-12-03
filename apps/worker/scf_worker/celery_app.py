@@ -46,6 +46,7 @@ celery_app = Celery(
         "scf_worker.tasks.self_eval_run",
         "scf_worker.tasks.deployments",
         "scf_worker.tasks.pm_sync",
+        "scf_worker.tasks.triage",
         "scf_worker.beat",
     ],
 )
