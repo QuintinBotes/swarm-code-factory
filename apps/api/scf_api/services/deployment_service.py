@@ -23,12 +23,14 @@ from scf_contracts.deployment import (
 )
 from scf_contracts.dtos import DeployRules
 from scf_contracts.enums import UserRole
-from scf_db.models import Project
+from scf_db.base import in_workspace
+from scf_db.models import AgentRun, Project, Team, User, WorkflowRun
 from scf_db.models.deployment import Deployment, Environment, EnvironmentPipeline
 from scf_db.risk_repository import DbRiskReader
 from scf_deploy.engine import DeploymentStateMachine
 from scf_deploy.errors import (
     DeploymentConflictError,
+    DeploymentNotFoundError,
     EnvironmentNotFoundError,
     InvalidTransitionError,
     PipelineNotFoundError,
@@ -191,6 +193,13 @@ class DeploymentService:
             project = session.get(Project, project_id)
             if project is None or project.workspace_id != ws:
                 raise PipelineNotFoundError(str(project_id))
+            for env in environments:
+                approvers = [(User, i) for i in env.gate_config.approver_user_ids] + [
+                    (Team, i) for i in env.gate_config.approver_team_ids
+                ]
+                for model, ident in approvers:
+                    if in_workspace(session, model, ident, ws) is None:
+                        raise PipelineNotFoundError(f"approver {ident} not found")
             repo = self._repo(session, ws)
             existing = repo.get_pipeline_for_project(project_id)
             if existing is None:
@@ -289,6 +298,12 @@ class DeploymentService:
         initiated_by: str,
     ) -> DeploymentDTO:
         with self._sf() as session:
+            for model, run_id in (
+                (AgentRun, request.agent_run_id),
+                (WorkflowRun, request.workflow_run_id),
+            ):
+                if run_id is not None and in_workspace(session, model, run_id, ws) is None:
+                    raise DeploymentNotFoundError(f"no run {run_id}")
             repo = self._repo(session, ws)
             pipeline = repo.get_pipeline_for_project(project_id)
             if pipeline is None:

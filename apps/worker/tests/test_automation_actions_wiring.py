@@ -18,6 +18,7 @@ real production port from ``automation_actions.py``, composed exactly as
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -231,14 +232,12 @@ def _hold_webhook(
 
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    class _FakeResponse:
-        status_code = 204
+    def _fake_send(_: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
+        # Below the SSRF guard's pinned transport: the request has passed the guard.
+        calls.append((str(request.url), json.loads(request.content)))
+        return httpx.Response(204)
 
-    def _fake_post(url: str, *, json: dict[str, Any], timeout: float) -> _FakeResponse:
-        calls.append((url, json))
-        return _FakeResponse()
-
-    monkeypatch.setattr(httpx, "post", _fake_post)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _fake_send)
 
     executions = evaluate_envelope(factory, envelope)
 

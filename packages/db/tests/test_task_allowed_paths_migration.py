@@ -1,4 +1,4 @@
-"""Migration 0057: ``task.allowed_paths`` (#396)."""
+"""Migration 0061: ``task.allowed_paths`` (#396)."""
 
 from __future__ import annotations
 
@@ -10,14 +10,14 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-REVISION = "0057_task_allowed_paths"
+REVISION = "0061_task_allowed_paths"
 
 
 def _columns(engine: object) -> set[str]:
     return {c["name"] for c in inspect(engine).get_columns("task")}
 
 
-def test_migration_0057_adds_and_drops_task_allowed_paths(tmp_path: Path) -> None:
+def test_migration_0061_adds_and_drops_task_allowed_paths(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"

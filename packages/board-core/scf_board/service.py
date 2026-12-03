@@ -159,6 +159,21 @@ class InMemoryBoardService:
     def get_task(self, task_id: uuid.UUID) -> TaskDTO:
         return self._tasks.get(task_id)
 
+    def ensure_task(self, data: TaskDTO) -> TaskDTO:
+        """Store ``data`` under its own id and key unless that id is already on the board.
+
+        An existing task is returned unchanged, so a person's edits survive (#449).
+        """
+        if data.id is None or data.key is None:
+            raise ValueError("ensure_task needs the task's id and key")
+        try:
+            return self._tasks.get(data.id)
+        except EntityNotFoundError:
+            now = _now()
+            item = data.model_copy(update={"created_at": now, "updated_at": now}, deep=True)
+            self._tasks.put(data.id, item)
+            return item.model_copy(deep=True)
+
     def update_task(self, task_id: uuid.UUID, data: TaskDTO) -> TaskDTO:
         item = self._merged_item(self._tasks, task_id, data)
         edges = self._task_edges()

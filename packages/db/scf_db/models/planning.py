@@ -106,7 +106,6 @@ class SpecDocument(WorkspaceScopedModel):
     manifest: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
 
     epic: Mapped[Epic | None] = relationship(back_populates="spec_document")
-    tasks: Mapped[list[Task]] = relationship(back_populates="spec")
 
 
 class Sprint(WorkspaceScopedModel):
@@ -197,11 +196,10 @@ class Task(WorkspaceScopedModel):
     epic_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("epic.id", ondelete="SET NULL"), nullable=True
     )
-    spec_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("spec_document.id", ondelete="SET NULL"),
-        nullable=True,
-    )
+    # A plain mirror of the spec engine's spec uuid, like ``Epic.spec_id``: specs live
+    # in the spec engine, and nothing writes ``spec_document``, so a foreign key there
+    # refused every task generated from a spec (#449).
+    spec_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     sprint_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("sprint.id", ondelete="SET NULL"), nullable=True
     )
@@ -261,7 +259,6 @@ class Task(WorkspaceScopedModel):
 
     project: Mapped[Project] = relationship(back_populates="tasks")
     epic: Mapped[Epic | None] = relationship(back_populates="tasks")
-    spec: Mapped[SpecDocument | None] = relationship(back_populates="tasks")
     sprint: Mapped[Sprint | None] = relationship(back_populates="tasks")
     milestone: Mapped[Milestone | None] = relationship(back_populates="tasks")
     workflow_runs: Mapped[list[WorkflowRun]] = relationship(back_populates="task")

@@ -53,12 +53,14 @@ from scf_contracts.authz import (
 from scf_contracts.authz import (
     RoleGrant as RoleGrantDTO,
 )
+from scf_db.base import in_workspace
 from scf_db.models import (
     Project,
     ProjectTeamAccess,
     RoleGrant,
     Team,
     TeamMember,
+    User,
 )
 
 
@@ -292,6 +294,12 @@ class AuthzService:
         resource = self._scope_resource(workspace_id, scope)
         actor_eff = self.resolve(actor, resource)
         self._assert_can_grant(actor_eff, role)
+        # shortcut: only user principals have a record to check; api_key and service ids name
+        # no model yet, check them here once one does.
+        if principal.type is PrincipalType.USER and (
+            in_workspace(self.session, User, principal.id, workspace_id) is None
+        ):
+            raise ResourceNotFound("user not found")
 
         existing = self.session.scalar(
             select(RoleGrant).where(
@@ -500,6 +508,8 @@ class AuthzService:
         team_role: TeamRole = TeamRole.MEMBER,
     ) -> TeamMember:
         self._require_team_member_manage(actor, team_id)
+        if in_workspace(self.session, User, user_id, actor.workspace_id) is None:
+            raise ResourceNotFound("user not found")
         existing = self.session.scalar(
             select(TeamMember).where(TeamMember.team_id == team_id, TeamMember.user_id == user_id)
         )

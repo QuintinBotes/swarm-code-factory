@@ -34,6 +34,8 @@ EVENT_SPEC_APPROVED = "spec_approved_by_human"
 EVENT_SPEC_CHANGES = "spec_changes_requested"
 EVENT_PLAN_APPROVED = "plan_approved_by_human"
 EVENT_REVIEW_APPROVED = "review_approved_by_human"
+#: A person with write access requested changes on the run's pull request (#387).
+EVENT_CHANGES_REQUESTED = "changes_requested"
 EVENT_RESUME = "resume"
 EVENT_CANCEL = "cancel"
 
@@ -69,6 +71,8 @@ class WorkflowParams:
     started_by: str = "system"
     # The check activity's time limit (#172); defaulted so recorded histories replay.
     checks_timeout_seconds: int = 1_800
+    # How many times a reviewer's requested changes send the run back to work (#387).
+    max_revisions: int = 2
 
 
 @dataclass
@@ -210,6 +214,8 @@ class RunAgentInput:
     context_template: str | None = None
     model: str | None = None
     max_tokens: int | None = None
+    # A revision (#387): the review that requested changes, from the event payload.
+    review: dict[str, Any] | None = None
 
 
 @dataclass
@@ -268,6 +274,10 @@ class OpenPrInput:
     workspace_id: uuid.UUID
     branch_name: str | None
     idempotency_key: str
+    # A revision (#387): the review it answers, so the run replies to it once.
+    review: dict[str, Any] | None = None
+    # The attempt whose commit is delivered; unset in histories recorded before it.
+    attempt: int | None = None
 
 
 @dataclass
@@ -332,6 +342,7 @@ class CleanupInput:
 
 __all__ = [
     "EVENT_CANCEL",
+    "EVENT_CHANGES_REQUESTED",
     "EVENT_PLAN_APPROVED",
     "EVENT_RESUME",
     "EVENT_REVIEW_APPROVED",

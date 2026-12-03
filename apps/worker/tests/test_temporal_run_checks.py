@@ -8,6 +8,7 @@ bare mirror and the worktree sandbox (tests only). The agent run is seeded as
 from __future__ import annotations
 
 import functools
+import hashlib
 import subprocess
 import uuid
 from collections.abc import Iterator
@@ -22,6 +23,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
+from scf_contracts import Policy
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
 from scf_db.models import (
@@ -38,7 +40,7 @@ from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
 from scf_worker import temporal_main
 from scf_worker.temporal_main import build_activities
-from scf_worker.temporal_services import _failing_checks, run_checks_service
+from scf_worker.temporal_services import _failing_checks, _sandbox_facts, run_checks_service
 from scf_workflow.temporal.payloads import ChecksResult, NotifyInput, RunChecksInput
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000a7")
@@ -198,6 +200,38 @@ async def test_a_retry_checks_the_same_commit_after_the_branch_moved(
     assert _worktrees(mirror) == 1
 
 
+async def test_an_attempt_checks_its_own_commit_when_an_earlier_attempt_sorts_later(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """A revision (#387) starts in the same clock tick as attempt 0 (SQLite keeps
+    seconds), so "latest by created_at" can name attempt 0: attempt 1 must check its
+    own commit."""
+    _, mirror = repo
+    old, new = _git(mirror, "rev-parse", "main"), _git(mirror, "rev-parse", BRANCH)
+    run_id = _seed(factory, old)
+    tick = datetime(2026, 1, 1, tzinfo=UTC)
+    with factory() as s:
+        [first] = s.query(AgentRun).filter_by(workflow_run_id=run_id).all()
+        first.created_at = tick + timedelta(seconds=1)
+        s.add(
+            AgentRun(
+                id=uuid.uuid5(run_id, f"{run_id}:run_agent:1"),
+                workspace_id=WS,
+                workflow_run_id=run_id,
+                task_id=first.task_id,
+                status=RunStatus.SUCCEEDED,
+                output={"status": "succeeded", "artifacts": {"branch": BRANCH, "head_commit": new}},
+                created_at=tick,
+            )
+        )
+        s.commit()
+
+    result = await _checks(factory, run_id, attempt=1)
+
+    assert result.results == {"marker": True, "lint": True, **GATES}
+    assert [(a["attempt"], a["head_commit"]) for a in _recorded(factory, run_id)] == [(1, new)]
+
+
 async def test_a_repository_that_declares_no_command_fails(
     factory: sessionmaker[Session], repo: tuple[Path, Path]
 ) -> None:
@@ -341,6 +375,49 @@ async def test_each_check_is_recorded_on_the_run_and_a_retry_replaces_it(
     assert by_id["marker"]["started_at"] and by_id["marker"]["duration_ms"] >= 0
 
 
+async def test_each_check_names_its_source_and_what_it_ran(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """#394 criteria 1 and 2: a check SCF ran is a ``gate`` entry with the sha256 of its
+    command, the sandbox tier and no image digest on the worktree tier; the attempt keeps
+    the commit. A gate on the diff hashes its rules and names no sandbox."""
+    _, mirror = repo
+    head = _git(mirror, "rev-parse", BRANCH)
+    run_id = _seed(factory, head)
+
+    await _checks(factory, run_id)
+
+    [attempt] = _recorded(factory, run_id)
+    by_id = {c["id"]: c for c in attempt["checks"]}
+    assert attempt["head_commit"] == head
+    assert by_id["marker"]["source"] == "gate"
+    assert by_id["marker"]["command_sha256"] == hashlib.sha256(b"test -f MARKER").hexdigest()
+    assert by_id["lint"]["command_sha256"] == hashlib.sha256(b"true").hexdigest()
+    assert (by_id["marker"]["sandbox_tier"], by_id["marker"]["image_digest"]) == ("worktree", None)
+    for gate in GATES:
+        assert by_id[gate]["source"] == "gate" and len(by_id[gate]["command_sha256"]) == 64
+        assert "sandbox_tier" not in by_id[gate]
+
+
+def test_a_container_tier_records_its_image_digest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#394 criterion 2: the digest of a digest-pinned image; none for a tag."""
+    pinned = "ghcr.io/acme/sandbox-python@sha256:" + "ab" * 32
+    monkeypatch.setenv("FORGE_SANDBOX_KIND", "container")
+    monkeypatch.setenv("FORGE_SANDBOX_IMAGE_PYTHON", pinned)
+    policy = Policy(repo_id="app", commands={"tests": "pytest"})
+
+    facts = _sandbox_facts(tmp_path, policy, run_id=uuid.uuid4(), workspace_id=WS)
+
+    assert facts == {"sandbox_tier": "container", "image_digest": "sha256:" + "ab" * 32}
+    monkeypatch.setenv("FORGE_SANDBOX_IMAGE_PYTHON", "ghcr.io/acme/sandbox-python:1.0")
+    assert (
+        _sandbox_facts(tmp_path, policy, run_id=uuid.uuid4(), workspace_id=WS)["image_digest"]
+        is None
+    )
+
+
 async def test_a_checks_output_is_kept_as_a_redacted_tail(
     factory: sessionmaker[Session], repo: tuple[Path, Path]
 ) -> None:
@@ -427,6 +504,121 @@ async def test_a_long_output_keeps_the_last_lines_of_each_stream(
     assert suite["exit_code"] == 1
     lines = suite["output_tail"].splitlines()
     assert "3 failed" in lines and "out900" in lines and "err900" in lines
+
+
+# --------------------------------------------------------------------------- #
+# The declared end-to-end check (#404)                                         #
+# --------------------------------------------------------------------------- #
+
+
+def _e2e_policy(command: str, paths: str, timeout: int = 60) -> str:
+    # ``dirty`` leaves a file behind in the declared checks' worktree.
+    return (
+        'repo_id: app\ncommands:\n  dirty: "touch LEFTOVER"\n'
+        f"e2e:\n  command: {command!r}\n  paths: {paths}\n  timeout_seconds: {timeout}\n"
+    )
+
+
+def test_a_policy_declares_an_end_to_end_check() -> None:
+    """#404 criterion 1: an optional ``e2e`` block of command, paths and time limit."""
+    from scf_contracts import Policy
+
+    policy = Policy.model_validate(
+        {"repo_id": "app", "e2e": {"command": "make e2e", "paths": ["web/**"]}}
+    )
+    assert policy.e2e is not None
+    assert (policy.e2e.command, policy.e2e.paths, policy.e2e.timeout_seconds) == (
+        "make e2e",
+        ["web/**"],
+        1800,
+    )
+    assert Policy.model_validate({"repo_id": "app"}).e2e is None
+    for bad in ({"command": "x"}, {"command": "x", "paths": []}, {"paths": ["a"]}):
+        with pytest.raises(ValueError):
+            Policy.model_validate({"repo_id": "app", "e2e": bad})
+
+
+async def test_a_change_to_an_e2e_path_runs_the_journeys_as_the_check_e2e(
+    factory: sessionmaker[Session], repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#404 criterion 2: on a fresh worktree of the head commit, with no network."""
+    import scf_worker.run_workspace as run_workspace_module
+
+    work, mirror = repo
+    _set_policy(work, mirror, _e2e_policy("test ! -e LEFTOVER && test -f MARKER", "[MARK*]"))
+    networks: list[object] = []
+    real = run_workspace_module.build_sandbox_provider
+
+    def recording(settings: Any) -> Any:
+        provider = real(settings)
+        create = provider.create
+
+        async def create_and_record(spec: Any) -> Any:
+            networks.append(spec.network)
+            return await create(spec)
+
+        provider.create = create_and_record  # type: ignore[method-assign]
+        return provider
+
+    monkeypatch.setattr(run_workspace_module, "build_sandbox_provider", recording)
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+
+    result = await _checks(factory, run_id)
+
+    assert result.results == {"dirty": True, **GATES, "e2e": True}
+    assert [str(n) for n in networks] == ["none", "none"]
+    [attempt] = _recorded(factory, run_id)
+    assert attempt["e2e"] == "ran"
+    assert _worktrees(mirror) == 1, "the journeys' worktree is removed"
+
+
+@pytest.mark.parametrize(
+    ("policy", "recorded"),
+    [
+        (_e2e_policy("false", "[web/**, '*.tsx']"), "not_required"),
+        (POLICY, "none_declared"),
+    ],
+)
+async def test_an_e2e_check_that_does_not_run_is_recorded_and_never_a_pass(
+    factory: sessionmaker[Session], repo: tuple[Path, Path], policy: str, recorded: str
+) -> None:
+    """#404 criterion 3: no path in ``e2e.paths`` touched, or no ``e2e`` block."""
+    work, mirror = repo
+    if policy != POLICY:
+        _set_policy(work, mirror, policy)
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+
+    result = await _checks(factory, run_id)
+
+    assert "e2e" not in result.results
+    [attempt] = _recorded(factory, run_id)
+    assert attempt["e2e"] == recorded
+    assert "e2e" not in {c["id"] for c in attempt["checks"]}
+
+
+@pytest.mark.parametrize(
+    ("command", "timeout", "tail"),
+    [("echo journey checkout broke; exit 2", 60, "journey checkout broke"), ("sleep 30", 1, "")],
+)
+async def test_a_failing_or_timed_out_e2e_check_goes_back_to_the_builder(
+    factory: sessionmaker[Session],
+    repo: tuple[Path, Path],
+    command: str,
+    timeout: int,
+    tail: str,
+) -> None:
+    """#404 criterion 4: through ``checks_failed``, with its output tail."""
+    work, mirror = repo
+    _set_policy(work, mirror, _e2e_policy(command, "[MARKER]", timeout))
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+
+    result = await _checks(factory, run_id)
+
+    assert result.results["e2e"] is False
+    assert result.pause_reason is None
+    [failed] = _failing_checks(_context(factory, run_id), 1)
+    assert failed["id"] == "e2e"
+    assert tail in failed["output_tail"]
 
 
 # --------------------------------------------------------------------------- #
@@ -762,6 +954,13 @@ async def test_a_reviewed_change_is_attacked_on_its_head_commit_before_its_pull_
     assert (scan.adversary_model, scan.coder_model) == (ADVERSARY, "claude-opus-5-5")
     assert scan.evidence["truncated"] is False
     assert _worktrees(mirror) == 1, "the adversary's worktree is removed"
+    # #394 criterion 1: a verdict a model gave is a ``model`` entry, not a gate.
+    sources = {c["id"]: c["source"] for c in _recorded(factory, run_id)[-1]["checks"]}
+    assert (sources["red_team"], sources["independent_review"], sources["marker"]) == (
+        "model",
+        "model",
+        "gate",
+    )
     assert "test_attack.py" not in _git(mirror, "ls-tree", "-r", "--name-only", BRANCH)
 
 
