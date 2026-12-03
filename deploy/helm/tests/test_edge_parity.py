@@ -17,15 +17,10 @@ from helm_chart_lib import render_docs
 CADDYFILE = Path(__file__).resolve().parents[2] / "caddy" / "Caddyfile"
 
 #: Caddy routes that send a path the API does not serve, so the chart does not copy
-#: them. The API mounts its routers with no prefix (``api_prefix`` is empty), so it
-#: serves ``/integrations/alerts/{provider}/webhook`` and
-#: ``/integrations/pm/webhooks/...``; Caddy forwards these ``/api/v1/...`` paths
-#: unstripped and the API answers 404. Both webhooks work on either edge at
-#: ``/api/integrations/...`` through the stripped ``/api`` route.
-CADDY_PATHS_THE_API_DOES_NOT_SERVE = {
-    "/api/v1/integrations/alerts/*/webhook",
-    "/api/v1/integrations/pm/webhooks/*",
-}
+#: them. The API mounts its routers with no prefix, so a ``/api/v1/...`` route is one;
+#: #426 removed the last two (the alert and tracker webhooks), so none is expected.
+CADDY_PATHS_THE_API_DOES_NOT_SERVE: set[str] = set()
+
 
 _BLOCK = re.compile(r"^\s*(handle_path|handle)\s+(\S+)\s*\{", re.M)
 _NAMED = re.compile(r"^\s*(@\S+)\s+path\s+(.+)$", re.M)
@@ -117,7 +112,7 @@ def test_the_caddyfile_is_read() -> None:
     assert routes["/api/*"] is True
     assert routes["/ws"] is False and routes["/ws/*"] is False
     assert routes["/public/*"] is False
-    assert set(routes) >= CADDY_PATHS_THE_API_DOES_NOT_SERVE
+    assert not [path for path in routes if path.startswith("/api/v1/")]
 
 
 @pytest.mark.parametrize("edge", list(TABLES))
