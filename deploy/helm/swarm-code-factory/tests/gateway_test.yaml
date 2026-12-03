@@ -1,0 +1,70 @@
+suite: Gateway API edge (#409)
+release:
+  name: forge
+  namespace: forge
+templates:
+  - templates/gateway.yaml
+set:
+  ingress.api: gateway
+  networkPolicy.edgeFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateway-system}}
+tests:
+  - it: attaches the HTTPRoute to the operator's Gateway
+    set:
+      ingress.gateway.parentRefs:
+        - {name: shared, namespace: gateway-system, sectionName: https}
+    asserts:
+      - hasDocuments: {count: 1}
+      - isKind: {of: HTTPRoute}
+      - equal:
+          path: spec.parentRefs
+          value: [{name: shared, namespace: gateway-system, sectionName: https}]
+      - equal: {path: "spec.hostnames", value: [forge.example.com]}
+  - it: strips /api with a URLRewrite and gives the streaming routes a long timeout
+    set:
+      ingress.gateway.parentRefs: [{name: shared}]
+    asserts:
+      - contains:
+          path: spec.rules
+          content:
+            matches: [{path: {type: PathPrefix, value: /api}}]
+            filters:
+              - type: URLRewrite
+                urlRewrite: {path: {type: ReplacePrefixMatch, replacePrefixMatch: /}}
+            backendRefs: [{name: forge-api, port: 8000}]
+            timeouts: {request: 3600s}
+      - contains:
+          path: spec.rules
+          content:
+            matches: [{path: {type: PathPrefix, value: /ws}}]
+            backendRefs: [{name: forge-api, port: 8000}]
+            timeouts: {request: 3600s}
+      - contains:
+          path: spec.rules
+          content:
+            matches: [{path: {type: PathPrefix, value: /}}]
+            backendRefs: [{name: forge-web, port: 3000}]
+  - it: renders a Gateway with an HTTPS listener and attaches to it
+    set:
+      ingress.gateway.create: true
+      ingress.gateway.gatewayClassName: eg
+      ingress.tls.secretName: forge-cert
+    asserts:
+      - hasDocuments: {count: 2}
+      - isKind: {of: Gateway}
+        documentIndex: 0
+      - equal: {path: spec.gatewayClassName, value: eg}
+        documentIndex: 0
+      - equal:
+          path: spec.listeners[0].tls.certificateRefs
+          value: [{kind: Secret, name: forge-cert}]
+        documentIndex: 0
+      - equal: {path: "spec.listeners[0].port", value: 443}
+        documentIndex: 0
+      - equal: {path: spec.parentRefs, value: [{name: forge}]}
+        documentIndex: 1
+  - it: renders nothing on the classic Ingress path
+    set:
+      ingress.api: ingress
+    asserts:
+      - hasDocuments: {count: 0}

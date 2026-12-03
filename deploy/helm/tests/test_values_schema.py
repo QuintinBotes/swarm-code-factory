@@ -61,6 +61,14 @@ def test_schema_accepts_shipped_profiles(profile: Path) -> None:
     jsonschema.validate(instance=values, schema=_schema())
 
 
+@pytest.mark.parametrize("platform", ["eks", "gke", "aks"])
+def test_schema_accepts_the_platform_examples(platform: str) -> None:
+    """examples/values-<platform>.yaml layers on the production profile (#409)."""
+    example = CHART_DIR / "examples" / f"values-{platform}.yaml"
+    values = _deep_merge(_merged(PRODUCTION_VALUES), _load_yaml(example))
+    jsonschema.validate(instance=values, schema=_schema())
+
+
 def test_schema_rejects_missing_domain() -> None:
     values = _load_yaml(BASE_VALUES)
     del values["forge"]["domain"]
