@@ -8,9 +8,9 @@ API/worker layer build against them verbatim. All protocols are
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from scf_contracts.constants import RRF_K
 from scf_contracts.dtos import (
@@ -302,6 +302,48 @@ class GitHubClient(Protocol):
 
 
 @runtime_checkable
+class CodeHost(Protocol):
+    """A repository host as a governed run reaches it (#375).
+
+    One instance acts with one workspace's credentials. It names only what dispatch
+    and the governed run use; CI comes back as a verdict with each check's outcome, not
+    the host's raw results.
+    """
+
+    def token(self, repo: str, permissions: Mapping[str, str]) -> str:
+        """A token for ``repo`` alone, with ``permissions`` where the host scopes them."""
+        ...
+
+    def git_remote(self, repo: str) -> str:
+        """The URL git clones and pushes ``repo`` with; it never carries a credential."""
+        ...
+
+    def git_env(self, token: str) -> dict[str, str]:
+        """Environment that gives git ``token`` for clone and push (never argv)."""
+        ...
+
+    def find_pr(self, repo: str, head: str, *, token: str) -> PullRequest | None: ...
+
+    def open_pr(self, request: PullRequestRequest, *, token: str) -> PullRequest: ...
+
+    def comment_pr(self, repo: str, number: int, body: str, *, token: str) -> None: ...
+
+    def ci_verdict(
+        self, repo: str, ref: str, *, token: str
+    ) -> tuple[bool, str, list[dict[str, Any]]]:
+        """Whether CI on commit ``ref`` passed, and why: never green when unknown.
+
+        The list names each check as ``{"name", "conclusion", "outcome"}``, where the
+        outcome is ``passed``, ``failed`` or ``pending`` (#394).
+        """
+        ...
+
+    def close_pr(self, repo: str, number: int, *, token: str) -> None: ...
+
+    def delete_branch(self, repo: str, branch: str, *, token: str) -> None: ...
+
+
+@runtime_checkable
 class SlackNotifier(Protocol):
     """Slack notifier (spec: V1 Slack integration)."""
 
@@ -346,6 +388,7 @@ class ModelClient(Protocol):
 __all__ = [
     "AgentRuntime",
     "BoardService",
+    "CodeHost",
     "EmbeddingClient",
     "GitHubClient",
     "IntegrationClient",

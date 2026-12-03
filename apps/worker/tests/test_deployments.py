@@ -8,12 +8,13 @@ import pytest
 from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from scf_contracts import GateRequirements, RiskClass
+from scf_contracts import GateRequirements, RiskClass, RiskRules
 from scf_contracts.deployment import DeploymentRequest, DeploymentState
 from scf_contracts.dtos import DeployRules
 from scf_db.base import Base
 from scf_db.models import Project, RiskClassification, User, Workspace
 from scf_db.models.deployment import Environment, EnvironmentPipeline
+from scf_deploy.errors import GateBlockedError
 from scf_deploy.orchestrator import DeploymentOrchestrator
 from scf_deploy.repository import DeploymentRepository
 from scf_deploy.schemas import GateConfig
@@ -30,8 +31,14 @@ REPO_ID = "github.com/org/api"
 
 
 class _Policy:
+    def __init__(self, risk: RiskRules | None = None) -> None:
+        self.risk = risk
+
     def deploy_rules(self, repo_id: str) -> DeployRules:
         return DeployRules(environments=["dev"], restricted_environments=["staging"])
+
+    def risk_rules(self, repo_id: str) -> RiskRules | None:
+        return self.risk
 
 
 class _CI:
@@ -131,6 +138,50 @@ def test_a_class_its_repository_enforces_as_gated_waits_for_a_person(seeded) -> 
     )
     assert dto is not None
     assert dto.state == DeploymentState.AWAITING_APPROVAL
+
+
+class _Host:
+    def commit_sha(self, repo: str, ref: str) -> str:
+        return {"main": "a" * 40}[ref]
+
+
+def test_the_worker_resolves_a_branch_to_its_classified_commit(seeded) -> None:
+    """#335 criterion 2: the deploy is pinned to the full hash before the gate reads risk."""
+    factory, project_id = seeded
+    gated = GateRequirements(
+        risk_class=RiskClass.HIGH, approvals=2, deploy_mode="gated", red_team=False, self_eval=True
+    )
+    with factory() as s:
+        s.add(
+            RiskClassification(
+                workspace_id=WS_ID,
+                commit_sha="a" * 40,
+                derived_class=RiskClass.HIGH,
+                final_class=RiskClass.HIGH,
+                enforcement_mode="enforcing",
+                class_requirements={"high": gated.model_dump(mode="json")},
+            )
+        )
+        s.commit()
+    enforcing = _Policy(RiskRules(enforcement="enforcing", default=RiskClass.LOW))
+
+    def deploy(ref: str) -> object:
+        return request_deployment_sync(
+            factory,
+            workspace_id=WS_ID,
+            project_id=project_id,
+            request=DeploymentRequest(environment="dev", commit_sha=ref),
+            initiated_by="system:auto_promote",
+            policy=enforcing,
+            ci=_CI(),
+            commits=_Host(),
+        )
+
+    with pytest.raises(GateBlockedError, match="could not be resolved"):
+        deploy("gone")
+    dto = deploy("main")
+    assert dto is not None
+    assert (dto.commit_sha, dto.state) == ("a" * 40, DeploymentState.AWAITING_APPROVAL)
 
 
 def test_unknown_pipeline_returns_none(seeded) -> None:

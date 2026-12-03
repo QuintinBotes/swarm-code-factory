@@ -1,0 +1,13 @@
+{
+  "timestamp": 1767348060000,
+  "webhookEvent": "jira:issue_updated",
+  "issue_event_type_name": "issue_generic",
+  "user": {"accountId": "acct-mia-0001", "displayName": "Mia Krystof"},
+  "issue": {"id": "10002", "key": "ENG-7", "fields": {"summary": "Make widgets accessible"}},
+  "changelog": {
+    "id": "10401",
+    "items": [
+      {"field": "labels", "fieldtype": "jira", "fieldId": "labels", "from": null, "fromString": "bug forge:run", "to": null, "toString": "bug"}
+    ]
+  }
+}

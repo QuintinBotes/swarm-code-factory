@@ -1,0 +1,751 @@
+# Agentic controls mapping (#215): each OWASP agentic risk and each Agent Baseline
+# control, what Swarm Code Factory does about it, and the evidence in this repository.
+#
+# tests/security/test_agentic_controls_mapping.py holds this file to the published
+# identifier lists, checks every evidence link against the tree, and checks that
+# docs/security/agentic-controls-mapping.md shows the same identifiers and statuses.
+#
+# Identifiers and short titles only; no descriptive text is copied from either list.
+#
+# status:   implemented | partial | not_implemented | not_applicable
+# evidence: repository-relative `path`, and optionally a `symbol` (a name or a
+#           heading) that must appear in that file
+# gap:      required for partial and not_implemented
+# tracked_by: roadmap issues that track the gap, where one exists
+# reason:   required for not_applicable
+
+sources:
+  owasp_agentic:
+    title: OWASP Top 10 for Agentic Applications for 2026
+    publisher: OWASP GenAI Security Project
+    edition: "2026"
+    published: "2025-12-09"
+    url: https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/
+    licence: CC BY-SA 4.0 (the site's licence for content not otherwise marked)
+    checked: "2026-12-03"
+  agent_baseline:
+    title: Agent Baseline
+    publisher: agentbaseline.org
+    edition: v1.0-draft
+    published: "2026-07-30"
+    url: https://agentbaseline.org/controls
+    licence: CC BY 4.0 (prose); Apache-2.0 (controls.yaml and schemas)
+    checked: "2026-12-03"
+
+owasp_agentic:
+  - id: ASI01
+    title: Agent Goal Hijack
+    status: partial
+    statement: >-
+      Tracker text reaches the model as delimited, source-labelled untrusted data,
+      and no agent tool can push, open a pull request, approve or merge, so a
+      redirected agent cannot deliver its own change.
+    evidence:
+      - path: docs/architecture/adr/0014-untrusted-content-cannot-drive-privileged-tools.md
+      - path: packages/agent-runtime/scf_agent/context.py
+        symbol: Untrusted tracker content
+      - path: packages/agent-runtime/tests/test_context.py
+        symbol: test_an_issue_body_cannot_close_the_untrusted_block_early
+      - path: packages/agent-runtime/tests/test_tool_belt.py
+        symbol: test_there_is_no_push_or_pr_tool
+    gap: >-
+      Labelling does not stop a model from following injected text inside its own
+      run, and nothing detects a run whose goal has drifted; independent review and
+      human approval are the backstop.
+
+  - id: ASI02
+    title: Tool Misuse
+    status: partial
+    statement: >-
+      Every agent tool call passes a default-deny policy gate, file tools are
+      confined to the run's worktree, and MCP write tools fail closed on read-only
+      connections.
+    evidence:
+      - path: packages/agent-runtime/scf_agent/policy_gate.py
+        symbol: ActionPolicyGate
+      - path: packages/agent-runtime/scf_agent/tools.py
+        symbol: _resolve
+      - path: tests/security/matrix_checks.py
+        symbol: check_agent_policy_gate
+      - path: tests/security/matrix_checks.py
+        symbol: check_mcp_write_default_deny
+      - path: packages/agent-runtime/tests/test_tool_belt.py
+        symbol: test_search_code_cannot_escape_the_worktree
+    gap: >-
+      Worktree confinement of the tool belt is not yet tested against indirect
+      paths, MCP tool-argument injection is open pentest item PT-04, and the final
+      diff is not checked against the task's allowed paths.
+    tracked_by: ["#185", "#396"]
+
+  - id: ASI03
+    title: Identity and Privilege Abuse
+    status: partial
+    statement: >-
+      An agent's token is capped at its owner's scopes and the agent-runner role, a
+      run process holds a token for its own run only, and an agent can never
+      approve its own run.
+    evidence:
+      - path: apps/api/tests/test_agent_token_f30_scope.py
+        symbol: test_an_agent_token_keeps_its_owners_scopes_capped_at_agent_runner
+      - path: apps/api/scf_api/auth/run_token.py
+        symbol: issue_run_token
+      - path: apps/api/tests/test_run_token.py
+      - path: packages/approval-sdk/tests/test_authorizer.py
+        symbol: test_no_self_approval_agent_identity
+    gap: >-
+      On the default worktree tier an agent's commands inherit the worker's
+      environment, credentials included; tokens are bearer tokens; a run started
+      from a tracker label does not check the labeller's repository permission.
+    tracked_by: ["#184", "#391"]
+
+  - id: ASI04
+    title: Agentic Supply Chain Vulnerabilities
+    status: partial
+    statement: >-
+      An agent's change is gated on a secret scan, SAST and a dependency existence
+      and age check before review, and marketplace packages are verified against
+      their signature before install.
+    evidence:
+      - path: packages/policy-sdk/scf_policy/secret_gate.py
+      - path: packages/policy-sdk/scf_policy/sast_gate.py
+      - path: packages/policy-sdk/scf_policy/dependency_gate.py
+      - path: apps/worker/scf_worker/diff_gates.py
+      - path: apps/worker/tests/test_supply_chain_checks.py
+      - path: packages/policy-sdk/tests/test_dependency_gate.py
+      - path: packages/marketplace-sdk/scf_marketplace/verifier.py
+        symbol: verify_package
+      - path: packages/marketplace-sdk/tests/test_verify_package.py
+    gap: >-
+      The production worker image has no SAST analyser, so the SAST gate pauses
+      every Python change for a person; SAST reads Python only; models and MCP
+      servers are not pinned or verified as components.
+    tracked_by: ["#311"]
+
+  - id: ASI05
+    title: Unexpected Code Execution
+    status: partial
+    statement: >-
+      Agent commands can run in a hardened container, gVisor or microVM tier with
+      dropped capabilities, a non-root user, a read-only root, no network and
+      resource limits, and an unavailable tier fails loudly instead of downgrading.
+    evidence:
+      - path: packages/agent-runtime/scf_agent/sandbox/container.py
+        symbol: _build_create_kwargs
+      - path: packages/agent-runtime/tests/sandbox/test_container_provider.py
+      - path: packages/agent-runtime/tests/sandbox/test_no_silent_downgrade.py
+      - path: packages/agent-runtime/tests/sandbox/test_f19_suite_parametrized.py
+        symbol: test_env_carries_no_secrets_across_runtimes
+      - path: docs/self-hosting/security.md
+        symbol: Container sandboxing (F19)
+    gap: >-
+      The default tier is worktree, a host process with no boundary; no escape or
+      exhaustion suite has run and no isolation levels are published, so
+      containment is not tested for any tier (pentest items PT-02 and PT-03).
+    tracked_by: ["#184", "#185", "#190"]
+
+  - id: ASI06
+    title: Memory and Context Poisoning
+    status: partial
+    statement: >-
+      Machine writes to the shared world model are proposals a person accepts, and
+      lessons drawn from a run record treat that record as untrusted data.
+    evidence:
+      - path: docs/architecture/adr/0005-machines-propose-people-decide.md
+      - path: apps/api/scf_api/mcp_server/world_tools.py
+        symbol: _propose
+      - path: packages/world-model/tests/test_governance.py
+      - path: apps/worker/scf_worker/run_lessons.py
+      - path: apps/worker/tests/test_run_lessons.py
+    gap: >-
+      Nothing detects or quarantines a poisoned entry once a person has accepted
+      it into the world model or the knowledge index.
+
+  - id: ASI07
+    title: Insecure Inter-Agent Communication
+    status: partial
+    statement: >-
+      Sub-agents are coordinated in process by the supervisor, each scoped to its
+      role's tools, and their results pass the same policy gate as a single
+      agent's.
+    evidence:
+      - path: packages/multi-agent-coordinator/scf_coordinator/policy_gate.py
+        symbol: evaluate_gate
+      - path: packages/multi-agent-coordinator/tests/test_role_scoping.py
+      - path: packages/multi-agent-coordinator/tests/test_policy_gate.py
+    gap: >-
+      Messages between agents are not authenticated or signed; the A2A interface
+      and its signed Agent Card are not built.
+    tracked_by: ["#211", "#212"]
+
+  - id: ASI08
+    title: Cascading Failures
+    status: partial
+    statement: >-
+      Each run has a hard token budget, sandbox output is capped, worker tasks
+      retry only transient failures, and issue dispatch pauses for the workspace
+      when the model account is spent.
+    evidence:
+      - path: packages/agent-runtime/scf_agent/budget.py
+      - path: packages/agent-runtime/tests/test_budget.py
+      - path: packages/agent-runtime/tests/sandbox/test_output_capping.py
+      - path: apps/worker/scf_worker/reliability.py
+        symbol: TransientError
+      - path: apps/worker/tests/test_reliability.py
+      - path: apps/worker/tests/test_pm_dispatch_pause.py
+    gap: >-
+      Spend caps at admission and during a run are not enforced, and there is no
+      circuit breaker that stops dispatch after repeated run failures.
+    tracked_by: ["#230"]
+
+  - id: ASI09
+    title: Human-Agent Trust Exploitation
+    status: partial
+    statement: >-
+      Machines propose and people decide, an agent can never resolve an approval,
+      a red-team scan that did not run is never shown as survived, and each
+      delivered change carries a signed attestation of what was checked.
+    evidence:
+      - path: docs/architecture/adr/0005-machines-propose-people-decide.md
+      - path: packages/approval-sdk/tests/test_authorizer.py
+        symbol: test_agent_and_system_never_resolve
+      - path: packages/workflow-engine/scf_workflow/red_team_gate.py
+        symbol: not_run_verdict
+      - path: apps/api/scf_api/services/attestation_service.py
+        symbol: AttestationService
+      - path: apps/api/tests/attest/test_attestation_service.py
+    gap: >-
+      Nothing measures whether reviewers approve what they are shown without
+      checking it; sampling delivered changes for a person's audit is not built.
+    tracked_by: ["#403"]
+
+  - id: ASI10
+    title: Rogue Agents
+    status: partial
+    statement: >-
+      Every run is recorded in a tamper-evident audit chain and a typed event
+      stream, runs a bounded budget, and can only change its own worktree.
+    evidence:
+      - path: apps/api/scf_api/observability/audit.py
+        symbol: verify_chain
+      - path: tests/security/matrix_checks.py
+        symbol: check_audit_tamper_evident
+      - path: docs/architecture/adr/0013-one-run-event-vocabulary.md
+      - path: apps/worker/tests/test_worker_run_events.py
+    gap: >-
+      No single action stops a running agent run and revokes its tokens, and no
+      monitor flags a run whose behaviour departs from its task.
+
+agent_baseline:
+  - id: DIS-01
+    title: Authoritative agent registry
+    status: partial
+    statement: >-
+      Each workspace records its agent roles and their configuration, and every
+      agent run has its own record.
+    evidence:
+      - path: packages/db/scf_db/models/role_config.py
+      - path: packages/db/tests/test_ao_config_role_config.py
+    gap: >-
+      There is no single registry giving each agent definition or deployment a
+      stable identifier; the A2A Agent Card that would publish one is not built.
+    tracked_by: ["#211"]
+
+  - id: DIS-02
+    title: Ownership and risk context
+    status: not_implemented
+    statement: >-
+      SCF classifies the risk of each change, not of each agent.
+    evidence:
+      - path: packages/risk-core/scf_risk/classifier.py
+        symbol: derive
+    gap: >-
+      Agents carry no recorded business purpose, accountable owners or risk class.
+
+  - id: DIS-03
+    title: Status and decision history
+    status: not_implemented
+    statement: >-
+      Decisions on runs and changes are recorded as approvals and audit entries.
+    evidence:
+      - path: apps/api/tests/test_approvals.py
+    gap: >-
+      There is no per-agent operating, approval or exception status with an
+      exception owner and expiry, and no history of approved agent versions.
+
+  - id: DIS-04
+    title: Authoritative component registry
+    status: partial
+    statement: >-
+      Marketplace skills, plugins and templates are listed with source, version
+      and signature, and MCP connections are recorded per workspace.
+    evidence:
+      - path: packages/db/scf_db/models/marketplace.py
+      - path: apps/api/tests/marketplace/test_marketplace_install.py
+      - path: packages/db/scf_db/models/connections.py
+    gap: >-
+      Models and instructions are not inventoried with owner and version beside
+      the other components.
+
+  - id: DIS-05
+    title: Agent composition mapping
+    status: partial
+    statement: >-
+      Each attested change records the model version, the tool calls and a hash of
+      the policy it ran under.
+    evidence:
+      - path: apps/api/scf_api/services/attestation_service.py
+        symbol: compute_policy_version_hash
+      - path: apps/api/tests/attest/test_attestation_service.py
+    gap: >-
+      Nothing finds the agents or runs affected when a component is found
+      vulnerable or compromised.
+
+  - id: DIS-06
+    title: Effective-access mapping
+    status: partial
+    statement: >-
+      The access a caller's token has is reported as the routes enforce it, and
+      each GitHub token issued for a run is audited with its repository and
+      permissions.
+    evidence:
+      - path: apps/api/tests/test_agent_token_f30_scope.py
+      - path: docs/self-hosting/security.md
+        symbol: GitHub App credentials per workspace
+      - path: apps/worker/tests/test_workspace_github_app.py
+    gap: >-
+      Access an agent gains through MCP connections and other components is not
+      mapped.
+
+  - id: DIS-07
+    title: Automated discovery and reconciliation
+    status: not_applicable
+    statement: >-
+      SCF records the agents and runs it operates itself.
+    evidence: []
+    reason: >-
+      SCF is one agent platform, not an inventory of an organisation's estate;
+      discovering agents that run elsewhere belongs to the operator's estate
+      tooling, which can read SCF's own records.
+
+  - id: CON-01
+    title: Admission enforcement
+    status: partial
+    statement: >-
+      Marketplace installs verify the package signature, a repository policy
+      limits which skill profiles may run, and a model configuration change can be
+      gated on a private regression suite.
+    evidence:
+      - path: packages/marketplace-sdk/tests/test_installer.py
+      - path: packages/policy-sdk/scf_policy/skill_profiles.py
+        symbol: enforce_skill_profile_allowed
+      - path: apps/api/tests/test_policy_skill_profile_enforcement.py
+      - path: packages/evaluation/tests/sweval/test_self_eval_gate.py
+    gap: >-
+      The self-eval gate is off by default and no-ops without an injected runner,
+      and models and MCP servers can be configured without validation evidence.
+
+  - id: CON-02
+    title: Toxic capability combinations
+    status: partial
+    statement: >-
+      By design no agent tool writes outside the run's worktree and the container
+      tiers have no network, which removes the exfiltration leg of the combination
+      for agent tools.
+    evidence:
+      - path: docs/architecture/adr/0014-untrusted-content-cannot-drive-privileged-tools.md
+      - path: packages/agent-runtime/tests/test_tool_belt.py
+        symbol: test_there_is_no_push_or_pr_tool
+      - path: packages/agent-runtime/tests/sandbox/test_container_integration.py
+    gap: >-
+      Combinations are fixed by design, not modelled, so emergent ones are not
+      detected; the default worktree tier has the worker's network.
+    tracked_by: ["#184"]
+
+  - id: CON-03
+    title: Isolated and confined execution
+    status: partial
+    statement: >-
+      Container-backed tiers run agent commands with dropped capabilities, a
+      non-root user, a read-only root, no network, process, memory and scratch
+      limits and an environment free of the worker's secrets.
+    evidence:
+      - path: packages/agent-runtime/scf_agent/sandbox/container.py
+        symbol: _build_create_kwargs
+      - path: packages/agent-runtime/tests/sandbox/test_container_provider.py
+      - path: packages/agent-runtime/tests/sandbox/test_f19_suite_parametrized.py
+      - path: packages/agent-runtime/tests/sandbox/test_reaper.py
+    gap: >-
+      The default tier is worktree, which is no boundary, and containment has not
+      been tested for any tier; there are no published isolation levels yet.
+    tracked_by: ["#184", "#185", "#190"]
+
+  - id: CON-04
+    title: Use-case-scoped capability profiles
+    status: partial
+    statement: >-
+      Repository policy names the skill profiles an agent may run with and the
+      actions each role may take.
+    evidence:
+      - path: packages/policy-sdk/scf_policy/skill_profiles.py
+        symbol: allowed_skill_profiles
+      - path: packages/policy-sdk/tests/test_policy_skill_profiles.py
+    gap: >-
+      Runtime scope (filesystem, network, credentials, compute and duration) comes
+      from worker settings, not from versioned, centrally assigned profiles.
+
+  - id: AUT-01
+    title: Distinct identity and action attribution
+    status: partial
+    statement: >-
+      Each agent commit names the agent and model, each run has its own token and
+      record, and consequential actions write audit entries naming the workspace
+      and run.
+    evidence:
+      - path: packages/agent-runtime/tests/test_tool_belt.py
+        symbol: test_every_commit_names_the_agent_and_model_once
+      - path: apps/api/tests/test_run_token.py
+      - path: apps/api/scf_api/observability/audit.py
+        symbol: AuditEntry
+    gap: >-
+      A run started from a tracker label does not verify that the labeller may
+      change the repository.
+    tracked_by: ["#391"]
+
+  - id: AUT-02
+    title: Purpose and task-bound authority
+    status: partial
+    statement: >-
+      Repository policy decides each action per role and repository, and a run's
+      token reaches only its own run.
+    evidence:
+      - path: tests/security/matrix_checks.py
+        symbol: check_policy_default_deny
+      - path: apps/api/tests/test_run_token.py
+    gap: >-
+      Authority is not bound to the task's allowed paths, data scope or a validity
+      period beyond the run's lifetime.
+    tracked_by: ["#396"]
+
+  - id: AUT-03
+    title: Delegation attenuation
+    status: partial
+    statement: >-
+      An agent's token never exceeds its owner's scopes or the agent-runner role,
+      and sub-agents get only their role's tools.
+    evidence:
+      - path: apps/api/tests/test_agent_token_f30_scope.py
+        symbol: test_role_grant_never_joins_an_agents_cap
+      - path: packages/multi-agent-coordinator/tests/test_role_scoping.py
+    gap: >-
+      Delegation hops are not recorded as a chain with the originating context.
+
+  - id: AUT-04
+    title: Just-in-time credentialing
+    status: partial
+    statement: >-
+      Each run step mints its own GitHub installation token for one repository and
+      that step's permissions, and container tiers start agent commands from an
+      environment without tokens.
+    evidence:
+      - path: docs/self-hosting/security.md
+        symbol: GitHub App credentials per workspace
+      - path: apps/worker/tests/test_workspace_github_app.py
+      - path: packages/agent-runtime/tests/sandbox/test_f19_suite_parametrized.py
+        symbol: test_env_carries_no_secrets_across_runtimes
+    gap: >-
+      On the default worktree tier agent commands can read the worker's
+      environment, so credentials are not kept out of agent-accessible state.
+    tracked_by: ["#184"]
+
+  - id: AUT-05
+    title: Independent approval
+    status: implemented
+    statement: >-
+      An out-of-policy tool call is paused, never run, until an administrator who
+      is not the agent approves that exact action.
+    evidence:
+      - path: packages/approval-sdk/scf_approval/providers/policy_override.py
+        symbol: action_fingerprint
+      - path: packages/approval-sdk/scf_approval/authorizer.py
+        symbol: _check_self_approval
+      - path: packages/approval-sdk/tests/test_authorizer.py
+        symbol: test_agent_and_system_never_resolve
+      - path: apps/api/tests/test_approvals.py
+        symbol: test_policy_override_approve_mints_consumable_grant
+      - path: tests/security/matrix_checks.py
+        symbol: check_agent_policy_gate
+
+  - id: AUT-06
+    title: Fail-closed authorization and circuit breaking
+    status: partial
+    statement: >-
+      Production paths fail closed: policy is default-deny, unsigned webhooks are
+      refused, a missing sandbox tier is an error, and a gate that cannot verify a
+      change pauses the run.
+    evidence:
+      - path: docs/architecture/adr/0007-production-paths-fail-closed.md
+      - path: tests/security/matrix_checks.py
+        symbol: check_webhook_signature_fail_closed
+      - path: packages/agent-runtime/tests/sandbox/test_no_silent_downgrade.py
+      - path: apps/worker/tests/test_supply_chain_checks.py
+        symbol: test_a_worker_without_bandit_pauses_for_a_person
+    gap: >-
+      A run started from a tracker label proceeds without verifying the
+      labeller's permission on the repository.
+    tracked_by: ["#391"]
+
+  - id: AUT-07
+    title: Step-up verification
+    status: not_implemented
+    statement: >-
+      SCF does not ask the initiating person to re-verify before a risky action.
+    evidence: []
+    gap: >-
+      Risky actions go to an approver; the initiating person is never asked for
+      re-authentication or renewed consent.
+
+  - id: AUT-08
+    title: Just-in-time authority elevation
+    status: implemented
+    statement: >-
+      An approved policy override mints a single-use, short-lived grant bound to
+      the exact action and run, recorded with the agent's rationale and the
+      approver.
+    evidence:
+      - path: packages/approval-sdk/scf_approval/providers/policy_override.py
+        symbol: DEFAULT_GRANT_TTL
+      - path: packages/approval-sdk/tests/test_override_grant.py
+        symbol: test_grant_single_use
+      - path: apps/api/tests/test_approvals.py
+        symbol: test_policy_override_approve_mints_consumable_grant
+
+  - id: AUT-09
+    title: Proof-of-possession credential binding
+    status: not_implemented
+    statement: >-
+      SCF's API keys, agent tokens and run tokens are bearer tokens.
+    evidence: []
+    gap: >-
+      No token is bound to its holder, so a copied token can be used until it
+      expires or is revoked.
+
+  - id: OBS-01
+    title: Agent-native telemetry
+    status: partial
+    statement: >-
+      Runs emit typed events and GenAI spans naming the model and tool calls, and
+      policy decisions are recorded.
+    evidence:
+      - path: apps/worker/scf_worker/observability/genai.py
+      - path: apps/worker/tests/test_agent_genai_spans.py
+      - path: apps/api/tests/test_policy_audit_sink_db.py
+      - path: apps/worker/tests/test_worker_run_events.py
+    gap: >-
+      Events do not carry the run's effective runtime composition, and model calls
+      of separate-unit and multi-agent runs are not all recorded.
+    tracked_by: ["#472"]
+
+  - id: OBS-02
+    title: End-to-end correlation
+    status: partial
+    statement: >-
+      A run's identifier links its events, spans, MCP audit entries and trace, and
+      its commits name the agent.
+    evidence:
+      - path: apps/api/scf_api/observability/trace.py
+        symbol: RunTraceAssembler
+      - path: apps/api/tests/test_obs_trace.py
+      - path: apps/api/tests/test_obs_mcp_audit_bridge.py
+    gap: >-
+      Correlation into external MCP servers and target systems depends on what
+      those systems log.
+
+  - id: OBS-03
+    title: Behaviour and drift monitoring
+    status: not_implemented
+    statement: >-
+      Budgets cap token use per run, but no baseline of normal behaviour exists.
+    evidence: []
+    gap: >-
+      Nothing compares a run's data access, tool use or consumption with an
+      established baseline.
+
+  - id: OBS-04
+    title: Unintended action detection
+    status: partial
+    statement: >-
+      A change that commits a credential, or that SAST flags, fails its gate
+      before review, and an independent review reads every change.
+    evidence:
+      - path: packages/policy-sdk/scf_policy/secret_gate.py
+      - path: packages/policy-sdk/tests/test_secret_gate.py
+      - path: apps/worker/tests/test_review.py
+    gap: >-
+      Detection covers the delivered change, not actions during the run; sampling
+      delivered changes for a person's audit is not built.
+    tracked_by: ["#403"]
+
+  - id: OBS-05
+    title: Intent-to-outcome evidence
+    status: partial
+    statement: >-
+      An attested changeset links the spec, criteria, policy, approvals, checks and
+      commits of a delivered change.
+    evidence:
+      - path: apps/api/scf_api/services/attestation_service.py
+        symbol: AttestationService
+      - path: apps/api/tests/attest/test_attestation_service.py
+      - path: docs/trust-layer.md
+        symbol: Attested Changesets
+    gap: >-
+      What happened after delivery (deployment, incidents) is not yet linked to
+      the change as an outcome verdict.
+    tracked_by: ["#228", "#483"]
+
+  - id: OBS-06
+    title: Evidence integrity, completeness and protection
+    status: partial
+    statement: >-
+      The audit log is a hash chain that Postgres refuses to update or delete,
+      and secrets are redacted from audit, traces and MCP snapshots.
+    evidence:
+      - path: apps/api/scf_api/observability/audit.py
+        symbol: verify_chain
+      - path: packages/db/tests/audit/test_audit_pg.py
+      - path: tests/security/matrix_checks.py
+        symbol: check_redaction_sinks
+      - path: apps/api/tests/test_obs_redaction.py
+    gap: >-
+      There is no defined retention, deletion or legal-hold handling for agentic
+      evidence.
+
+  - id: VAL-01
+    title: Agent-specific security testing
+    status: partial
+    statement: >-
+      On the Temporal spine a heterogeneous adversary attacks each candidate change
+      and blocks it on an executed failing test, and a run without an adversary
+      stops for a person.
+    evidence:
+      - path: packages/multi-agent-coordinator/scf_coordinator/red_team.py
+        symbol: run_red_team
+      - path: packages/multi-agent-coordinator/tests/test_red_team.py
+      - path: docs/trust-layer.md
+        symbol: Red-Team Gate
+    gap: >-
+      There is no adversarial scenario suite per agent configuration with failure
+      thresholds, and the sandbox escape suite is not built.
+    tracked_by: ["#185"]
+
+  - id: VAL-02
+    title: First-party agentic components testing
+    status: partial
+    statement: >-
+      SCF's own components are tested on every change, including the security
+      enforcement matrix, SAST, dependency audit and secret scan.
+    evidence:
+      - path: tests/security/test_enforcement_matrix.py
+      - path: security/enforcement-matrix.yaml
+    gap: >-
+      Abuse-scenario testing of the sandbox tiers and the human penetration test
+      are outstanding.
+    tracked_by: ["#185", "#190"]
+
+  - id: VAL-03
+    title: Agent-generated artifact testing
+    status: partial
+    statement: >-
+      An agent's change runs the repository's declared checks, the secret, SAST
+      and dependency gates and an independent review before a pull request.
+    evidence:
+      - path: apps/worker/scf_worker/diff_gates.py
+      - path: apps/worker/tests/test_supply_chain_checks.py
+      - path: apps/worker/tests/test_temporal_run_checks.py
+    gap: >-
+      SAST reads Python only and is absent from the production worker image,
+      licensing is not checked, and criteria are not yet proven red then green.
+    tracked_by: ["#311", "#384"]
+
+  - id: VAL-04
+    title: Agent outcome validation
+    status: partial
+    statement: >-
+      A person approves each change before merge, and the merge guard checks the
+      head commit's checks first.
+    evidence:
+      - path: apps/worker/tests/test_temporal_merge_guard.py
+      - path: packages/approval-sdk/tests/test_authorizer.py
+        symbol: test_pr_review_rules_enforced
+    gap: >-
+      Outcomes after delivery are not validated, and there is no health-gated
+      rollout that aborts on a bad outcome.
+    tracked_by: ["#228", "#226"]
+
+  - id: RES-01
+    title: Immediate stop and authority revocation
+    status: partial
+    statement: >-
+      Dispatch can be paused for a workspace, run tokens can be revoked, and
+      clearing a workspace's GitHub credentials stops its runs fetching and
+      delivering.
+    evidence:
+      - path: apps/worker/tests/test_pm_dispatch_pause.py
+      - path: apps/api/scf_api/auth/run_token.py
+        symbol: revoke_run_token
+      - path: apps/api/tests/test_github_app_credentials_api.py
+    gap: >-
+      No single action halts runs in flight and revokes every credential and grant
+      they hold.
+
+  - id: RES-02
+    title: Version and component quarantine
+    status: partial
+    statement: >-
+      A yanked marketplace workflow template is refused at install.
+    evidence:
+      - path: apps/api/tests/marketplace/test_workflow_template_policy.py
+        symbol: test_yanked_verified_install_refused
+    gap: >-
+      A yanked skill still installs with a warning, and models, MCP servers and
+      agent versions cannot be blocked from use.
+
+  - id: RES-03
+    title: Impact scoping and evidence preservation
+    status: partial
+    statement: >-
+      Audit entries, run recordings and attestations are kept append-only for
+      every run.
+    evidence:
+      - path: packages/db/tests/audit/test_audit_chain.py
+      - path: packages/db/scf_db/models/run_recording.py
+    gap: >-
+      Nothing lists the runs, changes or repositories affected by a given agent
+      version or component.
+
+  - id: RES-04
+    title: Safe failure and non-agent fallback
+    status: partial
+    statement: >-
+      Unverified actions are denied or paused for a person, and the code host's
+      normal human workflow is unaffected when SCF stops.
+    evidence:
+      - path: docs/architecture/adr/0007-production-paths-fail-closed.md
+      - path: tests/security/matrix_checks.py
+        symbol: check_policy_default_deny
+    gap: >-
+      There is no documented non-agent fallback procedure for workflows that come
+      to depend on SCF.
+
+  - id: RES-05
+    title: Agentic component rug-pull protection
+    status: partial
+    statement: >-
+      Marketplace package versions are verified against their signed manifest
+      hash, and a change cannot relax the policy that gates it.
+    evidence:
+      - path: packages/marketplace-sdk/tests/test_verifier.py
+      - path: apps/worker/tests/test_supply_chain_checks.py
+        symbol: test_a_change_cannot_allow_its_own_secret
+    gap: >-
+      Changes to an MCP server's tool definitions or a model behind a provider are
+      not detected or blocked.

@@ -51,13 +51,21 @@ class UsageMeter:
         if usage.kind not in COST_KINDS:
             raise ValueError(f"unknown cost kind {usage.kind!r} (allowed: {sorted(COST_KINDS)})")
 
-        price = self._price_book.resolve(
-            workspace_id=usage.workspace_id,
-            provider=usage.provider,
-            model=usage.model,
-            kind=usage.kind,
-            at=usage.occurred_at,
-        )
+        try:
+            price = self._price_book.resolve(
+                workspace_id=usage.workspace_id,
+                provider=usage.provider,
+                model=usage.model,
+                kind=usage.kind,
+                at=usage.occurred_at,
+            )
+        except Exception:
+            # The price book reads the ledger's database: the same outage, the same guard.
+            self._safe(lambda m: m.record_cost_emit_failure(reason="price_book"))
+            if self._strict:
+                raise
+            _log.exception("price lookup failed (non-strict; run continues)")
+            return CostRecord()
         cost = compute_cost(usage, price)
         price_id = price.id if price is not None else None
 

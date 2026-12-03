@@ -35,6 +35,11 @@ DEFERRED_TABLES = frozenset(
         "pm_connection",
         "pm_task_link",
         "pm_webhook_delivery",
+        # #386 dispatch queue (FK -> pm_connection) — created by
+        # 0059_pm_dispatch_queue.
+        "pm_dispatch_queue_entry",
+        # #393 dispatch pause — created by 0060_pm_dispatch_pause.
+        "pm_dispatch_pause",
         # F19 container-sandboxing — created by 0003_container_sandboxing.
         "sandbox_instance",
         # F20 MCP sync-and-index — created by 0004_mcp_sync_and_index.
@@ -85,7 +90,7 @@ DEFERRED_TABLES = frozenset(
         # Spec K station visits — created by 0045_workflow_lines.
         "workflow_station_visit",
         # #195 integration queue (FK -> risk_classification, which 0053 drops on
-        # downgrade) — created by 0059_integration_queue.
+        # downgrade) — created by 0062_integration_queue.
         "integration_queue_entry",
     }
 )

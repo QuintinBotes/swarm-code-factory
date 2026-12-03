@@ -13,6 +13,7 @@ from scf_agent.providers.anthropic_client import AnthropicModelClient
 from scf_agent.providers.base import (
     ModelClientError,
     ModelClientUnavailable,
+    ModelCreditExhausted,
     build_model_client,
 )
 from scf_agent.providers.bridge_client import LocalCliBridgeClient
@@ -40,6 +41,7 @@ __all__ = [
     "ModelClientConfig",
     "ModelClientError",
     "ModelClientUnavailable",
+    "ModelCreditExhausted",
     "ModelRouter",
     "OpenAIModelClient",
     "ProviderName",
