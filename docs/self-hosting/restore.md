@@ -44,12 +44,13 @@ existing objects before recreating them from the dump.
    ```
 
 3. **Restore the spec documents.** `restore.sh` copies `specs/` back onto the
-   `forge-specs` volume for you when the backup contains it — this step is a
-   check, not extra work. Confirm it reported a restore rather than
+   `forge-specs` volume for you when the backup contains it, through a one-off
+   `api` container, so it works before the application tier is up. This step is
+   a check, not extra work. Confirm it reported a restore rather than
    `No spec documents`:
 
    ```bash
-   docker compose -f deploy/docker-compose.yml exec -T api \
+   docker compose -f deploy/docker-compose.yml run --rm --no-deps -T api \
      sh -c 'ls "${FORGE_SPEC_ROOT:-/srv/forge/specs}"'
    ```
 
@@ -75,7 +76,7 @@ existing objects before recreating them from the dump.
    docker compose -f deploy/docker-compose.yml up -d
    ```
 
-5. **Apply any pending migrations.** If the backup predates the running image,
+6. **Apply any pending migrations.** If the backup predates the running image,
    the schema may need to move forward (this is also the seam between restore and
    [upgrade.md](upgrade.md)):
 
@@ -89,8 +90,8 @@ existing objects before recreating them from the dump.
 Do not declare success until every check below passes.
 
 ```bash
-# 1. API is healthy
-curl -fsS http://localhost:8000/health
+# 1. API is healthy (through the Caddy edge: the production stack publishes no API port)
+curl -fsS "https://$DOMAIN/api/health"
 
 # 2. Core tables have the expected row counts (compare to pre-backup notes)
 docker compose -f deploy/docker-compose.yml exec -T db \
@@ -110,7 +111,7 @@ docker compose -f deploy/docker-compose.yml exec -T minio sh -c \
 docker compose -f deploy/docker-compose.yml exec -T api \
   sh -c 'ls "${FORGE_SPEC_ROOT:-/srv/forge/specs}"'
 curl -fsS -H "Authorization: Bearer $KEY" \
-  http://localhost:8000/spec/specs/SPEC-1 | head -c 200
+  "https://$DOMAIN/api/spec/specs/SPEC-1" | head -c 200
 ```
 
 Then verify at the application layer:
