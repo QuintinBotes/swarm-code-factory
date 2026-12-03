@@ -39,6 +39,14 @@ seed_api_key() {
     | tail -n 1
 }
 
+# The same truthy spellings the API accepts for its boolean settings.
+is_true() {
+  case "$(printf '%s' "${1}" | tr '[:upper:]' '[:lower:]')" in
+    1 | true | yes | on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 print_urls() {
   local key
   key="$(seed_api_key)"
@@ -58,8 +66,21 @@ EOF
 
   # The stack is fully healthy without a model provider, and gives no other
   # hint that agent runs cannot work. Say so here rather than letting the first
-  # run fail with a 503 the reader has to go looking for.
-  if [ -z "${FORGE_MODEL_PROVIDER:-}" ]; then
+  # run fail with a 503 the reader has to go looking for. Mirrors the API's
+  # order: a configured local CLI bridge wins over the scripted fallback.
+  if [ -z "${FORGE_MODEL_PROVIDER:-}" ] && is_true "${FORGE_LOCAL_CLI_ENABLED:-}" \
+    && [ -n "${FORGE_CLI_BRIDGE_URL:-}" ] && [ -n "${FORGE_CLI_BRIDGE_TOKEN:-}" ]; then
+    cat <<EOF
+
+Agent runs use the local CLI bridge at ${FORGE_CLI_BRIDGE_URL}.
+EOF
+  elif [ -z "${FORGE_MODEL_PROVIDER:-}" ] && is_true "${FORGE_ALLOW_SCRIPTED_AGENT:-}"; then
+    cat <<EOF
+
+Agent runs use the offline scripted model (FORGE_ALLOW_SCRIPTED_AGENT): canned
+output, NO real work.
+EOF
+  elif [ -z "${FORGE_MODEL_PROVIDER:-}" ]; then
     if command -v claude >/dev/null 2>&1 || command -v codex >/dev/null 2>&1; then
       cat <<EOF
 

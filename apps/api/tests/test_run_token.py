@@ -677,7 +677,8 @@ def test_the_token_is_never_in_a_log_audit_entry_event_or_error(
     answers.append(client.get(f"{base}/inputs", headers=bearer(token)))
 
     assert [a.status_code for a in answers] == [204, 422, 204, 409, 401, 401, 401, 401]
-    secret = token.rsplit("_", 1)[1]
+    # scf_run_<run>_<workspace>_<secret>: the secret itself may hold "_" (token_urlsafe)
+    secret = token.removeprefix("scf_run_").split("_", 2)[2]
     written = [
         *(a.text for a in answers),
         *(f"{r.getMessage()} {r.exc_text or ''}" for r in caplog.records),

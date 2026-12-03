@@ -56,6 +56,9 @@ class PMDispatchConfig(BaseModel):
     repository: str | None = None
     allowed_senders: list[str] = Field(default_factory=list)
     max_active_runs: int = Field(default=2, ge=1, le=10)
+    #: An issue labelled ``<prefix><n>`` waits in the dispatch queue at priority
+    #: ``n`` (lower first); an issue without one waits behind every prioritised one.
+    priority_label_prefix: str = Field(default="priority:", min_length=1, max_length=50)
     # Spec M (M2): the one tracker status SCF may set on its own — the SCF
     # status *category* mapped through the connection's status map when a run
     # opens a pull request; ``None`` means SCF never transitions the issue.
@@ -138,6 +141,29 @@ class PMLinkResponse(BaseModel):
     sync_state: PMSyncState
     last_synced_at: datetime | None = None
     conflict_detail: dict | None = None
+
+
+class PMQueueEntryResponse(BaseModel):
+    """One labelled issue waiting for a dispatch slot, with why it waits."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    external_id: str
+    priority: int | None = None
+    labelled_at: datetime
+    delivery_id: str
+    reason: str
+
+
+class PMDispatchState(BaseModel):
+    """Whether issue dispatch runs for the workspace, and who or what paused it (#393)."""
+
+    paused: bool
+    reason: str | None = None
+    paused_by: str | None = None
+    paused_at: datetime | None = None
+    run_id: uuid.UUID | None = None
 
 
 class ResolveConflictRequest(BaseModel):

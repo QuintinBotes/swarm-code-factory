@@ -1,0 +1,5 @@
+# Temporal server dynamic config for the compose stack (#377). The server image
+# needs a file; SCF needs nothing beyond the defaults.
+limit.maxIDLength:
+  - value: 255
+    constraints: {}
