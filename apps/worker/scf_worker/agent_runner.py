@@ -48,6 +48,7 @@ from scf_agent.providers import (
     ModelClientConfig,
     ModelClientError,
     ModelClientUnavailable,
+    ModelCreditExhausted,
     build_model_client,
 )
 from scf_agent.replay import RecordingModelClient, RecordingToolRegistry, RunCassette
@@ -705,7 +706,10 @@ def _escalate_unproven_work(objective: AgentObjective, result: AgentRunResult) -
 def failure_result(
     run_id: uuid.UUID, task_id: uuid.UUID | None, exc: BaseException
 ) -> AgentRunResult:
-    """The result a failure leaves: Celery's soft time limit escalates, anything else fails."""
+    """The result a failure leaves: Celery's soft time limit escalates, anything else fails.
+
+    A provider that refuses for want of credit leaves ``model_credit_exhausted`` (#393).
+    """
     from celery.exceptions import SoftTimeLimitExceeded
 
     if isinstance(exc, SoftTimeLimitExceeded):
@@ -715,9 +719,10 @@ def failure_result(
             status=RunStatus.ESCALATED,
             error="soft_time_limit_exceeded",
         )
-    return AgentRunResult(
-        run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=type(exc).__name__
+    error = (
+        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else type(exc).__name__
     )
+    return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
 
 
 @contextmanager
@@ -856,7 +861,7 @@ def _maybe_tracker_writeback(
     if not isinstance(tracker, dict) or not tracker.get("connection_id"):
         return
     try:
-        from scf_worker.tasks.pm_dispatch import post_run_writeback
+        from scf_worker.tasks.pm_dispatch import free_slot, pause_dispatch, post_run_writeback
 
         factory = session_factory or create_session_factory()
         service = connections
@@ -864,7 +869,10 @@ def _maybe_tracker_writeback(
             from scf_worker.tasks.pm_dispatch import _connection_service
 
             service = _connection_service(factory)
-        post_run_writeback(
+        if result.error == ModelCreditExhausted.reason:
+            # The account is spent: stop starting issues before this one frees its slot.
+            pause_dispatch(factory, workspace_id, run_id=run_id)
+        outcome = post_run_writeback(
             factory,
             run_id=run_id,
             workspace_id=workspace_id,
@@ -872,6 +880,10 @@ def _maybe_tracker_writeback(
             tracker=tracker,
             connections=service,
         )
+        # The run's slot is free: start the connection's next queued issue (#386),
+        # once per run (a redelivered outcome finds its write-back recorded).
+        if outcome != "already_recorded":
+            free_slot(factory, tracker, service)
     except Exception:
         logger.exception("tracker write-back seam failed for run %s (non-fatal)", run_id)
 
