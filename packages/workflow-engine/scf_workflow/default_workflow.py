@@ -101,6 +101,16 @@ transitions:
     to: merged
     when: [review_approved_by_human, ci_status_green, spec_validated]
 
+  - from: awaiting_review
+    to: executing
+    when: changes_requested
+    condition: revision_budget_remaining
+
+  - from: awaiting_review
+    to: needs_human_input
+    when: changes_requested
+    condition: revision_budget_exhausted
+
   - from: merged
     to: closed
     action: close_task
