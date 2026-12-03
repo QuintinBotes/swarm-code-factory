@@ -21,12 +21,14 @@ from scf_api.db import get_db
 from scf_api.main import create_app
 from scf_api.routers.spec import get_spec_engine
 from scf_db.base import Base
-from scf_db.models import Workspace
+from scf_db.models import Project, Workspace
 from scf_spec import FileSpecEngine, spec_id_for_key
 
 #: Mirrors ``conftest.py``'s deterministic test workspace (tests mirror rather
 #: than cross-import conftest constants, per repo convention).
 _TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+#: A project of the test workspace: a constitution must name one of its own (#337).
+_PROJECT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c3")
 
 
 @pytest.fixture
@@ -45,6 +47,8 @@ def client(tmp_path: Path, authenticate_app: Callable[..., FastAPI]) -> Iterator
     db_factory = sessionmaker(bind=db_engine, expire_on_commit=False, class_=Session)
     with db_factory() as session:
         session.add(Workspace(id=_TEST_WORKSPACE_ID, name="Acme", slug="acme"))
+        session.flush()
+        session.add(Project(id=_PROJECT_ID, workspace_id=_TEST_WORKSPACE_ID, name="P", key="P"))
         session.commit()
 
     def _override_db() -> Iterator[Session]:
@@ -60,11 +64,18 @@ def client(tmp_path: Path, authenticate_app: Callable[..., FastAPI]) -> Iterator
         yield c
 
 
+def _epic(client: TestClient) -> str:
+    """An epic on the caller's board: a spec must name one of its own (PT-13, #337)."""
+    resp = client.post("/board/epics", json={"title": "Search"})
+    assert resp.status_code == 201, resp.text
+    return str(resp.json()["id"])
+
+
 def _create_spec(client: TestClient) -> dict:
     resp = client.post(
         "/spec/specs",
         json={
-            "epic_id": str(uuid.uuid4()),
+            "epic_id": _epic(client),
             "name": "Customer search",
             "requirements": [{"id": "R1", "text": "Search customers by name"}],
         },
@@ -74,7 +85,7 @@ def _create_spec(client: TestClient) -> dict:
 
 
 def test_constitution_init(client: TestClient) -> None:
-    resp = client.post("/spec/constitution", json={"project_id": str(uuid.uuid4())})
+    resp = client.post("/spec/constitution", json={"project_id": str(_PROJECT_ID)})
     assert resp.status_code == 201, resp.text
     assert resp.json()["principles"]
 
@@ -106,7 +117,7 @@ def test_read_missing_constitution_is_404(client: TestClient) -> None:
 
 
 def test_read_constitution_after_init(client: TestClient) -> None:
-    project_id = uuid.uuid4()
+    project_id = _PROJECT_ID
     init = client.post("/spec/constitution", json={"project_id": str(project_id)})
     assert init.status_code == 201, init.text
 

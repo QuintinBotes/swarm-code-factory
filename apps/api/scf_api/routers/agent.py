@@ -410,9 +410,7 @@ def get_tracker_adapter_factory() -> Callable[[Any], Any]:
     def _factory(connection: Any) -> Any:
         from scf_api.routers.pm import get_pm_service
 
-        return get_pm_service().get_adapter_for_project(
-            connection.workspace_id, connection.project_id, connection.provider.value
-        )
+        return get_pm_service().adapter_for(connection)
 
     return _factory
 
