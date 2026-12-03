@@ -92,7 +92,7 @@ def obs_freshness_seconds() -> float:
 
 def outcome_sweep_seconds() -> float:
     """Beat cadence for the change-verdict sweep (default hourly)."""
-    return float(os.environ.get("SCF_OUTCOME_SWEEP_INTERVAL_SECONDS", "3600"))
+    return float(os.environ.get("FORGE_OUTCOME_SWEEP_INTERVAL_SECONDS", "3600"))
 
 
 def audit_verify_seconds() -> float:
