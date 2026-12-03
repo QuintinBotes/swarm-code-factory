@@ -276,9 +276,7 @@ def maybe_dispatch(
         )
         task_id = link.forge_task_id if link is not None else None
 
-    adapter = connections.get_adapter_for_project(
-        connection.workspace_id, connection.project_id, connection.provider.value
-    )
+    adapter = connections.adapter_for(connection)
     external = asyncio.run(adapter.fetch_external(delivery.external_id))
     objective, server_context = build_tracker_objective(
         external,
@@ -711,9 +709,7 @@ def _post_writeback(
         if connection.sync_direction == PMSyncDirection.INBOUND_ONLY:
             record({"status": "skipped", "reason": "inbound_only"})
             return "skipped"
-        adapter: Any = connections.get_adapter_for_project(
-            connection.workspace_id, connection.project_id, connection.provider.value
-        )
+        adapter: Any = connections.adapter_for(connection)
         comment = getattr(adapter, "comment_external", None)
         if comment is None:
             record({"status": "unsupported"})
