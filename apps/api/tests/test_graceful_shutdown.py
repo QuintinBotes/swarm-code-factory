@@ -156,3 +156,26 @@ def test_lifespan_refuses_the_test_only_reranker_at_startup(
     finally:
         get_settings.cache_clear()
         knowledge_router.get_configured_embedder.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("environment", "backend", "warned"),
+    [
+        ("production", "postgres_fsm", True),
+        ("production", "temporal", False),
+        ("development", "postgres_fsm", False),
+    ],
+)
+def test_startup_says_when_repository_runs_are_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    environment: str,
+    backend: str,
+    warned: bool,
+) -> None:
+    """#377: a stack without the durable engine (the single-user compose file) says
+    at startup that it cannot change repositories."""
+    monkeypatch.setenv("WORKFLOW_ENGINE_BACKEND", backend)
+    with caplog.at_level("WARNING", logger=shutdown_mod.__name__):
+        assert shutdown_mod.warn_if_repository_runs_are_refused(environment) is warned
+    assert ("cannot change repositories" in caplog.text) is warned
