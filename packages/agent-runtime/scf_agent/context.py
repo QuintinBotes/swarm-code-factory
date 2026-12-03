@@ -14,7 +14,21 @@ from typing import Any
 
 from scf_contracts import AgentObjective, SkillProfile
 
-__all__ = ["build_system_prompt", "skill_profile_directives"]
+__all__ = ["CRITERION_PROOF_INSTRUCTIONS", "build_system_prompt", "skill_profile_directives"]
+
+#: How the builder maps each acceptance criterion to its proof (#384).
+CRITERION_PROOF_INSTRUCTIONS = (
+    "# Proving the acceptance criteria\n"
+    "SCF proves each acceptance criterion itself before a person sees the change. Pass "
+    "'criterion_proof' to 'finish': an object mapping each criterion id to "
+    '{"kind": ..., "tests": [...]}. Kinds: "change" (the default; each test must fail '
+    'before your change and pass after it), "keep" (behaviour that must still hold; '
+    'each test must pass before and after), "check" (name a declared policy command '
+    'that proves it as "check") and "person" (only a person can satisfy it). A test is '
+    "one repository-relative test file path or node id, at most 10 per criterion. Write "
+    "the tests first and commit them with the change. A criterion without such proof is "
+    "unproven and the change comes back to you."
+)
 
 
 def skill_profile_directives(profile: SkillProfile) -> list[str]:
@@ -231,6 +245,14 @@ def build_system_prompt(
         parts.append("\n".join(skill_profile_directives(objective.skill_profile)))
     if criteria_rendered and untrusted_source is None:
         parts.append("# Acceptance criteria\n" + criteria_rendered)
+    if criteria_rendered:
+        parts.append(CRITERION_PROOF_INSTRUCTIONS)
+        tests_command = context.get("tests_command")
+        if isinstance(tests_command, str) and tests_command:
+            parts.append(
+                f"Each mapped test runs alone as `{tests_command} <test>`: write every "
+                "test id in the form that command accepts."
+            )
     if objective.allowed_actions:
         parts.append("Allowed actions: " + ", ".join(objective.allowed_actions))
     if objective.restricted_actions:

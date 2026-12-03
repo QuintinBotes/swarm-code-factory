@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+import yaml
 from sqlalchemy.orm import Session
 
 from scf_agent import AgentRunner
@@ -80,6 +81,7 @@ from scf_worker.observability import process_usage_meter
 from scf_worker.observability.cost import MeteredModelClient, RunCostScope
 from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
 from scf_worker.reliability import ScfTask
+from scf_worker.review_rules import default_branch_policy
 from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
@@ -95,6 +97,7 @@ __all__ = [
     "prepare_run",
     "run_agent_task",
     "run_objective",
+    "with_tests_command",
 ]
 
 logger = logging.getLogger("forge.agent_runner")
@@ -572,12 +575,32 @@ def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | N
     run = PreparedRun(parsed, run_id, workspace_id, persisted_row, events)
     with _closed_out_on_failure(run):
         try:
-            run.objective = resolve_run_repository(parsed)
+            run.objective = with_tests_command(resolve_run_repository(parsed))
         except RepositoryUnavailable as exc:
             return run, AgentRunResult(
                 run_id=run_id, task_id=parsed.task_id, status=RunStatus.FAILED, error=str(exc)
             )
     return run, None
+
+
+def with_tests_command(objective: AgentObjective) -> AgentObjective:
+    """``objective`` with its repository's ``tests_command`` in context (#384).
+
+    The builder maps each criterion to test ids the gate appends to that command, so
+    it needs the command to write ids in the form it accepts. Unchanged without
+    criteria, a resolved repository or a declared command.
+    """
+    repo_path = objective.context.get("repo_path")
+    if not objective.acceptance_criteria or not repo_path:
+        return objective
+    try:
+        policy = default_branch_policy(Path(str(repo_path)))
+    except (ValueError, yaml.YAMLError):
+        return objective  # the gate pauses on an unreadable policy; nothing to tell
+    if policy is None or not policy.tests_command:
+        return objective
+    context = {**objective.context, "tests_command": policy.tests_command}
+    return objective.model_copy(update={"context": context})
 
 
 def execute_run(

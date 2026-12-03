@@ -35,10 +35,12 @@ from scf_spec.dashboard import (
     compute_spec_rollup,
     detect_gaps,
     summarize_project,
+    verdicts_from_proofs,
     verdicts_from_report,
 )
 from scf_spec.dashboard_schemas import (
     CellStatus,
+    CriterionProof,
     CriterionVerdict,
     EvidenceIndex,
     GapKind,
@@ -106,6 +108,7 @@ __all__ = [
     "IMPLEMENTABLE_STATUSES",
     "CellStatus",
     "ChecklistItem",
+    "CriterionProof",
     "CriterionStyle",
     "CriterionVerdict",
     "DashboardService",
@@ -168,5 +171,6 @@ __all__ = [
     "task_id_for",
     "task_key",
     "test_ref_for",
+    "verdicts_from_proofs",
     "verdicts_from_report",
 ]

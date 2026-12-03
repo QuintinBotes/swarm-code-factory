@@ -93,7 +93,15 @@ REPO = "acme/app"
 TASK_QUEUE = "scf-253-end-to-end"
 TOKEN = "ghs_" + "t" * 36
 #: The repository's one declared check passes only on the agent's commit.
-POLICY = 'repo_id: app\ncommands:\n  tests: "test -f health.py"\n'
+POLICY = 'repo_id: app\ntests_command: "sh"\ncommands:\n  tests: "test -f health.py"\n'
+#: The builder's proof for the issue's one criterion (#384): its test fails before, passes after.
+PROOF = {"AC-1": {"tests": ["tests/health_ok.sh"]}}
+
+
+def _proving_finish(output: str) -> Any:
+    finish = finish_response(output, confidence=0.9)
+    finish.tool_calls[0].arguments["criterion_proof"] = PROOF
+    return finish
 
 
 @pytest.fixture
@@ -183,10 +191,14 @@ def committing_agent(monkeypatch: pytest.MonkeyPatch) -> None:
                     "write_file",
                     {"path": "health.py", "content": "def health():\n    return 'ok'\n"},
                 ),
+                tool_response(
+                    "write_file",
+                    {"path": "tests/health_ok.sh", "content": "grep -q ok health.py\n"},
+                ),
                 tool_response("git_commit", {"message": "Add a health endpoint"}),
-                finish_response("Added health()", confidence=0.9),
+                _proving_finish("Added health()"),
             ],
-            default=finish_response("Done", confidence=0.9),
+            default=_proving_finish("Done"),
         )
 
     monkeypatch.setattr(agent_runner_module, "_scripted_client", scripted)
