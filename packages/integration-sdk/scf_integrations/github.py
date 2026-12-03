@@ -906,6 +906,35 @@ class GitHubClient:
             approvals.append(int(reviews.get("required_approving_review_count") or 0))
         return sorted({c for c in checks if isinstance(c, str)}), max(approvals, default=0)
 
+    def get_pr(self, repo: str, number: int) -> PullRequest:
+        """One pull request (``GET .../pulls/{n}``)."""
+        return self._parse_pr(repo, self.get_pull_request(repo, number))
+
+    def mark_pr_ready(self, repo: str, number: int) -> None:
+        """Mark a draft pull request ready for review; one already ready is left alone.
+
+        GitHub offers this through GraphQL only, at ``/graphql`` beside the REST root
+        (``/api/graphql`` on Enterprise Server, whose REST root is ``/api/v3``).
+        """
+        data = self.get_pull_request(repo, number)
+        if not data.get("draft"):
+            return
+        root = str(self._client.base_url).rstrip("/").removesuffix("/v3")
+        resp = self._request(
+            "POST",
+            f"{root}/graphql",
+            json={
+                "query": "mutation($id: ID!) { markPullRequestReadyForReview("
+                "input: {pullRequestId: $id}) { pullRequest { isDraft } } }",
+                "variables": {"id": data["node_id"]},
+            },
+            action="mark_pr_ready",
+            repo=self.owner_repo(repo),
+        )
+        self._raise_for_status(resp)
+        if errors := resp.json().get("errors"):
+            raise GitHubError(str(errors[0].get("message") or errors)[:500])
+
     def close_pr(self, pr: PullRequest) -> PullRequest:
         """Close a PR (``PATCH .../pulls/{n}`` with ``state=closed``)."""
         r = self.owner_repo(pr.repo)
