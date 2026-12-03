@@ -136,6 +136,20 @@ def test_ledger_failure_raises_in_strict_mode(price_book, metrics) -> None:
     assert metrics.counter_value("forge_cost_emit_failures_total", reason="ledger") == 1
 
 
+class _ExplodingPriceBook(InMemoryPriceBook):
+    def resolve(self, **kwargs):
+        raise RuntimeError("db down")
+
+
+def test_price_book_failure_is_counted_and_never_raises(ledger, metrics) -> None:
+    """#467: the price book reads the ledger's database; its outage is guarded the same way."""
+    meter = UsageMeter(ledger=ledger, price_book=_ExplodingPriceBook([]), metrics=metrics)
+    record = meter.record(_usage())
+    assert record.cost_event_id is None
+    assert ledger.rows() == []
+    assert metrics.counter_value("forge_cost_emit_failures_total", reason="price_book") == 1
+
+
 def test_unknown_kind_rejected(meter) -> None:
     bad = _usage().model_copy(update={"kind": "video"})
     with pytest.raises(ValueError, match="unknown cost kind"):
