@@ -372,7 +372,11 @@ def test_poll_records_trigger_labels_nothing_answered_and_starts_no_run(
     conn_id = _connection(
         factory,
         connections,
-        dispatch={"enabled": True, "label": "forge:run", "allowed_senders": ["octocat"]},
+        dispatch={
+            "enabled": True,
+            "label": "forge:run",
+            "allowed_senders": ["0b5c7e3a-1f2d-4c6b-9a8e-123456789abc"],
+        },
     )
     _delivery(factory, conn_id, external_id="delivered", hint={"label": "forge:run"})
     with factory() as session:
