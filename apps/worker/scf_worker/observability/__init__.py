@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from scf_worker.observability.init import (
     build_usage_meter,
+    process_usage_meter,
     setup_worker_telemetry,
 )
 
-__all__ = ["build_usage_meter", "setup_worker_telemetry"]
+__all__ = ["build_usage_meter", "process_usage_meter", "setup_worker_telemetry"]

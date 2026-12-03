@@ -457,6 +457,121 @@ async def test_a_long_output_keeps_the_last_lines_of_each_stream(
 
 
 # --------------------------------------------------------------------------- #
+# The declared end-to-end check (#404)                                         #
+# --------------------------------------------------------------------------- #
+
+
+def _e2e_policy(command: str, paths: str, timeout: int = 60) -> str:
+    # ``dirty`` leaves a file behind in the declared checks' worktree.
+    return (
+        'repo_id: app\ncommands:\n  dirty: "touch LEFTOVER"\n'
+        f"e2e:\n  command: {command!r}\n  paths: {paths}\n  timeout_seconds: {timeout}\n"
+    )
+
+
+def test_a_policy_declares_an_end_to_end_check() -> None:
+    """#404 criterion 1: an optional ``e2e`` block of command, paths and time limit."""
+    from scf_contracts import Policy
+
+    policy = Policy.model_validate(
+        {"repo_id": "app", "e2e": {"command": "make e2e", "paths": ["web/**"]}}
+    )
+    assert policy.e2e is not None
+    assert (policy.e2e.command, policy.e2e.paths, policy.e2e.timeout_seconds) == (
+        "make e2e",
+        ["web/**"],
+        1800,
+    )
+    assert Policy.model_validate({"repo_id": "app"}).e2e is None
+    for bad in ({"command": "x"}, {"command": "x", "paths": []}, {"paths": ["a"]}):
+        with pytest.raises(ValueError):
+            Policy.model_validate({"repo_id": "app", "e2e": bad})
+
+
+async def test_a_change_to_an_e2e_path_runs_the_journeys_as_the_check_e2e(
+    factory: sessionmaker[Session], repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#404 criterion 2: on a fresh worktree of the head commit, with no network."""
+    import scf_worker.run_workspace as run_workspace_module
+
+    work, mirror = repo
+    _set_policy(work, mirror, _e2e_policy("test ! -e LEFTOVER && test -f MARKER", "[MARK*]"))
+    networks: list[object] = []
+    real = run_workspace_module.build_sandbox_provider
+
+    def recording(settings: Any) -> Any:
+        provider = real(settings)
+        create = provider.create
+
+        async def create_and_record(spec: Any) -> Any:
+            networks.append(spec.network)
+            return await create(spec)
+
+        provider.create = create_and_record  # type: ignore[method-assign]
+        return provider
+
+    monkeypatch.setattr(run_workspace_module, "build_sandbox_provider", recording)
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+
+    result = await _checks(factory, run_id)
+
+    assert result.results == {"dirty": True, **GATES, "e2e": True}
+    assert [str(n) for n in networks] == ["none", "none"]
+    [attempt] = _recorded(factory, run_id)
+    assert attempt["e2e"] == "ran"
+    assert _worktrees(mirror) == 1, "the journeys' worktree is removed"
+
+
+@pytest.mark.parametrize(
+    ("policy", "recorded"),
+    [
+        (_e2e_policy("false", "[web/**, '*.tsx']"), "not_required"),
+        (POLICY, "none_declared"),
+    ],
+)
+async def test_an_e2e_check_that_does_not_run_is_recorded_and_never_a_pass(
+    factory: sessionmaker[Session], repo: tuple[Path, Path], policy: str, recorded: str
+) -> None:
+    """#404 criterion 3: no path in ``e2e.paths`` touched, or no ``e2e`` block."""
+    work, mirror = repo
+    if policy != POLICY:
+        _set_policy(work, mirror, policy)
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+
+    result = await _checks(factory, run_id)
+
+    assert "e2e" not in result.results
+    [attempt] = _recorded(factory, run_id)
+    assert attempt["e2e"] == recorded
+    assert "e2e" not in {c["id"] for c in attempt["checks"]}
+
+
+@pytest.mark.parametrize(
+    ("command", "timeout", "tail"),
+    [("echo journey checkout broke; exit 2", 60, "journey checkout broke"), ("sleep 30", 1, "")],
+)
+async def test_a_failing_or_timed_out_e2e_check_goes_back_to_the_builder(
+    factory: sessionmaker[Session],
+    repo: tuple[Path, Path],
+    command: str,
+    timeout: int,
+    tail: str,
+) -> None:
+    """#404 criterion 4: through ``checks_failed``, with its output tail."""
+    work, mirror = repo
+    _set_policy(work, mirror, _e2e_policy(command, "[MARKER]", timeout))
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+
+    result = await _checks(factory, run_id)
+
+    assert result.results["e2e"] is False
+    assert result.pause_reason is None
+    [failed] = _failing_checks(_context(factory, run_id), 1)
+    assert failed["id"] == "e2e"
+    assert tail in failed["output_tail"]
+
+
+# --------------------------------------------------------------------------- #
 # The independent reviewer (#173)                                              #
 # --------------------------------------------------------------------------- #
 
