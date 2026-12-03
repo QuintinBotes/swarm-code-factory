@@ -22,7 +22,7 @@ from scf_api.main import create_app
 from scf_api.observability.audit import AuditLog
 from scf_api.routers.deployments import get_deployment_service
 from scf_api.services.deployment_service import DeploymentService
-from scf_contracts import UserRole
+from scf_contracts import RiskRules, UserRole
 from scf_contracts.dtos import DeployRules
 from scf_db.base import Base
 from scf_db.models import Project, User, Workspace
@@ -46,11 +46,15 @@ _seeded: dict[str, uuid.UUID] = {}
 
 
 class FakePolicy:
-    def __init__(self, rules: DeployRules) -> None:
+    def __init__(self, rules: DeployRules, risk: RiskRules | None = None) -> None:
         self.rules = rules
+        self.risk = risk
 
     def deploy_rules(self, repo_id: str) -> DeployRules:
         return self.rules
+
+    def risk_rules(self, repo_id: str) -> RiskRules | None:
+        return self.risk
 
 
 class FakeGitHub:

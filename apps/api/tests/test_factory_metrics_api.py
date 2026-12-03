@@ -117,11 +117,17 @@ def _deliver(client: TestClient, event: str, payload: dict[str, Any]) -> None:
 
 
 def _closed(
-    number: int, *, merged: bool, at: str = "2026-06-11T10:00:00Z", body: str | None = None
+    number: int,
+    *,
+    merged: bool,
+    at: str = "2026-06-11T10:00:00Z",
+    body: str | None = None,
+    merge_sha: str | None = None,
 ) -> dict[str, Any]:
     pull_request: dict[str, Any] = {
         "number": number,
         "merged": merged,
+        "merge_commit_sha": merge_sha,
         "closed_at": at,
         "merged_at": at if merged else None,
         "user": {"login": BOT},
@@ -161,12 +167,30 @@ def test_a_closed_delivery_stores_the_outcome_and_its_time_once(factory, client)
 def test_a_reopened_pull_request_that_lands_ends_landed(factory, client) -> None:
     run_id = _run(factory, number=9)
     _deliver(client, "pull_request", _closed(9, merged=False, at="2026-06-11T10:00:00Z"))
-    _deliver(client, "pull_request", _closed(9, merged=True, at="2026-06-13T10:00:00Z"))
+    landing = _closed(9, merged=True, at="2026-06-13T10:00:00Z", merge_sha="d" * 40)
+    _deliver(client, "pull_request", landing)
     # A late redelivery of the first close does not undo the landing.
     _deliver(client, "pull_request", _closed(9, merged=False, at="2026-06-11T10:00:00Z"))
     (row,) = _rows(factory, ChangeOutcome)
-    assert (row.agent_run_id, row.outcome) == (run_id, "landed")
+    assert (row.agent_run_id, row.outcome, row.merge_commit_sha) == (run_id, "landed", "d" * 40)
     assert row.outcome_at.replace(tzinfo=UTC) == datetime(2026, 6, 13, 10, tzinfo=UTC)
+
+
+def test_a_landing_keeps_its_merge_commit_and_a_close_keeps_none(factory, client) -> None:
+    """#335 criterion 1: the deploy gate finds the change by the merge's commit."""
+    landed, closed, garbled = (
+        _run(factory, number=7),
+        _run(factory, number=8),
+        _run(factory, number=9),
+    )
+    _deliver(client, "pull_request", _closed(7, merged=True, merge_sha="b" * 40))
+    _deliver(
+        client, "pull_request", _closed(8, merged=False, merge_sha="c" * 40)
+    )  # GitHub's test merge
+    _deliver(client, "pull_request", _closed(9, merged=True, merge_sha="main"))
+
+    by_run = {row.agent_run_id: row.merge_commit_sha for row in _rows(factory, ChangeOutcome)}
+    assert by_run == {landed: "b" * 40, closed: None, garbled: None}
 
 
 def test_a_pull_request_of_no_run_records_nothing(factory, client) -> None:
