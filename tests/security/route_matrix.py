@@ -200,6 +200,8 @@ DECLARED: dict[str, Permission] = {
             "DELETE /auth/api-keys/{key_id}",
             "PUT /integration/github/app-credentials",
             "DELETE /integration/github/app-credentials",
+            "PUT /integrations/alerts/{provider}/webhook-secret",
+            "DELETE /integrations/alerts/{provider}/webhook-secret",
         ],
         Permission.MANAGE_KEYS,
     ),
