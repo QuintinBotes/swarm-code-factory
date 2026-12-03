@@ -980,7 +980,10 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorldFactFeedback": ("GET /world/facts",),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
-    "ChangeOutcome": ("GET /observability/analytics/factory",),
+    "ChangeOutcome": (
+        "GET /observability/analytics/factory",
+        "GET /observability/analytics/lead-time",
+    ),
     "RunIntervention": ("GET /observability/analytics/factory",),
 }
 

@@ -629,6 +629,12 @@ def execute_run(
             head = _git(workspace.path, "rev-parse", "HEAD").stdout.strip()
             result.artifacts["head_commit"] = head
             result.artifacts["base_commit"] = workspace.base_commit
+            # When the change's first commit was authored: the start of its lead time (#227).
+            authored = _git(
+                workspace.path, "log", "--reverse", "--format=%aI", f"{workspace.base_commit}..HEAD"
+            ).stdout.split()
+            if authored:
+                result.artifacts["first_commit_at"] = authored[0]
     if persist_recording:
         _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
     return result

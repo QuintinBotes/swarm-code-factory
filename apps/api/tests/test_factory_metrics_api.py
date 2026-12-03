@@ -86,6 +86,7 @@ def _run(
     number: int | None,
     workspace_id: uuid.UUID = WS,
     status: RunStatus = RunStatus.SUCCEEDED,
+    first_commit: str | None = None,
 ) -> uuid.UUID:
     with factory() as session:
         run = AgentRun(
@@ -97,6 +98,8 @@ def _run(
         )
         if number is not None:
             run.output = {"artifacts": {"pull_request": {"status": "opened", "number": number}}}
+            if first_commit is not None:
+                run.output["artifacts"]["first_commit_at"] = first_commit
         session.add(run)
         session.commit()
         return run.id
@@ -191,6 +194,23 @@ def test_a_landing_keeps_its_merge_commit_and_a_close_keeps_none(factory, client
 
     by_run = {row.agent_run_id: row.merge_commit_sha for row in _rows(factory, ChangeOutcome)}
     assert by_run == {landed: "b" * 40, closed: None, garbled: None}
+
+
+def test_a_landing_keeps_its_first_commit_and_landed_times(factory, client) -> None:
+    """#227 criterion 1: the run's first-commit time and the landing time are stored;
+    a run that recorded no first commit, or a close, stores none."""
+    landed = _run(factory, number=7, first_commit="2026-06-09T08:30:00+02:00")
+    unknown, closed = _run(factory, number=8), _run(factory, number=9, first_commit="garbled")
+    _deliver(client, "pull_request", _closed(7, merged=True))
+    _deliver(client, "pull_request", _closed(8, merged=True))
+    _deliver(client, "pull_request", _closed(9, merged=False))
+
+    by_run = {row.agent_run_id: row for row in _rows(factory, ChangeOutcome)}
+    first = by_run[landed].first_commit_at
+    assert first is not None
+    assert first.replace(tzinfo=UTC) == datetime(2026, 6, 9, 6, 30, tzinfo=UTC)
+    assert by_run[landed].outcome_at.replace(tzinfo=UTC) == datetime(2026, 6, 11, 10, tzinfo=UTC)
+    assert (by_run[unknown].first_commit_at, by_run[closed].first_commit_at) == (None, None)
 
 
 def test_a_pull_request_of_no_run_records_nothing(factory, client) -> None:

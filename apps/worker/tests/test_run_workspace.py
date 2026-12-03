@@ -238,6 +238,20 @@ def test_a_run_commits_with_its_model_and_records_its_base_commit(
     assert _assisted_by(repo, artifacts["branch"]) == "scf-agent:claude-sonnet-5"
 
 
+def test_a_run_records_when_its_first_commit_was_authored(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#227: lead time starts at the change's first commit, which the run reports."""
+    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    _configure_provider(monkeypatch, _ProviderClient(list(SCRIPT)))
+
+    artifacts = _run_in(repo)["artifacts"]
+
+    assert isinstance(artifacts, dict)
+    first = _git(repo, "log", "--reverse", "--format=%aI", f"main..{artifacts['branch']}")
+    assert artifacts["first_commit_at"] == first.split()[0]
+
+
 def test_a_run_on_the_scripted_client_names_no_model(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
