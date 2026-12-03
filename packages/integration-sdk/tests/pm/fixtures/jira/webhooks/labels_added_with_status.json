@@ -1,0 +1,25 @@
+{
+  "timestamp": 1767348000000,
+  "webhookEvent": "jira:issue_updated",
+  "issue_event_type_name": "issue_generic",
+  "user": {
+    "self": "https://acme.atlassian.net/rest/api/2/user?accountId=acct-mia-0001",
+    "accountId": "acct-mia-0001",
+    "displayName": "Mia Krystof",
+    "accountType": "atlassian",
+    "active": true
+  },
+  "issue": {
+    "id": "10002",
+    "key": "ENG-7",
+    "self": "https://acme.atlassian.net/rest/api/2/issue/10002",
+    "fields": {"summary": "Make widgets accessible"}
+  },
+  "changelog": {
+    "id": "10400",
+    "items": [
+      {"field": "status", "fieldtype": "jira", "fieldId": "status", "from": "10000", "fromString": "To Do", "to": "3", "toString": "In Progress"},
+      {"field": "labels", "fieldtype": "jira", "fieldId": "labels", "from": null, "fromString": "bug", "to": null, "toString": "bug forge:run"}
+    ]
+  }
+}
