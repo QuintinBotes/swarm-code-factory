@@ -27,12 +27,14 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission
 from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.realtime import approval_events
 from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaster
 from scf_api.routers._rbac import require_permission
+from scf_api.routers.board import BoardServiceDep
 from scf_api.schemas.approvals import ApprovalCount, CreateApprovalRequest
 from scf_api.services.approval_service import (
     get_approval_service,
@@ -61,6 +63,10 @@ from scf_approval.models import (
 from scf_approval.models import (
     Principal as ApprovalPrincipal,
 )
+from scf_board.exceptions import EntityNotFoundError
+from scf_contracts import BoardService
+from scf_db.base import WorkspaceScopedModel, in_workspace
+from scf_db.models import AgentRun, Project, WorkflowRun
 
 router = APIRouter(
     prefix="/approvals",
@@ -95,12 +101,50 @@ def _not_found(approval_id: uuid.UUID) -> HTTPException:
     )
 
 
+#: Records a gate may name (in a field, or as its subject), other than the board's tasks.
+_RECORDS: dict[str, type[WorkspaceScopedModel]] = {
+    "project": Project,
+    "agent_run": AgentRun,
+    "workflow_run": WorkflowRun,
+}
+
+
+def _require_own_records(
+    body: CreateApprovalRequest, session: Session, board: BoardService, workspace_id: uuid.UUID
+) -> None:
+    """Every record the gate names is the caller's: another workspace's is refused as none.
+
+    A subject of a type that names no record here (``changeset``, ``pr``) is not checked.
+    """
+    named = [
+        ("project", body.project_id),
+        ("task", body.task_id),
+        ("agent_run", body.agent_run_id),
+        ("workflow_run", body.workflow_run_id),
+        (body.subject_type, body.subject_id),
+    ]
+    for kind, ref in named:
+        if ref is None:
+            continue
+        if kind == "task":
+            try:
+                board.get_task(ref)
+                continue
+            except EntityNotFoundError:
+                pass
+        elif kind not in _RECORDS or in_workspace(session, _RECORDS[kind], ref, workspace_id):
+            continue
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no {kind} {ref}")
+
+
 @router.post("", response_model=ApprovalRequest, status_code=status.HTTP_201_CREATED)
 async def create_approval(
     service: ServiceDep,
     principal: WriterDep,
     broadcaster: BroadcasterDep,
     body: CreateApprovalRequest,
+    session: DbSession,
+    board: BoardServiceDep,
 ) -> ApprovalRequest:
     """Open a gate in the caller's workspace (idempotent while pending).
 
@@ -121,6 +165,7 @@ async def create_approval(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="automation_action gates are opened by the automation executor",
         )
+    _require_own_records(body, session, board, principal.workspace_id)
     request = await service.create(
         workspace_id=principal.workspace_id,
         gate_type=body.gate_type,
