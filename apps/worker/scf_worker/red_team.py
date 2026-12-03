@@ -26,6 +26,7 @@ from scf_agent.sandbox import SandboxError
 from scf_api.observability.redaction import redact_text
 from scf_contracts import ModelClient, Policy, SandboxNetwork
 from scf_contracts.orchestration_config import AgentRole
+from scf_contracts.run_context import RED_TEAM_CHECK
 from scf_coordinator.red_team import HomogeneousAdversaryError, RedTeamError, run_red_team
 from scf_db.role_config import SqlRoleConfigStore
 from scf_orchestration_policy.role_config import resolve_effective_config
@@ -46,8 +47,6 @@ __all__ = [
     "attack_change",
 ]
 
-#: The check id the red-team verdict is reported under, beside the declared checks.
-RED_TEAM_CHECK = "red_team"
 #: The adversary role's model when the workspace turned the scan off (FR-017).
 ADVERSARY_OFF = "off"
 #: The ``not_run`` reason of a scan the workspace turned off; the run goes on.
