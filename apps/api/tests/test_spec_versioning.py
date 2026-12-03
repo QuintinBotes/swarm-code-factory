@@ -71,11 +71,18 @@ def client(
         yield c
 
 
+def _epic(client: TestClient) -> str:
+    """An epic on the caller's board: a spec must name one of its own (PT-13, #337)."""
+    resp = client.post("/board/epics", json={"title": "Search"})
+    assert resp.status_code == 201, resp.text
+    return str(resp.json()["id"])
+
+
 def _create_spec(client: TestClient, name: str = "Customer search") -> dict:
     resp = client.post(
         "/spec/specs",
         json={
-            "epic_id": str(uuid.uuid4()),
+            "epic_id": _epic(client),
             "name": name,
             "requirements": [{"id": "R1", "text": "Search customers by name"}],
         },
