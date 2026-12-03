@@ -1,104 +1,95 @@
-{{- if .Values.ingress.enabled }}
+{{- /*
+Classic Ingress edge (ingress.api=ingress), driven by the ingress.routes table.
+A classic Ingress has no portable prefix rewrite, so the stripPrefix routes go on
+their own Ingress: nginx strips them with a regex rewrite; any other controller
+needs ingress.stripPrefixAnnotations (enforced in validateIngress).
+*/ -}}
+{{- if and .Values.ingress.enabled (ne .Values.ingress.api "gateway") }}
 {{- $fullName := include "swarm-code-factory.fullname" . -}}
-{{- $apiPort := .Values.api.service.port -}}
-{{- $webPort := .Values.web.service.port -}}
-{{- if eq .Values.ingress.api "gateway" }}
-# EXPERIMENTAL Gateway API renderer (ingress.api=gateway). Only the classic
-# Ingress path below is CI-verified in V2 (see slice §12).
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: {{ $fullName }}
-  labels:
-    {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "ingress") | nindent 4 }}
-spec:
-  hostnames:
-    - {{ .Values.forge.domain | quote }}
-  rules:
-    - matches:
-        - path: {type: PathPrefix, value: /api}
-        - path: {type: PathPrefix, value: /healthz}
-        - path: {type: PathPrefix, value: /readyz}
-        - path: {type: PathPrefix, value: /integrations/github/webhook}
-      backendRefs:
-        - name: {{ $fullName }}-api
-          port: {{ $apiPort }}
-    - matches:
-        - path: {type: PathPrefix, value: /}
-      backendRefs:
-        - name: {{ $fullName }}-web
-          port: {{ $webPort }}
-{{- else }}
+{{- $nginx := eq .Values.ingress.className "nginx" -}}
+{{- $ports := dict "api" .Values.api.service.port "web" .Values.web.service.port -}}
+{{- $plain := list -}}
+{{- $strip := list -}}
+{{- range .Values.ingress.routes -}}
+{{- if .stripPrefix }}{{ $strip = append $strip . }}{{ else }}{{ $plain = append $plain . }}{{ end -}}
+{{- end -}}
+{{- range $group := list (dict "suffix" "" "routes" $plain "strip" false) (dict "suffix" "-strip" "routes" $strip "strip" true) }}
+{{- if $group.routes }}
+{{- $rawBody := false -}}
+{{- $stream := false -}}
+{{- range $group.routes }}
+{{- if .rawBody }}{{ $rawBody = true }}{{ end -}}
+{{- if .stream }}{{ $stream = true }}{{ end -}}
+{{- end }}
+---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ $fullName }}
+  name: {{ $fullName }}{{ $group.suffix }}
   labels:
-    {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "ingress") | nindent 4 }}
+    {{- include "swarm-code-factory.componentLabels" (dict "ctx" $ "component" "ingress") | nindent 4 }}
   annotations:
-    # Preserve the GitHub webhook RAW body for HMAC verification (F03): never
-    # buffer/rewrite the request body on these routes. No rewrite-target is set.
+    {{- if $nginx }}
+    {{- if $rawBody }}
+    # Webhook signatures are HMACs over the RAW body: never buffer or rewrite it.
     nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
-    # Generous read timeout for SSE run-trace streams + WebSocket pass-through.
-    nginx.ingress.kubernetes.io/proxy-read-timeout: {{ .Values.ingress.sseReadTimeout | quote }}
-    nginx.ingress.kubernetes.io/proxy-send-timeout: {{ .Values.ingress.sseReadTimeout | quote }}
-    {{- if .Values.ingress.tls.enabled }}
+    {{- end }}
+    {{- if $stream }}
+    # Long-lived SSE run-trace streams and WebSockets.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: {{ $.Values.ingress.sseReadTimeout | quote }}
+    nginx.ingress.kubernetes.io/proxy-send-timeout: {{ $.Values.ingress.sseReadTimeout | quote }}
+    {{- end }}
+    {{- if $.Values.ingress.tls.enabled }}
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
     {{- end }}
-    {{- if and .Values.ingress.tls.enabled .Values.ingress.tls.certManager.enabled }}
-    cert-manager.io/cluster-issuer: {{ .Values.ingress.tls.certManager.clusterIssuer | quote }}
+    {{- if $group.strip }}
+    # Strip the route prefix, as the compose edge's `handle_path` does.
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
     {{- end }}
-    {{- with .Values.ingress.annotations }}
+    {{- with $.Values.ingress.nginx.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- else if $group.strip }}
+    {{- with $.Values.ingress.stripPrefixAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- end }}
+    {{- /* One Ingress owns the cert-manager Certificate; the other reuses its Secret. */}}
+    {{- if and (not $group.strip) $.Values.ingress.tls.enabled $.Values.ingress.tls.certManager.enabled }}
+    cert-manager.io/cluster-issuer: {{ $.Values.ingress.tls.certManager.clusterIssuer | quote }}
+    {{- end }}
+    {{- with $.Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
-  {{- with .Values.ingress.className }}
+  {{- with $.Values.ingress.className }}
   ingressClassName: {{ . }}
   {{- end }}
-  {{- if .Values.ingress.tls.enabled }}
+  {{- if $.Values.ingress.tls.enabled }}
   tls:
     - hosts:
-        - {{ .Values.forge.domain | quote }}
-      secretName: {{ .Values.ingress.tls.secretName | default (printf "%s-tls" $fullName) }}
+        - {{ $.Values.forge.domain | quote }}
+      secretName: {{ $.Values.ingress.tls.secretName | default (printf "%s-tls" $fullName) }}
   {{- end }}
   rules:
-    - host: {{ .Values.forge.domain | quote }}
+    - host: {{ $.Values.forge.domain | quote }}
       http:
         paths:
-          - path: /api
+          {{- range $group.routes }}
+          {{- if and $group.strip $nginx }}
+          - path: {{ trimSuffix "/" .path }}(/|$)(.*)
+            pathType: ImplementationSpecific
+          {{- else }}
+          - path: {{ .path }}
             pathType: Prefix
+          {{- end }}
             backend:
               service:
-                name: {{ $fullName }}-api
+                name: {{ $fullName }}-{{ .service }}
                 port:
-                  number: {{ $apiPort }}
-          - path: /healthz
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ $fullName }}-api
-                port:
-                  number: {{ $apiPort }}
-          - path: /readyz
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ $fullName }}-api
-                port:
-                  number: {{ $apiPort }}
-          - path: /integrations/github/webhook
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ $fullName }}-api
-                port:
-                  number: {{ $apiPort }}
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ $fullName }}-web
-                port:
-                  number: {{ $webPort }}
+                  number: {{ get $ports .service }}
+          {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

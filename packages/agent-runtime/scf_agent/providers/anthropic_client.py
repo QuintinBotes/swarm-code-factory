@@ -18,7 +18,11 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from scf_agent.providers import translate
-from scf_agent.providers.base import ModelClientError, ModelClientUnavailable
+from scf_agent.providers.base import (
+    ModelClientError,
+    ModelClientUnavailable,
+    ModelCreditExhausted,
+)
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent
 
 __all__ = ["AnthropicModelClient"]
@@ -105,7 +109,8 @@ class AnthropicModelClient:
         return request.model or self._model
 
     def _error(self, exc: Exception) -> ModelClientError:
-        return ModelClientError(self._redactor(str(exc)))
+        kind = ModelCreditExhausted if _credit_exhausted(exc) else ModelClientError
+        return kind(self._redactor(str(exc)))
 
     def _log(self, message: Any, model: str) -> None:
         usage = getattr(message, "usage", None)
@@ -118,6 +123,23 @@ class AnthropicModelClient:
             translate.anthropic_cache_read_tokens(message),
             getattr(message, "_request_id", None),
         )
+
+
+def _credit_exhausted(exc: Exception) -> bool:
+    """Anthropic's ``billing_error`` (HTTP 402), or the 400 it returns for a spent
+    credit balance, read from the SDK's ``APIStatusError`` fields.
+
+    The spent-balance response has no error type of its own (it is an
+    ``invalid_request_error``), so only that one message is matched.
+    """
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    error = error if isinstance(error, dict) else {}
+    if getattr(exc, "status_code", None) == 402 or error.get("type") == "billing_error":
+        return True
+    return error.get("type") == "invalid_request_error" and (
+        "credit balance is too low" in str(error.get("message", "")).lower()
+    )
 
 
 def _build_sdk_client(

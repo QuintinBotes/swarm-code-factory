@@ -61,6 +61,7 @@ from scf_board.automation import (
     ActionSpec,
     EntitySnapshot,
     ExternalActionExecutor,
+    TriggerDeployAction,
     WebhookPostAction,
 )
 from scf_contracts import DeployRules, Policy, ReviewRules
@@ -519,7 +520,7 @@ def test_an_approved_webhook_to_an_internal_address_is_refused_unsent(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
     posts: list[Any] = []
-    monkeypatch.setattr(httpx, "post", lambda *a, **kw: posts.append(a))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *a: posts.append(a))
     stack = Stack(factory, release=release_executor)
     approval_id = stack.hold(WebhookPostAction(url=url))
 
@@ -559,6 +560,99 @@ def test_a_hold_expires_after_the_configured_window(stack: Stack) -> None:
     window = request.expires_at - request.requested_at
     ttl = timedelta(hours=get_settings().held_action_ttl_hours)
     assert abs(window - ttl) < timedelta(seconds=5)
+
+
+def test_approving_precedents_never_release_the_next_hold(stack: Stack) -> None:
+    for n in range(3):
+        stack.decide(stack.hold(), ApprovalAction.APPROVE, note=f"fine, round {n}")
+    assert len(stack.ports.calls) == 3
+
+    new = stack.hold()
+
+    assert len(stack.ports.calls) == 3
+    assert stack.request(new).status is GateStatus.PENDING
+    context = asyncio.run(stack.approvals.get_context(new, workspace_id=WS))
+    assert [p.reason for p in context.precedents or []] == [
+        "fine, round 2",
+        "fine, round 1",
+        "fine, round 0",
+    ]
+    assert {p.decider_id for p in context.precedents or []} == {APPROVER}
+    assert len(stack.ports.calls) == 3
+    assert stack.request(new).status is GateStatus.PENDING
+
+
+@pytest.fixture
+def pg_factory(pg_engine: Any) -> Iterator[sessionmaker[Session]]:
+    """Postgres, where the precedent query filters the JSONB payload."""
+    Base.metadata.create_all(pg_engine)
+    try:
+        factory = sessionmaker(bind=pg_engine, expire_on_commit=False)
+        with factory() as session:
+            suffix = uuid.uuid4().hex[:6]
+            session.add_all(
+                [
+                    Workspace(id=WS, name="Acme", slug=f"acme-{suffix}"),
+                    Workspace(id=OTHER_WS, name="O", slug=f"o-{suffix}"),
+                ]
+            )
+            session.flush()
+            for user_id in (AUTHOR, APPROVER, SECOND):
+                session.add(
+                    User(id=user_id, workspace_id=WS, email=f"{user_id}@acme.test", name="P")
+                )
+            session.commit()
+        yield factory
+    finally:
+        Base.metadata.drop_all(pg_engine)
+
+
+@pytest.mark.parametrize(
+    "backend", ["factory", pytest.param("pg_factory", marks=pytest.mark.postgres)]
+)
+def test_the_database_returns_precedents_of_this_workspace_and_gate_only(
+    request: pytest.FixtureRequest, backend: str
+) -> None:
+    stack = Stack(request.getfixturevalue(backend))
+    mine = stack.hold()
+    stack.decide(mine, ApprovalAction.REJECT, note="not on a Friday")
+    deploy = stack.hold(TriggerDeployAction(environment="staging"))
+    stack.decide(deploy, ApprovalAction.APPROVE)
+    other_gate = asyncio.run(
+        stack.approvals.create(
+            workspace_id=WS,
+            gate_type=GateType.DEPLOY,
+            subject_type="deployment",
+            subject_id=uuid.uuid4(),
+            gate_payload={"action_type": "webhook_post"},
+        )
+    )
+    stack.decide(other_gate.id, ApprovalAction.REJECT, note="a deploy gate, not a hold")
+    foreign = asyncio.run(
+        stack.approvals.create(
+            workspace_id=OTHER_WS,
+            gate_type=GateType.AUTOMATION_ACTION,
+            subject_type="automation_action",
+            subject_id=uuid.uuid4(),
+            gate_payload={"action_type": "webhook_post"},
+        )
+    )
+    asyncio.run(
+        stack.approvals.resolve(
+            foreign.id,
+            ApprovalDecisionRequest(decision=ApprovalAction.APPROVE, note="other tenant"),
+            Principal(kind="user", id=SECOND, role=Role.ADMIN, workspace_id=OTHER_WS),
+            workspace_id=OTHER_WS,
+        )
+    )
+
+    precedents = asyncio.run(
+        stack.approvals.precedents(workspace_id=WS, action_type="webhook_post")
+    )
+
+    assert [(p.approval_id, p.reason) for p in precedents] == [(mine, "not on a Friday")]
+    [decision] = asyncio.run(stack.approvals.decisions(mine, workspace_id=WS))
+    assert precedents[0].decision_id == decision.id
 
 
 @pytest.mark.postgres
@@ -606,6 +700,12 @@ def test_two_racing_approvals_run_the_hold_once(pg_engine: Any) -> None:
 
         assert sorted(outcomes) == ["approved", "refused"]
         assert len(stack.ports.calls) == 1
+        # Both votes are stored (the table is append-only); only the winner is precedent.
+        winner = stack.request(approval_id).resolver_user_id
+        precedents = asyncio.run(
+            stack.approvals.precedents(workspace_id=WS, action_type="webhook_post")
+        )
+        assert [p.decider_id for p in precedents] == [winner]
     finally:
         Base.metadata.drop_all(pg_engine)
 

@@ -1301,6 +1301,9 @@ class WorldModelService:
             raise WorldValidationError("proposer_kind must be person, agent or mcp")
         self._check_type(workspace_id, inp.subject_type)
         self._check_type(workspace_id, inp.object_type)
+        for entity_id in (inp.subject_id, inp.object_id):
+            if entity_id is not None:
+                self._entity_or_404(workspace_id, entity_id)
         now = self._now()
         identity = inp.identity()
         precedents: list[Precedent] = []
@@ -1351,6 +1354,12 @@ class WorldModelService:
         if proposal is None:
             raise NotFoundError(f"no proposal {proposal_id}")
         return proposal
+
+    def add_proposal_evidence(
+        self, workspace_id: uuid.UUID, proposal_id: uuid.UUID, ref: str
+    ) -> ProposalData:
+        """Record one more source (such as a run) for an open proposal, once."""
+        return self._repo.add_proposal_evidence(workspace_id, proposal_id, ref, now=self._now())
 
     def decide_proposal(
         self,

@@ -24,7 +24,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_board import SqlAlchemyBoardService
-from scf_board.exceptions import EntityNotFoundError, InvalidStatusTransitionError
+from scf_board.exceptions import (
+    EntityNotFoundError,
+    InvalidStatusTransitionError,
+    TaskIdTakenError,
+)
 from scf_contracts import (
     BoardFilter,
     BoardService,
@@ -586,3 +590,63 @@ def test_key_unique_per_workspace(
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()
+
+
+# --------------------------------------------------------------------------- #
+# ensure_task (spec-generated tasks, #449)                                     #
+# --------------------------------------------------------------------------- #
+
+
+def _generated(seed: dict[str, uuid.UUID]) -> TaskDTO:
+    return TaskDTO(
+        id=uuid.UUID("5a0c1f5e-0000-5000-8000-000000000449"),
+        key="SPEC-1-T1",
+        spec_id=uuid.uuid4(),  # the spec engine's uuid: no spec_document row
+        project_id=seed["proj_a"],
+        title="Generated",
+        repo_targets=[RepoTarget(repo="e2e/greeter")],
+    )
+
+
+def test_ensure_task_stores_a_spec_task_under_its_own_id_and_key(
+    svc: SqlAlchemyBoardService, seed: dict[str, uuid.UUID]
+) -> None:
+    data = _generated(seed)
+    assert data.id is not None
+
+    placed = svc.ensure_task(data)
+
+    stored = svc.get_task(data.id)
+    assert (placed.id, stored.key, stored.spec_id) == (data.id, "SPEC-1-T1", data.spec_id)
+    assert [t.repo for t in stored.repo_targets] == ["e2e/greeter"]
+
+
+def test_ensure_task_leaves_an_edited_task_alone(
+    svc: SqlAlchemyBoardService, seed: dict[str, uuid.UUID]
+) -> None:
+    data = _generated(seed)
+    assert data.id is not None
+    svc.ensure_task(data)
+    svc.update_task(data.id, data.model_copy(update={"title": "Edited"}))
+
+    again = svc.ensure_task(data)
+
+    assert again.title == "Edited"
+    assert len(svc.list_tasks()) == 1
+
+
+def test_ensure_task_never_touches_another_workspaces_task(
+    factory: sessionmaker[Session], seed: dict[str, uuid.UUID]
+) -> None:
+    """Two workspaces with the same spec key derive the same task id (#449)."""
+    data = _generated(seed)
+    assert data.id is not None
+    theirs = SqlAlchemyBoardService(factory, seed["other_ws"])
+    theirs.ensure_task(data.model_copy(update={"project_id": seed["other_proj"]}))
+    ours = SqlAlchemyBoardService(factory, seed["ws"])
+
+    with pytest.raises(TaskIdTakenError):
+        ours.ensure_task(data.model_copy(update={"title": "Ours"}))
+
+    assert theirs.get_task(data.id).title == "Generated"
+    assert ours.list_tasks() == []

@@ -96,6 +96,7 @@ class ReviewComment:
     body: str | None = None
     path: str | None = None
     user: str | None = None
+    line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -750,6 +751,59 @@ class GitHubClient:
             )
         ]
 
+    def list_comments_for_review(
+        self, repo: str, number: int, review_id: int
+    ) -> list[ReviewComment]:
+        """The inline comments one review left (``.../reviews/{id}/comments``, #387)."""
+        r = self.owner_repo(repo)
+        return [
+            ReviewComment(
+                id=item.get("id"),
+                body=item.get("body"),
+                path=item.get("path"),
+                user=(item.get("user") or {}).get("login"),
+                line=item.get("line") or item.get("original_line"),
+            )
+            for item in self._paginate(
+                "GET",
+                f"/repos/{r}/pulls/{number}/reviews/{review_id}/comments",
+                params={"per_page": 100},
+                action="list_review_comments",
+                repo=r,
+                max_pages=10,
+            )
+        ]
+
+    def collaborator_permission(self, repo: str, user: str) -> str:
+        """``user``'s permission on ``repo``: ``admin``, ``write``, ``read`` or ``none``.
+
+        ``GET .../collaborators/{user}/permission`` (#387; #391 can share it). A user
+        GitHub does not know reads as ``none``.
+        """
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "GET",
+            f"/repos/{r}/collaborators/{user}/permission",
+            action="collaborator_permission",
+            repo=r,
+        )
+        if resp.status_code == 404:
+            return "none"
+        self._raise_for_status(resp)
+        return str(resp.json().get("permission") or "none")
+
+    def create_issue_comment(self, repo: str, number: int, body: str) -> None:
+        """Comment on issue or pull request ``number`` (``POST .../issues/{n}/comments``)."""
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "POST",
+            f"/repos/{r}/issues/{number}/comments",
+            json={"body": body},
+            action="create_issue_comment",
+            repo=r,
+        )
+        self._raise_for_status(resp)
+
     def iter_pages(
         self,
         repo: str,
@@ -808,10 +862,49 @@ class GitHubClient:
         return self._pr_ref_sha(repo, number, "head")
 
     def _pr_ref_sha(self, repo: str, number: int, side: str) -> str:
+        return str((self.get_pull_request(repo, number).get(side) or {}).get("sha") or "")
+
+    def get_pull_request(self, repo: str, number: int) -> dict[str, Any]:
+        """The raw ``GET .../pulls/{n}`` object (state, draft, head, ``mergeable_state``)."""
         r = self.owner_repo(repo)
         resp = self._request("GET", f"/repos/{r}/pulls/{number}", action="get_pr", repo=r)
         self._raise_for_status(resp)
-        return str((resp.json().get(side) or {}).get("sha") or "")
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+
+    def merge_rules(self, repo: str, branch: str) -> tuple[list[str], int]:
+        """The checks and approval count merging into ``branch`` requires (#388).
+
+        Read from the rulesets that apply to the branch and its classic
+        protection. Classic protection answers 404 when absent and 403 to a
+        token without Administration read; both read as demanding nothing.
+        """
+        r = self.owner_repo(repo)
+        demands: list[dict[str, Any]] = [
+            rule.get("parameters") or {}
+            for rule in self._paginate(
+                "GET",
+                f"/repos/{r}/rules/branches/{branch}",
+                params={"per_page": 100},
+                action="merge_rules",
+                repo=r,
+                max_pages=10,
+            )
+        ]
+        checks = [c.get("context") for d in demands for c in d.get("required_status_checks") or []]
+        approvals = [int(d.get("required_approving_review_count") or 0) for d in demands]
+        resp = self._request(
+            "GET", f"/repos/{r}/branches/{branch}/protection", action="merge_rules", repo=r
+        )
+        if resp.status_code not in (403, 404):
+            self._raise_for_status(resp)
+            classic = resp.json()
+            status_checks = classic.get("required_status_checks") or {}
+            checks += status_checks.get("contexts") or []
+            checks += [c.get("context") for c in status_checks.get("checks") or []]
+            reviews = classic.get("required_pull_request_reviews") or {}
+            approvals.append(int(reviews.get("required_approving_review_count") or 0))
+        return sorted({c for c in checks if isinstance(c, str)}), max(approvals, default=0)
 
     def close_pr(self, pr: PullRequest) -> PullRequest:
         """Close a PR (``PATCH .../pulls/{n}`` with ``state=closed``)."""

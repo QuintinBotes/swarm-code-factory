@@ -4,7 +4,22 @@ helm-unittest loads partials but not the other template files.
 */}}
 {{- define "swarm-code-factory.configEnv" -}}
 # --- runtime ---
-FORGE_ENV: "production"
+FORGE_ENVIRONMENT: "production"
+# --- Durable stores (#366): the selection deploy/docker-compose.yml makes in its
+#     x-persistence-env block (a parity test holds the two together). Production
+#     refuses to boot with any store left at its in-memory test default. ---
+FORGE_APIKEY_BACKEND: "db"
+FORGE_APPROVAL_BACKEND: "db"
+FORGE_AUDIT_BACKEND: "db"
+FORGE_BOARD_BACKEND: "db"
+FORGE_OVERRIDE_GRANT_BACKEND: "db"
+FORGE_PM_LINK_BACKEND: "db"
+FORGE_POLICY_AUDIT_BACKEND: "db"
+FORGE_PROJECTION_BACKEND: "db"
+FORGE_SECRET_BACKEND: "db"
+FORGE_REALTIME_BACKEND: "redis"
+# The spec engine's store: the shared spec-store volume (templates/pvc-specs.yaml).
+FORGE_SPEC_ROOT: "/srv/forge/specs"
 LOG_LEVEL: {{ .Values.forge.logLevel | quote }}
 FORGE_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
 # --- BYOK model provider. FORGE_MODEL_PROVIDER is the master switch; the key
@@ -23,7 +38,7 @@ MULTI_AGENT_ENABLED: {{ .Values.forge.multiAgentEnabled | quote }}
 #     repository-changing run is refused in production (see values temporal). ---
 WORKFLOW_ENGINE_BACKEND: {{ ternary "temporal" "postgres_fsm" .Values.temporal.enabled | quote }}
 {{- if .Values.temporal.enabled }}
-TEMPORAL_HOST: {{ .Values.temporal.host | quote }}
+TEMPORAL_HOST: {{ include "swarm-code-factory.temporalHost" . | quote }}
 TEMPORAL_NAMESPACE: {{ .Values.temporal.namespace | quote }}
 TEMPORAL_TASK_QUEUE: {{ .Values.temporal.taskQueue | quote }}
 {{- end }}
@@ -50,16 +65,29 @@ POSTGRES_PORT: "5432"
 POSTGRES_DB: {{ .Values.postgresql.auth.database | quote }}
 POSTGRES_USER: {{ .Values.postgresql.auth.username | quote }}
 {{- else }}
-POSTGRES_PORT: {{ .Values.externalDatabase.port | quote }}
-POSTGRES_DB: {{ .Values.externalDatabase.database | quote }}
-POSTGRES_USER: {{ .Values.externalDatabase.user | quote }}
+{{- $db := .Values.externalDatabase }}
+POSTGRES_PORT: {{ $db.port | quote }}
+POSTGRES_DB: {{ $db.database | quote }}
+POSTGRES_USER: {{ $db.user | quote }}
+# External Postgres (#405): no password in the URL; libpq reads PGPASSWORD (by
+# secretKeyRef on each pod), PGSSLMODE and PGSSLROOTCERT. A FORGE_DATABASE_URL
+# in the operator Secret overrides this one (envFrom: the Secret comes last).
+FORGE_DATABASE_URL: {{ printf "postgresql+psycopg://%s@%s:%v/%s" $db.user $db.host $db.port $db.database | quote }}
+PGSSLMODE: {{ $db.sslMode | quote }}
+{{- if $db.caSecret }}
+PGSSLROOTCERT: {{ printf "/etc/forge/db-ca/%s" $db.caKey | quote }}
+{{- end }}
 {{- end }}
 # --- Redis connection components (password is in the Secret) ---
 REDIS_HOST: {{ include "swarm-code-factory.redisHost" . | quote }}
 {{- if .Values.redis.enabled }}
 REDIS_PORT: "6379"
 {{- else }}
-REDIS_PORT: {{ .Values.externalRedis.port | quote }}
+{{- $r := .Values.externalRedis }}
+REDIS_PORT: {{ $r.port | quote }}
+# External Redis (#405): SCF inserts FORGE_REDIS_PASSWORD, escaped. Celery
+# refuses a rediss:// URL without ssl_cert_reqs. The operator Secret's URL wins.
+FORGE_REDIS_URL: {{ ternary (printf "rediss://%s:%v/0?ssl_cert_reqs=required" $r.host $r.port) (printf "redis://%s:%v/0" $r.host $r.port) $r.tls.enabled | quote }}
 {{- end }}
 # --- Object store: endpoint/bucket/region env is PARKED with the object-storage
 #     scope. No code reads MINIO_ENDPOINT / MINIO_BUCKET / MINIO_REGION yet, so

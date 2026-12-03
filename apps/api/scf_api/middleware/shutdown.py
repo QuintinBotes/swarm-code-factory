@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +34,8 @@ __all__ = [
     "set_current_state",
     "shutdown_close_redis",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 class ShutdownState:
@@ -154,6 +157,27 @@ async def _drain(state: ShutdownState, *, timeout_s: float) -> None:
         await asyncio.sleep(0.05)
 
 
+def warn_if_repository_runs_are_refused(environment: str) -> bool:
+    """Say at startup that this instance cannot change repositories (#377).
+
+    Outside development a repository-changing run needs the durable engine (#277);
+    a stack without it, such as the single-user compose file, refuses every one.
+    """
+    from scf_workflow.temporal.config import TemporalSettings
+
+    backend = TemporalSettings().workflow_engine_backend
+    if environment == "development" or backend == "temporal":
+        return False
+    logger.warning(
+        "durable engine off (WORKFLOW_ENGINE_BACKEND=%s): this instance cannot change "
+        "repositories; every repository-changing agent run is refused "
+        "(ungoverned_run_refused). Set WORKFLOW_ENGINE_BACKEND=temporal with a "
+        "Temporal server to run them.",
+        backend,
+    )
+    return True
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Startup: mark serving. Shutdown: drain, then tear resources down.
@@ -175,6 +199,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     get_configured_embedder()
     if settings.rerank_enabled:
         check_rerank_provider(settings.rerank_provider)
+    warn_if_repository_runs_are_refused(settings.environment)
     state = ShutdownState(serving=True)
     set_current_state(state)
     app.state.shutdown_state = state
