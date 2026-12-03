@@ -1,13 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ScfApiClient } from "./client";
-import { clearApiToken, writeApiToken } from "./session";
+import { ScfApiClient, SIGNED_OUT_EVENT } from "./client";
 
 /** A `fetch` stub typed as `fetch`, so `mock.calls` keeps its real shape. */
-function stub() {
+function stub(status = 200) {
   return vi.fn<typeof fetch>(() =>
     Promise.resolve(
-      new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+      new Response("{}", { status, headers: { "content-type": "application/json" } }),
     ),
   );
 }
@@ -17,69 +16,72 @@ function authHeader(fetchImpl: ReturnType<typeof stub>): string | undefined {
   return (headers as Record<string, string> | undefined)?.Authorization;
 }
 
-describe("ScfApiClient credential resolution", () => {
+describe("ScfApiClient credentials in the browser", () => {
   beforeEach(() => {
-    clearApiToken();
+    window.sessionStorage.clear();
+    window.localStorage.clear();
   });
 
-  it("sends no Authorization header when this browser has no key", async () => {
+  it("sends no Authorization header: the session cookie is the credential", async () => {
     const fetchImpl = stub();
-    await new ScfApiClient({ fetch: fetchImpl }).health();
+    await new ScfApiClient({ fetch: fetchImpl }).me();
 
     expect(authHeader(fetchImpl)).toBeUndefined();
   });
 
-  it("picks up a key stored after the client was constructed", async () => {
-    // The shared `apiClient` is a module singleton built at import time, long
-    // before anyone pastes a key. Latching the token in the constructor would
-    // mean signing in never took effect without a full reload.
+  it("ignores a key an earlier version left in browser storage", async () => {
+    // Browsers that used the pasted-key sign-in still hold it; it must not be sent.
+    window.sessionStorage.setItem("forge.api.token", "forge_system_old");
+    window.localStorage.setItem("forge.api.token", "forge_system_old");
     const fetchImpl = stub();
     const client = new ScfApiClient({ fetch: fetchImpl });
 
-    writeApiToken("forge_system_pasted");
-    await client.health();
-
-    expect(authHeader(fetchImpl)).toBe("Bearer forge_system_pasted");
-  });
-
-  it("exposes the same token to realtime transports", () => {
-    const client = new ScfApiClient({ fetch: stub() });
-    writeApiToken("forge_system_pasted");
-
-    // The board/collab WebSockets read `client.token` for their `?token=`
-    // param; REST and WS auth must never drift apart.
-    expect(client.token).toBe("forge_system_pasted");
-  });
-
-  it("stops sending the key after sign-out", async () => {
-    writeApiToken("forge_system_pasted");
-    const fetchImpl = stub();
-    const client = new ScfApiClient({ fetch: fetchImpl });
-
-    clearApiToken();
     await client.health();
 
     expect(authHeader(fetchImpl)).toBeUndefined();
+    // The board WebSocket reads this for its `?token=`; none means none is added.
+    expect(client.token).toBeUndefined();
   });
 
-  it("lets an explicitly configured token win over stored state", async () => {
-    writeApiToken("forge_system_stored");
+  it("still sends a token pinned at construction (tests, server-side callers)", async () => {
     const fetchImpl = stub();
-    const client = new ScfApiClient({
-      fetch: fetchImpl,
-      token: "forge_system_pinned",
-    });
+    await new ScfApiClient({ fetch: fetchImpl, token: "forge_system_pinned" }).health();
 
-    await client.health();
     expect(authHeader(fetchImpl)).toBe("Bearer forge_system_pinned");
   });
 
-  it("lets a per-call token win over everything", async () => {
-    writeApiToken("forge_system_stored");
-    const fetchImpl = stub();
-    const client = new ScfApiClient({ fetch: fetchImpl });
+  it("announces the end of the session when a request is answered 401", async () => {
+    const listener = vi.fn();
+    window.addEventListener(SIGNED_OUT_EVENT, listener);
 
-    await client.me({ token: "forge_system_candidate" });
-    expect(authHeader(fetchImpl)).toBe("Bearer forge_system_candidate");
+    await expect(new ScfApiClient({ fetch: stub(401) }).health()).rejects.toThrow();
+    await expect(new ScfApiClient({ fetch: stub(403) }).health()).rejects.toThrow();
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    window.removeEventListener(SIGNED_OUT_EVENT, listener);
+  });
+
+  it("builds the login address under the API base with the path to return to", () => {
+    const client = new ScfApiClient({ baseUrl: "http://scf.test/api", fetch: stub() });
+
+    expect(client.signInUrl("/auth/oidc/acme/login", "/board?view=mine")).toBe(
+      "http://scf.test/api/auth/oidc/acme/login?next=%2Fboard%3Fview%3Dmine",
+    );
+  });
+});
+
+describe("no module keeps an API credential in browser storage", () => {
+  it("names the old storage key nowhere in the app's source", () => {
+    const sources = import.meta.glob(["/src/**/*.{ts,tsx}", "!/src/**/*.test.{ts,tsx}"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }) as Record<string, string>;
+
+    expect(Object.keys(sources).length).toBeGreaterThan(50);
+    const offenders = Object.entries(sources)
+      .filter(([, text]) => text.includes("forge.api.token") || text.includes("NEXT_PUBLIC_API_TOKEN"))
+      .map(([file]) => file);
+    expect(offenders).toEqual([]);
   });
 });

@@ -13,7 +13,7 @@ import hmac
 from datetime import UTC, datetime
 from typing import Any
 
-from scf_contracts.pm import PMProvider, WebhookEvent
+from scf_contracts.pm import PMProvider, TriggerHint, WebhookEvent
 
 # Linear webhook action -> normalized F18 event_type.
 _ACTION_MAP: dict[str, str] = {
@@ -52,6 +52,43 @@ def verify_linear(
     return True
 
 
+def label_added_hint(body: dict[str, Any]) -> TriggerHint | None:
+    """The labels an issue update added, and who made it (#378).
+
+    Linear sends the previous ``labelIds`` in ``updatedFrom`` only when they
+    changed; the names come from ``data.labels``. No label added: ``None``.
+    """
+    data = body.get("data") or {}
+    previous = (body.get("updatedFrom") or {}).get("labelIds")
+    if (
+        str(body.get("action") or "").lower() != "update"
+        or body.get("type") != "Issue"
+        or not isinstance(data, dict)
+        or not isinstance(previous, list)
+        or data.get("id") is None
+    ):
+        return None
+    names = {
+        label.get("id"): label.get("name")
+        for label in data.get("labels") or []
+        if isinstance(label, dict)
+    }
+    added = [
+        str(names[label_id])
+        for label_id in data.get("labelIds") or []
+        if label_id not in previous and names.get(label_id)
+    ]
+    if not added:
+        return None
+    actor = body.get("actor") or {}
+    actor_id = actor.get("id") if isinstance(actor, dict) else None
+    return TriggerHint(
+        labels_added=added,
+        sender_id=actor_id if isinstance(actor_id, str) else None,
+        external_id=str(data["id"]),
+    )
+
+
 def parse_linear(body: dict[str, Any], *, delivery_id: str, signature_valid: bool) -> WebhookEvent:
     """Map a Linear webhook body onto the normalized :class:`WebhookEvent`."""
     action = str(body.get("action") or "").lower()
@@ -73,8 +110,19 @@ def parse_linear(body: dict[str, Any], *, delivery_id: str, signature_valid: boo
         external_key=external_key,
         signature_valid=signature_valid,
         received_at=received_at,
-        payload={"action": action, "type": body.get("type"), "identifier": external_key},
+        payload={
+            "action": action,
+            "type": body.get("type"),
+            "identifier": external_key,
+            "trigger": hint.model_dump() if (hint := label_added_hint(body)) else None,
+        },
     )
 
 
-__all__ = ["DEFAULT_TOLERANCE_SECONDS", "parse_linear", "sign_linear", "verify_linear"]
+__all__ = [
+    "DEFAULT_TOLERANCE_SECONDS",
+    "label_added_hint",
+    "parse_linear",
+    "sign_linear",
+    "verify_linear",
+]

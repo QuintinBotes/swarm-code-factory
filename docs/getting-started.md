@@ -90,15 +90,18 @@ If a service fails to come up, see
 
 ## 3. Connect and open the board
 
-Open <http://localhost:8080>. SCF asks you to **connect** before it shows any
-data: every API route is authenticated, and until OIDC lands an SCF API key
-*is* the credential. Paste the key `make dev` printed.
+Open <http://localhost:8080>. SCF asks you to **sign in** before it shows any
+data: every API route is authenticated. With no identity provider set up yet,
+print a single-use sign-in link on the server and open it:
 
-By default the key is held only for the current tab. "Remember on this browser"
-persists it — worth understanding before you tick it, because browser storage is
-shared with every other app served from the same origin, and on `localhost` that
-means any other local app that has used this port. See
-[self-hosting security](./self-hosting/security.md#browser-storage-on-localhost).
+```bash
+docker compose -f deploy/docker-compose.dev.yml exec \
+  api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+```
+
+The link sets a session cookie; the browser stores no key. See
+[signing in](./self-hosting/security.md#signing-in-to-the-web-app) and
+[the sign-in link](./self-hosting/security.md#first-administrator-a-sign-in-link-from-the-cli).
 
 The **board** is the home surface — it tracks work
 items and runs across your workspace. Individual screens honestly flag any area

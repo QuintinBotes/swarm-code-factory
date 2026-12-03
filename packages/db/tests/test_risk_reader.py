@@ -26,7 +26,13 @@ from scf_contracts import (
     tighten_deploy,
 )
 from scf_db.base import Base
-from scf_db.models import AgentRun, RiskClassification, RiskGateObservation, Workspace
+from scf_db.models import (
+    AgentRun,
+    ChangeOutcome,
+    RiskClassification,
+    RiskGateObservation,
+    Workspace,
+)
 from scf_db.models.enums import RunStatus
 from scf_db.risk_repository import DbRiskReader, RiskRepository
 
@@ -137,6 +143,38 @@ def test_the_most_specific_identity_with_a_classification_wins(
     assert older != newest
     assert found(commit_sha="e" * 40) is None
     assert found() is None
+
+
+def _landed(factory: sessionmaker[Session], run: uuid.UUID, merge_sha: str, ws: uuid.UUID) -> None:
+    with factory() as s:
+        s.add(
+            ChangeOutcome(
+                workspace_id=ws,
+                agent_run_id=run,
+                repo_full_name="acme/api",
+                pr_number=7,
+                outcome="landed",
+                outcome_at=datetime.now(UTC),
+                merge_commit_sha=merge_sha,
+            )
+        )
+        s.commit()
+
+
+def test_a_change_is_found_by_the_commit_its_merge_made(factory: sessionmaker[Session]) -> None:
+    """#335 criterion 1: a squash merge's commit names the classified change."""
+    run, other_run = uuid.uuid4(), uuid.uuid4()
+    classification = _classify(factory, commit_sha="a" * 40, agent_run_id=run)
+    _classify(factory, workspace_id=OTHER_WS, commit_sha="d" * 40, agent_run_id=other_run)
+    _landed(factory, run, "b" * 40, WS)
+    _landed(factory, other_run, "e" * 40, OTHER_WS)
+    reader = DbRiskReader(factory)
+
+    found = reader.risk_for(GatedChange(workspace_id=WS, commit_sha="b" * 40))
+
+    assert found is not None and found.classification_id == classification
+    # Another workspace's merge commit never names a change here.
+    assert reader.risk_for(GatedChange(workspace_id=WS, commit_sha="e" * 40)) is None
 
 
 def test_another_workspaces_classification_is_never_read(factory: sessionmaker[Session]) -> None:
