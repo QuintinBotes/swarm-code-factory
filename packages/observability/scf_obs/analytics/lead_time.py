@@ -5,7 +5,7 @@ commit was authored to when its first successful deployment to the target enviro
 (the last stage of its pipeline) finished. A deployment delivers the change when it
 names the change's run or the commit its merge made.
 
-Waiting is the part of that time forge recorded the change as queued: an approval gate
+Waiting is the part of that time SCF recorded the change as queued: an approval gate
 of its run from request to decision, landing to the deployment's request, and the
 deployment's request to its start. Overlaps count once. Active is the rest, so the two
 sum to the total. A change missing a time is unmeasured: counted, and left out of every
@@ -39,7 +39,7 @@ Unmeasured = Literal["no_first_commit", "not_landed", "not_deployed"]
 
 @dataclass(frozen=True)
 class ChangeTimeline:
-    """What forge recorded about one delivered change."""
+    """What SCF recorded about one delivered change."""
 
     change_id: UUID
     repo_full_name: str
