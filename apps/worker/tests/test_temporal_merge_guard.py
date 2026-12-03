@@ -18,11 +18,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from temporalio.testing import ActivityEnvironment
 
 import scf_worker.temporal_services as services
+from scf_contracts.attestation import decode_statement
 from scf_db.base import Base
-from scf_db.models import AgentRun, Project, Task, WorkflowRun, Workspace
+from scf_db.models import AgentRun, Attestation, Project, Task, WorkflowRun, Workspace
 from scf_db.models.enums import RunStatus, SpecStatus
 from scf_db.models.planning import SpecDocument
 from scf_db.models.traceability import TraceabilitySpecRollup
+from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_worker.temporal_main import build_activities
 from scf_workflow.temporal.payloads import GuardInputs, GuardInputsRequest
 
@@ -106,11 +108,11 @@ def _seed(factory: sessionmaker[Session], *, spec: str | None = None) -> uuid.UU
 def _reads(monkeypatch: pytest.MonkeyPatch, runs: list[dict[str, Any]]) -> list[Any]:
     calls: list[Any] = []
 
-    def check_runs(repo: str, ref: str, **kw: Any) -> list[dict[str, Any]]:
+    def check_runs(repo: str, ref: str, **kw: Any) -> tuple[bool, str, list[Any]]:
         calls.append((repo, ref, kw["workspace_id"], kw["run_id"]))
-        return runs
+        return check_runs_verdict(runs)
 
-    monkeypatch.setattr(services, "github_check_runs", check_runs)
+    monkeypatch.setattr(services, "commit_ci", check_runs)
     return calls
 
 
@@ -217,3 +219,36 @@ async def test_spec_validated_is_the_spec_engines_rollup_or_true_with_no_spec(
     assert result.spec_validated is validated
     recorded = _recorded(factory, run_id)
     assert (recorded["spec_validated"], recorded["spec_source"]) == (validated, source)
+
+
+async def test_the_read_is_signed_as_a_second_attestation_of_the_head_commit(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#394 criterion 4: once the guard has read CI, SCF signs that read for the same head
+    commit; the CI verdict stays under the guard's one key."""
+    run_id = _seed(factory)
+    _reads(monkeypatch, [_done("tests", "success"), _done("lint", "failure")])
+
+    await _merge(factory, run_id)
+    await _merge(factory, run_id)  # the same read again signs nothing new
+
+    assert _recorded(factory, run_id)["ci_checks"] == [
+        {"name": "tests", "conclusion": "success", "outcome": "passed"},
+        {"name": "lint", "conclusion": "failure", "outcome": "failed"},
+    ]
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None and "ci_status" not in run.context
+        [row] = list(s.query(Attestation).filter(Attestation.workflow_run_id == run_id))
+    statement = decode_statement(row.envelope["payload"])
+    assert (statement.subject[1].digest.model_extra or {})["gitCommit"] == HEAD
+    verification = statement.predicate["verification"]
+    assert (verification["phase"], verification["ci"], verification["spec_validated"]) == (
+        "merge",
+        "failed",
+        True,
+    )
+    assert [(c["id"], c["source"], c["conclusion"]) for c in verification["checks"]] == [
+        ("tests", "ci", "success"),
+        ("lint", "ci", "failure"),
+    ]

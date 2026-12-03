@@ -50,6 +50,7 @@ from scf_db.models import (
 )
 from scf_db.models.integration_queue import ACTIVE_STATES
 from scf_db.risk_repository import RiskRepository
+from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_integrations.errors import GitHubError, GitHubRefusedError
 from scf_integrations.github import GitHubClient
 from scf_risk import derive, evaluate, requirements_for
@@ -58,7 +59,6 @@ from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
 from scf_worker.finalizer import mint_token, workspace_credentials
 from scf_worker.review_rules import default_branch_policy
-from scf_worker.temporal_services import ci_verdict
 
 logger = logging.getLogger(__name__)
 
@@ -424,7 +424,7 @@ class AutoIntegrationDispatcher:
                 )
             [(number, (run, pr))] = open_prs.items()
             head = str(pr["head"]["sha"])
-            green, _ = ci_verdict(host.check_runs_for_ref(repo, head))
+            green, _, _ = check_runs_verdict(host.check_runs_for_ref(repo, head))
         finally:
             host.close()
         context = run.context if run is not None else {}
@@ -556,7 +556,7 @@ def _advance(
             return _done(session, entry, "left", "branch_conflicts")
         entry.state = "updating"
         return "wait"
-    green, why = ci_verdict(host.check_runs_for_ref(repo, head))
+    green, why, _ = check_runs_verdict(host.check_runs_for_ref(repo, head))
     if not green:
         # shortcut: waits on pending or not yet created checks without a deadline; add one
         # if a repository's checks can fail to start on an updated branch.

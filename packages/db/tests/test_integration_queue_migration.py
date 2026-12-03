@@ -1,4 +1,4 @@
-"""Migration 0059: the ``integration_queue_entry`` table (#195)."""
+"""Migration 0062: the ``integration_queue_entry`` table (#195)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-REVISION = "0059_integration_queue"
+REVISION = "0062_integration_queue"
 TABLE = "integration_queue_entry"
 
 
-def test_migration_0059_creates_and_drops_the_integration_queue(tmp_path: Path) -> None:
+def test_migration_0062_creates_and_drops_the_integration_queue(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"

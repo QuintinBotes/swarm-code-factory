@@ -1,15 +1,15 @@
-"""integration_queue_entry: SCF's own queue of automatic integrations (#195)
+"""pm_dispatch_queue_entry: labelled issues waiting for a dispatch slot (#386)
 
-Adds ``integration_queue_entry``: one row per eligible change handed to the
-queue, keyed by repository and target branch; the worker integrates one entry
-per key at a time, in arrival order.
+Adds ``pm_dispatch_queue_entry``: one row per labelled issue that found its PM
+connection at ``max_active_runs``. The worker starts the next entry, by priority
+then age, when a dispatched run ends.
 
 Idempotent like 0056: the baseline is metadata-driven, so on a fresh chain the
-table already exists and ``upgrade`` changes nothing.
+table may already exist and ``upgrade`` changes nothing.
 
-Revision ID: 0059_integration_queue
+Revision ID: 0059_pm_dispatch_queue
 Revises: 0058_pm_provider_boards
-Create Date: 2026-12-03
+Create Date: 2026-12-02
 """
 
 from __future__ import annotations
@@ -23,12 +23,12 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0059_integration_queue"
+revision: str = "0059_pm_dispatch_queue"
 down_revision: str | None = "0058_pm_provider_boards"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_TABLE = "integration_queue_entry"
+_TABLE = "pm_dispatch_queue_entry"
 
 
 def _existing_tables() -> set[str]:
