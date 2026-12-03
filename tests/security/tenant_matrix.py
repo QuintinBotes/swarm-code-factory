@@ -106,6 +106,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         "ApprovalRequest",
         {"gate": "spec", "workflow_run_id": "{WorkflowRun}", "project_id": "{Project}"},
     ),
+    ("ChangeAudit", "ChangeAudit", {"workflow_run_id": "{WorkflowRun}", "reason": "sampled"}),
     (
         "RedTeamRecord",
         "RedTeamRecord",
@@ -505,6 +506,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ],
         ("ApprovalRequest",),
     ),
+    "PUT /change-audits/{audit_id}": ("ChangeAudit",),
     "GET /cost/changes/{change_id}": ("ChangeOutcome",),
     "GET /attestations/{attestation_id}": ("Attestation",),
     "GET /attestations/{attestation_id}/envelope": ("Attestation",),
@@ -791,6 +793,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /marketplace/installations": ("MarketplaceInstallation",),
     "GET /marketplace/audit": ("MarketplaceAuditLog",),
     "GET /approvals": ("ApprovalRequest",),
+    "GET /change-audits": ("ChangeAudit",),
     "GET /attestations": ("Attestation",),
     "GET /cost/changes": ("ChangeOutcome",),
     "GET /audit": ("AuditLog",),
