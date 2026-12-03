@@ -30,14 +30,14 @@ def test_migration_0059_adds_and_drops_the_host_and_its_key(tmp_path: Path) -> N
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
 
-    command.upgrade(cfg, "0059_repository_connection_host")
+    command.upgrade(cfg, "0062_repository_connection_host")
     columns, uniques = _shape(url)
     assert "host" in columns and UNIQUE in uniques
 
-    command.downgrade(cfg, "0058_pm_provider_boards")
+    command.downgrade(cfg, "0061_change_outcome_merge_commit")
     columns, uniques = _shape(url)
     assert "host" not in columns and "name" in columns
     assert UNIQUE not in uniques
 
-    command.upgrade(cfg, "0059_repository_connection_host")
+    command.upgrade(cfg, "0062_repository_connection_host")
     assert "host" in _shape(url)[0]
