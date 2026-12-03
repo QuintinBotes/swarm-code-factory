@@ -11,7 +11,6 @@ redacted ``config`` snapshot (no secrets ever land in this table).
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -34,7 +33,9 @@ SELF_EVAL_RUN_TASK = "forge.self_eval.run"
 def _celery_app() -> object:  # pragma: no cover - prod seam
     from celery import Celery
 
-    url = os.environ.get("FORGE_REDIS_URL", "redis://localhost:6379/0")
+    from scf_api.settings import redis_url_from_env
+
+    url = redis_url_from_env()
     return Celery("forge-api-enqueue", broker=url, backend=url)
 
 

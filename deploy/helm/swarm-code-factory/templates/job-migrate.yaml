@@ -38,12 +38,15 @@ spec:
           command: {{ .Values.migrations.command | default (list "sh" "-c" "alembic -c packages/db/alembic.ini upgrade head") | toJson }}
           envFrom:
             {{- include "swarm-code-factory.envFrom" . | nindent 12 }}
+          {{- include "swarm-code-factory.podEnv" (dict "ctx" . "engine" false) | nindent 10 }}
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "swarm-code-factory.dbCaVolumeMount" . | nindent 12 }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "swarm-code-factory.dbCaVolume" . | nindent 8 }}
 {{- end }}

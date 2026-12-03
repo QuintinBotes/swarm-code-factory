@@ -122,10 +122,14 @@ class HttpEmbeddingClient:
         timeout: float = 30.0,
         client: httpx.Client | None = None,
         url_validator: Callable[[str], object] | None = None,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._model = model
         self._api_key = api_key
         self._dimension = dimension
+        # The api/worker pass the SSRF guard's pinned transport so every request
+        # connects to the address the guard approved (not a rebinding answer).
+        self._transport = transport
         self._url = f"{base_url.rstrip('/')}{path}"
         self._timeout = timeout
         self._client = client
@@ -143,7 +147,7 @@ class HttpEmbeddingClient:
 
     def _http(self) -> httpx.Client:
         if self._client is None:
-            self._client = httpx.Client(timeout=self._timeout)
+            self._client = httpx.Client(timeout=self._timeout, transport=self._transport)
         return self._client
 
     def _headers(self) -> dict[str, str]:
@@ -304,6 +308,7 @@ def build_embedding_client(
     dimension: int | None = None,
     api_key: str | None = None,
     url_validator: Callable[[str], object] | None = None,
+    transport: httpx.BaseTransport | None = None,
 ) -> EmbeddingClient | None:
     """Return the configured production embedder, or ``None`` when unset.
 
@@ -348,6 +353,7 @@ def build_embedding_client(
             base_url=base_url or "https://api.openai.com/v1",
             dimension=dimension,
             url_validator=url_validator,
+            transport=transport,
         )
 
     if key == "local":
@@ -368,6 +374,7 @@ def build_embedding_client_from_settings(
     *,
     api_key: str | None = None,
     url_validator: Callable[[str], object] | None = None,
+    transport: httpx.BaseTransport | None = None,
 ) -> EmbeddingClient | None:
     """Build an embedder from a ``FORGE_EMBEDDING_*`` settings-like object.
 
@@ -375,7 +382,7 @@ def build_embedding_client_from_settings(
     ``scf_api``): ``embedding_provider``, ``embedding_model``,
     ``embedding_base_url``, ``embedding_dimension``. The BYOK ``api_key`` is
     passed by the caller (resolved from the env/vault on demand) and never
-    read from settings; ``url_validator`` is the api's SSRF guard seam.
+    read from settings; ``url_validator`` and ``transport`` are the api's SSRF guard seams.
     """
     raw_dimension = getattr(settings, "embedding_dimension", None)
     return build_embedding_client(
@@ -385,4 +392,5 @@ def build_embedding_client_from_settings(
         dimension=int(raw_dimension) if raw_dimension is not None else None,
         api_key=api_key,
         url_validator=url_validator,
+        transport=transport,
     )
