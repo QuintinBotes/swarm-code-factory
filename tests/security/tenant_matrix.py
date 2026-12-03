@@ -1370,10 +1370,8 @@ def tenants() -> Iterator[Tenants]:
     from scf_api.routers.agent import get_agent_enqueue
     from scf_api.routers.integration import (
         ApprovalStore,
-        RepoConnectionStore,
         get_approval_store,
         get_github_client,
-        get_repo_connection_store,
         get_slack_notifier,
     )
     from scf_api.routers.mcp import get_mcp_manager
@@ -1439,11 +1437,8 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
-                    # The Slack and repository-sync routes resolve ids in these stores.
-                    world.stores = {"repos": RepoConnectionStore(), "approvals": ApprovalStore()}
-                    app.dependency_overrides[get_repo_connection_store] = lambda: world.stores[
-                        "repos"
-                    ]
+                    # The Slack approval routes resolve ids in this store.
+                    world.stores = {"approvals": ApprovalStore()}
                     app.dependency_overrides[get_approval_store] = lambda: world.stores["approvals"]
                     notifier = mock.Mock()
                     notifier.notify_approval.return_value = SlackDeliveryResult(ok=False)
@@ -1578,12 +1573,10 @@ def seed(world: Tenants, workspace: uuid.UUID, names: set[str] | None = None) ->
 
 
 def seed_stores(world: Tenants, workspace: uuid.UUID) -> None:
-    """Put ``workspace``'s repository connection and gate in the routes' in-memory stores."""
-    from scf_contracts import ApprovalGate, ApprovalRequest, RepositoryConnection
+    """Put ``workspace``'s gate in the approval routes' in-memory store."""
+    from scf_contracts import ApprovalGate, ApprovalRequest
 
     ids = world.ids[workspace]
-    connection = RepositoryConnection(id=ids["RepositoryConnection"], full_name="a/repo")
-    world.stores["repos"].register(workspace, connection)
     gate = ApprovalRequest(id=ids["ApprovalRequest"], gate=ApprovalGate.SPEC)
     world.stores["approvals"].create(gate, workspace_id=workspace)
 
