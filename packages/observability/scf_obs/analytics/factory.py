@@ -72,6 +72,11 @@ class Attempt:
     cost_usd: Decimal = Decimal(0)
     cost_events: int = 0
     unpriced_cost_events: int = 0
+    #: Tokens the ledger recorded on the unpriced events (#229).
+    unpriced_tokens: int = 0
+    #: The board task and workflow run the attempt belongs to (#229).
+    task_id: UUID | None = None
+    workflow_run_id: UUID | None = None
 
     @property
     def settled_at(self) -> datetime | None:
@@ -251,7 +256,7 @@ class SqlFactoryMetricsReader:
         source: str | None = None,
     ) -> list[Attempt]:
         """Top-level runs that may have settled in the window, with their evidence."""
-        from sqlalchemy import func, or_, select
+        from sqlalchemy import case, func, or_, select
 
         from scf_db.models import (
             AgentRun,
@@ -330,21 +335,30 @@ class SqlFactoryMetricsReader:
                 return run_id
 
             members = ids | {child for child in parent_of if root(child) in ids}
-            cost: dict[UUID, list[Any]] = defaultdict(lambda: [Decimal(0), 0, 0])
-            for run_id, total, events, priced in session.execute(
+            cost: dict[UUID, list[Any]] = defaultdict(lambda: [Decimal(0), 0, 0, 0])
+            unpriced_tokens = case(
+                (
+                    CostEvent.price_id.is_(None),
+                    CostEvent.prompt_tokens + CostEvent.completion_tokens,
+                ),
+                else_=0,
+            )
+            for run_id, total, events, priced, tokens in session.execute(
                 select(
                     CostEvent.agent_run_id,
                     func.sum(CostEvent.cost_usd),
                     func.count(CostEvent.id),
                     func.count(CostEvent.price_id),
+                    func.sum(unpriced_tokens),
                 )
                 .where(CostEvent.workspace_id == workspace_id, CostEvent.agent_run_id.in_(members))
                 .group_by(CostEvent.agent_run_id)
             ):
-                entry = cost[root(run_id)]  # type: ignore[arg-type]
+                entry = cost[root(run_id)]
                 entry[0] += Decimal(str(total or 0))
                 entry[1] += events
                 entry[2] += events - priced
+                entry[3] += int(tokens or 0)
 
             kinds: dict[UUID, list[str]] = defaultdict(list)
             for run_id, kind in session.execute(
@@ -380,7 +394,7 @@ class SqlFactoryMetricsReader:
 
         attempts = []
         for run, outcome, flow in rows:
-            spent, events, unpriced = cost.get(run.id, (Decimal(0), 0, 0))
+            spent, events, unpriced, tokens = cost.get(run.id, (Decimal(0), 0, 0, 0))
             run_kinds = kinds.get(run.id, [])
             if run.status == RunStatus.ESCALATED:
                 run_kinds = [*run_kinds, ESCALATED]
@@ -405,6 +419,9 @@ class SqlFactoryMetricsReader:
                     cost_usd=spent,
                     cost_events=events,
                     unpriced_cost_events=unpriced,
+                    unpriced_tokens=tokens,
+                    task_id=run.task_id or _task_of(run.inputs),
+                    workflow_run_id=run.workflow_run_id,
                 )
             )
         return attempts
@@ -413,6 +430,15 @@ class SqlFactoryMetricsReader:
 def _context(inputs: Any) -> dict[str, Any]:
     context = inputs.get("context") if isinstance(inputs, dict) else None
     return context if isinstance(context, dict) else {}
+
+
+def _task_of(inputs: Any) -> UUID | None:
+    """The board task the run's objective names; a direct run sets no ``task_id`` column."""
+    raw = inputs.get("task_id") if isinstance(inputs, dict) else None
+    try:
+        return UUID(str(raw)) if raw else None
+    except ValueError:
+        return None
 
 
 def _has_pr(holder: Any) -> bool:

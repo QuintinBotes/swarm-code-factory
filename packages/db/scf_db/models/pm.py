@@ -7,6 +7,8 @@ These extend the integration surface (alongside ``RepositoryConnection`` /
 * :class:`PMTaskLink`   — durable SCF-task <-> external-issue mapping plus the
   watermarks/hashes that drive loop suppression and conflict detection.
 * :class:`PMWebhookDelivery` — inbound idempotency + audit dedup.
+* :class:`PMDispatchQueueEntry` — a labelled issue waiting for a dispatch slot.
+* :class:`PMDispatchPause` — issue dispatch paused for a workspace.
 
 Secrets are **never** stored here: ``credential_ref`` / ``webhook_secret_ref``
 reference the F37 vault only.
@@ -169,4 +171,64 @@ class PMWebhookDelivery(ScfModel):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-__all__ = ["PMConnection", "PMTaskLink", "PMWebhookDelivery"]
+class PMDispatchQueueEntry(WorkspaceScopedModel):
+    """A labelled issue that found its connection at the run cap (#386).
+
+    Picked by ``priority`` (lower first, unprioritised last), then ``labelled_at``.
+    ``reason`` says why it waits; a dropped entry keeps its drop reason and
+    ``dropped_at``. A started entry is deleted: its run records the delivery.
+    """
+
+    __tablename__ = "pm_dispatch_queue_entry"
+    __table_args__ = (
+        UniqueConstraint("connection_id", "delivery_id", name="uq_pm_dispatch_queue_conn_delivery"),
+        Index("ix_pm_dispatch_queue_conn_pick", "connection_id", "priority", "labelled_at"),
+    )
+
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("pm_connection.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    external_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    priority: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    labelled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    delivery_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The delivery's dispatch hints, so a later start re-runs every guard.
+    payload: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
+    reason: Mapped[str] = mapped_column(String(255), nullable=False)
+    dropped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PMDispatchPause(WorkspaceScopedModel):
+    """Issue dispatch is paused for every PM connection of the workspace (#393).
+
+    Set when a run finds the model provider out of credit or quota; while it
+    exists labelled issues are queued, not started. Deleted when a person resumes.
+    """
+
+    __tablename__ = "pm_dispatch_pause"
+    __table_args__ = (UniqueConstraint("workspace_id", name="uq_pm_dispatch_pause_workspace"),)
+
+    reason: Mapped[str] = mapped_column(String(64), nullable=False)
+    paused_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    paused_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+
+
+#: The order the worker picks queued entries in, and the queue API lists them in.
+QUEUE_PICK_ORDER = (
+    PMDispatchQueueEntry.priority.asc().nulls_last(),
+    PMDispatchQueueEntry.labelled_at.asc(),
+    PMDispatchQueueEntry.id.asc(),
+)
+
+
+__all__ = [
+    "QUEUE_PICK_ORDER",
+    "PMConnection",
+    "PMDispatchPause",
+    "PMDispatchQueueEntry",
+    "PMTaskLink",
+    "PMWebhookDelivery",
+]

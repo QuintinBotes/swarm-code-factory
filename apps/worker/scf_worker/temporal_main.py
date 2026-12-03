@@ -37,6 +37,7 @@ from scf_worker.approval_activity import expire_open_gates
 from scf_worker.dispatch import workspace_mirrors
 from scf_worker.held_out_drafting import draft_scenarios_service
 from scf_worker.line_services import line_services
+from scf_worker.run_lessons import queue_run_lessons
 from scf_worker.run_workspace import remove_run_worktrees
 from scf_worker.tasks.pm_dispatch import post_workflow_writeback
 from scf_worker.temporal_services import (
@@ -95,6 +96,8 @@ class SessionPerCallStore:
             session.commit()
         # The issue a governed run came from hears its state (#278); this never raises.
         post_workflow_writeback(self._factory, result)
+        # After that write-back, a run that just ended may propose lessons (#400).
+        queue_run_lessons(result.status.value, result.current_state, result.id)
         line = result.context.get("dsl_version") == "2"
         if line and result.id is not None and result.status in _FINISHED:
             # A finished line run's worktree goes; its branch stays for the pull request.

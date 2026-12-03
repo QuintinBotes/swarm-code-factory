@@ -21,7 +21,8 @@ TIMEOUT="${SMOKE_TIMEOUT_SECONDS:-300}"
 
 DC=(docker compose -p "$PROJECT" -f "$REPO_ROOT/$COMPOSE_FILE")
 # Every service with a healthcheck (autoheal has none — it is the watcher).
-WAIT_SERVICES=(db redis minio api mcp-gateway web worker caddy docker-proxy sandbox-proxy)
+# The durable engine (#377): the Temporal server and the Temporal worker.
+WAIT_SERVICES=(db redis minio api mcp-gateway web worker caddy docker-proxy sandbox-proxy temporal temporal-worker)
 
 RESULT="FAIL"
 cleanup() {
