@@ -232,7 +232,7 @@ def test_spec_is_workspace_scoped(tmp_path) -> None:
         created = client.post(
             "/spec/specs",
             json={
-                "epic_id": str(uuid.uuid4()),
+                "epic_id": client.post("/board/epics", json={"title": "e"}).json()["id"],
                 "name": "Customer search",
                 "requirements": [{"id": "R1", "text": "search"}],
             },

@@ -15,7 +15,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
+from scf_api.db import get_db
 from scf_api.deps import Principal
 from scf_api.main import create_app
 from scf_api.observability.redaction import redact_mapping
@@ -31,6 +33,7 @@ from scf_approval import (
 )
 from scf_approval.providers import InMemoryGrantStore, action_fingerprint
 from scf_contracts import UserRole
+from scf_db.models import AgentRun
 
 OTHER_WORKSPACE = uuid.UUID("00000000-0000-0000-0000-0000000000f9")
 
@@ -267,11 +270,17 @@ def test_approve_blocked_returns_reasons(
 
 
 def test_policy_override_approve_mints_consumable_grant(
-    make_client: Callable[..., TestClient], grant_store: InMemoryGrantStore
+    make_client: Callable[..., TestClient],
+    grant_store: InMemoryGrantStore,
+    agent_session: Session,
 ) -> None:
     """AC#14 end-to-end over HTTP: approve mints the single-use grant."""
     client = make_client(role=UserRole.ADMIN)
+    # A gate names only its own workspace's run (PT-13, #337).
     agent_run_id = uuid.uuid4()
+    agent_session.add(AgentRun(id=agent_run_id, workspace_id=TEST_WORKSPACE_ID, status="running"))
+    agent_session.commit()
+    client.app.dependency_overrides[get_db] = lambda: agent_session  # type: ignore[attr-defined]
     call = {"tool": "shell", "action": "restricted_action"}
     fingerprint = action_fingerprint(call)
     created = _create(

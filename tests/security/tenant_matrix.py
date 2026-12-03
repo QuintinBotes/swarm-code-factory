@@ -816,30 +816,9 @@ UPSERTS: dict[str, str] = {
     "traces are kept per workspace",
 }
 
-SPEC_EPIC = ("POST /spec/specs epic_id", "PUT /spec/specs/{spec_id} epic_id")
-WORLD_PROPOSE = ("POST /world/proposals", "MCP world_propose")
-
 #: OPEN DEFECTS the matrix found and this change did not fix (PT-13, #189), each with the
 #: behaviour required. Every entry must still fail: once fixed, it must be removed here.
-OPEN_DEFECTS: dict[str, str] = {
-    **dict.fromkeys(
-        ["POST /spec/constitution project_id", *SPEC_EPIC],
-        "#337 Specs: a spec or constitution must refuse an epic or project of another workspace",
-    ),
-    **dict.fromkeys(
-        [f"{route} {p}" for route in WORLD_PROPOSE for p in ("subject_id", "object_id")],
-        "#337 World model: a proposal must refuse an entity of another workspace",
-    ),
-    **dict.fromkeys(
-        [
-            f"POST /approvals {p}"
-            for p in ("project_id", "task_id", "subject_id", "agent_run_id", "workflow_run_id")
-        ],
-        "#337 Approvals: a gate must refuse a project, task or run of another workspace; "
-        "B's pending gate on A's subject also blocks A's own gate (the pending-unique index "
-        "has no workspace)",
-    ),
-}
+OPEN_DEFECTS: dict[str, str] = {}
 
 #: Reads whose answer for A's own resource the matrix cannot make differ from one for
 #: nothing, each with why. B's answer must still match the one for nothing.
