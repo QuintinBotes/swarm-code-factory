@@ -6,11 +6,14 @@
   finds the repository's standing authorisation; the executor holds the change for
   a person when none stands. An eligible change goes to its repository's queue.
 * :class:`IntegrationQueue` is the one interface a queue is used through;
-  :func:`queue_for` picks the implementation for a repository. SCF's own,
-  :class:`ScfIntegrationQueue`, stores entries in ``integration_queue_entry``.
+  :func:`select_queue` picks the implementation for a repository and target
+  branch. SCF's own, :class:`ScfIntegrationQueue`, stores entries in
+  ``integration_queue_entry``; :class:`NativeIntegrationQueue` stores them there
+  too, marked ``native``, for a branch whose host runs its own queue (#259).
 * :func:`process_queue_step` advances the oldest active entry of one repository
   and target branch, under a row lock: it brings the branch up to the target's
   head, confirms the checks on the resulting head, and integrates it at that head.
+  Native entries are instead handed to the host's queue and followed there.
 
 Every host call uses a token minted for the one repository with only the
 permissions the step needs, from the workspace's own credentials (#186).
@@ -24,7 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -47,7 +50,7 @@ from scf_db.models import (
 )
 from scf_db.models.integration_queue import ACTIVE_STATES
 from scf_db.risk_repository import RiskRepository
-from scf_integrations.errors import GitHubRefusedError
+from scf_integrations.errors import GitHubError, GitHubRefusedError
 from scf_integrations.github import GitHubClient
 from scf_risk import derive, evaluate, requirements_for
 from scf_risk.signals import signals_from_changes
@@ -79,6 +82,11 @@ INTEGRATION_TOKEN_PERMISSIONS: dict[str, str] = {
 
 Step = Literal["idle", "next", "wait"]
 
+SCF_QUEUE = "scf"
+NATIVE_QUEUE = "native"
+#: The reason prefix of an entry the host took out of its own queue.
+REMOVED_BY_HOST = "removed_by_host"
+
 
 class Host(Protocol):
     """The repository host calls integration makes (``GitHubClient``'s own methods)."""
@@ -90,6 +98,15 @@ class Host(Protocol):
     def list_pr_files(self, repo: str, number: int) -> list[dict[str, Any]]: ...
     def merge_pr(self, repo: str, number: int, *, method: str, expected_head: str) -> str: ...
     def close(self) -> None: ...
+
+
+class NativeHost(Host, Protocol):
+    """A host with its own merge queue (``GitHubClient``'s own methods, #259)."""
+
+    def native_queue_enabled(self, repo: str, branch: str) -> bool: ...
+    def merge_queue_state(self, repo: str, number: int) -> dict[str, Any]: ...
+    def enqueue_pr(self, pull_request_id: str, *, expected_head: str, repo: str) -> None: ...
+    def dequeue_pr(self, pull_request_id: str, *, repo: str) -> None: ...
 
 
 #: ``(workspace, repository, permissions)`` -> a host client for that repository alone.
@@ -210,6 +227,8 @@ def _kick(
 class ScfIntegrationQueue:
     """SCF's own queue: a table keyed by repository and target branch."""
 
+    implementation = SCF_QUEUE
+
     def __init__(self, session_factory: sessionmaker[Session], *, kick: Kick = _kick) -> None:
         self._sf = session_factory
         self._kick = kick
@@ -219,7 +238,7 @@ class ScfIntegrationQueue:
             entry = self._find(session, change)
             if entry is None:
                 try:
-                    session.add(_entry(change))
+                    session.add(_entry(change, self.implementation))
                     session.commit()
                 except IntegrityError:  # a redelivered trigger queued it first
                     session.rollback()
@@ -229,6 +248,7 @@ class ScfIntegrationQueue:
                 return entry.commit_sha
             if entry.state == "left":  # handed in again at the same head: back of the queue
                 entry.state, entry.reason, entry.head_sha = "queued", None, change.head_sha
+                entry.queue = self.implementation
                 entry.created_at = datetime.now(UTC)
                 session.commit()
         self._kick(change.workspace_id, change.repository, change.target_branch)
@@ -247,7 +267,27 @@ class ScfIntegrationQueue:
         )
 
 
-def _entry(change: QueuedChange) -> IntegrationQueueEntry:
+class NativeIntegrationQueue(ScfIntegrationQueue):
+    """The host's own queue: entries are handed to it and followed by the queue step.
+
+    SCF neither updates the branch nor integrates it; the host re-runs its required
+    checks on its own combined commit and integrates in its own order.
+    """
+
+    implementation = NATIVE_QUEUE
+
+    def enqueue(self, change: QueuedChange) -> str | None:
+        with self._sf() as session:
+            entry = self._find(session, change)
+            if entry is not None and (entry.reason or "").startswith(REMOVED_BY_HOST):
+                raise RuntimeError(
+                    f"the host removed pull request #{change.pr_number} at this head from its "
+                    f"queue ({entry.reason})"
+                )
+        return super().enqueue(change)
+
+
+def _entry(change: QueuedChange, queue: str = SCF_QUEUE) -> IntegrationQueueEntry:
     return IntegrationQueueEntry(
         workspace_id=change.workspace_id,
         repository=change.repository,
@@ -260,19 +300,62 @@ def _entry(change: QueuedChange) -> IntegrationQueueEntry:
         classification_id=change.classification_id,
         authorisation_id=change.authorisation_id,
         workflow_run_id=change.workflow_run_id,
+        queue=queue,
         state="queued",
         # Arrival order, to the microsecond (a server default can tie within a second).
         created_at=datetime.now(UTC),
     )
 
 
-def queue_for(repository: str, *, session_factory: sessionmaker[Session]) -> IntegrationQueue:
-    """The queue a repository's changes go through.
+def select_queue(
+    workspace_id: uuid.UUID,
+    repository: str,
+    target_branch: str,
+    *,
+    host: HostFactory,
+    session_factory: sessionmaker[Session],
+) -> IntegrationQueue:
+    """The host's queue when ``target_branch``'s rules require it, else SCF's own (#259).
 
-    shortcut: SCF's own queue for every repository; a host's native queue, and
-    how to tell that a host has one, are a follow-up issue.
+    The host is asked each time; a host client with no way to tell has no native
+    queue. A host that cannot answer fails closed: neither queue is chosen.
     """
-    return ScfIntegrationQueue(session_factory)
+    client = host(workspace_id, repository, CHECK_TOKEN_PERMISSIONS)
+    try:
+        asks = getattr(client, "native_queue_enabled", None)
+        native = asks is not None and asks(repository, target_branch)
+    except GitHubError as exc:
+        raise RuntimeError(
+            f"cannot tell whether {repository} {target_branch} uses the host's merge queue: {exc}"
+        ) from exc
+    finally:
+        client.close()
+    return (NativeIntegrationQueue if native else ScfIntegrationQueue)(session_factory)
+
+
+@dataclass(frozen=True)
+class _QueuePerBranch:
+    """Defers :func:`select_queue` until the change names its target branch."""
+
+    host: HostFactory
+    session_factory: sessionmaker[Session]
+
+    def enqueue(self, change: QueuedChange) -> str | None:
+        queue = select_queue(
+            change.workspace_id,
+            change.repository,
+            change.target_branch,
+            host=self.host,
+            session_factory=self.session_factory,
+        )
+        return queue.enqueue(change)
+
+
+def queue_for(
+    repository: str, *, session_factory: sessionmaker[Session], host: HostFactory
+) -> IntegrationQueue:
+    """The queue a repository's changes go through, chosen per target branch."""
+    return _QueuePerBranch(host, session_factory)
 
 
 # --------------------------------------------------------------------------- #
@@ -416,8 +499,8 @@ def process_queue_step(
     """
     e = IntegrationQueueEntry
     with session_factory() as session:
-        # The lock serialises the key: a second worker waits here for the same entry.
-        entry = session.scalars(
+        # The lock serialises the key: a second worker waits here for the same entries.
+        entries = session.scalars(
             select(e)
             .where(
                 e.workspace_id == workspace_id,
@@ -426,14 +509,23 @@ def process_queue_step(
                 e.state.in_(ACTIVE_STATES),
             )
             .order_by(e.created_at, e.id)
-            .limit(1)
             .with_for_update()
-        ).first()
-        if entry is None:
+        ).all()
+        if not entries:
             return "idle"
         client = host(workspace_id, repository, INTEGRATION_TOKEN_PERMISSIONS)
         try:
-            step = _advance(session, entry, client, rules)
+            if entries[0].queue == NATIVE_QUEUE:
+                # The host integrates in its own order: every native entry is followed.
+                native = cast(NativeHost, client)
+                steps = [
+                    _advance_native(session, entry, native, rules)
+                    for entry in entries
+                    if entry.queue == NATIVE_QUEUE
+                ]
+                step: Step = "wait" if "wait" in steps else "next"
+            else:
+                step = _advance(session, entries[0], client, rules)
         finally:
             client.close()
         session.commit()
@@ -480,6 +572,49 @@ def _advance(
     return _done(session, entry, "integrated", "integrated", commit)
 
 
+def _advance_native(
+    session: Session, entry: IntegrationQueueEntry, host: NativeHost, rules: RulesLoader
+) -> Step:
+    """Hand an entry to the host's queue once, then follow it there until it leaves."""
+    repo = entry.repository
+    handed = entry.state == "in_host_queue"
+    pr = host.merge_queue_state(repo, entry.pr_number)
+    if pr["state"] == "integrated":  # by the host's queue, or by a person
+        reason = "integrated" if handed else "integrated_on_host"
+        return _done(session, entry, "integrated", reason, pr["commit"])
+    if entry.authorisation_id is not None and (
+        standing_authorisation(session, entry.workspace_id, repo) is None
+    ):
+        if pr["state"] == "queued":
+            host.dequeue_pr(pr["id"], repo=repo)
+        return _done(session, entry, "left", "authorisation_revoked")
+    if pr["state"] == "queued":  # handed already, maybe before a restart: send nothing again
+        entry.state = "in_host_queue"
+        return "wait"
+    if not pr["open"]:
+        return _done(session, entry, "left", "pull_request_closed")
+    if handed:
+        why = pr["reason"] or "no reason given"
+        return _done(session, entry, "left", f"{REMOVED_BY_HOST}: {why}"[:255])
+    try:
+        # Only at the head the change was found eligible at (or re-evaluated on, below).
+        host.enqueue_pr(pr["id"], expected_head=entry.head_sha, repo=repo)
+    except GitHubRefusedError as refused:
+        refusal = f"host_refused: {refused}"[:255]
+        _audit(session, entry, "auto_integration.refused", refusal)
+        head = str(host.merge_queue_state(repo, entry.pr_number)["head"])
+        if head == entry.head_sha:
+            return _done(session, entry, "left", refusal)
+        # The head moved: evaluated again on the new head, as SCF's own queue does.
+        changed = _reclassify(session, entry, host, head, rules)
+        if changed:
+            return _done(session, entry, "left", changed)
+        entry.head_sha, entry.reason = head, refusal
+        return "wait"  # the next step hands it in at the new head
+    entry.state, entry.reason = "in_host_queue", None
+    return "wait"
+
+
 def _reclassify(
     session: Session, entry: IntegrationQueueEntry, host: Host, head: str, rules: RulesLoader
 ) -> str | None:
@@ -519,10 +654,21 @@ def _done(
     commit: str | None = None,
 ) -> Step:
     entry.state, entry.reason, entry.commit_sha = state, reason, commit
+    _audit(session, entry, f"auto_integration.{state}", reason, commit)
+    return "next"
+
+
+def _audit(
+    session: Session,
+    entry: IntegrationQueueEntry,
+    action: str,
+    reason: str,
+    commit: str | None = None,
+) -> None:
     SqlAuditWriter(session).emit(
         AuditEvent(
             workspace_id=entry.workspace_id,
-            action=f"auto_integration.{state}",
+            action=action,
             actor_type="system",
             target_type="pull_request",
             target_id=entry.id,
@@ -536,10 +682,11 @@ def _done(
                 # What the integration relied on (#195).
                 "classification_id": str(entry.classification_id),
                 "authorisation_id": str(entry.authorisation_id) if entry.authorisation_id else None,
+                # Which queue integrated it (#259).
+                "queue": entry.queue,
             },
         )
     )
-    return "next"
 
 
 # --------------------------------------------------------------------------- #
@@ -603,6 +750,8 @@ __all__ = [
     "AutoIntegrationDispatcher",
     "Host",
     "IntegrationQueue",
+    "NativeHost",
+    "NativeIntegrationQueue",
     "QueuedChange",
     "ScfIntegrationQueue",
     "eligibility_gaps",
@@ -611,5 +760,6 @@ __all__ = [
     "queue_for",
     "repository_policy",
     "repository_rules",
+    "select_queue",
     "within_threshold",
 ]

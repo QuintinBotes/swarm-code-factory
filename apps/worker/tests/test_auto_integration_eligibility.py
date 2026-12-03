@@ -8,12 +8,12 @@ own refusals (the rule's ``enabled`` flag, the policy's merge gate) are covered 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
+from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_api.services.automation_actions as automation_actions
@@ -32,6 +32,7 @@ from scf_db.models import (
     AgentRun,
     ApprovalRequest,
     Attestation,
+    IntegrationQueueEntry,
     Project,
     Task,
     User,
@@ -43,6 +44,7 @@ from scf_db.risk_repository import RiskRepository
 from scf_worker.tasks import automations
 from scf_worker.tasks.integration_queue import (
     AutoIntegrationDispatcher,
+    NativeIntegrationQueue,
     QueuedChange,
     within_threshold,
 )
@@ -369,11 +371,43 @@ def test_high_and_critical_are_never_within_any_threshold() -> None:
 # --------------------------------------------------------------------------- #
 
 
+def _native_queue(factory: sessionmaker[Session]) -> tuple[Any, Callable[[], list[Any]]]:
+    """The host's native queue (#259); its changes are the entries it recorded."""
+
+    def changes() -> list[Any]:
+        with factory() as s:
+            rows = s.scalars(select(IntegrationQueueEntry)).all()
+        assert {r.queue for r in rows} == {"native"}
+        return [
+            QueuedChange(
+                workspace_id=r.workspace_id,
+                repository=r.repository,
+                target_branch=r.target_branch,
+                pr_number=r.pr_number,
+                head_sha=r.queued_head,
+                method=r.merge_method,
+                risk_class=r.risk_class,
+                classification_id=r.classification_id,
+                authorisation_id=r.authorisation_id,
+                workflow_run_id=r.workflow_run_id,
+            )
+            for r in rows
+        ]
+
+    return NativeIntegrationQueue(factory, kick=lambda *a, **k: None), changes
+
+
+def _fake_queue(factory: sessionmaker[Session]) -> tuple[Any, Callable[[], list[Any]]]:
+    queue = FakeQueue()
+    return queue, lambda: queue.changes
+
+
+@pytest.mark.parametrize("make_queue", [_fake_queue, _native_queue], ids=["fake", "native"])
 def test_an_eligible_change_goes_to_the_queue_the_repository_uses(
-    factory: sessionmaker[Session],
+    factory: sessionmaker[Session], make_queue: Any
 ) -> None:
     task_id, classification_id = _seed(factory)
-    queue = FakeQueue()
+    queue, changes = make_queue(factory)
     dispatcher = AutoIntegrationDispatcher(
         factory, policy=ENFORCING, host=FakeHost({7: _pr()}, GREEN), queues=lambda repo: queue
     )
@@ -384,7 +418,7 @@ def test_an_eligible_change_goes_to_the_queue_the_repository_uses(
     )
 
     assert commit is None  # queued
-    [change] = queue.changes
+    [change] = changes()
     assert (change.repository, change.target_branch, change.pr_number) == (REPO, "main", 7)
     assert (change.head_sha, change.method) == (HEAD, "squash")
     assert change.classification_id == classification_id
