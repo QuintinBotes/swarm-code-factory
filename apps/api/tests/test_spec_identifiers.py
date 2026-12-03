@@ -59,9 +59,16 @@ def client(tmp_path: Path, authenticate_app: Callable[..., FastAPI]) -> Iterator
         yield c
 
 
+def _epic(client: TestClient) -> str:
+    """An epic on the caller's board: a spec must name one of its own (PT-13, #337)."""
+    resp = client.post("/board/epics", json={"title": "Search"})
+    assert resp.status_code == 201, resp.text
+    return str(resp.json()["id"])
+
+
 def _create(client: TestClient, **extra: object) -> dict:
     body: dict[str, object] = {
-        "epic_id": str(uuid.uuid4()),
+        "epic_id": _epic(client),
         "name": "Customer search",
         "requirements": [{"id": "R1", "text": "Search customers by name"}],
     }
@@ -145,7 +152,7 @@ def test_a_duplicate_key_is_409(client: TestClient) -> None:
     _create(client, key="MOD-893")
     resp = client.post(
         "/spec/specs",
-        json={"epic_id": str(uuid.uuid4()), "name": "Second", "key": "MOD-893"},
+        json={"epic_id": _epic(client), "name": "Second", "key": "MOD-893"},
     )
     assert resp.status_code == 409, resp.text
     assert "already in use" in resp.text
@@ -154,7 +161,7 @@ def test_a_duplicate_key_is_409(client: TestClient) -> None:
 def test_a_malformed_key_is_rejected_by_validation(client: TestClient) -> None:
     resp = client.post(
         "/spec/specs",
-        json={"epic_id": str(uuid.uuid4()), "name": "Bad", "key": "mod 893"},
+        json={"epic_id": _epic(client), "name": "Bad", "key": "mod 893"},
     )
     assert resp.status_code == 422, resp.text
 
