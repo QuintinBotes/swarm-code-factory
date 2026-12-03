@@ -16,11 +16,26 @@ from typing import Any
 from scf_agent.providers.config import ModelClientConfig, ProviderName
 from scf_contracts import ModelClient
 
-__all__ = ["ModelClientError", "ModelClientUnavailable", "build_model_client"]
+__all__ = [
+    "ModelClientError",
+    "ModelClientUnavailable",
+    "ModelCreditExhausted",
+    "build_model_client",
+]
 
 
 class ModelClientError(RuntimeError):
     """A provider call failed; the message is already redactor-scrubbed."""
+
+
+class ModelCreditExhausted(ModelClientError):
+    """The provider refused the call: the account is out of credit or over its quota.
+
+    Not a fault in the run, and retrying will not help until someone tops the
+    account up; the worker records :attr:`reason` and pauses issue dispatch (#393).
+    """
+
+    reason = "model_credit_exhausted"
 
 
 class ModelClientUnavailable(ModelClientError):
