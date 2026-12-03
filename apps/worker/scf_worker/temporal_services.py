@@ -69,6 +69,7 @@ from scf_integrations.github import GitHubClient
 from scf_policy.dependency_gate import RegistryClient
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
 from scf_worker.approval_activity import make_create_approval_fn
+from scf_worker.criterion_audit import CRITERION_AUDIT_CHECK, audit_criteria
 from scf_worker.criterion_proof import (
     NO_TESTS_COMMAND,
     UNPROVEN,
@@ -660,6 +661,7 @@ def run_checks_service(
     *,
     reviewer: Callable[[str], ModelClient] = reviewer_client,
     adversary: Callable[[str], ModelClient] = reviewer_client,
+    verifier: Callable[[str], ModelClient] = reviewer_client,
     registry: RegistryClient | None = None,
     risk: RiskReader | None = None,
 ) -> RunChecksFn:
@@ -672,7 +674,9 @@ def run_checks_service(
     run the gates on the diff (#187): ``secret_scan``, ``dependency_check`` (asking
     ``registry``, PyPI and npm by default, about added dependencies) and ``sast``.
     When they pass and the task has acceptance criteria, each criterion is proven on
-    the change from the builder's map (#384): the check ``criterion_proof``.
+    the change from the builder's map (#384): the check ``criterion_proof``. When that
+    passes, a verifier of another model family audits each proven criterion's tests
+    (#399): the check ``criterion_audit``.
 
     When every check passes, an independent reviewer judges the change (#173): its
     verdict is the check ``independent_review``. When it approves, an adversary
@@ -778,6 +782,18 @@ def run_checks_service(
                 **sandbox,
                 "command_sha256": _sha256(policy.tests_command),
             }
+        if criteria and proof_pause is None and all(r.passed for r in runs):
+            audit, proof_pause = audit_criteria(
+                factory,
+                inp,
+                mirror=mirror,
+                head=str(head),
+                builder=agent_run,
+                project_id=task.project_id,
+                criteria=criteria,
+                verifier=verifier,
+            )
+            runs += [audit] if audit is not None else []
         if proof_pause is not None or not all(r.passed for r in runs):
             _record_checks(
                 factory,
@@ -1176,7 +1192,7 @@ def _record_review(
 
 
 #: The checks a model judges; SCF runs every other check it records (#394).
-_MODEL_CHECKS = frozenset({INDEPENDENT_REVIEW_CHECK, RED_TEAM_CHECK})
+_MODEL_CHECKS = frozenset({INDEPENDENT_REVIEW_CHECK, RED_TEAM_CHECK, CRITERION_AUDIT_CHECK})
 
 
 def _sha256(text: str) -> str:

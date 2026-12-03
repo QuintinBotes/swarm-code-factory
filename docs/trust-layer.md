@@ -507,6 +507,33 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   is #399's to catch. As for the checks, only the container tiers enforce the
   no-network sandbox (#184).
 
+### Criterion audit (#399)
+
+A test can fail before and pass after for the wrong reason. When
+`criterion_proof` passes, a verifier audits each proven `change` or `keep`
+criterion: one run per criterion, role `verifier`, no tools, on the reviewer
+role's model, which must be of another family than the builder's
+(`ensure_heterogeneous`). Its prompt holds the criterion text, the mapped test
+files and the test files they import (Python imports of files matching the test
+globs above), all from the head commit and labelled as untrusted data. It never
+sees the implementation, the diff, the plan or the builder's report.
+
+- **The question:** would these tests still pass if the criterion were false? It
+  answers `{"would_still_pass": "yes" | "no", "reason"}`. `yes`, output that does
+  not parse, a failed verifier run, or test text over 60 000 characters (reason
+  `truncated`, and the verifier is not asked) leaves the criterion unproven with
+  reason `audit_failed`.
+- **The check:** `criterion_audit`, before the independent review, through the
+  existing `checks_failed` route. The builder's next attempt gets each failed
+  criterion id with the verifier's reason. A retry of the same attempt reuses the
+  recorded answers.
+- **Pause:** with no reviewer model configured, or one of the builder's family,
+  the run pauses with `verifier_not_configured` and nothing is audited.
+- **Where the results go:** each audited criterion's record gains `audit`
+  (`would_still_pass`, `reason`, `model`, `agent_run_id`). The attestation's
+  `criteria` summary gains `audit`: `source: model`, the passed and failed counts
+  and the failed ids.
+
 ---
 
 ## Attested Changesets
