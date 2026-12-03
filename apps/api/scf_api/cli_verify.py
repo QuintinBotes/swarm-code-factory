@@ -10,10 +10,12 @@ which exit **non-zero on any verification failure** so they can gate a release:
   stdin). Re-derives the PAE and checks the Ed25519 signature against the
   supplied ``--public-key`` (or the public half of ``FORGE_ATTEST_SIGNING_KEY``,
   mirroring ``scf_obs.attest.signing``). No database or network.
-- ``--run <id>`` — DB-backed: load the stored :class:`Attestation` for a
-  workflow/agent run, re-derive ``payload_hash`` from the envelope's PAE and
-  confirm it matches the recorded column, then verify the signature. Needs a
-  database (``--database-url`` / ``FORGE_DATABASE_URL``).
+- ``--run <id>`` — DB-backed: load every stored :class:`Attestation` of a
+  workflow/agent run (or only ``--attestation-id``), re-derive each
+  ``payload_hash`` from the envelope's PAE and confirm it matches the recorded
+  column, then verify the signature. It reports a head commit attested when its
+  pull request opened but not yet once CI was read (#394); that alone is no
+  failure. Needs a database (``--database-url`` / ``FORGE_DATABASE_URL``).
 - ``--audit-export <ndjson>`` — offline re-walk of an F39 audit-chain export
   (``AuditService.export_ndjson`` output). Recomputes each row's
   ``payload_hash``/``entry_hash`` via the shared pure helpers
@@ -41,7 +43,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from scf_auth.errors import KeyMaterialError
-from scf_contracts.attestation import DsseEnvelope, decode_statement
+from scf_contracts.attestation import (
+    CHANGESET_PROVENANCE_PREDICATE_TYPES,
+    DsseEnvelope,
+    decode_statement,
+)
 from scf_contracts.audit import (
     GENESIS_HASH,
     compute_entry_hash,
@@ -219,9 +225,10 @@ def _cmd_attestation(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- #
 
 
-def _load_attestation(
+def _load_attestations(
     session: Session, run_id: uuid.UUID, workspace: str | None, attestation_id: str | None = None
-) -> Any:
+) -> list[Any]:
+    """The run's attestations, newest first; only the named one with ``attestation_id``."""
     from sqlalchemy import or_, select
 
     from scf_db.models import Attestation
@@ -234,7 +241,22 @@ def _load_attestation(
     if attestation_id:  # the one a pull request names (#175)
         query = query.where(Attestation.id == uuid.UUID(attestation_id))
     query = query.order_by(Attestation.created_at.desc(), Attestation.id.desc())
-    return session.scalars(query).first()
+    return list(session.scalars(query))
+
+
+def _unread_ci(envelopes: list[DsseEnvelope]) -> list[str]:
+    """Head commits attested when their pull request opened but not once CI was read (#394)."""
+    phases: dict[str, set[str]] = {}
+    for envelope in envelopes:
+        try:
+            statement = decode_statement(envelope.payload)
+        except (ValueError, TypeError):
+            continue
+        head = statement.predicate.get("head_commit")
+        if statement.predicateType in CHANGESET_PROVENANCE_PREDICATE_TYPES and head:
+            verification = statement.predicate.get("verification") or {}
+            phases.setdefault(str(head), set()).add(str(verification.get("phase", "pr")))
+    return sorted(head for head, seen in phases.items() if "merge" not in seen)
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -247,34 +269,41 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if factory is None:
         return 3
     with factory() as session:
-        row = _load_attestation(session, run_id, args.workspace, args.attestation_id)
-        if row is None:
+        rows = _load_attestations(session, run_id, args.workspace, args.attestation_id)
+        if not rows:
             print(f"error: no attestation found for run {run_id}", file=sys.stderr)
             return 1
-        envelope = DsseEnvelope.model_validate(row.envelope)
-        recorded_hash = row.payload_hash
-        keyid = row.keyid
-        attestation_id = row.id
+        records = [
+            (row.id, row.keyid, row.payload_hash, DsseEnvelope.model_validate(row.envelope))
+            for row in rows
+        ]
         try:
             public_key = resolve_verification_key(args.public_key, session=session)
         except KeyMaterialError as exc:
             print(f"error: {exc} (or pass --public-key)", file=sys.stderr)
             return 3
 
-    result = verify_stored_attestation(envelope, recorded_hash, public_key_b64=public_key)
-    if result.error is not None:
-        print(f"error: {result.error}", file=sys.stderr)
-        return 1
-
-    print(f"attestation: {attestation_id} (keyid {keyid})")
-    _print_envelope_summary(envelope)
-    print(
-        f"payload_hash match: {result.payload_hash_ok} "
-        f"(recorded={recorded_hash}, recomputed={result.recomputed_payload_hash})"
-    )
-    print(f"signature verified: {result.signature_ok}")
-    print("VERIFIED" if result.ok else "REJECTED")
-    return 0 if result.ok else 1
+    # Every attestation of the run: the pull request's and the one signed once CI was read.
+    ok = True
+    for attestation_id, keyid, recorded_hash, envelope in records:
+        result = verify_stored_attestation(envelope, recorded_hash, public_key_b64=public_key)
+        if result.error is not None:
+            print(f"error: {attestation_id}: {result.error}", file=sys.stderr)
+            ok = False
+            continue
+        print(f"attestation: {attestation_id} (keyid {keyid})")
+        _print_envelope_summary(envelope)
+        print(
+            f"payload_hash match: {result.payload_hash_ok} "
+            f"(recorded={recorded_hash}, recomputed={result.recomputed_payload_hash})"
+        )
+        print(f"signature verified: {result.signature_ok}")
+        print("VERIFIED" if result.ok else "REJECTED")
+        ok = ok and result.ok
+    if not args.attestation_id:
+        for head in _unread_ci([envelope for *_, envelope in records]):
+            print(f"missing: no attestation of CI for head commit {head} (CI not read yet)")
+    return 0 if ok else 1
 
 
 # --------------------------------------------------------------------------- #
@@ -410,7 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--attestation-id",
         dest="attestation_id",
-        help="with --run: verify this attestation of the run (default: its newest)",
+        help="with --run: verify only this attestation of the run (default: all of them)",
     )
     return parser
 
