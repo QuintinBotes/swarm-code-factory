@@ -24,6 +24,7 @@ from scf_db.models import AgentRun, Attestation, Project, Task, WorkflowRun, Wor
 from scf_db.models.enums import RunStatus, SpecStatus
 from scf_db.models.planning import SpecDocument
 from scf_db.models.traceability import TraceabilitySpecRollup
+from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_worker.temporal_main import build_activities
 from scf_workflow.temporal.payloads import GuardInputs, GuardInputsRequest
 
@@ -107,11 +108,11 @@ def _seed(factory: sessionmaker[Session], *, spec: str | None = None) -> uuid.UU
 def _reads(monkeypatch: pytest.MonkeyPatch, runs: list[dict[str, Any]]) -> list[Any]:
     calls: list[Any] = []
 
-    def check_runs(repo: str, ref: str, **kw: Any) -> list[dict[str, Any]]:
+    def check_runs(repo: str, ref: str, **kw: Any) -> tuple[bool, str, list[Any]]:
         calls.append((repo, ref, kw["workspace_id"], kw["run_id"]))
-        return runs
+        return check_runs_verdict(runs)
 
-    monkeypatch.setattr(services, "github_check_runs", check_runs)
+    monkeypatch.setattr(services, "commit_ci", check_runs)
     return calls
 
 

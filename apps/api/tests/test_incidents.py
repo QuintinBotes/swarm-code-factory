@@ -252,7 +252,8 @@ def test_webhook_bad_signature_401(client: TestClient) -> None:
     assert resp.status_code == 401
 
 
-def test_webhook_missing_secret_501(registry: IncidentServiceRegistry) -> None:
+def test_webhook_without_any_secret_401(registry: IncidentServiceRegistry) -> None:
+    # #321: no secret answers as a wrong one does, so the answer tells nothing of the workspace.
     no_secret = _build(registry, with_secrets=False)
     body = b'{"id":"1","title":"x","priority":"P1","aggreg_key":"k"}'
     resp = no_secret.post(
@@ -260,7 +261,7 @@ def test_webhook_missing_secret_501(registry: IncidentServiceRegistry) -> None:
         content=body,
         headers=_signed(AlertProvider.DATADOG, body, "dd-secret"),
     )
-    assert resp.status_code == 501
+    assert resp.status_code == 401
 
 
 def test_webhook_unknown_provider_404(client: TestClient) -> None:

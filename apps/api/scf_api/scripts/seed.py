@@ -108,7 +108,7 @@ def _print_bootstrap_key(token: str) -> None:
         "\n"
         "  Admin API key (shown once — it is not recoverable):\n\n"
         f"    {token}\n\n"
-        "  Paste it into the web UI's Connect dialog, or use it directly:\n\n"
+        "  Use it with curl and scripts (the web app signs in by SSO or sign-in link):\n\n"
         f'    curl -H "Authorization: Bearer {token}" http://localhost:8080/api/auth/me\n\n'
         "  This key grants full admin access to the demo workspace. It is a\n"
         "  local-development credential — never mint one this way in production.\n"
