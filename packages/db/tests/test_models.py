@@ -80,6 +80,7 @@ EXPECTED_MODELS = [
     "AutomationRule",
     "AutomationExecution",
     "HeldAutomationAction",
+    "IntegrationQueueEntry",
     # F22 multi-repo execution tables.
     "PRGroup",
     "AgentRepoWorkspace",

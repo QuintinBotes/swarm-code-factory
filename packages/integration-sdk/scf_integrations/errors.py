@@ -22,6 +22,14 @@ class GitHubError(IntegrationError):
         super().__init__(f"{prefix}{message}")
 
 
+class GitHubRefusedError(GitHubError):
+    """GitHub refused to integrate or update a pull request (#195).
+
+    The head commit moved, the branch conflicts, or the pull request cannot be
+    merged; nothing was changed on the host.
+    """
+
+
 class SlackError(IntegrationError):
     """A Slack API call failed at the transport level."""
 
@@ -31,4 +39,4 @@ class SlackError(IntegrationError):
         super().__init__(f"{prefix}{message}")
 
 
-__all__ = ["GitHubError", "IntegrationError", "SlackError"]
+__all__ = ["GitHubError", "GitHubRefusedError", "IntegrationError", "SlackError"]

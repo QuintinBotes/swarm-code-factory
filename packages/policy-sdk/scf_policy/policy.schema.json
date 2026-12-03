@@ -549,6 +549,10 @@
       "additionalProperties": false,
       "description": "The ``risk_rules`` block of the repository policy.",
       "properties": {
+        "automatic_threshold": {
+          "$ref": "#/$defs/RiskClass",
+          "default": "low"
+        },
         "classes": {
           "additionalProperties": {
             "$ref": "#/$defs/RiskClassRequirements"

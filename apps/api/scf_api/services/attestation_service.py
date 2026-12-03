@@ -101,6 +101,19 @@ def _names_commit(row: Attestation, repository: str, head_commit: str) -> bool:
     )
 
 
+def attestation_for(
+    session: Session,
+    workspace_id: uuid.UUID,
+    workflow_run_id: uuid.UUID,
+    *,
+    repository: str,
+    head_commit: str,
+) -> Attestation | None:
+    """The run's stored attestation naming ``head_commit`` of ``repository``, if any."""
+    rows = AttestationRepository(session).list(workspace_id, workflow_run_id=workflow_run_id)
+    return next((r for r in rows if _names_commit(r, repository, head_commit)), None)
+
+
 def _artifacts(run: AgentRun) -> Mapping[str, Any]:
     return (run.output or {}).get("artifacts") or {}
 
@@ -116,6 +129,7 @@ __all__ = [
     "ATTESTED_ACTION",
     "AttestationService",
     "PrAttestationResolutionHook",
+    "attestation_for",
     "compute_policy_version_hash",
     "spec_and_prs",
 ]
@@ -343,12 +357,14 @@ class AttestationService:
 
         A retry finds the attestation already stored for this run and head commit.
         """
-        for row in self._repo.list(
-            self._workspace(workflow_run_id), workflow_run_id=workflow_run_id
-        ):
-            if _names_commit(row, repository, head_commit):
-                return row
-        return self.attest_changeset(workflow_run_id, head=(repository, head_commit))
+        stored = attestation_for(
+            self._session,
+            self._workspace(workflow_run_id),
+            workflow_run_id,
+            repository=repository,
+            head_commit=head_commit,
+        )
+        return stored or self.attest_changeset(workflow_run_id, head=(repository, head_commit))
 
     # ---------------------------------------------------------------- reads #
 

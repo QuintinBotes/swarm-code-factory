@@ -42,6 +42,8 @@ OBS_FRESHNESS_TASK = "obs.refresh_freshness_gauges"
 AUDIT_VERIFY_TASK = "audit.verify_chain_all"
 # #239: close out, fail or stop runs launched to a non-inline executor (default 60s).
 RUN_RECONCILE_TASK = "agent.reconcile_launched_runs"
+# #195: resume every automatic integration queue with an active entry (default 5m).
+INTEGRATION_SWEEP_TASK = "forge.integration.sweep_queues"
 
 
 def reap_interval_seconds() -> float:
@@ -167,6 +169,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": RUN_RECONCILE_TASK,
             "schedule": run_reconcile_seconds(),
         },
+        "integration-sweep-queues": {
+            "task": INTEGRATION_SWEEP_TASK,
+            "schedule": 300.0,
+        },
     }
     existing = dict(getattr(app.conf, "beat_schedule", {}) or {})  # type: ignore[attr-defined]
     existing.update(schedule)
@@ -183,6 +189,7 @@ __all__ = [
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
     "BEAT_SCHEDULE",
+    "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
     "MARKETPLACE_SYNC_TASK",
     "MCP_REFRESH_TASK",
