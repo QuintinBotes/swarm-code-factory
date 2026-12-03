@@ -105,6 +105,7 @@ from scf_db.models.knowledge import (
     RetrievalTermStat,
     RetrievalWorkspaceStat,
 )
+from scf_db.models.line_claims import LineIntegrationSlot, LinePathClaim
 from scf_db.models.marketplace import (
     MarketplaceAuditLog,
     MarketplaceInstallation,
@@ -275,6 +276,8 @@ __all__ = [
     "KnowledgeSource",
     "KnowledgeSourceKind",
     "KnowledgeSyncRun",
+    "LineIntegrationSlot",
+    "LinePathClaim",
     "MCPAuthType",
     "MCPConnection",
     "MCPIndexStrategy",

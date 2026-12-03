@@ -75,6 +75,8 @@ EXPECTED_MODELS = [
     "SandboxInstance",
     # F20 MCP sync-and-index tables.
     "KnowledgeSyncRun",
+    "LineIntegrationSlot",
+    "LinePathClaim",
     "MCPIndexedResource",
     # F21 automation tables.
     "AutomationRule",
