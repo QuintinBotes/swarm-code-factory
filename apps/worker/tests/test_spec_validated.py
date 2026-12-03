@@ -33,6 +33,7 @@ from scf_db.models import (
 )
 from scf_db.models.enums import ApprovalGate, ApprovalStatus, RunStatus, SpecStatus
 from scf_db.models.planning import SpecDocument
+from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_worker.temporal_main import build_activities
 from scf_workflow.temporal.payloads import GuardInputsRequest, RunChecksInput
 
@@ -51,8 +52,10 @@ def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[sessionmaker[Session]]:
     monkeypatch.delenv("FORGE_ALLOW_FAKE_ACTIVITIES", raising=False)
     monkeypatch.setattr(
         services,
-        "github_check_runs",
-        lambda *a, **kw: [{"name": "tests", "status": "completed", "conclusion": "success"}],
+        "commit_ci",
+        lambda *a, **kw: check_runs_verdict(
+            [{"name": "tests", "status": "completed", "conclusion": "success"}]
+        ),
     )
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
