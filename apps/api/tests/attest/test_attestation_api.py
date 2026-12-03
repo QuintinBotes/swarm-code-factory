@@ -98,13 +98,15 @@ def factory() -> Iterator[sessionmaker[Session]]:
 def _seed_run(factory: sessionmaker[Session], *, workspace_id: uuid.UUID = WS) -> uuid.UUID:
     """Seed workspace -> project -> task -> workflow_run + agent_run; return run id."""
     with factory() as s:
-        project = Project(workspace_id=workspace_id, name="Core", key=f"C{uuid.uuid4().hex[:4]}")
+        project = Project(
+            workspace_id=workspace_id, name="Core", key=f"C{uuid.uuid4().hex}"
+        )  # unique per call: tests seed many
         s.add(project)
         s.flush()
         task = Task(
             workspace_id=workspace_id,
             project_id=project.id,
-            key=f"TASK-{uuid.uuid4().hex[:6]}",
+            key=f"TASK-{uuid.uuid4().hex}",
             title="attested changeset task",
         )
         s.add(task)
