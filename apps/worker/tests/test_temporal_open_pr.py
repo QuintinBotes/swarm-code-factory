@@ -236,10 +236,13 @@ async def test_the_run_records_the_pull_request_it_opened(
     with factory() as s:
         run = s.get(WorkflowRun, run_id)
         assert run is not None
-        assert run.context["pull_request"] == {
+        recorded = run.context["pull_request"]
+        assert {k: recorded[k] for k in ("number", "url")} == {
             "number": 1,
             "url": "https://github.com/acme/app/pull/1",
         }
+        # The branch and head a revision continues from (#387).
+        assert recorded["branch"] and recorded["head"]
 
 
 async def test_the_lookup_asks_for_the_run_branch_before_creating(
