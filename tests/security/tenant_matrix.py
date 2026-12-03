@@ -26,7 +26,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from scf_spec import spec_id_for_key
+from scf_spec import spec_id_for_key, task_id_for
 
 WORKSPACE_A = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 WORKSPACE_B = uuid.UUID("00000000-0000-0000-0000-0000000000bb")
@@ -91,6 +91,17 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("AgentRun", "AgentRun", {"status": "succeeded"}),
     ("WorkflowRun", "WorkflowRun", {"task_id": "{Task}"}),
     (
+        "ChangeOutcome",
+        "ChangeOutcome",
+        {
+            "agent_run_id": "{AgentRun}",
+            "repo_full_name": "a/repo",
+            "pr_number": 1,
+            "outcome": "landed",
+            "outcome_at": datetime(2026, 1, 2, tzinfo=UTC),
+        },
+    ),
+    (
         "ApprovalRequest",
         "ApprovalRequest",
         {"gate": "spec", "workflow_run_id": "{WorkflowRun}", "project_id": "{Project}"},
@@ -133,11 +144,22 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("Gate", "=spec", {}),
     ("Revision", "=1", {}),
     ("SpecVersion", "=1", {}),
-    ("SpecKey", "POST /spec/specs", {"epic_id": "{Epic}", "name": "a-spec"}),
+    (
+        "SpecKey",
+        "POST /spec/specs",
+        {"epic_id": "{Epic}", "name": "a-spec", "requirements": [{"id": "R1", "text": "x"}]},
+    ),
     # A spec's id derives from its key, which each workspace numbers from SPEC-1.
     ("Spec", f"={spec_id_for_key('SPEC-1')}", {}),
+    # A spec's generated task: its id derives from the spec's key and the task's ordinal.
+    ("SpecTask", f"={task_id_for('SPEC-1', 'SPEC-1-T1')}", {}),
     ("Constitution", "POST /spec/constitution", {"project_id": "{Project}"}),
     ("AgentRunLive", "AgentRun", {"status": "running"}),
+    (
+        "RunRecording",
+        "RunRecording",
+        {"agent_run_id": "{AgentRun}", "cassette": {}, "content_hash": "0" * 64},
+    ),
     ("RunTrace", "POST /observability/runs/{AgentRun}/trace", {}),
     ("WorldEntity", "WorldEntity", {"label": "a-entity"}),
     ("WorldEntity2", "WorldEntity", {"label": "a-entity-2"}),
@@ -204,7 +226,6 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("SuiteSlug", "=a-suite", {}),
-    ("SuiteVersion", "=1.0", {}),
     (
         "BenchmarkSubmission",
         "BenchmarkSubmission",
@@ -369,7 +390,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "SpecVersion",
         "SpecVersion",
     ),
-    "POST /spec/tasks/{task_id}/validate": ("Task",),
+    "POST /spec/tasks/{task_id}/validate": ("SpecTask",),
     "GET /spec/constitution/{project_id}": ("Project",),
     "GET /projects/{project_id}/specs": ("Project",),
     "GET /world/entities/{entity_id}": ("WorldEntity",),
@@ -414,8 +435,6 @@ ROUTES: dict[str, tuple[str, ...]] = {
     **dict.fromkeys(
         [
             "GET /agent/runs/{run_id}",
-            "POST /agent/runs/{run_id}/replay",
-            "POST /agent/runs/{run_id}/fork",
             "GET /agent/runs/{run_id}/events",
             "GET /agent/runs/{run_id}/pull-request",
             "GET /observability/runs/{run_id}/trace",
@@ -446,6 +465,9 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ("MarketplaceRegistry",),
     ),
     "GET /marketplace/listings/{registry_slug}/{slug}": ("RegistrySlug", "ListingSlug"),
+    # The run id these take is a run recording's.
+    "POST /agent/runs/{run_id}/replay": ("RunRecording",),
+    "POST /agent/runs/{run_id}/fork": ("RunRecording",),
     **dict.fromkeys(
         [
             "POST /marketplace/installations/{installation_id}/update",
@@ -469,7 +491,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "POST /benchmarks/{slug}/{version}/submissions",
             "GET /benchmarks/{slug}/{version}/submissions",
         ],
-        ("SuiteSlug", "SuiteVersion"),
+        # A version names a release of the suite the slug names, not a resource.
+        ("SuiteSlug", "=1.0"),
     ),
     **dict.fromkeys(
         [
@@ -491,6 +514,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ],
         ("ApprovalRequest",),
     ),
+    "GET /cost/changes/{change_id}": ("ChangeOutcome",),
     "GET /attestations/{attestation_id}": ("Attestation",),
     "GET /attestations/{attestation_id}/envelope": ("Attestation",),
     **dict.fromkeys(
@@ -532,6 +556,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "DELETE /integrations/pm/connections/{connection_id}",
             "POST /integrations/pm/connections/{connection_id}/test",
             "GET /integrations/pm/connections/{connection_id}/links",
+            "GET /integrations/pm/connections/{connection_id}/queue",
         ],
         ("PMConnection",),
     ),
@@ -714,6 +739,7 @@ NAMED: dict[str, str] = {
     "GET /attestations workflow_run_id": "WorkflowRun",
     "GET /cost/summary scope_id": "Project",
     "GET /cost/timeseries scope_id": "Project",
+    "GET /cost/changes project_id": "Project",
     "POST /incidents project_id": "Project",
     "GET /incidents project_id": "Project",
     "GET /incidents/reliability project_id": "Project",
@@ -744,6 +770,12 @@ NAMED: dict[str, str] = {
     "PUT /ao/role-config/{role} project_id": "Project",
     "DELETE /ao/role-config/{role} project_id": "Project",
     "POST /mcp/connections id": "MCPConnection",
+    "POST /access/grants principal.id": "User",
+    "POST /access/grants scope.id": "Project",
+    "PUT /projects/{project_id}/pipeline environments[].gate_config.approver_user_ids": "User",
+    "PUT /projects/{project_id}/pipeline environments[].gate_config.approver_team_ids": "Team",
+    "POST /projects/{project_id}/automations actions[].assignee_id": "User",
+    "PATCH /automations/{rule_id} actions[].assignee_id": "User",
 }
 
 #: Routes listing the caller's resources, and the types whose instances they list.
@@ -771,6 +803,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /marketplace/audit": ("MarketplaceAuditLog",),
     "GET /approvals": ("ApprovalRequest",),
     "GET /attestations": ("Attestation",),
+    "GET /cost/changes": ("ChangeOutcome",),
     "GET /audit": ("AuditLog",),
     "GET /incidents": ("DeclaredIncident",),
     "GET /observability/analytics/budgets": ("Budget",),
@@ -807,6 +840,26 @@ BODIES: dict[str, Any] = {
     # The caller's own project, so the commander and repository are what decide the answer.
     "POST /incidents": {"title": "x", "project_id": "{Project}"},
     "POST /projects/{project_id}/automations": _RULE,
+    "POST /projects/{project_id}/team-access": {"team_id": "{Team}", "access_level": "read"},
+    "POST /teams/{team_id}/members": {"user_id": "{User}"},
+    "POST /access/grants": {
+        "principal": {"type": "user", "id": "{User}"},
+        "scope": {"type": "project", "id": "{Project}"},
+        "role": "viewer",
+    },
+    "PUT /projects/{project_id}/pipeline": {
+        "repo_id": "x",
+        "environments": [{"name": "dev", "rank": 0, "gate_config": {}}],
+    },
+    "POST /projects/{project_id}/automations actions[].assignee_id": {
+        **_RULE,
+        "actions": [{"type": "set_assignee"}],
+    },
+    "PATCH /automations/{rule_id} actions[].assignee_id": {
+        **_RULE,
+        "actions": [{"type": "set_assignee"}],
+        "version": 1,
+    },
     "POST /workflow/editor/definitions/{name}/fork": {"name": "b_fork", "title": "B"},
     "PUT /spec/specs/{spec_id}": {"id": "SPEC-1", "name": "x"},
     "PUT /spec/specs/{spec_id}/manifest": {"content": "id: SPEC-1\nname: x\n"},
@@ -860,6 +913,8 @@ QUERIES: dict[str, dict[str, Any]] = {
 #: names itself (spec key, definition name, connection id, slug) are left out.
 B_SEEDS = {
     "Project",
+    "MarketplaceRegistry",
+    "RegistrySlug",
     "Workspace",
     "User",
     "Gate",
@@ -880,6 +935,7 @@ B_SEEDS = {
     "WorldFact",
     "Spec",
     "AgentRun",
+    "RunRecording",
     "WorkflowRun",
     "Pipeline",
     "RepositoryConnection",
@@ -914,9 +970,11 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "RetrievalTermStat": ("POST /knowledge/search",),
     "RetrievalWorkspaceStat": ("POST /knowledge/search",),
     "PMTaskLink": ("GET /integrations/pm/connections/{connection_id}/links",),
+    "PMDispatchQueueEntry": ("GET /integrations/pm/connections/{connection_id}/queue",),
+    # The caller's own workspace's pause, no identifier taken.
+    "PMDispatchPause": ("GET /integrations/pm/dispatch", "POST /integrations/pm/dispatch/resume"),
     "ProjectTeamAccess": ("GET /projects/{project_id}/team-access",),
     "RedTeamRecord": ("GET /workflow/runs/{run_id}/red-team",),
-    "RunRecording": ("POST /agent/runs/{run_id}/replay", "POST /agent/runs/{run_id}/fork"),
     "SkillProfile": ("GET /marketplace/installations",),
     "SprintBurndownSnapshot": ("GET /sprints/{sprint_id}/burndown",),
     "SprintMemberCapacity": ("GET /sprints/{sprint_id}/capacity",),
@@ -1060,6 +1118,97 @@ NOT_NAMED: dict[str, str] = {
     "chooses, matched inside the caller's own audit trail",
     "POST /integrations/alerts/{provider}/webhook workspace_id": "Open defect #321",
     "POST /integrations/alerts/{provider}/webhook project_id": "Webhook (a non-goal of #189)",
+    **dict.fromkeys(
+        [
+            "POST /board/tasks acceptance_criteria[].id",
+            "PATCH /board/tasks/{task_id} acceptance_criteria[].id",
+            "POST /agent/runs acceptance_criteria[].id",
+            "POST /agent/runs/{run_id}/replay objective.acceptance_criteria[].id",
+            "POST /agent/runs/{run_id}/fork objective.acceptance_criteria[].id",
+            "POST /spec/specs requirements[].id",
+            *(
+                f"PUT /spec/specs/{{spec_id}} {part}[].id"
+                for part in (
+                    "acceptance_criteria",
+                    "constraints",
+                    "decisions",
+                    "non_goals",
+                    "open_questions",
+                    "requirements",
+                )
+            ),
+            *(
+                f"{route} graph.{part}[].id"
+                for route in (
+                    "POST /workflow/editor/definitions",
+                    "PUT /workflow/editor/definitions/{name}/draft",
+                )
+                for part in ("nodes", "edges")
+            ),
+            *(
+                f"POST /policy/{op} policy.{part}[].id"
+                for op in ("evaluate", "simulate", "test")
+                for part in ("rules", "risk_rules.derive")
+            ),
+            "POST /risk/classify rules.derive[].id",
+            "POST /incidents/{incident_id}/remediation steps[].id",
+            "POST /benchmarks/{slug}/{version}/submissions bundles[].case_id",
+            "POST /benchmarks/{slug}/{version}/submissions bundles[].output_ids",
+        ],
+        "A key local to the document it is part of (a criterion, requirement, graph node, "
+        "rule, step or benchmark case), not a resource of the workspace",
+    ),
+    **dict.fromkeys(
+        [
+            "POST /board/tasks knowledge_scope.workspace_id",
+            "PATCH /board/tasks/{task_id} knowledge_scope.workspace_id",
+            "POST /agent/runs knowledge_scope.workspace_id",
+            "POST /agent/runs/{run_id}/replay objective.knowledge_scope.workspace_id",
+            "POST /agent/runs/{run_id}/fork objective.knowledge_scope.workspace_id",
+        ],
+        "Stored with the task or run and copied to its sub-runs; no retrieval reads it "
+        "(POST /knowledge/search replaces it with the caller's workspace)",
+    ),
+    "POST /knowledge/search scope.workspace_id": "Replaced with the caller's workspace "
+    "before the search (routers/knowledge.py)",
+    **dict.fromkeys(
+        [
+            *(f"POST /policy/{op} action.connection_id" for op in ("evaluate", "simulate")),
+            "POST /policy/test suite.cases[].tool_call.connection_id",
+            "POST /observability/runs/{run_id}/trace steps[].tool_call.connection_id",
+            "POST /agent/runs/{run_id}/record/handoff steps[].tool_call.connection_id",
+        ],
+        "An MCP connection's id: a name its workspace chooses, evaluated or recorded as "
+        "text, never looked up",
+    ),
+    **dict.fromkeys(
+        [
+            *(f"POST /policy/{op} context.repo_id" for op in ("evaluate", "simulate")),
+            *(f"POST /policy/{op} policy.repo_id" for op in ("evaluate", "simulate", "test")),
+            "POST /policy/test suite.cases[].context.repo_id",
+        ],
+        "A repository's name inside a policy document evaluated as given; nothing is read from it",
+    ),
+    **dict.fromkeys(
+        [
+            f"{route} steps[].decision.conditional_matches[].rule_id"
+            for route in (
+                "POST /observability/runs/{run_id}/trace",
+                "POST /agent/runs/{run_id}/record/handoff",
+            )
+        ],
+        "A policy rule's key recorded in the caller's own trace",
+    ),
+    **dict.fromkeys(
+        [
+            "POST /agent/runs/{run_id}/fork objective.task_id",
+            "POST /agent/runs/{run_id}/replay objective.task_id",
+        ],
+        "The objective a recording is replayed with, run in memory: neither looked up nor "
+        "stored (routers/agent.py)",
+    ),
+    "PUT /workspaces/{workspace_id}/sso idp.entity_id": "The identity provider's entity id",
+    "PUT /workspaces/{workspace_id}/sso oidc.client_id": "The identity provider's client id",
 }
 
 
@@ -1115,19 +1264,47 @@ def coverage() -> list[str]:
             key = f"{method.upper()} {path}"
             params = [p["name"] for p in operation.get("parameters", []) if p["in"] == "query"]
             body = operation.get("requestBody", {}).get("content", {}).get("application/json", {})
-            schema = body.get("schema", {})
-            schema = schema.get("items", schema)
-            if "$ref" in schema:
-                schema = spec["components"]["schemas"][schema["$ref"].rsplit("/", 1)[-1]]
-            params += list(schema.get("properties", {}))
+            params += sorted(set(_fields(spec, body.get("schema", {}))))
             taken |= {f"{key} {p}" for p in params}
-            found |= {f"{key} {p}" for p in params if p == "id" or p.endswith(("_id", "_ids"))}
+            leaves = {p: p.rsplit(".", 1)[-1] for p in params}
+            found |= {
+                f"{key} {p}"
+                for p, leaf in leaves.items()
+                if leaf == "id" or leaf.endswith(("_id", "_ids"))
+            }
     # Workspace selectors are check_workspace_selector_scoped's (the alerts webhook's is #321).
     found -= {k for k in found if k.endswith(" workspace_id") and "/alerts/" not in k}
     accounted = NAMED.keys() | NOT_NAMED.keys()
     wrong += [f"identifier parameter, not swept: {k}" for k in sorted(found - accounted)]
     wrong += [f"parameter the app does not take: {k}" for k in sorted(accounted - taken)]
     return wrong
+
+
+def _fields(spec: dict[str, Any], schema: dict[str, Any]) -> Iterator[str]:
+    """Every field a request schema takes, nested ones as dotted names (``a[].b.c``).
+
+    A body that is a list takes its items' fields undotted, as the handler reads them. A
+    schema that contains itself is walked once along each path.
+    """
+    components = spec.get("components", {}).get("schemas", {})
+
+    def walk(schema: dict[str, Any], prefix: str, within: frozenset[str]) -> Iterator[str]:
+        if "$ref" in schema:
+            name = schema["$ref"].rsplit("/", 1)[-1]
+            if name not in within:
+                yield from walk(components[name], prefix, within | {name})
+            return
+        for key in ("allOf", "anyOf", "oneOf"):
+            for option in schema.get(key, []):
+                yield from walk(option, prefix, within)
+        if "items" in schema:
+            yield from walk(schema["items"], f"{prefix}[]" if prefix else prefix, within)
+        for name, sub in schema.get("properties", {}).items():
+            path = f"{prefix}.{name}" if prefix else name
+            yield path
+            yield from walk(sub, path, within)
+
+    yield from walk(schema, "", frozenset())
 
 
 _BACKENDS = (
@@ -1155,9 +1332,11 @@ def _clear_cached_services() -> None:
 class Tenants:
     """Two workspaces with an admin each, on one app and one SQLite database."""
 
-    def __init__(self, client: TestClient, factory: Any) -> None:
+    def __init__(self, client: TestClient, factory: Any, database: str = "") -> None:
         self.client = client
         self.factory = factory
+        self.database = database
+        self.stores: dict[str, Any] = {}
         self.spec: dict[str, Any] = client.app.openapi()  # type: ignore[attr-defined]
         self.ids: dict[uuid.UUID, dict[str, Any]] = {WORKSPACE_A: {}, WORKSPACE_B: {}}
         self.workspace = WORKSPACE_A
@@ -1189,10 +1368,18 @@ def tenants() -> Iterator[Tenants]:
     from scf_api.deps import get_current_principal
     from scf_api.main import create_app
     from scf_api.routers.agent import get_agent_enqueue
-    from scf_api.routers.integration import get_github_client
+    from scf_api.routers.integration import (
+        ApprovalStore,
+        RepoConnectionStore,
+        get_approval_store,
+        get_github_client,
+        get_repo_connection_store,
+        get_slack_notifier,
+    )
     from scf_api.routers.mcp import get_mcp_manager
     from scf_api.routers.scim import require_scim_token
     from scf_api.settings import Settings
+    from scf_contracts import SlackDeliveryResult
     from scf_db.base import Base
     from scf_db.models import RoleGrant, ScimToken, User, Workspace
     from scf_mcp.manager import MCPConnectionManager
@@ -1240,7 +1427,7 @@ def tenants() -> Iterator[Tenants]:
             try:
                 app = create_app(Settings())
                 with TestClient(app, raise_server_exceptions=False) as client:
-                    world = Tenants(client, factory)
+                    world = Tenants(client, factory, f"{tmp}/tenants.db")
                     app.dependency_overrides[get_current_principal] = world.principal
                     app.dependency_overrides[get_authenticated_principal] = world.principal
                     # SCIM authenticates a workspace's SCIM token, not a principal.
@@ -1252,6 +1439,15 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
+                    # The Slack and repository-sync routes resolve ids in these stores.
+                    world.stores = {"repos": RepoConnectionStore(), "approvals": ApprovalStore()}
+                    app.dependency_overrides[get_repo_connection_store] = lambda: world.stores[
+                        "repos"
+                    ]
+                    app.dependency_overrides[get_approval_store] = lambda: world.stores["approvals"]
+                    notifier = mock.Mock()
+                    notifier.notify_approval.return_value = SlackDeliveryResult(ok=False)
+                    app.dependency_overrides[get_slack_notifier] = lambda: notifier
                     yield world
             finally:
                 _clear_cached_services()
@@ -1381,6 +1577,41 @@ def seed(world: Tenants, workspace: uuid.UUID, names: set[str] | None = None) ->
         ids[name] = row.id
 
 
+def seed_stores(world: Tenants, workspace: uuid.UUID) -> None:
+    """Put ``workspace``'s repository connection and gate in the routes' in-memory stores."""
+    from scf_contracts import ApprovalGate, ApprovalRequest, RepositoryConnection
+
+    ids = world.ids[workspace]
+    connection = RepositoryConnection(id=ids["RepositoryConnection"], full_name="a/repo")
+    world.stores["repos"].register(workspace, connection)
+    gate = ApprovalRequest(id=ids["ApprovalRequest"], gate=ApprovalGate.SPEC)
+    world.stores["approvals"].create(gate, workspace_id=workspace)
+
+
+@contextmanager
+def restored(world: Tenants) -> Iterator[None]:
+    """Put the database and the spec files back as they were after the calls inside."""
+    import shutil
+    import sqlite3
+
+    specs = os.path.join(os.path.dirname(world.database), "specs")
+    saved = sqlite3.connect(":memory:")
+    with sqlite3.connect(world.database) as live:
+        live.backup(saved)
+    with tempfile.TemporaryDirectory() as copy:
+        if os.path.isdir(specs):
+            shutil.copytree(specs, f"{copy}/specs")
+        try:
+            yield
+        finally:
+            with sqlite3.connect(world.database) as live:
+                saved.backup(live)
+            saved.close()
+            shutil.rmtree(specs, ignore_errors=True)
+            if os.path.isdir(f"{copy}/specs"):
+                shutil.copytree(f"{copy}/specs", specs)
+
+
 def _send(
     world: Tenants, key: str, values: list[Any], named: tuple[str, Any] | None = None
 ) -> tuple[int, str]:
@@ -1406,6 +1637,8 @@ def _send(
         value = [str(value)] if param.endswith("_ids") else str(value)
         if method == "GET" or _in_query(world.spec, key, param):
             query[param] = value
+        elif "." in param:
+            body = _put(body or {}, param, value)
         elif isinstance(body, list):
             body = [{**item, param: value} for item in body]
         else:
@@ -1415,6 +1648,17 @@ def _send(
     for value in sent:
         text = text.replace(value, "<id>")
     return resp.status_code, text
+
+
+def _put(body: Any, path: str, value: Any) -> Any:
+    """``body`` with the dotted field ``path`` set to ``value`` (in every item of a list)."""
+    head, _, rest = path.partition(".")
+    if head.endswith("[]"):
+        items = body.get(head[:-2]) or [{}]
+        return {**body, head[:-2]: [_put(item, rest, value) for item in items]}
+    if rest:
+        return {**body, head: _put(body.get(head) or {}, rest, value)}
+    return {**body, head: value}
 
 
 #: Routes that take a body to answer a query and change nothing.
@@ -1458,26 +1702,41 @@ def sweep(world: Tenants) -> list[str]:
             wrong.append(
                 f"{key}: A's read shows nothing of its own -> {answer[0]} {answer[1][:200]}"
             )
-    for key, param, name in named:
-        own = of(theirs, ROUTES.get(key, ()))
-        seeded = f"{key} {param}" not in NOT_SEEDED
-        if (
-            seeded
-            and _reads(key)
-            and _send(world, key, own, (param, theirs[name]))
-            == _send(world, key, own, (param, _missing(theirs[name])))
-        ):
-            wrong.append(f"{key} {param}: A's own changes nothing")
+
+    def own_named_reads_change(when: str) -> None:
+        world.act_as(WORKSPACE_A)
+        for key, param, name in named:
+            own = of(theirs, ROUTES.get(key, ()))
+            if (
+                f"{key} {param}" not in NOT_SEEDED
+                and _reads(key)
+                and _send(world, key, own, (param, theirs[name]))
+                == _send(world, key, own, (param, _missing(theirs[name])))
+            ):
+                wrong.append(f"{key} {param}: A's own changes nothing{when}")
+
+    own_named_reads_change("")
     for key, names in LISTS.items():
         text = world.client.get(key.split(" ", 1)[1]).text
         wrong += [f"{key}: A's list lacks its {n}" for n in names if str(theirs[n]) not in text]
-    for key, param, name in writes:
-        if f"{key} {param}" in UPSERTS:
-            continue
+    # Every write first answers A's own identifier unlike one that names nothing, so B's
+    # refusal there proves something. Each probe starts from the seeds and puts them back
+    # (database and spec files; deletes last for the in-memory stores).
+    probes = [(key, None, None) for key in paths.keys() - set(reads) - UPSERTS.keys()]
+    probes += [entry for entry in writes if f"{entry[0]} {entry[1]}" not in UPSERTS]
+    for key, param, name in sorted(probes, key=lambda p: (p[0].startswith("DELETE"), p[0])):
         values = of(theirs, ROUTES.get(key, ()))
-        answer = _send(world, key, values, (param, theirs[name]))
-        if answer == _send(world, key, values, (param, _missing(theirs[name]))):
-            wrong.append(f"{key} {param}: A's own changes nothing -> {answer[0]} {answer[1][:200]}")
+        if name is None:  # a path write: its identifiers, against ones that name nothing
+            own, none = (values, None), ([_missing(v) for v in values], None)
+        else:
+            own, none = (values, (param, theirs[name])), (values, (param, _missing(theirs[name])))
+        with restored(world):
+            answer = _send(world, key, *own)
+        with restored(world):
+            missing = _send(world, key, *none)
+        if answer == missing:
+            where = f"{key} {param}" if param else key
+            wrong.append(f"{where}: A's own changes nothing -> {answer[0]} {answer[1][:200]}")
     # What A reads the same twice, B's calls must leave the same.
     first = {key: _send(world, key, paths[key]) for key in reads}
     stable = {k: answer for k, answer in first.items() if _send(world, k, paths[k]) == answer}
@@ -1493,6 +1752,9 @@ def sweep(world: Tenants) -> list[str]:
     # path writes before body writes, which make B's own resources.
     for key in reads:
         _expect_hidden(world, wrong, key, paths[key])
+    # A's own still changes each named read's answer, now that A's write probes have run.
+    own_named_reads_change(" (after A's writes)")
+    world.act_as(WORKSPACE_B)
     for key, param, name in named:
         if _reads(key):
             own = of(mine, ROUTES.get(key, ()))
@@ -1501,6 +1763,23 @@ def sweep(world: Tenants) -> list[str]:
     world.act_as(WORKSPACE_B)
     for key in paths.keys() - set(reads) - UPSERTS.keys():
         _expect_hidden(world, wrong, key, paths[key])
+    # B's own parents with A's child, the usual shape of naming another's resource.
+    for key, names in ROUTES.items():
+        child = names[-1]
+        if len(names) < 2 or child.startswith("=") or mine.get(child, ...) == theirs[child]:
+            continue  # the last names nothing of A's: a fixed value or the same in B
+        parents = [n for n in names[:-1] if not n.startswith("=") and n not in mine]
+        if parents:
+            wrong.append(f"{key} (B's parents): B has no {parents}")
+            continue
+        values = [*of(mine, names[:-1]), theirs[child]]
+        answer = _send(world, key, values)
+        none = _send(world, key, [*values[:-1], _missing(theirs[child])])
+        refused = _reads(key) or answer[0] >= 400
+        if answer != none or not refused:
+            wrong.append(
+                f"{key} (B's parents): A's -> {answer[0]} {answer[1][:200]}; none -> {none[0]}"
+            )
     for key, param, name in [entry for entry in writes if entry not in last] + last:
         own = of(mine, ROUTES.get(key, ()))
         _expect_named_hidden(world, wrong, key, param, theirs[name], own)
@@ -1610,5 +1889,6 @@ def mcp_sweep(world: Tenants) -> list[str]:
 def run() -> list[str]:
     with tenants() as world:
         seed(world, WORKSPACE_A)
+        seed_stores(world, WORKSPACE_A)
         seed(world, WORKSPACE_B, B_SEEDS)
         return sweep(world)

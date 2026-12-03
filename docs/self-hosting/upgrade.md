@@ -56,13 +56,15 @@ docker compose -f deploy/docker-compose.yml run --rm api \
 # 4. Recreate services with the new images
 docker compose -f deploy/docker-compose.yml up -d --remove-orphans
 
-# 5. Confirm health
+# 5. Confirm health (through the Caddy edge: the production stack publishes no API port)
 docker compose -f deploy/docker-compose.yml ps
-curl -fsS http://localhost:8000/health
+curl -fsS "https://$DOMAIN/api/health"
 ```
 
 SCF migrations are written to be backward compatible (additive) so the running
-old containers tolerate the new schema during the brief window in step 3-4.
+old containers tolerate the new schema during the brief window in step 3-4. The
+upgrade test below checks this: after step 3 it reads every seeded item back
+through the old API before step 4 replaces it.
 Avoid destructive column drops in the same release that deploys the code which
 stops using them — split them across two releases.
 
@@ -70,15 +72,93 @@ On the Temporal engine, upgrade the Temporal workers before the API: a worker fr
 before automation lines (#179) would run a line's agent station as the task's own
 agent, so no API that starts lines may run beside one.
 
+## Upgrading Temporal from `auto-setup` 1.25.2 (#377)
+
+Before #377 the `temporal` profile ran `temporalio/auto-setup:1.25.2`. The compose
+file now runs `temporalio/server:1.32.2` and makes its schema with a separate
+`temporal-schema` step. A Temporal server upgrades **one minor version at a time**,
+and each minor's schema must be in place before that server starts. If you never
+started the `temporal` profile, skip this section. Your first `up` creates the
+schemas from scratch.
+
+Before you start, back up Postgres. Temporal's databases are `temporal` and
+`temporal_visibility` in the same `db` service. Then stop the engine's clients:
+
+```bash
+docker compose -f deploy/docker-compose.yml stop api worker temporal-worker
+```
+
+Walk each minor in turn with a compose override, starting at 1.26:
+
+```bash
+for v in 1.26 1.27 1.28 1.29 1.30 1.31; do
+  cat > temporal-step.yml <<YAML
+services:
+  temporal-schema:
+    image: temporalio/admin-tools:$v
+  temporal:
+    image: temporalio/server:$v
+YAML
+  docker compose -f deploy/docker-compose.yml -f temporal-step.yml up -d --wait temporal || break
+done
+rm -f temporal-step.yml
+```
+
+Each step runs `temporal-schema`, which updates both schemas to that minor, and
+then starts that server and waits until it is healthy. If a step fails, stop
+there and read `docker compose logs temporal-schema temporal`. Finish with the
+compose file's own versions, which brings everything else back:
+
+```bash
+docker compose -f deploy/docker-compose.yml up -d --wait
+```
+
+- **`NUM_HISTORY_SHARDS` is fixed** when the cluster is created. The compose
+  file keeps the old value, `4`. Never change it on an existing cluster: the
+  server refuses to start.
+- **Visibility on 1.30 and 1.31.** These steps rebuild indexes in the Postgres
+  visibility schema. On a large `temporal_visibility` database they can take
+  minutes; let the step finish.
+
+This path was tested with a workflow started on `auto-setup` 1.25.2. It was still
+there on 1.32.2.
+
 ## Verify after upgrading
 
-- `GET /health` returns 200 on `api` and `mcp-gateway`.
+- `GET /health` returns 200 on `api` and `mcp-gateway` (`https://$DOMAIN/api/health`
+  for the API).
 - The web UI loads and a known board renders.
 - `alembic -c packages/db/alembic.ini current` matches `... heads`.
 - A `/knowledge/search` query returns attributed results (proves the worker,
   vault, and vector store all came back).
 - Tail logs for new errors:
   `docker compose -f deploy/docker-compose.yml logs --since 5m`.
+
+## Tested upgrade path
+
+The oldest version from which a direct upgrade is tested is **the previous
+release**, one version back. No release has been tagged yet, so today no
+upgrade from a release is tested; the first tested path will be from the first
+release to the second. Upgrade across several releases one release at a time.
+
+`deploy/scripts/upgrade-test.sh` runs this page on a populated stack: it starts
+the previous release (the newest `v*` tag), seeds a board with tasks, a decided
+and a pending approval, an API key, a vault secret and a spec through the API,
+takes a backup, follows the procedure above, and checks that `alembic current`
+equals `heads`, every item reads back, the old API key still signs in and the
+vault secret still decrypts. It then restores the pre-upgrade backup into a
+fresh stack with the same `FORGE_SECRET_KEY` ([restore.md](restore.md)) and
+checks the same again. It does not yet seed a completed run (#369).
+
+```bash
+deploy/scripts/upgrade-test.sh                       # from the previous release
+UPGRADE_FROM=<git ref> deploy/scripts/upgrade-test.sh  # from any commit
+```
+
+It uses compose project `forge-upgrade` and edge ports 18080/18443, so it does
+not touch a running stack. The kind equivalent, from the previous released
+chart, is `test_upgrade_from_previous_release_keeps_data` in
+`deploy/helm/tests/e2e/test_kind_install.py`.
 
 ## Rollback
 

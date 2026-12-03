@@ -74,8 +74,12 @@
       "digest": "sha256:9e4b9e7517a6b660f2cc903a19b257b1852d5b3344794e3ea334ff00ae677ac2",
       "kind": "pulled"
     },
-    "temporalio/auto-setup:1.25.2": {
-      "digest": "sha256:b1edc1e20002d958c8182f2ae08dee877a125083683a627a44917683419ba6a8",
+    "temporalio/admin-tools:1.32.2": {
+      "digest": "sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754",
+      "kind": "pulled"
+    },
+    "temporalio/server:1.32.2": {
+      "digest": "sha256:7bf69188a6232fea14869b9cef3d94aa82a1601d99517f7e86c71f22da4e0670",
       "kind": "pulled"
     },
     "temporalio/ui:2.34.0": {
