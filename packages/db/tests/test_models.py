@@ -223,6 +223,9 @@ EXPECTED_MODELS = [
     # J outcome feedback (spec J §2.5): one append-only reinforced/weakened
     # row per (run, fact) a closed PR produced.
     "WorldFactFeedback",
+    # #395: the daily Slack digest's setting and its once-a-day delivery key.
+    "SlackDigestSetting",
+    "SlackDigestDelivery",
 ]
 
 # Tables that are NOT the tenant root and therefore must carry a workspace FK.

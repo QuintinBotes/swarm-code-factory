@@ -892,6 +892,7 @@ B_SEEDS = {
 #: the caller's own workspace with no identifier at all, and the routes that serve them.
 SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "AoWorkspaceSettings": ("GET /ao/settings", "PUT /ao/settings"),
+    "SlackDigestSetting": ("GET /integration/slack/digest", "PUT /integration/slack/digest"),
     "AgentRoleConfig": ("PUT /ao/role-config/{role}", "DELETE /ao/role-config/{role}"),
     "AgentRunEvent": ("GET /agent/runs/{run_id}/events",),
     "ApprovalDecision": ("GET /approvals/{approval_id}/decisions",),
@@ -966,6 +967,8 @@ NO_API_SURFACE: dict[str, str] = {
     "route names it",
     "SignInLink": "Redeemed by its one-time secret (GET /auth/sign-in-link), never by an id",
     "SubAgentRun": "Written and read only by the multi-agent coordinator inside a run",
+    "SlackDigestDelivery": "The once-a-day key of the Slack digest, written and read only by "
+    "the worker's slack.post_daily_digests task; no route reads it or takes its identifier",
     **dict.fromkeys(
         ["TraceabilityCriterionLink", "TraceabilitySpecRollup"],
         "The traceability projection: written and read by the projection and attestation "

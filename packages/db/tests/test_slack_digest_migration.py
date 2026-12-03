@@ -1,4 +1,4 @@
-"""Migration 0059: the daily Slack digest's setting and once-a-day key (#395)."""
+"""Migration 0061: the daily Slack digest's setting and once-a-day key (#395)."""
 
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-REVISION = "0059_slack_digest"
+REVISION = "0061_slack_digest"
 
 
-def test_migration_0059_creates_and_drops_the_digest_tables(tmp_path: Path) -> None:
+def test_migration_0061_creates_and_drops_the_digest_tables(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
