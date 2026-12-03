@@ -472,3 +472,34 @@ async def test_a_provider_with_no_code_host_fails_closed_and_names_it(
     assert caught.value.type == "CodeHostUnsupported" and caught.value.non_retryable
     assert "'bitbucket'" in str(caught.value)
     assert github.mints == [] and github.created == []
+
+
+@pytest.mark.parametrize(
+    ("e2e", "says"),
+    [
+        ("not_required", "End-to-end check: `not_required`."),
+        ("none_declared", "End-to-end check: `none_declared`."),
+        ("ran", "End-to-end check: `e2e` ran on this commit and passed."),
+    ],
+)
+async def test_the_pull_request_says_whether_the_end_to_end_check_ran(
+    factory: sessionmaker[Session], remotes: Path, pem: str, e2e: str, says: str
+) -> None:
+    """#404 criterion 3: the body names a skipped end-to-end check, never as a pass."""
+    run_id = _seed(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        earlier = {"attempt": 0, "head_commit": HEAD, "checks": [], "e2e": "ran"}
+        last = {"attempt": 1, "head_commit": HEAD, "checks": [], "e2e": e2e}
+        run.context = {**run.context, "checks": [last, earlier]}
+        s.commit()
+    github = FakeGitHub()
+
+    await ActivityEnvironment().run(
+        _activities(factory, remotes, pem, github).open_pr_with_spec_traceability, _input(run_id)
+    )
+
+    body = str(github.created[0]["body"])
+    assert says in body
+    assert ("no journey run verified user-facing behaviour" in body) is (e2e != "ran")
