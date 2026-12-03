@@ -97,6 +97,7 @@ class ReviewComment:
     body: str | None = None
     path: str | None = None
     user: str | None = None
+    line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -761,6 +762,59 @@ class GitHubClient:
                 repo=r,
             )
         ]
+
+    def list_comments_for_review(
+        self, repo: str, number: int, review_id: int
+    ) -> list[ReviewComment]:
+        """The inline comments one review left (``.../reviews/{id}/comments``, #387)."""
+        r = self.owner_repo(repo)
+        return [
+            ReviewComment(
+                id=item.get("id"),
+                body=item.get("body"),
+                path=item.get("path"),
+                user=(item.get("user") or {}).get("login"),
+                line=item.get("line") or item.get("original_line"),
+            )
+            for item in self._paginate(
+                "GET",
+                f"/repos/{r}/pulls/{number}/reviews/{review_id}/comments",
+                params={"per_page": 100},
+                action="list_review_comments",
+                repo=r,
+                max_pages=10,
+            )
+        ]
+
+    def collaborator_permission(self, repo: str, user: str) -> str:
+        """``user``'s permission on ``repo``: ``admin``, ``write``, ``read`` or ``none``.
+
+        ``GET .../collaborators/{user}/permission`` (#387; #391 can share it). A user
+        GitHub does not know reads as ``none``.
+        """
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "GET",
+            f"/repos/{r}/collaborators/{user}/permission",
+            action="collaborator_permission",
+            repo=r,
+        )
+        if resp.status_code == 404:
+            return "none"
+        self._raise_for_status(resp)
+        return str(resp.json().get("permission") or "none")
+
+    def create_issue_comment(self, repo: str, number: int, body: str) -> None:
+        """Comment on issue or pull request ``number`` (``POST .../issues/{n}/comments``)."""
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "POST",
+            f"/repos/{r}/issues/{number}/comments",
+            json={"body": body},
+            action="create_issue_comment",
+            repo=r,
+        )
+        self._raise_for_status(resp)
 
     def iter_pages(
         self,

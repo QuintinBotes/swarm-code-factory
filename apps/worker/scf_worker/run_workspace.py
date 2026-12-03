@@ -57,6 +57,11 @@ class RunWorkspace:
     base_commit: str = ""
 
 
+#: Server-owned objective context: the pull request branch and pushed head a revision
+#: continues from (#387).
+REVISION_BRANCH_KEY = "revision_branch"
+
+
 def run_branch(prefix: str, run_id: uuid.UUID) -> str:
     """The branch :func:`prepared_workspace` creates for ``run_id``."""
     return f"{prefix}/run-{run_id.hex[:12]}"
@@ -142,8 +147,13 @@ def prepared_workspace(
     target = objective.primary_repo_target
     base_branch = target.base_branch if target else "main"
     prefix = (target.branch_prefix if target else None) or "forge"
+    branch = run_branch(prefix, run_id)
+    # A revision (#387) works on its pull request's branch, from the head last pushed.
+    revision = objective.context.get(REVISION_BRANCH_KEY)
+    if isinstance(revision, dict) and revision.get("branch") and revision.get("head"):
+        base_branch, branch = str(revision["head"]), str(revision["branch"])
     worktree_sandbox = WorktreeSandbox(repo_path, base_branch=base_branch, branch_prefix=prefix)
-    worktree = worktree_sandbox.create(branch=run_branch(prefix, run_id))
+    worktree = worktree_sandbox.create(branch=branch, reset=branch != run_branch(prefix, run_id))
     try:
         base_commit = _git_out(worktree, "rev-parse", "HEAD").strip()
         policy = _repo_policy(worktree)
@@ -341,6 +351,7 @@ def run_declared_checks(
 __all__ = [
     "CHECK_OUTPUT_TAIL_LINES",
     "NO_DECLARED_CHECKS",
+    "REVISION_BRANCH_KEY",
     "CheckRun",
     "RunWorkspace",
     "detached_worktree",
