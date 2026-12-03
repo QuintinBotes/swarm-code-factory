@@ -291,7 +291,11 @@ visitor enters a work email; the app asks the API which identity provider owns
 that address (`POST /auth/saml/discover`) and sends the browser to its login
 address. When sign-in completes, the API sets the HTTP-only `forge_session`
 cookie, which page scripts cannot read, and every request and WebSocket carries
-it by itself. Any `401` returns the visitor to the sign-in screen, and after
+it by itself. A sign-in through OIDC that fails sends the browser
+back to the sign-in screen with one of a fixed set of codes (`expired`,
+`idp_error`, `invalid_response`, `not_allowed`, `unavailable`), never the
+identity provider's own text; a client that sends `Accept: application/json`
+gets the `400` JSON error instead. Any `401` returns the visitor to the sign-in screen, and after
 signing in they land on the page they asked for. Until an identity provider is
 set up, the first administrator signs in with
 [a sign-in link from the CLI](#first-administrator-a-sign-in-link-from-the-cli).

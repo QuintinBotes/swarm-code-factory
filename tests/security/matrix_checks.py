@@ -205,6 +205,8 @@ PUBLIC_BY_DESIGN: dict[str, str] = {
     "codes, and nothing is issued until a signed-in person approves (#207)",
     "/auth/device/token": "the device code is the authentication: a token once, only for a "
     "request a signed-in person approved (#207)",
+    "/auth/oidc/{slug}/callback": "OIDC redirect target: the IdP's authorization code is the "
+    "authentication; a browser whose sign-in fails is sent to the sign-in screen (#476)",
     "/saml/metadata": "SP metadata is public by SAML design (no secrets inside)",
     "/saml/acs": "IdP-POSTed assertion is its own signed credential",
     "/saml/login": "SP-initiated login redirect (pre-authentication)",
