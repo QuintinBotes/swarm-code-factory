@@ -2,8 +2,8 @@
 
 Two halves, both driven from data SCF already persists:
 
-* :func:`maybe_dispatch` — given one verified, deduped GitHub Issues webhook
-  delivery plus the adapter's parsed hint subset (label / sender / repository),
+* :func:`maybe_dispatch` — given one verified, deduped tracker webhook
+  delivery plus the adapter's parsed hint subset (labels added / sender),
   decide *fail-closed* (ADR-0007) whether a label event may start an agent
   run, and if so create + enqueue it through the same code path as
   ``POST /agent/runs`` (:func:`scf_api.services.agent_dispatch.create_and_enqueue_run`).
@@ -29,8 +29,9 @@ Two halves, both driven from data SCF already persists:
   recorded on the run row, never raised into the run's outcome. A governed run
   writes back from its workflow states instead (:func:`post_workflow_writeback`).
 
-Triggers beyond ``issues.labeled`` (status transitions, Linear/Jira) are out
-of scope for M3 — see spec M §4 "Next".
+A label added on a Jira, Linear or GitLab issue triggers the same way (#378):
+each parser hands over a typed :class:`~scf_contracts.pm.TriggerHint`. Status
+transition, assignment and mention triggers are out of scope.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ from sqlalchemy.exc import IntegrityError
 
 from scf_agent.providers.base import ModelCreditExhausted
 from scf_api.observability.audit import AuditCategory, AuditLog
-from scf_api.schemas.pm import PMDispatchConfig
+from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig
 from scf_api.services.agent_dispatch import (
     AgentEnqueueFailed,
     RepoNotConnected,
@@ -62,7 +63,7 @@ from scf_api.services.agent_dispatch import (
 )
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus, WorkflowRun
-from scf_contracts.pm import ExternalTask, StatusCategory
+from scf_contracts.pm import ExternalTask, StatusCategory, TriggerHint
 from scf_contracts.run_context import PULL_REQUEST_KEY
 from scf_db.models import AgentRun
 from scf_db.models.enums import PMConnectionStatus, PMProvider, PMSyncDirection
@@ -113,6 +114,28 @@ def _default_run_enqueue(objective: AgentObjective) -> None:  # pragma: no cover
     from scf_api.routers.agent import enqueue_agent_run
 
     enqueue_agent_run(objective)
+
+
+def _trigger_hint(provider: PMProvider, payload: dict | None) -> TriggerHint | None:
+    """The parser's typed label-added hint, else ``None``.
+
+    A GitHub Issues delivery queued before the hint existed carries only the
+    older ``label`` / ``sender_login`` keys; it is read from those.
+    """
+    if not payload:
+        return None
+    raw = payload.get("trigger")
+    if (
+        raw is None
+        and provider == PMProvider.GITHUB_ISSUES
+        and payload.get("event") == "issues"
+        and payload.get("action") == "labeled"
+    ):
+        raw = {"labels_added": [payload.get("label")], "sender_id": payload.get("sender_login")}
+    try:
+        return TriggerHint.model_validate(raw) if raw is not None else None
+    except ValidationError:
+        return None
 
 
 def _parse_dispatch_config(connection: PMConnection) -> PMDispatchConfig | None:
@@ -228,13 +251,14 @@ def maybe_dispatch(
     """Evaluate one delivery as a dispatch trigger; create the run if allowed.
 
     Fail-closed: anything but an enabled, fully-configured, allow-listed
-    ``issues.labeled`` event on the connection's own repository is a skip with
+    label-added update (on the connection's own repository, for GitHub Issues) is a skip with
     a reason. Adapter fetch failures propagate (the caller's retry/terminal
     semantics apply); every other refusal is data, not an exception.
     """
-    if connection.provider != PMProvider.GITHUB_ISSUES:
+    if connection.provider not in LABEL_TRIGGER_PROVIDERS:
         return DispatchOutcome("not_applicable")
-    if not payload or payload.get("event") != "issues" or payload.get("action") != "labeled":
+    hint = _trigger_hint(connection.provider, payload)
+    if hint is None:
         return DispatchOutcome("not_applicable")
 
     def skipped(reason: str) -> DispatchOutcome:
@@ -254,22 +278,25 @@ def maybe_dispatch(
         return skipped("invalid_dispatch_config")
     if not config.enabled:
         return skipped("dispatch_disabled")
-    if payload.get("is_pull_request"):
-        return skipped("pull_request")
-    payload_repo = payload.get("repository_full_name")
-    if (
-        not isinstance(payload_repo, str)
-        or payload_repo.lower() != GitHubClient.owner_repo(connection.external_project_key).lower()
-    ):
-        return skipped("repository_mismatch")
-    if payload.get("label") != config.label:
+    assert payload is not None  # a hint came from it
+    if connection.provider == PMProvider.GITHUB_ISSUES:
+        if payload.get("is_pull_request"):
+            return skipped("pull_request")
+        payload_repo = payload.get("repository_full_name")
+        if (
+            not isinstance(payload_repo, str)
+            or payload_repo.lower()
+            != GitHubClient.owner_repo(connection.external_project_key).lower()
+        ):
+            return skipped("repository_mismatch")
+    if config.label not in hint.labels_added:
         return skipped("label_mismatch")
     if not config.repository:
         return skipped("repository_not_configured")
     if delivery.external_id is None:
         return skipped("missing_external_id")
-    sender_login = payload.get("sender_login")
-    if not config.sender_allowed(sender_login if isinstance(sender_login, str) else None):
+    sender_login = hint.sender_id
+    if not config.sender_allowed(sender_login):
         return skipped("sender_not_allowed")
 
     with session_factory() as session:
@@ -322,7 +349,7 @@ def maybe_dispatch(
         connection_id=connection.id,
         repository=config.repository,
         actor=f"pm:{connection.id}",
-        sender_login=sender_login if isinstance(sender_login, str) else None,
+        sender_login=sender_login,
         delivery_id=delivery.delivery_id,
         payload_hash=delivery.payload_hash,
         task_id=task_id,
@@ -337,7 +364,7 @@ def maybe_dispatch(
             objective=objective,
             server_context=server_context,
             task_id=task_id,
-            sender_login=sender_login if isinstance(sender_login, str) else None,
+            sender_login=sender_login,
             config=config,
             payload=payload,
             skipped=skipped,
@@ -532,7 +559,8 @@ def _dispatch_governed(
     mismatch = _give_task_the_repository(session_factory, task_id, objective)
     if mismatch is not None:
         return skipped(mismatch)
-    starter = f"github:{sender_login}" if sender_login else f"pm:{connection.id}"
+    prefix = "github" if connection.provider == PMProvider.GITHUB_ISSUES else connection.provider
+    starter = f"{prefix}:{sender_login}" if sender_login else f"pm:{connection.id}"
     trigger: dict[str, object] = {
         "source": "issue",
         "started_by": starter,
