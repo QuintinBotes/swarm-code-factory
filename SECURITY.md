@@ -76,6 +76,9 @@ control set and its evidence are documented in:
   — scoped hand-off for a third-party penetration test.
 - [`SECURITY_FINDINGS.md`](SECURITY_FINDINGS.md) — the automated-scan triage
   (fixed vs. accepted, with reasons).
+- [`docs/security/agentic-controls-mapping.md`](docs/security/agentic-controls-mapping.md)
+  — each OWASP agentic risk and Agent Baseline control, with SCF's status,
+  evidence and open gaps.
 
 ## Scope
 

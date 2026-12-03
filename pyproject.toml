@@ -112,6 +112,7 @@ markers = [
     "realeval: honest real-corpus retrieval eval on a learned local sentence-transformers embedder (HARD-04; opt-in via FORGE_RUN_REALEVAL=1 + the 'eval' extra; skips otherwise so the default suite stays hermetic/fast)",
     "docker: test requires a real Docker daemon + sandbox images (F19; Docker-gated CI job, opt-in via FORGE_SANDBOX_DOCKER_TESTS=1)",
     "kind: test installs the Helm chart on an ephemeral kind cluster (F24; kind+helm+docker-gated, skips if unavailable)",
+    "upgrade_e2e: upgrade from the previous release with a populated install, on kind and on compose (#407; skips until a v* release exists; compose opt-in via FORGE_UPGRADE_E2E=1)",
     "gvisor: test requires the gVisor runsc OCI runtime registered with the daemon (F34; virtualization-gated CI job)",
     "firecracker: test requires the Kata+Firecracker kata-fc runtime + /dev/kvm (F34; virtualization-gated CI job)",
     "security: enforcement-matrix + security regression tests (HARD-09; run offline, no external creds)",

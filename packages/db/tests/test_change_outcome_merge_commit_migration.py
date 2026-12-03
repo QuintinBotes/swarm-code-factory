@@ -25,12 +25,12 @@ def test_migration_0059_adds_and_drops_the_merge_commit(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
 
-    command.upgrade(cfg, "0059_change_outcome_merge_commit")
+    command.upgrade(cfg, "0061_change_outcome_merge_commit")
     assert "merge_commit_sha" in _columns(url)
 
-    command.downgrade(cfg, "0058_pm_provider_boards")
+    command.downgrade(cfg, "0060_pm_dispatch_pause")
     assert "merge_commit_sha" not in _columns(url)
     assert "outcome" in _columns(url)  # the table itself stays
 
-    command.upgrade(cfg, "0059_change_outcome_merge_commit")
+    command.upgrade(cfg, "0061_change_outcome_merge_commit")
     assert "merge_commit_sha" in _columns(url)
