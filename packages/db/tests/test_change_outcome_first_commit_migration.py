@@ -1,4 +1,4 @@
-"""Migration 0060: ``change_outcome.first_commit_at`` (#227)."""
+"""Migration 0062: ``change_outcome.first_commit_at`` (#227)."""
 
 from __future__ import annotations
 
