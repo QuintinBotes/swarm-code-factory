@@ -217,6 +217,37 @@ spec:
 Pods read their environment only when they start. After the Secret rotates, run
 `kubectl rollout restart deployment -n forge`.
 
+## Durable engine (Temporal)
+
+Agent runs that change a repository need the durable engine. Without it the API
+refuses them with `ungoverned_run_refused` (#277). The chart does not run a
+production Temporal cluster. It does one of two things.
+
+**Evaluation: the dev engine in the release.** Set `temporal.enabled=true` and
+`temporal.dev.enabled=true`. [`values.example.yaml`](../../deploy/helm/swarm-code-factory/values.example.yaml)
+already sets both. The chart then runs `temporal server start-dev`, Temporal's
+single-process server, with SQLite on a 1Gi PersistentVolumeClaim. It also points
+`TEMPORAL_HOST` at that server's Service. The dev engine is **for evaluation only**:
+one replica, no high availability and no backups. If the claim is lost, the run
+history is lost too. The chart refuses it together with `temporal.host`, so it
+also refuses it with `values-production.yaml`.
+
+**Production: your own Temporal.** Use [Temporal Cloud](https://temporal.io/cloud)
+or a cluster you run with [Temporal's Helm chart](https://github.com/temporalio/helm-charts).
+Then set:
+
+| Setting | Value |
+|---|---|
+| `temporal.enabled` | `true` |
+| `temporal.host` | The frontend as `host:port`, for example `<namespace>.<account>.tmprl.cloud:7233` |
+| `temporal.namespace` | A namespace that already exists on that server (default `forge`) |
+| `temporal.taskQueue` | Default `forge-feature` |
+| `TEMPORAL_CODEC_KEY` in the SCF Secret | Required. It encrypts workflow payloads before they leave the pod. |
+| `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `TEMPORAL_TLS_CA` in the SCF Secret | The mTLS client certificate, its key and the server CA, when the server requires mTLS (Temporal Cloud does) |
+
+SCF does not create the namespace on an external server. Create it there with
+the retention you want; SCF's own default is 30 days.
+
 ## Durable state and the spec store
 
 The chart's ConfigMap selects the same durable stores as the compose stack's
