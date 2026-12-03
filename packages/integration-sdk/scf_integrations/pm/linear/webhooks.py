@@ -23,6 +23,8 @@ _ACTION_MAP: dict[str, str] = {
 }
 
 DEFAULT_TOLERANCE_SECONDS = 60
+#: Linear's delivery id, the same on every retry of one delivery.
+DELIVERY_ID_HEADER = "linear-delivery"
 
 
 def sign_linear(secret: str, body: bytes) -> str:
@@ -121,6 +123,7 @@ def parse_linear(body: dict[str, Any], *, delivery_id: str, signature_valid: boo
 
 __all__ = [
     "DEFAULT_TOLERANCE_SECONDS",
+    "DELIVERY_ID_HEADER",
     "label_added_hint",
     "parse_linear",
     "sign_linear",

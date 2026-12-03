@@ -25,6 +25,13 @@ Multi-tenancy: every write surface (board service, link repository, adapter
 resolution) is bound to the connection's ``workspace_id`` — a delivery can
 never write outside its own tenant.
 
+Recovery (#380): each run claims its row with a compare-and-set on status, so
+a delivery is never processed twice; ``forge.pm.reprocess_stuck_deliveries``
+re-enqueues rows left ``received`` (the enqueue failed); and
+``forge.pm.poll_connections`` syncs items changed since each board's cursor,
+recording trigger labels nothing answered as missed triggers. Polling never
+starts a run.
+
 Still parked (unchanged scope): OAuth code exchange, historical backfill,
 manual conflict resolution, external delete propagation, and the outbound
 ``activity_events`` scan.
@@ -37,12 +44,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import httpx
+from sqlalchemy import and_, or_, select, update
 
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.services.pm_link_repository_db import DbLinkRepository
@@ -57,8 +66,10 @@ from scf_contracts.pm import (
     StatusCategory,
     SyncDirection,
 )
+from scf_db.models import AgentRun
 from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus, PMSyncDirection
 from scf_db.models.pm import PMConnection, PMWebhookDelivery
+from scf_db.models.runs import WorkflowRun as DbWorkflowRun
 from scf_integrations.pm.errors import ProviderError, RateLimitError
 from scf_integrations.pm.sync_engine import PMSyncEngine, ScfTaskPatch
 from scf_worker.celery_app import celery_app
@@ -67,7 +78,12 @@ from scf_worker.reliability import TransientError
 
 # Importing pm_dispatch registers ``forge.pm.dispatch_issue`` (this module is
 # in the Celery ``include`` list; pm_dispatch rides the import).
-from scf_worker.tasks.pm_dispatch import DispatchOutcome, maybe_dispatch
+from scf_worker.tasks.pm_dispatch import (
+    DispatchOutcome,
+    _hard_time_limit_s,
+    _parse_dispatch_config,
+    maybe_dispatch,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -79,6 +95,10 @@ logger = logging.getLogger(__name__)
 #: Enqueued by name from ``scf_api.services.pm_service`` (the API cannot
 #: import ``scf_worker``; the dependency runs the other way).
 PM_SYNC_TASK = "forge.pm.process_webhook"
+#: Periodic (beat): re-enqueue deliveries left ``received`` (#380).
+PM_REPROCESS_TASK = "forge.pm.reprocess_stuck_deliveries"
+#: Periodic (beat): poll boards for items changed since their cursor (#380).
+PM_POLL_TASK = "forge.pm.poll_connections"
 
 # StatusCategory <-> board TaskStatus: the sync grain is the *category*; the
 # reverse map collapses the richer board states onto their category.
@@ -243,6 +263,47 @@ def _mark(
         session.commit()
 
 
+def _claim_ttl_s() -> int:
+    """How long a claim holds: past it, the claiming worker is presumed dead."""
+    return _hard_time_limit_s() + 600
+
+
+def _claim(
+    session_factory: sessionmaker[Session], row_id: uuid.UUID, *, now: datetime | None = None
+) -> bool:
+    """Claim one delivery for processing with a compare-and-set on its status.
+
+    One ``UPDATE ... WHERE`` is atomic: under Postgres a second worker's update
+    waits on the row lock, re-reads the claimed row and matches nothing. A
+    ``received`` or ``error`` row (a Celery retry) can be claimed, and so can a
+    ``processing`` row whose claim is older than :func:`_claim_ttl_s`.
+    """
+    now = now or _now()
+    stale = now - timedelta(seconds=_claim_ttl_s())
+    with session_factory() as session:
+        result = session.execute(
+            update(PMWebhookDelivery)
+            .where(
+                PMWebhookDelivery.id == row_id,
+                or_(
+                    PMWebhookDelivery.status.in_(
+                        (PMDeliveryStatus.RECEIVED, PMDeliveryStatus.ERROR)
+                    ),
+                    and_(
+                        PMWebhookDelivery.status == PMDeliveryStatus.PROCESSING,
+                        or_(
+                            PMWebhookDelivery.claimed_at.is_(None),
+                            PMWebhookDelivery.claimed_at < stale,
+                        ),
+                    ),
+                ),
+            )
+            .values(status=PMDeliveryStatus.PROCESSING, claimed_at=now)
+        )
+        session.commit()
+        return getattr(result, "rowcount", 0) == 1
+
+
 def _result(action: str, row_id: uuid.UUID, **extra: str | None) -> dict[str, str | None]:
     return {"action": action, "delivery_row_id": str(row_id), **extra}
 
@@ -320,6 +381,13 @@ def process_webhook(
         return _result("already_processed", delivery_row_id)
     if row.status == PMDeliveryStatus.SKIPPED:
         return _result("skipped", delivery_row_id)
+    if not _claim(session_factory, delivery_row_id):
+        # Another worker holds this row (a re-enqueued or redelivered task).
+        return _result("already_claimed", delivery_row_id)
+    if row.hint is not None:
+        # The row is the durable hint; the task argument only serves messages
+        # queued before the hint was stored on the row (#380).
+        payload = row.hint
 
     if row.event_type == "issue.deleted":
         # External delete propagation follows the connection's
@@ -465,6 +533,248 @@ def _sync_engine(
 
 
 # --------------------------------------------------------------------------- #
+# Reprocessing stuck deliveries (#380)                                        #
+# --------------------------------------------------------------------------- #
+
+
+def reprocess_stuck_deliveries(
+    session_factory: sessionmaker[Session],
+    *,
+    enqueue: Callable[[uuid.UUID], None],
+    older_than_s: float,
+    limit: int,
+    now: datetime | None = None,
+) -> list[uuid.UUID]:
+    """Re-enqueue deliveries left ``received`` longer than ``older_than_s``.
+
+    Oldest first, at most ``limit`` per run. A ``processing`` row whose claim
+    went stale (its worker died) is re-enqueued too. Re-enqueueing a row that
+    is merely slow is safe: :func:`_claim` lets one worker process it.
+    """
+    now = now or _now()
+    received_before = now - timedelta(seconds=older_than_s)
+    stale = now - timedelta(seconds=_claim_ttl_s())
+    with session_factory() as session:
+        row_ids = session.scalars(
+            select(PMWebhookDelivery.id)
+            .where(
+                or_(
+                    and_(
+                        PMWebhookDelivery.status == PMDeliveryStatus.RECEIVED,
+                        PMWebhookDelivery.received_at < received_before,
+                    ),
+                    and_(
+                        PMWebhookDelivery.status == PMDeliveryStatus.PROCESSING,
+                        PMWebhookDelivery.claimed_at < stale,
+                    ),
+                )
+            )
+            .order_by(PMWebhookDelivery.received_at)
+            .limit(limit)
+        ).all()
+    enqueued: list[uuid.UUID] = []
+    for row_id in row_ids:
+        try:
+            enqueue(row_id)
+        except Exception:
+            # The broker is down: the rows stay put for the next sweep.
+            logger.warning("pm reprocess: enqueue failed for delivery %s", row_id, exc_info=True)
+            break
+        enqueued.append(row_id)
+    return enqueued
+
+
+# --------------------------------------------------------------------------- #
+# Polling boards (#380)                                                       #
+# --------------------------------------------------------------------------- #
+
+#: How many missed triggers a connection keeps (newest kept).
+_MISSED_TRIGGER_CAP = 100
+
+
+async def _walk_changed(
+    adapter: PMAdapter, engine: PMSyncEngine, since: datetime, page_size: int
+) -> tuple[datetime, list[ExternalTask]]:
+    """Sync every item changed since ``since``; return the newest change and the items."""
+    newest = since
+    seen: list[ExternalTask] = []
+    cursor: str | None = None
+    while True:
+        items, cursor = await adapter.list_external(
+            cursor=cursor, limit=page_size, updated_since=since
+        )
+        for item in items:
+            await engine.sync_in(item)
+            newest = max(newest, _aware(item.external_updated_at))
+        seen.extend(items)
+        if not cursor:
+            return newest, seen
+
+
+def _missed_triggers(
+    session_factory: sessionmaker[Session],
+    connection: PMConnection,
+    items: list[ExternalTask],
+    now: datetime,
+) -> list[dict[str, str]]:
+    """Items carrying the trigger label that no delivery and no run answered.
+
+    A delivery answers when its stored hint names the trigger label; a run
+    answers when its tracker context names the item. These are shown to a
+    person and never acted on: polling never starts a run.
+    """
+    config = _parse_dispatch_config(connection)
+    if config is None or not config.enabled:
+        return []
+    known = {m.get("external_id") for m in connection.missed_triggers or []}
+    labelled = {
+        i.external_id: i for i in items if config.label in i.labels and i.external_id not in known
+    }
+    if not labelled:
+        return []
+    ids = list(labelled)
+    run_conn = AgentRun.inputs[("context", "tracker", "connection_id")].as_string()
+    run_ext = AgentRun.inputs[("context", "tracker", "external_id")].as_string()
+    wf_conn = DbWorkflowRun.context[("trigger", "tracker", "connection_id")].as_string()
+    wf_ext = DbWorkflowRun.context[("trigger", "tracker", "external_id")].as_string()
+    with session_factory() as session:
+        answered = set(
+            session.scalars(
+                select(PMWebhookDelivery.external_id).where(
+                    PMWebhookDelivery.connection_id == connection.id,
+                    PMWebhookDelivery.external_id.in_(ids),
+                    PMWebhookDelivery.hint["label"].as_string() == config.label,
+                )
+            )
+        )
+        answered |= set(
+            session.scalars(
+                select(run_ext).where(
+                    AgentRun.workspace_id == connection.workspace_id,
+                    run_conn == str(connection.id),
+                    run_ext.in_(ids),
+                )
+            )
+        )
+        answered |= set(
+            session.scalars(
+                select(wf_ext).where(
+                    DbWorkflowRun.workspace_id == connection.workspace_id,
+                    wf_conn == str(connection.id),
+                    wf_ext.in_(ids),
+                )
+            )
+        )
+    return [
+        {
+            "external_id": item.external_id,
+            "external_key": item.external_key,
+            "url": item.url,
+            "label": config.label,
+            "found_at": now.isoformat(),
+        }
+        for external_id, item in labelled.items()
+        if external_id not in answered
+    ]
+
+
+def _save_poll_state(
+    session_factory: sessionmaker[Session], connection_id: uuid.UUID, **values: object
+) -> None:
+    with session_factory() as session:
+        row = session.get(PMConnection, connection_id)
+        if row is None:  # pragma: no cover - deleted mid-poll
+            return
+        for key, value in values.items():
+            setattr(row, key, value)
+        session.commit()
+
+
+def poll_connection(
+    session_factory: sessionmaker[Session],
+    connection: PMConnection,
+    *,
+    connections: PMConnectionService,
+    audit: AuditLog,
+    now: datetime,
+    page_size: int = 50,
+    default_backoff_s: float = 60.0,
+) -> str:
+    """Poll one board for items changed since its cursor; return the outcome.
+
+    The cursor advances only once every page of the walk is stored, never
+    before: a walk that fails part-way keeps the old cursor and the next poll
+    re-walks those items (the sync engine's content hash makes that a no-op).
+    A rate limit blocks this connection until its ``Retry-After`` has passed.
+    """
+    blocked = connection.poll_blocked_until
+    if blocked is not None and _aware(blocked) > now:
+        return "rate_limited"
+    adapter, engine = _sync_engine(session_factory, connections, connection, audit)
+    if not getattr(adapter, "supports_changed_since", False):
+        return "unsupported"
+    since = _aware(connection.poll_cursor_at or connection.created_at)
+    try:
+        newest, items = asyncio.run(_walk_changed(adapter, engine, since, page_size))
+    except RateLimitError as exc:
+        wait = exc.retry_after if exc.retry_after is not None else default_backoff_s
+        _save_poll_state(
+            session_factory, connection.id, poll_blocked_until=now + timedelta(seconds=wait)
+        )
+        return "rate_limited"
+    missed = _missed_triggers(session_factory, connection, items, now)
+    for entry in missed:
+        audit.record(
+            category=AuditCategory.SYSTEM,
+            action="pm_missed_trigger",
+            workspace_id=connection.workspace_id,
+            connection_id=str(connection.id),
+            target=entry["external_id"],
+            status="recorded",
+        )
+    _save_poll_state(
+        session_factory,
+        connection.id,
+        last_polled_at=now,
+        poll_cursor_at=newest,
+        poll_blocked_until=None,
+        missed_triggers=[*(connection.missed_triggers or []), *missed][-_MISSED_TRIGGER_CAP:],
+    )
+    return "polled"
+
+
+def poll_connections(
+    session_factory: sessionmaker[Session],
+    *,
+    connections: PMConnectionService,
+    audit: AuditLog | None = None,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """Poll every active inbound connection; one connection's failure never stops another."""
+    audit = audit or AuditLog()
+    now = now or _now()
+    with session_factory() as session:
+        rows = session.scalars(
+            select(PMConnection).where(
+                PMConnection.status != PMConnectionStatus.DISABLED,
+                PMConnection.sync_direction != PMSyncDirection.OUTBOUND_ONLY,
+            )
+        ).all()
+        for row in rows:
+            session.expunge(row)
+    outcomes: dict[str, str] = {}
+    for connection in rows:
+        try:
+            outcomes[str(connection.id)] = poll_connection(
+                session_factory, connection, connections=connections, audit=audit, now=now
+            )
+        except Exception:
+            logger.exception("pm poll: connection %s failed", connection.id)
+            outcomes[str(connection.id)] = "error"
+    return outcomes
+
+
+# --------------------------------------------------------------------------- #
 # Production seams                                                            #
 # --------------------------------------------------------------------------- #
 
@@ -500,6 +810,25 @@ def process_webhook_task(
     )
 
 
+def reprocess_stuck_deliveries_task() -> int:  # pragma: no cover - prod seam
+    def _enqueue(row_id: uuid.UUID) -> None:
+        celery_app.send_task(PM_SYNC_TASK, args=[str(row_id)])
+
+    return len(
+        reprocess_stuck_deliveries(
+            _session_factory(),
+            enqueue=_enqueue,
+            older_than_s=float(os.environ.get("FORGE_PM_REPROCESS_AFTER_SECONDS", "300")),
+            limit=int(os.environ.get("FORGE_PM_REPROCESS_BATCH", "100")),
+        )
+    )
+
+
+def poll_connections_task() -> dict[str, str]:  # pragma: no cover - prod seam
+    factory = _session_factory()
+    return poll_connections(factory, connections=_connection_service(factory))
+
+
 def register_pm_sync_tasks() -> None:
     """Register the PM sync Celery task on the reliability base (idempotent).
 
@@ -510,15 +839,22 @@ def register_pm_sync_tasks() -> None:
     longer relies solely on the next webhook event.
     """
     celery_app.task(name=PM_SYNC_TASK, base=ScfReliableTask)(process_webhook_task)
+    celery_app.task(name=PM_REPROCESS_TASK)(reprocess_stuck_deliveries_task)
+    celery_app.task(name=PM_POLL_TASK)(poll_connections_task)
 
 
 register_pm_sync_tasks()
 
 
 __all__ = [
+    "PM_POLL_TASK",
+    "PM_REPROCESS_TASK",
     "PM_SYNC_TASK",
     "SqlBoardWriter",
+    "poll_connection",
+    "poll_connections",
     "process_webhook",
     "process_webhook_task",
     "register_pm_sync_tasks",
+    "reprocess_stuck_deliveries",
 ]

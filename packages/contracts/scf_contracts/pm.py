@@ -488,8 +488,19 @@ class PMAdapter(Protocol):
     async def create_external(self, scf_task: ScfTask) -> ExternalTask: ...
     async def update_external(self, external_id: str, scf_task: ScfTask) -> ExternalTask: ...
     async def list_external(
-        self, *, cursor: str | None = None, limit: int = 50
-    ) -> tuple[list[ExternalTask], str | None]: ...
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        updated_since: datetime | None = None,
+    ) -> tuple[list[ExternalTask], str | None]:
+        """One page of the board's items, and the next page's cursor.
+
+        ``updated_since`` lists only items changed at or after it (#380 polling).
+        An adapter whose ``supports_changed_since`` is false raises
+        ``ProviderError`` when given one, and its connections are not polled.
+        """
+        ...
 
     # --- webhook + health ---
     def parse_webhook(self, body: bytes, headers: dict[str, str]) -> WebhookEvent: ...

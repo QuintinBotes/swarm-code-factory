@@ -109,6 +109,8 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Reap orphaned sandbox containers | 300s | `FORGE_SANDBOX_REAP_INTERVAL_SECONDS` |
 | Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
 | Purge expired role grants | 300s | `FORGE_AUTHZ_PURGE_INTERVAL_SECONDS` |
+| Re-enqueue tracker deliveries left unprocessed (older than `FORGE_PM_REPROCESS_AFTER_SECONDS`, default 300; at most `FORGE_PM_REPROCESS_BATCH`, default 100) | 300s | `FORGE_PM_REPROCESS_INTERVAL_SECONDS` |
+| Poll tracker boards for items changed since the last poll | 900s | `FORGE_PM_POLL_INTERVAL_SECONDS` |
 | Revoke expired platform API keys | 900s | `FORGE_AUTH_PURGE_KEYS_INTERVAL_SECONDS` |
 | Evict expired SAML replay ids | 900s | `FORGE_SSO_REPLAY_CLEANUP_SECONDS` |
 | Sample the MCP freshness-lag gauge | 60s | `FORGE_OBS_FRESHNESS_INTERVAL_SECONDS` |
