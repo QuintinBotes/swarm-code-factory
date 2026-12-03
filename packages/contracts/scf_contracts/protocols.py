@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from scf_contracts.constants import RRF_K
 from scf_contracts.dtos import (
@@ -306,7 +306,8 @@ class CodeHost(Protocol):
     """A repository host as a governed run reaches it (#375).
 
     One instance acts with one workspace's credentials. It names only what dispatch
-    and the governed run use; CI comes back as a verdict, not the host's raw results.
+    and the governed run use; CI comes back as a verdict with each check's outcome, not
+    the host's raw results.
     """
 
     def token(self, repo: str, permissions: Mapping[str, str]) -> str:
@@ -327,8 +328,14 @@ class CodeHost(Protocol):
 
     def comment_pr(self, repo: str, number: int, body: str, *, token: str) -> None: ...
 
-    def ci_verdict(self, repo: str, ref: str, *, token: str) -> tuple[bool, str]:
-        """Whether CI on commit ``ref`` passed, and why: never green when unknown."""
+    def ci_verdict(
+        self, repo: str, ref: str, *, token: str
+    ) -> tuple[bool, str, list[dict[str, Any]]]:
+        """Whether CI on commit ``ref`` passed, and why: never green when unknown.
+
+        The list names each check as ``{"name", "conclusion", "outcome"}``, where the
+        outcome is ``passed``, ``failed`` or ``pending`` (#394).
+        """
         ...
 
     def close_pr(self, repo: str, number: int, *, token: str) -> None: ...

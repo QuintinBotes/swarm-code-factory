@@ -109,7 +109,11 @@ def test_each_pull_request_and_branch_operation_is_githubs_rest_call_with_the_to
 
 def test_ci_is_a_verdict_with_a_reason_not_raw_check_runs() -> None:
     fake = FakeGitHub()
-    assert _host(fake, []).ci_verdict(REPO, "a1", token=TOKEN) == (False, "ci_failed: tests")
+    assert _host(fake, []).ci_verdict(REPO, "a1", token=TOKEN) == (
+        False,
+        "ci_failed: tests",
+        [{"name": "tests", "conclusion": "failure", "outcome": "failed"}],
+    )
     assert fake.seen == [("GET", f"/repos/{REPO}/commits/a1/check-runs", f"Bearer {TOKEN}")]
 
 

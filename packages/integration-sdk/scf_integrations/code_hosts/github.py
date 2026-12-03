@@ -52,17 +52,30 @@ class GitHubAppCredentials:
 _CI_PASSING = frozenset({"success", "neutral", "skipped"})
 
 
-def check_runs_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str]:
-    """Green only when there are check runs and every one completed and passed."""
+def _ci_outcome(run: dict[str, Any]) -> str:
+    if run.get("status") != "completed":
+        return "pending"
+    return "passed" if run.get("conclusion") in _CI_PASSING else "failed"
+
+
+def check_runs_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str, list[dict[str, Any]]]:
+    """Green only when there are check runs and every one completed and passed.
+
+    Each check run is also returned as read, for the merge-phase attestation (#394).
+    """
+    checks = [
+        {"name": r.get("name"), "conclusion": r.get("conclusion"), "outcome": _ci_outcome(r)}
+        for r in runs
+    ]
     if not runs:
-        return False, "ci_no_check_runs"
+        return False, "ci_no_check_runs", checks
     pending = sorted(str(r.get("name")) for r in runs if r.get("status") != "completed")
     if pending:  # read once per approval: gates/pr/sync re-reads it later
-        return False, f"ci_pending: {', '.join(pending)}"
+        return False, f"ci_pending: {', '.join(pending)}", checks
     failed = sorted(str(r.get("name")) for r in runs if r.get("conclusion") not in _CI_PASSING)
     if failed:
-        return False, f"ci_failed: {', '.join(failed)}"
-    return True, "ci_green"
+        return False, f"ci_failed: {', '.join(failed)}", checks
+    return True, "ci_green", checks
 
 
 def git_env(token: str) -> dict[str, str]:
@@ -108,7 +121,9 @@ class GitHubCodeHost:
         with self._client(token) as client:
             client.create_issue_comment(repo, number, body)
 
-    def ci_verdict(self, repo: str, ref: str, *, token: str) -> tuple[bool, str]:
+    def ci_verdict(
+        self, repo: str, ref: str, *, token: str
+    ) -> tuple[bool, str, list[dict[str, Any]]]:
         with self._client(token) as client:
             return check_runs_verdict(client.check_runs_for_ref(repo, ref))
 
