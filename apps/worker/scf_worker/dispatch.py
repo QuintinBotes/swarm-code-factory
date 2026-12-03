@@ -10,7 +10,6 @@ worktree, only the mirror's object store.
 
 from __future__ import annotations
 
-import base64
 import os
 import re
 import subprocess
@@ -19,9 +18,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from scf_contracts import AgentObjective
+from scf_contracts import AgentObjective, CodeHost
 from scf_db.models import Task
-from scf_worker.finalizer import GitHubAppCredentials, mint_token, workspace_credentials
+from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
+from scf_integrations.code_hosts.github import git_env as github_git_env
+from scf_worker.code_hosts import run_code_host
+from scf_worker.finalizer import github_code_host
 
 #: The only permission a mirror-fetch token carries.
 MIRROR_TOKEN_PERMISSIONS: dict[str, str] = {"contents": "read"}
@@ -64,9 +66,10 @@ def resolve_run_repository(
 
     ``repo_full_name`` and ``workspace_id`` are server-owned context keys (the API strips
     callers' values and checks the repository is connected to the workspace). The path is
-    always derived here, never taken from the caller. With the workspace's GitHub App
-    credentials (#186) the mirror is cloned or fetched with a read-only one-repo token;
-    without them an existing mirror is used as is, and a missing one refuses.
+    always derived here, never taken from the caller. With the workspace's credentials for
+    the repository's code host (#186, #375) the mirror is cloned or fetched with a
+    read-only one-repo token; without them an existing mirror is used as is, and a
+    missing one refuses. A provider with no code host refuses.
     """
     context = objective.context
     full_name = context.get("repo_full_name")
@@ -79,25 +82,28 @@ def resolve_run_repository(
         raise RepositoryUnavailable(str(exc)) from exc
     root = workspace_mirrors(workspace_id)
     path = root / owner / name
-    creds = credentials or workspace_credentials(workspace_id, str(full_name))
-    if creds is not None:
-        run = context.get("agent_run_id") or context.get("workflow_run_id")
+    run = context.get("agent_run_id") or context.get("workflow_run_id")
+    run_id = uuid.UUID(str(run)) if run else None
+    try:
+        host: CodeHost | None = (
+            github_code_host(credentials, workspace_id=workspace_id, run_id=run_id)
+            if credentials
+            else run_code_host(workspace_id, f"{owner}/{name}", run_id=run_id)
+        )
+    except CodeHostUnsupported as exc:
+        raise RepositoryUnavailable(str(exc)) from exc
+    if host is not None:
         token = (
-            minter(creds)(name)
-            if minter
-            else mint_token(
-                creds,
-                f"{owner}/{name}",
-                MIRROR_TOKEN_PERMISSIONS,
-                workspace_id=workspace_id,
-                run_id=uuid.UUID(str(run)) if run else None,
-            )
+            minter(credentials)(name)
+            if minter and credentials
+            else host.token(f"{owner}/{name}", MIRROR_TOKEN_PERMISSIONS)
         )
         path = ensure_mirror(
             str(full_name),
             root=root,
-            remote_url=f"{creds.git_base_url}/{owner}/{name}.git",
+            remote_url=host.git_remote(f"{owner}/{name}"),
             token=token,
+            git_env=host.git_env,
         )
     elif not (path / "HEAD").is_file():
         raise RepositoryUnavailable(
@@ -106,16 +112,8 @@ def resolve_run_repository(
     return objective.model_copy(update={"context": {**context, "repo_path": str(path)}})
 
 
-def _git_env(token: str | None) -> dict[str, str]:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        env |= {
-            "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": "http.extraHeader",
-            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
-        }
-    return env
+def _git_env(token: str | None, git_env: Callable[[str], dict[str, str]]) -> dict[str, str]:
+    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(git_env(token) if token else {})}
 
 
 def ensure_mirror(
@@ -124,12 +122,14 @@ def ensure_mirror(
     root: Path,
     remote_url: str,
     token: str | None = None,
+    git_env: Callable[[str], dict[str, str]] = github_git_env,
 ) -> Path:
     """Bare-clone ``repo_full_name`` under ``root`` if absent, else fetch every branch.
 
     Bare, so fetching never collides with a checked-out branch; worktrees are
     added from it per run. No ``--prune``: run branches that were never pushed
-    live only here and must not be deleted by a fetch.
+    live only here and must not be deleted by a fetch. ``git_env`` gives git the
+    token for the code host; a direct caller without a host fetches from GitHub.
     """
     owner, name = split_repo_name(repo_full_name)
     path = root / owner / name
@@ -138,7 +138,7 @@ def ensure_mirror(
         path.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
             [*git, "clone", "--bare", "--quiet", remote_url, str(path)],
-            env=_git_env(token),
+            env=_git_env(token, git_env),
             check=True,
             capture_output=True,
         )
@@ -146,7 +146,7 @@ def ensure_mirror(
         subprocess.run(
             [*git, "fetch", "--quiet", remote_url, "+refs/heads/*:refs/heads/*"],
             cwd=path,
-            env=_git_env(token),
+            env=_git_env(token, git_env),
             check=True,
             capture_output=True,
         )
