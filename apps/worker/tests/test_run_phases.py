@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,17 +39,23 @@ from scf_api.settings import Settings
 from scf_contracts import (
     AgentObjective,
     AgentRunResult,
+    ModelRequest,
+    ModelResponse,
+    ModelStreamEvent,
     RunEventDraft,
     RunEventType,
     RunStatus,
     Step,
+    TokenUsage,
 )
 from scf_db.base import Base
-from scf_db.models import AgentRun, AgentRunEvent, AuditLog, Workspace
+from scf_db.models import AgentRun, AgentRunEvent, AuditLog, CostEvent, Project, Task, Workspace
 from scf_db.models.enums import RunStatus as DbRunStatus
+from scf_obs.cost.models import ModelUsage
 from scf_worker.agent_runner import close_out_run, execute_run, prepare_run, run_agent_task
 from scf_worker.api_run_record import ATTEMPTS, ApiRunRecord
 from scf_worker.finalizer import GitHubAppCredentials
+from scf_worker.observability import build_usage_meter
 from scf_worker.reliability import InMemoryDedupBackend, set_dedup_backend
 from scf_worker.run_main import (
     RUN_API_URL_ENV,
@@ -923,3 +930,144 @@ def test_a_handoff_without_its_runs_token_is_refused_before_its_body_is_read(fac
     )
 
     assert resp.status_code == 401  # not 422: the body was never parsed
+
+
+# --------------------------------------------------------------------------- #
+# #472: a run's model calls reach the cost ledger from its own unit           #
+# --------------------------------------------------------------------------- #
+
+MODEL = "claude-sonnet-4-5"
+
+
+class _Provider:
+    """A provider's client, not the scripted fallback: each call reports its tokens."""
+
+    def __init__(self, inner: ScriptedModelClient) -> None:
+        self._inner = inner
+        self.calls = 0
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        self.calls += 1
+        usage = TokenUsage(input_tokens=100, output_tokens=20)
+        return self._inner.complete(request).model_copy(update={"model": MODEL, "usage": usage})
+
+    def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
+        return self._inner.stream(request)
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Provider]:
+    """Every run's resolved client is one provider's (the scripted objective's turns)."""
+    monkeypatch.setenv("FORGE_MODEL_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    client = _Provider(agent_runner_module._scripted_client())
+    monkeypatch.setattr(agent_runner_module, "_resolve_model_client", lambda c: c or client)
+    yield client
+
+
+def _costs(factory: sessionmaker[Session]) -> list[CostEvent]:
+    with factory() as s:
+        return list(s.scalars(select(CostEvent)))
+
+
+def _with_task(factory: sessionmaker[Session], run_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
+    """Put the run on a task, as admission does; returns the task's and project's ids."""
+    with factory() as s:
+        project = Project(workspace_id=WS, name="Core", key=f"C{uuid.uuid4().hex[:5]}")
+        s.add(project)
+        s.flush()
+        task = Task(workspace_id=WS, project_id=project.id, key="CORE-1", title="t")
+        s.add(task)
+        s.flush()
+        row = s.get(AgentRun, run_id)
+        assert row is not None
+        row.task_id = task.id
+        s.commit()
+        return task.id, project.id
+
+
+def test_a_run_in_its_own_unit_leaves_one_cost_event_per_model_call(
+    factory, mirror, scripted, provider, wire
+) -> None:
+    """AC-1: through its run token only; the process opens no database session."""
+    run_id, _ = _seed(factory)
+    task_id, project_id = _with_task(factory, run_id)
+
+    assert _through_api(factory, wire, run_id) == 0
+
+    rows = _costs(factory)
+    assert provider.calls == 3 and wire.calls().count("POST usage") == 3
+    assert len(rows) == 3 and len({r.request_id for r in rows}) == 3
+    for row in rows:
+        assert (row.workspace_id, row.agent_run_id) == (WS, run_id)
+        assert (row.task_id, row.project_id) == (task_id, project_id)
+        assert (row.provider, row.model) == ("anthropic", MODEL)
+        assert (row.prompt_tokens, row.completion_tokens) == (100, 20)
+    assert _handoff(factory, run_id).status is RunStatus.SUCCEEDED
+
+
+def _usage(**fields: Any) -> ModelUsage:
+    keys = {
+        "workspace_id": uuid.uuid4(),  # the token's workspace and run are used, whatever these say
+        "agent_run_id": uuid.uuid4(),
+        "request_id": uuid.uuid4().hex,
+        "provider": "anthropic",
+        "model": MODEL,
+        "prompt_tokens": 10,
+        "occurred_at": datetime.now(UTC),
+    }
+    return ModelUsage(**{**keys, **fields})
+
+
+def test_a_call_whose_answer_is_lost_is_recorded_once_under_the_tokens_run(factory, wire) -> None:
+    run_id, _ = _seed(factory, repo=False)
+    record = _api_record(wire, run_id, _token(factory, run_id))
+    wire.only, wire.lost_answers = "POST usage", 1
+
+    assert record.record_usage(_usage())
+
+    assert wire.calls() == ["POST usage", "POST usage"]
+    [row] = _costs(factory)
+    assert (row.workspace_id, row.agent_run_id, row.prompt_tokens) == (WS, run_id, 10)
+
+
+def test_a_call_that_is_refused_is_logged_and_never_fails_the_run(factory, wire) -> None:
+    run_id, _ = _seed(factory, repo=False)
+    token = _token(factory, run_id)
+    record = _api_record(wire, run_id, token)
+
+    assert not record.record_usage(_usage(prompt_tokens=-5))
+    assert not _api_record(wire, run_id, "junk").record_usage(_usage())
+
+    assert wire.calls() == ["POST usage", "POST usage"]  # refusals are not retried
+    assert _costs(factory) == []
+
+
+def test_each_role_call_of_a_supervised_run_is_the_parent_runs_spend(
+    factory, provider, monkeypatch: pytest.MonkeyPatch, wire
+) -> None:
+    """AC-2: in the worker through the process meter, and in a unit through its record."""
+    monkeypatch.setenv("MULTI_AGENT_ENABLED", "1")
+    monkeypatch.setattr(multi_agent, "create_session_factory", lambda: factory)
+    monkeypatch.setattr(
+        agent_runner_module, "process_usage_meter", lambda: build_usage_meter(factory)
+    )
+    set_dedup_backend(InMemoryDedupBackend())
+    try:
+        celery_id = uuid.uuid4()
+        payload = _supervised(celery_id)
+        payload["context"]["workspace_id"] = str(WS)
+        celery = run_agent_task({"objective": "Add a health endpoint", **payload})
+    finally:
+        set_dedup_backend(None)
+    in_worker = provider.calls
+    process_id = uuid.uuid4()
+    _seed(factory, repo=False, run_id=process_id, **_supervised(process_id))
+
+    assert _through_api(factory, wire, process_id) == 0
+
+    rows = _costs(factory)
+    assert celery["status"] == "succeeded" and in_worker > 0
+    assert [r.agent_run_id for r in rows].count(celery_id) == in_worker
+    assert [r.agent_run_id for r in rows].count(process_id) == provider.calls - in_worker
+    assert wire.calls().count("POST usage") == provider.calls - in_worker > 0

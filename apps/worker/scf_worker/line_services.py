@@ -32,6 +32,7 @@ from scf_contracts import AgentObjective
 from scf_contracts.lines import OpenPrParams
 from scf_db.models import Task
 from scf_db.models.pm import PMTaskLink
+from scf_integrations.code_hosts.github import _CI_PASSING
 from scf_integrations.github import GitHubClient
 from scf_worker.dispatch import (
     MIRROR_TOKEN_PERMISSIONS,
@@ -55,7 +56,7 @@ from scf_worker.tasks.pm_dispatch import (
     _post_writeback,
     _set_state_writeback,
 )
-from scf_worker.temporal_services import _CI_PASSING, _owned_run
+from scf_worker.temporal_services import _owned_run
 from scf_workflow.temporal.activities import ServiceFn, heartbeat_from_service, service_cancelled
 from scf_workflow.temporal.payloads import ServiceStationInput, ServiceStationResult
 
