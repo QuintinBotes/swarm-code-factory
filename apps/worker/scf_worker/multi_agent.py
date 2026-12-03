@@ -77,6 +77,7 @@ from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
 from scf_obs.genai import INVOKE_WORKFLOW, agent_span
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
+from scf_worker.observability.cost import RunCostScope
 from scf_worker.observability.genai import TracedToolRegistry
 from scf_worker.run_workspace import _repo_policy
 
@@ -216,6 +217,8 @@ class _SubAgentRuntime:
     #: The supervised run's context. A fan-out runs roles on pool threads, which start
     #: with an empty one, so each role runs in a copy to join the run's trace (#213).
     context: contextvars.Context = field(default_factory=contextvars.copy_context)
+    #: The parent run's ledger keys: each role's model calls are the parent's spend (#472).
+    cost_scope: RunCostScope | None = None
 
     def run(self, objective: AgentObjective) -> AgentRunResult:
         return self.context.copy().run(self._run, objective)
@@ -246,9 +249,10 @@ class _SubAgentRuntime:
 
     def _traced_model(self) -> ModelClient:
         # Local import, as in run_supervised_objective: agent_runner imports this module.
-        from scf_worker.agent_runner import traced_model_client
+        from scf_worker.agent_runner import metered_model_client, traced_model_client
 
-        return traced_model_client(self.model_client, self.model_client)
+        metered = metered_model_client(self.model_client, self.cost_scope)
+        return traced_model_client(metered, self.model_client)
 
     def _run_in_worktree(
         self, objective: AgentObjective, root: Path, allowed: frozenset[str], run_id: uuid.UUID
@@ -307,6 +311,7 @@ def _agent_factory(
     *,
     workspace_id: uuid.UUID | None = None,
     repo_root: Path | None = None,
+    cost_scope: RunCostScope | None = None,
 ) -> Callable[[ModelClient | None], _SubAgentRuntime]:
     """Build one subagent runtime per dispatch, on the per-role client when the
     coordinator routed one, else the run's shared default client."""
@@ -315,7 +320,11 @@ def _agent_factory(
 
     def factory(model_client: ModelClient | None = None) -> _SubAgentRuntime:
         return _SubAgentRuntime(
-            model_client or default_client, workspace_id or uuid.UUID(int=0), repo_root, context
+            model_client or default_client,
+            workspace_id or uuid.UUID(int=0),
+            repo_root,
+            context,
+            cost_scope,
         )
 
     return factory
@@ -332,20 +341,23 @@ def run_supervised_objective(
     sub_agent_sink: SubAgentRunSink | None = None,
     settings: CoordinatorSettings | None = None,
     resolve_repository: Callable[[AgentObjective], AgentObjective] | None = None,
+    cost_scope: RunCostScope | None = None,
 ) -> AgentRunResult:
     """Run a supervised multi-agent objective through the F27 Supervisor.
 
     Keyword seams exist for tests/DI only; the Celery task calls this with just
     the payload, and a run process (``scf_worker.run_main``) passes a
-    ``resolve_repository`` that holds no source-control credentials. Settings come
-    from the ``MULTI_AGENT_*`` environment — with ``MULTI_AGENT_ENABLED`` unset the
+    ``resolve_repository`` that holds no source-control credentials and a ``cost_scope``
+    over its run record. Without one, a run whose parent row is in the database records
+    each role's model calls through the process meter, keyed to the parent (#472).
+    Settings come from the ``MULTI_AGENT_*`` environment — with ``MULTI_AGENT_ENABLED`` unset the
     coordinator's own gate escalates the run with
     ``needs_human_reason=multi_agent_disabled`` (never a silent single-agent
     fallback).
     """
     # Local import: agent_runner lazily imports this module inside the task body,
     # and this module needs its Task-1 model-client seam — resolve at call time.
-    from scf_worker.agent_runner import _recording_enabled, _resolve_model_client
+    from scf_worker.agent_runner import _recording_enabled, _resolve_model_client, _run_cost_scope
 
     objective = (
         payload if isinstance(payload, AgentObjective) else AgentObjective.model_validate(payload)
@@ -377,15 +389,21 @@ def run_supervised_objective(
 
     client = _resolve_model_client(model_client)
     workspace_id = _as_uuid(objective.context.get("workspace_id")) or uuid.UUID(int=0)
+    parent_id = _as_uuid(objective.context.get("parent_agent_run_id"))
+    if cost_scope is None and session_factory is not None and parent_id is not None:
+        cost_scope = _run_cost_scope(objective, parent_id, workspace_id, session_factory)
     # The Supervisor is a deterministic graph: an ``invoke_workflow`` span over the roles.
     with agent_span(
-        run_id=_as_uuid(objective.context.get("parent_agent_run_id")),
+        run_id=parent_id,
         workspace_id=workspace_id,
         operation=INVOKE_WORKFLOW,
     ):
         deps = CoordinatorDeps(
             agent_factory=_agent_factory(
-                client, workspace_id=workspace_id, repo_root=Path(repo_path) if repo_path else None
+                client,
+                workspace_id=workspace_id,
+                repo_root=Path(repo_path) if repo_path else None,
+                cost_scope=cost_scope,
             ),
             sub_agent_sink=sub_agent_sink,
             settings=settings or CoordinatorSettings.from_env(),

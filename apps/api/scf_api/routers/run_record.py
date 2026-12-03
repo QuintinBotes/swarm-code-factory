@@ -2,28 +2,32 @@
 
 One route per method of the run-record port (``scf_worker.run_record.RunRecord``, #238):
 read the run's stored inputs, append an event (``emit``; ``on_step`` appends the events
-``events_for_step`` makes of a step) and record the handoff. Each accepts only the live
-run token of the run in its path (:func:`~scf_api.auth.run_token.require_run_token`) and
-refuses every other credential. Events and the handoff are stored by the same code the
-worker's in-process record uses (``scf_api.services.run_record``).
+``events_for_step`` makes of a step), record the handoff, and record each model call in
+the cost ledger (#472), so a run in its own unit is metered without a database
+credential. Each accepts only the live run token of the run in its path
+(:func:`~scf_api.auth.run_token.require_run_token`) and refuses every other credential.
+Events, the handoff and model calls are stored by the same code the worker's in-process
+record uses (``scf_api.services.run_record``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Annotated, Any
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
 from scf_api.auth.run_token import RunCaller, audit_run, require_run_token
 from scf_api.deps import DbSession
 from scf_api.observability.redaction import redact_text
-from scf_api.services.run_record import RunEventSink, record_handoff
+from scf_api.services.run_record import RunEventSink, record_handoff, record_usage
 from scf_contracts import AgentRunResult, RunEventDraft, RunEventType
 from scf_db.models import AgentRun
+from scf_obs.cost.models import ModelUsage
 
 router = APIRouter(prefix="/agent/runs/{run_id}/record", tags=["run-record"])
 
@@ -136,6 +140,47 @@ def record_run_handoff(
             )
         audit_run(writer, "agent_run.handoff_recorded", caller, actor_type="agent_runner")
         writer.commit()
+
+
+#: Each count's bound, so their stored sum fits ``cost_event.total_tokens``.
+MAX_TOKENS = 1_000_000_000
+
+
+class RunUsage(BaseModel):
+    """One model call, as the run reports it. Its ledger keys and time are SCF's."""
+
+    request_id: str = Field(min_length=1, max_length=255)
+    provider: str = Field(min_length=1, max_length=64)
+    model: str = Field(min_length=1, max_length=255)
+    kind: Literal["completion", "embedding", "rerank"] = "completion"
+    prompt_tokens: int = Field(default=0, ge=0, le=MAX_TOKENS)
+    completion_tokens: int = Field(default=0, ge=0, le=MAX_TOKENS)
+
+
+@router.post(
+    "/usage",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Record one model call of the run in the cost ledger (run token only).",
+)
+def record_run_usage(usage: RunUsage, caller: RunCallerDep, session: DbSession) -> None:
+    """Priced and stored once per ``request_id``; a retry with the same id adds nothing.
+
+    The time is SCF's, so a run cannot move its spend out of a budget's period.
+    """
+    call = ModelUsage(
+        workspace_id=caller.workspace_id,
+        occurred_at=datetime.now(UTC),
+        **usage.model_dump(),
+    )
+    try:
+        recorded = record_usage(_factory(session), caller.run_id, caller.workspace_id, call)
+    except Exception as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="the call was not recorded; retry it with the same request_id",
+        ) from exc
+    if not recorded:  # the token's run is gone
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="run not found")
 
 
 __all__ = ["HANDOFF_PATH", "router"]

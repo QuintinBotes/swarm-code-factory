@@ -6,8 +6,8 @@ optional repository and landed commit, unique by key in a workspace.
 Idempotent like 0059: the baseline is metadata-driven, so on a fresh chain the
 table already exists and ``upgrade`` changes nothing.
 
-Revision ID: 0060_feature_flag
-Revises: 0059_integration_queue
+Revision ID: 0063_feature_flag
+Revises: 0062_integration_queue
 Create Date: 2026-12-03
 """
 
@@ -22,8 +22,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0060_feature_flag"
-down_revision: str | None = "0059_integration_queue"
+revision: str = "0063_feature_flag"
+down_revision: str | None = "0062_integration_queue"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

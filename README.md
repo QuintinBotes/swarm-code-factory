@@ -107,9 +107,18 @@ Caddy serves the UI and `/api/*` from one origin, so the browser needs no CORS
 and everything resolves. The web (3000) and API (8000) ports are published for
 debugging only — a browser pointed at 3000 has no `/api` to reach.
 
-`make dev` also prints a one-time **admin API key**; paste it into the UI's
-Connect dialog. Every API route is authenticated and there is no password login
-yet, so this is how you get in. `scripts/dev.sh seed` prints a fresh one.
+Every API route is authenticated, and the web app signs you in through your
+workspace's identity provider by session cookie; it has no API-key field. Before
+an identity provider is set up, print a single-use sign-in link on the server and
+open it in the browser:
+
+```bash
+docker compose -f deploy/docker-compose.dev.yml exec \
+  api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+```
+
+`make dev` also prints a development admin API key, for `curl` and scripts only.
+See [signing in](docs/self-hosting/security.md#signing-in-to-the-web-app).
 
 For a **production** deployment (hardened, digest-pinned images) use the
 production compose file directly:

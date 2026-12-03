@@ -3,6 +3,7 @@
 The worker's in-process run record (``scf_worker.run_record``) and the routes a run
 process reaches its record through (``scf_api.routers.run_record``) store events and the
 handoff with the same code, so numbering, redaction and the handoff's format are one.
+A run's model calls reach the cost ledger the same way (#472).
 
 Events (ADR-0013, spec L seam 3): each is redacted, truncated, numbered and committed on
 its own, so a client following ``GET /agent/runs/{id}/events`` sees it immediately.
@@ -15,16 +16,20 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import AgentRunResult, RunEvent, RunEventDraft, Step, events_for_step
-from scf_db.models import AgentRun, AgentRunEvent
+from scf_db.models import AgentRun, AgentRunEvent, Task
+from scf_obs.cost.meter import UsageMeter
+from scf_obs.cost.models import ModelUsage
+from scf_obs.cost.pricing import DbPriceBook
+from scf_obs.cost.repository import SqlCostLedger
 
-__all__ = ["HANDOFF_KEY", "MAX_TEXT", "RunEventSink", "record_handoff"]
+__all__ = ["HANDOFF_KEY", "MAX_TEXT", "RunEventSink", "record_handoff", "record_usage"]
 
 logger = logging.getLogger("scf_api.run_record")
 
@@ -142,4 +147,38 @@ def record_handoff(
     if HANDOFF_KEY in output:
         return False
     row.output = {**output, HANDOFF_KEY: result.model_dump(mode="json")}
+    return True
+
+
+def record_usage(
+    session_factory: Callable[[], Session],
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    usage: ModelUsage,
+) -> bool:
+    """One model call of the run in the cost ledger, priced, once per ``request_id`` (#472).
+
+    The ledger keys are the run's own: its workspace, its id, its task and the task's
+    project, whatever ``usage`` says. ``False`` when the run is not this workspace's; a
+    ledger or price-book failure raises, so the caller can retry with the same id.
+    """
+    with session_factory() as session:
+        row = session.get(AgentRun, run_id)
+        if row is None or row.workspace_id != workspace_id:
+            return False
+        task = session.get(Task, row.task_id) if row.task_id is not None else None
+        keys = (task.id, task.project_id) if task is not None else (None, None)
+    usage = usage.model_copy(
+        update={
+            "workspace_id": workspace_id,
+            "agent_run_id": run_id,
+            "task_id": keys[0],
+            "project_id": keys[1],
+            "workflow_run_id": None,
+            "step_id": None,
+        }
+    )
+    factory = cast("sessionmaker[Session]", session_factory)
+    meter = UsageMeter(ledger=SqlCostLedger(factory), price_book=DbPriceBook(factory), strict=True)
+    meter.record(usage)
     return True
