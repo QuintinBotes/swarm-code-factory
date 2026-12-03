@@ -451,7 +451,7 @@ def test_the_merge_guard_reads_ci_with_the_workspaces_own_read_token(
         REPO, "a1" * 20, workspace_id=WS_A, run_id=run, session_factory=factory, transport=transport
     )
 
-    assert verdict == (True, "ci_green")
+    assert verdict[:2] == (True, "ci_green")
     [mint] = github.mints
     assert (mint.app_id, mint.installation) == ("11", "222")
     assert mint.body == {"repositories": ["app"], "permissions": {"checks": "read"}}
