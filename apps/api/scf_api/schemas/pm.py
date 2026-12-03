@@ -7,6 +7,7 @@ secrets) are **never** included in any response — only redaction-safe booleans
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from typing import Literal
@@ -22,6 +23,31 @@ from scf_db.models.enums import (
     PMSyncDirection,
     PMSyncState,
 )
+
+#: Trackers whose label-added updates may start a run (#378).
+LABEL_TRIGGER_PROVIDERS = frozenset(
+    {PMProvider.GITHUB_ISSUES, PMProvider.JIRA, PMProvider.LINEAR, PMProvider.GITLAB}
+)
+
+#: The provider's stable user id an ``allowed_senders`` entry must be (#378):
+#: never a display name or an email. GitHub Issues keeps matching logins.
+_SENDER_ID_FORMATS = {
+    PMProvider.JIRA: re.compile(r"[A-Za-z0-9:_-]{1,128}"),  # Atlassian accountId
+    PMProvider.LINEAR: re.compile(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    ),
+    PMProvider.GITLAB: re.compile(r"[1-9][0-9]{0,18}"),  # numeric user id
+}
+
+
+def check_sender_ids(provider: PMProvider | str, dispatch: PMDispatchConfig) -> None:
+    """Raise ``ValueError`` when an allowed sender is not ``provider``'s user id format."""
+    pattern = _SENDER_ID_FORMATS.get(PMProvider(provider))
+    bad = [s for s in dispatch.allowed_senders if pattern and not pattern.fullmatch(s)]
+    if bad:
+        raise ValueError(
+            f"allowed_senders must be {PMProvider(provider).value} user ids, not {bad[0]!r}"
+        )
 
 
 class PMTriageConfig(BaseModel):

@@ -231,6 +231,12 @@ def test_issue_webhooks_and_label_hint(action, github_issues_adapter):
         "repository_full_name": "acme/widgets",
         "is_pull_request": False,
         "forge_run_marker": None,
+        # #378: only a label added is a trigger hint.
+        "trigger": (
+            {"labels_added": ["forge:run"], "sender_id": "octocat", "external_id": "42"}
+            if action == "labeled"
+            else None
+        ),
     }
 
 

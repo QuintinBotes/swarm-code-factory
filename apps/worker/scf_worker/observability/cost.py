@@ -12,19 +12,25 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Protocol
 
 from scf_contracts import ModelClient, ModelRequest, ModelResponse, ModelStreamEvent
-from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import ModelUsage
 
-__all__ = ["MeteredModelClient", "RunCostScope"]
+__all__ = ["MeteredModelClient", "RunCostScope", "UsageSink"]
+
+
+class UsageSink(Protocol):
+    """Where a call's usage goes: the process ``UsageMeter``, or a run process's record (#472)."""
+
+    def record(self, usage: ModelUsage) -> object: ...
 
 
 @dataclass(frozen=True)
 class RunCostScope:
     """Which meter a run's calls go through, and the ledger keys they carry."""
 
-    meter: UsageMeter
+    meter: UsageSink
     workspace_id: uuid.UUID
     agent_run_id: uuid.UUID
     task_id: uuid.UUID | None = None

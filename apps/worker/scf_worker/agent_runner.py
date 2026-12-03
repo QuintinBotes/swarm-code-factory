@@ -245,6 +245,18 @@ def traced_model_client(client: ModelClient, resolved: ModelClient) -> TracedMod
     )
 
 
+def metered_model_client(client: ModelClient, scope: RunCostScope | None) -> ModelClient:
+    """``client`` recording each call in the cost ledger through ``scope`` (#467, #472).
+
+    Canned scripted output calls no model, so it is never recorded.
+    """
+    if scope is None or isinstance(client, ScriptedModelClient):
+        return client
+    return MeteredModelClient(
+        client, scope, provider=_provider_label(client), model=assisted_model(client, None)
+    )
+
+
 def build_agent_runner(
     *,
     workspace_id: uuid.UUID | None = None,
@@ -287,14 +299,8 @@ def build_agent_runner(
     no model, so it is not recorded.
     """
     del workspace_id  # env-based resolution below; vault path lives in the API
-    resolved = client = _resolve_model_client(model_client)
-    if cost_scope is not None and not isinstance(resolved, ScriptedModelClient):
-        client = MeteredModelClient(
-            client,
-            cost_scope,
-            provider=_provider_label(resolved),
-            model=assisted_model(resolved, None),
-        )
+    resolved = _resolve_model_client(model_client)
+    client = metered_model_client(resolved, cost_scope)
     if token_budget is not None:
         client = BudgetedModelClient(client, max_tokens=token_budget)
     registry = tools if tools is not None else ToolRegistry()
@@ -530,9 +536,9 @@ def run_agent_objective(
     result = refused
     if result is None:
         with _closed_out_on_failure(run):
-            result = execute_run(
-                run, cost_scope=_run_cost_scope(run) if run.persisted_row else None
-            )
+            persisted = run.persisted_row
+            scope = _run_cost_scope(parsed, run.run_id, run.workspace_id) if persisted else None
+            result = execute_run(run, cost_scope=scope)
     close_out_run(run, result, deliver=deliver)
     return result, run.objective
 
@@ -628,16 +634,21 @@ def execute_run(
     return result
 
 
-def _run_cost_scope(run: PreparedRun) -> RunCostScope:
+def _run_cost_scope(
+    objective: AgentObjective,
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    sessions: Callable[[], Session] | None = None,
+) -> RunCostScope:
     """The ledger keys of a persisted run's model calls, through the process meter (#467)."""
     task = None
-    if run.objective.task_id is not None:
-        with create_session_factory()() as session:
-            task = session.get(Task, run.objective.task_id)
+    if objective.task_id is not None:
+        with (sessions or create_session_factory())() as session:
+            task = session.get(Task, objective.task_id)
     return RunCostScope(
         process_usage_meter(),
-        workspace_id=run.workspace_id,
-        agent_run_id=run.run_id,
+        workspace_id=workspace_id,
+        agent_run_id=run_id,
         # Keys only a row that exists: the ledger's foreign keys refuse any other.
         task_id=task.id if task is not None else None,
         project_id=task.project_id if task is not None else None,

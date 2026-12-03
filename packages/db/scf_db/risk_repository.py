@@ -25,6 +25,7 @@ from scf_contracts import (
     RiskEvaluation,
     RiskGate,
 )
+from scf_db.models.factory_metrics import ChangeOutcome
 from scf_db.models.risk import RiskClassification, RiskGateObservation
 
 __all__ = ["DbRiskReader", "RiskRepository"]
@@ -109,19 +110,25 @@ class RiskRepository:
         return row
 
     def latest_for(self, change: GatedChange) -> RiskClassification | None:
-        """The newest classification of ``change`` by its most specific identity that has one."""
-        rc = RiskClassification
+        """The newest classification of ``change`` by its most specific identity that has one.
+
+        A commit is the classified head or the commit the change's merge made (#335).
+        """
+        rc, oc = RiskClassification, ChangeOutcome
+        sha, ws = change.commit_sha, change.workspace_id
+        merged = select(oc.agent_run_id).where(oc.workspace_id == ws, oc.merge_commit_sha == sha)
         identities: list[tuple[Any, object]] = [
-            (rc.commit_sha, change.commit_sha),
-            (rc.agent_run_id, change.agent_run_id),
-            (rc.workflow_run_id, change.workflow_run_id),
+            (rc.commit_sha == sha, sha),
+            (rc.agent_run_id.in_(merged), sha),
+            (rc.agent_run_id == change.agent_run_id, change.agent_run_id),
+            (rc.workflow_run_id == change.workflow_run_id, change.workflow_run_id),
         ]
-        for column, value in identities:
+        for identity, value in identities:
             if value is None:
                 continue
             query = (
                 select(rc)
-                .where(rc.workspace_id == change.workspace_id, column == value)
+                .where(rc.workspace_id == ws, identity)
                 .order_by(rc.created_at.desc(), rc.id.desc())
                 .limit(1)
             )
