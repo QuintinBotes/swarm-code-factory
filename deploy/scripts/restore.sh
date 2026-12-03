@@ -40,7 +40,11 @@ docker compose -f "${COMPOSE_FILE}" exec -T db \
 # key allocator starts over at SPEC-1 and reissues keys that are already in use.
 if [[ -d "${SRC}/specs" ]]; then
 	echo "==> Restoring spec documents to ${FORGE_SPEC_ROOT}"
-	docker compose -f "${COMPOSE_FILE}" cp "${SRC}/specs/." "api:${FORGE_SPEC_ROOT}"
+	# A one-off api container, not `compose cp`: restore.md restores before the
+	# application tier is up, so there is no api container to copy into yet.
+	tar -C "${SRC}/specs" -cf - . |
+		docker compose -f "${COMPOSE_FILE}" run --rm --no-deps -T --entrypoint tar api \
+			-xf - --no-same-owner -C "${FORGE_SPEC_ROOT}"
 else
 	echo "==> No spec documents in ${SRC} (nothing to restore)"
 fi
