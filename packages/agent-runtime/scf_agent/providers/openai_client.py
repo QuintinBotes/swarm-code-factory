@@ -15,7 +15,11 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from scf_agent.providers import translate
-from scf_agent.providers.base import ModelClientError, ModelClientUnavailable
+from scf_agent.providers.base import (
+    ModelClientError,
+    ModelClientUnavailable,
+    ModelCreditExhausted,
+)
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent
 
 __all__ = ["OpenAIModelClient"]
@@ -95,7 +99,11 @@ class OpenAIModelClient:
         return request.model or self._model
 
     def _error(self, exc: Exception) -> ModelClientError:
-        return ModelClientError(self._redactor(str(exc)))
+        # The SDK's ``APIError.code`` is the documented error code; a rate limit
+        # (also HTTP 429) carries another and stays a plain ``ModelClientError``.
+        quota = getattr(exc, "code", None) == "insufficient_quota"
+        kind = ModelCreditExhausted if quota else ModelClientError
+        return kind(self._redactor(str(exc)))
 
     def _log(self, completion: Any, model: str) -> None:
         usage = getattr(completion, "usage", None)
