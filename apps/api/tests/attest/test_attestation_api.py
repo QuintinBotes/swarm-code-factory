@@ -98,13 +98,15 @@ def factory() -> Iterator[sessionmaker[Session]]:
 def _seed_run(factory: sessionmaker[Session], *, workspace_id: uuid.UUID = WS) -> uuid.UUID:
     """Seed workspace -> project -> task -> workflow_run + agent_run; return run id."""
     with factory() as s:
-        project = Project(workspace_id=workspace_id, name="Core", key=f"C{uuid.uuid4().hex[:4]}")
+        project = Project(
+            workspace_id=workspace_id, name="Core", key=f"C{uuid.uuid4().hex}"
+        )  # unique per call: tests seed many
         s.add(project)
         s.flush()
         task = Task(
             workspace_id=workspace_id,
             project_id=project.id,
-            key=f"TASK-{uuid.uuid4().hex[:6]}",
+            key=f"TASK-{uuid.uuid4().hex}",
             title="attested changeset task",
         )
         s.add(task)
@@ -321,6 +323,32 @@ def test_a_stage_that_did_not_pass_is_never_attested_as_a_pass(
     assert verification["checks_verdict"] == checks_verdict
     assert verification["reviewer"]["verdict"] == reviewer
     assert verification["red_team"]["verdict"] == "not_run"
+    assert verification["test_integrity"]["verdict"] == "not_run"
+
+
+def test_the_attestation_counts_each_kind_of_weakened_test(factory, signer) -> None:
+    """#390 criterion 5: the verification summary records the test_integrity findings
+    of each kind, as the check attempt recorded them."""
+    counts = {"deleted_test_file": 1, "removed_test": 2, "skip_marker": 3, "test_hook": 0}
+    run_id = _seed_run(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        attempt = {
+            "attempt": 0,
+            "head_commit": "a1" * 20,
+            "checks": [{"id": "test_integrity", "passed": False}],
+            "test_integrity": {"verdict": "held", **counts},
+        }
+        run.context = {**run.context, "checks": [attempt]}
+        s.commit()
+        row = AttestationService(s, signer=signer).attest_pull_request(
+            run_id, repository="acme/app", head_commit="a1" * 20
+        )
+        s.commit()
+        verification = decode_statement(row.envelope["payload"]).predicate["verification"]
+
+    assert verification["test_integrity"] == {"verdict": "held", **counts}
 
 
 def test_the_attested_run_is_the_builder_not_the_verifier(factory, signer) -> None:

@@ -2,6 +2,7 @@ suite: hardened securityContext (AC5)
 templates:
   - templates/api/deployment.yaml
   - templates/worker/deployment.yaml
+  - templates/worker/beat-deployment.yaml
   - templates/web/deployment.yaml
   - templates/mcp-gateway/deployment.yaml
   - templates/job-migrate.yaml

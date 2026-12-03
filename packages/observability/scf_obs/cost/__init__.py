@@ -12,6 +12,11 @@ from scf_obs.cost.models import (
     ModelPrice,
     ModelUsage,
 )
+from scf_obs.cost.per_change import (
+    ChangeCost,
+    ChangeCostReport,
+    SqlChangeCostReader,
+)
 from scf_obs.cost.pricing import DbPriceBook, InMemoryPriceBook, PriceBook, compute_cost
 from scf_obs.cost.repository import (
     CostLedger,
@@ -23,6 +28,8 @@ from scf_obs.cost.repository import (
 
 __all__ = [
     "COST_KINDS",
+    "ChangeCost",
+    "ChangeCostReport",
     "CostBucket",
     "CostLedger",
     "CostReader",
@@ -36,6 +43,7 @@ __all__ = [
     "ModelUsage",
     "NoopUsageMeter",
     "PriceBook",
+    "SqlChangeCostReader",
     "SqlCostLedger",
     "SqlCostReader",
     "UsageMeter",
