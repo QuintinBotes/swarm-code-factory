@@ -203,6 +203,7 @@ EXPECTED_MODELS = [
     "DeviceAuthorization",
     # #196: the factory metrics' change outcomes and interventions from GitHub.
     "ChangeOutcome",
+    "ChangeVerdict",
     "RunIntervention",
     # J retrieval (ADR-0017): incrementally maintained BM25 corpus statistics —
     # per-workspace document frequencies + per-workspace corpus totals.
