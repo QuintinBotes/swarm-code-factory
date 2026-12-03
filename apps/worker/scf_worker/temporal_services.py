@@ -7,6 +7,7 @@ activity. An activity with no service here keeps refusing (ADR-0007).
 from __future__ import annotations
 
 import logging
+import sys
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
@@ -91,10 +92,15 @@ from scf_worker.review import (
 from scf_worker.review_rules import default_branch_policy
 from scf_worker.run_events import RunEventSink
 from scf_worker.run_workspace import (
+    E2E_CHECK,
+    E2E_NONE_DECLARED,
+    E2E_NOT_REQUIRED,
     NO_DECLARED_CHECKS,
     REVISION_BRANCH_KEY,
     CheckRun,
+    e2e_not_run_reason,
     run_declared_checks,
+    run_e2e_check,
 )
 from scf_workflow.red_team_gate import (
     RED_TEAM_REQUIRED,
@@ -700,6 +706,20 @@ def run_checks_service(
                 registry=registry or PublicRegistry(),
             )
             runs += gates
+            # #404: a change to user-facing paths runs the declared journeys; one that
+            # skips them records why, never as a pass.
+            skipped = e2e_not_run_reason(mirror, target.base_branch, str(head), policy)
+            if skipped is None:
+                runs.append(
+                    run_e2e_check(
+                        mirror,
+                        str(head),
+                        policy,
+                        run_id=agent_run.id,
+                        workspace_id=inp.workspace_id,
+                    )
+                )
+            facts = {**facts, E2E_CHECK: skipped or "ran"}
         if not runs or not all(r.passed for r in runs):
             _record_checks(factory, inp, head=str(head), runs=runs, facts=facts)
             results = {r.id: r.passed for r in runs} or dict(NO_DECLARED_CHECKS)
@@ -1098,6 +1118,20 @@ def _failing_checks(context: dict[str, Any], before_attempt: int) -> list[dict[s
     ]
 
 
+#: What the pull request says about the end-to-end check, by its recorded outcome (#404).
+_E2E_SAYS = {
+    "ran": f"End-to-end check: `{E2E_CHECK}` ran on this commit and passed.",
+    E2E_NOT_REQUIRED: (
+        f"End-to-end check: `{E2E_NOT_REQUIRED}`. The change touches no path in "
+        "`e2e.paths`, so no journey run verified user-facing behaviour."
+    ),
+    E2E_NONE_DECLARED: (
+        f"End-to-end check: `{E2E_NONE_DECLARED}`. The repository declares no `e2e` "
+        "check, so no journey run verified user-facing behaviour."
+    ),
+}
+
+
 #: The reviews a revision already replied to on the pull request (#387).
 REVIEW_REPLIES_KEY = "review_replies"
 
@@ -1145,8 +1179,7 @@ def open_pr_service(
             )
             artifacts = ((agent_run.output or {}).get("artifacts") or {}) if agent_run else {}
             reviews = [r for r in workflow_run.context.get(REVIEWS_KEY, []) if r.get("verdict")]
-            attempts = workflow_run.context.get(CHECKS_KEY, [])
-        checked = max(attempts, key=lambda a: a.get("attempt", 0)) if attempts else {}
+            checked = _last_attempt(workflow_run.context, sys.maxsize) or {}
         flaky = [c["id"] for c in checked.get("checks", []) if c.get("outcome") == "flaky"]
         branch = inp.branch_name or artifacts.get("branch")
         head = artifacts.get("head_commit")
@@ -1198,6 +1231,8 @@ def open_pr_service(
                 + ", ".join(f"`{name}`" for name in flaky)
                 + "."
             )
+        if e2e := checked.get(E2E_CHECK):  # what proved user-facing behaviour (#404)
+            body += "\n\n" + _E2E_SAYS.get(e2e, f"End-to-end check `{E2E_CHECK}`: `{e2e}`.")
         with factory() as session:
             # Signed before a person sees the pull request, once per head commit (#175).
             attestation = AttestationService(session).attest_pull_request(

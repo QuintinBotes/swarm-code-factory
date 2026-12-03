@@ -119,6 +119,26 @@ binds every activity except `forge.resume_agent`:
     the run goes on. Test files the change modifies without a finding are listed
     on the attempt as `tests_modified`, and the reviewer reads their diff first.
     The attestation counts each kind of finding.
+- **The end-to-end check** (#404) runs a repository's declared journeys when the
+  change adds, changes or removes a file matching `e2e.paths`:
+
+  ```yaml
+  e2e:
+    command: "make e2e"        # starts the app, waits for it, runs the journeys
+    paths: ["web/**", "api/routes/**"]
+    timeout_seconds: 900       # 1800 by default; never above the sandbox's limit
+  ```
+
+  The command runs, beside the declared checks, on its own fresh worktree of the
+  head commit, in a sandbox asked for no network: a container tier keeps loopback,
+  so the app can listen on a local port and the journeys reach it, but nothing
+  outside. Its result is the check `e2e`; a failure or a timeout goes back to the
+  builder with its output tail, like any check. When it does not run, the attempt
+  records `e2e: not_required` (no path in `e2e.paths` touched) or
+  `e2e: none_declared` (no `e2e` block), neither counted as a pass, and the pull
+  request body says which. SCF does not install browsers: a journey that drives one
+  needs a sandbox image that has it (and its driver, such as Playwright's), since
+  the sandbox cannot download one.
 - **The independent reviewer** (#173) judges a change whose checks all pass,
   before its pull request. It is an agent run with role `reviewer` on the
   workflow run, with read-only tools (`read_file`, `list_dir`, `search_code`).

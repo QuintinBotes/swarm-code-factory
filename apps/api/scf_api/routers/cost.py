@@ -22,6 +22,8 @@ from scf_api.db import get_session_factory
 from scf_api.deps import Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.cost import (
+    ChangeCost,
+    ChangeCostReport,
     CostSummary,
     CostTimeseries,
     ModelPrice,
@@ -37,6 +39,7 @@ from scf_api.services.cost_service import (
     SqlPriceStore,
     SqlScopeResolver,
 )
+from scf_obs.cost.per_change import SqlChangeCostReader
 from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger, SqlCostReader
 
@@ -60,6 +63,19 @@ def get_cost_service() -> CostService:
 
 
 ServiceDep = Annotated[CostService, Depends(get_cost_service)]
+
+
+def get_change_cost_reader() -> SqlChangeCostReader:
+    """The per-change cost reader (#229), overridable in tests via DI."""
+    return SqlChangeCostReader(get_session_factory())
+
+
+def get_scope_resolver() -> SqlScopeResolver:
+    return SqlScopeResolver(get_session_factory())
+
+
+ChangeReaderDep = Annotated[SqlChangeCostReader, Depends(get_change_cost_reader)]
+ScopesDep = Annotated[SqlScopeResolver, Depends(get_scope_resolver)]
 
 
 def _guard[T](call: Callable[[], T]) -> T:
@@ -143,6 +159,55 @@ def cost_timeseries(
             to=to,
         )
     )
+
+
+@router.get(
+    "/cost/changes",
+    response_model=ChangeCostReport,
+    summary="Itemised cost of each delivered change in a workspace or project (#229).",
+)
+def change_costs(
+    principal: ReaderDep,
+    reader: ChangeReaderDep,
+    scopes: ScopesDep,
+    project_id: Annotated[uuid.UUID | None, Query()] = None,
+    from_: Annotated[datetime | None, Query(alias="from")] = None,
+    to: Annotated[datetime | None, Query()] = None,
+) -> ChangeCostReport:
+    """Per-change cost over the attempts settled in the window (default: the last 30 days).
+
+    The changes' totals plus ``undelivered_usd`` equal the numerator of the factory
+    metrics' cost per merged change for the same window. Rework is attributed by the
+    same task or the same pull request; a follow-up fix filed under a new task is not
+    counted as rework of the change it fixes. A project of another workspace is 404.
+    """
+    if project_id is not None and scopes.workspace_of("project", project_id) != (
+        principal.workspace_id
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="scope not found")
+    return reader.report(
+        workspace_id=principal.workspace_id, project_id=project_id, since=from_, until=to
+    )
+
+
+@router.get(
+    "/cost/changes/{change_id}",
+    response_model=ChangeCost,
+    summary="The itemised cost of one delivered change (#229).",
+)
+def change_cost(change_id: uuid.UUID, principal: ReaderDep, reader: ChangeReaderDep) -> ChangeCost:
+    """Model usage, rework, review time and CI compute for one landed change.
+
+    ``change_id`` is the change's ``change_outcome`` id. A component SCF cannot measure
+    is ``not_measured`` and left out of the total; CI compute always is, for SCF holds
+    no billable CI duration. Unpriced usage is reported apart and never as zero cost.
+    Rework is attributed by the same task or pull request only (see ``/cost/changes``).
+    Another workspace's change is 404.
+    """
+    found = reader.change(workspace_id=principal.workspace_id, change_id=change_id)
+    if found is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="change not found")
+    return found
 
 
 @router.get(
