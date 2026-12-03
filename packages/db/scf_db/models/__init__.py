@@ -88,6 +88,7 @@ from scf_db.models.enums import (
     WorkflowState,
 )
 from scf_db.models.factory_metrics import ChangeOutcome, RunIntervention
+from scf_db.models.feature_flag import FeatureFlag
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
 from scf_db.models.incidents import (
@@ -97,6 +98,7 @@ from scf_db.models.incidents import (
     PostmortemActionItem,
     RemediationPlan,
 )
+from scf_db.models.integration_queue import IntegrationQueueEntry
 from scf_db.models.knowledge import (
     CHUNK_TYPE_WEIGHTS,
     EMBEDDING_DIM,
@@ -266,6 +268,7 @@ __all__ = [
     "ExecutionMode",
     "ExternalIdentity",
     "ExternalIdentityProvider",
+    "FeatureFlag",
     "FxRate",
     "GateCheckName",
     "GateCheckStatus",
@@ -278,6 +281,7 @@ __all__ = [
     "IncidentEvent",
     "IncidentSeverity",
     "IncidentState",
+    "IntegrationQueueEntry",
     "KnowledgeSource",
     "KnowledgeSourceKind",
     "KnowledgeSyncRun",

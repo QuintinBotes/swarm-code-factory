@@ -318,6 +318,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("RiskGate", "=a_only_gate", {}),
+    ("FeatureFlag", "POST /flags", {"key": "a_only_flag", "enabled": True}),
     ("KnowledgeSource", "KnowledgeSource", {"kind": "document", "name": "a", "uri": "a.md"}),
     (
         "RetrievalChunk",
@@ -364,6 +365,10 @@ ROUTES: dict[str, tuple[str, ...]] = {
         for method in ("GET", "PATCH", "DELETE")
     },
     "POST /board/tasks/{task_id}/status": ("Task",),
+    **dict.fromkeys(
+        ("GET /flags/{flag_id}", "PATCH /flags/{flag_id}", "POST /flags/{flag_id}/archive"),
+        ("FeatureFlag",),
+    ),
     "POST /board/tasks/{task_id}/dependencies": ("Task",),
     **dict.fromkeys(
         [
@@ -803,6 +808,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /projects": ("Project",),
     "GET /benchmarks": ("SuiteSlug",),
     "GET /risk/classifications": ("RiskClassification",),
+    "GET /flags": ("FeatureFlag",),
     # Per-gate counts only: a gate only A observed must not appear in B's.
     "GET /risk/agreement": ("RiskGate",),
     "GET /scim/v2/Users": ("Users",),
@@ -988,6 +994,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 NO_API_SURFACE: dict[str, str] = {
     "HeldAutomationAction": "Read only by the release hook of its approval request, in that "
     "request's workspace (swept as ApprovalRequest); no route serves it",
+    "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
+    "queue (#195), keyed by the entry's own workspace; no route serves it",
     **dict.fromkeys(
         ["IncidentAlert", "IncidentEvent", "RemediationPlan", "Postmortem", "PostmortemActionItem"],
         "The incident routes keep incidents in process memory per workspace "
