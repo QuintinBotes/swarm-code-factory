@@ -946,7 +946,9 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "ChangeOutcome": (
         "GET /observability/analytics/factory",
         "GET /observability/analytics/lead-time",
+        "GET /observability/analytics/outcomes",
     ),
+    "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
 }
 

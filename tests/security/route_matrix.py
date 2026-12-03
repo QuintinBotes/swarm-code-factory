@@ -398,6 +398,7 @@ DECLARED: dict[str, Permission] = {
             "GET /observability/analytics/dora",
             "GET /observability/analytics/factory",
             "GET /observability/analytics/lead-time",
+            "GET /observability/analytics/outcomes",
             "GET /observability/analytics/budgets/{budget_id}/status",
             "GET /observability/analytics/budgets",
             "GET /observability/analytics/coverage/trend",

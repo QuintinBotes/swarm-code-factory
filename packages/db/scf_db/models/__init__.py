@@ -87,7 +87,7 @@ from scf_db.models.enums import (
     UserRole,
     WorkflowState,
 )
-from scf_db.models.factory_metrics import ChangeOutcome, RunIntervention
+from scf_db.models.factory_metrics import ChangeOutcome, ChangeVerdict, RunIntervention
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
 from scf_db.models.incidents import (
@@ -237,6 +237,7 @@ __all__ = [
     "BudgetPeriod",
     "BudgetScope",
     "ChangeOutcome",
+    "ChangeVerdict",
     "ChunkType",
     "Constitution",
     "CostEvent",
