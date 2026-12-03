@@ -16,6 +16,7 @@ import re
 import subprocess
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,11 +25,13 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from sqlalchemy import StaticPool, create_engine
+from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 
+import scf_worker.line_services as ls
 import scf_worker.temporal_main as tm
+from scf_contracts import RunStatus
 from scf_contracts.lines import (
     AGENT_FORBIDDEN_TOOLS,
     SERVICE_CATALOG,
@@ -36,12 +39,26 @@ from scf_contracts.lines import (
     station_tools,
 )
 from scf_db.base import Base
-from scf_db.models import Project, RepositoryConnection, Task, WorkflowRun, Workspace
+from scf_db.line_claims import CLAIM_LEASE, active_claims, claim_paths, release_slot, take_slot
+from scf_db.models import (
+    Project,
+    RepositoryConnection,
+    Task,
+    WorkflowRun,
+    WorkflowStationVisit,
+    Workspace,
+)
 from scf_db.models.enums import PMConnectionStatus, PMProvider, PMSyncDirection
 from scf_db.models.pm import PMTaskLink
 from scf_worker.dispatch import ensure_mirror
 from scf_worker.finalizer import RUN_TOKEN_PERMISSIONS, GitHubAppCredentials, git_push
-from scf_worker.line_services import CiPolling, line_services, run_worktree
+from scf_worker.line_services import (
+    UPDATE_WAIT_SECONDS,
+    CiPolling,
+    changed_paths,
+    line_services,
+    run_worktree,
+)
 from scf_worker.run_workspace import run_branch
 from scf_workflow.editor.store import bundled_line_text, start_bundled_loader
 from scf_workflow.store import SqlAlchemyWorkflowStore
@@ -50,6 +67,7 @@ from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     RunAgentInput,
     ServiceStationInput,
+    StationVisitRecord,
     WorkflowEventPayload,
 )
 from scf_workflow.temporal.station_workflow import StationWorkflow
@@ -318,7 +336,7 @@ def test_the_worker_binds_a_body_for_every_catalog_service(
 ) -> None:
     bound = tm.build_activities(factory)._service_bodies
     assert set(bound) == set(SERVICE_CATALOG)
-    assert len(SERVICE_CATALOG) == 8
+    assert len(SERVICE_CATALOG) == 10  # #183 added forge.claim_paths and forge.update_branch
 
 
 def test_prepare_makes_one_worktree_per_run_on_the_run_branch(
@@ -633,6 +651,228 @@ def test_no_agent_station_of_the_line_holds_a_tool_that_writes_outside_its_workt
 
 
 # --------------------------------------------------------------------------- #
+# #183: file claims and the integration slot                                    #
+# --------------------------------------------------------------------------- #
+
+
+def _another_run(factory: sessionmaker[Session]) -> uuid.UUID:
+    """A second run on ``REPO``, of its own task in the seeded workspace."""
+    with factory() as s:
+        project_id = s.scalars(select(Project.id)).one()
+        task = Task(
+            workspace_id=WS,
+            project_id=project_id,
+            key="CORE-82",
+            title="Another feature",
+            repo_targets=[{"repo": REPO, "base_branch": "main"}],
+        )
+        s.add(task)
+        s.flush()
+        run = WorkflowRun(workspace_id=WS, task_id=task.id, engine_backend="temporal")
+        s.add(run)
+        s.commit()
+        return run.id
+
+
+def _claims(factory: sessionmaker[Session]) -> set[tuple[uuid.UUID, str]]:
+    with factory() as s:
+        return {(c.workflow_run_id, c.path) for c in active_claims(s, WS, REPO, datetime.now(UTC))}
+
+
+def _slot_free(factory: sessionmaker[Session]) -> bool:
+    """True when a run that holds nothing can take ``REPO``'s slot (it then gives it back)."""
+    probe = uuid.uuid4()
+    with factory() as s:
+        free = take_slot(s, workspace_id=WS, repo=REPO, run_id=probe, now=datetime.now(UTC))
+        release_slot(s, workspace_id=WS, repo=REPO, run_id=probe)
+        s.commit()
+    return free
+
+
+def _land_on_main(tmp_path: Path, files: dict[str, str]) -> str:
+    """A commit on the remote's main, as another change merged by a person lands."""
+    work, remote = tmp_path / "work", tmp_path / "remotes" / "acme" / "app.git"
+    head = _commit(work, files, "landed on main")
+    _git(work, "push", "-q", str(remote), "main")
+    return head
+
+
+def test_changed_paths_reads_name_status_and_counts_both_paths_of_a_rename() -> None:
+    out = "M\0a.py\0A\0b/c d.py\0D\0gone.py\0R087\0old.py\0new.py\0C100\0src.py\0copy.py\0"
+    assert changed_paths(out) == {"a.py", "b/c d.py", "gone.py", "old.py", "new.py", "copy.py"}
+    assert changed_paths("") == set()
+
+
+def test_a_claim_holds_the_branch_changes_and_names_the_run_holding_an_overlap(
+    factory: sessionmaker[Session], make_repo: Callable[..., Path], bind: Any
+) -> None:
+    """Criteria 1 and 2: paths from git in the mirror; an overlap records nothing."""
+    mirror, a, services = make_repo(), _seed(factory), bind()
+    b = _another_run(factory)
+    first = _prepared(services, a, mirror)
+    (first / "docs").mkdir()
+    _git(first, "mv", "README.md", "docs/README.md")
+    _commit(first, RED)
+    claimed = services["forge.claim_paths"](_inp("forge.claim_paths", a))
+    assert (claimed.outcome, claimed.outputs) == ("succeeded", {})
+    assert _claims(factory) == {(a, "README.md"), (a, "docs/README.md"), (a, "tests/feature.t")}
+
+    # b changes the old path of a's rename.
+    _commit(_prepared(services, b, mirror), {"README.md": "changed\n", "b.txt": "b\n"})
+    held = services["forge.claim_paths"](_inp("forge.claim_paths", b))
+    assert (held.outcome, held.outputs) == ("claim_conflict", {"claimed_by": str(a)})
+    assert {run for run, _ in _claims(factory)} == {a}
+
+
+def test_the_update_merges_the_base_head_and_checks_the_result(
+    factory: sessionmaker[Session], make_repo: Callable[..., Path], bind: Any, tmp_path: Path
+) -> None:
+    """Criterion 5: the run branch catches up with main in its worktree, then is checked."""
+    mirror, run_id, services = make_repo(), _seed(factory), bind()
+    worktree = _prepared(services, run_id, mirror)
+    mine = _commit(worktree, {**RED, **GREEN})
+    landed = _land_on_main(tmp_path, {"later.txt": "x\n"})
+    result = services["forge.update_branch"](_inp("forge.update_branch", run_id))
+    assert (result.outcome, result.outputs) == ("succeeded", {})
+    head = _git(worktree, "rev-parse", "HEAD")
+    for parent in (mine, landed):
+        _git(worktree, "merge-base", "--is-ancestor", parent, head)
+    assert (worktree / "later.txt").is_file()
+    assert _git(worktree, "branch", "--show-current") == run_branch("forge", run_id)
+    assert _git(tmp_path / "remotes" / "acme" / "app.git", "rev-parse", "main") == landed
+    assert _slot_free(factory)
+
+
+def test_a_conflicting_update_leaves_the_branch_as_it_was(
+    factory: sessionmaker[Session], make_repo: Callable[..., Path], bind: Any, tmp_path: Path
+) -> None:
+    """Criterion 6: ``conflict``, the branch and worktree unchanged, the slot released."""
+    mirror, run_id, services = make_repo(), _seed(factory), bind()
+    worktree = _prepared(services, run_id, mirror)
+    mine = _commit(worktree, {"README.md": "mine\n"})
+    _land_on_main(tmp_path, {"README.md": "theirs\n"})
+    result = services["forge.update_branch"](_inp("forge.update_branch", run_id))
+    assert result.outcome == "conflict"
+    assert "README.md" in result.outputs["failure_summary"]
+    assert _git(worktree, "rev-parse", "HEAD") == mine
+    assert _git(worktree, "status", "--porcelain") == ""
+    assert (worktree / "README.md").read_text() == "mine\n"
+    assert _slot_free(factory)
+
+
+def test_checks_failing_after_the_update_give_checks_failed(
+    factory: sessionmaker[Session], make_repo: Callable[..., Path], bind: Any, tmp_path: Path
+) -> None:
+    """Criterion 6: the merged result is checked with the base branch's current policy."""
+    mirror, run_id, services = make_repo(), _seed(factory), bind()
+    _commit(_prepared(services, run_id, mirror), GREEN)
+    stricter = 'repo_id: app\ncommands:\n  test: "test -e other.txt"\n'
+    _land_on_main(tmp_path, {".forge/policy.yaml": stricter})
+    result = services["forge.update_branch"](_inp("forge.update_branch", run_id))
+    assert result.outcome == "checks_failed"
+    assert result.outputs["failure_summary"].startswith("test (exit 1)")
+    assert _slot_free(factory)
+
+
+def test_runs_on_one_repository_take_turns_in_the_integration_slot(
+    factory: sessionmaker[Session],
+    make_repo: Callable[..., Path],
+    bind: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Criteria 5 and 7: while one run holds the slot the other waits, heartbeating, and
+    gives up with ``timed_out``; once it is released the other takes its turn."""
+    now, beats = [0.0], []
+    slot = CiPolling(
+        poll_seconds=600,
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        clock=lambda: now[0],
+        heartbeat=lambda *details: beats.append(details),
+        cancelled=lambda: False,
+    )
+    mirror, a, services = make_repo(), _seed(factory), bind(slot=slot)
+    b = _another_run(factory)
+    for run in (a, b):
+        _commit(_prepared(services, run, mirror), GREEN)
+    real, during = ls.run_declared_checks, []
+
+    def checks(*args: Any, run_id: uuid.UUID, **kwargs: Any) -> Any:
+        if run_id == a:  # a is in its turn: b asks for one now
+            during.append(services["forge.update_branch"](_inp("forge.update_branch", b)))
+        return real(*args, run_id=run_id, **kwargs)
+
+    monkeypatch.setattr(ls, "run_declared_checks", checks)
+    assert services["forge.update_branch"](_inp("forge.update_branch", a)).outcome == "succeeded"
+    [waited] = during
+    assert (waited.outcome, waited.error_code) == ("timed_out", "integration_slot_busy")
+    assert now[0] >= UPDATE_WAIT_SECONDS
+    assert len(beats) == UPDATE_WAIT_SECONDS // 600 + 1  # one per poll
+    assert all(beat == ({"phase": "integration_slot"},) for beat in beats)
+    assert services["forge.update_branch"](_inp("forge.update_branch", b, 2)).outcome == (
+        "succeeded"
+    )
+
+
+def test_the_slot_is_released_when_the_update_fails_and_a_cancelled_wait_stops(
+    factory: sessionmaker[Session],
+    make_repo: Callable[..., Path],
+    bind: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Criterion 7: an activity that raises gives the slot up; a cancelled waiter stops."""
+    mirror, a, services = make_repo(), _seed(factory), bind()
+    _commit(_prepared(services, a, mirror), GREEN)
+
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("the sandbox went away")
+
+    monkeypatch.setattr(ls, "run_declared_checks", broken)
+    with pytest.raises(RuntimeError):
+        services["forge.update_branch"](_inp("forge.update_branch", a))
+    assert _slot_free(factory)
+
+    b = _another_run(factory)
+    with factory() as s:
+        assert take_slot(s, workspace_id=WS, repo=REPO, run_id=a, now=datetime.now(UTC))
+        s.commit()
+    cancelled = CiPolling(poll_seconds=0, heartbeat=lambda *_: None, cancelled=lambda: True)
+    _prepared(services, b, mirror)
+    waited = bind(slot=cancelled)["forge.update_branch"](_inp("forge.update_branch", b))
+    assert waited.outcome == "timed_out"
+
+
+def test_a_station_renews_the_run_claims_and_a_finished_run_releases_them(
+    factory: sessionmaker[Session],
+) -> None:
+    """Criterion 4, through the worker's store: renewed at each station, gone when cancelled."""
+    run_id = _seed(factory)
+    old = datetime.now(UTC) - CLAIM_LEASE + timedelta(minutes=1)
+    with factory() as s:
+        claim_paths(s, workspace_id=WS, repo=REPO, run_id=run_id, paths={"x.py"}, now=old)
+        s.commit()
+    store = tm.SessionPerCallStore(factory)
+    store.save_station_visit(
+        StationVisitRecord(
+            workflow_run_id=run_id,
+            workspace_id=WS,
+            definition_revision_id=uuid.uuid4(),
+            state="implement",
+            visit=1,
+            kind="agent",
+            status="running",
+        )
+    )
+    with factory() as s:
+        [claim] = active_claims(s, WS, REPO, datetime.now(UTC) + timedelta(hours=1))
+        assert claim.path == "x.py"
+
+    run = store.get(run_id)
+    run.status = RunStatus.CANCELLED
+    store.update(run)
+    assert _claims(factory) == set()
+
+
+# --------------------------------------------------------------------------- #
 # Criteria 8 to 10: the line end to end                                         #
 # --------------------------------------------------------------------------- #
 
@@ -790,10 +1030,14 @@ async def test_the_line_retries_failed_checks_and_ci_then_ends_ready_for_review(
         ("local_checks", "checks_failed"),
         ("implement", "succeeded"),
         ("local_checks", "succeeded"),
+        ("claim", "succeeded"),
+        ("update", "succeeded"),
         ("push", "succeeded"),
         ("await_ci", "checks_failed"),
         ("implement", "succeeded"),
         ("local_checks", "succeeded"),
+        ("claim", "succeeded"),
+        ("update", "succeeded"),
         ("push", "succeeded"),
         ("await_ci", "succeeded"),
         ("mark_ready", "succeeded"),
@@ -807,6 +1051,16 @@ async def test_the_line_retries_failed_checks_and_ci_then_ends_ready_for_review(
     assert _git(remote, "rev-parse", "main") == main
     assert not [r for r in github.requests if "merge" in r[1]]
     assert run_worktree(mirror, run_branch("forge", run_id)) is None  # removed once finished
+    # #183: the claim and update visits are recorded as every station's (what the stations
+    # route lists), and the finished run holds no claim.
+    with factory() as s:
+        visits = s.scalars(
+            select(WorkflowStationVisit.service_name).where(
+                WorkflowStationVisit.workflow_run_id == run_id
+            )
+        ).all()
+    assert visits.count("forge.claim_paths") == visits.count("forge.update_branch") == 2
+    assert _claims(factory) == set()
 
 
 async def test_ci_failing_every_time_parks_the_run_at_the_implementer_visit_limit(
@@ -845,6 +1099,8 @@ async def test_ci_failing_every_time_parks_the_run_at_the_implementer_visit_limi
     assert path[path.index(("implement", "resume")) + 1 :] == [
         ("implement", "succeeded"),
         ("local_checks", "succeeded"),
+        ("claim", "succeeded"),
+        ("update", "succeeded"),
         ("push", "succeeded"),
         ("await_ci", "checks_failed"),
         ("implement", "visit_limit"),

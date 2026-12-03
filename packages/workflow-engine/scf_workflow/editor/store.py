@@ -38,9 +38,13 @@ def bundled_line_text(name: str) -> str | None:
     return path.read_text(encoding="utf-8")
 
 
-def bundled_revision_id(name: str) -> UUID:
-    """The id of a bundled definition's read-only revision (as the editor shows it)."""
-    return uuid5(_BUNDLED_NS, name)
+def bundled_revision_id(name: str, version: str | None = None) -> UUID:
+    """The id of a bundled definition's read-only revision (as the editor shows it).
+
+    A bundled line's id names its ``version`` too, so each shipped version of it is
+    its own pinned revision (#183).
+    """
+    return uuid5(_BUNDLED_NS, name if version is None else f"{name}@{version}")
 
 
 def start_bundled_loader(name: str) -> WorkflowDefinition | None:

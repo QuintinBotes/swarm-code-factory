@@ -96,6 +96,16 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         {"gate": "spec", "workflow_run_id": "{WorkflowRun}", "project_id": "{Project}"},
     ),
     (
+        "LinePathClaim",
+        "LinePathClaim",
+        {
+            "workflow_run_id": "{WorkflowRun}",
+            "repo": "acme/a",
+            "path": "a.py",
+            "lease_expires_at": datetime(2999, 1, 1, tzinfo=UTC),
+        },
+    ),
+    (
         "RedTeamRecord",
         "RedTeamRecord",
         {"workflow_run_id": "{WorkflowRun}", "verdict": "pass", "kind": "a", "evidence": {}},
@@ -752,6 +762,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/ontology/classes": ("WorldClass",),
     "GET /world/ontology/relations": ("WorldRelation",),
     "GET /workflow/editor/definitions": ("WorkflowDefinition",),
+    "GET /workflow/claims": ("LinePathClaim",),
     "GET /policy/rule-evaluations": ("PolicyRuleEvaluation",),
     "GET /mcp/connections": ("MCPConnection",),
     "GET /marketplace/registries": ("MarketplaceRegistry",),
@@ -928,6 +939,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 
 #: Workspace-scoped models with no API surface, each with the reviewed reason.
 NO_API_SURFACE: dict[str, str] = {
+    "LineIntegrationSlot": "Taken and given up only by a line run's update_branch service "
+    "body, for its own run's repository; no route serves it",
     "HeldAutomationAction": "Read only by the release hook of its approval request, in that "
     "request's workspace (swept as ApprovalRequest); no route serves it",
     **dict.fromkeys(

@@ -390,6 +390,29 @@ SERVICE_CATALOG: dict[str, ServiceEntry] = {
             inputs={"ticket": "task", "body": "any"},
             credential="tracker",
         ),
+        # #183: parallel runs on one repository. Neither writes outside SCF's own
+        # tables and the run's local branch; branch delivery stays with push_branch.
+        ServiceEntry(
+            name="forge.claim_paths",
+            effect="read",
+            idempotent=True,
+            max_timeout_seconds=300,
+            max_attempts=3,
+            outputs={"claimed_by": (str, "task")},
+            outcomes=frozenset({"claim_conflict"}),
+            failure_outcomes=frozenset({"claim_conflict"}),
+        ),
+        ServiceEntry(
+            name="forge.update_branch",
+            effect="read",
+            idempotent=True,
+            max_timeout_seconds=3600,
+            max_attempts=1,
+            outputs={"failure_summary": (str, "any")},
+            outcomes=frozenset({"conflict", "checks_failed"}),
+            failure_outcomes=frozenset({"conflict", "checks_failed"}),
+            credential="repo_host",
+        ),
     )
 }
 
