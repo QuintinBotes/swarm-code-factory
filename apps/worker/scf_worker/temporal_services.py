@@ -32,6 +32,7 @@ from scf_api.services.projection_service import SqlAlchemySpecSource, refresh_sp
 from scf_contracts import (
     AgentObjective,
     AgentRunResult,
+    CodeHost,
     ExecutionMode,
     GatedChange,
     ModelClient,
@@ -67,10 +68,11 @@ from scf_db.models import (
 from scf_db.models.enums import ApprovalGate, ApprovalStatus, RunStatus
 from scf_db.models.held_out import SCENARIO_APPROVED
 from scf_db.models.traceability import TraceabilityCriterionLink
-from scf_integrations.github import GitHubClient
+from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_policy.dependency_gate import RegistryClient
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
 from scf_worker.approval_activity import make_create_approval_fn
+from scf_worker.code_hosts import run_code_host
 from scf_worker.criterion_proof import (
     NO_TESTS_COMMAND,
     UNPROVEN,
@@ -85,14 +87,7 @@ from scf_worker.dispatch import (
     split_repo_name,
     workspace_mirrors,
 )
-from scf_worker.finalizer import (
-    GitHubAppCredentials,
-    Pusher,
-    git_push,
-    mint_token,
-    push_and_open_pr,
-    workspace_credentials,
-)
+from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
 from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
@@ -226,7 +221,7 @@ def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
 def _policy_loads(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> bool:
     """The default branch's policy file parses, or there is none and the default applies.
 
-    The mirror is fetched first when GitHub App credentials exist, so the file is the
+    The mirror is fetched first when code host credentials exist, so the file is the
     default branch's current one; with no credentials and no mirror nothing is readable.
     """
     objective = AgentObjective(
@@ -250,60 +245,29 @@ def _policy_loads(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> bool
 
 #: The merge guard's CI read: check runs on the one repository, nothing else (#280).
 CI_TOKEN_PERMISSIONS: dict[str, str] = {"checks": "read"}
-#: Completed conclusions that do not fail CI; any other (failure, cancelled,
-#: timed_out, action_required, stale, startup_failure) does.
-_CI_PASSING = frozenset({"success", "neutral", "skipped"})
 
 
 class CiUnreadable(RuntimeError):
     """CI could not be read for the run; it does not count as green."""
 
 
-def github_check_runs(
+def commit_ci(
     repo: str,
     ref: str,
     *,
     workspace_id: uuid.UUID,
     run_id: uuid.UUID,
     session_factory: sessionmaker[Session],
-) -> list[dict[str, Any]]:
-    """The check runs on commit ``ref``, read with the workspace's token for ``repo`` alone."""
+    transport: httpx.BaseTransport | None = None,
+) -> tuple[bool, str, list[dict[str, Any]]]:
+    """CI on commit ``ref`` as the code host reports it, read with a token for ``repo`` alone."""
     split_repo_name(repo)
-    creds = workspace_credentials(workspace_id, repo, session_factory=session_factory)
-    if creds is None:
-        raise CiUnreadable("no GitHub App credentials for this workspace")
-    token = mint_token(
-        creds,
-        repo,
-        CI_TOKEN_PERMISSIONS,
-        workspace_id=workspace_id,
-        run_id=run_id,
-        session_factory=session_factory,
+    host = run_code_host(
+        workspace_id, repo, run_id=run_id, session_factory=session_factory, transport=transport
     )
-    client = GitHubClient(token=token, base_url=creds.api_base_url)
-    try:
-        return client.check_runs_for_ref(repo, ref)
-    finally:
-        client.close()
-
-
-def ci_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str]:
-    """Green only when there are check runs and every one completed and passed."""
-    if not runs:
-        return False, "ci_no_check_runs"
-    pending = sorted(str(r.get("name")) for r in runs if r.get("status") != "completed")
-    if pending:  # read once per approval: gates/pr/sync re-reads it later
-        return False, f"ci_pending: {', '.join(pending)}"
-    failed = sorted(str(r.get("name")) for r in runs if r.get("conclusion") not in _CI_PASSING)
-    if failed:
-        return False, f"ci_failed: {', '.join(failed)}"
-    return True, "ci_green"
-
-
-def _ci_outcome(run: dict[str, Any]) -> str:
-    if run.get("status") != "completed":
-        return "pending"
-    return "passed" if run.get("conclusion") in _CI_PASSING else "failed"
+    if host is None:
+        raise CiUnreadable("no code host credentials for this workspace")
+    return host.ci_verdict(repo, ref, token=host.token(repo, CI_TOKEN_PERMISSIONS))
 
 
 def _head_proof(context: dict[str, Any], head: str) -> dict[str, dict[str, Any]] | None:
@@ -442,21 +406,20 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         spec_validated, spec_source = _spec_validated(
             factory, session, task, run, str(head) if head else None
         )
-    runs: list[dict[str, Any]] = []
+    checks: list[dict[str, Any]] = []
     if target is None or not head:
         green, ci_reason = False, "ci_unreadable: the run has no repository or head commit"
     else:
         try:
-            runs = github_check_runs(
+            green, ci_reason, checks = commit_ci(
                 target.repo,
                 str(head),
                 workspace_id=req.workspace_id,
                 run_id=req.workflow_run_id,
                 session_factory=factory,
             )
-            green, ci_reason = ci_verdict(runs)
         except Exception as exc:  # an unreadable CI blocks the merge; it never fails the run
-            # GitHub's own message names the status (for example a missing checks:read).
+            # The host's own message names the status (for example a missing checks:read).
             logger.warning("CI could not be read for workflow run %s", req.workflow_run_id)
             green, ci_reason = False, f"ci_unreadable: {type(exc).__name__}: {exc}"[:500]
     record = {
@@ -464,10 +427,7 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         "ci_status_green": green,
         "ci_reason": ci_reason,
         # Each check run as read, for the merge-phase attestation (#394).
-        "ci_checks": [
-            {"name": r.get("name"), "conclusion": r.get("conclusion"), "outcome": _ci_outcome(r)}
-            for r in runs
-        ],
+        "ci_checks": checks,
         "spec_validated": spec_validated,
         "spec_source": spec_source,
         "read_at": datetime.now(UTC).isoformat(),
@@ -1435,14 +1395,15 @@ def open_pr_service(
     *,
     credentials: Callable[[uuid.UUID, str], GitHubAppCredentials | None] | None = None,
     transport: httpx.BaseTransport | None = None,
-    push: Pusher = git_push,
+    push: Pusher | None = None,
 ) -> OpenPrFn:
     """Push the run branch and open its pull request, exactly once (#252).
 
     The branch comes from the workspace's mirror, where the agent committed it. A
-    retry finds the pull request the first attempt opened and returns it. Without the
-    workspace's GitHub App credentials (#186) the activity refuses: nothing can be
-    delivered.
+    retry finds the pull request the first attempt opened and returns it. The
+    repository's code host does the work (#375); without the workspace's credentials
+    for it (#186), or with no code host for the connection's provider, the activity
+    refuses: nothing can be delivered.
     """
 
     def open_pr(inp: OpenPrInput) -> OpenPrResult:
@@ -1467,12 +1428,24 @@ def open_pr_service(
                 type="AgentRunNotFound",
                 non_retryable=True,
             )
-        creds = (
-            credentials(inp.workspace_id, target.repo)
-            if credentials
-            else workspace_credentials(inp.workspace_id, target.repo, session_factory=factory)
-        )
-        if creds is None:
+        scope: dict[str, Any] = {
+            "workspace_id": inp.workspace_id,
+            "run_id": inp.workflow_run_id,
+            "session_factory": factory,
+            "transport": transport,
+        }
+        host: CodeHost | None
+        try:
+            if credentials is None:
+                host = run_code_host(repo=target.repo, **scope)
+            else:  # a caller's GitHub App credentials, as tests supply them
+                creds = credentials(inp.workspace_id, target.repo)
+                host = None if creds is None else github_code_host(creds, **scope)
+        except CodeHostUnsupported as exc:
+            raise ApplicationError(
+                str(exc), type="CodeHostUnsupported", non_retryable=True
+            ) from exc
+        if host is None:
             raise ApplicationError(
                 "this workspace has no GitHub App credentials: the pull request cannot be opened",
                 type="GitHubAppNotConfigured",
@@ -1481,7 +1454,7 @@ def open_pr_service(
         owner, name = split_repo_name(target.repo)
         mirror = workspace_mirrors(inp.workspace_id) / owner / name
         if _commits_ahead(mirror, target.base_branch, str(branch)) == 0:
-            # The Celery finalizer's ``no_changes``: GitHub refuses an empty pull request.
+            # The Celery finalizer's ``no_changes``: hosts refuse an empty pull request.
             raise ApplicationError(
                 f"{branch} has no commits ahead of {target.base_branch}: nothing to deliver",
                 type="NoChangesToDeliver",
@@ -1522,11 +1495,8 @@ def open_pr_service(
             base_branch=target.base_branch,
             title=title,
             body=body,
-            credentials=creds,
+            host=host,
             workspace_id=inp.workspace_id,
-            run_id=inp.workflow_run_id,
-            session_factory=factory,
-            transport=transport,
             push=push,
             reuse_existing=True,
             reply=None if inp.review is None or replied else _review_reply(inp.review, str(head)),

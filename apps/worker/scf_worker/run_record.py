@@ -16,11 +16,12 @@ from typing import Any, Protocol
 
 from sqlalchemy.orm import Session
 
-from scf_api.services.run_record import HANDOFF_KEY, RunEventSink, record_handoff
+from scf_api.services.run_record import HANDOFF_KEY, RunEventSink, record_handoff, record_usage
 from scf_contracts import AgentRunResult, RunEventDraft, Step
 from scf_db.models import AgentRun
+from scf_obs.cost.models import ModelUsage
 
-__all__ = ["EXECUTOR_KEY", "HANDOFF_KEY", "InProcessRunRecord", "RunRecord"]
+__all__ = ["EXECUTOR_KEY", "HANDOFF_KEY", "InProcessRunRecord", "RecordUsageSink", "RunRecord"]
 
 logger = logging.getLogger("scf_worker.run_record")
 
@@ -43,6 +44,20 @@ class RunRecord(Protocol):
     def record_handoff(self, result: AgentRunResult) -> bool:
         """Store the loop's result for close-out; ``False`` when it was not stored."""
         ...
+
+    def record_usage(self, usage: ModelUsage) -> bool:
+        """Record one model call in the cost ledger (#472); ``False``, never raised, when not."""
+        ...
+
+
+class RecordUsageSink:
+    """A run's model calls metered through its record port, as a ``UsageSink`` (#472)."""
+
+    def __init__(self, record: RunRecord) -> None:
+        self._record = record
+
+    def record(self, usage: ModelUsage) -> bool:
+        return self._record.record_usage(usage)
 
 
 class InProcessRunRecord:
@@ -86,4 +101,11 @@ class InProcessRunRecord:
                 return True
         except Exception:
             logger.exception("could not record the handoff of run %s", self._run_id)
+            return False
+
+    def record_usage(self, usage: ModelUsage) -> bool:
+        try:
+            return record_usage(self._factory, self._run_id, self._workspace_id, usage)
+        except Exception:
+            logger.exception("could not record a model call of run %s", self._run_id)
             return False
