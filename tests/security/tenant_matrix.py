@@ -1029,13 +1029,21 @@ NO_API_SURFACE: dict[str, str] = {
 NOT_AN_IDENTIFIER: dict[str, str] = {
     "WS /ws/spec/{spec_id}": "A WebSocket: the spec room resolves the spec in the caller's own "
     "spec root, as the spec routes swept here do",
-    "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189); its "
-    "workspace selector is open defect #321 (UNAUTHENTICATED_WORKSPACE_SELECTORS)",
+    "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "
+    "names no stored resource; check_workspace_selector_scoped probes its workspace selector",
+    **dict.fromkeys(
+        [
+            "PUT /integrations/alerts/{provider}/webhook-secret",
+            "DELETE /integrations/alerts/{provider}/webhook-secret",
+        ],
+        "The provider names no stored resource: the route acts on the caller's own workspace",
+    ),
     **dict.fromkeys(
         [
             "GET /agent/runs/{run_id}/record/inputs",
             "POST /agent/runs/{run_id}/record/events",
             "POST /agent/runs/{run_id}/record/handoff",
+            "POST /agent/runs/{run_id}/record/usage",
         ],
         "Run token only (require_run_token): every credential but the live token of the run "
         "in the path gets the same 401, so B's admin is refused whatever it names; "
@@ -1114,9 +1122,10 @@ NOT_NAMED: dict[str, str] = {
     "(test_the_handoff_is_stored_under_its_own_run_whatever_the_body_says)",
     "POST /agent/runs/{run_id}/record/handoff task_id": "Kept only in the run's own handoff; "
     "close-out acts on the task in the run's stored objective, never on this field",
+    "POST /agent/runs/{run_id}/record/usage request_id": "The call's own idempotency key, "
+    "unique only inside the run token's workspace; the ledger keys are the token's run",
     "GET /observability/audit connection_id": "An MCP connection's id: a name its workspace "
     "chooses, matched inside the caller's own audit trail",
-    "POST /integrations/alerts/{provider}/webhook workspace_id": "Open defect #321",
     "POST /integrations/alerts/{provider}/webhook project_id": "Webhook (a non-goal of #189)",
     **dict.fromkeys(
         [
@@ -1272,8 +1281,8 @@ def coverage() -> list[str]:
                 for p, leaf in leaves.items()
                 if leaf == "id" or leaf.endswith(("_id", "_ids"))
             }
-    # Workspace selectors are check_workspace_selector_scoped's (the alerts webhook's is #321).
-    found -= {k for k in found if k.endswith(" workspace_id") and "/alerts/" not in k}
+    # Workspace selectors are check_workspace_selector_scoped's.
+    found -= {k for k in found if k.endswith(" workspace_id")}
     accounted = NAMED.keys() | NOT_NAMED.keys()
     wrong += [f"identifier parameter, not swept: {k}" for k in sorted(found - accounted)]
     wrong += [f"parameter the app does not take: {k}" for k in sorted(accounted - taken)]

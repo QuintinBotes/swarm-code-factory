@@ -144,6 +144,7 @@ UNGUARDED: dict[str, str] = {
             "GET /agent/runs/{run_id}/record/inputs",
             "POST /agent/runs/{run_id}/record/events",
             "POST /agent/runs/{run_id}/record/handoff",
+            "POST /agent/runs/{run_id}/record/usage",
         ],
         "Run record (#256): require_run_token accepts only the live run token of the run in "
         "the path; every API key, session and personal token gets 401 "
@@ -203,6 +204,8 @@ DECLARED: dict[str, Permission] = {
             "POST /integration/repositories",
             "PATCH /integration/repositories/{connection_id}",
             "DELETE /integration/repositories/{connection_id}",
+            "PUT /integrations/alerts/{provider}/webhook-secret",
+            "DELETE /integrations/alerts/{provider}/webhook-secret",
         ],
         Permission.MANAGE_KEYS,
     ),
