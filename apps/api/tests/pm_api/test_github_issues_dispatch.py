@@ -77,6 +77,7 @@ def test_create_github_issues_connection_defaults_tracker_wins(client, project_i
         "repository": None,
         "allowed_senders": [],
         "max_active_runs": 2,
+        "priority_label_prefix": "priority:",
         "status_on_pr_opened": None,
     }
 

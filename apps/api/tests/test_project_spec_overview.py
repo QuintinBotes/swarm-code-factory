@@ -110,7 +110,7 @@ def test_populated_project_returns_constitution_and_specs(
     created = client.post(
         "/spec/specs",
         json={
-            "epic_id": str(uuid.uuid4()),
+            "epic_id": client.post("/board/epics", json={"title": "e"}).json()["id"],
             "name": "Customer search",
             "requirements": [{"id": "R1", "text": "Search customers by name"}],
         },
@@ -147,7 +147,7 @@ def test_populated_project_embeds_latest_validation_report(
     created = client.post(
         "/spec/specs",
         json={
-            "epic_id": str(uuid.uuid4()),
+            "epic_id": client.post("/board/epics", json={"title": "e"}).json()["id"],
             "name": "Billing",
             "requirements": [{"id": "R1", "text": "Charge a card"}],
         },
