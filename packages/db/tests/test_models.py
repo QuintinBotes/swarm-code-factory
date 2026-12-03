@@ -200,6 +200,8 @@ EXPECTED_MODELS = [
     # #196: the factory metrics' change outcomes and interventions from GitHub.
     "ChangeOutcome",
     "RunIntervention",
+    # #389: a member's done or dismissed mark on an inbox item.
+    "InboxItemState",
     # J retrieval (ADR-0017): incrementally maintained BM25 corpus statistics —
     # per-workspace document frequencies + per-workspace corpus totals.
     "RetrievalTermStat",
