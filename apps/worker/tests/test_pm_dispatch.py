@@ -26,6 +26,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -44,9 +45,11 @@ from scf_contracts.pm import ExternalTask, StatusCategory, WebhookEvent
 from scf_contracts.pm import PMProvider as ContractsProvider
 from scf_db.base import Base
 from scf_db.models import AgentRun, Project, RepositoryConnection, Task, Workspace
-from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus, PMSyncDirection
+from scf_db.models.cost import CostEvent
+from scf_db.models.enums import CostEventKind, PMConnectionStatus, PMDeliveryStatus, PMSyncDirection
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
+from scf_db.models.obs_analytics import Budget
 from scf_db.models.pm import PMConnection, PMWebhookDelivery
 from scf_integrations.pm.gitlab.webhooks import parse_gitlab
 from scf_integrations.pm.jira.webhooks import parse_jira
@@ -1675,3 +1678,50 @@ def test_a_tracker_update_that_adds_no_label_is_not_a_trigger(
     )
     assert outcome.action == "not_applicable"
     assert _runs(factory) == []
+
+
+def test_a_spent_hard_cap_skips_the_issue_run_and_records_why(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+) -> None:
+    """#230 criteria 1-2: the tracker path refuses with the reason the API returns."""
+    with factory() as session:
+        cap = Budget(workspace_id=WS_ID, name="Team cap", amount=Decimal("5"), hard_cap=True)
+        session.add(cap)
+        session.add(
+            CostEvent(
+                workspace_id=WS_ID,
+                kind=CostEventKind.COMPLETION,
+                provider="anthropic",
+                model="claude-opus-5-5",
+                cost_usd=Decimal("5"),
+                request_id="r-1",
+                occurred_at=datetime.now(UTC) - timedelta(hours=1),
+            )
+        )
+        session.commit()
+        cap_id = cap.id
+    connection_id = _seed_connection(factory, project_id)
+    row_id = _seed_delivery(factory, connection_id)
+    enqueued: list[AgentObjective] = []
+    audit = AuditLog()
+
+    result = process_webhook(
+        factory,
+        row_id,
+        connections=connections,
+        audit=audit,
+        payload=_payload(),
+        enqueue_run=enqueued.append,
+    )
+
+    reason = result["dispatch_reason"] or ""
+    assert result["dispatch_action"] == "skipped"
+    assert reason.startswith("spend_cap_reached") and str(cap_id) in reason
+    assert enqueued == [] and _runs(factory) == []
+    assert _delivery(factory, row_id).error == f"dispatch_skipped: {reason}"
+    actions = {entry.action: entry for entry in audit.store.all()}
+    assert actions["agent_run_refused"].metadata["budget_id"] == str(cap_id)
+    assert actions["pm_dispatch_skipped"].status == reason
