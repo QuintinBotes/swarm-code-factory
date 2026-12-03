@@ -1,0 +1,21 @@
+{
+  "action": "update",
+  "type": "Issue",
+  "actor": {"id": "2e4f5a10-7b3c-4d2e-9f10-1a2b3c4d5e6f", "type": "user", "name": "Mia Krystof"},
+  "createdAt": "2026-01-02T10:00:00.000Z",
+  "url": "https://linear.app/acme/issue/ENG-1/make-widgets-accessible",
+  "webhookTimestamp": 1767348000000,
+  "webhookId": "wh-1",
+  "organizationId": "org-1",
+  "data": {
+    "id": "uuid-1",
+    "identifier": "ENG-1",
+    "title": "Make widgets accessible",
+    "labelIds": ["lbl-bug", "lbl-run"],
+    "labels": [
+      {"id": "lbl-bug", "color": "#eb5757", "name": "bug"},
+      {"id": "lbl-run", "color": "#5e6ad2", "name": "forge:run"}
+    ]
+  },
+  "updatedFrom": {"updatedAt": "2026-01-02T09:59:00.000Z", "labelIds": ["lbl-bug"]}
+}

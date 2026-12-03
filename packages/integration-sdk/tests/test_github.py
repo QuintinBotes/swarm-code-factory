@@ -261,6 +261,27 @@ def test_context_manager_closes() -> None:
         assert client.health().healthy is True
 
 
+def test_commit_sha_asks_the_host_for_the_commit_a_ref_names() -> None:
+    rec = RequestRecorder()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rec.record(request)
+        return httpx.Response(200, json={"sha": "a" * 40})
+
+    assert _client(handler).commit_sha("github.com/acme/widgets", "feature/x") == "a" * 40
+    assert rec.requests[0].method == "GET"
+    assert rec.requests[0].url.path == "/repos/acme/widgets/commits/feature/x"
+
+
+@pytest.mark.parametrize("ref", ["", "../../user", "-x", "/etc"])
+def test_commit_sha_refuses_what_is_not_a_ref(ref: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - never called
+        raise AssertionError("no request for a non-ref")
+
+    with pytest.raises(GitHubError, match="not a ref"):
+        _client(handler).commit_sha("acme/widgets", ref)
+
+
 # --------------------------------------------------------------------------- #
 # check_runs_for_ref (#280)                                                    #
 # --------------------------------------------------------------------------- #
@@ -292,3 +313,123 @@ def test_check_runs_for_ref_reads_every_page_of_a_commits_check_runs() -> None:
     first = rec.requests[0]
     assert first.method == "GET"
     assert first.url.path == "/repos/acme/widgets/commits/abc123/check-runs"
+
+
+# --------------------------------------------------------------------------- #
+# get_pull_request + merge_rules (#388)                                        #
+# --------------------------------------------------------------------------- #
+
+
+def test_get_pull_request_returns_the_raw_pull_request() -> None:
+    body = {"number": 7, "draft": True, "mergeable_state": "blocked", "head": {"sha": "abc"}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/repos/org/api/pulls/7"
+        return httpx.Response(200, json=body)
+
+    client = _client(handler)
+    assert client.get_pull_request("org/api", 7) == body
+    assert client.pr_head_commit("org/api", 7) == "abc"
+
+
+def test_merge_rules_join_rulesets_and_classic_protection() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/org/api/rules/branches/main":
+            return httpx.Response(
+                200,
+                json=[
+                    {"type": "pull_request", "parameters": {"required_approving_review_count": 1}},
+                    {
+                        "type": "required_status_checks",
+                        "parameters": {"required_status_checks": [{"context": "ci"}]},
+                    },
+                    {"type": "deletion"},
+                ],
+            )
+        assert request.url.path == "/repos/org/api/branches/main/protection"
+        return httpx.Response(
+            200,
+            json={
+                "required_status_checks": {"contexts": ["lint"], "checks": [{"context": "ci"}]},
+                "required_pull_request_reviews": {"required_approving_review_count": 2},
+            },
+        )
+
+    assert _client(handler).merge_rules("org/api", "main") == (["ci", "lint"], 2)
+
+
+@pytest.mark.parametrize("classic_status", [403, 404])
+def test_unreadable_classic_protection_demands_nothing(classic_status: int) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/rules/branches/main"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(classic_status, json={"message": "nope"})
+
+    assert _client(handler).merge_rules("org/api", "main") == ([], 0)
+
+
+def test_merge_rules_raise_when_classic_protection_errors() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/rules/branches/main"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(500, json={"message": "boom"})
+
+    with pytest.raises(GitHubError):
+        _client(handler).merge_rules("org/api", "main")
+
+
+# --------------------------------------------------------------------------- #
+# review comments, permission and replies (#387)                               #
+# --------------------------------------------------------------------------- #
+
+
+def test_list_comments_for_review_reads_one_reviews_inline_comments() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/repos/org/api/pulls/7/reviews/9/comments"
+        return httpx.Response(
+            200,
+            json=[
+                {"id": 1, "path": "a.py", "line": 3, "body": "x", "user": {"login": "rev"}},
+                {"id": 2, "path": "b.py", "line": None, "original_line": 5, "body": "y"},
+            ],
+        )
+
+    comments = _client(handler).list_comments_for_review("org/api", 7, 9)
+    assert [(c.path, c.line, c.body, c.user) for c in comments] == [
+        ("a.py", 3, "x", "rev"),
+        ("b.py", 5, "y", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (200, {"permission": "write", "role_name": "maintain"}, "write"),
+        (200, {"permission": "read"}, "read"),
+        (404, {"message": "Not Found"}, "none"),
+    ],
+)
+def test_collaborator_permission(status: int, body: dict[str, str], expected: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/repos/org/api/collaborators/rev/permission"
+        return httpx.Response(status, json=body)
+
+    assert _client(handler).collaborator_permission("org/api", "rev") == expected
+
+
+def test_collaborator_permission_raises_when_github_fails() -> None:
+    client = _client(lambda _r: httpx.Response(502, json={"message": "bad gateway"}))
+    with pytest.raises(GitHubError):
+        client.collaborator_permission("org/api", "rev")
+
+
+def test_create_issue_comment_posts_the_body() -> None:
+    rec = RequestRecorder()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rec.record(request)
+        return httpx.Response(201, json={"id": 1})
+
+    _client(handler).create_issue_comment("org/api", 7, "done")
+    assert rec.last.url.path == "/repos/org/api/issues/7/comments"
+    assert json.loads(rec.last.content) == {"body": "done"}

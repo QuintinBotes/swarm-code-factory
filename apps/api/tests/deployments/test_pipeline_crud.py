@@ -5,10 +5,12 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 
-from conftest import configure_pipeline, pipeline_body
+from conftest import APPROVER_ID, OTHER_WS_ID, configure_pipeline, pipeline_body
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import UserRole
+from scf_db.models import User
 
 
 def test_upsert_persists_ordered_and_restricted(
@@ -71,3 +73,29 @@ def test_get_pipeline_roundtrip(
     resp = admin.get(f"/projects/{project_id}/pipeline")
     assert resp.status_code == 200
     assert resp.json()["repo_id"] == "github.com/org/api"
+
+
+def test_upsert_refuses_another_workspaces_approver_as_none(
+    client_factory: Callable[..., TestClient],
+    project_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """An approver of another workspace answers as one that names nothing (#342)."""
+    other = uuid.uuid4()
+    with session_factory() as s:
+        s.add(
+            User(id=other, workspace_id=OTHER_WS_ID, email="o@other.test", name="O", role="member")
+        )
+        s.commit()
+    admin = client_factory(UserRole.ADMIN)
+
+    def upsert(field: str, ident: uuid.UUID) -> tuple[int, str]:
+        body = pipeline_body()
+        body["environments"][1]["gate_config"][field] = [str(ident)]
+        resp = admin.put(f"/projects/{project_id}/pipeline", json=body)
+        return resp.status_code, resp.text.replace(str(ident), "<id>")
+
+    for field in ("approver_user_ids", "approver_team_ids"):
+        assert upsert(field, other) == upsert(field, uuid.uuid4())
+        assert upsert(field, other)[0] == 404
+    assert upsert("approver_user_ids", APPROVER_ID)[0] == 200

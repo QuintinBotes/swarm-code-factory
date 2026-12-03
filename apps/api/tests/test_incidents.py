@@ -6,14 +6,20 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import StaticPool, create_engine
+from sqlalchemy.orm import Session
 
+from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.incidents import IncidentServiceRegistry, get_incident_registry
 from scf_api.settings import Settings, get_settings
 from scf_contracts import UserRole
 from scf_contracts.incident import AlertProvider
+from scf_db.base import Base
+from scf_db.models import Project, Workspace
 from scf_integrations.alerts import get_alert_adapter
 
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -32,6 +38,20 @@ def make_test_principal(
         auth_method="test",
         scopes=["*"],
     )
+
+
+def _with_project(app: FastAPI, workspace_id: uuid.UUID = TEST_WORKSPACE_ID) -> None:
+    """A database holding PROJECT_ID in the workspace: an incident names its own (#338)."""
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(Workspace(id=workspace_id, name="W", slug=f"w-{workspace_id.hex[:8]}"))
+        session.flush()
+        session.add(Project(id=PROJECT_ID, workspace_id=workspace_id, name="P", key="P"))
+        session.commit()
+    app.dependency_overrides[get_db] = lambda: Session(engine)
 
 
 WEBHOOK_SECRETS = {
@@ -56,6 +76,7 @@ def _build(
     app = create_app()
     app.dependency_overrides[get_current_principal] = lambda: make_test_principal(role=role)
     app.dependency_overrides[get_incident_registry] = lambda: registry
+    _with_project(app)
     if with_secrets:
         app.dependency_overrides[get_settings] = lambda: Settings(**WEBHOOK_SECRETS)
     return TestClient(app)
@@ -194,6 +215,7 @@ def test_cross_workspace_404(registry: IncidentServiceRegistry) -> None:
     app_a = create_app()
     app_a.dependency_overrides[get_current_principal] = lambda: ws_a
     app_a.dependency_overrides[get_incident_registry] = lambda: registry
+    _with_project(app_a, ws_a.workspace_id)
     client_a = TestClient(app_a)
     inc = _declare(client_a)
 
@@ -230,7 +252,8 @@ def test_webhook_bad_signature_401(client: TestClient) -> None:
     assert resp.status_code == 401
 
 
-def test_webhook_missing_secret_501(registry: IncidentServiceRegistry) -> None:
+def test_webhook_without_any_secret_401(registry: IncidentServiceRegistry) -> None:
+    # #321: no secret answers as a wrong one does, so the answer tells nothing of the workspace.
     no_secret = _build(registry, with_secrets=False)
     body = b'{"id":"1","title":"x","priority":"P1","aggreg_key":"k"}'
     resp = no_secret.post(
@@ -238,7 +261,7 @@ def test_webhook_missing_secret_501(registry: IncidentServiceRegistry) -> None:
         content=body,
         headers=_signed(AlertProvider.DATADOG, body, "dd-secret"),
     )
-    assert resp.status_code == 501
+    assert resp.status_code == 401
 
 
 def test_webhook_unknown_provider_404(client: TestClient) -> None:

@@ -236,10 +236,13 @@ async def test_the_run_records_the_pull_request_it_opened(
     with factory() as s:
         run = s.get(WorkflowRun, run_id)
         assert run is not None
-        assert run.context["pull_request"] == {
+        recorded = run.context["pull_request"]
+        assert {k: recorded[k] for k in ("number", "url")} == {
             "number": 1,
             "url": "https://github.com/acme/app/pull/1",
         }
+        # The branch and head a revision continues from (#387).
+        assert recorded["branch"] and recorded["head"]
 
 
 async def test_the_lookup_asks_for_the_run_branch_before_creating(
@@ -293,9 +296,13 @@ async def test_without_github_app_credentials_the_activity_refuses(
 
 @pytest.fixture
 def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    from scf_api.settings import get_settings
+    from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
 
     monkeypatch.setenv("FORGE_ENVIRONMENT", "production")
+    # Production refuses in-memory stores at load (#366); these tests only read the environment.
+    for name in DURABLE_STORE_BACKENDS:
+        monkeypatch.setenv(f"FORGE_{name.upper()}", "db")
+    monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -432,8 +439,73 @@ async def test_the_pull_request_names_its_signed_attestation(
     ] == [(f"{REPO}@refs/heads/{BRANCH}", HEAD)]
     verification = statement.predicate["verification"]
     assert verification["checks_verdict"] == "passed"
-    assert verification["checks"] == [{"id": "tests", "outcome": "passed"}]
+    [check] = verification["checks"]
+    assert (check["id"], check["outcome"], check["source"], check["commit"]) == (
+        "tests",
+        "passed",
+        "gate",
+        HEAD,
+    )
     assert verification["reviewer"] == {"verdict": "approve", "model": "gpt-6-astra"}
-    # Stages that did not run are named, never omitted and never a pass.
-    assert verification["ci"] == "not_run"
+    # Signed before CI is read (#394): CI is pending, never not_run.
+    assert (verification["phase"], verification["ci"]) == ("pr", "pending")
     assert verification["red_team"] == {"verdict": "not_run", "model": None}
+
+
+async def test_a_provider_with_no_code_host_fails_closed_and_names_it(
+    factory: sessionmaker[Session], remotes: Path, vault: Any
+) -> None:
+    """#375 criterion 2: the connection's provider picks the code host; none refuses."""
+    from scf_contracts.enums import APIKeyKind
+    from scf_db.models.enums import RepoProvider
+
+    vault.put_secret(
+        workspace_id=WS, name="bitbucket-token", secret="t", kind=APIKeyKind.INTEGRATION_TOKEN
+    )
+    run_id = _seed(factory)
+    with factory() as s:
+        connection = s.query(RepositoryConnection).one()
+        connection.provider = RepoProvider.BITBUCKET
+        s.commit()
+    github = FakeGitHub()
+    service = open_pr_service(factory, transport=httpx.MockTransport(github.handler))
+
+    with pytest.raises(ApplicationError) as caught:
+        await ActivityEnvironment().run(
+            WorkflowActivities(open_pr_fn=service).open_pr_with_spec_traceability, _input(run_id)
+        )
+
+    assert caught.value.type == "CodeHostUnsupported" and caught.value.non_retryable
+    assert "'bitbucket'" in str(caught.value)
+    assert github.mints == [] and github.created == []
+
+
+@pytest.mark.parametrize(
+    ("e2e", "says"),
+    [
+        ("not_required", "End-to-end check: `not_required`."),
+        ("none_declared", "End-to-end check: `none_declared`."),
+        ("ran", "End-to-end check: `e2e` ran on this commit and passed."),
+    ],
+)
+async def test_the_pull_request_says_whether_the_end_to_end_check_ran(
+    factory: sessionmaker[Session], remotes: Path, pem: str, e2e: str, says: str
+) -> None:
+    """#404 criterion 3: the body names a skipped end-to-end check, never as a pass."""
+    run_id = _seed(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        earlier = {"attempt": 0, "head_commit": HEAD, "checks": [], "e2e": "ran"}
+        last = {"attempt": 1, "head_commit": HEAD, "checks": [], "e2e": e2e}
+        run.context = {**run.context, "checks": [last, earlier]}
+        s.commit()
+    github = FakeGitHub()
+
+    await ActivityEnvironment().run(
+        _activities(factory, remotes, pem, github).open_pr_with_spec_traceability, _input(run_id)
+    )
+
+    body = str(github.created[0]["body"])
+    assert says in body
+    assert ("no journey run verified user-facing behaviour" in body) is (e2e != "ran")

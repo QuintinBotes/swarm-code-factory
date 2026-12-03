@@ -58,6 +58,8 @@ from scf_api.settings import get_settings as get_app_settings
 from scf_contracts.audit import AuditEvent
 from scf_contracts.orchestration_config import AgentRole, EffectiveRoleConfig
 from scf_db.ao_settings import SqlAoSettingsStore
+from scf_db.base import in_workspace
+from scf_db.models import Project
 from scf_db.models.benchmark import BenchmarkSuite, SelfEvalBaseline
 from scf_db.role_config import SqlRoleConfigStore
 from scf_eval.sweval import SelfEvalGate, SelfEvalRegressionError
@@ -191,6 +193,16 @@ def list_role_config(
     return RoleConfigListResponse(items=items)
 
 
+def _require_own_project(
+    session: Session, principal: Principal, project_id: uuid.UUID | None
+) -> None:
+    """A project override names the caller's project: another workspace's is refused as none."""
+    if project_id is not None and not in_workspace(
+        session, Project, project_id, principal.workspace_id
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
+
+
 @router.put(
     "/role-config/{role}",
     summary="Pin a workspace- or project-scoped override for one role (admin).",
@@ -204,6 +216,7 @@ async def upsert_role_config(
     project_id: Annotated[uuid.UUID | None, Query()] = None,
     force: Annotated[bool, Query()] = False,
 ) -> RoleConfigOut:
+    _require_own_project(session, principal, project_id)
     await _enforce_self_eval(
         gate,
         session,
@@ -239,6 +252,7 @@ def delete_role_config(
     session: DbSession,
     project_id: Annotated[uuid.UUID | None, Query()] = None,
 ) -> RoleConfigOut:
+    _require_own_project(session, principal, project_id)
     service = _service(session)
     effective = service.delete_role_config(principal.workspace_id, role, project_id=project_id)
     session.commit()

@@ -40,7 +40,7 @@ from scf_api.services.agent_dispatch import TaskNotFound
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
 from scf_contracts.enums import Direction
-from scf_contracts.pm import ExternalTask, StatusCategory
+from scf_contracts.pm import ExternalTask, StatusCategory, WebhookEvent
 from scf_contracts.pm import PMProvider as ContractsProvider
 from scf_db.base import Base
 from scf_db.models import AgentRun, Project, RepositoryConnection, Task, Workspace
@@ -48,6 +48,9 @@ from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus, PMSyncDire
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.pm import PMConnection, PMWebhookDelivery
+from scf_integrations.pm.gitlab.webhooks import parse_gitlab
+from scf_integrations.pm.jira.webhooks import parse_jira
+from scf_integrations.pm.linear.webhooks import parse_linear
 from scf_worker.agent_runner import _maybe_tracker_writeback
 from scf_worker.celery_app import celery_app
 from scf_worker.run_record import EXECUTOR_KEY
@@ -187,6 +190,7 @@ def _seed_connection(
     dispatch: dict | None = None,
     connect_repo: bool = True,
     external_project_key: str = "acme/widgets",
+    provider: DbPMProvider = DbPMProvider.GITHUB_ISSUES,
 ) -> uuid.UUID:
     with factory() as session:
         if connect_repo:
@@ -197,8 +201,8 @@ def _seed_connection(
             )
         conn = PMConnection(
             workspace_id=WS_ID,
-            provider=DbPMProvider.GITHUB_ISSUES,
-            name="GitHub Issues",
+            provider=provider,
+            name=provider.value,
             project_id=project_id,
             external_project_key=external_project_key,
             external_project_id="10",
@@ -217,10 +221,11 @@ def _seed_delivery(
     delivery_id: str = "gh-1",
     external_id: str | None = "42",
     payload_hash: str = "deadbeef",
+    provider: DbPMProvider = DbPMProvider.GITHUB_ISSUES,
 ) -> uuid.UUID:
     with factory() as session:
         row = PMWebhookDelivery(
-            provider=DbPMProvider.GITHUB_ISSUES,
+            provider=provider,
             connection_id=connection_id,
             delivery_id=delivery_id,
             event_type="issue.updated",
@@ -704,7 +709,7 @@ def test_agent_runner_writeback_hook_is_inert_without_tracker(
     )
 
 
-def test_non_github_connection_dispatch_is_not_applicable(
+def test_tracker_without_label_trigger_dispatch_is_not_applicable(
     factory: sessionmaker[Session],
     connections: PMConnectionService,
     project_id: uuid.UUID,
@@ -713,8 +718,9 @@ def test_non_github_connection_dispatch_is_not_applicable(
     with factory() as session:
         conn = PMConnection(
             workspace_id=WS_ID,
-            provider=DbPMProvider.LINEAR,
-            name="Linear",
+            # #378: Jira, Linear and GitLab trigger now; Asana still does not.
+            provider=DbPMProvider.ASANA,
+            name="Asana",
             project_id=project_id,
             external_project_key="ENG",
             external_project_id="ENG",
@@ -1375,9 +1381,13 @@ def test_a_governed_run_without_a_tracker_writes_nothing_back(
 
 @pytest.fixture
 def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    from scf_api.settings import get_settings
+    from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
 
     monkeypatch.setenv("FORGE_ENVIRONMENT", "production")
+    # Production refuses in-memory stores at load (#366); these tests only read the environment.
+    for name in DURABLE_STORE_BACKENDS:
+        monkeypatch.setenv(f"FORGE_{name.upper()}", "db")
+    monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -1456,4 +1466,212 @@ def test_a_board_task_gone_before_the_run_is_created_is_skipped(
     )
 
     assert (result["dispatch_action"], result["dispatch_reason"]) == ("skipped", "no_board_task")
+    assert _runs(factory) == []
+
+
+# --------------------------------------------------------------------------- #
+# Jira, Linear and GitLab label triggers (#378)                               #
+# --------------------------------------------------------------------------- #
+
+JIRA_ACCOUNT = "acct-mia-0001"
+LINEAR_USER = "2e4f5a10-7b3c-4d2e-9f10-1a2b3c4d5e6f"
+
+
+def _tracker_event(provider: DbPMProvider) -> WebhookEvent:
+    """The real parser's output for a documented label-added delivery on item 1."""
+    if provider == DbPMProvider.JIRA:
+        # The label is added in the same update as a status change (#378 AC6).
+        return parse_jira(
+            {
+                "webhookEvent": "jira:issue_updated",
+                "user": {"accountId": JIRA_ACCOUNT, "displayName": "Mia Krystof"},
+                "issue": {"id": "1", "key": "ENG-1"},
+                "changelog": {
+                    "items": [
+                        {"field": "status", "fromString": "To Do", "toString": "In Progress"},
+                        {"field": "labels", "fromString": "bug", "toString": "bug forge:run"},
+                    ]
+                },
+            },
+            delivery_id="jira-1",
+            signature_valid=True,
+        )
+    if provider == DbPMProvider.LINEAR:
+        return parse_linear(
+            {
+                "action": "update",
+                "type": "Issue",
+                "actor": {"id": LINEAR_USER, "type": "user", "name": "Mia Krystof"},
+                "data": {
+                    "id": "1",
+                    "identifier": "ENG-1",
+                    "title": "PAYLOAD TITLE",
+                    "labelIds": ["l-run"],
+                    "labels": [{"id": "l-run", "name": "forge:run"}],
+                },
+                "updatedFrom": {"labelIds": []},
+            },
+            delivery_id="linear-1",
+            signature_valid=True,
+        )
+    return parse_gitlab(
+        {
+            "object_kind": "issue",
+            "user": {"id": 4242, "username": "mia", "name": "Mia Krystof"},
+            "object_attributes": {"iid": 1, "action": "update", "title": "PAYLOAD TITLE"},
+            "changes": {"labels": {"previous": [], "current": [{"title": "forge:run"}]}},
+        },
+        delivery_id="gitlab-1",
+        signature_valid=True,
+    )
+
+
+TRACKERS = [
+    (DbPMProvider.JIRA, JIRA_ACCOUNT),
+    (DbPMProvider.LINEAR, LINEAR_USER),
+    (DbPMProvider.GITLAB, "4242"),
+]
+
+
+def _tracker_connection(
+    factory: sessionmaker[Session], project_id: uuid.UUID, provider: DbPMProvider, sender: str
+) -> uuid.UUID:
+    return _seed_connection(
+        factory,
+        project_id,
+        provider=provider,
+        external_project_key="ENG",
+        dispatch=_dispatch_config(allowed_senders=[sender]),
+    )
+
+
+def _tracker_delivery(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    connection_id: uuid.UUID,
+    provider: DbPMProvider,
+    enqueued: list[AgentObjective],
+    *,
+    delivery_id: str = "d-1",
+    payload_hash: str = "hash-1",
+) -> dict:
+    event = _tracker_event(provider)
+    row_id = _seed_delivery(
+        factory,
+        connection_id,
+        provider=provider,
+        delivery_id=delivery_id,
+        external_id=event.external_id,
+        payload_hash=payload_hash,
+    )
+    return process_webhook(
+        factory, row_id, connections=connections, payload=event.payload, enqueue_run=enqueued.append
+    )
+
+
+@pytest.mark.parametrize(("provider", "sender"), TRACKERS)
+def test_a_tracker_label_starts_one_run_from_the_refetched_item(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    provider: DbPMProvider,
+    sender: str,
+) -> None:
+    """#378 AC3 + AC6: allowed sender, configured label, routable item: one run."""
+    connection_id = _tracker_connection(factory, project_id, provider, sender)
+    enqueued: list[AgentObjective] = []
+
+    result = _tracker_delivery(factory, connections, connection_id, provider, enqueued)
+
+    assert (result["dispatch_action"], result["dispatch_reason"]) == ("dispatched", None)
+    assert len(enqueued) == 1 and len(_runs(factory)) == 1
+    assert fake_adapter.fetch_calls[-1] == "1"  # re-fetched through the adapter
+    assert enqueued[0].objective == "Make widgets accessible"  # not the payload's title
+    assert enqueued[0].repo_targets[0].repo == "acme/widgets"
+    assert enqueued[0].context["tracker"]["sender_login"] == sender
+
+
+@pytest.mark.parametrize(("provider", "sender"), TRACKERS)
+def test_a_tracker_delivery_twice_or_for_an_active_item_starts_one_run(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    provider: DbPMProvider,
+    sender: str,
+) -> None:
+    """#378 AC4: the same signed body again, then a new delivery for the same item."""
+    connection_id = _tracker_connection(factory, project_id, provider, sender)
+    enqueued: list[AgentObjective] = []
+
+    first = _tracker_delivery(factory, connections, connection_id, provider, enqueued)
+    again = _tracker_delivery(
+        factory, connections, connection_id, provider, enqueued, delivery_id="d-2"
+    )
+    other = _tracker_delivery(
+        factory,
+        connections,
+        connection_id,
+        provider,
+        enqueued,
+        delivery_id="d-3",
+        payload_hash="hash-3",
+    )
+
+    assert first["dispatch_action"] == "dispatched"
+    assert (again["dispatch_action"], again["dispatch_reason"]) == (
+        "skipped",
+        "already_dispatched",
+    )
+    assert (other["dispatch_action"], other["dispatch_reason"]) == ("skipped", "issue_run_active")
+    assert len(enqueued) == 1 and len(_runs(factory)) == 1
+
+
+@pytest.mark.parametrize(
+    ("provider", "listed"),
+    [
+        (DbPMProvider.JIRA, "Mia Krystof"),
+        (DbPMProvider.LINEAR, "Mia Krystof"),
+        (DbPMProvider.GITLAB, "mia"),  # the username, not the stable id
+    ],
+)
+def test_a_tracker_sender_is_matched_on_the_stable_id_only(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    provider: DbPMProvider,
+    listed: str,
+) -> None:
+    """#378 AC5 in the worker: a display name or username in the list never matches."""
+    connection_id = _tracker_connection(factory, project_id, provider, listed)
+    enqueued: list[AgentObjective] = []
+    result = _tracker_delivery(factory, connections, connection_id, provider, enqueued)
+    assert (result["dispatch_action"], result["dispatch_reason"]) == (
+        "skipped",
+        "sender_not_allowed",
+    )
+    assert enqueued == []
+
+
+def test_a_tracker_update_that_adds_no_label_is_not_a_trigger(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+) -> None:
+    connection_id = _tracker_connection(factory, project_id, DbPMProvider.GITLAB, "4242")
+    connection = connections.get_connection_any_workspace(connection_id)
+    assert connection is not None
+    row_id = _seed_delivery(factory, connection_id, provider=DbPMProvider.GITLAB, external_id="1")
+    outcome = maybe_dispatch(
+        factory,
+        connection=connection,
+        delivery=_delivery(factory, row_id),
+        payload={**_tracker_event(DbPMProvider.GITLAB).payload, "trigger": None},
+        connections=connections,
+        enqueue_run=[].append,  # type: ignore[arg-type]
+    )
+    assert outcome.action == "not_applicable"
     assert _runs(factory) == []

@@ -25,6 +25,17 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+# Tests create throwaway git repositories and commit in them. A developer's
+# global ``core.hooksPath`` (secret scanners, commit-message checks) would run
+# on those commits, slowing or failing tests that never asked for hooks; git's
+# environment config outranks global config, so this pins hooks off for every
+# git subprocess the suite starts. GIT_CONFIG_PARAMETERS is how ``git -c`` reaches
+# child gits; the GIT_CONFIG_COUNT slots stay free for code under test (#438).
+_hooks_off = f"'core.hooksPath={os.devnull}'"
+os.environ["GIT_CONFIG_PARAMETERS"] = " ".join(
+    filter(None, [os.environ.get("GIT_CONFIG_PARAMETERS"), _hooks_off])
+)
+
 # HARD-13: the auth service fails closed without a master key (no silent
 # ephemeral fallback in any environment). Provide a stable, obviously-fake test
 # key process-wide so the default ``AuthService()`` constructs deterministically

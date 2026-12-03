@@ -11,21 +11,36 @@ __all__ = [
     "HELD_OUT_CHECK",
     "HELD_OUT_KEY",
     "INDEPENDENT_REVIEW_CHECK",
+    "MERGE_GUARD_KEY",
     "PULL_REQUEST_KEY",
+    "RED_TEAM_CHECK",
     "REVIEWS_KEY",
+    "TESTS_MODIFIED_KEY",
+    "TEST_INTEGRITY_KEY",
 ]
 
 #: Each check attempt's evidence: command ids, outcomes and the head commit (#172).
 CHECKS_KEY = "checks"
+#: The merge guard's last read of CI and the spec on the head commit (#280): the one
+#: place the CI verdict is kept, for the guard and the attestation alike (#394).
+MERGE_GUARD_KEY = "merge_guard"
 #: The pull request the run opened, ``{"number", "url"}``; its issue is told of it (#278).
 PULL_REQUEST_KEY = "pull_request"
 #: Each independent review's verdict, findings and model ids (#173).
 REVIEWS_KEY = "reviews"
 #: The check id the independent review is reported under (#173).
 INDEPENDENT_REVIEW_CHECK = "independent_review"
+#: The check id the red-team verdict is reported under, beside the declared checks.
+RED_TEAM_CHECK = "red_team"
 #: The check id the held-out scenarios are reported under, as one check (#286).
 HELD_OUT_CHECK = "held_out_scenarios"
 #: On the run, why the verifier drafted nothing (#258); on a check attempt, the
 #: held-out verdict and counts ``{"verdict", "defined", "passed", "failed"}`` (#286).
 #: Never scenario ids or titles.
 HELD_OUT_KEY = "held_out"
+#: On a check attempt, the ``test_integrity`` gate's verdict and its count of each
+#: kind of finding (#390): ``{"verdict", "deleted_test_file", "removed_test", ...}``.
+TEST_INTEGRITY_KEY = "test_integrity"
+#: On a check attempt, the test files the change modifies without weakening them
+#: (#390): the independent reviewer reads their diffs first.
+TESTS_MODIFIED_KEY = "tests_modified"
