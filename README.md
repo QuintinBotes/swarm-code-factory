@@ -228,6 +228,9 @@ Full docs index: **[`docs/`](./docs/README.md)**.
 - [Infrastructure as Code](./docs/self-hosting/iac.md) — OpenTofu apply runbook
   for Hetzner + Cloudflare + Fly.io (dev/staging/prod).
 - [Platform specification](./docs/SCF_SPEC.md) — the full SCF spec.
+- [Software Factory Specification v0.1](./docs/software-factory-spec/v0.1/spec.md) —
+  the open "work item in, attested change out" contract, its levels and evidence format
+  (draft for comment).
 - [Security policy](./SECURITY.md) and the
   [threat model](./docs/security/threat-model.md).
 - [Examples](./examples/README.md) — copy-paste, schema-validated configuration.
