@@ -88,6 +88,8 @@ class StationParams:
     #: The task's ``key``, ``title``, ``description`` and (one target only) ``repo``.
     task: dict[str, str] = field(default_factory=dict)
     trigger: dict[str, Any] = field(default_factory=dict)
+    #: Set only by a continue-as-new during a human station's wait (#347).
+    carry: StationCarry | None = None
 
 
 @dataclass
@@ -205,6 +207,26 @@ class StationVisitRecord:
     #: ``None`` while running or when the model is unpriced.
     cost_usd: float | None = None
     priced: bool = False
+
+
+@dataclass
+class StationCarry:
+    """A line run's state carried into its next execution by continue-as-new (#347).
+
+    The run continues only while a human station waits, so it always carries that
+    visit and its open gate; the new execution resumes the wait without reopening it.
+    """
+
+    state: str
+    seq: int
+    tokens: int
+    waiting: StationVisitRecord
+    gate: StationGateInput
+    visits: dict[str, int] = field(default_factory=dict)
+    limits: dict[str, int] = field(default_factory=dict)
+    outputs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    flags: dict[str, bool] = field(default_factory=dict)
+    input: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -389,6 +411,7 @@ __all__ = [
     "RunChecksInput",
     "ServiceStationInput",
     "ServiceStationResult",
+    "StationCarry",
     "StationGateInput",
     "StationGateResult",
     "StationParams",

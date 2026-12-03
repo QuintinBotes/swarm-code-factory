@@ -12,7 +12,9 @@ cleans up and ends the run as ``cancelled``.
 A human station opens its visit's approval request and waits; its outcome and the
 transition's actor are only what ``forge.read_station_gate`` reads from Postgres. The
 ``station_gate_changed`` Signal only wakes the wait, which also wakes itself every 15
-minutes and at the gate's deadline (ADR-0020).
+minutes and at the gate's deadline (ADR-0020). Before a long wait's history nears
+Temporal's limit, the run continues as new carrying its state, the waiting visit and
+its open gate (#347).
 
 The params carry the revision's text, so replay never reads the database.
 """
@@ -20,6 +22,7 @@ The params carry the revision's text, so replay never reads the database.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 from contextlib import suppress
 from datetime import timedelta
@@ -57,6 +60,7 @@ with workflow.unsafe.imports_passed_through():
         RunAgentInput,
         ServiceStationInput,
         ServiceStationResult,
+        StationCarry,
         StationGateInput,
         StationGateResult,
         StationParams,
@@ -88,6 +92,11 @@ _GATE_TIMEOUT = timedelta(seconds=60)
 _GATE_WAKE = timedelta(minutes=15)
 #: Runs recorded before human stations ran failed at them; they replay that way.
 HUMAN_STATIONS_PATCH = "human-stations"
+#: A waiting run continues as new when Temporal suggests it or its history reaches
+#: this many events, under the server's 10,240-event warning (#347). Changing it
+#: changes where recorded runs continued, so a change needs its own patch.
+HISTORY_LIMIT = 10_000
+CONTINUE_AS_NEW_PATCH = "continue-as-new"
 
 
 class _Cancelled(Exception):
@@ -135,6 +144,8 @@ class StationWorkflow:
         self._cancel_reason = "cancelled"
         self._cancel_actor = "system"
         self._gate_hint = False
+        #: The waiting human station's open gate (its read input), while it waits.
+        self._gate: StationGateInput | None = None
 
     @workflow.run
     async def run(self, params: StationParams) -> str:
@@ -147,7 +158,13 @@ class StationWorkflow:
             raise ApplicationError(reason, type="LineInvalid", non_retryable=True) from exc
         terminals = line.all_terminals
         evaluator = TransitionEvaluator(line, state_cast=str)
-        self._state = line.initial
+        if (carry := params.carry) is not None:  # continued as new while a station waited
+            self._state, self._seq, self._tokens = carry.state, carry.seq, carry.tokens
+            self._visits, self._limits = carry.visits, carry.limits
+            self._outputs, self._flags, self._input = carry.outputs, carry.flags, carry.input
+            self._running, self._gate = carry.waiting, carry.gate
+        else:
+            self._state = line.initial
         try:
             while self._state not in terminals:
                 self._check_cancel()
@@ -171,20 +188,27 @@ class StationWorkflow:
         assert self._params is not None
         state = self._state
         station = line.stations[state]
-        visit = self._visits.get(state, 0) + 1
-        self._visits[state] = visit
-        rec = StationVisitRecord(
-            workflow_run_id=self._params.workflow_run_id,
-            workspace_id=self._params.workspace_id,
-            definition_revision_id=self._params.definition_revision_id,
-            state=state,
-            visit=visit,
-            kind=station.kind,
-            status="running",
-            service_name=station.service if isinstance(station, ServiceStation) else None,
-        )
+        # A visit carried over continue-as-new is still waiting at its human station.
+        rec = self._running
+        if rec is None:
+            visit = self._visits.get(state, 0) + 1
+            self._visits[state] = visit
+            rec = StationVisitRecord(
+                workflow_run_id=self._params.workflow_run_id,
+                workspace_id=self._params.workspace_id,
+                definition_revision_id=self._params.definition_revision_id,
+                state=state,
+                visit=visit,
+                kind=station.kind,
+                status="running",
+                service_name=station.service if isinstance(station, ServiceStation) else None,
+            )
         actor = "system"
-        if visit > self._limits.get(state, station.max_visits):
+        if self._gate is not None:
+            assert isinstance(station, HumanStation)
+            actor = await self._run_human(station, rec)
+            self._running = None
+        elif rec.visit > self._limits.get(state, station.max_visits):
             rec.outcome = VISIT_LIMIT
         elif isinstance(station, AgentStation) and self._budget_left(line) <= 0:
             rec.outcome = rec.error_code = BUDGET_EXHAUSTED
@@ -220,7 +244,7 @@ class StationWorkflow:
         rec.status = "parked" if park else ("failed" if outcome in failure else "succeeded")
         await self._persist_station(rec)
 
-        payload: dict[str, Any] = {"visit": visit}
+        payload: dict[str, Any] = {"visit": rec.visit}
         if park:
             payload["parked"] = outcome
             await self._transition(state, outcome, "escalated", payload)
@@ -361,37 +385,39 @@ class StationWorkflow:
         """Open the visit's gate and wait for it; returns the transition's actor.
 
         Every wake reads the gate; past the deadline the read expires it if it is still
-        pending, so the loop always ends in a decision or ``expired``.
+        pending, so the loop always ends in a decision or ``expired``. A gate carried
+        over continue-as-new is already open: the wait resumes without reopening it.
         """
         assert self._params is not None
-        deadline = workflow.now() + timedelta(seconds=station.sla_seconds)
         refs = self._refs()
-        inp = StationGateInput(
+        inp = self._gate or StationGateInput(
             workflow_run_id=self._params.workflow_run_id,
             workspace_id=self._params.workspace_id,
             state=rec.state,
             visit=rec.visit,
             gate=station.gate.value,
-            expires_at=deadline,
+            expires_at=workflow.now() + timedelta(seconds=station.sla_seconds),
             required_approvals=station.required_approvals,
             summary=PLACEHOLDER_RE.sub(lambda m: str(refs.get(m[1], "")), station.summary or ""),
         )
         try:
-            # Cancellable: a pr gate reads the repository's policy, which can stall.
-            gate: StationGateResult = await self._cancellable(
-                workflow.start_activity(
-                    "forge.open_station_gate",
-                    arg=inp,
-                    start_to_close_timeout=_GATE_TIMEOUT,
-                    heartbeat_timeout=_HEARTBEAT,
-                    retry_policy=_PERSIST_RETRY,
-                    result_type=StationGateResult,
+            if self._gate is None:
+                # Cancellable: a pr gate reads the repository's policy, which can stall.
+                gate: StationGateResult = await self._cancellable(
+                    workflow.start_activity(
+                        "forge.open_station_gate",
+                        arg=inp,
+                        start_to_close_timeout=_GATE_TIMEOUT,
+                        heartbeat_timeout=_HEARTBEAT,
+                        retry_policy=_PERSIST_RETRY,
+                        result_type=StationGateResult,
+                    )
                 )
-            )
-            rec.approval_request_id, rec.status = gate.approval_request_id, "waiting"
-            await self._persist_station(rec)
+                rec.approval_request_id, rec.status = gate.approval_request_id, "waiting"
+                await self._persist_station(rec)
+                self._gate = inp
             while True:
-                left = (deadline - workflow.now()).total_seconds()
+                left = (inp.expires_at - workflow.now()).total_seconds()
                 if left > 0:
                     with suppress(TimeoutError):
                         await workflow.wait_condition(
@@ -400,7 +426,7 @@ class StationWorkflow:
                         )
                 self._check_cancel()
                 self._gate_hint = False
-                inp.expire = workflow.now() >= deadline
+                inp.expire = workflow.now() >= inp.expires_at
                 gate = await workflow.execute_activity(
                     "forge.read_station_gate",
                     arg=inp,
@@ -410,11 +436,40 @@ class StationWorkflow:
                 )
                 if gate.status != "pending":
                     break
+                self._continue_as_new_if_long()
         except ActivityError as exc:
             _record_error(rec, exc)
             return "system"
+        finally:
+            self._gate = None
         rec.outcome = gate.status
         return gate.actor or "system"
+
+    def _continue_as_new_if_long(self) -> None:
+        """Continue as new, still waiting, before the history nears Temporal's limit."""
+        info = workflow.info()
+        long = info.get_current_history_length() >= HISTORY_LIMIT
+        if self._gate_hint or not (long or info.is_continue_as_new_suggested()):
+            return  # a hint that came during the read is read first, not carried
+        # Runs recorded before #347 kept waiting here; the patch replays them that way.
+        if not workflow.patched(CONTINUE_AS_NEW_PATCH):
+            return
+        self._check_cancel()  # a cancel that arrived during the read ends this execution
+        assert self._params is not None and self._running is not None
+        assert self._gate is not None
+        carry = StationCarry(
+            state=self._state,
+            seq=self._seq,
+            tokens=self._tokens,
+            waiting=self._running,
+            gate=self._gate,
+            visits=self._visits,
+            limits=self._limits,
+            outputs=self._outputs,
+            flags=self._flags,
+            input=self._input,
+        )
+        workflow.continue_as_new(dataclasses.replace(self._params, carry=carry))
 
     async def _cancellable(self, handle: Any) -> Any:
         """Await an activity; a cancel request cancels it (through its heartbeat)."""
