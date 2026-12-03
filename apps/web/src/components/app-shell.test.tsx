@@ -8,7 +8,21 @@ vi.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
 }));
 
+// The inbox badge's count query (#389), without a query client.
+vi.mock("@/lib/api/inbox", () => ({
+  useInboxCount: () => ({ data: { count: 3 } }),
+}));
+
 describe("AppShell", () => {
+  it("shows the member's open inbox count beside the Inbox link", () => {
+    render(<AppShell>content</AppShell>);
+    const nav = screen.getByRole("navigation", { name: /primary/i });
+    const inbox = screen.getAllByRole("link", { name: /inbox/i })[0];
+    expect(inbox).toHaveAttribute("href", "/inbox");
+    expect(nav).toContainElement(inbox);
+    expect(inbox).toHaveTextContent("3");
+  });
+
   it("renders the SCF brand", () => {
     render(<AppShell>content</AppShell>);
     expect(screen.getByText("Swarm Code Factory")).toBeInTheDocument();

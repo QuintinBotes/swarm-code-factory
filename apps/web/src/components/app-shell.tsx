@@ -9,6 +9,7 @@ import {
   Compass,
   Cpu,
   Gauge,
+  Inbox,
   KanbanSquare,
   KeyRound,
   Layers,
@@ -27,10 +28,11 @@ import {
   Workflow,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 
 import { SessionMenu } from "@/components/auth/session-gate";
 import { useCommandPaletteOptional } from "@/components/command-palette";
+import { InboxCountBadge } from "@/components/inbox/inbox-count-badge";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { DevBanner } from "@/components/ui/dev-banner";
@@ -40,6 +42,8 @@ export interface NavItem {
   label: string;
   href: string;
   icon: LucideIcon;
+  /** A live count shown beside the label (the inbox badge). */
+  badge?: ComponentType;
 }
 
 export interface NavSection {
@@ -60,6 +64,7 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     label: "Work",
     items: [
+      { label: "Inbox", href: "/inbox", icon: Inbox, badge: InboxCountBadge },
       { label: "List", href: "/", icon: LayoutList },
       { label: "Board", href: "/board", icon: KanbanSquare },
       { label: "Board depth", href: "/depth", icon: Layers },
@@ -131,6 +136,7 @@ function NavLink({
   onNavigate?: () => void;
 }) {
   const Icon = item.icon;
+  const Badge = item.badge;
   return (
     <Link
       href={item.href}
@@ -154,6 +160,7 @@ function NavLink({
       />
       <Icon aria-hidden className="h-4 w-4 shrink-0" />
       {item.label}
+      {Badge ? <Badge /> : null}
     </Link>
   );
 }
