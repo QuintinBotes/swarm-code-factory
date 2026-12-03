@@ -1301,6 +1301,9 @@ class WorldModelService:
             raise WorldValidationError("proposer_kind must be person, agent or mcp")
         self._check_type(workspace_id, inp.subject_type)
         self._check_type(workspace_id, inp.object_type)
+        for entity_id in (inp.subject_id, inp.object_id):
+            if entity_id is not None:
+                self._entity_or_404(workspace_id, entity_id)
         now = self._now()
         identity = inp.identity()
         precedents: list[Precedent] = []

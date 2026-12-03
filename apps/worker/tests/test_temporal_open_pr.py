@@ -236,10 +236,13 @@ async def test_the_run_records_the_pull_request_it_opened(
     with factory() as s:
         run = s.get(WorkflowRun, run_id)
         assert run is not None
-        assert run.context["pull_request"] == {
+        recorded = run.context["pull_request"]
+        assert {k: recorded[k] for k in ("number", "url")} == {
             "number": 1,
             "url": "https://github.com/acme/app/pull/1",
         }
+        # The branch and head a revision continues from (#387).
+        assert recorded["branch"] and recorded["head"]
 
 
 async def test_the_lookup_asks_for_the_run_branch_before_creating(
@@ -293,9 +296,13 @@ async def test_without_github_app_credentials_the_activity_refuses(
 
 @pytest.fixture
 def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    from scf_api.settings import get_settings
+    from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
 
     monkeypatch.setenv("FORGE_ENVIRONMENT", "production")
+    # Production refuses in-memory stores at load (#366); these tests only read the environment.
+    for name in DURABLE_STORE_BACKENDS:
+        monkeypatch.setenv(f"FORGE_{name.upper()}", "db")
+    monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

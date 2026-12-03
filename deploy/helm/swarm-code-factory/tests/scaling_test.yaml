@@ -51,3 +51,21 @@ tests:
       - equal:
           path: spec.minReplicas
           value: 3
+  - it: runs exactly one beat scheduler, even with the worker autoscaled by keda (#346)
+    template: templates/worker/beat-deployment.yaml
+    values:
+      - ../values-production.yaml
+    set:
+      worker.keda.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.replicas
+          value: 1
+      - equal:
+          path: spec.strategy.type
+          value: Recreate
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: beat
