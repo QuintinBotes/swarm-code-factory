@@ -30,6 +30,7 @@ class FakeGitLab:
     def __init__(self, pipelines: list[dict[str, Any]] | None = None) -> None:
         self.mrs: list[dict[str, Any]] = []
         self.pipelines = pipelines or []
+        self.jobs: list[dict[str, Any]] = []
         self.seen: list[httpx.Request] = []
         self.limited = 0  # 429 answers still to give
 
@@ -58,6 +59,8 @@ class FakeGitLab:
             return httpx.Response(201, json=self.mrs[-1])
         if path == f"{PROJECT}/pipelines":
             return httpx.Response(200, json=self.pipelines)
+        if path == f"{PROJECT}/pipelines/9/jobs":
+            return httpx.Response(200, json=self.jobs)
         if path.startswith(f"{PROJECT}/merge_requests/1"):
             return httpx.Response(200 if method == "PUT" else 201, json={"id": 1})
         if path == f"{PROJECT}/repository/branches/scf%2Frun-1":
@@ -130,8 +133,9 @@ def test_ci_is_the_latest_pipeline_for_the_commit(
 ) -> None:
     """Criterion 5."""
     fake = FakeGitLab(pipelines)
-    assert _host(fake).ci_verdict(REPO, "a1" * 20, token=TOKEN) == verdict
-    [read] = fake.seen
+    green, reason, _ = _host(fake).ci_verdict(REPO, "a1" * 20, token=TOKEN)
+    assert (green, reason) == verdict
+    read = fake.seen[0]
     assert dict(read.url.params) == {
         "sha": "a1" * 20,
         "order_by": "id",
@@ -140,11 +144,41 @@ def test_ci_is_the_latest_pipeline_for_the_commit(
     }
 
 
+def test_each_pipeline_job_is_a_check_mapped_as_the_github_host_maps_a_check_run() -> None:
+    """#394: the merge guard records each check; GitLab's jobs take GitHub's conclusions."""
+    fake = FakeGitLab([{"id": 9, "status": "running"}])
+    statuses = [
+        ("unit", "success", False),
+        ("lint", "failed", False),
+        ("flaky", "failed", True),
+        ("old", "canceled", False),
+        ("docs", "skipped", False),
+        ("deploy", "manual", True),
+        ("gate", "manual", False),
+        ("e2e", "running", False),
+    ]
+    fake.jobs = [{"name": n, "status": s, "allow_failure": a} for n, s, a in statuses]
+
+    *_, checks = _host(fake).ci_verdict(REPO, "a1", token=TOKEN)
+
+    assert [(c["name"], c["conclusion"], c["outcome"]) for c in checks] == [
+        ("unit", "success", "passed"),
+        ("lint", "failure", "failed"),
+        ("flaky", "neutral", "passed"),
+        ("old", "cancelled", "failed"),
+        ("docs", "skipped", "passed"),
+        ("deploy", "skipped", "passed"),
+        ("gate", None, "pending"),
+        ("e2e", None, "pending"),
+    ]
+    assert fake.seen[1].url.path == f"{PROJECT}/pipelines/9/jobs"
+
+
 def test_a_429_waits_for_retry_after_then_surfaces_as_a_typed_error() -> None:
     """Criterion 6: retried within the budget, then ``GitLabRateLimited``."""
-    fake, slept = FakeGitLab([{"id": 1, "status": "success"}]), []
+    fake, slept = FakeGitLab([{"id": 9, "status": "success"}]), []
     fake.limited = 2
-    assert _host(fake, slept).ci_verdict(REPO, "a1", token=TOKEN) == (True, "ci_green")
+    assert _host(fake, slept).ci_verdict(REPO, "a1", token=TOKEN) == (True, "ci_green", [])
     assert slept == [2.0, 2.0]
 
     fake.limited, slept[:] = 3, []

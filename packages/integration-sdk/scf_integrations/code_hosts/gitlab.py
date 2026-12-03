@@ -26,6 +26,14 @@ SECRET_PREFIX = "gitlab-code-host:"
 
 #: Pipeline statuses that fail CI; ``success`` passes and any other is still pending.
 _CI_FAILED = frozenset({"failed", "canceled", "skipped"})
+#: A finished job's status as the check-run conclusion GitHub would report (#394).
+_JOB_CONCLUSION = {
+    "success": "success",
+    "failed": "failure",
+    "canceled": "cancelled",
+    "canceling": "cancelled",
+    "skipped": "skipped",
+}
 _MR_STATE = {"opened": PRState.OPEN, "closed": PRState.CLOSED, "merged": PRState.MERGED}
 
 
@@ -111,6 +119,23 @@ def lookup_project(
     return str(body["id"]), str(body.get("default_branch") or "main")
 
 
+def _job_check(job: dict[str, Any]) -> dict[str, Any]:
+    """One job as ``{name, conclusion, outcome}``, mapped as the GitHub host maps a check run.
+
+    A failure the job allows is ``neutral`` and an optional manual job is ``skipped``:
+    both pass, as neither fails the pipeline. An unfinished job is pending.
+    """
+    status = str(job.get("status"))
+    conclusion = _JOB_CONCLUSION.get(status)
+    if job.get("allow_failure") and status in {"failed", "manual"}:
+        conclusion = "neutral" if status == "failed" else "skipped"
+    if conclusion is None:
+        outcome = "pending"
+    else:
+        outcome = "passed" if conclusion in {"success", "neutral", "skipped"} else "failed"
+    return {"name": job.get("name"), "conclusion": conclusion, "outcome": outcome}
+
+
 @dataclass(frozen=True)
 class GitLabCodeHost:
     credentials: GitLabCredentials
@@ -171,16 +196,28 @@ class GitLabCodeHost:
     def comment_pr(self, repo: str, number: int, body: str, *, token: str) -> None:
         self._call(token, "POST", f"/merge_requests/{number}/notes", json={"body": body})
 
-    def ci_verdict(self, repo: str, ref: str, *, token: str) -> tuple[bool, str]:
-        """The latest pipeline for commit ``ref``: success passes, anything else does not."""
+    def ci_verdict(
+        self, repo: str, ref: str, *, token: str
+    ) -> tuple[bool, str, list[dict[str, Any]]]:
+        """The latest pipeline for commit ``ref``: success passes, anything else does not.
+
+        Its jobs come back as checks in the GitHub host's shape (#394).
+        """
         params = {"sha": ref, "order_by": "id", "sort": "desc", "per_page": 1}
         pipelines = self._call(token, "GET", "/pipelines", params=params).json()
         if not pipelines:
-            return False, "ci_no_pipeline"
-        status = str(pipelines[0].get("status"))
+            return False, "ci_no_pipeline", []
+        pipeline = pipelines[0]
+        # shortcut: the first 100 jobs only; page through them if pipelines grow past that.
+        jobs = self._call(
+            token, "GET", f"/pipelines/{int(pipeline['id'])}/jobs", params={"per_page": 100}
+        ).json()
+        checks = [_job_check(job) for job in jobs]
+        status = str(pipeline.get("status"))
         if status == "success":
-            return True, "ci_green"
-        return False, f"ci_failed: {status}" if status in _CI_FAILED else f"ci_pending: {status}"
+            return True, "ci_green", checks
+        reason = f"ci_failed: {status}" if status in _CI_FAILED else f"ci_pending: {status}"
+        return False, reason, checks
 
     def close_pr(self, repo: str, number: int, *, token: str) -> None:
         self._call(token, "PUT", f"/merge_requests/{number}", json={"state_event": "close"})
