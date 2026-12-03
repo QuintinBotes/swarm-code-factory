@@ -1146,7 +1146,10 @@ def open_pr_service(
                 type="NoChangesToDeliver",
                 non_retryable=True,
             )
-        title = f"{task.key + ': ' if task.key else ''}{task.title}"[:120]
+        # A run from a tracker issue leads with the issue's key, so the tracker links it (#379).
+        tracker = (workflow_run.context.get("trigger") or {}).get("tracker") or {}
+        key = tracker.get("external_key") or task.key
+        title = f"{key + ': ' if key else ''}{task.title}"[:120]
         body = (
             f"Opened by SCF workflow run `{inp.workflow_run_id}` for task {task.key or task.id}."
             "\n\nMerging requires human approval through the SCF `pr` gate."
