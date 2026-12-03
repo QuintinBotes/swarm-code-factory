@@ -1,4 +1,4 @@
-"""Migration 0061: ``change_verdict`` and ``incident.deployment_id`` (#228)."""
+"""Migration 0063: ``change_verdict`` and ``incident.deployment_id`` (#228)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def _shape(url: str) -> tuple[bool, bool]:
         engine.dispose()
 
 
-def test_migration_0061_adds_and_drops_the_verdict_table_and_incident_link(
+def test_migration_0063_adds_and_drops_the_verdict_table_and_incident_link(
     tmp_path: Path,
 ) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
@@ -29,11 +29,11 @@ def test_migration_0061_adds_and_drops_the_verdict_table_and_incident_link(
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
 
-    command.upgrade(cfg, "0061_change_verdict")
+    command.upgrade(cfg, "0063_change_verdict")
     assert _shape(url) == (True, True)
 
-    command.downgrade(cfg, "0060_change_outcome_first_commit")
+    command.downgrade(cfg, "0062_change_outcome_first_commit")
     assert _shape(url) == (False, False)
 
-    command.upgrade(cfg, "0061_change_verdict")
+    command.upgrade(cfg, "0063_change_verdict")
     assert _shape(url) == (True, True)
