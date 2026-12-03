@@ -59,12 +59,14 @@ from scf_contracts.sandbox import SandboxKind
 
 __all__ = [
     "CHANGESET_PROVENANCE_PREDICATE_TYPE",
+    "CHANGESET_PROVENANCE_PREDICATE_TYPES",
     "DSSE_PAYLOAD_TYPE_INTOTO",
     "INTOTO_STATEMENT_TYPE",
     "SCF_AGENT",
     "AssistanceIdentity",
     "ChangesetProvenance",
     "CheckOutcome",
+    "CheckSource",
     "DigestSet",
     "DsseEnvelope",
     "DsseSignature",
@@ -89,9 +91,15 @@ INTOTO_STATEMENT_TYPE: Literal["https://in-toto.io/Statement/v1"] = (
     "https://in-toto.io/Statement/v1"
 )
 
-#: SCF's ``predicateType`` for a :class:`ChangesetProvenance` predicate.
+#: SCF's ``predicateType`` for a :class:`ChangesetProvenance` predicate. v2 names the
+#: source of every check result and the phase it was signed in (#394).
 CHANGESET_PROVENANCE_PREDICATE_TYPE = (
-    "https://github.com/QuintinBotes/forge/attestations/changeset-provenance/v1"
+    "https://github.com/QuintinBotes/forge/attestations/changeset-provenance/v2"
+)
+#: Every version SCF has signed, oldest first: verifiers still read v1.
+CHANGESET_PROVENANCE_PREDICATE_TYPES = (
+    "https://github.com/QuintinBotes/forge/attestations/changeset-provenance/v1",
+    CHANGESET_PROVENANCE_PREDICATE_TYPE,
 )
 
 
@@ -167,16 +175,33 @@ class Statement(_Model):
     predicate: dict[str, Any] = Field(default_factory=dict)
 
 
-class CheckOutcome(_Model):
-    """One service-side check SCF ran on the head commit (#172).
+#: Who produced a check result (#394): ``gate`` (SCF ran it), ``ci`` (read from the
+#: repository host), ``model`` (a reviewer, adversary or audit verdict) or ``agent``
+#: (reported by the builder, never counted toward ``checks_verdict``).
+CheckSource = Literal["gate", "ci", "model", "agent"]
 
-    ``flaky`` when it failed and then passed on a rerun of the same commit (#402);
-    ``attempts`` counts its runs.
+
+class CheckOutcome(_Model):
+    """One check result on the head commit and who produced it (#172, #394).
+
+    A ``gate`` entry carries the sha256 of its command text, the commit it ran on,
+    the sandbox tier and the sandbox image digest when the tier has one. A gate on
+    the diff runs in the worker, not in a sandbox: its tier is ``None`` and its
+    command hash is over its rules. A ``ci`` entry carries the check run's
+    ``conclusion`` as the repository host reported it. ``flaky`` when it failed and
+    then passed on a rerun of the same commit (#402); ``attempts`` counts its runs.
     """
 
     id: str
-    outcome: Literal["passed", "failed", "flaky"]
+    outcome: Literal["passed", "failed", "flaky", "pending"]
     attempts: int = 1
+    #: ``None`` only in a predicate signed before #394 (v1), which did not record it.
+    source: CheckSource | None = None
+    command_sha256: str | None = None
+    commit: str | None = None
+    sandbox_tier: SandboxKind | None = None
+    image_digest: str | None = None
+    conclusion: str | None = None
 
 
 class StageVerdict(_Model):
@@ -221,16 +246,25 @@ class WeakenedTestsSummary(_Model):
 
 
 class Verification(_Model):
-    """What SCF verified about the change before a person reviewed it (#175)."""
+    """What SCF verified about the change before a person reviewed it (#175).
 
-    #: ``passed``, ``failed`` or ``not_run`` over all of ``checks``.
+    ``phase`` is ``pr`` for the attestation signed when the pull request opens and
+    ``merge`` for the one signed once the merge guard has read CI (#394).
+    """
+
+    #: ``passed``, ``failed`` or ``not_run`` over the ``gate`` and ``model`` checks.
     checks_verdict: str
     checks: list[CheckOutcome] = Field(default_factory=list)
-    #: The CI status of the head commit, ``not_run`` while it is not read back (#280).
+    #: The head commit's CI as the merge guard read it (``passed``, ``failed``,
+    #: ``pending``, ``no_check_runs`` or ``unreadable``); ``pending`` until it is read,
+    #: ``not_run`` when the change names no commit (#280, #394).
     ci: str = "not_run"
     reviewer: StageVerdict
     red_team: StageVerdict
     held_out: HeldOutSummary = Field(default_factory=HeldOutSummary)
+    phase: Literal["pr", "merge"] = "pr"
+    #: The spec engine's validation as the merge guard read it; ``None`` before then.
+    spec_validated: bool | None = None
     test_integrity: WeakenedTestsSummary = Field(default_factory=WeakenedTestsSummary)
 
 
@@ -282,7 +316,8 @@ class ChangesetProvenance(_Model):
     - ``repository``/``head_commit`` — the change's repository and head commit
       when it is attested for its pull request (#175).
     - ``verification`` — the checks, CI, reviewer and red-team verdicts (#175).
-      Absent on attestations made before #175.
+      Absent on attestations made before #175. Since #394 (predicate v2) each check
+      names its ``source``, and a second attestation records CI once it is read.
     - ``base_commit``/``head_commit``/``assisted_by`` — the commit the change starts
       from, its head and who assisted it, when the run made commits (#214). Absent on
       attestations made before #214.

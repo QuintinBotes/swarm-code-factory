@@ -439,10 +439,17 @@ async def test_the_pull_request_names_its_signed_attestation(
     ] == [(f"{REPO}@refs/heads/{BRANCH}", HEAD)]
     verification = statement.predicate["verification"]
     assert verification["checks_verdict"] == "passed"
-    assert verification["checks"] == [{"id": "tests", "outcome": "passed", "attempts": 1}]
+    [check] = verification["checks"]
+    assert (check["id"], check["outcome"], check["source"], check["commit"]) == (
+        "tests",
+        "passed",
+        "gate",
+        HEAD,
+    )
+    assert check["attempts"] == 1
     assert verification["reviewer"] == {"verdict": "approve", "model": "gpt-6-astra"}
-    # Stages that did not run are named, never omitted and never a pass.
-    assert verification["ci"] == "not_run"
+    # Signed before CI is read (#394): CI is pending, never not_run.
+    assert (verification["phase"], verification["ci"]) == ("pr", "pending")
     assert verification["red_team"] == {"verdict": "not_run", "model": None}
 
 
@@ -480,7 +487,8 @@ async def test_a_flaky_check_that_counted_as_passed_is_named_in_the_pr_and_attes
     assert "Flaky checks, failed and then passed on a rerun of the same commit: `tests`." in body
     [attestation] = _attestations(factory, run_id)
     verification = decode_statement(attestation.envelope["payload"]).predicate["verification"]
-    assert verification["checks"] == [{"id": "tests", "outcome": "flaky", "attempts": 2}]
+    [check] = verification["checks"]
+    assert (check["id"], check["outcome"], check["attempts"]) == ("tests", "flaky", 2)
     assert verification["checks_verdict"] == "passed"
 
 
