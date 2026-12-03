@@ -240,6 +240,40 @@ def test_admin_can_grant(factory: sessionmaker[Session]) -> None:
     assert r.status_code == 201, r.text
 
 
+def test_a_grant_refuses_another_workspaces_user_as_none(
+    factory: sessionmaker[Session],
+) -> None:
+    """A grant to WS's user answers WS2's admin as a grant to an id that names nothing."""
+    other_admin = uuid.UUID("00000000-0000-0000-0000-0000000000b8")
+    with factory() as s:
+        s.add(User(id=other_admin, workspace_id=WS2, email="b8@other.test", role=UserRole.ADMIN))
+        s.add(_ws_grant(other_admin, UserRole.ADMIN, ws=WS2))
+        s.commit()
+    admin = _client(factory, _principal(other_admin, UserRole.ADMIN, ws=WS2))
+
+    def grant(principal_id: uuid.UUID) -> tuple[int, str]:
+        body = {
+            "principal": {"type": "user", "id": str(principal_id)},
+            "scope": {"type": "workspace", "id": str(WS2)},
+            "role": "viewer",
+        }
+        r = admin.post("/access/grants", json=body)
+        return r.status_code, r.text.replace(str(principal_id), "<id>")
+
+    assert grant(MEMBER) == grant(uuid.uuid4())
+    assert grant(MEMBER)[0] == 404
+    with factory() as s:
+        assert (
+            s.scalar(
+                select(RoleGrant).where(
+                    RoleGrant.principal_id == MEMBER, RoleGrant.workspace_id == WS2
+                )
+            )
+            is None
+        )
+    assert grant(other_admin)[0] == 201
+
+
 def test_lockout_last_admin(factory: sessionmaker[Session]) -> None:
     admin = _client(factory, _principal(ADMIN, UserRole.ADMIN))
     # Revoke ADMIN2 first (two admins -> one).
