@@ -10,7 +10,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-REVISION = "0059_change_audit"
+REVISION = "0061_change_audit"
 TABLE = "change_audit"
 COLUMNS = {
     "id",

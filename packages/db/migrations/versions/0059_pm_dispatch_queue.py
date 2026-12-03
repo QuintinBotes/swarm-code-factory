@@ -1,14 +1,13 @@
-"""change_audit: delivered changes sampled for a person's audit (#403)
+"""pm_dispatch_queue_entry: labelled issues waiting for a dispatch slot (#386)
 
-Adds ``change_audit``: one row per workflow run selected for audit when it was
-marked ready for a person, with what each gate decided then and the person's
-verdict once recorded. The workspace's ``audit_sample_rate`` lives in the existing
-``workspace.settings`` JSON and needs no migration.
+Adds ``pm_dispatch_queue_entry``: one row per labelled issue that found its PM
+connection at ``max_active_runs``. The worker starts the next entry, by priority
+then age, when a dispatched run ends.
 
 Idempotent like 0056: the baseline is metadata-driven, so on a fresh chain the
-table already exists and ``upgrade`` changes nothing.
+table may already exist and ``upgrade`` changes nothing.
 
-Revision ID: 0059_change_audit
+Revision ID: 0059_pm_dispatch_queue
 Revises: 0058_pm_provider_boards
 Create Date: 2026-12-02
 """
@@ -24,12 +23,12 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0059_change_audit"
+revision: str = "0059_pm_dispatch_queue"
 down_revision: str | None = "0058_pm_provider_boards"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_TABLE = "change_audit"
+_TABLE = "pm_dispatch_queue_entry"
 
 
 def _existing_tables() -> set[str]:
