@@ -441,7 +441,21 @@ locked-down Docker container.
   scratch, and CPU/memory/PID limits.
 - **No cross-task filesystem access.** A container mounts **only** its run's
   worktree subpath at `/workspace` (`volume-subpath`, Docker Engine >= 26.1 —
-  `preflight.sh` gates this). No other task's worktree or host path is mounted.
+  `preflight.sh` and the worker's sandbox preflight refuse an older engine). No
+  other task's worktree or host path is mounted.
+- **Where checkouts and mirrors live.** Each run's checkout is a directory of its
+  own under `FORGE_SANDBOX_WORKTREE_ROOT`, the path where the worker mounts the
+  worktree volume (`/srv/forge/worktrees` in Compose and Helm). Repository mirrors
+  live on the same volume, under `FORGE_REPO_MIRRORS_DIR`
+  (`/srv/forge/worktrees/mirrors`), and are never mounted into a sandbox. With a
+  container tier, a run whose checkout root is unset, or whose checkout is not
+  under it, fails before any container is created; SCF never mounts the whole
+  volume. The worker opens only that run's checkout to the sandbox user (uid
+  10001); the run's directory around it stays private to the worker.
+- **No git metadata inside the sandbox.** A checkout's `.git` file points at the
+  mirror by an absolute path that is not mounted, so git commands fail inside the
+  sandbox. A declared command that needs repository history fails visibly. The
+  worker reads and commits the result outside the sandbox.
 - **No network by default.** `FORGE_SANDBOX_NETWORK=none`. `egress` mode routes
   the container's only path out through an allow-listing forward proxy
   (`sandbox-proxy`) on the `internal` `sandbox_egress` network, with a domain

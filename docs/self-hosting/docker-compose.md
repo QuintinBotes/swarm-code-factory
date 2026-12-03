@@ -131,6 +131,26 @@ in the repo root. Compose substitutes them at `up` time. See
 [../../.env.example](../../.env.example) for the full list and
 [security.md](security.md) for which values must be treated as secrets.
 
+## Run checkouts and repository mirrors
+
+The `worker` mounts the `forge_repos` volume at `/srv/forge/worktrees`. Each run's
+checkout is a directory of its own under `FORGE_SANDBOX_WORKTREE_ROOT`
+(`/srv/forge/worktrees`), and repository mirrors are under `FORGE_REPO_MIRRORS_DIR`
+(`/srv/forge/worktrees/mirrors`). A container sandbox mounts only its run's
+directory of that volume, which needs Docker Engine 26.1 or newer (volume
+subpath mounts); an older engine fails at preflight. Git metadata is not
+available inside the sandbox: the checkout's `.git` points at the mirror, which
+is not mounted, so a declared command that runs git fails.
+
+The worker image creates `/srv/forge/worktrees` owned by the worker user, and
+Docker copies that ownership into the volume when it is first created. A
+`forge_repos` volume created by an older release can be owned by root; give it
+to the worker once:
+
+```bash
+docker compose -f deploy/docker-compose.yml run --rm --user root --entrypoint chown worker 1000:1000 /srv/forge/worktrees
+```
+
 ## Known follow-ups
 
 - **Image digests:** images are pinned to version tags, not immutable
