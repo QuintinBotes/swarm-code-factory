@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from collections.abc import Iterator
 
@@ -9,6 +10,22 @@ import pytest
 from _sandbox_fakes import FakeDockerClient, FakeObjectStore
 
 from scf_contracts import SandboxKind, SandboxResourceLimits, SandboxSpec
+
+
+@pytest.fixture
+def run_volume(tmp_path) -> Iterator[str]:
+    """Real-daemon lanes: a worktree volume (bound to ``tmp_path``) holding the run dir ``run``."""
+    docker = pytest.importorskip("docker")
+    (tmp_path / "run").mkdir()
+    client = docker.from_env()
+    volume = client.volumes.create(
+        name=f"scf-test-wt-{uuid.uuid4().hex[:8]}",
+        driver="local",
+        driver_opts={"type": "none", "o": "bind", "device": str(tmp_path)},
+    )
+    yield volume.name
+    with contextlib.suppress(Exception):  # still in use if a test kept its container
+        volume.remove(force=True)
 
 
 @pytest.fixture

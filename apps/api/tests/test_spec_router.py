@@ -84,6 +84,16 @@ def _create_spec(client: TestClient) -> dict:
     return resp.json()
 
 
+def _approvable_spec(client: TestClient) -> dict:
+    """A spec naming the repository and acceptance criteria approval requires (#531)."""
+    manifest = _create_spec(client)
+    manifest["repos"] = ["acme/api"]
+    manifest["acceptance_criteria"] = [{"id": "A1", "req_refs": ["R1"], "text": "Finds by name."}]
+    resp = client.put(f"/spec/specs/{manifest['id']}", json=manifest)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
 def test_constitution_init(client: TestClient) -> None:
     resp = client.post("/spec/constitution", json={"project_id": str(_PROJECT_ID)})
     assert resp.status_code == 201, resp.text
@@ -269,7 +279,7 @@ def test_request_changes_persists_status_and_note(client: TestClient) -> None:
 
 
 def test_reject_after_approval_is_409(client: TestClient) -> None:
-    manifest = _create_spec(client)
+    manifest = _approvable_spec(client)
     spec_uuid = spec_id_for_key(manifest["id"])
     assert client.post(f"/spec/specs/{spec_uuid}/approve").status_code == 200
 
@@ -281,7 +291,7 @@ def test_reject_after_approval_is_409(client: TestClient) -> None:
 
 
 def test_request_changes_after_approval_is_409(client: TestClient) -> None:
-    manifest = _create_spec(client)
+    manifest = _approvable_spec(client)
     spec_uuid = spec_id_for_key(manifest["id"])
     assert client.post(f"/spec/specs/{spec_uuid}/approve").status_code == 200
 
@@ -306,7 +316,7 @@ def test_rejected_spec_cannot_generate_tasks(client: TestClient) -> None:
 
 
 def test_lifecycle_clarify_plan_approve_tasks(client: TestClient) -> None:
-    manifest = _create_spec(client)
+    manifest = _approvable_spec(client)
     spec_uuid = spec_id_for_key(manifest["id"])
 
     assert client.post(f"/spec/specs/{spec_uuid}/clarify").status_code == 200
@@ -320,3 +330,22 @@ def test_lifecycle_clarify_plan_approve_tasks(client: TestClient) -> None:
     assert tasks.status_code == 200, tasks.text
     assert isinstance(tasks.json(), list)
     assert len(tasks.json()) >= 1
+
+
+@pytest.mark.parametrize(
+    ("field", "named"),
+    [("repos", "repositories"), ("acceptance_criteria", "acceptance criteria")],
+)
+def test_approve_refuses_a_spec_missing_repos_or_criteria(
+    client: TestClient, field: str, named: str
+) -> None:
+    manifest = _approvable_spec(client)
+    manifest[field] = []
+    assert client.put(f"/spec/specs/{manifest['id']}", json=manifest).status_code == 200
+
+    resp = client.post(f"/spec/specs/{manifest['id']}/approve")
+
+    assert resp.status_code == 409
+    assert named in resp.json()["detail"]
+    assert client.get(f"/spec/specs/{manifest['id']}").json()["status"] == "draft"
+    assert client.post(f"/spec/specs/{manifest['id']}/tasks").status_code == 409

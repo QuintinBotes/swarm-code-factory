@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,7 @@ from typing import cast
 
 from scf_agent.sandbox import (
     SandboxError,
+    SandboxStartupError,
     WorktreeSandbox,
     build_sandbox_provider,
     resolve_sandbox_settings,
@@ -38,6 +40,7 @@ from scf_agent.sandbox import (
 from scf_agent.sandbox.settings import SandboxSettings
 from scf_agent.tools import ToolRegistry, agent_tool_belt
 from scf_contracts import (
+    CONTAINER_BACKED_KINDS,
     AgentObjective,
     CommandOutput,
     Policy,
@@ -64,6 +67,57 @@ class RunWorkspace:
 #: Server-owned objective context: the pull request branch and pushed head a revision
 #: continues from (#387).
 REVISION_BRANCH_KEY = "revision_branch"
+
+
+class ToolchainMissing(RuntimeError):
+    """A declared command's program is not in the run's sandbox (#528).
+
+    Found before any model call, so a run that could never run its own tests fails
+    with ``reason`` (``toolchain_missing: <program>``) instead of spending turns
+    on commands that exit 127.
+    """
+
+    def __init__(self, program: str) -> None:
+        self.reason = f"toolchain_missing: {program}"
+        super().__init__(self.reason)
+
+
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+
+
+def command_program(command: str) -> str | None:
+    """The program ``command`` starts: its first word after any ``NAME=value`` prefixes."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    return next((w for w in words if not _ASSIGNMENT.fullmatch(w)), None)
+
+
+def check_toolchains(policy: Policy | None, run_command: Callable[[str], CommandOutput]) -> None:
+    """Raise :class:`ToolchainMissing` for the first declared command whose program the
+    sandbox cannot find."""
+    for command in (policy.commands if policy else {}).values():
+        program = command_program(command)
+        if program and run_command(f"command -v {shlex.quote(program)}").exit_code != 0:
+            raise ToolchainMissing(program)
+
+
+#: Repository marker files and the sandbox language they select, first match wins.
+_LANGUAGE_MARKERS = (
+    ("package.json", "node"),
+    ("go.mod", "go"),
+    ("*.sln", "dotnet"),
+    ("*.csproj", "dotnet"),
+)
+
+
+def detect_language(worktree: Path) -> str:
+    """The sandbox language a repository's root files suggest; ``python`` otherwise."""
+    for pattern, language in _LANGUAGE_MARKERS:
+        if next(worktree.glob(pattern), None) is not None:
+            return language
+    return "python"
 
 
 def branch_safe_key(key: str | None) -> str:
@@ -173,7 +227,13 @@ def prepared_workspace(
     revision = objective.context.get(REVISION_BRANCH_KEY)
     if isinstance(revision, dict) and revision.get("branch") and revision.get("head"):
         base_branch, branch = str(revision["head"]), str(revision["branch"])
-    worktree_sandbox = WorktreeSandbox(repo_path, base_branch=base_branch, branch_prefix=prefix)
+    settings = settings or SandboxSettings.from_env()
+    worktree_sandbox = WorktreeSandbox(
+        repo_path,
+        base_branch=base_branch,
+        branch_prefix=prefix,
+        root=settings.worktree_root or None,
+    )
     worktree = worktree_sandbox.create(branch=branch, reset=branch != fresh)
     try:
         base_commit = _git_out(worktree, "rev-parse", "HEAD").strip()
@@ -181,6 +241,7 @@ def prepared_workspace(
         with _sandbox_commands(
             worktree, policy, run_id=run_id, workspace_id=workspace_id, settings=settings
         ) as (sandbox_kind, run_command):
+            check_toolchains(policy, run_command)  # before any model call (#528)
             tools = agent_tool_belt(
                 worktree,
                 run_id=str(run_id),
@@ -200,6 +261,25 @@ def prepared_workspace(
         worktree_sandbox.cleanup()
 
 
+def _volume_subpath(worktree: Path, root: str) -> str:
+    """``worktree`` relative to ``root``: the one directory a container sandbox mounts."""
+    if not root:
+        raise SandboxStartupError(
+            "FORGE_SANDBOX_WORKTREE_ROOT is unset: a container sandbox mounts one run's "
+            "checkout from the worktree volume, so set it to where the worker mounts that volume"
+        )
+    try:
+        subpath = worktree.resolve().relative_to(Path(root).resolve())
+    except ValueError:
+        subpath = Path()
+    if subpath == Path():
+        raise SandboxStartupError(
+            f"the checkout {worktree} is not a directory under FORGE_SANDBOX_WORKTREE_ROOT "
+            f"({root}), so a container sandbox cannot mount it alone"
+        )
+    return subpath.as_posix()
+
+
 def resolve_sandbox(
     worktree: Path,
     policy: Policy | None,
@@ -214,13 +294,23 @@ def resolve_sandbox(
     spec = resolve_sandbox_settings(
         resolved_settings,
         policy.sandbox if policy else None,
-        language=(policy.languages[0] if policy and policy.languages else "python"),
+        language=(
+            policy.languages[0] if policy and policy.languages else detect_language(worktree)
+        ),
         agent_run_id=run_id,
         workspace_id=workspace_id,
         host_worktree_path=str(worktree),
     )
     if network is not None:  # the caller's posture wins over the policy's (checks: none)
         spec = spec.model_copy(update={"network": network})
+    if spec.kind in CONTAINER_BACKED_KINDS:
+        subpath = _volume_subpath(worktree, resolved_settings.worktree_root)
+        spec = spec.model_copy(update={"worktree_subpath": subpath})
+        # The sandbox runs as another uid; open only this checkout to it. Its holder
+        # directory stays private to the worker (mkdtemp makes it 0700).
+        subprocess.run(  # nosec B603 B607  # fixed argv, no shell
+            ["chmod", "-R", "a+rwX", str(worktree)], check=True, capture_output=True
+        )
     provider = build_sandbox_provider(resolved_settings.model_copy(update={"kind": spec.kind}))
     # The provider union widens ``create``'s result; every provider is a SandboxProvider.
     return spec, cast(SandboxProvider, provider)
@@ -316,12 +406,14 @@ class CheckRun:
 
 
 @contextmanager
-def detached_worktree(repo_path: Path, commit: str) -> Iterator[Path]:
+def detached_worktree(repo_path: Path, commit: str, *, root: str | None = None) -> Iterator[Path]:
     """A fresh, detached worktree of ``commit``, removed afterwards (#172, #173).
 
-    It holds only the commit: nothing from the agent's session.
+    It holds only the commit: nothing from the agent's session. It is made under
+    ``root`` (default ``FORGE_SANDBOX_WORKTREE_ROOT``), where a container sandbox can mount it.
     """
-    holder = Path(tempfile.mkdtemp(prefix="scf-checkout-"))
+    root = SandboxSettings.from_env().worktree_root if root is None else root
+    holder = Path(tempfile.mkdtemp(prefix="scf-checkout-", dir=root or None))
     worktree = holder / "tree"
     try:
         _git_out(repo_path, "worktree", "add", "--detach", str(worktree), commit)
@@ -365,8 +457,9 @@ def run_declared_checks(
     commands = policy.commands if policy else {}
     if not commands:
         return []
+    settings = settings or SandboxSettings.from_env()
     with (
-        detached_worktree(repo_path, commit) as worktree,
+        detached_worktree(repo_path, commit, root=settings.worktree_root) as worktree,
         _sandbox_commands(
             worktree,
             policy,
@@ -457,8 +550,9 @@ def run_e2e_check(
     lowers the sandbox's per-command limit, never raises it.
     """
     assert policy.e2e is not None  # the caller asked e2e_not_run_reason first
+    settings = settings or SandboxSettings.from_env()
     with (
-        detached_worktree(repo_path, commit) as worktree,
+        detached_worktree(repo_path, commit, root=settings.worktree_root) as worktree,
         _sandbox_commands(
             worktree,
             policy,
@@ -481,7 +575,11 @@ __all__ = [
     "REVISION_BRANCH_KEY",
     "CheckRun",
     "RunWorkspace",
+    "ToolchainMissing",
+    "check_toolchains",
+    "command_program",
     "detached_worktree",
+    "detect_language",
     "e2e_not_run_reason",
     "file_at",
     "prepared_workspace",
