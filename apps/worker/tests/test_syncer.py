@@ -21,8 +21,8 @@ from scf_api.observability.audit import AuditLog
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts.enums import APIKeyKind, SyncMode
 from scf_db.base import Base
-from scf_db.models import KnowledgeSource, Project, Workspace
-from scf_db.models.enums import PMConnectionStatus, PMProvider
+from scf_db.models import KnowledgeSource, KnowledgeSyncRun, Project, Workspace
+from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
 from scf_db.models.pm import PMConnection
 from scf_db.session import create_session_factory
 from scf_integrations.github import RetryPolicy
@@ -31,6 +31,8 @@ from scf_knowledge import (
     FixtureRerankerClient,
     KnowledgeService,
 )
+from scf_knowledge.sync import SYNC_BATCH_FILES
+from scf_worker import syncer
 from scf_worker.syncer import (
     TRACKER_NOT_CONNECTED,
     TrackerNotConnectedError,
@@ -144,6 +146,77 @@ def test_sync_source_task_requires_files_or_root(
     monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
     with pytest.raises(ValueError, match="requires either"):
         sync_source_task(str(source_id))
+
+
+def _pending_run(session_factory: sessionmaker[Session], source_id: uuid.UUID) -> str:
+    with session_factory() as session:
+        source = session.get(KnowledgeSource, source_id)
+        assert source is not None
+        run = KnowledgeSyncRun(
+            workspace_id=source.workspace_id,
+            knowledge_source_id=source_id,
+            mode=SyncMode.FULL,
+            status=RunStatus.PENDING,
+        )
+        session.add(run)
+        session.commit()
+        return str(run.id)
+
+
+def _run(session_factory: sessionmaker[Session], run_id: str) -> KnowledgeSyncRun:
+    with session_factory() as session:
+        run = session.get(KnowledgeSyncRun, uuid.UUID(run_id))
+        assert run is not None
+        return run
+
+
+def test_sync_source_task_reports_a_tree_syncs_progress_on_its_run(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    files = 2 * SYNC_BATCH_FILES + 50
+    for i in range(files):
+        (tmp_path / f"m{i}.py").write_text(f"def f{i}():\n    return {i}\n")
+    (tmp_path / "blob.bin").write_bytes(b"\0\1")
+    (tmp_path / "data.txt").write_bytes(b"\xff\0binary")  # skipped: not text
+    run_id = _pending_run(session_factory, source_id)
+    seen: list[tuple[str, int]] = []
+    update = syncer._update_run
+
+    def spy(store: KnowledgeService, rid: str | None, **fields: Any) -> None:
+        update(store, rid, **fields)
+        seen.append((_run(session_factory, run_id).status.value, fields.get("resources_seen", -1)))
+
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    monkeypatch.setattr(syncer, "_update_run", spy)
+    sync_source_task(str(source_id), root=str(tmp_path), sync_run_id=run_id)
+
+    # Running, then one update per written batch, then the end.
+    assert seen[0] == ("running", -1)
+    assert [n for status, n in seen[1:-1]] == [SYNC_BATCH_FILES, 2 * SYNC_BATCH_FILES, files]
+    run = _run(session_factory, run_id)
+    assert run.status == RunStatus.SUCCEEDED and run.error is None
+    assert run.resources_seen == files and run.resources_skipped == 1
+    assert run.chunks_indexed > 0 and run.started_at and run.finished_at
+
+
+def test_sync_source_task_marks_its_run_failed_when_the_sync_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    run_id = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    with pytest.raises(ValueError, match="base_ref"):
+        sync_source_task(str(source_id), root=str(tmp_path), mode="incremental", sync_run_id=run_id)
+    run = _run(session_factory, run_id)
+    assert run.status == RunStatus.FAILED and run.finished_at is not None
+    assert "base_ref" in (run.error or "")
 
 
 # --------------------------------------------------------------------------- #

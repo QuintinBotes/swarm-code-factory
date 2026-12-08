@@ -337,6 +337,7 @@ DECLARED: dict[str, Permission] = {
             "GET /spec/specs/{spec_id}/versions/{from_version}/diff/{to_version}",
             "GET /projects/{project_id}/specs",
             "GET /knowledge/sources",
+            "GET /knowledge/sources/{source_id}/sync",
             "GET /knowledge/document",
             "GET /world/entities",
             "GET /world/entities/{entity_id}",
