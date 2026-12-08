@@ -21,7 +21,7 @@ from scf_integrations.pm.base import BaseAdapter
 from scf_integrations.pm.errors import MappingError, PMAuthError, ProviderError
 from scf_integrations.pm.linear import mapping
 from scf_integrations.pm.linear.client import LinearClient
-from scf_integrations.pm.linear.webhooks import parse_linear, verify_linear
+from scf_integrations.pm.linear.webhooks import DELIVERY_ID_HEADER, parse_linear, verify_linear
 
 SIGNATURE_HEADER = "linear-signature"
 
@@ -39,6 +39,7 @@ def _parse_dt(value: Any) -> datetime:
 
 
 class LinearAdapter(BaseAdapter):
+    supports_changed_since = True
     provider = PMProvider.linear
     status_out_table = mapping.STATUS_OUT
     status_in_table = mapping.STATUS_IN
@@ -166,10 +167,17 @@ class LinearAdapter(BaseAdapter):
         await self.client.create_attachment(external_id, url, f"Pull request {url}")
 
     async def list_external(
-        self, *, cursor: str | None = None, limit: int = 50
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        updated_since: datetime | None = None,
     ) -> tuple[list[ExternalTask], str | None]:
         page = await self.client.list_team_issues(
-            self.ctx.external_project_id, after=cursor, first=limit
+            self.ctx.external_project_id,
+            after=cursor,
+            first=limit,
+            updated_since=updated_since.isoformat() if updated_since else None,
         )
         nodes = page.get("nodes") or []
         tasks = [self._issue_to_external(n) for n in nodes]
@@ -189,7 +197,12 @@ class LinearAdapter(BaseAdapter):
             data = json.loads(body or b"{}")
         except ValueError as exc:
             raise ProviderError(f"invalid linear webhook body: {exc}") from exc
-        delivery_id = str(data.get("webhookId") or "") + ":" + hashlib.sha256(body).hexdigest()[:16]
+        stable = {k.lower(): v for k, v in headers.items()}.get(DELIVERY_ID_HEADER)
+        delivery_id = (
+            f"linear:{stable}"
+            if stable
+            else str(data.get("webhookId") or "") + ":" + hashlib.sha256(body).hexdigest()[:16]
+        )
         return parse_linear(data, delivery_id=delivery_id, signature_valid=True)
 
     def verify_webhook(self, body: bytes, headers: dict[str, str], secret: str) -> bool:

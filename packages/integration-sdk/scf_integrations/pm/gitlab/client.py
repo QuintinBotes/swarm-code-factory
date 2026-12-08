@@ -79,13 +79,17 @@ class GitLabClient:
         return dict(body) if isinstance(body, dict) else {}
 
     async def list_issues(
-        self, project_id: str, *, page: int | None = None, per_page: int = 50
+        self,
+        project_id: str,
+        *,
+        page: int | None = None,
+        per_page: int = 50,
+        updated_after: str | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
-        resp = await self._request(
-            "GET",
-            f"/projects/{project_id}/issues",
-            params={"page": page or 1, "per_page": per_page},
-        )
+        params: dict[str, Any] = {"page": page or 1, "per_page": per_page}
+        if updated_after is not None:
+            params |= {"updated_after": updated_after, "order_by": "updated_at", "sort": "asc"}
+        resp = await self._request("GET", f"/projects/{project_id}/issues", params=params)
         body = resp.json_body or []
         issues = list(body) if isinstance(body, list) else []
         next_page = resp.headers.get("x-next-page") or None
