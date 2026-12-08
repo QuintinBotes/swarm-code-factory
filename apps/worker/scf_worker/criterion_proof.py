@@ -17,7 +17,7 @@ from __future__ import annotations
 import functools
 import os
 import shlex
-import subprocess
+import subprocess  # nosec B404  # runs the declared test command as an argv list, never a shell
 import time
 import uuid
 from collections.abc import Iterable
@@ -210,7 +210,7 @@ def _run_tests(
                 settings=None,
                 network=SandboxNetwork.NONE,  # whatever the policy asks for
                 timeout_s=max(1, int(deadline - time.monotonic())),
-            ) as run_command:
+            ) as (_, run_command):
                 for test in tests:
                     if time.monotonic() >= deadline:
                         break  # the rest stay unrun: could_not_run, never proven
