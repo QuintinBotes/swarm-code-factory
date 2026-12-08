@@ -94,6 +94,8 @@ logger = logging.getLogger(__name__)
 #: when this module is imported — which ``scf_worker.tasks.pm_sync`` (in the
 #: Celery ``include`` list) does — mirroring ``register_pm_sync_tasks``.
 PM_DISPATCH_TASK = "forge.pm.dispatch_issue"
+#: Duplicate and already-fixed checks on a newly opened issue (#398, ``tasks.triage``).
+TRIAGE_TASK = "forge.pm.triage_issue"
 #: Starts a workspace's queued issues once a person resumes dispatch (#393).
 PM_RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
 
@@ -454,6 +456,55 @@ def maybe_dispatch(
             metadata={"run_id": str(result.run_id), "external_id": delivery.external_id},
         )
     return DispatchOutcome("dispatched", run_id=str(result.run_id))
+
+
+def _default_triage_enqueue(connection_id: str, external_id: str) -> None:
+    celery_app.send_task(TRIAGE_TASK, args=[connection_id, external_id])
+
+
+def maybe_queue_triage(
+    session_factory: sessionmaker[Session],
+    *,
+    connection: PMConnection,
+    delivery: PMWebhookDelivery,
+    payload: dict | None,
+    enqueue: Callable[[str, str], None] | None = None,
+) -> DispatchOutcome:
+    """Queue one triage task for an ``issues.opened`` delivery with triage enabled (#398).
+
+    Only the earliest ``issue.created`` delivery of an issue queues: a redelivery
+    under another id finds it and queues nothing. Pull requests and issues a
+    GitHub App (a ``Bot`` account) opened are left alone.
+    """
+    if connection.provider != PMProvider.GITHUB_ISSUES:
+        return DispatchOutcome("not_applicable")
+    if not payload or payload.get("event") != "issues" or payload.get("action") != "opened":
+        return DispatchOutcome("not_applicable")
+    config = _parse_dispatch_config(connection)
+    if config is None or not config.triage.enabled:
+        return DispatchOutcome("skipped", reason="triage_disabled")
+    if payload.get("is_pull_request"):
+        return DispatchOutcome("skipped", reason="pull_request")
+    if payload.get("sender_type") == "Bot":
+        return DispatchOutcome("skipped", reason="opened_by_app")
+    if delivery.external_id is None:
+        return DispatchOutcome("skipped", reason="missing_external_id")
+    with session_factory() as session:
+        earlier = session.scalar(
+            select(PMWebhookDelivery.id)
+            .where(
+                PMWebhookDelivery.connection_id == connection.id,
+                PMWebhookDelivery.external_id == delivery.external_id,
+                PMWebhookDelivery.event_type == "issue.created",
+                PMWebhookDelivery.id != delivery.id,
+                PMWebhookDelivery.received_at <= delivery.received_at,
+            )
+            .limit(1)
+        )
+    if earlier is not None:
+        return DispatchOutcome("skipped", reason="already_triaged")
+    (enqueue or _default_triage_enqueue)(str(connection.id), delivery.external_id)
+    return DispatchOutcome("queued")
 
 
 def _durable_engine_selected() -> bool:
@@ -1219,10 +1270,12 @@ register_pm_dispatch_tasks()
 __all__ = [
     "PM_DISPATCH_TASK",
     "PM_RESUME_DISPATCH_TASK",
+    "TRIAGE_TASK",
     "DispatchOutcome",
     "dispatch_issue_task",
     "free_slot",
     "maybe_dispatch",
+    "maybe_queue_triage",
     "pause_dispatch",
     "post_run_writeback",
     "post_workflow_writeback",
