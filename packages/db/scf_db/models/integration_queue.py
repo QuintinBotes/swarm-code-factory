@@ -15,8 +15,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from scf_db.base import WorkspaceScopedModel
 
-#: Entries still to process; ``updating`` waits for the host to update the branch.
-ACTIVE_STATES = ("queued", "updating")
+#: Entries still to process; ``updating`` waits for the host to update the branch, and
+#: ``in_host_queue`` for the host's own queue to integrate it (#259).
+ACTIVE_STATES = ("queued", "updating", "in_host_queue")
 
 
 class IntegrationQueueEntry(WorkspaceScopedModel):
@@ -50,6 +51,10 @@ class IntegrationQueueEntry(WorkspaceScopedModel):
     authorisation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     workflow_run_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("workflow_run.id", ondelete="CASCADE"), nullable=True
+    )
+    #: Which queue integrates it: ``scf`` (SCF's own) or ``native`` (the host's, #259).
+    queue: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="scf", server_default="scf"
     )
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
     reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
