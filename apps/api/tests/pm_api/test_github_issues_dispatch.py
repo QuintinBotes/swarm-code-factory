@@ -75,6 +75,7 @@ def test_create_github_issues_connection_defaults_tracker_wins(client, project_i
         "enabled": False,
         "label": "forge:run",
         "allowed_senders": [],
+        "min_sender_permission": "write",
         "max_active_runs": 2,
         "priority_label_prefix": "priority:",
         "status_on_pr_opened": None,
