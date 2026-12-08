@@ -23,6 +23,7 @@ from scf_contracts.pm import (
     HealthResult,
     PMProvider,
     PMTransport,
+    RoutingFacts,
     ScfTask,
     StatusCategory,
     WebhookEvent,
@@ -120,6 +121,7 @@ class GitHubIssuesAdapter(BaseAdapter):
             labels=labels,
             external_updated_at=datetime.fromisoformat(issue["updated_at"].replace("Z", "+00:00")),
             raw={},
+            routing=RoutingFacts(labels=labels, repository=self.repo),
         )
 
     def _scf_to_payload(self, task: ScfTask) -> dict[str, Any]:

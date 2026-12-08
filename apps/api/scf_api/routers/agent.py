@@ -31,7 +31,6 @@ from scf_api.deps import Principal, get_current_principal
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.fork import ForkRunRequest, ForkRunResponse
-from scf_api.schemas.pm import PMDispatchConfig
 from scf_api.schemas.replay import (
     ReplayCallDiffOut,
     ReplayDivergenceOut,
@@ -49,8 +48,10 @@ from scf_api.services.agent_dispatch import (
     build_tracker_objective,
     create_and_enqueue_run,
     resolve_tracker_ref,
+    route_task_run,
     start_governed_run,
 )
+from scf_api.services.board_routes import NotRouted, board_repositories, routed_target
 from scf_api.services.fork_service import (
     PromptOverrideModelClient,
     fork_recording,
@@ -69,7 +70,6 @@ from scf_api.settings import get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
 from scf_db.models import AgentRun, RunRecording
 from scf_db.models.enums import RunStatus as DbRunStatus
-from scf_integrations.github import GitHubClient
 from scf_integrations.pm.errors import ExternalNotFound
 from scf_policy import (
     SkillProfileNotAllowedError,
@@ -440,23 +440,31 @@ def _objective_from_tracker_ref(
             status_code=status.HTTP_404_NOT_FOUND, detail="tracker ref not found"
         ) from exc
 
-    dispatch_cfg = PMDispatchConfig()
-    raw_dispatch = (resolved.connection.config or {}).get("dispatch")
-    if raw_dispatch:
+    # The board's routes choose the repository (#374); a caller may pick another of
+    # the board's targets, never a repository outside them.
+    board = resolved.connection.id
+    if body.repo_targets:
+        allowed = board_repositories(store.session, principal.workspace_id, pm_connection_id=board)
+        outside = [t.repo for t in body.repo_targets if t.repo.lower() not in allowed]
+        if outside:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"repository {outside[0]!r} is not a target of this board's routes",
+            )
+        repo_target = body.primary_repo_target
+    else:
         try:
-            dispatch_cfg = PMDispatchConfig.model_validate(raw_dispatch)
-        except ValidationError:
-            dispatch_cfg = PMDispatchConfig()
-    repository = dispatch_cfg.repository
-    if repository is None and body.primary_repo_target is not None:
-        repository = body.primary_repo_target.repo
-    if repository is None:
-        key = GitHubClient.owner_repo(resolved.connection.external_project_key)
-        repository = key if "/" in key else None
+            repo_target = routed_target(
+                store.session, principal.workspace_id, external.routing, pm_connection_id=board
+            )
+        except NotRouted as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from None
     return build_tracker_objective(
         external,
         connection_id=resolved.connection.id,
-        repository=repository,
+        repo_target=repo_target,
         actor=f"user:{principal.user_id}",
         task_id=resolved.task_id,
     )
@@ -490,6 +498,12 @@ def run(
             )
         objective = AgentObjective.model_validate(body.model_dump(exclude={"tracker_ref"}))
         _enforce_skill_profiles(objective)
+        try:
+            objective = route_task_run(store.session, principal.workspace_id, objective)
+        except NotRouted as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from None
     governable = (
         objective.primary_repo_target is not None
         # A supervised run stays on its direct path (ADR-0007), governed nowhere (#277).

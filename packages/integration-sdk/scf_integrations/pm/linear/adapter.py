@@ -12,6 +12,7 @@ from scf_contracts.pm import (
     ExternalTask,
     HealthResult,
     PMProvider,
+    RoutingFacts,
     ScfTask,
     StatusCategory,
     WebhookEvent,
@@ -96,6 +97,11 @@ class LinearAdapter(BaseAdapter):
             labels=labels,
             external_updated_at=_parse_dt(issue.get("updatedAt")),
             raw={},
+            routing=RoutingFacts(
+                labels=labels,
+                linear_team=(issue.get("team") or {}).get("key") or self.ctx.external_project_key,
+                linear_project=(issue.get("project") or {}).get("name"),
+            ),
         )
 
     async def _state_id_for(self, category: StatusCategory) -> str | None:

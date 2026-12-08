@@ -10,6 +10,9 @@ GitHub (repo sync, PRs, CI webhooks) and Slack notifications.
 * ``POST /integration/slack/notify``                       — send a Slack message.
 * ``PUT|DELETE /integration/github/app-credentials``        — set or clear the
   workspace's GitHub App credentials, which its agent runs use (#186).
+* ``POST|GET /integration/repositories`` and ``GET|PATCH|DELETE
+  /integration/repositories/{connection_id}`` — the repositories the workspace
+  works on, stored in ``repository_connection`` (#372).
 
 The GitHub/Slack clients are built from configuration and injected via FastAPI
 dependencies, so tests drive them with an ``httpx.MockTransport`` (no live calls)
@@ -28,6 +31,7 @@ from functools import lru_cache
 from typing import Annotated, Any
 from urllib.parse import parse_qs
 
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
@@ -37,12 +41,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.auth.rbac import Permission
 from scf_api.auth.service import AuthService, AuthServiceDep
 from scf_api.auth.vault import SecretNotFoundError
-from scf_api.db import get_session_factory
-from scf_api.deps import Principal, SettingsDep
+from scf_api.db import get_db, get_session_factory
+from scf_api.deps import DbSession, Principal, SettingsDep
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.observability.redaction import redact_mapping, redact_text
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.agent import AgentRunStore, get_agent_store
+from scf_api.schemas.repositories import RepositoryCreate, RepositoryOut, RepositoryPatch
+from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.change_outcomes import (
     ClientFactory,
     Revision,
@@ -55,6 +61,16 @@ from scf_api.services.context_service import (
     resolve_run_for_pull_request,
 )
 from scf_api.services.pull_request_status import workspace_github_client
+from scf_api.services.repositories import (
+    RepositoryExists,
+    RepositoryNotFound,
+    RepositoryRefused,
+    create_repository,
+    find_repository,
+    list_repositories,
+    update_repository,
+)
+from scf_api.services.slack_digest import DigestSettingIn, DigestSettingOut
 from scf_api.services.workflow_gate_hook import EngineFactory, _default_engine_factory
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
@@ -69,8 +85,9 @@ from scf_contracts import (
     SlackMessage,
     WebhookEvent,
 )
-from scf_contracts.enums import APIKeyKind, ApprovalStatus
-from scf_db.models import AgentRun
+from scf_contracts.audit import AuditEvent
+from scf_contracts.enums import APIKeyKind, ApprovalStatus, RepoProvider
+from scf_db.models import AgentRun, SlackDigestSetting
 from scf_integrations import (
     AuditSink,
     GitHubAuditEvent,
@@ -100,50 +117,24 @@ router = APIRouter(
 WriteGate = Depends(require_permission(Permission.WRITE))
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
 ReadGate = Depends(require_permission(Permission.READ))
+ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
+AdminDep = Annotated[Principal, Depends(require_permission(Permission.ADMIN))]
 KeyManagerDep = Annotated[Principal, Depends(require_permission(Permission.MANAGE_KEYS))]
 
 
 # --------------------------------------------------------------------------- #
-# Repository-connection store (server-side, per-workspace)                      #
+# Repository connections (database-backed, per workspace; #372)                #
 # --------------------------------------------------------------------------- #
 
 
-class RepoConnectionStore:
-    """Server-side registry of which repos a workspace may sync.
-
-    The sync route must NOT trust a caller-supplied :class:`RepositoryConnection`
-    (the server holds the privileged GitHub token, so a caller-controlled
-    ``full_name`` is a confused-deputy / cross-tenant vector). Connections are
-    resolved here by ``connection_id`` scoped to the caller's workspace; the
-    DB-backed store is swapped in behind the same dependency in production.
-    """
-
-    def __init__(self) -> None:
-        self._by_ws: dict[uuid.UUID, dict[uuid.UUID, RepositoryConnection]] = {}
-
-    def register(
-        self, workspace_id: uuid.UUID, connection: RepositoryConnection
-    ) -> RepositoryConnection:
-        if connection.id is None:
-            connection.id = uuid.uuid4()
-        self._by_ws.setdefault(workspace_id, {})[connection.id] = connection
-        return connection
-
-    def get(self, workspace_id: uuid.UUID, connection_id: uuid.UUID) -> RepositoryConnection | None:
-        return self._by_ws.get(workspace_id, {}).get(connection_id)
+def get_repository_host_transport() -> httpx.BaseTransport | None:
+    """The HTTP transport for code-host lookups: the real network (override in tests)."""
+    return None
 
 
-@lru_cache(maxsize=1)
-def _repo_connection_store_singleton() -> RepoConnectionStore:
-    return RepoConnectionStore()
-
-
-def get_repo_connection_store() -> RepoConnectionStore:
-    """Return the process-wide repo-connection store (override in tests via DI)."""
-    return _repo_connection_store_singleton()
-
-
-RepoConnStoreDep = Annotated[RepoConnectionStore, Depends(get_repo_connection_store)]
+SessionDep = Annotated[Session, Depends(get_db)]
+ReaderDep = Annotated[Principal, ReadGate]
+HostTransportDep = Annotated[httpx.BaseTransport | None, Depends(get_repository_host_transport)]
 
 
 # --------------------------------------------------------------------------- #
@@ -450,7 +441,7 @@ AgentRunStoreDep = Annotated[AgentRunStore, Depends(get_agent_store)]
 def sync_repo(
     principal: WriterDep,  # first: authorise before the GitHub client is built (501 unconfigured)
     client: GitHubDep,
-    store: RepoConnStoreDep,
+    session: SessionDep,
     connection_id: uuid.UUID,
 ) -> RepoSyncResult:
     """Sync a connected repository (full or incremental by last-synced sha).
@@ -460,16 +451,117 @@ def sync_repo(
     point the server's privileged token at an arbitrary or another tenant's repo.
     An unknown or foreign connection id is reported as 404.
     """
-    connection = store.get(principal.workspace_id, connection_id)
-    if connection is None:
+    try:
+        row = find_repository(session, principal.workspace_id, connection_id, active=True)
+    except RepositoryNotFound:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="repository connection not found",
-        )
+        ) from None
+    connection = RepositoryConnection(
+        id=row.id,
+        provider=RepoProvider(row.provider.value),
+        full_name=row.name,
+        installation_id=row.installation_id,
+        default_branch=row.default_branch,
+        metadata=row.config or {},
+    )
     try:
         return client.sync_repo(connection)
     except GitHubError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@router.post("/repositories", response_model=RepositoryOut, status_code=status.HTTP_201_CREATED)
+def register_repository(
+    principal: KeyManagerDep,
+    body: RepositoryCreate,
+    session: SessionDep,
+    service: AuthServiceDep,
+    transport: HostTransportDep,
+) -> RepositoryOut:
+    """Register a repository; its installation and repository ids come from the host."""
+    try:
+        row = create_repository(
+            session, service.vault, principal.workspace_id, body, transport=transport
+        )
+    except RepositoryRefused as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+    except RepositoryExists as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    except (GitHubError, httpx.HTTPError):
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "the code host lookup failed") from None
+    out = RepositoryOut.model_validate(row)
+    service.audit.emit(
+        action="repository.registered",
+        principal=principal,
+        target_type="repository_connection",
+        target_id=out.id,
+        details=out.model_dump(mode="json", include={"provider", "host", "path", "repo_id"}),
+    )
+    return out
+
+
+@router.get("/repositories", response_model=list[RepositoryOut])
+def get_repositories(principal: ReaderDep, session: SessionDep) -> list[RepositoryOut]:
+    return [
+        RepositoryOut.model_validate(r) for r in list_repositories(session, principal.workspace_id)
+    ]
+
+
+@router.get("/repositories/{connection_id}", response_model=RepositoryOut)
+def get_repository(
+    connection_id: uuid.UUID, principal: ReaderDep, session: SessionDep
+) -> RepositoryOut:
+    try:
+        return RepositoryOut.model_validate(
+            find_repository(session, principal.workspace_id, connection_id)
+        )
+    except RepositoryNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "repository connection not found") from None
+
+
+@router.patch("/repositories/{connection_id}", response_model=RepositoryOut)
+def change_repository(
+    connection_id: uuid.UUID,
+    patch: RepositoryPatch,
+    principal: KeyManagerDep,
+    session: SessionDep,
+    service: AuthServiceDep,
+) -> RepositoryOut:
+    """Change the default branch, policy profile or active flag."""
+    return _update(service, session, principal, connection_id, patch, "repository.updated")
+
+
+@router.delete("/repositories/{connection_id}", response_model=RepositoryOut)
+def remove_repository(
+    connection_id: uuid.UUID, principal: KeyManagerDep, session: SessionDep, service: AuthServiceDep
+) -> RepositoryOut:
+    """Deactivate the connection; runs and links that name it keep their history."""
+    patch = RepositoryPatch(is_active=False)
+    return _update(service, session, principal, connection_id, patch, "repository.removed")
+
+
+def _update(
+    service: AuthService,
+    session: Session,
+    principal: Principal,
+    connection_id: uuid.UUID,
+    patch: RepositoryPatch,
+    action: str,
+) -> RepositoryOut:
+    try:
+        row = update_repository(session, principal.workspace_id, connection_id, patch)
+    except RepositoryNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"{exc} not found") from None
+    service.audit.emit(
+        action=action,
+        principal=principal,
+        target_type="repository_connection",
+        target_id=connection_id,
+        details=patch.model_dump(mode="json", exclude_unset=True),
+    )
+    return RepositoryOut.model_validate(row)
 
 
 @router.post(
@@ -796,6 +888,56 @@ def slack_notify(notifier: SlackDep, message: SlackMessage) -> SlackDeliveryResu
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+def _digest_out(row: SlackDigestSetting) -> DigestSettingOut:
+    return DigestSettingOut(
+        workspace_id=row.workspace_id,
+        enabled=row.enabled,
+        channel=row.channel,
+        local_time=row.local_time,
+        timezone=row.timezone,
+    )
+
+
+@router.get(
+    "/slack/digest", response_model=DigestSettingOut, summary="The daily Slack digest setting."
+)
+def get_slack_digest(principal: ReaderDep, session: DbSession) -> DigestSettingOut:
+    """404 until a workspace admin has set it."""
+    row = session.scalar(
+        select(SlackDigestSetting).where(SlackDigestSetting.workspace_id == principal.workspace_id)
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no digest is set")
+    return _digest_out(row)
+
+
+@router.put("/slack/digest", response_model=DigestSettingOut, summary="Set the daily Slack digest.")
+def put_slack_digest(
+    principal: AdminDep, session: DbSession, body: DigestSettingIn
+) -> DigestSettingOut:
+    """Turn the digest on or off and set its channel, local time and time zone (admin)."""
+    row = session.scalar(
+        select(SlackDigestSetting).where(SlackDigestSetting.workspace_id == principal.workspace_id)
+    )
+    if row is None:
+        row = SlackDigestSetting(workspace_id=principal.workspace_id, **body.model_dump())
+        session.add(row)
+    else:
+        for name, value in body.model_dump().items():
+            setattr(row, name, value)
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="integration.slack_digest.updated",
+            actor_id=principal.user_id,
+            target_type="slack_digest_setting",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    return _digest_out(row)
+
+
 @router.post(
     "/slack/approvals/{approval_id}/notify",
     response_model=SlackDeliveryResult,
@@ -1060,14 +1202,13 @@ async def slack_interaction(
 
 __all__ = [
     "ApprovalStore",
-    "RepoConnectionStore",
     "SlackApprovalRefStore",
     "get_approval_store",
     "get_github_client",
     "get_github_client_optional",
     "get_github_webhook_secret",
     "get_integration_audit_log",
-    "get_repo_connection_store",
+    "get_repository_host_transport",
     "get_slack_notifier",
     "get_slack_ref_store",
     "get_slack_signing_secret",

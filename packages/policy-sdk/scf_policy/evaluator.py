@@ -114,8 +114,11 @@ def _match_glob(path: str, pattern: str) -> bool:
     return fnmatch.fnmatch(norm, pattern) or fnmatch.fnmatch(base, pattern)
 
 
-def _first_match(path: str, patterns: Iterable[str]) -> str | None:
-    """Return the first pattern that matches ``path``, or ``None``."""
+def first_match(path: str, patterns: Iterable[str]) -> str | None:
+    """Return the first pattern that matches ``path``, or ``None``.
+
+    The ``write_rules`` matcher: the diff's ``scope`` gate uses it too (#396).
+    """
     for pattern in patterns:
         if _match_glob(path, pattern):
             return pattern
@@ -158,7 +161,7 @@ def _evaluate_write(call: ToolCall, policy: Policy) -> Decision:
             severity="critical",
         )
 
-    denied = _first_match(path, policy.write_rules.deny)
+    denied = first_match(path, policy.write_rules.deny)
     if denied is not None:
         # An explicit author deny (secret files, etc.) is part of the critical
         # floor: a conditional override_base allow can never reach it (AC8).
@@ -169,7 +172,7 @@ def _evaluate_write(call: ToolCall, policy: Policy) -> Decision:
             severity="critical",
         )
 
-    allowed = _first_match(path, policy.write_rules.allow)
+    allowed = first_match(path, policy.write_rules.allow)
     if allowed is not None:
         return Decision(
             effect=DecisionEffect.ALLOW,
@@ -352,5 +355,6 @@ __all__ = [
     "RepoPolicyEvaluator",
     "RepoScopedPolicyEvaluator",
     "evaluate",
+    "first_match",
     "repo_of",
 ]
