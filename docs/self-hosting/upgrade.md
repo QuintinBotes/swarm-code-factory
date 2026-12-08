@@ -39,6 +39,12 @@ FORGE_VERSION=0.2.0
 > see the PARKED note at the top of
 > [../../deploy/docker-compose.yml](../../deploy/docker-compose.yml).
 
+Releases publish signed images to GHCR. Check the signature of the version you
+are moving to before you pull it (see
+[kubernetes.md](kubernetes.md#verify-signatures)); an air-gapped install mirrors the
+images listed in the release's `images.txt` first. A Helm install upgrades with
+`helm upgrade forge oci://ghcr.io/quintinbotes/charts/swarm-code-factory --version <x>`.
+
 ## Upgrade procedure
 
 ```bash
@@ -46,8 +52,8 @@ FORGE_VERSION=0.2.0
 git fetch --tags
 git checkout v0.2.0          # or your target tag
 
-# 2. Build (or pull) the application images
-docker compose -f deploy/docker-compose.yml build
+# 2. Pull the released images (FORGE_VERSION in .env), or build from source
+docker compose -f deploy/docker-compose.yml pull
 
 # 3. Run database migrations FIRST, while the old app is still serving
 docker compose -f deploy/docker-compose.yml run --rm api \

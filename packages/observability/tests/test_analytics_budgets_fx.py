@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import pytest
 
-from scf_obs.analytics.budgets import Budget, evaluate_budget
+from scf_obs.analytics.budgets import Budget, evaluate_budget, hard_cap_reason
 from scf_obs.analytics.fx import FxRate, InMemoryFxRateBook, convert
 
 NOW = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)
@@ -101,3 +101,33 @@ def test_missing_fx_rate_still_alerts_a_hard_cap_budget_never_silently_blind() -
     assert status.fx_unavailable is True
     assert status.alert is True
     assert status.spend_in_budget_currency is None
+
+
+def _reason(budget: Budget, spend: str, **kwargs: bool) -> str | None:
+    status = evaluate_budget(budget, Decimal(spend), fx=InMemoryFxRateBook(), at=NOW)
+    return hard_cap_reason(budget, status, **kwargs)
+
+
+def test_a_hard_cap_refuses_once_spend_reaches_its_amount_and_names_itself() -> None:
+    budget = _budget(id=uuid.uuid4(), hard_cap=True)
+    assert _reason(budget, "999.99") is None
+    reason = _reason(budget, "1000")
+    assert reason is not None and reason.startswith("spend_cap_reached")
+    assert str(budget.id) in reason and "'Monthly cap'" in reason
+    assert "1000.00 of 1000.00 USD" in reason
+
+
+def test_a_cap_that_is_not_hard_never_refuses() -> None:
+    assert _reason(_budget(hard_cap=False), "5000") is None
+    assert _reason(_budget(hard_cap=False, currency="EUR"), "5000") is None
+
+
+def test_a_hard_cap_without_an_exchange_rate_refuses_as_unavailable() -> None:
+    reason = _reason(_budget(hard_cap=True, currency="EUR"), "0")
+    assert reason is not None and reason.startswith("spend_cap_unavailable")
+    assert "EUR" in reason
+
+
+def test_a_refusal_over_unpriced_usage_says_the_cap_could_not_be_applied() -> None:
+    reason = _reason(_budget(hard_cap=True, currency="EUR"), "0", unpriced_only=True)
+    assert reason is not None and "could not be applied" in reason

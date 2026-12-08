@@ -11,7 +11,7 @@ request, wait for its CI and mark the pull request ready for a person.
 
 from __future__ import annotations
 
-import subprocess
+import subprocess  # nosec B404  # runs git with an argv list, never a shell string
 import tempfile
 import time
 import uuid
@@ -255,7 +255,7 @@ def line_services(
             # Removed when the run finishes or is cancelled; the holder's prefix is what
             # that cleanup removes.
             tree = str(Path(tempfile.mkdtemp(prefix="forge-wt-")) / "tree")
-            exists = not subprocess.run(
+            exists = not subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
                 ["git", "-C", str(run.mirror), "rev-parse", "-q", "--verify", run.branch],
                 capture_output=True,
             ).returncode
@@ -448,14 +448,16 @@ def line_services(
                     token=token(inp, creds, run, MIRROR_TOKEN_PERMISSIONS),
                 )
             tree = ["git", "-C", str(worktree)]
-            merge = subprocess.run(
+            merge = subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
                 [*tree, *MERGE_IDENTITY, "merge", "--no-edit", f"refs/heads/{run.base}"],
                 capture_output=True,
                 text=True,
                 timeout=MERGE_TIMEOUT_SECONDS,
             )
             if merge.returncode:
-                subprocess.run([*tree, "merge", "--abort"], capture_output=True, check=False)
+                subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
+                    [*tree, "merge", "--abort"], capture_output=True, check=False
+                )
                 return ServiceStationResult(
                     "conflict", outputs=_summary(merge.stdout + merge.stderr)
                 )

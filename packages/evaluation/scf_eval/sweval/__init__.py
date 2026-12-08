@@ -24,7 +24,7 @@ from scf_eval.sweval.bench import (
 )
 from scf_eval.sweval.gate import SelfEvalGate, SelfEvalRegressionError, SelfEvalRequiredError
 from scf_eval.sweval.runner import SweCaseResult, run_swe_case
-from scf_eval.sweval.scf_solver import ScfInstanceSolver
+from scf_eval.sweval.scf_solver import ScfInstanceError, ScfInstanceSolver
 from scf_eval.sweval.self_eval import SelfEvalScorecard, run_self_eval
 
 __all__ = [
@@ -32,6 +32,7 @@ __all__ = [
     "BenchRunReport",
     "CaseOutcome",
     "FnSolver",
+    "ScfInstanceError",
     "ScfInstanceSolver",
     "SelfEvalGate",
     "SelfEvalRegressionError",
