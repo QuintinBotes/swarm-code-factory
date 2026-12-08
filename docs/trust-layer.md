@@ -292,7 +292,7 @@ binds every activity except `forge.resume_agent`:
   `forge.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
   an attempt that runs out of time runs the checks again.
 - **The checks have network on the worktree tier (#184).** Only the container
-  tiers enforce the no-network sandbox; the default `worktree` tier runs the
+  tiers enforce the no-network sandbox; the development-only `worktree` tier runs the
   commands on the worker's host with its network and environment.
 - **Held-out scenarios run with network on the worktree tier (#184, #286).**
   As for the checks, only the container tiers enforce their no-network sandbox.

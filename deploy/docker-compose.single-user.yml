@@ -10,8 +10,10 @@
 #
 # Guide: docs/self-hosting/single-user.md. Compared with deploy/docker-compose.yml
 # there is no object store, reverse proxy, web app, MCP gateway, workflow server,
-# observability, autoheal or container-sandbox proxy. Redis stays: it is the
-# Celery broker the worker cannot run without.
+# observability, autoheal or sandbox egress proxy. Redis stays: it is the Celery
+# broker the worker cannot run without. The Docker socket proxy stays: the worker
+# runs agent commands in the container sandbox tier, and worktree is
+# development-only (#184).
 #
 # It fails closed like the production file (ADR-0007): FORGE_ENVIRONMENT is
 # production, no development-only flag is set, and the secrets must be supplied
@@ -141,12 +143,20 @@ services:
     command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "-Q", "forge,incident"]
     environment:
       <<: *python-env
-      # No Docker daemon access in this profile (no docker-proxy, never the host
-      # socket): commands run as worker subprocesses in a git worktree. A run that
-      # asks for a container tier fails loudly instead of downgrading.
-      FORGE_SANDBOX_KIND: worktree
+      # Container sandbox tier (#184), as in deploy/docker-compose.yml: the worker
+      # reaches the daemon only through docker-proxy, never the host socket, and a
+      # sandbox container mounts only its run's subpath of the worktree volume.
+      # There is no egress proxy here, so a run that asks for network egress fails.
+      FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-container}
+      DOCKER_HOST: tcp://docker-proxy:2375
+      FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
+      FORGE_SANDBOX_WORKTREE_VOLUME: scf-single-user_repos
     volumes:
       - specs:/srv/forge/specs
+      - repos:/srv/forge/worktrees
+    networks:
+      - default
+      - sandbox_ctl
     depends_on:
       db:
         condition: service_healthy
@@ -154,6 +164,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      docker-proxy:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "celery -A scf_worker inspect ping || exit 1"]
       interval: 15s
@@ -161,8 +173,55 @@ services:
       retries: 10
       start_period: 30s
 
+  # The only service near the host's Docker socket (read-only), on an internal
+  # network only the worker joins. Same verbs as deploy/docker-compose.yml.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0@sha256:9e4b9e7517a6b660f2cc903a19b257b1852d5b3344794e3ea334ff00ae677ac2
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      POST: "1"
+      EXEC: "1"
+      INFO: "1"
+      # everything else denied
+      NETWORKS: "0"
+      VOLUMES: "0"
+      SWARM: "0"
+      SERVICES: "0"
+      TASKS: "0"
+      SECRETS: "0"
+      CONFIGS: "0"
+      NODES: "0"
+      PLUGINS: "0"
+      SYSTEM: "0"
+      AUTH: "0"
+      BUILD: "0"
+      COMMIT: "0"
+      DISTRIBUTION: "0"
+      SESSION: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - sandbox_ctl
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:2375/_ping >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+networks:
+  # Worker <-> docker-proxy only; no route to the internet.
+  sandbox_ctl:
+    internal: true
+
 volumes:
   db-data:
   redis-data:
   # The spec engine's documents, shared by the API and the worker.
   specs:
+  # Run worktrees, mounted by the worker and (one run's subpath) by its sandbox
+  # container. Named explicitly: the worker passes this name to the daemon.
+  repos:
+    name: scf-single-user_repos
