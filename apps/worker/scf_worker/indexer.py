@@ -70,7 +70,7 @@ def get_configured_embedder() -> EmbeddingClient | None:
     import os
     from functools import partial
 
-    from scf_api.security.ssrf import assert_safe_url
+    from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url
     from scf_api.settings import get_settings
 
     settings = get_settings()
@@ -81,6 +81,9 @@ def get_configured_embedder() -> EmbeddingClient | None:
             assert_safe_url,
             allow_private=settings.ssrf_allow_private,
             allowlist=settings.outbound_allowlist,
+        ),
+        transport=SsrfPinnedTransport(
+            allow_private=settings.ssrf_allow_private, allowlist=settings.outbound_allowlist
         ),
     )
 

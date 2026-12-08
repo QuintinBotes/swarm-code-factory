@@ -309,6 +309,8 @@ class ApprovalGate(enum.StrEnum):
     DEPLOY = "deploy"
     INCIDENT_REMEDIATION = "incident_remediation"
     POLICY_OVERRIDE = "policy_override"
+    #: An irreversible external automatic action held for a person (#191).
+    AUTOMATION_ACTION = "automation_action"
 
 
 class ApprovalStatus(enum.StrEnum):
@@ -328,11 +330,19 @@ class ApprovalStatus(enum.StrEnum):
 
 
 class PMProvider(enum.StrEnum):
-    """Supported external project-management providers (F18; spec M adds GitHub Issues)."""
+    """Stored external project-management providers: the same values as
+    ``scf_contracts.pm.PMProvider`` (a test fails when the two differ)."""
 
     JIRA = "jira"
     LINEAR = "linear"
+    ASANA = "asana"
+    MONDAY = "monday"
+    GITHUB_PROJECTS = "github_projects"
     GITHUB_ISSUES = "github_issues"
+    CLICKUP = "clickup"
+    TRELLO = "trello"
+    GITLAB = "gitlab"
+    GENERIC = "generic"
 
 
 class PMAuthType(enum.StrEnum):

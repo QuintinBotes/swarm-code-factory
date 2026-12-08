@@ -1,10 +1,11 @@
 """Temporal worker process entrypoint (F25).
 
 ``python -m scf_worker.temporal_main`` builds and runs a
-``temporalio.worker.Worker`` registering ``forge.FeatureWorkflow`` + every Activity
-on the configured task queue. It shares the ``apps/worker`` image/dependency
-closure and runs as a *second* process alongside the Celery worker (Celery still
-serves FSM-backed runs and non-workflow jobs — §12).
+``temporalio.worker.Worker`` registering ``forge.FeatureWorkflow``, the line
+interpreter ``forge.StationWorkflow`` and every Activity on the configured task
+queue. It shares the ``apps/worker`` image/dependency closure and runs as a *second*
+process alongside the Celery worker (Celery still serves FSM-backed runs and
+non-workflow jobs — §12).
 
 The ``persist_transition`` Activity writes the Postgres ``workflow_run`` projection
 through a session-per-call store, keeping it byte-faithful for the board timeline,
@@ -30,9 +31,11 @@ from scf_contracts import WorkflowRun
 from scf_db import create_session_factory
 from scf_db.models import AgentRun
 from scf_db.models.runs import WorkflowRun as DbWorkflowRun
+from scf_db.risk_repository import DbRiskReader
 from scf_worker.approval_activity import expire_open_gates
 from scf_worker.dispatch import workspace_mirrors
 from scf_worker.held_out_drafting import draft_scenarios_service
+from scf_worker.run_lessons import queue_run_lessons
 from scf_worker.run_workspace import remove_run_worktrees
 from scf_worker.tasks.pm_dispatch import post_workflow_writeback
 from scf_worker.temporal_services import (
@@ -41,6 +44,8 @@ from scf_worker.temporal_services import (
     guard_inputs_service,
     notify_service,
     open_pr_service,
+    open_station_gate_service,
+    read_station_gate_service,
     red_team_service,
     run_checks_service,
 )
@@ -49,7 +54,7 @@ from scf_workflow.store import SqlAlchemyWorkflowStore
 from scf_workflow.temporal.activities import WorkflowActivities
 from scf_workflow.temporal.client import get_temporal_client
 from scf_workflow.temporal.config import TemporalSettings
-from scf_workflow.temporal.payloads import CleanupInput
+from scf_workflow.temporal.payloads import CleanupInput, StationVisitRecord
 from scf_workflow.temporal.worker import build_temporal_worker
 
 logger = logging.getLogger(__name__)
@@ -60,7 +65,8 @@ class SessionPerCallStore:
 
     Suitable for the Temporal worker, where each Activity invocation is an
     independent unit of work. The worker only reads and updates runs the API
-    created (``persist_transition``); the run id comes from the workflow's own
+    created (``persist_transition``) and records their station visits
+    (``persist_station``); the run id comes from the workflow's own
     params, so each call scopes the store to that run's workspace.
     """
 
@@ -89,7 +95,18 @@ class SessionPerCallStore:
             session.commit()
         # The issue a governed run came from hears its state (#278); this never raises.
         post_workflow_writeback(self._factory, result)
+        # After that write-back, a run that just ended may propose lessons (#400).
+        queue_run_lessons(result.status.value, result.current_state, result.id)
         return result
+
+    def save_station_visit(self, visit: StationVisitRecord) -> None:
+        with self._factory() as session:
+            self._store_for(session, visit.workflow_run_id).save_station_visit(visit)
+            session.commit()
+
+    def list_station_visits(self, run_id: uuid.UUID) -> list[StationVisitRecord]:
+        with self._factory() as session:
+            return self._store_for(session, run_id).list_station_visits(run_id)
 
     def find_active_by_task(self, task_id: uuid.UUID) -> WorkflowRun | None:
         raise NotImplementedError("task lookups need a workspace; the worker has none")
@@ -159,7 +176,10 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
     too, so cancelling a run reaches ``cancelled`` (spec K §4.11). Issue #250 binds
     ``forge.load_guard_inputs``, ``forge.run_agent`` and ``forge.pause_and_notify``;
     #251 binds ``forge.run_checks`` and #252 the pull request (opened once).
-    ``forge.resume_agent`` still refuses.
+    ``forge.resume_agent`` still refuses, and so does ``forge.run_agent`` for a line's
+    agent station. No line service body is bound yet (#181), so every service
+    station reads ``not_configured``. A human station's gate is opened and read
+    through the approval tables (#180).
     """
     factory = factory or create_session_factory()
     return WorkflowActivities(
@@ -167,12 +187,14 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
         guard_inputs_fn=guard_inputs_service(factory),
         run_agent_fn=agent_run_service(factory),
         notify_fn=notify_service(factory),
-        run_checks_fn=run_checks_service(factory),
+        run_checks_fn=run_checks_service(factory, risk=DbRiskReader(factory)),
         open_pr_fn=open_pr_service(factory),
         approval_fn=approval_service(factory),
         red_team_fn=red_team_service(factory),
         draft_scenarios_fn=draft_scenarios_service(factory),
         cleanup_fn=make_cleanup_fn(factory),
+        open_station_gate_fn=open_station_gate_service(factory),
+        read_station_gate_fn=read_station_gate_service(factory),
         allow_fakes=os.environ.get("FORGE_ALLOW_FAKE_ACTIVITIES") == "1",
     )
 

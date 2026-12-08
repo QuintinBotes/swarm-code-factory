@@ -415,3 +415,11 @@ def test_prod_app_healthchecks_use_python_not_curl() -> None:
     web_cmd = " ".join(str(part) for part in services["web"]["healthcheck"]["test"])
     assert "wget" not in web_cmd, "web healthcheck shells out to wget (absent in image)"
     assert "fetch(" in web_cmd, "web healthcheck must use node fetch"
+
+
+def test_worker_image_installs_git() -> None:
+    """Runs clone mirrors, add worktrees and commit; the worker image must ship git."""
+    dockerfile = (DEPLOY / "docker" / "worker.Dockerfile").read_text()
+    assert re.search(r"apt-get install[^\n]*\\?\n?[^\n]*\bgit\b", dockerfile), (
+        "deploy/docker/worker.Dockerfile must install git"
+    )

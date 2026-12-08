@@ -870,6 +870,22 @@ class WorldRepository:
         self._session.refresh(row)
         return _proposal_data(row)
 
+    def add_proposal_evidence(
+        self, workspace_id: uuid.UUID, proposal_id: uuid.UUID, ref: str, *, now: datetime
+    ) -> ProposalData:
+        """Append ``ref`` to an open proposal's ``payload.evidence_refs`` (once)."""
+        row = self._session.get(WorldProposal, proposal_id, with_for_update=True)
+        if row is None or row.workspace_id != workspace_id:
+            raise NotFoundError(f"no proposal {proposal_id}")
+        if row.status != ProposalStatus.PROPOSED.value:
+            raise ConflictError(f"proposal {proposal_id} was already decided")
+        refs = list(row.payload.get("evidence_refs") or [])
+        if ref not in refs:
+            row.payload = {**row.payload, "evidence_refs": [*refs, ref]}
+            row.updated_at = now
+            self._session.flush()
+        return _proposal_data(row)
+
     # --- merges -------------------------------------------------------- #
 
     def insert_merge(
@@ -1079,6 +1095,8 @@ class WorldRepository:
         *,
         fact_id: uuid.UUID | None = None,
         run_id: uuid.UUID | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[FeedbackData]:
         stmt = select(WorldFactFeedback).where(WorldFactFeedback.workspace_id == workspace_id)
         if fact_id is not None:
@@ -1086,6 +1104,8 @@ class WorldRepository:
         if run_id is not None:
             stmt = stmt.where(WorldFactFeedback.run_id == run_id)
         stmt = stmt.order_by(WorldFactFeedback.created_at, WorldFactFeedback.id)
+        if limit is not None:
+            stmt = stmt.limit(limit).offset(offset)
         return [
             FeedbackData(
                 id=row.id,

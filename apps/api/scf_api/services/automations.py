@@ -13,7 +13,6 @@ is 404, no existence leak).
 from __future__ import annotations
 
 import builtins
-import os
 import uuid
 from datetime import datetime
 from functools import lru_cache
@@ -48,7 +47,15 @@ from scf_contracts.automation import (
     AutomationTriggerEnvelope,
     AutomationTriggerSource,
 )
-from scf_db.models import AutomationExecution, AutomationRule, Milestone, Sprint, Task, User
+from scf_db.models import (
+    AutomationExecution,
+    AutomationRule,
+    Milestone,
+    Project,
+    Sprint,
+    Task,
+    User,
+)
 
 _ACTIONS_ADAPTER: TypeAdapter[list[ActionSpec]] = TypeAdapter(list[ActionSpec])
 
@@ -65,7 +72,9 @@ _EVALUATE_TRIGGER_TASK = "forge.automations.evaluate_trigger"
 def _celery_app() -> object:
     from celery import Celery
 
-    url = os.environ.get("FORGE_REDIS_URL", "redis://localhost:6379/0")
+    from scf_api.settings import redis_url_from_env
+
+    url = redis_url_from_env()
     return Celery("forge-api-enqueue", broker=url, backend=url)
 
 
@@ -189,6 +198,9 @@ class AutomationRuleService:
     ) -> AutomationRuleRead:
         spec = AutomationRuleSpec.model_validate(body.model_dump())
         with self._sf() as session:
+            project = session.get(Project, project_id)
+            if project is None or project.workspace_id != workspace_id:
+                raise RuleNotFound(str(project_id))
             warnings = validate_rule(spec, self._ref_context(session, workspace_id, project_id))
             row = AutomationRule(
                 workspace_id=workspace_id,

@@ -2,14 +2,16 @@
 
 Covers the concrete ``ExternalActionExecutor`` ports the API layer supplies:
 the audit bridge, the real incident-service + sprint-service wiring, the PM-
-adapter issue bridge, and the deploy/merge mocks — hermetic (in-memory SQLite
+adapter issue bridge, and the deploy mock — hermetic (in-memory SQLite
 + fakes, no network, no Celery).
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from sqlalchemy import StaticPool, create_engine
@@ -17,15 +19,25 @@ from sqlalchemy.orm import sessionmaker
 
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.services.automation_actions import (
+    AUTO_INTEGRATION_SUBJECT,
     AutomationActionAuditSink,
+    HeldActionResolutionHook,
     IncidentServiceDeclarer,
     MockDeployDispatcher,
-    MockGitHubMergeDispatcher,
     PmAdapterIssueCreator,
     PmConnectionDisabledError,
     SprintServiceAutoStarter,
 )
 from scf_api.services.incident_service import IncidentService
+from scf_approval import NullAuditSink
+from scf_approval.models import (
+    ApprovalAction,
+    ApprovalDecisionRequest,
+    ApprovalRequest,
+    GateStatus,
+    GateType,
+    Principal,
+)
 from scf_board.automation.executor import ActionContext
 from scf_board.automation.schemas import EntitySnapshot
 from scf_board.sprint_service import SprintService
@@ -225,7 +237,7 @@ def test_pm_adapter_issue_creator_refuses_disabled_connection() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# deploy / merge mocks                                                        #
+# deploy mock                                                                 #
 # --------------------------------------------------------------------------- #
 
 
@@ -237,7 +249,28 @@ def test_mock_deploy_dispatcher_records_the_dispatch() -> None:
     ]
 
 
-def test_mock_github_merge_dispatcher_records_the_dispatch() -> None:
-    dispatcher = MockGitHubMergeDispatcher()
-    merge_id = dispatcher.merge(ref="abc123", method="squash", ctx=_ctx())
-    assert dispatcher.merged == [{"merge_id": merge_id, "ref": "abc123", "method": "squash"}]
+# --------------------------------------------------------------------------- #
+# #195: deciding an opt-in to automatic integration runs nothing              #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("status", [GateStatus.APPROVED, GateStatus.REJECTED])
+def test_deciding_an_opt_in_runs_no_held_action(status: GateStatus) -> None:
+    def no_session() -> Any:
+        raise AssertionError("an opt-in holds no action to claim")
+
+    hook = HeldActionResolutionHook(audit=NullAuditSink(), session_factory=no_session)
+    request = ApprovalRequest(
+        id=uuid.uuid4(),
+        workspace_id=WS_ID,
+        gate_type=GateType.AUTOMATION_ACTION,
+        status=status,
+        subject_type=AUTO_INTEGRATION_SUBJECT,
+        gate_payload={"repository": "acme/app"},
+    )
+    person = Principal(kind="user", id=uuid.uuid4(), workspace_id=WS_ID)
+    decision = ApprovalDecisionRequest(decision=ApprovalAction.APPROVE)
+
+    outcome = asyncio.run(hook.on_resolved(request, decision, person))
+
+    assert outcome.completed

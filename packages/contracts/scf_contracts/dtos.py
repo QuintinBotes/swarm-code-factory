@@ -526,6 +526,45 @@ class PolicySandboxBlock(_Model):
     vm_memory: str | None = None  # guest RAM, e.g. "4g" (isolation: microvm)
 
 
+#: The youngest a dependency version a diff adds may be, in days (spec 003 FR-018:
+#: no default was chosen; seven days is the working assumption).
+MIN_DEPENDENCY_AGE_DAYS = 7
+
+
+class DiffGateRules(_Model):
+    """The ``diff_gates`` block: what the gates on an agent's diff allow (#187).
+
+    ``min_dependency_age_days`` is the youngest a dependency the change adds may be;
+    ``allowed_packages`` names packages exempt from that age (they must still exist).
+
+    ``secret_allowed_files`` names files whose secret-scan matches are allowed, and
+    recorded as allowed. Each is one file path relative to the repository root,
+    matched exactly: a wildcard, or a path ending in ``/``, is refused when the policy
+    loads, and a directory's name matches no file under it.
+
+    ``test_integrity`` is what a change that deletes, skips or loosens tests does (#390):
+    ``hold`` pauses the run for a person; ``report`` records the findings and goes on.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_dependency_age_days: int = Field(default=MIN_DEPENDENCY_AGE_DAYS, ge=0)
+    allowed_packages: list[str] = Field(default_factory=list)
+    secret_allowed_files: list[str] = Field(default_factory=list)
+    sast_analyzer: Literal["bandit"] = "bandit"
+    sast_severity: Literal["low", "medium", "high"] = "high"
+    test_integrity: Literal["hold", "report"] = "hold"
+
+    @field_validator("secret_allowed_files")
+    @classmethod
+    def _named_files_only(cls, paths: list[str]) -> list[str]:
+        for path in paths:
+            parts = path.split("/")
+            if any(c in path for c in "*?[]{}\\") or "" in parts or ".." in parts or "." in parts:
+                raise ValueError(f"secret_allowed_files: {path!r} is not one named file path")
+        return paths
+
+
 #: Whitelisted condition fields available to a :class:`ConditionalRule` (F29).
 #: ``now`` is the runtime-supplied UTC clock (operand for the ``*_time_window``
 #: ops); ``weekday`` (0=Mon..6=Sun) and ``hour`` (0..23, UTC) are derived from it.
@@ -623,6 +662,23 @@ class ConditionalRule(_Model):
     enabled: bool = True
 
 
+class E2ECheck(_Model):
+    """The ``e2e`` block: a declared end-to-end check (#404).
+
+    ``command`` starts the application, waits for it, drives its journeys and exits
+    with their result; SCF does not learn how to start an app. It runs when the change
+    touches a path matching one of ``paths`` (globs from the repository root, ``**``
+    for any depth), on a fresh worktree of the head with only loopback network, for at
+    most ``timeout_seconds``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1)
+    paths: list[str] = Field(min_length=1)
+    timeout_seconds: int = Field(default=1800, gt=0)
+
+
 class Policy(_Model):
     """Parsed ``.forge/policy.yaml`` (spec: policy.yaml Schema).
 
@@ -644,11 +700,14 @@ class Policy(_Model):
     skill_profiles: PolicySkillProfiles = Field(default_factory=PolicySkillProfiles)
     subagent_rules: SubagentRules = Field(default_factory=SubagentRules)
     sandbox: PolicySandboxBlock | None = None
+    diff_gates: DiffGateRules = Field(default_factory=DiffGateRules)
     allowed_actions: list[str] = Field(default_factory=list)
     restricted_actions: list[str] = Field(default_factory=list)
     rules: list[ConditionalRule] = Field(default_factory=list)
     #: Spec A: absent means nothing is classified and behaviour is unchanged.
     risk_rules: RiskRules | None = None
+    #: #404: absent means no end-to-end check is declared (``e2e: none_declared``).
+    e2e: E2ECheck | None = None
 
     @model_validator(mode="after")
     def _validate_rules(self) -> Policy:
@@ -1272,6 +1331,7 @@ class ModelStreamEvent(_Model):
 
 __all__ = [
     "ADR",
+    "MIN_DEPENDENCY_AGE_DAYS",
     "PROVIDER_FAILURE_STOP_REASONS",
     "AcceptanceCriterion",
     "AgentObjective",
@@ -1287,6 +1347,8 @@ __all__ = [
     "CrossPRLink",
     "Decision",
     "DeployRules",
+    "DiffGateRules",
+    "E2ECheck",
     "EpicDTO",
     "EscalationPolicy",
     "ExternalTask",

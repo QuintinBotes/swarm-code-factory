@@ -71,6 +71,10 @@ EXPECTED_MODELS = [
     "PMConnection",
     "PMTaskLink",
     "PMWebhookDelivery",
+    # #386 labelled issues waiting for a dispatch slot.
+    "PMDispatchQueueEntry",
+    # #393 issue dispatch paused on an exhausted model account.
+    "PMDispatchPause",
     # F19 container-sandboxing table.
     "SandboxInstance",
     # F20 MCP sync-and-index tables.
@@ -79,6 +83,8 @@ EXPECTED_MODELS = [
     # F21 automation tables.
     "AutomationRule",
     "AutomationExecution",
+    "HeldAutomationAction",
+    "IntegrationQueueEntry",
     # F22 multi-repo execution tables.
     "PRGroup",
     "AgentRepoWorkspace",
@@ -191,6 +197,14 @@ EXPECTED_MODELS = [
     "HeldOutScenario",
     # #260: one-time sign-in links for a first administrator (token hash only).
     "SignInLink",
+    # #193: append-only risk classifications of agent changes and gate observations.
+    "RiskClassification",
+    "RiskGateObservation",
+    # #207: pending device sign-ins for a CLI client (code hashes only).
+    "DeviceAuthorization",
+    # #196: the factory metrics' change outcomes and interventions from GitHub.
+    "ChangeOutcome",
+    "RunIntervention",
     # J retrieval (ADR-0017): incrementally maintained BM25 corpus statistics —
     # per-workspace document frequencies + per-workspace corpus totals.
     "RetrievalTermStat",

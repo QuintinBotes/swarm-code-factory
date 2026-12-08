@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from scf_world import Layer, Mood, RelationKind, StatementInput
+from scf_world import FeedbackOutcome, Layer, Mood, RelationKind, StatementInput
 
 
 class StatementIn(BaseModel):
@@ -103,6 +103,15 @@ class FactWriteOut(FactOut):
 
 class FactListOut(BaseModel):
     items: list[FactOut]
+
+
+class FeedbackOut(BaseModel):
+    run_id: uuid.UUID
+    outcome: FeedbackOutcome
+
+
+class FeedbackListOut(BaseModel):
+    items: list[FeedbackOut]
 
 
 class EntityOut(BaseModel):
@@ -340,7 +349,20 @@ class DriftOut(BaseModel):
     items: list[DriftItemOut]
 
 
+#: Where :class:`RunLessonsSettings` lives in ``workspace.settings`` (#400).
+RUN_LESSONS_SETTING = "run_lessons"
+
+
+class RunLessonsSettings(BaseModel):
+    """Whether finished runs that learned the hard way propose memory lessons (#400)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+
+
 __all__ = [
+    "RUN_LESSONS_SETTING",
     "ChangeOut",
     "ChangesOut",
     "ClassIn",
@@ -373,6 +395,7 @@ __all__ = [
     "RelationOut",
     "RelationsOut",
     "RevertIn",
+    "RunLessonsSettings",
     "StatementIn",
     "ViolationOut",
 ]

@@ -81,10 +81,12 @@ from scf_contracts.automation import (
 # Import the enums from scf_db.models.enums so they are the *same* classes the
 # ORM columns use (scf_db re-exports the F26 sprint enums from the frozen
 # contracts; ``TaskStatus`` is scf_db's own — matching ``Task.status``).
+from scf_db.base import in_workspace
 from scf_db.models import (
     EstimationScale as EstimationScaleRow,
 )
 from scf_db.models import (
+    Project,
     Sprint,
     SprintBurndownSnapshot,
     SprintMemberCapacity,
@@ -93,6 +95,7 @@ from scf_db.models import (
     Task,
     TaskEstimateEvent,
     TaskStatusEvent,
+    User,
 )
 from scf_db.models.enums import (
     CarryoverTarget,
@@ -569,6 +572,9 @@ class SprintService:
         if end_date < start_date:
             raise InvalidSprintRequest("end_date must be >= start_date")
         with self._sf() as session:
+            project = session.get(Project, project_id)
+            if project is None or project.workspace_id != workspace_id:
+                raise SprintNotFound(str(project_id))
             sprint = Sprint(
                 workspace_id=workspace_id,
                 project_id=project_id,
@@ -1040,6 +1046,10 @@ class SprintService:
         is_default: bool = False,
     ) -> EstimationScaleView:
         with self._sf() as session:
+            if project_id is not None and not in_workspace(
+                session, Project, project_id, workspace_id
+            ):
+                raise SprintNotFound(str(project_id))
             row = EstimationScaleRow(
                 workspace_id=workspace_id,
                 project_id=project_id,
@@ -1112,6 +1122,8 @@ class SprintService:
     ) -> None:
         with self._sf() as session:
             sprint = self._sprint(session, workspace_id, sprint_id)
+            if in_workspace(session, User, member_id, workspace_id) is None:
+                raise SprintNotFound(str(member_id))
             row = session.execute(
                 select(SprintMemberCapacity).where(
                     SprintMemberCapacity.sprint_id == sprint.id,

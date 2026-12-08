@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -12,14 +13,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_agent import AgentRunner
+from scf_agent.context import build_system_prompt
 from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.db import get_db
 from scf_api.deps import get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.agent import get_agent_enqueue, get_agent_runner
 from scf_contracts import AgentObjective
-from scf_db.models import AgentRun
+from scf_db.models import AgentRun, Project, Task, Workspace
 from scf_db.models.enums import RunStatus
+
+#: conftest's test workspace.
+TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 
 
 @pytest.fixture
@@ -227,3 +232,101 @@ def test_connected_repository_is_named_server_side(
     assert resp.status_code == 202, resp.text
     assert enqueued[0].context["repo_full_name"] == "acme/widgets"
     assert "repo_path" not in enqueued[0].context
+
+
+_CRITERIA = [
+    {"id": "AC-1", "text": "slugify lowercases its input"},
+    {"id": "AC-2", "text": "slugify joins words with hyphens"},
+]
+
+
+def _board_task(session: Session, workspace_id: uuid.UUID) -> Task:
+    project = Project(workspace_id=workspace_id, name="Core", key=f"C{uuid.uuid4().hex[:4]}")
+    session.add(project)
+    session.flush()
+    task = Task(
+        workspace_id=workspace_id,
+        project_id=project.id,
+        key="TASK-1",
+        title="Add slugify",
+        description="Add a slugify helper to the sample package.",
+        acceptance_criteria=_CRITERIA,
+    )
+    session.add(task)
+    session.commit()
+    return task
+
+
+def test_a_run_from_a_task_prompts_with_its_title_description_and_criteria(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    """#433 criterion 1: the agent's first prompt carries the task's spec."""
+    task = _board_task(agent_session, TEST_WORKSPACE_ID)
+
+    resp = client.post("/agent/runs", json={"objective": "Do TASK-1", "task_id": str(task.id)})
+
+    assert resp.status_code == 202, resp.text
+    [objective] = enqueued
+    prompt = build_system_prompt(objective, context=objective.context)
+    for needle in ("TASK-1", "Add slugify", "Add a slugify helper to the sample package."):
+        assert needle in prompt
+    for criterion in _CRITERIA:
+        assert f"{criterion['id']}: {criterion['text']}" in prompt
+
+
+def test_a_run_for_another_workspaces_task_is_refused(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    """#433 criterion 3: no task data crosses workspaces, and nothing is stored."""
+    other = uuid.uuid4()
+    agent_session.add(Workspace(id=other, name="Other", slug="other"))
+    agent_session.commit()
+    foreign = _board_task(agent_session, other)
+
+    resp = client.post("/agent/runs", json={"objective": "x", "task_id": str(foreign.id)})
+
+    assert resp.status_code == 404, resp.text
+    assert "slugify" not in resp.text
+    assert enqueued == []
+    assert agent_session.scalars(select(AgentRun)).all() == []
+
+
+def test_run_list_is_newest_first_with_tracker_ref_and_times(
+    client: TestClient, agent_session: Session
+) -> None:
+    """#222 criterion 1: the workspace's runs, newest first, with the issue they came from."""
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    older = AgentRun(
+        workspace_id=TEST_WORKSPACE_ID,
+        status=RunStatus.SUCCEEDED,
+        inputs={"context": {"tracker": {"ref": "github_issues:acme/widgets#7"}}},
+        created_at=base,
+        completed_at=base + timedelta(minutes=5),
+    )
+    newer = AgentRun(
+        workspace_id=TEST_WORKSPACE_ID,
+        status=RunStatus.RUNNING,
+        inputs={"objective": "free text"},
+        created_at=base + timedelta(hours=1),
+    )
+    other = uuid.uuid4()
+    agent_session.add(Workspace(id=other, name="Other", slug="other"))
+    agent_session.add_all([older, newer])
+    agent_session.commit()
+    agent_session.add(AgentRun(workspace_id=other, status=RunStatus.RUNNING, inputs={}))
+    agent_session.commit()
+
+    resp = client.get("/agent/runs")
+
+    assert resp.status_code == 200, resp.text
+    rows = resp.json()
+    assert [r["id"] for r in rows] == [str(newer.id), str(older.id)]
+    assert rows[0]["status"] == "running"
+    assert rows[0]["tracker_ref"] is None
+    assert rows[0]["finished_at"] is None
+    assert rows[1]["tracker_ref"] == "github_issues:acme/widgets#7"
+    assert rows[1]["created_at"].startswith("2026-01-01T00:00")
+    assert rows[1]["finished_at"].startswith("2026-01-01T00:05")
+
+    page = client.get("/agent/runs", params={"limit": 1, "offset": 1}).json()
+    assert [r["id"] for r in page] == [str(older.id)]

@@ -12,14 +12,13 @@ human decide that.
 
 from __future__ import annotations
 
-import base64
+import functools
 import json
 import os
 import re
 import subprocess
 import uuid
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -28,12 +27,13 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scf_contracts import PullRequest, PullRequestRequest
+from scf_contracts import CodeHost, PullRequest, PullRequestRequest
 from scf_contracts.audit import AuditEvent
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.models import RepositoryConnection
 from scf_db.session import create_session_factory
-from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient
+from scf_integrations.code_hosts.github import GitHubAppCredentials, GitHubCodeHost
+from scf_integrations.code_hosts.github import git_env as github_git_env
 from scf_integrations.github_auth import WORKSPACE_SECRET_NAME, InstallationTokenProvider
 
 #: The only permissions a run token carries.
@@ -44,33 +44,6 @@ SessionFactory = Callable[[], Session]
 
 #: An installation id becomes a URL path segment, so it is digits and nothing else.
 _INSTALLATION_ID = re.compile(r"[0-9]{1,20}")
-
-
-@dataclass(frozen=True, repr=False)
-class GitHubAppCredentials:
-    app_id: str
-    installation_id: str
-    private_key_pem: str
-    api_base_url: str = DEFAULT_BASE_URL
-    git_base_url: str = "https://github.com"
-
-    def __repr__(self) -> str:  # never print the key
-        return f"GitHubAppCredentials(app={self.app_id!r}, installation={self.installation_id!r})"
-
-    @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> GitHubAppCredentials | None:
-        """Credentials from the ``FORGE_GITHUB_*`` variables, or ``None`` when unset."""
-        e = os.environ if env is None else env
-        app_id = e.get("FORGE_GITHUB_APP_ID")
-        installation_id = e.get("FORGE_GITHUB_INSTALLATION_ID")
-        key_path = e.get("FORGE_GITHUB_APP_PRIVATE_KEY_PATH")
-        if not (app_id and installation_id and key_path and Path(key_path).is_file()):
-            return None
-        return cls(
-            app_id=app_id,
-            installation_id=installation_id,
-            private_key_pem=Path(key_path).read_text(),
-        )
 
 
 def _workspace_vault() -> Any:
@@ -181,16 +154,39 @@ def mint_token(
     return token
 
 
-def git_push(repo_path: Path, branch: str, remote_url: str, token: str) -> None:
-    """Push ``branch`` to ``remote_url`` authenticating with ``token`` via env config."""
-    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    env = {
-        **os.environ,
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "http.extraHeader",
-        "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
-    }
+def github_code_host(
+    credentials: GitHubAppCredentials,
+    *,
+    workspace_id: uuid.UUID,
+    run_id: uuid.UUID | None = None,
+    session_factory: SessionFactory | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> GitHubCodeHost:
+    """GitHub as ``workspace_id``'s code host: every token from :func:`mint_token`."""
+    mint = functools.partial(
+        mint_token,
+        credentials,
+        workspace_id=workspace_id,
+        run_id=run_id,
+        transport=transport,
+        session_factory=session_factory,
+    )
+    return GitHubCodeHost(credentials, mint=mint, transport=transport)
+
+
+def git_push(
+    repo_path: Path,
+    branch: str,
+    remote_url: str,
+    token: str,
+    *,
+    git_env: Callable[[str], dict[str, str]] = github_git_env,
+) -> None:
+    """Push ``branch`` to ``remote_url``, giving git ``token`` through env config only.
+
+    ``git_env`` is the code host's; a direct caller without a host pushes to GitHub.
+    """
+    env = {**os.environ, **git_env(token)}
     subprocess.run(
         [
             "git",
@@ -216,50 +212,56 @@ def push_and_open_pr(
     base_branch: str,
     title: str,
     body: str,
-    credentials: GitHubAppCredentials,
     workspace_id: uuid.UUID,
+    credentials: GitHubAppCredentials | None = None,
+    host: CodeHost | None = None,
     run_id: uuid.UUID | None = None,
     session_factory: SessionFactory | None = None,
     transport: httpx.BaseTransport | None = None,
-    push: Pusher = git_push,
+    push: Pusher | None = None,
     reuse_existing: bool = False,
+    reply: str | None = None,
 ) -> PullRequest:
     """Push the run branch and open a PR with a token scoped to this repository.
 
-    ``reuse_existing`` first looks up a pull request for the branch and returns it
-    instead of opening a second one, so a retried caller opens exactly one.
+    The repository's code host does the work: ``host``, else GitHub with
+    ``credentials``. ``reuse_existing`` first looks up a pull request for the branch
+    and returns it instead of opening a second one, so a retried caller opens exactly
+    one. ``reply`` is then posted on the pull request as a comment (#387).
     """
     owner, _, name = repo_full_name.partition("/")
     if not owner or not name:
         raise ValueError(f"repo must be 'owner/name', got {repo_full_name!r}")
-    token = mint_token(
-        credentials,
-        repo_full_name,
-        RUN_TOKEN_PERMISSIONS,
-        workspace_id=workspace_id,
-        run_id=run_id,
-        transport=transport,
-        session_factory=session_factory,
-    )
-    push(repo_path, branch, f"{credentials.git_base_url}/{owner}/{name}.git", token)
-    client = GitHubClient(token=token, base_url=credentials.api_base_url, transport=transport)
-    try:
-        existing = client.find_pr_for_head(repo_full_name, branch) if reuse_existing else None
-        if existing is not None:
-            return existing
-        return client.open_pr(
-            PullRequestRequest(
-                repo=repo_full_name, title=title, body=body, head=branch, base=base_branch
-            )
+    if host is None:
+        if credentials is None:
+            raise ValueError("push_and_open_pr needs a code host or GitHub App credentials")
+        host = github_code_host(
+            credentials,
+            workspace_id=workspace_id,
+            run_id=run_id,
+            session_factory=session_factory,
+            transport=transport,
         )
-    finally:
-        client.close()
+    token = host.token(repo_full_name, RUN_TOKEN_PERMISSIONS)
+    pusher = push or functools.partial(git_push, git_env=host.git_env)
+    pusher(repo_path, branch, host.git_remote(repo_full_name), token)
+    existing = host.find_pr(repo_full_name, branch, token=token) if reuse_existing else None
+    pr = existing or host.open_pr(
+        PullRequestRequest(
+            repo=repo_full_name, title=title, body=body, head=branch, base=base_branch
+        ),
+        token=token,
+    )
+    if reply and pr.number is not None:
+        host.comment_pr(repo_full_name, pr.number, reply, token=token)
+    return pr
 
 
 __all__ = [
     "RUN_TOKEN_PERMISSIONS",
     "GitHubAppCredentials",
     "git_push",
+    "github_code_host",
     "mint_token",
     "push_and_open_pr",
     "workspace_credentials",

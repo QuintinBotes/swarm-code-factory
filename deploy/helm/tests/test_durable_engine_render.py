@@ -1,6 +1,6 @@
 """#293: the chart gives the api, the Celery worker and a Temporal worker one durable engine.
 
-The chart always runs ``FORGE_ENV=production``, where a repository-changing run
+The chart always runs ``FORGE_ENVIRONMENT=production``, where a repository-changing run
 without the durable engine is refused (#277, spec FR-005). So the three workloads
 must see the same ``WORKFLOW_ENGINE_BACKEND`` and ``TEMPORAL_*`` settings, and the
 codec key and the master key must reach them from a Secret, never a ConfigMap.
@@ -34,9 +34,8 @@ ENGINE_KEYS = (
     "TEMPORAL_TASK_QUEUE",
     "TEMPORAL_CODEC_KEY",
 )
-# SECRET_KEY is the master key the chart's Secret carries (the API reads it as the
-# FORGE_SECRET_KEY alias).
-SECRET_KEYS = ("TEMPORAL_CODEC_KEY", "SECRET_KEY")
+# FORGE_SECRET_KEY is the master key the chart's Secret carries.
+SECRET_KEYS = ("TEMPORAL_CODEC_KEY", "FORGE_SECRET_KEY")
 ENGINE_WORKLOADS = ("forge-api", "forge-worker", "forge-temporal-worker")
 
 
@@ -114,7 +113,7 @@ def test_three_workloads_see_the_same_engine_settings_and_master_key() -> None:
     assert api["TEMPORAL_TASK_QUEUE"] == ("ConfigMap", "forge-feature")
     assert api["TEMPORAL_CODEC_KEY"] == ("Secret", CODEC_KEY)
     for name, env in envs.items():
-        for key in (*ENGINE_KEYS, "SECRET_KEY"):
+        for key in (*ENGINE_KEYS, "FORGE_SECRET_KEY"):
             assert env.get(key) == api[key], f"{name} sees a different {key}"
 
 
@@ -139,9 +138,11 @@ def test_production_profile_runs_the_engine_from_the_operator_secret() -> None:
     assert sources[0] == sources[1] == sources[2]
     assert {"secretRef": {"name": "forge-external"}} in sources[0]
     for name in ENGINE_WORKLOADS:
-        # Only the required codec-key ref (from that same Secret) sits beside envFrom.
+        # Only refs into that same Secret sit beside envFrom: the required codec key
+        # and the datastore passwords (#405).
         env = _container(deployments[name]).get("env")
-        assert env == [_codec_key_ref("forge-external")], f"{name} env: {env}"
+        assert _codec_key_ref("forge-external") in env, f"{name} env: {env}"
+        assert {e["valueFrom"]["secretKeyRef"]["name"] for e in env} == {"forge-external"}
     cm = next(d for d in docs if d.get("kind") == "ConfigMap")["data"]
     assert cm["WORKFLOW_ENGINE_BACKEND"] == "temporal"
     assert cm["TEMPORAL_HOST"]
@@ -245,3 +246,21 @@ def test_engine_workloads_roll_together_when_the_config_changes() -> None:
     production = _checksums(render_docs("production"))
     assert set(production["forge-api"]) == {"checksum/config"}
     assert production["forge-api"] == production["forge-temporal-worker"]
+
+
+def test_the_evaluation_profile_runs_the_dev_engine_and_points_every_client_at_it() -> None:
+    """#377: values.example.yaml can change repositories with no Temporal of its own."""
+    docs = render_docs("example")
+    deployments = _deployments(docs)
+    dev = deployments["forge-temporal-dev"]
+    assert _container(dev)["args"][:2] == ["server", "start-dev"]
+    service = next(
+        d
+        for d in docs
+        if d["kind"] == "Service" and d["metadata"]["name"] == dev["metadata"]["name"]
+    )
+    for name in ENGINE_WORKLOADS:
+        assert _env(docs, deployments[name])["TEMPORAL_HOST"] == (
+            "ConfigMap",
+            f"{service['metadata']['name']}:{service['spec']['ports'][0]['port']}",
+        )

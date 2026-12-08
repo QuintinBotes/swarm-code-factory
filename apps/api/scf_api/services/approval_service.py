@@ -32,12 +32,14 @@ from scf_api.observability.service import get_observability_service
 from scf_api.services.authz_service import AuthzService
 from scf_api.services.workflow_gate_hook import EngineFactory
 from scf_approval import (
+    ApprovalAuditSink,
     ApprovalAuthorizer,
     ApprovalRepository,
     ApprovalService,
     GateRegistry,
     InMemoryActivityBus,
     InMemoryApprovalRepository,
+    NullAuditSink,
 )
 from scf_approval.models import Principal as ApprovalPrincipal
 from scf_approval.models import Role as ApprovalRole
@@ -50,18 +52,28 @@ from scf_approval.providers import (
     PolicyOverrideResolutionHook,
 )
 from scf_authz import ROLE_RANK, max_role_at_scope
-from scf_contracts import UserRole
+from scf_contracts import RiskReader, UserRole
 from scf_contracts.authz import ScopeType
 from scf_db.models import User
 from scf_db.models.enums import PrincipalType as DbPrincipalType
 from scf_db.models.enums import ScopeType as DbScopeType
 from scf_db.models.role_grant import RoleGrant
+from scf_db.risk_repository import DbRiskReader
 
 
 def build_gate_registry(
-    grants: GrantStore, *, engine_factory: EngineFactory | None = None
+    grants: GrantStore,
+    *,
+    engine_factory: EngineFactory | None = None,
+    audit: ApprovalAuditSink | None = None,
 ) -> GateRegistry:
-    """Register every available provider/hook (the F36 composition root)."""
+    """Register every available provider/hook (the F36 composition root).
+
+    ``audit`` is where the workflow gate hooks record a failed submit: pass the
+    sink the approval service audits to (:func:`get_gate_registry` does). Left
+    out, nothing is audited, as for an :class:`ApprovalService` built without one.
+    """
+    hook_audit = audit if audit is not None else NullAuditSink()
     from scf_api.services.attestation_service import PrAttestationResolutionHook
     from scf_api.services.workflow_gate_hook import (
         PlanWorkflowGateHook,
@@ -85,10 +97,19 @@ def build_gate_registry(
         PrWorkflowGateHook(
             wrapped=PrAttestationResolutionHook(_attestation_session),
             engine_factory=engine_factory,
+            audit=hook_audit,
         )
     )
-    registry.register_hook(SpecWorkflowGateHook(engine_factory=engine_factory))
-    registry.register_hook(PlanWorkflowGateHook(engine_factory=engine_factory))
+    registry.register_hook(SpecWorkflowGateHook(engine_factory=engine_factory, audit=hook_audit))
+    registry.register_hook(PlanWorkflowGateHook(engine_factory=engine_factory, audit=hook_audit))
+    # #191: a held automatic action runs only when its request is approved.
+    from scf_api.services.automation_actions import (
+        HeldActionGateProvider,
+        HeldActionResolutionHook,
+    )
+
+    registry.register_provider(HeldActionGateProvider())
+    registry.register_hook(HeldActionResolutionHook(audit=hook_audit))
     return registry
 
 
@@ -120,10 +141,15 @@ def get_override_grant_store() -> GrantStore:
     return InMemoryGrantStore()
 
 
+def _approval_audit() -> ApprovalAuditSink:
+    """The one sink for approvals: decisions, gate hooks and gate sync share its chain."""
+    return get_observability_service().audit
+
+
 @lru_cache(maxsize=1)
 def get_gate_registry() -> GateRegistry:
     """Process-wide gate registry (override in tests via DI)."""
-    return build_gate_registry(get_override_grant_store())
+    return build_gate_registry(get_override_grant_store(), audit=_approval_audit())
 
 
 def build_approval_repository() -> ApprovalRepository:
@@ -147,6 +173,20 @@ def build_approval_repository() -> ApprovalRepository:
     return InMemoryApprovalRepository()
 
 
+def _approval_risk() -> RiskReader | None:
+    """The ``pr`` gate's risk reader (#194): the database, when the approvals live there.
+
+    The ``memory`` backend is the hermetic default with no database to read.
+    """
+    from scf_api.settings import get_settings
+
+    if get_settings().approval_backend != "db":
+        return None
+    from scf_api.db import get_session_factory
+
+    return DbRiskReader(get_session_factory())
+
+
 @lru_cache(maxsize=1)
 def get_approval_service() -> ApprovalService:
     """Process-wide unified approval service (override in tests via DI)."""
@@ -155,8 +195,9 @@ def get_approval_service() -> ApprovalService:
         get_gate_registry(),
         ApprovalAuthorizer(),
         events=InMemoryActivityBus(),
-        audit=get_observability_service().audit,
+        audit=_approval_audit(),
         redactor=redact_mapping,
+        risk=_approval_risk(),
     )
 
 

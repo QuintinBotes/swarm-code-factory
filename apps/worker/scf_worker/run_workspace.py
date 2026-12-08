@@ -15,6 +15,7 @@ removes a worktree a crashed or cancelled run left behind (``forge.cleanup_workt
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import cast
 
 from scf_agent.sandbox import (
@@ -57,9 +58,29 @@ class RunWorkspace:
     base_commit: str = ""
 
 
-def run_branch(prefix: str, run_id: uuid.UUID) -> str:
-    """The branch :func:`prepared_workspace` creates for ``run_id``."""
-    return f"{prefix}/run-{run_id.hex[:12]}"
+#: Server-owned objective context: the pull request branch and pushed head a revision
+#: continues from (#387).
+REVISION_BRANCH_KEY = "revision_branch"
+
+
+def branch_safe_key(key: str | None) -> str:
+    """A tracker key as one branch-name component: letters, digits, ``_`` and ``-`` only.
+
+    Git and the code hosts refuse spaces, ``~^:?*[\\``, ``..`` and more in a branch;
+    ``ENG-7`` stays ``ENG-7`` (#379).
+    """
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", key or "").strip("-")[:64]
+
+
+def run_branch(prefix: str, run_id: uuid.UUID, key: str | None = None) -> str:
+    """The branch :func:`prepared_workspace` creates for ``run_id``.
+
+    A run from a tracker issue names the issue's ``key``, so the tracker's own
+    integration links the branch and its pull request to the issue (#379). The
+    ``/run-<id>`` suffix stays last: :func:`remove_run_worktrees` matches on it.
+    """
+    safe = branch_safe_key(key)
+    return f"{prefix}/{safe + '/' if safe else ''}run-{run_id.hex[:12]}"
 
 
 def remove_run_worktrees(
@@ -142,8 +163,15 @@ def prepared_workspace(
     target = objective.primary_repo_target
     base_branch = target.base_branch if target else "main"
     prefix = (target.branch_prefix if target else None) or "forge"
+    # Only a run from a tracker issue carries the server-set ``source`` (ADR-0014).
+    fresh = run_branch(prefix, run_id, objective.key if objective.context.get("source") else None)
+    branch = fresh
+    # A revision (#387) works on its pull request's branch, from the head last pushed.
+    revision = objective.context.get(REVISION_BRANCH_KEY)
+    if isinstance(revision, dict) and revision.get("branch") and revision.get("head"):
+        base_branch, branch = str(revision["head"]), str(revision["branch"])
     worktree_sandbox = WorktreeSandbox(repo_path, base_branch=base_branch, branch_prefix=prefix)
-    worktree = worktree_sandbox.create(branch=run_branch(prefix, run_id))
+    worktree = worktree_sandbox.create(branch=branch, reset=branch != fresh)
     try:
         base_commit = _git_out(worktree, "rev-parse", "HEAD").strip()
         policy = _repo_policy(worktree)
@@ -200,10 +228,12 @@ def _sandbox_commands(
     workspace_id: uuid.UUID,
     settings: SandboxSettings | None,
     network: SandboxNetwork | None = None,
+    timeout_s: int | None = None,
 ) -> Iterator[Callable[[str], CommandOutput]]:
     """One sandbox session over ``worktree`` for the whole block, as a command runner.
 
     The sandbox is the workspace settings strengthened by ``policy`` (never weakened).
+    ``timeout_s`` lowers the per-command limit further, never raises it.
     """
     loop = asyncio.new_event_loop()
     session: SandboxSession | None = None
@@ -219,7 +249,7 @@ def _sandbox_commands(
         loop.run_until_complete(provider.preflight())
         live_session = loop.run_until_complete(provider.create(spec))
         session = live_session
-        exec_timeout = spec.exec_timeout_seconds
+        exec_timeout = min(spec.exec_timeout_seconds, timeout_s or spec.exec_timeout_seconds)
 
         def run_command(command: str) -> CommandOutput:
             return loop.run_until_complete(
@@ -311,41 +341,105 @@ def run_declared_checks(
             policy,
             run_id=run_id,
             workspace_id=workspace_id,
-            # A check's verdict comes last, and the sandbox keeps only the start of an
-            # output over its cap; the whole output is in memory already, so keep it all.
-            settings=(settings or SandboxSettings.from_env()).model_copy(
-                update={"output_cap_bytes": sys.maxsize}
-            ),
+            settings=_check_settings(settings),
             network=SandboxNetwork.NONE,
         ) as run_command,
     ):
-        runs: list[CheckRun] = []
-        for name, command in commands.items():
-            started_at = datetime.now(UTC)
-            output = run_command(command)
-            runs.append(
-                CheckRun(
-                    id=name,
-                    exit_code=output.exit_code,
-                    timed_out=output.timed_out,
-                    started_at=started_at,
-                    duration_ms=output.duration_ms,
-                    output_tail=_tail(output.stdout, output.stderr),
-                )
-            )
-        return runs
+        return [_check_run(run_command, name, command) for name, command in commands.items()]
+
+
+def _check_settings(settings: SandboxSettings | None) -> SandboxSettings:
+    # A check's verdict comes last, and the sandbox keeps only the start of an
+    # output over its cap; the whole output is in memory already, so keep it all.
+    return (settings or SandboxSettings.from_env()).model_copy(
+        update={"output_cap_bytes": sys.maxsize}
+    )
+
+
+def _check_run(run_command: Callable[[str], CommandOutput], name: str, command: str) -> CheckRun:
+    started_at = datetime.now(UTC)
+    output = run_command(command)
+    return CheckRun(
+        id=name,
+        exit_code=output.exit_code,
+        timed_out=output.timed_out,
+        started_at=started_at,
+        duration_ms=output.duration_ms,
+        output_tail=_tail(output.stdout, output.stderr),
+    )
+
+
+#: The check id a declared end-to-end check is reported under (#404).
+E2E_CHECK = "e2e"
+#: What a check attempt records under ``e2e`` when that check did not run: never a pass.
+E2E_NONE_DECLARED = "none_declared"
+E2E_NOT_REQUIRED = "not_required"
+
+
+def e2e_not_run_reason(repo_path: Path, base: str, head: str, policy: Policy | None) -> str | None:
+    """Why the end-to-end check need not run on ``base...head``, or ``None`` when it must.
+
+    It must when the change adds, changes or removes a file matching ``e2e.paths``.
+    """
+    if policy is None or policy.e2e is None:
+        return E2E_NONE_DECLARED
+    changed = _git_out(repo_path, "diff", "--name-only", "-z", "--no-renames", f"{base}...{head}")
+    touched = any(
+        PurePosixPath(path).full_match(glob)
+        for path in filter(None, changed.split("\0"))
+        for glob in policy.e2e.paths
+    )
+    return None if touched else E2E_NOT_REQUIRED
+
+
+def run_e2e_check(
+    repo_path: Path,
+    commit: str,
+    policy: Policy,
+    *,
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    settings: SandboxSettings | None = None,
+) -> CheckRun:
+    """Run ``policy.e2e.command`` as the check ``e2e`` on a fresh worktree of ``commit``.
+
+    The sandbox is asked for no network: a container tier keeps loopback, so the
+    command can start the app and reach it on a local port, but nothing outside
+    (#404). The worktree tier cannot enforce that (#184). ``e2e.timeout_seconds``
+    lowers the sandbox's per-command limit, never raises it.
+    """
+    assert policy.e2e is not None  # the caller asked e2e_not_run_reason first
+    with (
+        detached_worktree(repo_path, commit) as worktree,
+        _sandbox_commands(
+            worktree,
+            policy,
+            run_id=run_id,
+            workspace_id=workspace_id,
+            settings=_check_settings(settings),
+            network=SandboxNetwork.NONE,
+            timeout_s=policy.e2e.timeout_seconds,
+        ) as run_command,
+    ):
+        return _check_run(run_command, E2E_CHECK, policy.e2e.command)
 
 
 __all__ = [
     "CHECK_OUTPUT_TAIL_LINES",
+    "E2E_CHECK",
+    "E2E_NONE_DECLARED",
+    "E2E_NOT_REQUIRED",
     "NO_DECLARED_CHECKS",
+    "REVISION_BRANCH_KEY",
     "CheckRun",
     "RunWorkspace",
     "detached_worktree",
+    "e2e_not_run_reason",
     "file_at",
     "prepared_workspace",
     "remove_run_worktrees",
     "resolve_sandbox",
     "run_branch",
     "run_declared_checks",
+    "run_e2e_check",
 ]

@@ -10,6 +10,7 @@ provider and can be wired to the real board service or to in-memory fakes.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -231,7 +232,9 @@ TRACKER_OWNED_FIELDS: frozenset[str] = frozenset(
     {"title", "description", "status", "assignee", "priority", "labels"}
 )
 
-_RUN_MARKER_RE = re.compile(r"<!--\s*forge:run:([0-9a-fA-F-]{36})\s*-->")
+#: Hidden (``<!-- forge:run:<id> -->``) or visible (``forge:run:<id>``): each
+#: tracker keeps a different form of the comment it was sent (#379).
+_RUN_MARKER_RE = re.compile(r"forge:run:([0-9a-fA-F-]{36})")
 
 
 def run_comment_marker(run_id: UUID | str) -> str:
@@ -239,12 +242,27 @@ def run_comment_marker(run_id: UUID | str) -> str:
     return f"<!-- forge:run:{run_id} -->"
 
 
-def extract_run_marker(text: str | None) -> str | None:
+def render_run_comment(adapter: object, body: str, run_id: UUID | str) -> str:
+    """``body`` with the run marker in the form ``adapter``'s tracker keeps (#379).
+
+    An adapter whose tracker drops HTML comments renders the marker itself
+    (``render_run_comment``); the rest get the hidden HTML comment.
+    """
+    render = getattr(adapter, "render_run_comment", None)
+    if render is not None:
+        return str(render(body, run_id))
+    return f"{body}\n\n{run_comment_marker(run_id)}"
+
+
+def extract_run_marker(text: object) -> str | None:
     """The run id from an SCF comment marker in ``text``, else ``None``.
 
     A tracker webhook echoing a comment whose body carries the marker is an
-    echo of SCF's own write-back and is skipped at intake (spec M M2).
+    echo of SCF's own write-back and is skipped at intake (spec M M2). ``text``
+    may be markdown or a structured body such as Jira's document format.
     """
+    if isinstance(text, (dict, list)):
+        text = json.dumps(text)
     if not isinstance(text, str) or not text:
         return None
     match = _RUN_MARKER_RE.search(text)

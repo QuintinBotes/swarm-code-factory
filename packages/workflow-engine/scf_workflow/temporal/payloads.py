@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from scf_contracts import WorkflowState
@@ -34,6 +35,8 @@ EVENT_SPEC_APPROVED = "spec_approved_by_human"
 EVENT_SPEC_CHANGES = "spec_changes_requested"
 EVENT_PLAN_APPROVED = "plan_approved_by_human"
 EVENT_REVIEW_APPROVED = "review_approved_by_human"
+#: A person with write access requested changes on the run's pull request (#387).
+EVENT_CHANGES_REQUESTED = "changes_requested"
 EVENT_RESUME = "resume"
 EVENT_CANCEL = "cancel"
 
@@ -69,6 +72,76 @@ class WorkflowParams:
     started_by: str = "system"
     # The check activity's time limit (#172); defaulted so recorded histories replay.
     checks_timeout_seconds: int = 1_800
+    # How many times a reviewer's requested changes send the run back to work (#387).
+    max_revisions: int = 2
+
+
+@dataclass
+class StationParams:
+    """Start argument for ``StationWorkflow.run`` (spec K §4.2).
+
+    The revision's text rides in the params, so a run never reads its definition
+    from the database and a later publish never reaches it.
+    """
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    task_id: uuid.UUID
+    definition_revision_id: uuid.UUID
+    dsl_yaml: str
+    #: The task's ``key``, ``title``, ``description`` and (one target only) ``repo``.
+    task: dict[str, str] = field(default_factory=dict)
+    trigger: dict[str, Any] = field(default_factory=dict)
+    #: Set only by a continue-as-new during a human station's wait (#347).
+    carry: StationCarry | None = None
+
+
+@dataclass
+class ServiceStationInput:
+    """Argument to ``forge.run_service_station``: one service station visit."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    name: str
+    idempotency_key: str
+    params: dict[str, Any] = field(default_factory=dict)
+    inputs: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ServiceStationResult:
+    outcome: str = "succeeded"
+    outputs: dict[str, Any] = field(default_factory=dict)
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+@dataclass
+class StationGateInput:
+    """Argument to ``forge.open_station_gate`` and ``forge.read_station_gate`` (spec K §4.2).
+
+    It names the visit; the activities find its gate by the visit, never by an id
+    a Signal carried.
+    """
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    state: str
+    visit: int
+    gate: str  # spec | plan | pr
+    expires_at: datetime
+    required_approvals: int = 1
+    summary: str = ""
+    #: ``read_station_gate`` only: the deadline passed, so a gate still pending expires.
+    expire: bool = False
+
+
+@dataclass
+class StationGateResult:
+    approval_request_id: uuid.UUID
+    status: str  # pending | approved | rejected | changes_requested | expired
+    #: ``user:<id>`` of whoever decided a decided gate.
+    actor: str | None = None
 
 
 @dataclass
@@ -113,6 +186,54 @@ class TransitionRecord:
 
 
 @dataclass
+class StationVisitRecord:
+    """One station visit the ``persist_station`` activity upserts (spec K §4.3).
+
+    The visit's id is ``station_visit_id(workflow_run_id, state, visit)``. The field
+    names are the ``workflow_station_visit`` columns'.
+    """
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    definition_revision_id: uuid.UUID
+    state: str
+    visit: int
+    kind: str  # agent | service | human
+    status: str  # running | waiting | succeeded | failed | parked | cancelled
+    outcome: str | None = None
+    outputs: dict[str, Any] = field(default_factory=dict)
+    error_code: str | None = None
+    error_message: str | None = None
+    service_name: str | None = None
+    agent_run_id: uuid.UUID | None = None
+    approval_request_id: uuid.UUID | None = None
+    tokens_used: int = 0
+    #: ``None`` while running or when the model is unpriced.
+    cost_usd: float | None = None
+    priced: bool = False
+
+
+@dataclass
+class StationCarry:
+    """A line run's state carried into its next execution by continue-as-new (#347).
+
+    The run continues only while a human station waits, so it always carries that
+    visit and its open gate; the new execution resumes the wait without reopening it.
+    """
+
+    state: str
+    seq: int
+    tokens: int
+    waiting: StationVisitRecord
+    gate: StationGateInput
+    visits: dict[str, int] = field(default_factory=dict)
+    limits: dict[str, int] = field(default_factory=dict)
+    outputs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    flags: dict[str, bool] = field(default_factory=dict)
+    input: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class GuardInputsRequest:
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -144,6 +265,8 @@ class RunAgentInput:
     context_template: str | None = None
     model: str | None = None
     max_tokens: int | None = None
+    # A revision (#387): the review that requested changes, from the event payload.
+    review: dict[str, Any] | None = None
 
 
 @dataclass
@@ -202,6 +325,10 @@ class OpenPrInput:
     workspace_id: uuid.UUID
     branch_name: str | None
     idempotency_key: str
+    # A revision (#387): the review it answers, so the run replies to it once.
+    review: dict[str, Any] | None = None
+    # The attempt whose commit is delivered; unset in histories recorded before it.
+    attempt: int | None = None
 
 
 @dataclass
@@ -266,6 +393,7 @@ class CleanupInput:
 
 __all__ = [
     "EVENT_CANCEL",
+    "EVENT_CHANGES_REQUESTED",
     "EVENT_PLAN_APPROVED",
     "EVENT_RESUME",
     "EVENT_REVIEW_APPROVED",
@@ -292,6 +420,13 @@ __all__ = [
     "RetryPolicyDTO",
     "RunAgentInput",
     "RunChecksInput",
+    "ServiceStationInput",
+    "ServiceStationResult",
+    "StationCarry",
+    "StationGateInput",
+    "StationGateResult",
+    "StationParams",
+    "StationVisitRecord",
     "TransitionRecord",
     "WorkflowEventPayload",
     "WorkflowParams",

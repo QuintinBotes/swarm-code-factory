@@ -18,6 +18,10 @@ or a live model provider:
   :class:`~scf_db.models.RunRecording` row.
 * :func:`run_agent_task` — the thin Celery task that builds the runner, runs,
   and (best-effort) persists the recording when enabled.
+* :func:`prepare_run`, :func:`execute_run`, :func:`close_out_run` — the run's
+  three phases (#238). Prepare and close-out need privileged credentials and stay
+  in the worker; execute is the loop a separate run process can own
+  (``scf_worker.run_main``).
 """
 
 from __future__ import annotations
@@ -27,7 +31,9 @@ import logging
 import os
 import subprocess
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -42,6 +48,7 @@ from scf_agent.providers import (
     ModelClientConfig,
     ModelClientError,
     ModelClientUnavailable,
+    ModelCreditExhausted,
     build_model_client,
 )
 from scf_agent.replay import RecordingModelClient, RecordingToolRegistry, RunCassette
@@ -62,19 +69,30 @@ from scf_contracts import (
     RunStatus,
     Step,
 )
-from scf_db.models import AgentRun, RunRecording
+from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
+from scf_obs.genai import agent_span
 from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.finalizer import push_and_open_pr, workspace_credentials
+from scf_worker.observability import process_usage_meter
+from scf_worker.observability.cost import MeteredModelClient, RunCostScope
+from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
 from scf_worker.reliability import ScfTask
-from scf_worker.run_events import RunEventSink, terminal_drafts
+from scf_worker.risk_classification import classify_change
+from scf_worker.run_events import terminal_drafts
+from scf_worker.run_executor import INLINE, configured_executor
+from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
 from scf_worker.run_workspace import prepared_workspace
 
 __all__ = [
+    "PreparedRun",
     "build_agent_runner",
+    "close_out_run",
+    "execute_run",
     "persist_run_recording",
+    "prepare_run",
     "run_agent_task",
     "run_objective",
 ]
@@ -214,6 +232,31 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
     return _scripted_client()
 
 
+def _provider_label(resolved: ModelClient) -> str:
+    """The provider ``resolved`` calls, as spans and the cost ledger name it."""
+    config = None if isinstance(resolved, ScriptedModelClient) else ModelClientConfig.from_env()
+    return config.provider.value if config is not None else "scf.scripted"
+
+
+def traced_model_client(client: ModelClient, resolved: ModelClient) -> TracedModelClient:
+    """``client`` with an inference span per call, labelled from the ``resolved`` client (#213)."""
+    return TracedModelClient(
+        client, provider=_provider_label(resolved), model=assisted_model(resolved, None)
+    )
+
+
+def metered_model_client(client: ModelClient, scope: RunCostScope | None) -> ModelClient:
+    """``client`` recording each call in the cost ledger through ``scope`` (#467, #472).
+
+    Canned scripted output calls no model, so it is never recorded.
+    """
+    if scope is None or isinstance(client, ScriptedModelClient):
+        return client
+    return MeteredModelClient(
+        client, scope, provider=_provider_label(client), model=assisted_model(client, None)
+    )
+
+
 def build_agent_runner(
     *,
     workspace_id: uuid.UUID | None = None,
@@ -222,6 +265,8 @@ def build_agent_runner(
     repo_root: Path | None = None,
     token_budget: int | None = None,
     on_step: Callable[[Step], None] | None = None,
+    genai_spans: bool = False,
+    cost_scope: RunCostScope | None = None,
 ) -> AgentRunner:
     """Build the agent runner, resolving a real BYOK ``ModelClient`` when possible.
 
@@ -245,29 +290,34 @@ def build_agent_runner(
     since both boundaries are already constructor-injected. The resulting
     cassette is exposed as ``runner.cassette`` (``None`` when recording is
     disabled) for a caller to persist via :func:`persist_run_recording`.
+
+    ``genai_spans`` wraps both boundaries, outermost, in the GenAI span wrappers
+    (#213); the caller opens the run's agent span.
+
+    ``cost_scope`` records each model call in the cost ledger (#467), innermost so
+    only calls that reached the provider are recorded. Canned scripted output calls
+    no model, so it is not recorded.
     """
     del workspace_id  # env-based resolution below; vault path lives in the API
-    client = _resolve_model_client(model_client)
+    resolved = _resolve_model_client(model_client)
+    client = metered_model_client(resolved, cost_scope)
     if token_budget is not None:
         client = BudgetedModelClient(client, max_tokens=token_budget)
     registry = tools if tools is not None else ToolRegistry()
 
-    if not _recording_enabled():
-        return _RecordableAgentRunner(
-            client, tools=registry, cassette=None, repo_root=repo_root, on_step=on_step
-        )
-
-    cassette = RunCassette.with_env(os.environ, redactor=SecretRedactor())
-    # ``RecordingToolRegistry`` is a duck-typed ``ToolRegistry`` facade (delegates
-    # every attribute it does not itself intercept) rather than a nominal
-    # subclass — see its docstring in ``scf_agent.replay.recorder``.
-    recorded = cast(ToolRegistry, RecordingToolRegistry(registry, cassette))
+    cassette = None
+    if _recording_enabled():
+        cassette = RunCassette.with_env(os.environ, redactor=SecretRedactor())
+        client = RecordingModelClient(client, cassette)
+        # ``RecordingToolRegistry`` is a duck-typed ``ToolRegistry`` facade (delegates
+        # every attribute it does not itself intercept) rather than a nominal
+        # subclass — see its docstring in ``scf_agent.replay.recorder``.
+        registry = cast(ToolRegistry, RecordingToolRegistry(registry, cassette))
+    if genai_spans:
+        client = traced_model_client(client, resolved)
+        registry = cast(ToolRegistry, TracedToolRegistry(registry))
     return _RecordableAgentRunner(
-        RecordingModelClient(client, cassette),
-        tools=recorded,
-        cassette=cassette,
-        repo_root=repo_root,
-        on_step=on_step,
+        client, tools=registry, cassette=cassette, repo_root=repo_root, on_step=on_step
     )
 
 
@@ -407,6 +457,12 @@ def run_agent_task(
     refused = _refuse_ungoverned_run(AgentObjective.model_validate(objective))
     if refused is not None:
         return refused.model_dump(mode="json")
+    executor = configured_executor()
+    if executor != INLINE:
+        # #239: the run's own unit runs the loop; the worker never runs it instead.
+        from scf_worker.launched_runs import launch_run
+
+        return launch_run(AgentObjective.model_validate(objective), executor)
     if objective.get("execution_mode") == ExecutionMode.SUPERVISED_MULTI_AGENT.value:
         # Task 17 (F27): a supervised-mode objective is driven by the
         # deterministic multi-agent Supervisor, never a single AgentRunner.
@@ -470,16 +526,42 @@ def run_agent_objective(
 ) -> tuple[AgentRunResult, AgentObjective]:
     """Run one agent objective: the body the Celery task and ``forge.run_agent`` share.
 
-    A persisted run (``context["agent_run_id"]``) is marked started, streams its
-    events and is closed out (terminal events, outcome, tracker write-back). The
-    agent works in a per-run worktree of the resolved repository. ``deliver`` pushes
-    the branch and opens the pull request; a workflow run opens its own through
-    ``forge.open_pr_with_spec_traceability``. Returns the result and the objective
-    with its repository resolved. A failure, or Celery's soft time limit, is
-    recorded on the run and then re-raised.
+    The three phases in order (#238): :func:`prepare_run`, :func:`execute_run` and
+    :func:`close_out_run`. ``deliver`` pushes the branch and opens the pull request;
+    a workflow run opens its own through ``forge.open_pr_with_spec_traceability``.
+    Returns the result and the objective with its repository resolved. A failure,
+    or Celery's soft time limit, is recorded on the run and then re-raised.
     """
-    from celery.exceptions import SoftTimeLimitExceeded
+    run, refused = prepare_run(parsed)
+    result = refused
+    if result is None:
+        with _closed_out_on_failure(run):
+            persisted = run.persisted_row
+            scope = _run_cost_scope(parsed, run.run_id, run.workspace_id) if persisted else None
+            result = execute_run(run, cost_scope=scope)
+    close_out_run(run, result, deliver=deliver)
+    return result, run.objective
 
+
+@dataclass
+class PreparedRun:
+    """A run the worker has prepared: its identity, repository and event stream."""
+
+    objective: AgentObjective
+    run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    persisted_row: bool
+    events: RunRecord | None
+
+
+def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | None]:
+    """Before the loop, in the worker: the started stamp and the run's repository.
+
+    A persisted run (``context["agent_run_id"]``) is marked started and streams its
+    events. Resolving the repository fetches the mirror with source-control
+    application credentials, so it stays here. Returns the refusal to close out
+    when the repository is unavailable.
+    """
     context = parsed.context
     persisted_row = context.get("agent_run_id") is not None
     run_id = _opt_uuid(context.get("agent_run_id")) or uuid.uuid4()
@@ -487,85 +569,193 @@ def run_agent_objective(
     if persisted_row:
         _mark_started(run_id, workspace_id)
     events = _event_sink(run_id, workspace_id) if persisted_row else None
-    try:
+    run = PreparedRun(parsed, run_id, workspace_id, persisted_row, events)
+    with _closed_out_on_failure(run):
         try:
-            parsed = resolve_run_repository(parsed)
+            run.objective = resolve_run_repository(parsed)
         except RepositoryUnavailable as exc:
-            refused = AgentRunResult(
+            return run, AgentRunResult(
                 run_id=run_id, task_id=parsed.task_id, status=RunStatus.FAILED, error=str(exc)
             )
-            _record_terminal(
-                parsed, run_id, workspace_id, refused, events=events, persisted_row=persisted_row
-            )
-            return refused, parsed
-        # Resolved first, so each commit names the model this client runs (#214).
-        client = _resolve_model_client(None)
-        with prepared_workspace(
-            parsed,
-            run_id=run_id,
-            workspace_id=workspace_id,
-            model=assisted_model(client, parsed.model),
-        ) as workspace:
-            if events is not None:
-                events.emit(
-                    RunEventDraft(
-                        type=RunEventType.THREAD_STARTED,
-                        summary=parsed.objective[:120],
-                        payload={
-                            "repo": parsed.context.get("repo_full_name"),
-                            "branch": workspace.branch if workspace else None,
-                        },
-                    )
+    return run, None
+
+
+def execute_run(
+    run: PreparedRun, *, persist_recording: bool = True, cost_scope: RunCostScope | None = None
+) -> AgentRunResult:
+    """The loop: workspace, model loop, step events and (best effort) recording.
+
+    ``cost_scope`` records each model call in the cost ledger (#467); a run process,
+    which holds no database credential, passes none.
+
+    Needs model access, the run's event stream and the sandbox, never source-control
+    application credentials. The agent works in a per-run worktree of the resolved
+    repository; the run branch outlives it for close-out to deliver.
+    """
+    parsed, events = run.objective, run.events
+    # Resolved first, so each commit names the model this client runs (#214).
+    client = _resolve_model_client(None)
+    with prepared_workspace(
+        parsed,
+        run_id=run.run_id,
+        workspace_id=run.workspace_id,
+        model=assisted_model(client, parsed.model),
+    ) as workspace:
+        if events is not None:
+            events.emit(
+                RunEventDraft(
+                    type=RunEventType.THREAD_STARTED,
+                    summary=parsed.objective[:120],
+                    payload={
+                        "repo": parsed.context.get("repo_full_name"),
+                        "branch": workspace.branch if workspace else None,
+                    },
                 )
-            runner = build_agent_runner(
-                model_client=client,
-                tools=workspace.tools if workspace else None,
-                repo_root=workspace.path if workspace else None,
-                token_budget=_run_token_budget(),
-                on_step=events.on_step if events is not None else None,
             )
+        runner = build_agent_runner(
+            model_client=client,
+            tools=workspace.tools if workspace else None,
+            repo_root=workspace.path if workspace else None,
+            token_budget=_run_token_budget(),
+            on_step=events.on_step if events is not None else None,
+            genai_spans=True,
+            cost_scope=cost_scope,
+        )
+        with agent_span(run_id=run.run_id, workspace_id=run.workspace_id):
             result = run_objective(runner, parsed)
-            if workspace is not None:
-                # The branch outlives the worktree; the finalizer pushes it below.
-                result.artifacts["branch"] = workspace.branch
-                head = _git(workspace.path, "rev-parse", "HEAD").stdout.strip()
-                result.artifacts["head_commit"] = head
-                result.artifacts["base_commit"] = workspace.base_commit
-        if deliver and workspace is not None and result.status == RunStatus.SUCCEEDED:
-            _finalize(parsed, result, branch=workspace.branch, run_id=run_id)
-    except SoftTimeLimitExceeded:
-        # A runaway loop tripped the soft time limit: record a terminal ESCALATED
-        # outcome (so the run does not stay PENDING and block its issue / cap slot
-        # forever) and write back before the caller turns it into its marker.
-        escalated = AgentRunResult(
+        if workspace is not None:
+            # The branch outlives the worktree; close-out delivers it.
+            result.artifacts["branch"] = workspace.branch
+            head = _git(workspace.path, "rev-parse", "HEAD").stdout.strip()
+            result.artifacts["head_commit"] = head
+            result.artifacts["base_commit"] = workspace.base_commit
+    if persist_recording:
+        _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
+    return result
+
+
+def _run_cost_scope(
+    objective: AgentObjective,
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    sessions: Callable[[], Session] | None = None,
+) -> RunCostScope:
+    """The ledger keys of a persisted run's model calls, through the process meter (#467)."""
+    task = None
+    if objective.task_id is not None:
+        with (sessions or create_session_factory())() as session:
+            task = session.get(Task, objective.task_id)
+    return RunCostScope(
+        process_usage_meter(),
+        workspace_id=workspace_id,
+        agent_run_id=run_id,
+        # Keys only a row that exists: the ledger's foreign keys refuse any other.
+        task_id=task.id if task is not None else None,
+        project_id=task.project_id if task is not None else None,
+    )
+
+
+def close_out_run(
+    run: PreparedRun, result: AgentRunResult, *, deliver: bool = True, reuse_existing: bool = False
+) -> None:
+    """After the loop, in the worker: delivery, risk, terminal events, outcome, write-back.
+
+    ``reuse_existing`` delivers to a pull request already open for the branch, for a
+    close-out that may be a retry.
+    """
+    if deliver:  # a workflow run (deliver=False) is judged by its own gates
+        _escalate_unproven_work(run.objective, result)
+    branch = result.artifacts.get("branch")
+    if deliver and branch and result.status == RunStatus.SUCCEEDED:
+        with _closed_out_on_failure(run):
+            _finalize(
+                run.objective,
+                result,
+                branch=str(branch),
+                run_id=run.run_id,
+                reuse_existing=reuse_existing,
+            )
+    if run.persisted_row:  # best effort: never alters the run (#193)
+        classify_change(
+            run.objective,
+            result,
+            run_id=run.run_id,
+            workspace_id=run.workspace_id,
+            sessions=create_session_factory,
+            redact=_default_redactor(),
+        )
+    _record_terminal(
+        run.objective,
+        run.run_id,
+        run.workspace_id,
+        result,
+        events=run.events,
+        persisted_row=run.persisted_row,
+    )
+
+
+def _escalate_unproven_work(objective: AgentObjective, result: AgentRunResult) -> None:
+    """A task run with acceptance criteria that changed nothing or proved none did
+    not do the work: escalate it instead of reporting success (#434).
+
+    A run with no criteria (a question, an investigation) is left as it is.
+    """
+    if result.status != RunStatus.SUCCEEDED or not objective.acceptance_criteria:
+        return
+    no_diff = result.artifacts.get("head_commit") == result.artifacts.get("base_commit")
+    if objective.primary_repo_target is not None and no_diff:
+        reason = "no changes: the run made no commit to its repository"
+    elif not result.acceptance_criteria_satisfied:
+        reason = "no acceptance criterion proven"
+    else:
+        return
+    result.status = RunStatus.ESCALATED
+    result.needs_human = True
+    result.error = reason
+
+
+def failure_result(
+    run_id: uuid.UUID, task_id: uuid.UUID | None, exc: BaseException
+) -> AgentRunResult:
+    """The result a failure leaves: Celery's soft time limit escalates, anything else fails.
+
+    A provider that refuses for want of credit leaves ``model_credit_exhausted`` (#393).
+    """
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    if isinstance(exc, SoftTimeLimitExceeded):
+        return AgentRunResult(
             run_id=run_id,
-            task_id=parsed.task_id,
+            task_id=task_id,
             status=RunStatus.ESCALATED,
             error="soft_time_limit_exceeded",
         )
-        _record_terminal(
-            parsed, run_id, workspace_id, escalated, events=events, persisted_row=persisted_row
-        )
-        raise
-    except Exception as exc:
-        # Any other unhandled failure: still close the persisted run out
-        # (terminal events, outcome, tracker write-back), then re-raise so the
-        # caller's own failure semantics apply unchanged.
-        failed = AgentRunResult(
-            run_id=run_id,
-            task_id=parsed.task_id,
-            status=RunStatus.FAILED,
-            error=type(exc).__name__,
-        )
-        _record_terminal(
-            parsed, run_id, workspace_id, failed, events=events, persisted_row=persisted_row
-        )
-        raise
-    _record_terminal(
-        parsed, run_id, workspace_id, result, events=events, persisted_row=persisted_row
+    error = (
+        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else type(exc).__name__
     )
-    _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
-    return result, parsed
+    return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
+
+
+@contextmanager
+def _closed_out_on_failure(run: PreparedRun) -> Iterator[None]:
+    """Close the run out on a failure, then re-raise so the caller's own semantics apply.
+
+    A runaway loop that trips the soft time limit is recorded ESCALATED, so the run
+    does not stay PENDING and block its issue or cap slot; the caller turns it into
+    its marker.
+    """
+    try:
+        yield
+    except Exception as exc:
+        _record_terminal(
+            run.objective,
+            run.run_id,
+            run.workspace_id,
+            failure_result(run.run_id, run.objective.task_id, exc),
+            events=run.events,
+            persisted_row=run.persisted_row,
+        )
+        raise
 
 
 def _record_terminal(
@@ -574,7 +764,7 @@ def _record_terminal(
     workspace_id: uuid.UUID,
     result: AgentRunResult,
     *,
-    events: RunEventSink | None,
+    events: RunRecord | None,
     persisted_row: bool,
 ) -> None:
     """Close a run out: terminal events, outcome, then tracker write-back.
@@ -606,8 +796,8 @@ def _mark_started(run_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
         logger.exception("could not mark agent run %s started", run_id)
 
 
-def _event_sink(run_id: uuid.UUID, workspace_id: uuid.UUID) -> RunEventSink:
-    return RunEventSink(
+def _event_sink(run_id: uuid.UUID, workspace_id: uuid.UUID) -> RunRecord:
+    return InProcessRunRecord(
         run_id,
         workspace_id,
         session_factory=create_session_factory(),
@@ -615,7 +805,7 @@ def _event_sink(run_id: uuid.UUID, workspace_id: uuid.UUID) -> RunEventSink:
     )
 
 
-def _emit_terminal(events: RunEventSink | None, result: AgentRunResult) -> None:
+def _emit_terminal(events: RunRecord | None, result: AgentRunResult) -> None:
     if events is None:
         return
     for draft in terminal_drafts(result):
@@ -645,12 +835,14 @@ def _record_run_outcome(
                 result.artifacts["context_refs"] = list(row.context_refs)
             row.status = DbRunStatus(result.status.value)
             row.steps = [step.model_dump(mode="json") for step in result.steps]
-            # Preserve the write-back claim/record: replacing output wholesale
-            # would erase the at-most-once guard on a redelivery.
-            previous_writeback = (row.output or {}).get("tracker_writeback")
-            row.output = result.model_dump(mode="json") | (
-                {"tracker_writeback": previous_writeback} if previous_writeback else {}
-            )
+            # Preserve the write-back and executor claims: replacing output wholesale
+            # would erase their at-most-once guards on a redelivery.
+            previous = row.output or {}
+            row.output = result.model_dump(mode="json") | {
+                key: previous[key]
+                for key in ("tracker_writeback", EXECUTOR_KEY)
+                if previous.get(key)
+            }
             row.confidence = result.confidence
             row.completed_at = datetime.now(UTC)
             session.commit()
@@ -680,7 +872,7 @@ def _maybe_tracker_writeback(
     if not isinstance(tracker, dict) or not tracker.get("connection_id"):
         return
     try:
-        from scf_worker.tasks.pm_dispatch import post_run_writeback
+        from scf_worker.tasks.pm_dispatch import free_slot, pause_dispatch, post_run_writeback
 
         factory = session_factory or create_session_factory()
         service = connections
@@ -688,7 +880,10 @@ def _maybe_tracker_writeback(
             from scf_worker.tasks.pm_dispatch import _connection_service
 
             service = _connection_service(factory)
-        post_run_writeback(
+        if result.error == ModelCreditExhausted.reason:
+            # The account is spent: stop starting issues before this one frees its slot.
+            pause_dispatch(factory, workspace_id, run_id=run_id)
+        outcome = post_run_writeback(
             factory,
             run_id=run_id,
             workspace_id=workspace_id,
@@ -696,6 +891,10 @@ def _maybe_tracker_writeback(
             tracker=tracker,
             connections=service,
         )
+        # The run's slot is free: start the connection's next queued issue (#386),
+        # once per run (a redelivered outcome finds its write-back recorded).
+        if outcome != "already_recorded":
+            free_slot(factory, tracker, service)
     except Exception:
         logger.exception("tracker write-back seam failed for run %s (non-fatal)", run_id)
 
@@ -712,7 +911,12 @@ def _commits_ahead(repo_path: Path, base: str, branch: str) -> int:
 
 
 def _finalize(
-    objective: AgentObjective, result: AgentRunResult, *, branch: str, run_id: uuid.UUID
+    objective: AgentObjective,
+    result: AgentRunResult,
+    *,
+    branch: str,
+    run_id: uuid.UUID,
+    reuse_existing: bool = False,
 ) -> None:
     """Open the run's PR when the objective names a GitHub repository (spec G §4).
 
@@ -762,6 +966,7 @@ def _finalize(
             credentials=credentials,
             workspace_id=workspace_id,
             run_id=run_id,
+            reuse_existing=reuse_existing,
         )
     except Exception as exc:  # push or API failure: the change was not delivered
         # The shared redactor knows no PEM block; the canonical one does (#186).

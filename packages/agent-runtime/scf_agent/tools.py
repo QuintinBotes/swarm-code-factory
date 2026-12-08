@@ -24,6 +24,7 @@ from scf_contracts.attestation import AssistanceIdentity
 
 __all__ = [
     "FINISH_TOOL",
+    "FINISH_TOOL_SCHEMA",
     "CommandRunner",
     "GitHubCIClient",
     "Tool",
@@ -36,6 +37,41 @@ __all__ = [
 
 #: The control tool a model calls to finish the run and report its result.
 FINISH_TOOL = "finish"
+
+#: ``finish`` as advertised to the model: a live provider only calls tools named in
+#: the request, so without it a real model could never report what the runtime reads.
+FINISH_TOOL_SCHEMA: dict[str, Any] = {
+    "name": FINISH_TOOL,
+    "description": "End the run and report its result. Call it once, when the work is done.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "output": {"type": "string", "description": "What was done."},
+            "summary": {"type": "string"},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "acceptance_criteria_satisfied": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "The acceptance criterion ids this change satisfies.",
+            },
+            "criterion_proof": {
+                "type": "object",
+                "description": 'Each criterion id to {"kind": ..., "tests": [...]}.',
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["change", "keep", "check", "person"]},
+                        "tests": {"type": "array", "items": {"type": "string"}},
+                        "check": {"type": "string"},
+                    },
+                },
+            },
+            "needs_human": {"type": "boolean"},
+            "risks": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["output"],
+    },
+}
 
 
 @dataclass

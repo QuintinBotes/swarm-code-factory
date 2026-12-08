@@ -34,8 +34,8 @@ from `docker-compose.yml`.
 
 | Path | Caddyfile directive | Upstream | Prefix stripped? |
 |---|---|---|---|
-| `/api/v1/integrations/alerts/*/webhook` | `handle` | `api:8000` | No (HMAC'd raw body) |
-| `/api/v1/integrations/pm/webhooks/*` | `handle` | `api:8000` | No (HMAC'd raw body) |
+| `/api/integrations/alerts/{provider}/webhook` | `handle_path` (via `/api/*`) | `api:8000` | Yes (`/api` stripped; HMAC'd raw body) |
+| `/api/integrations/pm/webhooks/{provider}/{connection_id}` | `handle_path` (via `/api/*`) | `api:8000` | Yes (`/api` stripped; HMAC'd raw body) |
 | `/api/integration/github/webhooks` | `handle_path` (via `/api/*`) | `api:8000` | Yes (`/api` stripped; see below) |
 | `/public/*` | `handle` | `api:8000` | No |
 | `/ws`, `/ws/spec/*` | `handle` | `api:8000` | No |
@@ -45,14 +45,19 @@ from `docker-compose.yml`.
 | `/grafana/*` | `handle` + `basic_auth` | `grafana:3000` | No |
 | everything else | `handle` (catch-all) | `web:3000` | No |
 
-**`/api/integration/github/webhooks`** (the GitHub App webhook ingress,
-`scf_api.routers.integration`) is not a dedicated `handle` block like the
-alerts/PM webhook rows above — it rides the generic `/api/*` prefix-stripped
-route, because `api_prefix` defaults to empty and the router already mounts
-the path at `/integration/github/webhooks` internally. Configure the GitHub
-App's Webhook URL as `https://<domain>/api/integration/github/webhooks` (see
-[docs/runbooks/live-github.md](../runbooks/live-github.md)) — the bare,
-un-prefixed path is not externally reachable behind either proxy.
+**Webhooks** all ride the generic `/api/*` prefix-stripped route, because
+`api_prefix` defaults to empty and the routers mount at
+`/integration/github/webhooks`, `/integrations/alerts/{provider}/webhook` and
+`/integrations/pm/webhooks/{provider}/{connection_id}` internally. Point each
+provider at the `/api/...` address in the table: the GitHub App's Webhook URL
+is `https://<domain>/api/integration/github/webhooks` (see
+[docs/runbooks/live-github.md](../runbooks/live-github.md)), an alert provider
+posts to `https://<domain>/api/integrations/alerts/{provider}/webhook`, and a
+tracker (`jira`, `linear`, `github_issues`) posts to
+`https://<domain>/api/integrations/pm/webhooks/{provider}/{connection_id}`.
+The bare, un-prefixed paths are not externally reachable behind either proxy.
+Caddy streams the body unchanged; nginx gets dedicated alert and tracker
+locations that turn request buffering off.
 
 **`/ws` and `/ws/spec/{spec_id}`** (the board-push and CRDT spec-co-editing
 websocket channels, `scf_api.routers.realtime`) mount at the API app **root**,

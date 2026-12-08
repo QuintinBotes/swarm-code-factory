@@ -28,6 +28,15 @@ a `PodDisruptionBudget`, liveness/readiness probes, a hardened `securityContext`
 | `web` | `ghcr.io/quintinbotes/swarm-code-factory/web` | liveness/readiness `GET /healthz` |
 | `mcp-gateway` | `ghcr.io/quintinbotes/swarm-code-factory/mcp-gateway` | liveness/readiness `GET /health` |
 
+Next to them runs one `beat` Deployment: the Celery beat scheduler that
+enqueues the periodic jobs (approval SLA sweep, launched-run reconciler,
+scheduled automations and the rest, listed in
+[docker-compose.md](docker-compose.md#periodic-jobs-celery-beat)). It uses the
+worker image and environment, has exactly one replica and is replaced with the
+`Recreate` strategy, because only one scheduler may run: a second one runs
+every job twice. Do not scale it; scale the `worker` Deployment instead. Its
+resources are `worker.beat.resources`.
+
 Datastores run in **bundled mode** (pinned `pgvector`/`redis`/`minio` subcharts
 with PVCs) for evaluation, or **external/managed mode** (managed Postgres with
 the `vector` extension, managed Redis, S3) for production.
@@ -36,12 +45,17 @@ the `vector` extension, managed Redis, S3) for production.
 
 - Kubernetes >= 1.28 and `kubectl` configured for the cluster.
 - `helm` >= 3.14.
-- An ingress controller (nginx-ingress assumed) for `Ingress`/TLS.
+- An edge: a Gateway API implementation (`ingress.api=gateway`, recommended;
+  Kubernetes retired Ingress NGINX in March 2026) or an Ingress controller
+  (`ingress.api=ingress`, nginx by default). See
+  [Edge routing](#edge-routing-ingress-or-gateway-api).
 - A NetworkPolicy-enforcing CNI (Calico/Cilium) for network segmentation.
 - (Recommended) cert-manager for automatic TLS.
 - (Optional) the KEDA operator for Redis-queue-length worker autoscaling.
 - (Production) managed Postgres with `CREATE EXTENSION vector`, managed Redis,
   and an S3 bucket.
+- A storage class for the spec store (below). On more than one node it must
+  offer `ReadWriteMany`.
 
 ## Quick evaluation install (bundled datastores)
 
@@ -51,7 +65,7 @@ kubectl create namespace forge
 helm install forge deploy/helm/swarm-code-factory -n forge \
   --set forge.domain=forge.example.com \
   --set ingress.tls.certManager.enabled=true \
-  --set-string secrets.data.SECRET_KEY="$(openssl rand -hex 32)" \
+  --set-string secrets.data.FORGE_SECRET_KEY="$(openssl rand -hex 32)" \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
   --set-string secrets.data.API_KEY_PEPPER="$(openssl rand -hex 32)" \
   --set-string secrets.data.INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" \
@@ -96,7 +110,177 @@ helm install forge deploy/helm/swarm-code-factory -n forge -f values-production.
 sets `postgresql.enabled=false`, `redis.enabled=false`, `minio.enabled=false`,
 points `externalDatabase`/`externalRedis`/`externalObjectStore` at the managed
 endpoints, sets `secrets.existingSecret`, and pins every image by `@sha256`
-digest. No bundled stateful pods or PVCs are rendered.
+digest. No bundled stateful pods are rendered; the only claim is the spec store.
+
+## Managed datastores
+
+SCF works with any managed or self-run Postgres 16+ and Redis 7+: RDS or Aurora,
+Cloud SQL, Azure Database for PostgreSQL, ElastiCache, Memorystore, Azure Cache
+for Redis. You give the chart host names and a Secret that holds the passwords.
+You do not write connection URLs.
+
+**How the chart connects.** With `postgresql.enabled=false`, the ConfigMap holds
+`FORGE_DATABASE_URL=postgresql+psycopg://<user>@<host>:<port>/<database>`, with
+no password in it. The API, both workers, the MCP gateway and the migration and
+create-admin Jobs read the password as `PGPASSWORD`, by `secretKeyRef`, from
+`externalDatabase.existingSecret` under `externalDatabase.passwordKey`. libpq
+(under psycopg) reads `PGPASSWORD`, `PGSSLMODE` and `PGSSLROOTCERT` from the
+environment. With `redis.enabled=false`, the ConfigMap holds
+`FORGE_REDIS_URL=redis://<host>:<port>/0`. With `externalRedis.tls.enabled` it is
+`rediss://<host>:<port>/0?ssl_cert_reqs=required`, because Celery refuses
+`rediss://` without that parameter. The same pods read `FORGE_REDIS_PASSWORD` from
+`externalRedis.existingSecret` under `externalRedis.passwordKey`, and SCF
+percent-encodes it into the URL. A generated password can therefore contain
+`@ / : #` or any other character. When `existingSecret` is empty, the chart's own
+Secret is used.
+
+**Upgrading an install whose Secret still carries `FORGE_DATABASE_URL` or
+`FORGE_REDIS_URL`.** Those URLs keep working and override the ones the chart
+builds, because the Secret is the last `envFrom` source. To switch, add the
+password keys to the Secret and then remove the URLs. The password references
+are `optional`, so a Secret without them still starts the pods.
+
+| Value | Default | Effect |
+|---|---|---|
+| `externalDatabase.host` / `port` / `user` / `database` | `""` / `5432` / `forge` / `forge` | Builds `FORGE_DATABASE_URL`. |
+| `externalDatabase.existingSecret` / `passwordKey` | `""` / `POSTGRES_PASSWORD` | Source of `PGPASSWORD`. |
+| `externalDatabase.sslMode` | `prefer` | `PGSSLMODE`. One of `prefer`, `require`, `verify-ca`, `verify-full`; the schema rejects anything else. |
+| `externalDatabase.caSecret` / `caKey` | `""` / `ca.crt` | Mounts the CA bundle at `/etc/forge/db-ca/<caKey>` and sets `PGSSLROOTCERT`. Needed for `verify-ca` and `verify-full`. |
+| `externalRedis.host` / `port` | `""` / `6379` | Builds `FORGE_REDIS_URL`. |
+| `externalRedis.existingSecret` / `passwordKey` | `""` / `REDIS_PASSWORD` | Source of `FORGE_REDIS_PASSWORD`, which is optional (Redis without AUTH). |
+| `externalRedis.tls.enabled` | `false` | `rediss://` with `ssl_cert_reqs=required`. The server certificate is checked against the image's system CA bundle. |
+
+**Postgres extension and privileges.** The migrations run
+`CREATE EXTENSION IF NOT EXISTS vector`, then create tables, types and indexes in
+`public`. Before the first install, create the extension once in the `forge` database
+as the provider's admin role (`rds_superuser` on RDS and Aurora,
+`cloudsqlsuperuser` on Cloud SQL, the server admin on Azure, where you must first
+add `VECTOR` to the `azure.extensions` server parameter). After that, the
+migration's statement does nothing. The `forge` user should own the database, or at
+least hold `CREATE` on it and on schema `public`:
+
+```sql
+CREATE DATABASE forge OWNER forge;
+\c forge
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+**TLS by provider.**
+
+| Provider | Postgres | Redis |
+|---|---|---|
+| RDS / Aurora | TLS is required by default from PostgreSQL 15 (`rds.force_ssl=1`). Use `sslMode: verify-full`, with `caSecret` holding the [RDS global bundle](https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem). | ElastiCache with in-transit encryption: `tls.enabled: true`. The AUTH token is the password. |
+| Cloud SQL | Turn on "Allow only SSL connections". The server certificate is issued for the instance, not the IP you connect to, so use `sslMode: verify-ca`, with `caSecret` holding the instance's server CA (`gcloud sql instances describe <instance> --format='value(serverCaCert.cert)'`). | Memorystore with in-transit encryption signs with its own CA, and the chart cannot mount a Redis CA yet, so `ssl_cert_reqs=required` fails. Run Memorystore without in-transit encryption, on a private network, until that is added. |
+| Azure Database for PostgreSQL | TLS is required by default. Use `sslMode: verify-full`, with `caSecret` holding the DigiCert Global Root G2 and Microsoft RSA Root CA 2017 certificates. | Azure Cache for Redis: `port: 6380`, `tls.enabled: true`. The access key is the password. |
+| Self-run | `require` encrypts. `verify-full` with your CA also checks the server name. | `tls.enabled: true` if the server certificate chains to a public CA. |
+
+`require` encrypts the connection but does not check who the server is. Use
+`verify-ca` or `verify-full` when you can provide the CA.
+
+**Secret keys SCF reads.** The operator Secret (`secrets.existingSecret`) holds:
+`FORGE_SECRET_KEY`, `AUTH_SECRET`, `FORGE_VAULT_KEYS`, `API_KEY_PEPPER` and
+`INTERNAL_SERVICE_TOKEN` (boot-critical); `TEMPORAL_CODEC_KEY` (with
+`temporal.enabled`); `POSTGRES_PASSWORD` and `REDIS_PASSWORD` (or whatever
+`passwordKey` names, possibly in a separate `existingSecret`); and optionally
+`FORGE_MODEL_API_KEY`, `GITHUB_APP_*` and `SLACK_*`. The Postgres CA bundle is
+kept in its own Secret (`externalDatabase.caSecret`), because it is not secret
+and changes on the provider's schedule.
+
+An [External Secrets Operator](https://external-secrets.io/) `ExternalSecret`
+that fills the Secret from AWS Secrets Manager (any `SecretStore` works the same
+way):
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: forge-external
+  namespace: forge
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: aws-secrets-manager
+  target:
+    name: forge-external          # = secrets.existingSecret
+  data:
+    - secretKey: POSTGRES_PASSWORD   # = externalDatabase.passwordKey
+      remoteRef: {key: forge/prod/postgres, property: password}
+    - secretKey: REDIS_PASSWORD      # = externalRedis.passwordKey
+      remoteRef: {key: forge/prod/redis, property: auth_token}
+  dataFrom:
+    # FORGE_SECRET_KEY, AUTH_SECRET, FORGE_VAULT_KEYS, API_KEY_PEPPER,
+    # INTERNAL_SERVICE_TOKEN, TEMPORAL_CODEC_KEY, ...
+    - extract: {key: forge/prod/app}
+```
+
+Pods read their environment only when they start. After the Secret rotates, run
+`kubectl rollout restart deployment -n forge`.
+
+## Durable engine (Temporal)
+
+Agent runs that change a repository need the durable engine. Without it the API
+refuses them with `ungoverned_run_refused` (#277). The chart does not run a
+production Temporal cluster. It does one of two things.
+
+**Evaluation: the dev engine in the release.** Set `temporal.enabled=true` and
+`temporal.dev.enabled=true`. [`values.example.yaml`](../../deploy/helm/swarm-code-factory/values.example.yaml)
+already sets both. The chart then runs `temporal server start-dev`, Temporal's
+single-process server, with SQLite on a 1Gi PersistentVolumeClaim. It also points
+`TEMPORAL_HOST` at that server's Service. The dev engine is **for evaluation only**:
+one replica, no high availability and no backups. If the claim is lost, the run
+history is lost too. The chart refuses it together with `temporal.host`, so it
+also refuses it with `values-production.yaml`.
+
+**Production: your own Temporal.** Use [Temporal Cloud](https://temporal.io/cloud)
+or a cluster you run with [Temporal's Helm chart](https://github.com/temporalio/helm-charts).
+Then set:
+
+| Setting | Value |
+|---|---|
+| `temporal.enabled` | `true` |
+| `temporal.host` | The frontend as `host:port`, for example `<namespace>.<account>.tmprl.cloud:7233` |
+| `temporal.namespace` | A namespace that already exists on that server (default `forge`) |
+| `temporal.taskQueue` | Default `forge-feature` |
+| `TEMPORAL_CODEC_KEY` in the SCF Secret | Required. It encrypts workflow payloads before they leave the pod. |
+| `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `TEMPORAL_TLS_CA` in the SCF Secret | The mTLS client certificate, its key and the server CA, when the server requires mTLS (Temporal Cloud does) |
+
+SCF does not create the namespace on an external server. Create it there with
+the retention you want; SCF's own default is 30 days.
+
+## Durable state and the spec store
+
+The chart's ConfigMap selects the same durable stores as the compose stack's
+`x-persistence-env` block (a test holds the two together): `FORGE_APIKEY_BACKEND`,
+`FORGE_APPROVAL_BACKEND`, `FORGE_AUDIT_BACKEND`, `FORGE_BOARD_BACKEND`,
+`FORGE_OVERRIDE_GRANT_BACKEND`, `FORGE_PM_LINK_BACKEND`, `FORGE_POLICY_AUDIT_BACKEND`,
+`FORGE_PROJECTION_BACKEND` and `FORGE_SECRET_BACKEND` are `db`,
+`FORGE_REALTIME_BACKEND` is `redis`, and `FORGE_SPEC_ROOT` is `/srv/forge/specs`.
+With `FORGE_ENVIRONMENT=production` (which the chart always sets) the API refuses
+to start while any of these stores is `memory` or `FORGE_SPEC_ROOT` is a relative
+path, and names each offending setting.
+
+The spec engine keeps its documents on a filesystem, so the chart renders a
+`PersistentVolumeClaim` (`<release>-specs`) and mounts it at `/srv/forge/specs` in
+the `api`, `worker`, Temporal worker and `mcp-gateway` pods. The claim is kept on
+`helm uninstall`.
+
+| Value | Default | Purpose |
+|---|---|---|
+| `specs.persistence.size` | `10Gi` | Requested size. |
+| `specs.persistence.storageClass` | `""` | Storage class; empty uses `global.storageClass`, then the cluster default. |
+| `specs.persistence.accessMode` | `ReadWriteMany` | `ReadWriteOnce` renders only when every pod that mounts it runs one replica with autoscaling off. |
+| `specs.persistence.existingClaim` | `""` | Mount an operator-created claim instead of rendering one. |
+
+Pods spread across nodes need a `ReadWriteMany` class:
+
+| Platform | `ReadWriteMany` storage |
+|---|---|
+| EKS | Amazon EFS through the EFS CSI driver |
+| GKE | Filestore through the Filestore CSI driver |
+| AKS | Azure Files (`azurefile-csi`) |
+| Any cluster | An NFS provisioner (for example `nfs-subdir-external-provisioner`) |
+| kind, single node | `ReadWriteOnce` on the default `standard` class with single replicas (`tests/e2e/values.kind.yaml`) |
 
 ## Values reference
 
@@ -115,10 +299,11 @@ Key blocks:
 | `postgresql` / `externalDatabase` | Bundled XOR external Postgres. |
 | `redis` / `externalRedis` | Bundled XOR external Redis. |
 | `minio` / `externalObjectStore` | Bundled XOR external object store. |
-| `ingress` | Host, class, TLS (cert-manager or `secretName`). |
-| `networkPolicy.enabled` | Data-tier segmentation. |
+| `ingress` | Edge: `api` (ingress or gateway), routing table, class, Gateway, TLS (cert-manager or `secretName`). |
+| `networkPolicy` | Data-tier segmentation; `edgeFrom` names where edge traffic comes from. |
 | `migrations` / `createAdmin` | Migration hook + opt-in first-admin hook. |
 | `metrics.serviceMonitor.enabled` | Prometheus Operator scraping. |
+| `specs.persistence` | The spec-store claim (see [Durable state and the spec store](#durable-state-and-the-spec-store)). |
 | `sandbox` | F34 kernel-boundary isolation: workspace minimum `kind`, runtime names, `RuntimeClass` renderings (below). |
 
 ## Stronger sandbox isolation (gVisor / Kata-Firecracker) — F34
@@ -154,25 +339,107 @@ sandbox:
 ## Secrets and the BYOK vault
 
 No secret value is ever rendered into a `ConfigMap`. The boot-critical keys
-(`SECRET_KEY`, `AUTH_SECRET`, `FORGE_VAULT_KEYS`, `API_KEY_PEPPER`,
+(`FORGE_SECRET_KEY`, `AUTH_SECRET`, `FORGE_VAULT_KEYS`, `API_KEY_PEPPER`,
 `INTERNAL_SERVICE_TOKEN`) are required — the chart fails fast at template time if
 any is missing, mirroring the application's fail-closed startup. The BYOK model
 key (`FORGE_MODEL_API_KEY`) is **not** boot-critical: the worker/api boot without
 it and fall back to the offline scripted model, so it is optional. `FORGE_VAULT_KEYS`
 is the AES-256-GCM envelope-vault master key (KEK)
-and is distinct from `SECRET_KEY`; store it in a managed secret store and rotate
+and is distinct from `FORGE_SECRET_KEY`; store it in a managed secret store and rotate
 it with `scf-cli secrets rotate-key`. A Postgres restore of encrypted rows is
 useless without the same `FORGE_VAULT_KEYS` material. See
 [security.md](security.md) for the full posture.
 
-## Ingress, TLS and the GitHub webhook
+## Edge routing: Ingress or Gateway API
 
-The `Ingress` routes `/api`, `/healthz`, `/readyz`, `/integrations/github/webhook`
-and WebSocket/SSE paths to `forge-api:8000`, and everything else to
-`forge-web:3000`. The webhook route preserves the **raw request body** for HMAC
-verification (`proxy-request-buffering: "off"`, no body rewrite). TLS is provided
-by cert-manager (`ingress.tls.certManager.enabled=true`) or an existing TLS
-secret (`ingress.tls.secretName`).
+One routing table, `ingress.routes` in `values.yaml`, drives both renderers and
+matches the compose edge (`deploy/caddy/Caddyfile`); `deploy/helm/tests/test_edge_parity.py`
+fails when a path Caddy sends to the API is routed or rewritten differently.
+
+| Path | Service | Prefix stripped | Notes |
+|---|---|---|---|
+| `/api` | `api` | yes | The web client calls same-origin `/api`. Every webhook is under it, body unbuffered: GitHub at `/api/integration/github/webhooks`, alerts at `/api/integrations/alerts/{provider}/webhook`, trackers at `/api/integrations/pm/webhooks/...`. |
+| `/ws` | `api` | no | Realtime sockets (`/ws`, `/ws/spec/{id}`), long timeout. |
+| `/public` | `api` | no | Public leaderboard (404 unless enabled). |
+| `/healthz`, `/readyz` | `api` | no | Probes. |
+| `/` | `web` | no | Everything else. |
+
+The MCP gateway is not exposed: only the api and workers reach it.
+
+**Gateway API** (`ingress.api: gateway`). The chart renders an `HTTPRoute` that
+strips `/api` with a `URLRewrite` filter and gives `/api` and `/ws` a request
+timeout of `ingress.sseReadTimeout` seconds. It attaches to
+`ingress.gateway.parentRefs` (a Gateway you run), or to a `Gateway` the chart
+renders with `ingress.gateway.create: true` and `ingress.gateway.gatewayClassName`.
+That Gateway's HTTPS listener uses `ingress.tls.secretName` (default
+`<release>-tls`), issued by cert-manager when `ingress.tls.certManager.enabled`.
+The implementation must support `URLRewrite` and HTTPRoute `timeouts`.
+
+**Classic Ingress** (`ingress.api: ingress`). A classic Ingress has no portable
+prefix rewrite, so the `/api` route goes on its own Ingress (`<release>-strip`).
+With `className: nginx` the chart strips it with a regex `rewrite-target` and adds
+the nginx annotations (unbuffered body, long timeouts, SSL redirect, plus
+`ingress.nginx.annotations`); those render only for the nginx class. For any other
+controller, set `ingress.stripPrefixAnnotations` to that controller's prefix-strip
+annotations (for example a Traefik `StripPrefix` middleware); the chart refuses to
+render without them.
+
+**Network policy.** `networkPolicy.edgeFrom` lists the NetworkPolicy peers the
+edge's traffic comes from (a namespace selector for an in-cluster data plane, or
+`ipBlock` ranges for a cloud load balancer); `networkPolicy.ingressControllerNamespaceSelector`
+is a shorthand for one namespace. Only a classic nginx Ingress has a default (the
+`ingress-nginx` namespace); any other edge must name its source.
+
+**Upgrading from an earlier chart.** The `/integrations/github/webhook` route is
+gone: the API never served it. Point the GitHub App webhook at
+`https://<domain>/api/integration/github/webhooks`. The chart now strips `/api`,
+which the web client always expected.
+
+## Managed Kubernetes reference values
+
+`deploy/helm/swarm-code-factory/examples/` holds reference values for EKS, GKE and
+AKS. Layer one on the production profile and replace every placeholder:
+
+```bash
+helm install forge deploy/helm/swarm-code-factory -n forge \
+  -f deploy/helm/swarm-code-factory/values-production.yaml \
+  -f deploy/helm/swarm-code-factory/examples/values-<platform>.yaml
+```
+
+CI renders each file and checks it with kubeconform. **Live installs on EKS, GKE
+and AKS are not yet tested in CI.**
+
+### Amazon EKS ([`values-eks.yaml`](../../deploy/helm/swarm-code-factory/examples/values-eks.yaml))
+
+- Edge: the Gateway API CRDs and an implementation that supports `URLRewrite`.
+  The file assumes Envoy Gateway (GatewayClass `eg`, proxies in
+  `envoy-gateway-system`) behind an AWS NLB. The AWS Load Balancer Controller's
+  ALB Ingress cannot strip `/api`.
+- Spec store: the EFS CSI driver and an `efs-sc` StorageClass (`ReadWriteMany`).
+- Identity: IRSA (`eks.amazonaws.com/role-arn` on the service account) or EKS Pod
+  Identity.
+- Datastores: RDS for PostgreSQL with `vector`, ElastiCache for Redis.
+
+### Google GKE ([`values-gke.yaml`](../../deploy/helm/swarm-code-factory/examples/values-gke.yaml))
+
+- Edge: the GKE Gateway controller, GatewayClass `gke-l7-global-external-managed`,
+  with a TLS Secret (or a Certificate Manager map). The network policy admits
+  Google's front-end and health-check ranges (`130.211.0.0/22`, `35.191.0.0/16`).
+- Spec store: the Filestore CSI driver (`standard-rwx`, 1 TiB minimum on the basic
+  tier).
+- Identity: Workload Identity Federation for GKE (`iam.gke.io/gcp-service-account`).
+- Datastores: Cloud SQL for PostgreSQL with `vector`, Memorystore for Redis.
+
+### Azure AKS ([`values-aks.yaml`](../../deploy/helm/swarm-code-factory/examples/values-aks.yaml))
+
+- Edge: Application Gateway for Containers and its ALB controller, GatewayClass
+  `azure-alb-external`; the network policy admits its delegated subnet.
+- Spec store: the built-in `azurefile-csi` StorageClass (`ReadWriteMany`).
+- Identity: Microsoft Entra Workload ID (`azure.workload.identity/client-id`). Its
+  webhook also needs the pod label `azure.workload.identity/use: "true"`, which the
+  chart does not set yet.
+- Datastores: Azure Database for PostgreSQL flexible server with `vector`
+  allow-listed, Azure Cache for Redis.
 
 ## Scaling and high availability
 
@@ -195,6 +462,13 @@ helm upgrade forge deploy/helm/swarm-code-factory -n forge -f values-production.
 after it succeeds do the workloads roll. If the hook fails, the release does not
 roll — run `helm rollback forge <rev>`. Verify and bump image digests against the
 release notes before upgrading; see [upgrade.md](upgrade.md).
+
+> **Canonical names:** the chart sets `FORGE_ENVIRONMENT` (not the deprecated
+> `FORGE_ENV`) and writes the master key to its Secret as `FORGE_SECRET_KEY`.
+> `secrets.data.SECRET_KEY` is still accepted as input for one release and is
+> written as `FORGE_SECRET_KEY`. An operator-managed `secrets.existingSecret`
+> should carry `FORGE_SECRET_KEY`; the application reads `SECRET_KEY` only as a
+> deprecated alias that is due to be removed.
 
 > **Values rename (pre-1.0):** the dead `MODEL_PROVIDER` / `secrets.data.MODEL_PROVIDER_KEY`
 > values were replaced by `forge.modelProvider` (→ `FORGE_MODEL_PROVIDER`) and
