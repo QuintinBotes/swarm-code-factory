@@ -15,6 +15,7 @@ removes a worktree a crashed or cancelled run left behind (``forge.cleanup_workt
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 import subprocess
 import sys
@@ -62,9 +63,24 @@ class RunWorkspace:
 REVISION_BRANCH_KEY = "revision_branch"
 
 
-def run_branch(prefix: str, run_id: uuid.UUID) -> str:
-    """The branch :func:`prepared_workspace` creates for ``run_id``."""
-    return f"{prefix}/run-{run_id.hex[:12]}"
+def branch_safe_key(key: str | None) -> str:
+    """A tracker key as one branch-name component: letters, digits, ``_`` and ``-`` only.
+
+    Git and the code hosts refuse spaces, ``~^:?*[\\``, ``..`` and more in a branch;
+    ``ENG-7`` stays ``ENG-7`` (#379).
+    """
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", key or "").strip("-")[:64]
+
+
+def run_branch(prefix: str, run_id: uuid.UUID, key: str | None = None) -> str:
+    """The branch :func:`prepared_workspace` creates for ``run_id``.
+
+    A run from a tracker issue names the issue's ``key``, so the tracker's own
+    integration links the branch and its pull request to the issue (#379). The
+    ``/run-<id>`` suffix stays last: :func:`remove_run_worktrees` matches on it.
+    """
+    safe = branch_safe_key(key)
+    return f"{prefix}/{safe + '/' if safe else ''}run-{run_id.hex[:12]}"
 
 
 def remove_run_worktrees(
@@ -147,13 +163,15 @@ def prepared_workspace(
     target = objective.primary_repo_target
     base_branch = target.base_branch if target else "main"
     prefix = (target.branch_prefix if target else None) or "forge"
-    branch = run_branch(prefix, run_id)
+    # Only a run from a tracker issue carries the server-set ``source`` (ADR-0014).
+    fresh = run_branch(prefix, run_id, objective.key if objective.context.get("source") else None)
+    branch = fresh
     # A revision (#387) works on its pull request's branch, from the head last pushed.
     revision = objective.context.get(REVISION_BRANCH_KEY)
     if isinstance(revision, dict) and revision.get("branch") and revision.get("head"):
         base_branch, branch = str(revision["head"]), str(revision["branch"])
     worktree_sandbox = WorktreeSandbox(repo_path, base_branch=base_branch, branch_prefix=prefix)
-    worktree = worktree_sandbox.create(branch=branch, reset=branch != run_branch(prefix, run_id))
+    worktree = worktree_sandbox.create(branch=branch, reset=branch != fresh)
     try:
         base_commit = _git_out(worktree, "rev-parse", "HEAD").strip()
         policy = _repo_policy(worktree)
