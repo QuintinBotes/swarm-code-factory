@@ -12,7 +12,9 @@ deployments, use [docker-compose.md](docker-compose.md).
 **Supported.** The chart is mechanically verified in CI (`helm lint`,
 `helm template` against three value profiles, `values.schema.json` validation,
 `kubeconform` schema conformance, a `helm-unittest` suite, and a `kind`-based
-smoke install that reaches `/readyz`).
+smoke install that reaches `/readyz` and checks that boards, API keys and specs
+survive an API pod restart). The `kind` job runs on every pull request that
+changes the chart, the images or the migrations.
 
 ## What the chart deploys
 
