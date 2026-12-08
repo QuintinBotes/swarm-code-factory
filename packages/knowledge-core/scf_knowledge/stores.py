@@ -74,6 +74,7 @@ from scf_db.models import (
     RetrievalTermStat,
     RetrievalWorkspaceStat,
 )
+from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.text import (
     chunk_tokens,
     identifier_terms,
@@ -207,6 +208,12 @@ def _defined_symbol(row: RetrievalChunk, identifiers: frozenset[str]) -> str | N
     symbol = (row.chunk_metadata or {}).get("symbol")
     term = symbol.lower() if isinstance(symbol, str) else None
     return term if term in identifiers else None
+
+
+def _defines_identifier(row: RetrievalChunk, identifiers: frozenset[str]) -> bool:
+    """Whether ``row`` defines a query identifier, or is the file named by one."""
+    stem = (row.path or "").replace("\\", "/").rsplit("/", 1)[-1].split(".", 1)[0].lower()
+    return _defined_symbol(row, identifiers) is not None or (bool(stem) and stem in identifiers)
 
 
 def _hash(text: str) -> str:
@@ -813,7 +820,13 @@ class Bm25Store:
             # Deterministic across dialects, ties included: chunk ids are
             # random UUIDs, so they must never break a tie.
             ranked.sort(key=lambda item: (-item[0], item[1].path or "", item[1].content))
-            return [_to_retrieved(row, score=score) for score, row in ranked[:k]]
+            results = []
+            for score, row in ranked[:k]:
+                hit = _to_retrieved(row, score=score)
+                # Set last so stored chunk metadata cannot claim it.
+                hit.metadata[DEFINES_QUERY_IDENTIFIER] = _defines_identifier(row, identifiers)
+                results.append(hit)
+            return results
 
     def _candidates_postgres(
         self,

@@ -28,6 +28,7 @@ from scf_db.base import Base
 from scf_db.models import KnowledgeSource, Workspace
 from scf_db.session import create_session_factory
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
+from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.reranker import FixtureRerankerClient
 from scf_knowledge.service import MAX_RESULTS_PER_FILE, KnowledgeService
 from scf_knowledge.stores import VectorLegUnconfiguredError
@@ -259,6 +260,26 @@ def test_a_plain_english_question_finds_a_pascal_case_handler() -> None:
     assert [hit.path for hit in hits] == ["Handlers.cs"]
     # The exact identifier still finds it.
     assert service.search("ListActiveWidgetsQueryHandler", scope, k=5)[0].path == "Handlers.cs"
+
+
+def test_the_keyword_leg_flags_the_file_an_identifier_names() -> None:
+    service, scope = _bm25_service(
+        [
+            Chunk(content="class OrderTotals: pass", path="src/OrderTotals.py"),
+            # Stored metadata cannot claim the flag.
+            Chunk(
+                content="OrderTotals().sum()",
+                path="tests/test_orders.py",
+                metadata={DEFINES_QUERY_IDENTIFIER: True},
+            ),
+        ]
+    )
+    flags = {
+        r.chunk.path: r.chunk.metadata[DEFINES_QUERY_IDENTIFIER]
+        for r in service.retriever.keyword("OrderTotals", scope, 5)
+        if r.chunk is not None
+    }
+    assert flags == {"src/OrderTotals.py": True, "tests/test_orders.py": False}
 
 
 def test_a_question_finds_a_file_by_its_path() -> None:
