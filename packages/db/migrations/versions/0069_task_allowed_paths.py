@@ -7,8 +7,8 @@ undeclared, and only the default branch's ``write_rules`` apply.
 Idempotent like 0044: ``upgrade`` adds the column only when missing;
 ``downgrade`` drops only what this revision introduced.
 
-Revision ID: 0061_task_allowed_paths
-Revises: 0060_pm_dispatch_pause
+Revision ID: 0069_task_allowed_paths
+Revises: 0068_inbox_item_state
 Create Date: 2026-12-02
 """
 
@@ -22,8 +22,8 @@ from alembic import op
 from scf_db.base import json_type
 
 # revision identifiers, used by Alembic.
-revision: str = "0061_task_allowed_paths"
-down_revision: str | None = "0060_pm_dispatch_pause"
+revision: str = "0069_task_allowed_paths"
+down_revision: str | None = "0068_inbox_item_state"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
