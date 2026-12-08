@@ -151,7 +151,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ),
     # A spec's id derives from its key, which each workspace numbers from SPEC-1.
     ("Spec", f"={spec_id_for_key('SPEC-1')}", {}),
-    # A spec's generated task: its id derives from the spec's key and the task's ordinal.
+    # A spec's generated task, under the key-derived id it had before #452 (still resolved).
     ("SpecTask", f"={task_id_for('SPEC-1', 'SPEC-1-T1')}", {}),
     ("Constitution", "POST /spec/constitution", {"project_id": "{Project}"}),
     ("AgentRunLive", "AgentRun", {"status": "running"}),

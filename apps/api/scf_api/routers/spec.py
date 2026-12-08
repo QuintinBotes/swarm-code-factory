@@ -44,7 +44,7 @@ from scf_api.services import spec_version_service
 from scf_api.services.spec_draft_service import SpecDraft, draft_spec
 from scf_api.services.spec_import_service import SpecImport, SpecImportRequest, import_spec
 from scf_api.settings import get_settings
-from scf_board.exceptions import EntityNotFoundError, NoProjectError, TaskIdTakenError
+from scf_board.exceptions import EntityNotFoundError, NoProjectError
 from scf_contracts import (
     BoardFilter,
     BoardService,
@@ -582,15 +582,12 @@ def _put_on_board(board: BoardService, tasks: list[TaskDTO]) -> list[TaskDTO]:
 def spec_tasks(engine: EngineDep, board: BoardServiceDep, spec_id: SpecRef) -> list[TaskDTO]:
     """Generate implementation tasks from an approved spec (gated) and put them on the board.
 
-    Returns the board's copy of each task. 409 when another workspace already
-    holds a generated task id (the ids derive from the spec key alone).
+    Returns the board's copy of each task.
     """
     with _spec_errors():
         tasks = engine.spec_tasks(spec_id)
     try:
         return _put_on_board(board, tasks)
-    except TaskIdTakenError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except NoProjectError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)

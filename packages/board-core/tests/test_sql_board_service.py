@@ -27,7 +27,6 @@ from scf_board import SqlAlchemyBoardService
 from scf_board.exceptions import (
     EntityNotFoundError,
     InvalidStatusTransitionError,
-    TaskIdTakenError,
 )
 from scf_contracts import (
     BoardFilter,
@@ -635,18 +634,32 @@ def test_ensure_task_leaves_an_edited_task_alone(
     assert len(svc.list_tasks()) == 1
 
 
-def test_ensure_task_never_touches_another_workspaces_task(
+def test_ensure_task_finds_a_task_by_its_key_whatever_id_it_comes_with(
+    svc: SqlAlchemyBoardService, seed: dict[str, uuid.UUID]
+) -> None:
+    """One task per spec requirement: the key is the spec's key and the ordinal (#452)."""
+    data = _generated(seed)
+    placed = svc.ensure_task(data)
+
+    again = svc.ensure_task(data.model_copy(update={"id": uuid.uuid4(), "title": "New"}))
+
+    assert (again.id, again.title) == (placed.id, "Generated")
+    assert len(svc.list_tasks()) == 1
+
+
+def test_two_workspaces_each_hold_their_own_task_under_the_same_key(
     factory: sessionmaker[Session], seed: dict[str, uuid.UUID]
 ) -> None:
-    """Two workspaces with the same spec key derive the same task id (#449)."""
+    """Each workspace has its own SPEC-1 (#452); a generated id is random."""
     data = _generated(seed)
-    assert data.id is not None
     theirs = SqlAlchemyBoardService(factory, seed["other_ws"])
-    theirs.ensure_task(data.model_copy(update={"project_id": seed["other_proj"]}))
+    held = theirs.ensure_task(
+        data.model_copy(update={"id": uuid.uuid4(), "project_id": seed["other_proj"]})
+    )
     ours = SqlAlchemyBoardService(factory, seed["ws"])
 
-    with pytest.raises(TaskIdTakenError):
-        ours.ensure_task(data.model_copy(update={"title": "Ours"}))
+    placed = ours.ensure_task(data.model_copy(update={"title": "Ours"}))
 
-    assert theirs.get_task(data.id).title == "Generated"
-    assert ours.list_tasks() == []
+    assert placed.id == data.id != held.id
+    assert theirs.get_task(held.id).title == "Generated"
+    assert [t.title for t in ours.list_tasks()] == ["Ours"]
