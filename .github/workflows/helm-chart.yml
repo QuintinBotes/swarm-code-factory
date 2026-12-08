@@ -5,10 +5,14 @@ on:
     branches: [main]
     paths:
       - "deploy/helm/**"
+      - "deploy/docker/**"
+      - "packages/db/migrations/**"
       - ".github/workflows/helm-chart.yml"
   pull_request:
     paths:
       - "deploy/helm/**"
+      - "deploy/docker/**"
+      - "packages/db/migrations/**"
       - ".github/workflows/helm-chart.yml"
   workflow_dispatch:
 
@@ -46,7 +50,7 @@ jobs:
           tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -87,8 +91,7 @@ jobs:
   helm-kind:
     name: helm (kind smoke install)
     runs-on: ubuntu-latest
-    # Heavy; gate to main / manual runs (image build+load is the expensive piece).
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -103,7 +106,7 @@ jobs:
           cluster_name: forge-ci
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # Build the four SCF images under the `swarm-code-factory/<svc>:<appVersion>` tags the
       # kind smoke overlay (deploy/helm/swarm-code-factory/tests/e2e/values.kind.yaml) expects.
@@ -125,7 +128,25 @@ jobs:
           helm repo add bitnami https://charts.bitnami.com/bitnami
           helm dependency build ${CHART}
 
-      - name: Run kind smoke tests (install + helm test + upgrade/rollback)
+      - name: Run kind smoke tests (install + helm test + restart + upgrade/rollback)
         env:
           FORGE_KIND_CLUSTER: forge-ci   # reuse the kind-action cluster
         run: uv run --with pyyaml pytest deploy/helm/tests/e2e -q -m kind
+
+      - name: Collect cluster diagnostics
+        if: failure()
+        run: |
+          mkdir -p kind-diagnostics
+          kubectl get all,events -A > kind-diagnostics/get-all-events.txt 2>&1 || true
+          helm status forge -n forge > kind-diagnostics/helm-status.txt 2>&1 || true
+          for pod in $(kubectl get pods -n forge -o name); do
+            kubectl logs -n forge "$pod" --all-containers --prefix \
+              > "kind-diagnostics/${pod#pod/}.log" 2>&1 || true
+          done
+
+      - name: Upload cluster diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-diagnostics
+          path: kind-diagnostics/
