@@ -121,3 +121,17 @@ def test_keys_are_assigned_per_workspace(app: FastAPI) -> None:
         assert client.post("/board/tasks", json={"title": "a"}).json()["key"] == "TASK-1"
         _as(app, WORKSPACE_B)
         assert client.post("/board/tasks", json={"title": "b"}).json()["key"] == "TASK-1"
+
+
+def test_a_task_takes_its_allowed_paths_through_the_api(app: FastAPI) -> None:
+    """#396 criterion 2: ``allowed_paths`` is set and changed through the task API."""
+    with TestClient(app) as client:
+        _as(app, WORKSPACE_A)
+        created = client.post("/board/tasks", json={"title": "Scoped", "allowed_paths": ["app/*"]})
+        assert created.status_code == 201, created.text
+        task = created.json()
+        assert task["allowed_paths"] == ["app/*"]
+
+        changed = client.patch(f"/board/tasks/{task['id']}", json={**task, "allowed_paths": []})
+        assert changed.status_code == 200, changed.text
+        assert client.get(f"/board/tasks/{task['id']}").json()["allowed_paths"] == []

@@ -1,4 +1,4 @@
-"""Migration 0062: ``change_outcome.first_commit_at`` (#227)."""
+"""Migration 0073: ``change_outcome.first_commit_at`` (#227)."""
 
 from __future__ import annotations
 
@@ -19,18 +19,18 @@ def _columns(url: str) -> set[str]:
         engine.dispose()
 
 
-def test_migration_0062_adds_and_drops_the_first_commit_time(tmp_path: Path) -> None:
+def test_migration_0073_adds_and_drops_the_first_commit_time(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
 
-    command.upgrade(cfg, "0062_change_outcome_first_commit")
+    command.upgrade(cfg, "0073_change_outcome_first_commit")
     assert "first_commit_at" in _columns(url)
 
-    command.downgrade(cfg, "0061_change_outcome_merge_commit")
+    command.downgrade(cfg, "0072_pm_reprocess_and_poll")
     assert "first_commit_at" not in _columns(url)
     assert "merge_commit_sha" in _columns(url)
 
-    command.upgrade(cfg, "0062_change_outcome_first_commit")
+    command.upgrade(cfg, "0073_change_outcome_first_commit")
     assert "first_commit_at" in _columns(url)

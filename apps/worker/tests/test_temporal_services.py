@@ -186,6 +186,41 @@ async def test_a_new_gate_entry_after_a_decision_opens_a_new_request(
     assert second != first
 
 
+@pytest.mark.parametrize(("gate", "selected"), [("pr", 1), ("spec", 0)])
+async def test_the_pr_gate_selects_a_sampled_run_for_audit_once(
+    activities: WorkflowActivities, factory: sessionmaker[Session], gate: str, selected: int
+) -> None:
+    """#403 criterion 1: selected when the run is marked ready for a person, with the
+    criteria the builder was given."""
+    from scf_db.models import AgentRun
+    from scf_db.models.change_audit import ChangeAudit
+
+    seeded = _seed(factory)
+    with factory() as session:
+        session.get_one(Workspace, seeded.workspace_id).settings = {"audit_sample_rate": 1}
+        criteria = [{"id": "AC-1", "text": "refunds settle"}, {"id": "AC-2", "text": "logged"}]
+        session.add(
+            AgentRun(
+                workspace_id=seeded.workspace_id,
+                workflow_run_id=seeded.run_id,
+                task_id=seeded.task_id,
+                inputs={"acceptance_criteria": criteria},
+            )
+        )
+        session.commit()
+
+    for seq in (1, 2):
+        await ActivityEnvironment().run(
+            activities.create_approval, _approval_input(seeded, gate, seq=seq)
+        )
+
+    with factory() as session:
+        rows = session.scalars(select(ChangeAudit)).all()
+    assert len(rows) == selected
+    if rows:
+        assert (rows[0].workflow_run_id, rows[0].criteria) == (seeded.run_id, ["AC-1", "AC-2"])
+
+
 @pytest.mark.parametrize("method", ["run_red_team_scan", "create_approval"])
 async def test_a_run_outside_the_callers_workspace_is_refused(
     activities: WorkflowActivities, factory: sessionmaker[Session], method: str

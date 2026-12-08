@@ -8,8 +8,8 @@ Idempotent like 0059: ``upgrade`` adds the column only when missing (a fresh
 chain's metadata-driven 0054 already has it); ``downgrade`` drops it only when
 present.
 
-Revision ID: 0062_change_outcome_first_commit
-Revises: 0061_change_outcome_merge_commit
+Revision ID: 0073_change_outcome_first_commit
+Revises: 0072_pm_reprocess_and_poll
 Create Date: 2026-12-03
 """
 
@@ -21,8 +21,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0062_change_outcome_first_commit"
-down_revision: str | None = "0061_change_outcome_merge_commit"
+revision: str = "0073_change_outcome_first_commit"
+down_revision: str | None = "0072_pm_reprocess_and_poll"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

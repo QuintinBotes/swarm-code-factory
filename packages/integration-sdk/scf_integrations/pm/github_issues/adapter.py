@@ -23,6 +23,7 @@ from scf_contracts.pm import (
     HealthResult,
     PMProvider,
     PMTransport,
+    RoutingFacts,
     ScfTask,
     StatusCategory,
     WebhookEvent,
@@ -38,6 +39,7 @@ _TERMINAL = {StatusCategory.completed, StatusCategory.canceled}
 
 
 class GitHubIssuesAdapter(BaseAdapter):
+    supports_changed_since = True
     provider = PMProvider.github_issues
     status_out_table = mapping.STATUS_OUT
     status_in_table = mapping.STATUS_IN
@@ -119,6 +121,7 @@ class GitHubIssuesAdapter(BaseAdapter):
             labels=labels,
             external_updated_at=datetime.fromisoformat(issue["updated_at"].replace("Z", "+00:00")),
             raw={},
+            routing=RoutingFacts(labels=labels, repository=self.repo),
         )
 
     def _scf_to_payload(self, task: ScfTask) -> dict[str, Any]:
@@ -222,14 +225,19 @@ class GitHubIssuesAdapter(BaseAdapter):
         return await self.fetch_external(external_id)
 
     async def list_external(
-        self, *, cursor: str | None = None, limit: int = 50
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        updated_since: datetime | None = None,
     ) -> tuple[list[ExternalTask], str | None]:
         page = cursor or "1"
         if not re.fullmatch(r"[1-9][0-9]*", page) or not 1 <= limit <= 100:
             raise ProviderError("github issues requires a positive page and limit of 1..100")
-        response = await self._request(
-            "GET", self.path, params={"state": "all", "per_page": limit, "page": page}
-        )
+        params: dict[str, Any] = {"state": "all", "per_page": limit, "page": page}
+        if updated_since is not None:
+            params |= {"since": updated_since.isoformat(), "sort": "updated", "direction": "asc"}
+        response = await self._request("GET", self.path, params=params)
         tasks = [
             self._issue_to_external(issue)
             for issue in response.json()

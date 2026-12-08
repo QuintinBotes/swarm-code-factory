@@ -1271,3 +1271,27 @@ def test_rollback_is_data_preserving(scratch_pg_config: Config) -> None:
         assert [r[0] for r in user_rows] == ["a@acme.test"], "user row not preserved"
     finally:
         engine.dispose()
+
+
+@pytest.mark.postgres
+def test_feature_flag_migration_applies_and_reverses_on_postgres(
+    scratch_pg_config: Config,
+) -> None:
+    """#225: ``0063_feature_flag`` creates its table, drops it, and creates it again."""
+    url = scratch_pg_config.get_main_option("sqlalchemy.url")
+    assert url is not None
+    engine = create_engine(url, future=True)
+    try:
+        command.upgrade(scratch_pg_config, "0063_feature_flag")
+        inspector = inspect(engine)
+        assert "feature_flag" in inspector.get_table_names()
+        unique = [u["column_names"] for u in inspector.get_unique_constraints("feature_flag")]
+        assert ["workspace_id", "key"] in unique
+
+        command.downgrade(scratch_pg_config, "0062_integration_queue")
+        assert "feature_flag" not in inspect(engine).get_table_names()
+
+        command.upgrade(scratch_pg_config, "0063_feature_flag")
+        assert "feature_flag" in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
