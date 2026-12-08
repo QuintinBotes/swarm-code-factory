@@ -338,7 +338,11 @@ def _build_executor(
         session_factory,
         policy=policy,
         host=partial(github_host, session_factory=session_factory),
-        queues=partial(queue_for, session_factory=session_factory),
+        queues=partial(
+            queue_for,
+            session_factory=session_factory,
+            host=partial(github_host, session_factory=session_factory),
+        ),
     )
     return ExternalActionExecutor(
         fallback=DbActionExecutor(session),

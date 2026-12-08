@@ -1,7 +1,8 @@
 """Single-user compose profile contract (issue #205; spec 006 FR-019, FR-023).
 
 ``deploy/docker-compose.single-user.yml`` runs the API, the worker, Postgres, the
-Redis broker the Celery worker needs and a one-shot migration, and nothing else.
+Redis broker the Celery worker needs, a one-shot migration and the Docker socket
+proxy the worker's container sandbox tier needs (#184), and nothing else.
 These tests parse the file; the last one also renders it with ``docker compose
 config`` when the docker CLI is available.
 """
@@ -22,7 +23,7 @@ yaml = pytest.importorskip("yaml")
 DEPLOY = Path(__file__).resolve().parent.parent
 COMPOSE = DEPLOY / "docker-compose.single-user.yml"
 
-PROFILE_SERVICES = {"db", "redis", "migrate", "api", "worker"}
+PROFILE_SERVICES = {"db", "redis", "migrate", "api", "worker", "docker-proxy"}
 ONE_SHOT = {"migrate"}
 PYTHON_SERVICES = ("migrate", "api", "worker")
 #: Images and Dockerfiles of what the profile leaves out: object store, reverse
@@ -84,14 +85,38 @@ def test_the_profile_has_no_object_store_proxy_web_workflow_or_observability() -
         assert "TEMPORAL_HOST" not in env
 
 
-def test_the_worker_reaches_no_container_daemon() -> None:
-    """No docker-proxy here, and the host socket is never mounted (F19)."""
-    for name, svc in _services().items():
-        for mount in svc.get("volumes") or []:
-            assert "docker.sock" not in str(mount), f"{name} mounts the Docker socket"
+def test_the_worker_runs_the_container_tier_through_the_socket_proxy() -> None:
+    """#184: the container tier by default, the daemon only through docker-proxy (F19)."""
+    services = _services()
+    holders = {
+        name: str(mount)
+        for name, svc in services.items()
+        for mount in svc.get("volumes") or []
+        if "docker.sock" in str(mount)
+    }
+    assert holders == {"docker-proxy": "/var/run/docker.sock:/var/run/docker.sock:ro"}
     worker = _env("worker")
-    assert "DOCKER_HOST" not in worker
-    assert worker["FORGE_SANDBOX_KIND"] == "worktree"
+    assert worker["FORGE_SANDBOX_KIND"] == "${FORGE_SANDBOX_KIND:-container}"
+    assert worker["DOCKER_HOST"] == worker["FORGE_SANDBOX_DOCKER_HOST"] == "tcp://docker-proxy:2375"
+    assert services["worker"]["depends_on"]["docker-proxy"]["condition"] == "service_healthy"
+    # Only the worker reaches the proxy, on a network with no route out.
+    assert services["docker-proxy"]["networks"] == ["sandbox_ctl"]
+    assert _compose()["networks"]["sandbox_ctl"]["internal"] is True
+    on_ctl = {n for n, svc in services.items() if "sandbox_ctl" in (svc.get("networks") or [])}
+    assert on_ctl == {"worker", "docker-proxy"}
+    # The proxy grants the production file's verbs, no more.
+    production = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert (
+        services["docker-proxy"]["environment"]
+        == (production["services"]["docker-proxy"]["environment"])
+    )
+    # Sandbox containers mount the worktree volume by the name the worker passes.
+    volume = _compose()["volumes"]["repos"]["name"]
+    assert worker["FORGE_SANDBOX_WORKTREE_VOLUME"] == volume
+    assert "repos:/srv/forge/worktrees" in services["worker"]["volumes"]
+    # Run checkouts and mirrors are made on it, so a sandbox can mount one (#237).
+    assert worker["FORGE_SANDBOX_WORKTREE_ROOT"] == "/srv/forge/worktrees"
+    assert worker["FORGE_REPO_MIRRORS_DIR"] == "/srv/forge/worktrees/mirrors"
 
 
 # --- criterion 2: healthchecks and start order ------------------------------ #

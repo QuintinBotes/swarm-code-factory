@@ -74,10 +74,12 @@ from scf_db.models import (
     RetrievalTermStat,
     RetrievalWorkspaceStat,
 )
+from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.text import (
+    chunk_tokens,
     identifier_terms,
+    is_instruction_path,
     strip_uri_credentials,
-    tokenize,
     tsquery_literal,
     tsvector_literal,
 )
@@ -207,6 +209,12 @@ def _defined_symbol(row: RetrievalChunk, identifiers: frozenset[str]) -> str | N
     symbol = (row.chunk_metadata or {}).get("symbol")
     term = symbol.lower() if isinstance(symbol, str) else None
     return term if term in identifiers else None
+
+
+def _defines_identifier(row: RetrievalChunk, identifiers: frozenset[str]) -> bool:
+    """Whether ``row`` defines a query identifier, or is the file named by one."""
+    stem = (row.path or "").replace("\\", "/").rsplit("/", 1)[-1].split(".", 1)[0].lower()
+    return _defined_symbol(row, identifiers) is not None or (bool(stem) and stem in identifiers)
 
 
 def _hash(text: str) -> str:
@@ -383,7 +391,7 @@ def rebuild_bm25_stats(session: Session, workspace_id: uuid.UUID) -> int:
     total_tokens = 0
     last_id: uuid.UUID | None = None
     while True:
-        stmt = select(RetrievalChunk.id, RetrievalChunk.content).where(
+        stmt = select(RetrievalChunk.id, RetrievalChunk.content, RetrievalChunk.path).where(
             RetrievalChunk.workspace_id == workspace_id
         )
         if last_id is not None:
@@ -393,7 +401,7 @@ def rebuild_bm25_stats(session: Session, workspace_id: uuid.UUID) -> int:
             break
         updates: list[dict[str, Any]] = []
         for row in rows:
-            tokens = tokenize(row.content or "")
+            tokens = chunk_tokens(row.content or "", row.path)
             chunk_count += 1
             total_tokens += len(tokens)
             doc_freq.update({t for t in set(tokens) if len(t) <= _TERM_MAX_LEN})
@@ -507,7 +515,7 @@ class PgVectorStore:
             df_delta: Counter[str] = Counter()
             tokens_total = 0
             for (chunk, content_hash), vector in zip(pending, vectors, strict=True):
-                tokens = tokenize(chunk.content)
+                tokens = chunk_tokens(chunk.content, chunk.path)
                 tokens_total += len(tokens)
                 df_delta.update(set(tokens))
                 metadata = dict(chunk.metadata)
@@ -528,6 +536,7 @@ class PgVectorStore:
                     chunk_metadata=metadata,
                     embedding=vector,
                     token_count=len(tokens),
+                    is_instruction=is_instruction_path(chunk.path),
                 )
                 if is_postgres:
                     # The tokens themselves as lexemes, written without any
@@ -671,12 +680,13 @@ class PgVectorStore:
                     .returning(
                         RetrievalChunk.workspace_id,
                         RetrievalChunk.content,
+                        RetrievalChunk.path,
                         RetrievalChunk.token_count,
                     )
                 ).all()
                 removed += len(rows)
                 for row in rows:
-                    tokens = tokenize(row.content)
+                    tokens = chunk_tokens(row.content, row.path)
                     df_by_workspace.setdefault(row.workspace_id, Counter()).update(set(tokens))
                     chunks_n, tokens_n = totals_by_workspace.get(row.workspace_id, (0, 0))
                     totals_by_workspace[row.workspace_id] = (
@@ -798,7 +808,7 @@ class Bm25Store:
                 (
                     bm25_score(
                         query_terms,
-                        tokenize(row.content),
+                        chunk_tokens(row.content, row.path),
                         df,
                         n_docs,
                         avg_len,
@@ -812,7 +822,13 @@ class Bm25Store:
             # Deterministic across dialects, ties included: chunk ids are
             # random UUIDs, so they must never break a tie.
             ranked.sort(key=lambda item: (-item[0], item[1].path or "", item[1].content))
-            return [_to_retrieved(row, score=score) for score, row in ranked[:k]]
+            results = []
+            for score, row in ranked[:k]:
+                hit = _to_retrieved(row, score=score)
+                # Set last so stored chunk metadata cannot claim it.
+                hit.metadata[DEFINES_QUERY_IDENTIFIER] = _defines_identifier(row, identifiers)
+                results.append(hit)
+            return results
 
     def _candidates_postgres(
         self,
@@ -835,10 +851,10 @@ class Bm25Store:
         # ``ix_retrieval_chunk_tsv`` is usable (a ``coalesce`` wrapper was not).
         rank = func.ts_rank_cd(RetrievalChunk.tsv, ts_query)
         stmt: Select = select(RetrievalChunk).where(RetrievalChunk.tsv.op("@@")(ts_query))
-        # Ties at the cut break on a stable key (never the random chunk id), so
-        # the same index always yields the same candidates (spec J §2.4.1).
+        # Ties at either cut break on a stable key, so every index of the same
+        # corpus yields the same candidates (spec J §2.4.1). Never a random id:
+        # chunk and source ids are minted per ingest.
         stable_key = (
-            RetrievalChunk.knowledge_source_id,
             RetrievalChunk.path,
             RetrievalChunk.start_line,
             RetrievalChunk.content_hash,
@@ -943,7 +959,7 @@ class Bm25Store:
         doc_freq: Counter[str] = Counter()
         total_tokens = 0
         for row in corpus:
-            tokens = tokenize(row.content)
+            tokens = chunk_tokens(row.content, row.path)
             total_tokens += len(tokens)
             doc_freq.update(set(tokens) & wanted)
         n_docs = len(corpus)

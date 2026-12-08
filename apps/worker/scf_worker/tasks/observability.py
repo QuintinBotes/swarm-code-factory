@@ -1,4 +1,5 @@
-"""F38 observability worker tasks: ``cost.reprice`` + ``obs.refresh_freshness_gauges``.
+"""F38 observability worker tasks: ``cost.reprice``, ``obs.refresh_freshness_gauges`` and
+``obs.sweep_change_verdicts``.
 
 ``cost.reprice`` re-computes ``cost_usd`` for historical ``cost_event`` rows
 whose ``(provider, model, kind)`` price changed (Journey G), idempotently, and
@@ -9,6 +10,10 @@ precedent as the F30 authz purge task).
 ``obs.refresh_freshness_gauges`` samples ``forge_mcp_freshness_lag_seconds``
 per MCP connection from each MCP-backed knowledge source's last sync timestamp
 (freshness lag is a sampled gauge, not an event). Runs on Celery beat.
+
+``obs.sweep_change_verdicts`` decides the outcome verdict of every landed change
+whose verdict is still open (:mod:`scf_obs.outcome`, #228), so windows close
+without a request. Runs on Celery beat; a re-run changes nothing.
 
 Deterministic cores (``run_reprice`` / ``run_refresh_freshness``) take an
 injected session factory + metrics facade so they unit-test hermetically; the
@@ -28,19 +33,24 @@ from scf_db.session import create_session_factory
 from scf_obs.cost.pricing import DbPriceBook, PriceBook
 from scf_obs.cost.repository import SqlCostLedger
 from scf_obs.metrics import ScfMetrics, get_metrics
+from scf_obs.outcome import SqlOutcomeStore
 from scf_worker.celery_app import celery_app
 
 __all__ = [
     "FRESHNESS_TASK",
+    "OUTCOME_SWEEP_TASK",
     "REPRICE_TASK",
     "refresh_freshness_gauges",
     "reprice_cost",
+    "run_outcome_sweep",
     "run_refresh_freshness",
     "run_reprice",
+    "sweep_change_verdicts",
 ]
 
 REPRICE_TASK = "cost.reprice"
 FRESHNESS_TASK = "obs.refresh_freshness_gauges"
+OUTCOME_SWEEP_TASK = "obs.sweep_change_verdicts"
 
 
 def run_reprice(
@@ -140,3 +150,16 @@ def refresh_freshness_gauges() -> dict:
     factory = create_session_factory()
     lags = run_refresh_freshness(factory)
     return {"connections": len(lags)}
+
+
+def run_outcome_sweep(
+    session_factory: sessionmaker[Session], *, now: datetime | None = None
+) -> int:
+    """Decide every open change verdict; returns how many changed."""
+    return SqlOutcomeStore(session_factory).sweep(now=now)
+
+
+@celery_app.task(name=OUTCOME_SWEEP_TASK)
+def sweep_change_verdicts() -> int:
+    """Celery beat seam over :func:`run_outcome_sweep`."""
+    return run_outcome_sweep(create_session_factory())

@@ -17,6 +17,9 @@ import type {
   AoSettingsUpdateRequest,
   ApprovalContext,
   ApprovalCount,
+  InboxCount,
+  InboxItemState,
+  InboxPage,
   ApprovalDecisionRecord,
   ApprovalDecisionRequest,
   ApprovalRequest,
@@ -486,6 +489,26 @@ export class ScfApiClient {
 
   getApproval(approvalId: string): Promise<ApprovalRequest> {
     return this.request<ApprovalRequest>(`/approvals/${approvalId}`);
+  }
+
+  // --- Inbox (#389) -------------------------------------------------------- //
+
+  /** Everything waiting on the member, oldest first. */
+  listInbox(query?: RequestOptions["query"]): Promise<InboxPage> {
+    return this.request<InboxPage>("/inbox", { query });
+  }
+
+  /** The member's open inbox count, for the navigation badge. */
+  inboxCount(): Promise<InboxCount> {
+    return this.request<InboxCount>("/inbox/count");
+  }
+
+  /** Mark an inbox item done or dismissed for the member only. */
+  setInboxItemState(itemId: string, state: InboxItemState): Promise<void> {
+    return this.request<void>(
+      `/inbox/items/${encodeURIComponent(itemId)}/state`,
+      { method: "PUT", body: { state } },
+    );
   }
 
   /** The nine "must-show" review items, built by the gate's provider. */

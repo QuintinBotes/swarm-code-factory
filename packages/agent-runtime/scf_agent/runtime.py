@@ -107,8 +107,13 @@ class AgentRunner:
         artifacts: dict[str, object],
     ) -> AgentState:
         agents_md = objective.context.get("agents_md")
-        if not isinstance(agents_md, str):
-            agents_md = load_agents_md(working_root) if working_root is not None else None
+        if not isinstance(agents_md, str) and working_root is not None:
+            # Only the root→work-path chains, never every nested file in the tree (#516).
+            paths = objective.context.get("paths")
+            subpaths = [str(p) for p in paths] if isinstance(paths, list) else []
+            agents_md = load_agents_md(working_root, subpaths=subpaths)
+        elif not isinstance(agents_md, str):
+            agents_md = None
         artifacts["agents_md_loaded"] = agents_md is not None
         system = build_system_prompt(objective, agents_md=agents_md, context=objective.context)
         source = objective.context.get("source")
@@ -362,6 +367,9 @@ class AgentRunner:
                     logger.warning("dropped %d unknown acceptance criterion id(s)", len(unknown))
                 claimed = [item for item in claimed if item in known]
             state.acceptance_satisfied = claimed
+        proof = arguments.get("criterion_proof")
+        if isinstance(proof, dict):  # the gate checks it; it never trusts it (#384)
+            state.artifacts["criterion_proof"] = proof
         if arguments.get("needs_human"):
             state.needs_human = True
         risks = arguments.get("risks")

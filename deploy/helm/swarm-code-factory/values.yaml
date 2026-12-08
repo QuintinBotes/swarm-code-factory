@@ -588,8 +588,9 @@ temporal:
 # env is derived from this block.                                              #
 # --------------------------------------------------------------------------- #
 sandbox:
-  # worktree | container | gvisor | microvm
-  kind: worktree
+  # container | gvisor | microvm. The chart runs as production, where the worker
+  # refuses the development-only worktree tier (#184).
+  kind: container
   gvisorRuntime: runsc
   gvisorPlatform: systrap # systrap | kvm | ptrace
   microvmRuntime: kata-fc

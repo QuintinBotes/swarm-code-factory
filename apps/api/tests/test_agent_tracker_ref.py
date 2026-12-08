@@ -30,12 +30,13 @@ from scf_api.routers.agent import (
 )
 from scf_contracts import AgentObjective
 from scf_contracts.enums import Direction
-from scf_contracts.pm import ExternalTask, StatusCategory
+from scf_contracts.pm import ExternalTask, RoutingFacts, StatusCategory
 from scf_contracts.pm import PMProvider as ContractsProvider
 from scf_db.models import Project, RepositoryConnection, Task, Workspace
 from scf_db.models.enums import PMConnectionStatus
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.pm import PMConnection, PMTaskLink
+from scf_db.models.routing import BoardRoute, BoardRouteTarget
 from scf_db.models.runs import WorkflowRun
 from scf_integrations.pm.errors import ExternalNotFound
 
@@ -48,6 +49,7 @@ class FakeTrackerAdapter:
 
     def __init__(self) -> None:
         self.fetch_calls: list[str] = []
+        self.labels = ["forge:run"]
 
     def map_status(self, value: str, direction: Direction) -> str:
         return StatusCategory.started.value
@@ -71,8 +73,9 @@ class FakeTrackerAdapter:
             description_md="Do it.\n\n## Acceptance criteria\n- It works\n",
             status_name="open",
             status_category=StatusCategory.unstarted,
-            labels=["forge:run"],
+            labels=self.labels,
             external_updated_at=datetime(2026, 11, 7, tzinfo=UTC),
+            routing=RoutingFacts(labels=self.labels, repository="acme/widgets"),
         )
 
 
@@ -112,19 +115,25 @@ def _seed_tracker(
     workspace_id: uuid.UUID = TEST_WORKSPACE_ID,
     with_link: bool = False,
     external_project_key: str = "acme/widgets",
+    routes: list[tuple[int, dict, list[str]]] | None = None,
+    task_repo: str | None = None,
 ) -> tuple[uuid.UUID, uuid.UUID | None]:
-    """Seed project + repo connection + github_issues PM connection (+ link)."""
+    """Seed project + repo connections + github_issues PM connection (+ link).
+
+    The board's routes (#374) default to one route sending everything to
+    acme/widgets; ``routes`` are ``(priority, match, [repository paths])``.
+    """
     if session.get(Workspace, workspace_id) is None:
         session.add(Workspace(id=workspace_id, name="Ws", slug=f"ws-{str(workspace_id)[-4:]}"))
         session.flush()
     project = Project(workspace_id=workspace_id, name="Core", key=f"K{str(workspace_id)[-2:]}")
     session.add(project)
     session.flush()
-    session.add(
-        RepositoryConnection(
-            workspace_id=workspace_id, repo_id="acme/widgets", name="widgets", is_active=True
-        )
-    )
+    repos = {
+        path: RepositoryConnection(workspace_id=workspace_id, repo_id=path, name=path)
+        for path in ("acme/widgets", "acme/web", "acme/docs")
+    }
+    session.add_all(repos.values())
     conn = PMConnection(
         workspace_id=workspace_id,
         provider=DbPMProvider.GITHUB_ISSUES,
@@ -132,14 +141,21 @@ def _seed_tracker(
         project_id=project.id,
         external_project_key=external_project_key,
         external_project_id="10",
-        config={"dispatch": {"repository": "acme/widgets"}},
+        config={"dispatch": {}},
         status=PMConnectionStatus.CONNECTED,
     )
     session.add(conn)
     session.flush()
+    _add_routes(session, workspace_id, repos, routes, pm_connection_id=conn.id)
     task_id = None
     if with_link:
-        task = Task(workspace_id=workspace_id, project_id=project.id, key="CORE-42", title="T")
+        task = Task(
+            workspace_id=workspace_id,
+            project_id=project.id,
+            key="CORE-42",
+            title="T",
+            repo_targets=[{"repo": task_repo}] if task_repo else [],
+        )
         session.add(task)
         session.flush()
         task_id = task.id
@@ -156,6 +172,33 @@ def _seed_tracker(
         )
     session.commit()
     return conn.id, task_id
+
+
+def _add_routes(
+    session: Session,
+    workspace_id: uuid.UUID,
+    repos: dict[str, RepositoryConnection],
+    routes: list[tuple[int, dict, list[str]]] | None,
+    **board: uuid.UUID,
+) -> None:
+    session.flush()
+    for priority, match, paths in [(1000, {}, ["acme/widgets"])] if routes is None else routes:
+        session.add(
+            BoardRoute(
+                workspace_id=workspace_id,
+                priority=priority,
+                match=match,
+                targets=[
+                    BoardRouteTarget(
+                        repository_connection_id=repos[path].id,
+                        role="primary" if i == 0 else "secondary",
+                        position=i,
+                    )
+                    for i, path in enumerate(paths)
+                ],
+                **board,
+            )
+        )
 
 
 def test_tracker_ref_builds_objective_from_refetched_issue(
@@ -301,3 +344,189 @@ def test_an_unlinked_tracker_ref_under_temporal_needs_a_task(
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"] == "governed_run_requires_task"
     assert enqueued == [] and fake_temporal.started == []
+
+
+# --------------------------------------------------------------------------- #
+# Board routes choose the repository (#374)                                    #
+# --------------------------------------------------------------------------- #
+
+REF = {"tracker_ref": "github_issues:acme/widgets#42"}
+
+
+def test_tracker_ref_runs_on_the_repository_the_boards_routes_choose(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    tracker_adapter: FakeTrackerAdapter,
+) -> None:
+    _seed_tracker(
+        agent_session,
+        routes=[(1, {"labels": ["docs"]}, ["acme/docs"]), (1000, {}, ["acme/widgets"])],
+    )
+    tracker_adapter.labels = ["forge:run", "Docs"]
+    assert client.post("/agent/runs", json=REF).status_code == 202
+    assert enqueued[0].context["repo_full_name"] == "acme/docs"
+
+
+def test_the_issues_own_repository_is_a_fact_routes_match_on(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    _seed_tracker(agent_session, routes=[(1, {"repository": "acme/widgets"}, ["acme/web"])])
+    assert client.post("/agent/runs", json=REF).status_code == 202
+    assert enqueued[0].context["repo_full_name"] == "acme/web"
+
+
+@pytest.mark.parametrize(
+    ("routes", "detail"),
+    [
+        ([], "unroutable: the board has no routes"),
+        ([(1, {"labels": ["docs"]}, ["acme/docs"])], "unroutable: no route of the board matches"),
+        ([(1, {}, ["acme/docs"]), (1, {}, ["acme/web"])], "ambiguous: 2 routes of priority 1"),
+    ],
+    ids=["no-routes", "no-match", "ambiguous"],
+)
+def test_an_item_the_routes_do_not_place_is_422_with_the_reason(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    routes: list[tuple[int, dict, list[str]]],
+    detail: str,
+) -> None:
+    _seed_tracker(agent_session, routes=routes)
+    resp = client.post("/agent/runs", json=REF)
+    assert resp.status_code == 422
+    assert resp.json()["detail"].startswith(detail)
+    assert enqueued == []
+
+
+def test_a_route_with_two_repositories_is_refused_and_starts_nothing(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective], fake_temporal: Any
+) -> None:
+    _seed_tracker(agent_session, with_link=True, routes=[(1, {}, ["acme/widgets", "acme/web"])])
+    resp = client.post("/agent/runs", json=REF)
+    assert resp.status_code == 422
+    assert resp.json()["detail"].startswith("multi_repository_route: ")
+    assert enqueued == [] and fake_temporal.started == []
+    assert agent_session.scalars(select(WorkflowRun)).all() == []
+
+
+def test_a_caller_target_must_be_one_of_the_boards_route_targets(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    _seed_tracker(
+        agent_session,
+        routes=[(1, {"labels": ["docs"]}, ["acme/docs"]), (1000, {}, ["acme/widgets"])],
+    )
+    resp = client.post("/agent/runs", json={**REF, "repo_targets": [{"repo": "acme/docs"}]})
+    assert resp.status_code == 202, resp.text
+    assert enqueued[0].context["repo_full_name"] == "acme/docs"
+
+    resp = client.post("/agent/runs", json={**REF, "repo_targets": [{"repo": "acme/web"}]})
+    assert resp.status_code == 422
+    assert "not a target of this board's routes" in resp.json()["detail"]
+    assert len(enqueued) == 1
+
+
+def test_a_linked_task_on_another_repository_is_refused_as_before(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective], fake_temporal: Any
+) -> None:
+    _seed_tracker(agent_session, with_link=True, task_repo="acme/other")
+    resp = client.post("/agent/runs", json=REF)
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "task_repository_mismatch"
+    assert fake_temporal.started == []
+
+
+def _native_task(
+    session: Session,
+    routes: list[tuple[int, dict, list[str]]] | None,
+    *,
+    repo_targets: list[dict] | None = None,
+    labels: list[str] | None = None,
+) -> uuid.UUID:
+    project = Project(workspace_id=TEST_WORKSPACE_ID, name="Native", key="NAT")
+    session.add(project)
+    session.flush()
+    repos = {
+        path: RepositoryConnection(workspace_id=TEST_WORKSPACE_ID, repo_id=path, name=path)
+        for path in ("acme/widgets", "acme/web", "acme/docs")
+    }
+    session.add_all(repos.values())
+    _add_routes(session, TEST_WORKSPACE_ID, repos, routes or [], project_id=project.id)
+    task = Task(
+        workspace_id=TEST_WORKSPACE_ID,
+        project_id=project.id,
+        key="NAT-1",
+        title="Native",
+        repo_targets=repo_targets or [],
+        labels=labels or [],
+    )
+    session.add(task)
+    session.commit()
+    return task.id
+
+
+def test_a_native_task_without_a_repository_takes_its_projects_route(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    task_id = _native_task(
+        agent_session,
+        [(1, {"labels": ["web"]}, ["acme/web"]), (1000, {}, ["acme/widgets"])],
+        labels=["web"],
+    )
+    resp = client.post("/agent/runs", json={"objective": "x", "task_id": str(task_id)})
+    assert resp.status_code == 202, resp.text
+    assert [t.repo for t in enqueued[0].repo_targets] == ["acme/web"]
+
+
+def test_a_native_task_naming_a_repository_keeps_it(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    task_id = _native_task(
+        agent_session, [(1000, {}, ["acme/widgets"])], repo_targets=[{"repo": "acme/docs"}]
+    )
+    resp = client.post("/agent/runs", json={"objective": "x", "task_id": str(task_id)})
+    assert resp.status_code == 202, resp.text
+    assert enqueued[0].repo_targets == []  # not the route's acme/widgets
+
+
+def test_a_native_run_routed_away_from_its_tasks_repository_is_refused(
+    client: TestClient, agent_session: Session, fake_temporal: Any
+) -> None:
+    task_id = _native_task(agent_session, [(1000, {}, ["acme/widgets"])])
+    body = {"objective": "x", "task_id": str(task_id)}
+    assert client.post("/agent/runs", json=body).status_code == 202  # claims acme/widgets
+    assert agent_session.get(Task, task_id).repo_targets[0]["repo"] == "acme/widgets"
+    resp = client.post("/agent/runs", json={**body, "repo_targets": [{"repo": "acme/web"}]})
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "task_repository_mismatch"
+
+
+@pytest.mark.parametrize(
+    ("routes", "detail"),
+    [
+        ([(1, {"labels": ["web"]}, ["acme/web"])], "unroutable: "),
+        ([(1, {}, ["acme/web", "acme/docs"])], "multi_repository_route: "),
+    ],
+)
+def test_a_native_task_its_routes_do_not_place_is_422(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    routes: list[tuple[int, dict, list[str]]],
+    detail: str,
+) -> None:
+    task_id = _native_task(agent_session, routes)
+    resp = client.post("/agent/runs", json={"objective": "x", "task_id": str(task_id)})
+    assert resp.status_code == 422
+    assert resp.json()["detail"].startswith(detail)
+    assert enqueued == []
+
+
+def test_a_native_task_in_a_project_without_routes_runs_as_before(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    task_id = _native_task(agent_session, None)
+    resp = client.post("/agent/runs", json={"objective": "x", "task_id": str(task_id)})
+    assert resp.status_code == 202, resp.text
+    assert enqueued[0].repo_targets == []

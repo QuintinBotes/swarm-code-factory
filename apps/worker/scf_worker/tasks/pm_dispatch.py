@@ -62,6 +62,7 @@ from scf_api.services.agent_dispatch import (
     create_and_enqueue_run,
     repo_connected,
 )
+from scf_api.services.board_routes import NotRouted, routed_target
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus, WorkflowRun
 from scf_contracts.pm import ExternalTask, StatusCategory, TriggerHint
@@ -295,8 +296,6 @@ def maybe_dispatch(
             return skipped("repository_mismatch")
     if config.label not in hint.labels_added:
         return skipped("label_mismatch")
-    if not config.repository:
-        return skipped("repository_not_configured")
     if delivery.external_id is None:
         return skipped("missing_external_id")
     sender_login = hint.sender_id
@@ -304,8 +303,6 @@ def maybe_dispatch(
         return skipped("sender_not_allowed")
 
     with session_factory() as session:
-        if not repo_connected(session, connection.workspace_id, config.repository):
-            return skipped("repository_not_connected")
         guard = _dispatch_guard(
             session,
             workspace_id=connection.workspace_id,
@@ -333,6 +330,17 @@ def maybe_dispatch(
         return skipped("issue_closed")
     if config.label.lower() not in {label.lower() for label in external.labels}:
         return skipped("label_removed")
+    # The board's routes choose the repository from the re-fetched issue (#374); a
+    # route can outlive its repository, so the connection is checked after.
+    with session_factory() as session:
+        try:
+            repo_target = routed_target(
+                session, connection.workspace_id, external.routing, pm_connection_id=connection.id
+            )
+        except NotRouted as exc:
+            return skipped(str(exc))
+        if not repo_connected(session, connection.workspace_id, repo_target.repo):
+            return skipped("repository_not_connected")
     if open_dependency is not None:
         with session_factory() as session:
             session.execute(
@@ -351,7 +359,7 @@ def maybe_dispatch(
     objective, server_context = build_tracker_objective(
         external,
         connection_id=connection.id,
-        repository=config.repository,
+        repo_target=repo_target,
         actor=f"pm:{connection.id}",
         sender_login=sender_login,
         delivery_id=delivery.delivery_id,
@@ -563,7 +571,7 @@ def _give_task_the_repository(
     the issue names none: it gets the one the dispatch config names. A task that
     already names another repository is refused rather than run against two.
     """
-    from scf_api.services.agent_dispatch import claim_task_repository
+    from scf_api.services.agent_dispatch import claim_task_repository, with_default_branches
     from scf_db.models import Task
 
     if objective.primary_repo_target is None:
@@ -572,6 +580,7 @@ def _give_task_the_repository(
         task = session.get(Task, task_id)
         if task is None:
             return "no_board_task"
+        objective = with_default_branches(session, task.workspace_id, objective)
         if not claim_task_repository(task, objective):
             return "task_repository_mismatch"
         session.commit()

@@ -171,8 +171,13 @@ class MondayAdapter(BaseAdapter):
         return self._item_to_external(updated)
 
     async def list_external(
-        self, *, cursor: str | None = None, limit: int = 50
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        updated_since: datetime | None = None,
     ) -> tuple[list[ExternalTask], str | None]:
+        self.refuse_changed_since(updated_since)
         items, next_cursor = await self.client.list_board_items(
             self.ctx.external_project_id, cursor=cursor, limit=limit
         )

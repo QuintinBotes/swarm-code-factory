@@ -63,10 +63,13 @@ def test_task_id_for_is_deterministic(tmp_path) -> None:
 
 
 def test_generated_task_ids_are_stable_across_engines(tmp_path) -> None:
-    from scf_contracts import Requirement
+    from scf_contracts import AcceptanceCriterion, Requirement
 
     eng1 = FileSpecEngine(tmp_path)
     manifest = eng1.spec_create(uuid.uuid4(), "Stable", [Requirement(id="R1", text="do a thing")])
+    manifest.repos = ["acme/api"]
+    manifest.acceptance_criteria = [AcceptanceCriterion(id="A1", req_refs=["R1"], text="Done.")]
+    eng1.write_manifest(manifest)
     spec_id = spec_id_for_key(manifest.id)
     eng1.approve_spec(spec_id)
     ids_1 = [t.id for t in eng1.spec_tasks(spec_id)]

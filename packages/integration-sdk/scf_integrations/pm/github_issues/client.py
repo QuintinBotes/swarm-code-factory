@@ -84,7 +84,11 @@ async def request_github(
     code = response.status_code
     # Upstream error bodies may echo credentials; expose only the status.
     if code == 429 or (code == 403 and response.headers.get("x-ratelimit-remaining") == "0"):
-        raise RateLimitError("github issues rate limited")
+        retry = response.headers.get("retry-after")
+        raise RateLimitError(
+            "github issues rate limited",
+            retry_after=float(retry) if retry and retry.isdigit() else None,
+        )
     if code in (401, 403):
         raise PMAuthError(f"github issues auth failed ({code})")
     if code == 404:
