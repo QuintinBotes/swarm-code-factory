@@ -24,6 +24,7 @@ from scf_board.automation import (
     DeclareIncidentAction,
     EntitySnapshot,
     ExternalActionExecutor,
+    MergeCheck,
     SetPriorityAction,
     SprintStarter,
     StartSprintAction,
@@ -99,12 +100,17 @@ class _FakeSprintStarter:
 
 
 class _FakeMergeDispatcher:
-    def __init__(self) -> None:
+    def __init__(self, check: MergeCheck | None = None, commit: str | None = "merge-1") -> None:
         self.calls: list[tuple[str, str]] = []
+        self._check = check
+        self._commit = commit
 
-    def merge(self, *, ref: str, method: str, ctx: ActionContext) -> str:
-        self.calls.append((ref, method))
-        return "merge-1"
+    def check(self, *, ref: str, ctx: ActionContext) -> MergeCheck:
+        return self._check or MergeCheck(change={"ref": ref})
+
+    def merge(self, *, check: MergeCheck, method: str, ctx: ActionContext) -> str | None:
+        self.calls.append((str(check.change.get("ref")), method))
+        return self._commit
 
 
 class _FakeAudit:

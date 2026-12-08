@@ -26,7 +26,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Literal, Protocol
 
 from celery.schedules import crontab
@@ -42,7 +42,6 @@ from scf_api.services.automation_actions import (
     HttpxWebhookSender,
     IncidentServiceDeclarer,
     MockDeployDispatcher,
-    MockGitHubMergeDispatcher,
     PmAdapterIssueCreator,
     SprintServiceAutoStarter,
 )
@@ -76,6 +75,7 @@ from scf_board.automation.schemas import (
 )
 from scf_board.sprint_service import SprintService
 from scf_board.workflow import InvalidStatusTransitionError, validate_transition
+from scf_contracts import AgentObjective, Policy
 from scf_contracts.automation import (
     HUMAN_GATE_EVENTS,
     AutomationActionType,
@@ -92,6 +92,12 @@ from scf_db.models.enums import Priority as DbPriority
 from scf_db.models.enums import TaskStatus as DbTaskStatus
 from scf_worker.approval_activity import build_approval_service
 from scf_worker.celery_app import celery_app
+from scf_worker.tasks.integration_queue import (
+    AutoIntegrationDispatcher,
+    github_host,
+    queue_for,
+    repository_policy,
+)
 
 EVALUATE_TASK = "forge.automations.evaluate_trigger"
 SWEEP_TASK = "forge.automations.sweep_unprocessed_triggers"
@@ -309,10 +315,10 @@ def _build_executor(
     (webhook / create-external-issue / trigger-deploy / declare-incident /
     start-sprint / auto-merge) and falls back to ``DbActionExecutor`` for
     everything else — see ``executor.py``'s module docstring. Every port here
-    is a real integration except the deploy/merge dispatchers, which are
-    documented mocks: no CD webhook or GitHub merge call exists in this
-    foundation yet (see ``automation_actions.py``'s module docstring). Both
-    remain policy-gated (fail-closed) regardless.
+    is a real integration except the deploy dispatcher, a documented mock: no CD
+    webhook exists in this foundation yet. ``auto_merge`` goes through the
+    repository's integration queue (#195), gated by the task repository's own
+    policy; with none readable the secure default refuses it.
     """
     audit = AutomationActionAuditSink(_automation_audit_log(), workspace_id=envelope.workspace_id)
     issues = PmAdapterIssueCreator(
@@ -327,17 +333,37 @@ def _build_executor(
     # #191: irreversible external actions are held as approval requests in Postgres;
     # the API runs one when a person approves it.
     holds = ApprovalActionHolder(build_approval_service(session_factory), session_factory)
+    policy = _task_policy(session, envelope)
+    merges = AutoIntegrationDispatcher(
+        session_factory,
+        policy=policy,
+        host=partial(github_host, session_factory=session_factory),
+        queues=partial(queue_for, session_factory=session_factory),
+    )
     return ExternalActionExecutor(
         fallback=DbActionExecutor(session),
+        policy=policy,
         webhook=HttpxWebhookSender(),
         issues=issues,
         deploys=MockDeployDispatcher(),
         incidents=incidents,
         sprints=sprints,
-        merges=MockGitHubMergeDispatcher(),
+        merges=merges,
         audit=audit,
         holds=holds,
     )
+
+
+def _task_policy(session: Session, envelope: AutomationTriggerEnvelope) -> Policy | None:
+    """The policy of the triggering task's repository, read as the review gates read it."""
+    if envelope.entity_type is not AutomationEntityType.TASK:
+        return None
+    task = session.get(Task, envelope.entity_id)
+    if task is None or task.workspace_id != envelope.workspace_id:
+        return None
+    target = AgentObjective(objective="automation", repo_targets=task.repo_targets)
+    repo = target.primary_repo_target
+    return repository_policy(envelope.workspace_id, repo.repo) if repo is not None else None
 
 
 def _load_entity(

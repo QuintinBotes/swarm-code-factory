@@ -805,6 +805,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /attestations": ("Attestation",),
     "GET /cost/changes": ("ChangeOutcome",),
     "GET /audit": ("AuditLog",),
+    "GET /agent/runs": ("AgentRun",),
     "GET /incidents": ("DeclaredIncident",),
     "GET /observability/analytics/budgets": ("Budget",),
     "GET /integrations/pm/connections": ("PMConnection",),
@@ -1000,6 +1001,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 NO_API_SURFACE: dict[str, str] = {
     "HeldAutomationAction": "Read only by the release hook of its approval request, in that "
     "request's workspace (swept as ApprovalRequest); no route serves it",
+    "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
+    "queue (#195), keyed by the entry's own workspace; no route serves it",
     **dict.fromkeys(
         ["IncidentAlert", "IncidentEvent", "RemediationPlan", "Postmortem", "PostmortemActionItem"],
         "The incident routes keep incidents in process memory per workspace "

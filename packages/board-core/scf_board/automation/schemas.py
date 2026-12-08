@@ -239,7 +239,8 @@ class AutomationRuleSpecWithMeta(BaseModel):
 class ActionResult(BaseModel):
     type: AutomationActionType
     #: ``held``: waiting for a person's approval (#191); ``detail`` names the request.
-    status: Literal["ok", "no_op", "error", "forbidden", "held"]
+    #: ``queued``: an automatic integration waits in its branch's queue (#195).
+    status: Literal["ok", "no_op", "error", "forbidden", "held", "queued"]
     detail: dict[str, Any] = Field(default_factory=dict)
 
 

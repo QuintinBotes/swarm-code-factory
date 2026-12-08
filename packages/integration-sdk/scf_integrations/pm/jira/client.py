@@ -89,6 +89,16 @@ class JiraClient:
             json={"transition": {"id": transition_id}},
         )
 
+    async def add_comment(self, issue_id_or_key: str, body: dict[str, Any]) -> dict[str, Any]:
+        resp = await self._request(
+            "POST", f"{API}/issue/{issue_id_or_key}/comment", json={"body": body}
+        )
+        return dict(resp.json_body or {})
+
+    async def add_remote_link(self, issue_id_or_key: str, link: dict[str, Any]) -> None:
+        """Create or, for the same ``globalId``, update a remote link."""
+        await self._request("POST", f"{API}/issue/{issue_id_or_key}/remotelink", json=link)
+
     async def list_statuses(self, project_key: str) -> list[dict[str, Any]]:
         resp = await self._request("GET", f"{API}/project/{project_key}/statuses")
         body = resp.json_body or []
