@@ -22,6 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_contracts import AgentRunResult, RunEvent, RunEventDraft, Step, events_for_step
 from scf_db.models import AgentRun, AgentRunEvent, Task
 from scf_obs.cost.meter import UsageMeter
@@ -29,7 +30,14 @@ from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
 
-__all__ = ["HANDOFF_KEY", "MAX_TEXT", "RunEventSink", "record_handoff", "record_usage"]
+__all__ = [
+    "HANDOFF_KEY",
+    "MAX_TEXT",
+    "RunEventSink",
+    "record_handoff",
+    "record_usage",
+    "spend_cap_reason",
+]
 
 logger = logging.getLogger("scf_api.run_record")
 
@@ -182,3 +190,25 @@ def record_usage(
     meter = UsageMeter(ledger=SqlCostLedger(factory), price_book=DbPriceBook(factory), strict=True)
     meter.record(usage)
     return True
+
+
+def spend_cap_reason(
+    session_factory: Callable[[], Session], run_id: uuid.UUID, workspace_id: uuid.UUID
+) -> str | None:
+    """Why a hard spend cap over the run's workspace or project stops it, or ``None`` (#472).
+
+    The check an in-process run makes before each model call (#230), for a run in its
+    own unit: the run is already admitted, so a budget store that cannot be read shows
+    no cap, and a hard cap whose ledger cannot be read stops the run.
+    """
+    with session_factory() as session:
+        row = session.get(AgentRun, run_id)
+        if row is None or row.workspace_id != workspace_id:
+            return None
+        task = session.get(Task, row.task_id) if row.task_id is not None else None
+        project_id = task.project_id if task is not None else None
+    factory = cast("sessionmaker[Session]", session_factory)
+    refusal = build_analytics_service(factory).hard_cap_refusal(
+        workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+    )
+    return refusal.reason if refusal is not None else None
