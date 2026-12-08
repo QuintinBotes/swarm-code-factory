@@ -1,4 +1,4 @@
-"""Migration 0065: ``retrieval_chunk.is_instruction`` and its backfill (#524)."""
+"""Migration 0075: ``retrieval_chunk.is_instruction`` and its backfill (#524)."""
 
 from __future__ import annotations
 
@@ -12,13 +12,13 @@ from sqlalchemy import create_engine, inspect, text
 DB_ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_migration_0065_flags_existing_instruction_files(tmp_path: Path) -> None:
+def test_migration_0075_flags_existing_instruction_files(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
-    command.upgrade(cfg, "0065_chunk_is_instruction")
-    command.downgrade(cfg, "0064_repository_connection_host")
+    command.upgrade(cfg, "0075_chunk_is_instruction")
+    command.downgrade(cfg, "0074_change_verdict")
 
     engine = create_engine(url)
     try:
@@ -43,7 +43,7 @@ def test_migration_0065_flags_existing_instruction_files(tmp_path: Path) -> None
                     },
                 )
 
-        command.upgrade(cfg, "0065_chunk_is_instruction")
+        command.upgrade(cfg, "0075_chunk_is_instruction")
 
         with engine.connect() as conn:
             flagged = dict(

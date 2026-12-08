@@ -12,8 +12,8 @@ frozen copy of the store's rule (a migration never imports application code
 that drifts after it ships). Idempotent like 0061; ``downgrade`` drops only
 what this revision added.
 
-Revision ID: 0065_chunk_is_instruction
-Revises: 0064_repository_connection_host
+Revision ID: 0075_chunk_is_instruction
+Revises: 0074_change_verdict
 Create Date: 2026-12-08
 """
 
@@ -25,8 +25,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0065_chunk_is_instruction"
-down_revision: str | None = "0064_repository_connection_host"
+revision: str = "0075_chunk_is_instruction"
+down_revision: str | None = "0074_change_verdict"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
