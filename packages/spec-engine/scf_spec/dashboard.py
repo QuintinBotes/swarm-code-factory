@@ -22,6 +22,7 @@ from datetime import datetime
 from scf_contracts import SpecManifest, ValidationReport
 from scf_spec.dashboard_schemas import (
     CellStatus,
+    CriterionProof,
     CriterionVerdict,
     EvidenceIndex,
     GapKind,
@@ -109,6 +110,34 @@ def verdicts_from_report(
     return verdicts
 
 
+def verdicts_from_proofs(
+    manifest: SpecManifest,
+    report: ValidationReport | None,
+    proofs: dict[str, CriterionProof],
+) -> dict[str, CriterionVerdict]:
+    """Per-criterion verdicts from the gate's proof, never from a reference alone (#392).
+
+    A criterion with a proof is satisfied exactly when its latest proof passed, at the
+    spec version the proof was made against, so :func:`classify_cell` makes it
+    ``validated``, ``stale`` or ``failed``. One the report only traces to a test
+    reference is a claim (``claimed``); one with neither is ``uncovered``.
+    """
+    claims = verdicts_from_report(manifest, report)
+    verdicts: dict[str, CriterionVerdict] = {}
+    for criterion in manifest.acceptance_criteria:
+        proof = proofs.get(criterion.id)
+        if proof is not None:
+            verdicts[criterion.id] = CriterionVerdict(
+                criterion_id=criterion.id,
+                satisfied=proof.proven,
+                test_refs=proof.tests or ("criterion_proof",),
+                spec_version=proof.spec_version,
+            )
+        elif criterion.id in claims:
+            verdicts[criterion.id] = CriterionVerdict(criterion_id=criterion.id)
+    return verdicts
+
+
 def _merge(*lists: list[str]) -> list[str]:
     """Order-preserving dedup merge of string lists."""
     seen: dict[str, None] = {}
@@ -146,9 +175,14 @@ def build_criterion_links(
     cells: list[TraceCell] = []
     for criterion in manifest.acceptance_criteria:
         verdict = verdicts.get(criterion.id)
+        version = (
+            verdict.spec_version
+            if verdict is not None and verdict.spec_version is not None
+            else report_spec_version
+        )
         status = classify_cell(
             verdict=verdict,
-            report_spec_version=report_spec_version,
+            report_spec_version=version,
             current_spec_version=current_spec_version,
         )
         verdict_tests = list(verdict.test_refs) if verdict else []
@@ -164,7 +198,7 @@ def build_criterion_links(
                 task_ids=_merge(evidence.task_ids.get(criterion.id, [])),
                 pr_numbers=_merge_ints(evidence.pr_numbers.get(criterion.id, [])),
                 last_validated_at=last_validated_at if verdict else None,
-                report_spec_version=report_spec_version if verdict else None,
+                report_spec_version=version if verdict else None,
             )
         )
     return cells
@@ -387,5 +421,6 @@ __all__ = [
     "detect_gaps",
     "requirement_rollup_status",
     "summarize_project",
+    "verdicts_from_proofs",
     "verdicts_from_report",
 ]

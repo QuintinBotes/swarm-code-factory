@@ -367,6 +367,9 @@ class AgentRunner:
                     logger.warning("dropped %d unknown acceptance criterion id(s)", len(unknown))
                 claimed = [item for item in claimed if item in known]
             state.acceptance_satisfied = claimed
+        proof = arguments.get("criterion_proof")
+        if isinstance(proof, dict):  # the gate checks it; it never trusts it (#384)
+            state.artifacts["criterion_proof"] = proof
         if arguments.get("needs_human"):
             state.needs_human = True
         risks = arguments.get("risks")
