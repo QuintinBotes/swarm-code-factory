@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from scf_world import FeedbackOutcome, Layer, Mood, RelationKind, StatementInput
+from scf_world.service import MAX_INGEST_CHARS
 
 
 class StatementIn(BaseModel):
@@ -152,7 +153,8 @@ class ChangesOut(BaseModel):
 class IngestIn(BaseModel):
     source_ref: str = Field(min_length=1)
     title: str = ""
-    text: str
+    #: Bounded (422 past it): ingest runs in the request, one model call per batch.
+    text: str = Field(max_length=MAX_INGEST_CHARS)
     doc_time: datetime | None = None
 
 

@@ -404,3 +404,25 @@ def test_muse_reads_a_private_prompt_file_that_is_removed_afterwards():
     assert "hi" in seen["prompt"]
     assert not os.path.exists(seen["path"])
     assert not os.path.exists(os.path.dirname(seen["path"]))
+
+
+def test_claude_reads_its_system_prompt_from_a_private_file():
+    """#516: the system prompt reaches claude through a file, never argv."""
+    seen = {}
+
+    def run(argv, **kwargs):
+        path = argv[argv.index("--append-system-prompt-file") + 1]
+        seen["path"] = path
+        with open(path, encoding="utf-8") as fh:
+            seen["system"] = fh.read()
+        seen["stdin"] = kwargs.get("input")
+        return subprocess.CompletedProcess(argv, 0, stdout=ENVELOPE, stderr="")
+
+    request = ModelRequest(
+        model="claude", system="S" * 200_000, messages=[ModelMessage(role="user", content="hi")]
+    )
+    response = LocalCliModelClient(cli_name=CliName.claude, runner=run).complete(request)
+    assert response.stop_reason != "parse_error"
+    assert "S" * 200_000 in seen["system"]
+    assert "hi" in seen["stdin"] and "S" * 1000 not in seen["stdin"]
+    assert not os.path.exists(seen["path"])

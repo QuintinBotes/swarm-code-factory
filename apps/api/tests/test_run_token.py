@@ -159,6 +159,7 @@ def _calls(run: uuid.UUID) -> list[tuple[str, str, Any]]:
         ("GET", f"{base}/inputs", None),
         ("POST", f"{base}/events", EVENT),
         ("POST", f"{base}/handoff", HANDOFF),
+        ("GET", f"{base}/spend-cap", None),
     ]
 
 
@@ -702,6 +703,7 @@ PORT_ROUTES = {
     "on_step": "POST /agent/runs/{run_id}/record/events",
     "record_handoff": "POST /agent/runs/{run_id}/record/handoff",
     "record_usage": "POST /agent/runs/{run_id}/record/usage",
+    "spend_cap": "GET /agent/runs/{run_id}/record/spend-cap",
 }
 
 

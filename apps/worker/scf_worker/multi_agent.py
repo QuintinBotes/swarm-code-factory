@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import sys
 import uuid
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
@@ -47,6 +48,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from scf_agent import AgentRunner
+from scf_agent.budget import BudgetedModelClient
 from scf_agent.sandbox import (
     SandboxError,
     WorktreeSandbox,
@@ -219,6 +221,8 @@ class _SubAgentRuntime:
     context: contextvars.Context = field(default_factory=contextvars.copy_context)
     #: The parent run's ledger keys: each role's model calls are the parent's spend (#472).
     cost_scope: RunCostScope | None = None
+    #: The parent run's hard-cap check, asked before each role's model calls (#230, #472).
+    spend_cap: Callable[[], str | None] | None = None
 
     def run(self, objective: AgentObjective) -> AgentRunResult:
         return self.context.copy().run(self._run, objective)
@@ -252,6 +256,9 @@ class _SubAgentRuntime:
         from scf_worker.agent_runner import metered_model_client, traced_model_client
 
         metered = metered_model_client(self.model_client, self.cost_scope)
+        if self.spend_cap is not None:
+            # Only the cap: a role has no token budget of its own.
+            metered = BudgetedModelClient(metered, max_tokens=sys.maxsize, spend_cap=self.spend_cap)
         return traced_model_client(metered, self.model_client)
 
     def _run_in_worktree(
@@ -312,6 +319,7 @@ def _agent_factory(
     workspace_id: uuid.UUID | None = None,
     repo_root: Path | None = None,
     cost_scope: RunCostScope | None = None,
+    spend_cap: Callable[[], str | None] | None = None,
 ) -> Callable[[ModelClient | None], _SubAgentRuntime]:
     """Build one subagent runtime per dispatch, on the per-role client when the
     coordinator routed one, else the run's shared default client."""
@@ -325,6 +333,7 @@ def _agent_factory(
             repo_root,
             context,
             cost_scope,
+            spend_cap,
         )
 
     return factory
@@ -342,14 +351,16 @@ def run_supervised_objective(
     settings: CoordinatorSettings | None = None,
     resolve_repository: Callable[[AgentObjective], AgentObjective] | None = None,
     cost_scope: RunCostScope | None = None,
+    spend_cap: Callable[[], str | None] | None = None,
 ) -> AgentRunResult:
     """Run a supervised multi-agent objective through the F27 Supervisor.
 
     Keyword seams exist for tests/DI only; the Celery task calls this with just
     the payload, and a run process (``scf_worker.run_main``) passes a
-    ``resolve_repository`` that holds no source-control credentials and a ``cost_scope``
-    over its run record. Without one, a run whose parent row is in the database records
-    each role's model calls through the process meter, keyed to the parent (#472).
+    ``resolve_repository`` that holds no source-control credentials, and a ``cost_scope``
+    and ``spend_cap`` over its run record. Without them, a run whose parent row is in the
+    database records each role's model calls through the process meter, keyed to the
+    parent, and checks the hard caps over the parent's scope before each one (#230, #472).
     Settings come from the ``MULTI_AGENT_*`` environment — with ``MULTI_AGENT_ENABLED`` unset the
     coordinator's own gate escalates the run with
     ``needs_human_reason=multi_agent_disabled`` (never a silent single-agent
@@ -357,7 +368,12 @@ def run_supervised_objective(
     """
     # Local import: agent_runner lazily imports this module inside the task body,
     # and this module needs its Task-1 model-client seam — resolve at call time.
-    from scf_worker.agent_runner import _recording_enabled, _resolve_model_client, _run_cost_scope
+    from scf_worker.agent_runner import (
+        _recording_enabled,
+        _resolve_model_client,
+        _run_cost_scope,
+        spend_cap_guard,
+    )
 
     objective = (
         payload if isinstance(payload, AgentObjective) else AgentObjective.model_validate(payload)
@@ -392,6 +408,14 @@ def run_supervised_objective(
     parent_id = _as_uuid(objective.context.get("parent_agent_run_id"))
     if cost_scope is None and session_factory is not None and parent_id is not None:
         cost_scope = _run_cost_scope(objective, parent_id, workspace_id, session_factory)
+        if spend_cap is None:
+            from scf_api.services.observability_analytics_service import build_analytics_service
+
+            spend_cap = spend_cap_guard(
+                build_analytics_service(cast(Any, session_factory)),
+                workspace_id=workspace_id,
+                project_id=cost_scope.project_id,
+            )
     # The Supervisor is a deterministic graph: an ``invoke_workflow`` span over the roles.
     with agent_span(
         run_id=parent_id,
@@ -404,6 +428,7 @@ def run_supervised_objective(
                 workspace_id=workspace_id,
                 repo_root=Path(repo_path) if repo_path else None,
                 cost_scope=cost_scope,
+                spend_cap=spend_cap,
             ),
             sub_agent_sink=sub_agent_sink,
             settings=settings or CoordinatorSettings.from_env(),
