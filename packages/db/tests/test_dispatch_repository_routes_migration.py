@@ -1,4 +1,4 @@
-"""Migration 0062: a connection's dispatch repository becomes its default route (#374)."""
+"""Migration 0066: a connection's dispatch repository becomes its default route (#374)."""
 
 from __future__ import annotations
 
@@ -33,14 +33,14 @@ def _connection(key: str, dispatch: dict) -> PMConnection:
     )
 
 
-def test_migration_0062_routes_connected_repositories_and_records_the_rest(
+def test_migration_0066_routes_connected_repositories_and_records_the_rest(
     tmp_path: Path,
 ) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
-    command.upgrade(cfg, "0061_board_routes")
+    command.upgrade(cfg, "0065_board_routes")
 
     engine = create_engine(url)
     api = RepositoryConnection(id=uuid.uuid4(), workspace_id=WS, repo_id="9", name="acme/api")
@@ -71,7 +71,7 @@ def test_migration_0062_routes_connected_repositories_and_records_the_rest(
         )
         s.commit()
 
-    command.upgrade(cfg, "0062_dispatch_repository_routes")
+    command.upgrade(cfg, "0066_dispatch_repository_routes")
     with Session(engine) as s:
         routes = list(s.scalars(select(BoardRoute)))
         assert [(r.pm_connection_id, r.priority, r.match) for r in routes] == [
@@ -90,7 +90,7 @@ def test_migration_0062_routes_connected_repositories_and_records_the_rest(
     assert configs[foreign.id]["unrouted_dispatch_repository"] == "acme/web"
     assert configs[untouched.id] == {"dispatch": {"enabled": False}, "keep": 1}
 
-    command.downgrade(cfg, "0061_board_routes")
+    command.downgrade(cfg, "0065_board_routes")
     with Session(engine) as s:
         assert list(s.scalars(select(BoardRoute))) == []
         configs = {c.id: c.config for c in s.scalars(select(PMConnection))}

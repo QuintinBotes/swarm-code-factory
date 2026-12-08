@@ -1,7 +1,7 @@
 """Move each tracker connection's dispatch repository into a default board route (#374)
 
 ``pm_connection.config["dispatch"]["repository"]`` named the one repository issue
-dispatch acted on; board routes (0061) replace it. For every connection whose
+dispatch acted on; board routes (0065) replace it. For every connection whose
 dispatch config names a repository, ``upgrade``:
 
 * creates a default route (an empty match at priority 1000) targeting that
@@ -14,8 +14,8 @@ dispatch config names a repository, ``upgrade``:
 ``downgrade`` puts ``repository`` back from the default route this revision
 created (or from the recorded value) and removes those routes.
 
-Revision ID: 0062_dispatch_repository_routes
-Revises: 0061_board_routes
+Revision ID: 0066_dispatch_repository_routes
+Revises: 0065_board_routes
 Create Date: 2026-12-02
 """
 
@@ -33,8 +33,8 @@ from alembic import op
 from scf_db.base import json_type
 
 # revision identifiers, used by Alembic.
-revision: str = "0062_dispatch_repository_routes"
-down_revision: str | None = "0061_board_routes"
+revision: str = "0066_dispatch_repository_routes"
+down_revision: str | None = "0065_board_routes"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -84,7 +84,9 @@ _target = sa.table(
 
 
 def _connections(bind: sa.Connection) -> list[tuple[uuid.UUID, uuid.UUID, dict[str, Any]]]:
-    rows = bind.execute(sa.select(_connection.c.id, _connection.c.workspace_id, _connection.c.config))
+    rows = bind.execute(
+        sa.select(_connection.c.id, _connection.c.workspace_id, _connection.c.config)
+    )
     return [(r.id, r.workspace_id, dict(r.config or {})) for r in rows]
 
 
