@@ -297,6 +297,35 @@ jobs:
         run: pnpm audit --audit-level=high
 
   # ------------------------------------------------------------------- #
+  # Web end-to-end (#223): a real browser against the production build, #
+  # API stubbed at the network layer. Catches what jsdom cannot, such   #
+  # as a content security policy that stops the app from hydrating.     #
+  # ------------------------------------------------------------------- #
+  web-e2e:
+    name: web e2e (playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        run: pnpm --filter @scf/web exec playwright install --with-deps chromium
+
+      - name: End-to-end (playwright)
+        run: pnpm --filter @scf/web test:e2e
+
+  # ------------------------------------------------------------------- #
   # Security (HARD-09, G-SEC-AUTOMATED): SAST + deps + secrets + SBOM +   #
   # the wired enforcement-matrix regression suite. Blocking on            #
   # high/critical; accepted risk is dated in security/waivers.yaml.       #
