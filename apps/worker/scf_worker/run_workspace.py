@@ -24,8 +24,8 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import cast
 
@@ -274,7 +274,12 @@ CHECK_OUTPUT_TAIL_LINES = 400
 
 @dataclass(frozen=True)
 class CheckRun:
-    """One declared command's run on the checked commit."""
+    """One declared command's run on the checked commit.
+
+    A declared command that failed is rerun (#402): ``attempts`` holds every run, first
+    to last, and the check's own fields are its last failure, the output a builder can
+    act on. Every other check runs once and has no ``attempts``.
+    """
 
     id: str
     exit_code: int
@@ -282,10 +287,25 @@ class CheckRun:
     started_at: datetime
     duration_ms: int
     output_tail: str
+    attempts: tuple[CheckRun, ...] = ()
+    #: The policy's ``allow_flaky_pass``: whether a flaky check counts as passed.
+    allow_flaky_pass: bool = False
+
+    @property
+    def flaky(self) -> bool:
+        """Failed, then passed on a rerun of the same commit (#402)."""
+        return len(self.attempts) > 1 and self.attempts[-1].passed
 
     @property
     def passed(self) -> bool:
-        return self.exit_code == 0 and not self.timed_out
+        return (self.exit_code == 0 and not self.timed_out) or (
+            self.flaky and self.allow_flaky_pass
+        )
+
+    @property
+    def outcome(self) -> str:
+        """``flaky``, ``passed`` or ``failed``: flaky whether or not it counts as passed."""
+        return "flaky" if self.flaky else "passed" if self.passed else "failed"
 
 
 @contextmanager
@@ -321,10 +341,14 @@ def run_declared_checks(
     run_id: uuid.UUID,
     workspace_id: uuid.UUID,
     settings: SandboxSettings | None = None,
+    deadline: datetime | None = None,
 ) -> list[CheckRun]:
     """Run ``policy.commands`` in a sandbox on a fresh, detached worktree of ``commit``.
 
-    One run per command, passing when it exited 0 within its time limit. The sandbox
+    One run per command, passing when it exited 0 within its time limit. A command
+    that failed runs again in the same worktree and sandbox, up to
+    ``policy.flaky_reruns`` times, until it passes (#402); a rerun that would not end
+    by ``deadline`` (judged by the last run's duration) is not started. The sandbox
     is asked for no network, whatever the policy asks for; the container tiers
     enforce that, the worktree tier cannot (it is not a sandbox, #184). The worktree
     holds only the commit (nothing from the agent's session) and is removed
@@ -345,7 +369,24 @@ def run_declared_checks(
             network=SandboxNetwork.NONE,
         ) as run_command,
     ):
-        return [_check_run(run_command, name, command) for name, command in commands.items()]
+        assert policy is not None  # it declared the commands
+
+        def fits(last: CheckRun) -> bool:
+            if deadline is None:
+                return True
+            return datetime.now(UTC) + timedelta(milliseconds=last.duration_ms) < deadline
+
+        runs: list[CheckRun] = []
+        for name, command in commands.items():
+            tries = [_check_run(run_command, name, command)]
+            while not tries[-1].passed and len(tries) <= policy.flaky_reruns and fits(tries[-1]):
+                tries.append(_check_run(run_command, name, command))
+            failures = [t for t in tries if not t.passed]
+            shown = failures[-1] if failures else tries[0]
+            runs.append(
+                replace(shown, attempts=tuple(tries), allow_flaky_pass=policy.allow_flaky_pass)
+            )
+        return runs
 
 
 def _check_settings(settings: SandboxSettings | None) -> SandboxSettings:

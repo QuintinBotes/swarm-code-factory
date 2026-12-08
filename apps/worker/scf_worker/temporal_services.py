@@ -20,6 +20,7 @@ import httpx
 import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
+from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scf_agent.sandbox import resolve_sandbox_settings
@@ -900,7 +901,12 @@ def run_checks_service(
         except (ValueError, yaml.YAMLError):
             policy = None  # an unreadable policy declares no command: the checks fail
         runs = run_declared_checks(
-            mirror, str(head), policy, run_id=agent_run.id, workspace_id=inp.workspace_id
+            mirror,
+            str(head),
+            policy,
+            run_id=agent_run.id,
+            workspace_id=inp.workspace_id,
+            deadline=_activity_deadline(),
         )
         gates_pause: str | None = None  # a gate the worker could not run asks a person
         facts: dict[str, Any] = {}  # what the gates found beyond pass or fail
@@ -999,6 +1005,15 @@ def run_checks_service(
         return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=pause)
 
     return run
+
+
+def _activity_deadline() -> datetime | None:
+    """When this activity attempt times out, so a check's reruns stop before it (#402)."""
+    if not activity.in_activity():
+        return None
+    info = activity.info()
+    timeout = info.start_to_close_timeout
+    return info.started_time + timeout if timeout else None
 
 
 def _held_out(
@@ -1313,9 +1328,19 @@ def _record_checks(
                 "exit_code": run.exit_code,
                 "timed_out": run.timed_out,
                 "passed": run.passed,
+                "outcome": run.outcome,
                 "started_at": run.started_at.isoformat(),
                 "duration_ms": run.duration_ms,
                 "output_tail": redact_text(run.output_tail),
+                # Every run of the command, first to last, when it was rerun (#402).
+                "attempts": [
+                    {
+                        "exit_code": a.exit_code,
+                        "timed_out": a.timed_out,
+                        "duration_ms": a.duration_ms,
+                    }
+                    for a in run.attempts or (run,)
+                ],
                 "source": "model" if run.id in _MODEL_CHECKS else "gate",
                 **(bound or {}).get(run.id, {}),
             }
@@ -1342,6 +1367,7 @@ def _failing_checks(context: dict[str, Any], before_attempt: int) -> list[dict[s
     """The checks that failed in the attempt just before ``before_attempt`` (#172).
 
     Never the held-out check: the builder learns only how many scenarios failed (#286).
+    A flaky one is marked, so the builder can look for a race it introduced (#402).
     """
     last = _last_attempt(context, before_attempt)
     if last is None:
@@ -1349,7 +1375,12 @@ def _failing_checks(context: dict[str, Any], before_attempt: int) -> list[dict[s
     if last.get("no_checks_declared"):
         return [{"id": "no_checks_declared", "exit_code": None, "output_tail": ""}]
     return [
-        {"id": c["id"], "exit_code": c["exit_code"], "output_tail": c["output_tail"]}
+        {
+            "id": c["id"],
+            "exit_code": c["exit_code"],
+            "output_tail": c["output_tail"],
+            **({"flaky": True} if c.get("outcome") == "flaky" else {}),
+        }
         for c in last.get("checks", [])
         if not c.get("passed") and c["id"] != HELD_OUT_CHECK
     ]
@@ -1418,6 +1449,7 @@ def open_pr_service(
             artifacts = ((agent_run.output or {}).get("artifacts") or {}) if agent_run else {}
             reviews = [r for r in workflow_run.context.get(REVIEWS_KEY, []) if r.get("verdict")]
             checked = _last_attempt(workflow_run.context, sys.maxsize) or {}
+        flaky = [c["id"] for c in checked.get("checks", []) if c.get("outcome") == "flaky"]
         branch = inp.branch_name or artifacts.get("branch")
         head = artifacts.get("head_commit")
         assert task is not None  # workflow_run.task_id is a non-null foreign key
@@ -1476,6 +1508,12 @@ def open_pr_service(
                 f"\n\nIndependent review: `{review['verdict']}` by "
                 f"`{review.get('reviewer_model')}`; the builder ran on "
                 f"`{review.get('builder_model')}`."
+            )
+        if flaky:  # passed only because the policy allows a flaky pass (#402)
+            body += (
+                "\n\nFlaky checks, failed and then passed on a rerun of the same commit: "
+                + ", ".join(f"`{name}`" for name in flaky)
+                + "."
             )
         if e2e := checked.get(E2E_CHECK):  # what proved user-facing behaviour (#404)
             body += "\n\n" + _E2E_SAYS.get(e2e, f"End-to-end check `{E2E_CHECK}`: `{e2e}`.")
