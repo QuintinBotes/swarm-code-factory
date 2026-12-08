@@ -154,3 +154,81 @@ def test_agent_runs_from_a_bare_mirror(upstream: Path, tmp_path: Path) -> None:
         branch = workspace.branch
     assert result.status == RunStatus.SUCCEEDED
     assert _git(mirror, "show", f"{branch}:b.txt") == "b"
+
+
+def test_a_repository_whose_default_branch_is_not_main_runs_from_it(tmp_path: Path) -> None:
+    """#515: the task names the repository only; the run branches from its default."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from scf_agent.sandbox.settings import SandboxSettings
+    from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
+    from scf_contracts import RepoTarget, RunStatus, SandboxKind
+    from scf_db.base import Base
+    from scf_db.default_branch import with_default_branch
+    from scf_db.models import RepositoryConnection, Workspace
+    from scf_worker.agent_runner import build_agent_runner, run_objective
+    from scf_worker.run_workspace import prepared_workspace
+
+    src = tmp_path / "src"
+    src.mkdir()
+    _git(src, "init", "-q", "-b", "develop")
+    (src / "a.txt").write_text("1\n")
+    _git(src, "add", "-A")
+    _git(src, "commit", "-q", "-m", "one")
+    mirror = ensure_mirror("acme/widgets", root=tmp_path / "m", remote_url=str(src))
+
+    workspace_id = uuid.uuid4()
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(Workspace(id=workspace_id, name="W", slug="w"))
+        session.add(
+            RepositoryConnection(
+                workspace_id=workspace_id,
+                repo_id="acme/widgets",
+                name="acme/widgets",
+                default_branch="develop",
+            )
+        )
+        session.commit()
+        target = with_default_branch(session, workspace_id, RepoTarget(repo="acme/widgets"))
+    engine.dispose()
+
+    task = Task(
+        id=uuid.uuid4(),
+        workspace_id=workspace_id,
+        project_id=uuid.uuid4(),
+        key="TASK-1",
+        title="Write b.txt",
+        execution_mode=ExecutionMode.SINGLE_AGENT,
+        repo_targets=[target.model_dump(mode="json")],
+        acceptance_criteria=[],
+        allowed_actions=[],
+        restricted_actions=[],
+    )
+    run_id = uuid.uuid4()
+    objective = objective_for_task(
+        task, repo_path=mirror, agent_run_id=run_id, repo_full_name="acme/widgets"
+    )
+    script = [
+        tool_response("write_file", {"path": "b.txt", "content": "b\n"}),
+        tool_response("git_commit", {"message": "Add b"}),
+        finish_response("done", confidence=0.95),
+    ]
+    with prepared_workspace(
+        objective,
+        run_id=run_id,
+        workspace_id=workspace_id,
+        settings=SandboxSettings(kind=SandboxKind.WORKTREE),
+    ) as workspace:
+        assert workspace is not None
+        runner = build_agent_runner(
+            model_client=ScriptedModelClient(responses=script),
+            tools=workspace.tools,
+            repo_root=workspace.path,
+        )
+        result = run_objective(runner, objective)
+        branch = workspace.branch
+    assert result.status == RunStatus.SUCCEEDED
+    assert _git(mirror, "rev-parse", f"{branch}~1") == _git(mirror, "rev-parse", "develop")

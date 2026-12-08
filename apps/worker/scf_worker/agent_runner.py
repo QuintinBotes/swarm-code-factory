@@ -91,7 +91,7 @@ from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
-from scf_worker.run_workspace import prepared_workspace
+from scf_worker.run_workspace import prepared_workspace, run_declared_checks
 
 if TYPE_CHECKING:
     from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -99,6 +99,7 @@ if TYPE_CHECKING:
 __all__ = [
     "PreparedRun",
     "build_agent_runner",
+    "cached_spend_cap",
     "close_out_run",
     "execute_run",
     "persist_run_recording",
@@ -110,6 +111,9 @@ __all__ = [
 ]
 
 logger = logging.getLogger("forge.agent_runner")
+
+#: The most characters of an exception message a run's error keeps (#529).
+_ERROR_TEXT_CAP = 500
 
 #: Cap (bytes) beyond which a recorded tool-call output is truncated inline and
 #: offloaded to the ``ArtifactStore`` (mirrors ``FORGE_SANDBOX_OUTPUT_CAP_BYTES``).
@@ -198,10 +202,30 @@ def spend_cap_guard(
 ) -> Callable[[], str | None]:
     """A check of the hard caps over a run's workspace and project, cached for ``ttl``.
 
-    One ledger read per ``ttl`` at most, however fast the loop calls the model; a
-    spent cap stays spent for the rest of the run. A known hard cap whose ledger cannot
-    be read stops the run; a budget store that cannot be read shows no cap, so a
-    workspace with no hard cap never fails a run here (admission refused it already).
+    A known hard cap whose ledger cannot be read stops the run; a budget store that
+    cannot be read shows no cap, so a workspace with no hard cap never fails a run here
+    (admission refused it already).
+    """
+
+    def read() -> str | None:
+        refusal = caps.hard_cap_refusal(
+            workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+        )
+        return refusal.reason if refusal is not None else None
+
+    return cached_spend_cap(read, ttl=ttl, clock=clock)
+
+
+def cached_spend_cap(
+    read: Callable[[], str | None],
+    *,
+    ttl: float = SPEND_CAP_TTL_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> Callable[[], str | None]:
+    """``read`` (why a hard cap is spent, or ``None``) at most once per ``ttl``.
+
+    One read per ``ttl`` at most, however fast the loop calls the model; a spent cap
+    stays spent for the rest of the run.
     """
     read_at: float | None = None
     reason: str | None = None
@@ -211,10 +235,7 @@ def spend_cap_guard(
         now = clock()
         if reason is None and (read_at is None or now - read_at >= ttl):
             read_at = now
-            refusal = caps.hard_cap_refusal(
-                workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
-            )
-            reason = refusal.reason if refusal is not None else None
+            reason = read()
         return reason
 
     return check
@@ -694,7 +715,8 @@ def execute_run(
 
     ``spend_cap`` checks the hard caps over the run's scope before each model call
     (#230), and ``cost_scope`` records each model call in the cost ledger (#467); a
-    run process, which holds no database credential, passes neither.
+    run process, which holds no database credential, passes both over its run record
+    (#472).
 
     Needs model access, the run's event stream and the sandbox, never source-control
     application credentials. The agent works in a per-run worktree of the resolved
@@ -778,6 +800,7 @@ def close_out_run(
     if deliver:  # a workflow run (deliver=False) is judged by its own gates
         _prove_criteria_on_candidate(run, result)
         _escalate_unproven_work(run.objective, result)
+        _check_claimed_criteria(run, result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -839,7 +862,8 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
     in the run's sandbox, must fail on the base and pass on the candidate. Each result
     is recorded in ``artifacts["criteria"]``, and the proven ids replace the agent's own
     claim. Any unproven criterion, or no ``tests_command`` to prove one with, escalates
-    the run as #434 does. A run that changed nothing is left to #434's check.
+    the run as #434 does, unless the policy declares checks: those then judge the
+    agent's claim (#527). A run that changed nothing is left to #434's check.
     """
     objective = run.objective
     base, head = result.artifacts.get("base_commit"), result.artifacts.get("head_commit")
@@ -857,7 +881,10 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
     except (ValueError, yaml.YAMLError):
         policy = None  # an unreadable policy declares nothing
     if policy is None or not policy.tests_command:
-        _escalate(result, f"{NO_TESTS_COMMAND}: the repository's policy declares no tests_command")
+        if policy is None or not policy.commands:  # else #527's declared checks judge the claim
+            _escalate(
+                result, f"{NO_TESTS_COMMAND}: the repository's policy declares no tests_command"
+            )
         return
     hooks = changed_test_hooks(repo, base, head, [policy.tests_command])
     if hooks:  # a hook could make any mapped test pass or fail
@@ -880,6 +907,63 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
         _escalate(result, proof_summary(proofs))
 
 
+def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
+    """Prove the agent's claimed criteria with the declared checks, or say they are only claimed.
+
+    With no workflow run nothing else checks the work, so the criteria the agent
+    reports met are its own claim (#527). The repository's declared checks run on
+    the head commit: when every one passes the claimed criteria are recorded as
+    proven, a failing one escalates the run, and with none declared (or none run)
+    they stay claimed. ``artifacts["criteria"]`` and the summary say which. Criteria
+    the declared tests already proved one by one (#444) keep that record; a failing
+    declared check still escalates the run.
+    """
+    claimed = list(result.acceptance_criteria_satisfied)
+    if not claimed:
+        return
+    tested = isinstance(result.artifacts.get(CRITERIA_KEY), list)
+    repo_path = run.objective.context.get("repo_path")
+    head = result.artifacts.get("head_commit")
+    runs = []
+    if result.status == RunStatus.SUCCEEDED and repo_path and head:
+        mirror = Path(str(repo_path))
+        try:
+            policy = default_branch_policy(mirror)
+        except (ValueError, yaml.YAMLError):
+            policy = None  # an unreadable policy declares no command
+        runs = run_declared_checks(
+            mirror, str(head), policy, run_id=run.run_id, workspace_id=run.workspace_id
+        )
+    failed = [r.id for r in runs if not r.passed]
+    if runs:
+        result.artifacts["declared_checks"] = {r.id: r.outcome for r in runs}
+    if not tested:
+        proven = claimed if runs and not failed else []
+        result.artifacts["criteria"] = {
+            "proven": proven,
+            "claimed": [c for c in claimed if c not in proven],
+        }
+        if proven:
+            checks = ", ".join(r.id for r in runs)
+            note = (
+                f"Acceptance criteria proven by the declared checks ({checks} passed on the head): "
+                f"{', '.join(proven)}."
+            )
+        else:
+            why = (
+                f"declared checks failed: {', '.join(failed)}"
+                if failed
+                else "no declared check ran to prove them"
+            )
+            note = f"Acceptance criteria only claimed by the agent, not proven ({why}): "
+            note += f"{', '.join(claimed)}."
+        result.summary = f"{result.summary}\n\n{note}" if result.summary else note
+    if failed:
+        result.status = RunStatus.ESCALATED
+        result.needs_human = True
+        result.error = f"declared checks failed: {', '.join(failed)}"
+
+
 def failure_result(
     run_id: uuid.UUID, task_id: uuid.UUID | None, exc: BaseException
 ) -> AgentRunResult:
@@ -897,9 +981,19 @@ def failure_result(
             error="soft_time_limit_exceeded",
         )
     error = (
-        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else type(exc).__name__
+        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else _error_text(exc)
     )
     return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
+
+
+def _error_text(exc: BaseException) -> str:
+    """The class name and a redacted, bounded message, so a run says why it failed (#529)."""
+    message = str(exc).strip()
+    if not message:
+        return type(exc).__name__
+    # Both redactors, as on delivery: the shared one knows no PEM block (#186).
+    text = SecretRedactor().redact(_default_redactor()(f"{type(exc).__name__}: {message}"))
+    return text if len(text) <= _ERROR_TEXT_CAP else text[: _ERROR_TEXT_CAP - 1] + "…"
 
 
 @contextmanager

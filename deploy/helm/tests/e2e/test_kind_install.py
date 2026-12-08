@@ -32,6 +32,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -242,9 +243,14 @@ def test_state_survives_api_restart(cluster: str, tmp_path: Path) -> None:
         _seed("verify", base, token, state)
 
     spec_name = json.loads(state.read_text())["spec"]["name"]
-    found = _kubectl(
-        ctx, "exec", f"deploy/{RELEASE}-worker", "--", "grep", "-rlF", spec_name, "/srv/forge/specs"
-    )
+    # The worker may be mid-restart ("container not found"): wait for it, then retry the exec.
+    worker = f"deploy/{RELEASE}-worker"
+    _kubectl(ctx, "rollout", "status", worker, "--timeout=180s")
+    for _ in range(12):
+        found = _kubectl(ctx, "exec", worker, "--", "grep", "-rlF", spec_name, "/srv/forge/specs")
+        if found.returncode == 0 or "container not found" not in found.stderr:
+            break
+        time.sleep(5)
     assert found.returncode == 0 and found.stdout.strip(), found.stdout + found.stderr
 
 
