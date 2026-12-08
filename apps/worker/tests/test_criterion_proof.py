@@ -1,0 +1,506 @@
+"""Each acceptance criterion is proven by a test that fails before and passes after (#384).
+
+On local git repositories and the worktree sandbox (tests only). The run-level tests go
+through ``build_activities`` with ``FORGE_ALLOW_FAKE_ACTIVITIES`` unset; the builder's
+run is seeded as ``forge.run_agent`` records it, with its ``criterion_proof`` map. Each
+test is a shell script the repository's ``tests_command`` (``sh``) runs.
+"""
+
+from __future__ import annotations
+
+import functools
+import subprocess
+import sys
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from sqlalchemy import StaticPool, create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from temporalio.testing import ActivityEnvironment
+
+from scf_agent.context import build_system_prompt
+from scf_agent.runtime import AgentRunner
+from scf_agent.testing import ScriptedModelClient, finish_response
+from scf_api.services.attestation_service import AttestationService
+from scf_contracts import AcceptanceCriterion, AgentObjective, Policy
+from scf_contracts.attestation import decode_statement
+from scf_contracts.orchestration_config import AgentRole, Effort
+from scf_db.base import Base
+from scf_db.models import (
+    AgentRun,
+    Project,
+    RepositoryConnection,
+    Task,
+    WorkflowRun,
+    Workspace,
+)
+from scf_db.models.enums import RunStatus
+from scf_db.models.role_config import AgentRoleConfig
+from scf_worker import temporal_main
+from scf_worker.agent_runner import with_tests_command
+from scf_worker.criterion_proof import prove_criteria, single_test_command
+from scf_worker.temporal_main import build_activities
+from scf_worker.temporal_services import _failing_checks, run_checks_service
+from scf_workflow.temporal.payloads import ChecksResult, RunChecksInput
+
+WS = uuid.UUID("00000000-0000-0000-0000-000000000384")
+REPO = "acme/app"
+BRANCH = "scf/run-384384384384"
+POLICY = 'repo_id: app\ntests_command: "sh"\ncommands:\n  lint: "true"\n'
+#: The head's change: ``health()`` answers ok, with the tests the builder wrote.
+CHANGE = {
+    "health.py": "def health():\n    return 'ok'\n",
+    "tests/health_ok.sh": "grep -q ok health.py\n",  # fails before, passes after
+    "tests/readme.sh": "grep -q app README.md\n",  # passes before and after
+    "tests/always.sh": "true\n",  # passes before: proves nothing
+    "tests/never.sh": "false\n",  # fails after
+}
+CRITERIA = ["AC-1", "AC-2", "AC-3", "AC-4"]
+PROVING = {
+    "AC-1": {"tests": ["tests/health_ok.sh"]},  # kind defaults to change
+    "AC-2": {"kind": "keep", "tests": ["tests/readme.sh"]},
+    "AC-3": {"kind": "check", "check": "lint"},
+    "AC-4": {"kind": "person"},
+}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture(autouse=True)
+def sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    for name in ("FORGE_ALLOW_FAKE_ACTIVITIES", "FORGE_GITHUB_APP_ID", "FORGE_RECORD_RUNS"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _work(tmp_path: Path, *, policy: str = POLICY, change: dict[str, str] = CHANGE) -> Path:
+    """A clone whose ``main`` declares ``policy`` and whose run branch commits ``change``."""
+    work = tmp_path / "work"
+    (work / ".forge").mkdir(parents=True)
+    (work / ".forge" / "policy.yaml").write_text(policy)
+    (work / "README.md").write_text("app\n")
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "init")
+    _git(work, "checkout", "-q", "-b", BRANCH)
+    for path, content in change.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(content)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "agent change")
+    _git(work, "checkout", "-q", "main")
+    return work
+
+
+def _prove(work: Path, proof_map: Any, *, passed: tuple[str, ...] = ("lint",)) -> dict[str, Any]:
+    policy = Policy.model_validate(yaml.safe_load(POLICY))
+    results = prove_criteria(
+        work,
+        base="main",
+        head=_git(work, "rev-parse", BRANCH),
+        criteria=CRITERIA,
+        proof_map=proof_map,
+        policy=policy,
+        passed_checks=passed,
+        run_id=uuid.uuid4(),
+        workspace_id=WS,
+    )
+    return {r.id: r for r in results}
+
+
+def test_a_dotted_unittest_id_is_found_in_the_head_and_proven(tmp_path: Path) -> None:
+    """``python -m unittest`` names one test by its dotted id, not by its path."""
+    unittest_policy = f"repo_id: app\ntests_command: {sys.executable} -m unittest\n"
+    test_file = (
+        "import unittest\nfrom health import health\n\n\n"
+        "class HealthTests(unittest.TestCase):\n"
+        "    def test_ok(self):\n        self.assertEqual(health(), 'ok')\n"
+    )
+    work = _work(
+        tmp_path,
+        policy=unittest_policy,
+        change={
+            "health.py": "def health():\n    return 'ok'\n",
+            "tests/__init__.py": "",
+            "tests/test_health.py": test_file,
+        },
+    )
+    results = prove_criteria(
+        work,
+        base="main",
+        head=_git(work, "rev-parse", BRANCH),
+        criteria=["AC-1", "AC-2"],
+        proof_map={
+            "AC-1": {"tests": ["tests.test_health.HealthTests.test_ok"]},
+            "AC-2": {"tests": ["tests.test_gone.GoneTests.test_ok"]},
+        },
+        policy=Policy.model_validate(yaml.safe_load(unittest_policy)),
+        passed_checks=(),
+        run_id=uuid.uuid4(),
+        workspace_id=WS,
+    )
+
+    assert (results[0].verdict, results[0].reason) == ("proven", None)
+    assert results[1].reason == "test_not_in_head: tests.test_gone.GoneTests.test_ok"
+
+
+# --------------------------------------------------------------------------- #
+# Criterion 1: tests_command and the one argument the gate appends             #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_policy_declares_a_tests_command_the_gate_appends_one_test_to() -> None:
+    policy = Policy.model_validate(yaml.safe_load(POLICY))
+    assert policy.tests_command == "sh"
+    assert Policy(repo_id="x").tests_command is None
+    assert single_test_command("pytest -q", "tests/test_a.py::test_b") == (
+        "pytest -q tests/test_a.py::test_b"
+    )
+    assert single_test_command("pytest", "tests/a b.py; rm -rf /") == (
+        "pytest 'tests/a b.py; rm -rf /'"
+    )
+
+
+@pytest.mark.parametrize("test_id", ["/etc/passwd", "tests/../../x.py", "-k", "--collect-only", ""])
+def test_a_test_id_that_is_absolute_climbs_or_is_an_option_is_refused(test_id: str) -> None:
+    with pytest.raises(ValueError, match="refused"):
+        single_test_command("pytest", test_id)
+
+
+# --------------------------------------------------------------------------- #
+# Criteria 2-4: the map, the two trees and the kinds                           #
+# --------------------------------------------------------------------------- #
+
+
+def test_each_kind_is_proven_on_the_base_with_the_tests_laid_over_and_on_the_head(
+    tmp_path: Path,
+) -> None:
+    work = _work(tmp_path)
+
+    results = _prove(work, PROVING)
+
+    change, keep, check, person = (results[c] for c in CRITERIA)
+    assert (change.kind, change.verdict, change.reason) == ("change", "proven", None)
+    assert change.before != [0] and change.after == [0]  # red on the base, green on the head
+    assert (keep.verdict, keep.before, keep.after) == ("proven", [0], [0])
+    assert (check.verdict, check.tests) == ("proven", ["lint"])
+    assert (person.verdict, person.before, person.after) == ("waiting_for_person", [], [])
+    assert _git(work, "worktree", "list").count("\n") == 0, "both trees are removed"
+
+
+def test_a_test_that_passes_before_or_fails_after_proves_nothing(tmp_path: Path) -> None:
+    work = _work(tmp_path)
+
+    results = _prove(
+        work,
+        {
+            "AC-1": {"tests": ["tests/always.sh"]},
+            "AC-2": {"tests": ["tests/health_ok.sh", "tests/never.sh"]},
+            "AC-3": {"kind": "keep", "tests": ["tests/health_ok.sh"]},
+            "AC-4": {"kind": "check", "check": "lint"},
+        },
+        passed=(),
+    )
+
+    assert {c: (r.verdict, r.reason) for c, r in results.items()} == {
+        "AC-1": ("unproven", "passed_before"),
+        "AC-2": ("unproven", "failed_after"),
+        "AC-3": ("unproven", "failed_before"),  # keep: it must hold before the change too
+        "AC-4": ("unproven", "check_not_passed"),
+    }
+
+
+def test_an_unknown_criterion_id_makes_the_whole_map_invalid(tmp_path: Path) -> None:
+    results = _prove(_work(tmp_path), {**PROVING, "AC-9": {"tests": ["tests/health_ok.sh"]}})
+
+    assert {(r.verdict, r.reason) for r in results.values()} == {("unproven", "invalid_map")}
+
+
+def test_a_mapped_test_missing_from_the_head_is_named_and_an_unmapped_criterion_unproven(
+    tmp_path: Path,
+) -> None:
+    results = _prove(_work(tmp_path), {"AC-1": {"tests": ["tests/gone.sh::case"]}})
+
+    assert results["AC-1"].reason == "test_not_in_head: tests/gone.sh"
+    assert {results[c].reason for c in CRITERIA[1:]} == {"not_mapped"}
+
+
+def test_tests_that_cannot_run_leave_the_criterion_unproven_never_proven(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = _work(tmp_path)
+    many = {"tests": ["tests/health_ok.sh"] * 11}
+    monkeypatch.setenv("FORGE_CRITERION_PROOF_BUDGET_SECONDS", "0")
+
+    results = _prove(
+        work,
+        {"AC-1": {"tests": ["tests/health_ok.sh"]}, "AC-2": many, "AC-3": {"tests": ["-x"]}},
+    )
+
+    assert (results["AC-1"].reason, results["AC-1"].before) == ("could_not_run", [None])
+    assert results["AC-2"].reason == "could_not_run"  # more than 10 tests
+    assert results["AC-3"].reason == "invalid_test_id"
+
+
+# --------------------------------------------------------------------------- #
+# Criteria 5-7: one more check on the run, its pauses, its record              #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def factory() -> Iterator[sessionmaker[Session]]:
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    engine.dispose()
+
+
+@pytest.fixture
+def reviews(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """An independent reviewer that approves; the list records each call."""
+    calls: list[str] = []
+
+    def approve(model: str) -> ScriptedModelClient:
+        calls.append(model)
+        return ScriptedModelClient([finish_response('{"verdict": "approve", "findings": []}')])
+
+    monkeypatch.setattr(
+        temporal_main, "run_checks_service", functools.partial(run_checks_service, reviewer=approve)
+    )
+    return calls
+
+
+def _mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kw: Any) -> Path:
+    root = tmp_path / "mirrors"
+    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
+    work = _work(tmp_path, **kw)
+    mirror = root / str(WS) / "acme" / "app"
+    mirror.parent.mkdir(parents=True)
+    _git(tmp_path, "clone", "-q", "--bare", str(work), str(mirror))
+    return mirror
+
+
+def _seed(factory: sessionmaker[Session], mirror: Path, proof_map: Any) -> tuple[uuid.UUID, str]:
+    head = _git(mirror, "rev-parse", BRANCH)
+    with factory() as s:
+        s.add(Workspace(id=WS, name="Acme", slug="acme"))
+        s.add(RepositoryConnection(workspace_id=WS, repo_id=REPO, name=REPO))
+        for role, model in ((AgentRole.REVIEWER, "gpt-6-astra"), (AgentRole.ADVERSARY, "off")):
+            s.add(
+                AgentRoleConfig(workspace_id=WS, role=role, model_or_tier=model, effort=Effort.HIGH)
+            )
+        s.flush()
+        project = Project(workspace_id=WS, name="Core", key="CORE")
+        s.add(project)
+        s.flush()
+        task = Task(
+            workspace_id=WS,
+            project_id=project.id,
+            key="CORE-384",
+            title="health answers ok",
+            repo_targets=[{"repo": REPO, "base_branch": "main", "branch_prefix": "scf"}],
+        )
+        s.add(task)
+        s.flush()
+        run = WorkflowRun(workspace_id=WS, task_id=task.id, engine_backend="temporal")
+        s.add(run)
+        s.flush()
+        s.add(
+            AgentRun(
+                workspace_id=WS,
+                workflow_run_id=run.id,
+                task_id=task.id,
+                status=RunStatus.SUCCEEDED,
+                model="claude-opus-5-5",
+                inputs={"acceptance_criteria": [{"id": c, "text": c} for c in CRITERIA]},
+                output={
+                    "status": "succeeded",
+                    "artifacts": {
+                        "branch": BRANCH,
+                        "head_commit": head,
+                        "criterion_proof": proof_map,
+                    },
+                },
+            )
+        )
+        s.commit()
+        return run.id, head
+
+
+async def _checks(factory: sessionmaker[Session], run_id: uuid.UUID) -> ChecksResult:
+    inp = RunChecksInput(workflow_run_id=run_id, workspace_id=WS, attempt=0, idempotency_key="c0")
+    result = await ActivityEnvironment().run(build_activities(factory).run_checks, inp)
+    assert isinstance(result, ChecksResult)
+    return result
+
+
+def _context(factory: sessionmaker[Session], run_id: uuid.UUID) -> dict[str, Any]:
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        return dict(run.context)
+
+
+async def test_proof_is_one_more_check_after_the_declared_ones_and_before_the_review(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+) -> None:
+    """Criteria 5 and 7: proven criteria pass the check, each result is on the run and
+    the attestation counts them by verdict, with their ids."""
+    mirror = _mirror(tmp_path, monkeypatch)
+    run_id, head = _seed(factory, mirror, PROVING)
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason is None
+    assert result.all_passed
+    [attempt] = _context(factory, run_id)["checks"]
+    ids = [c["id"] for c in attempt["checks"]]
+    assert ids.index("criterion_proof") == ids.index("test_integrity") + 1
+    assert ids[-1] == "independent_review"
+    recorded = {c["id"]: c for c in attempt["criteria"]}
+    assert recorded["AC-1"]["kind"] == "change"
+    assert recorded["AC-1"]["tests"] == ["tests/health_ok.sh"]
+    assert recorded["AC-1"]["after"] == [0] and recorded["AC-1"]["before"] != [0]
+    assert (recorded["AC-1"]["verdict"], recorded["AC-1"]["reason"]) == ("proven", None)
+    assert recorded["AC-4"]["verdict"] == "waiting_for_person"
+    with factory() as s:
+        attestation = AttestationService(s).attest_pull_request(
+            run_id, repository=REPO, head_commit=head
+        )
+        s.commit()
+    verification = decode_statement(attestation.envelope["payload"]).predicate["verification"]
+    assert verification["criteria"] == {
+        "proven": 3,
+        "unproven": 0,
+        "waiting_for_person": 1,
+        "proven_ids": ["AC-1", "AC-2", "AC-3"],
+        "unproven_ids": [],
+        "waiting_for_person_ids": ["AC-4"],
+    }
+
+
+async def test_an_unproven_criterion_fails_the_check_and_the_builder_is_told_why(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+) -> None:
+    """Criterion 5: the existing checks_failed route; no review of an unproven change."""
+    mirror = _mirror(tmp_path, monkeypatch)
+    run_id, _ = _seed(factory, mirror, {**PROVING, "AC-1": {"tests": ["tests/always.sh"]}})
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason is None
+    assert result.results["criterion_proof"] is False
+    assert "independent_review" not in result.results
+    assert reviews == []
+    [failing] = _failing_checks(_context(factory, run_id), 1)
+    assert failing["id"] == "criterion_proof"
+    assert "- AC-1: passed_before" in failing["output_tail"]
+
+
+async def test_a_repository_with_no_tests_command_pauses_for_a_person(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+) -> None:
+    """Criterion 6: the builder is not retried; the run waits for a person."""
+    mirror = _mirror(tmp_path, monkeypatch, policy='repo_id: app\ncommands:\n  lint: "true"\n')
+    run_id, _ = _seed(factory, mirror, PROVING)
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason == "no_tests_command"
+    assert reviews == []
+
+
+async def test_a_change_to_a_test_hook_pauses_as_could_not_verify(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+) -> None:
+    """Criterion 6: a conftest.py could make any test pass, so nothing is proven."""
+    # test_integrity would hold the run first (#390): only report, to reach the proof
+    policy = f"{POLICY}diff_gates:\n  test_integrity: report\n"
+    change = {**CHANGE, "conftest.py": "# hook\n"}
+    mirror = _mirror(tmp_path, monkeypatch, policy=policy, change=change)
+    run_id, _ = _seed(factory, mirror, PROVING)
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason == "could_not_verify: conftest.py"
+    assert reviews == []
+
+
+async def test_a_task_with_no_criteria_runs_no_proof(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+) -> None:
+    mirror = _mirror(tmp_path, monkeypatch, policy='repo_id: app\ncommands:\n  lint: "true"\n')
+    run_id, _ = _seed(factory, mirror, None)
+    with factory() as s:
+        [builder] = s.query(AgentRun).all()
+        builder.inputs = {}
+        s.commit()
+
+    result = await _checks(factory, run_id)
+
+    assert "criterion_proof" not in result.results
+    assert result.all_passed
+
+
+# --------------------------------------------------------------------------- #
+# Criterion 2: the builder is asked for the map and its finish carries it      #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_builder_is_told_the_command_its_test_ids_are_appended_to(tmp_path: Path) -> None:
+    """Without it the builder guesses the id form: pytest ids for a unittest repo fail."""
+    work = _work(tmp_path, policy='repo_id: app\ntests_command: "python -m unittest"\n')
+    criteria = [AcceptanceCriterion(id="AC-1", text="ok")]
+    objective = AgentObjective(
+        objective="health", acceptance_criteria=criteria, context={"repo_path": str(work)}
+    )
+
+    told = with_tests_command(objective)
+
+    assert told.context["tests_command"] == "python -m unittest"
+    assert "`python -m unittest <test>`" in build_system_prompt(told, context=told.context)
+    assert "tests_command" not in with_tests_command(AgentObjective(objective="x")).context
+
+
+def test_the_builder_is_asked_for_the_map_and_its_finish_report_carries_it() -> None:
+    objective = AgentObjective(
+        objective="health", acceptance_criteria=[AcceptanceCriterion(id="AC-1", text="ok")]
+    )
+    assert "'criterion_proof'" in build_system_prompt(objective)
+    assert "'criterion_proof'" not in build_system_prompt(AgentObjective(objective="health"))
+
+    finish = finish_response("done")
+    finish.tool_calls[0].arguments["criterion_proof"] = PROVING
+    client = ScriptedModelClient([finish])
+    result = AgentRunner(client).run(objective)
+
+    assert result.artifacts["criterion_proof"] == PROVING
