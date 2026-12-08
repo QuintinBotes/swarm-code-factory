@@ -36,7 +36,7 @@ from scf_contracts import (
 from scf_contracts.dtos import ADR
 from scf_spec import manifest as manifest_io
 from scf_spec.errors import SpecKeyError, SpecNotFoundError, SpecReconcileWarning
-from scf_spec.gates import check_implementation_gate, check_review_gate
+from scf_spec.gates import check_approval_gate, check_implementation_gate, check_review_gate
 from scf_spec.ids import (
     DEFAULT_SPEC_PREFIX,
     constitution_id_for,
@@ -245,6 +245,7 @@ class FileSpecEngine:
         decision — the note belongs to the latest review outcome.
         """
         spec_dir, manifest = self._resolve(spec_id)
+        check_approval_gate(manifest)
         manifest.status = SpecStatus.APPROVED
         manifest.review_note = None
         self._persist(manifest, spec_dir)

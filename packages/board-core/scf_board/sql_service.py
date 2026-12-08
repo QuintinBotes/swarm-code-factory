@@ -345,6 +345,7 @@ class SqlAlchemyBoardService:
         row.skill_profile = data.skill_profile
         row.allowed_actions = list(data.allowed_actions)
         row.restricted_actions = list(data.restricted_actions)
+        row.allowed_paths = list(data.allowed_paths)
         row.requires_approval = data.requires_approval.model_dump(mode="json")
         row.knowledge_scope = (
             data.knowledge_scope.model_dump(mode="json")
@@ -380,6 +381,7 @@ class SqlAlchemyBoardService:
             ],
             allowed_actions=list(row.allowed_actions or []),
             restricted_actions=list(row.restricted_actions or []),
+            allowed_paths=list(row.allowed_paths or []),
             requires_approval=ApprovalPolicy.model_validate(row.requires_approval or {}),
             knowledge_scope=(
                 KnowledgeScope.model_validate(row.knowledge_scope)

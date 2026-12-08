@@ -67,10 +67,12 @@ __all__ = [
     "ChangesetProvenance",
     "CheckOutcome",
     "CheckSource",
+    "CriteriaSummary",
     "DigestSet",
     "DsseEnvelope",
     "DsseSignature",
     "HeldOutSummary",
+    "ScopeSummary",
     "StageVerdict",
     "Statement",
     "Subject",
@@ -230,6 +232,22 @@ class HeldOutSummary(_Model):
     failed: int = 0
 
 
+class CriteriaSummary(_Model):
+    """Each acceptance criterion's proof on the head commit, by verdict (#384).
+
+    ``proven`` criteria were proven by SCF itself; ``unproven`` were not, whatever the
+    reason; ``waiting_for_person`` only a person can satisfy. All zero when the
+    stage was not reached or the task has no criteria.
+    """
+
+    proven: int = 0
+    unproven: int = 0
+    waiting_for_person: int = 0
+    proven_ids: list[str] = Field(default_factory=list)
+    unproven_ids: list[str] = Field(default_factory=list)
+    waiting_for_person_ids: list[str] = Field(default_factory=list)
+
+
 class WeakenedTestsSummary(_Model):
     """What the ``test_integrity`` gate found in the change, as counts of each kind (#390).
 
@@ -243,6 +261,18 @@ class WeakenedTestsSummary(_Model):
     removed_test: int = 0
     skip_marker: int = 0
     test_hook: int = 0
+
+
+class ScopeSummary(_Model):
+    """The ``scope`` gate's result and how many agent instruction files changed (#396).
+
+    ``verdict`` is ``passed`` within the task's ``allowed_paths``, ``undeclared`` when
+    the task declares none and ``write_rules`` passed, ``failed``, ``could_not_verify``,
+    ``out_of_scope``, or ``not_run`` when the gate was not reached.
+    """
+
+    verdict: str = "not_run"
+    instruction_files: int = 0
 
 
 class Verification(_Model):
@@ -262,10 +292,12 @@ class Verification(_Model):
     reviewer: StageVerdict
     red_team: StageVerdict
     held_out: HeldOutSummary = Field(default_factory=HeldOutSummary)
+    criteria: CriteriaSummary = Field(default_factory=CriteriaSummary)
     phase: Literal["pr", "merge"] = "pr"
     #: The spec engine's validation as the merge guard read it; ``None`` before then.
     spec_validated: bool | None = None
     test_integrity: WeakenedTestsSummary = Field(default_factory=WeakenedTestsSummary)
+    scope: ScopeSummary = Field(default_factory=ScopeSummary)
 
 
 #: The agent name SCF writes in each commit's ``Assisted-by:`` trailer (#214).

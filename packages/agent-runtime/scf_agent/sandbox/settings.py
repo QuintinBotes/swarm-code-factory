@@ -73,6 +73,9 @@ class SandboxSettings(BaseModel):
     image_go: str = DEFAULT_IMAGE_GO
     allowed_images: tuple[str, ...] = ()
     worktree_volume: str = "forge_repos"
+    #: Where the worker mounts ``worktree_volume``; run checkouts are made under it so a
+    #: container sandbox can mount one run's directory. Empty: the system temp directory.
+    worktree_root: str = ""
     cpus: float = 2.0
     memory_mb: int = 4096
     pids_limit: int = 512
@@ -108,6 +111,9 @@ class SandboxSettings(BaseModel):
             return self.image_node
         if lang in {"go", "golang"}:
             return self.image_go
+        # No .NET image ships (deploy/sandbox has python, node and go recipes): a
+        # dotnet repository gets the python image, and the worker's toolchain
+        # preflight fails its dotnet commands as ``toolchain_missing: dotnet`` (#528).
         return self.image_python
 
     @classmethod
@@ -126,6 +132,7 @@ class SandboxSettings(BaseModel):
             image_go=e.get("FORGE_SANDBOX_IMAGE_GO", defaults.image_go),
             allowed_images=tuple(_split_csv(e.get("FORGE_SANDBOX_ALLOWED_IMAGES"))),
             worktree_volume=e.get("FORGE_SANDBOX_WORKTREE_VOLUME", defaults.worktree_volume),
+            worktree_root=e.get("FORGE_SANDBOX_WORKTREE_ROOT", defaults.worktree_root),
             cpus=float(e.get("FORGE_SANDBOX_CPUS", defaults.cpus)),
             memory_mb=int(e.get("FORGE_SANDBOX_MEMORY_MB", defaults.memory_mb)),
             pids_limit=int(e.get("FORGE_SANDBOX_PIDS_LIMIT", defaults.pids_limit)),

@@ -26,8 +26,13 @@ from scf_contracts import (
     StepKind,
 )
 from scf_worker import agent_runner as agent_runner_module
-from scf_worker.agent_runner import build_agent_runner, run_agent_task, run_objective
-from scf_worker.run_workspace import prepared_workspace
+from scf_worker.agent_runner import (
+    build_agent_runner,
+    failure_result,
+    run_agent_task,
+    run_objective,
+)
+from scf_worker.run_workspace import ToolchainMissing, prepared_workspace
 
 POLICY = """\
 repo_id: sample
@@ -239,6 +244,20 @@ def test_a_run_commits_with_its_model_and_records_its_base_commit(
     assert _assisted_by(repo, artifacts["branch"]) == "scf-agent:claude-sonnet-5"
 
 
+def test_a_run_records_when_its_first_commit_was_authored(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#227: lead time starts at the change's first commit, which the run reports."""
+    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    _configure_provider(monkeypatch, _ProviderClient(list(SCRIPT)))
+
+    artifacts = _run_in(repo)["artifacts"]
+
+    assert isinstance(artifacts, dict)
+    first = _git(repo, "log", "--reverse", "--format=%aI", f"main..{artifacts['branch']}")
+    assert artifacts["first_commit_at"] == first.split()[0]
+
+
 def test_a_run_on_the_scripted_client_names_no_model(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -376,3 +395,71 @@ def test_a_tracker_run_branch_names_the_issue_key(repo: Path) -> None:
     assert branch_safe_key("::") == ""
     branch = run_branch("forge", run_id, " ENG..7~^:?*[\\ x.lock ")
     _git(repo, "check-ref-format", "--branch", branch)
+
+
+def test_command_program_skips_env_assignments() -> None:
+    from scf_worker.run_workspace import command_program
+
+    assert command_program("dotnet test Foo.sln") == "dotnet"
+    assert command_program("CI=1 NODE_ENV=test yarn test") == "yarn"
+    assert command_program("'unterminated") is None
+
+
+@pytest.mark.parametrize(
+    ("files", "language"),
+    [
+        (["package.json"], "node"),
+        (["go.mod"], "go"),
+        (["App.sln"], "dotnet"),
+        (["App.csproj"], "dotnet"),
+        (["setup.py"], "python"),
+    ],
+)
+def test_the_sandbox_language_is_detected_from_root_files(
+    tmp_path: Path, files: list[str], language: str
+) -> None:
+    from scf_worker.run_workspace import detect_language
+
+    for name in files:
+        (tmp_path / name).write_text("")
+    assert detect_language(tmp_path) == language
+
+
+def test_a_missing_toolchain_fails_the_run_before_any_model_call(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#528: a declared command whose program the sandbox lacks fails early, by name."""
+    (repo / ".forge" / "policy.yaml").write_text(
+        "repo_id: sample\nlanguages: [python]\ncommands:\n  test: no-such-dotnet-xyz test\n"
+    )
+    _git(repo, "commit", "-q", "-am", "declare a missing toolchain")
+    run_id = uuid.uuid4()
+
+    with (
+        pytest.raises(ToolchainMissing) as raised,
+        prepared_workspace(
+            _objective(repo),
+            run_id=run_id,
+            workspace_id=uuid.uuid4(),
+            settings=SandboxSettings(kind=SandboxKind.WORKTREE),
+        ),
+    ):
+        pytest.fail("the workspace must not open: no model call may follow")
+
+    assert raised.value.reason == "toolchain_missing: no-such-dotnet-xyz"
+    result = failure_result(run_id, None, raised.value)
+    assert (result.status, result.error) == (
+        RunStatus.FAILED,
+        "toolchain_missing: no-such-dotnet-xyz",
+    )
+
+
+def test_a_present_toolchain_passes_the_preflight(repo: Path) -> None:
+    """The sample policy's ``python`` command exists, so the workspace opens."""
+    with prepared_workspace(
+        _objective(repo),
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        settings=SandboxSettings(kind=SandboxKind.WORKTREE),
+    ) as workspace:
+        assert workspace is not None

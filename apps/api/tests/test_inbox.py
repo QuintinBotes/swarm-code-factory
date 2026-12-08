@@ -1,0 +1,328 @@
+"""API tests for the inbox (#389): everything in the workspace waiting on a person.
+
+The real router over a SQLite schema (``workflow_db``) for runs, interventions and
+per-member state, and an in-memory approval service, as ``test_approvals`` composes it.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from scf_api.deps import Principal
+from scf_api.main import create_app
+from scf_api.observability.redaction import redact_mapping
+from scf_api.services.approval_service import build_gate_registry, get_approval_service
+from scf_approval import (
+    ApprovalAuthorizer,
+    ApprovalService,
+    InMemoryActivityBus,
+    InMemoryApprovalRepository,
+)
+from scf_approval.providers import InMemoryGrantStore
+from scf_contracts import UserRole
+from scf_db.models import AgentRun, ChangeOutcome, RunIntervention, WorkflowRun
+from scf_db.models.enums import RunStatus
+
+# The tests dir is not an importable package: these mirror conftest.
+TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+TEST_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+OTHER_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b3")
+OTHER_WORKSPACE = uuid.UUID("00000000-0000-0000-0000-0000000000f9")
+T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def service() -> ApprovalService:
+    return ApprovalService(
+        InMemoryApprovalRepository(),
+        build_gate_registry(InMemoryGrantStore()),
+        ApprovalAuthorizer(),
+        events=InMemoryActivityBus(),
+        redactor=redact_mapping,
+    )
+
+
+@pytest.fixture
+def make_client(
+    authenticate_app: Callable[..., FastAPI], service: ApprovalService, workflow_db: Any
+) -> Iterator[Callable[..., TestClient]]:
+    stack: list[TestClient] = []
+
+    def _make(
+        user_id: uuid.UUID = TEST_USER_ID, workspace_id: uuid.UUID = TEST_WORKSPACE_ID
+    ) -> TestClient:
+        app = workflow_db.install(create_app())
+        principal = Principal(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            role=UserRole.ADMIN,
+            auth_method="test",
+            scopes=["*"],
+            decides=True,
+        )
+        authenticate_app(app, principal)
+        app.dependency_overrides[get_approval_service] = lambda: service
+        client = TestClient(app)
+        client.__enter__()
+        stack.append(client)
+        return client
+
+    yield _make
+    for client in stack:
+        client.__exit__(None, None, None)
+
+
+def _approval(client: TestClient, title: str = "Promote to production") -> str:
+    resp = client.post(
+        "/approvals",
+        json={
+            "gate_type": "deploy",
+            "subject_type": "changeset",
+            "subject_id": str(uuid.uuid4()),
+            "requested_actor": f"agent:{uuid.uuid4()}",
+            "title": title,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return str(resp.json()["id"])
+
+
+def _run(
+    workflow_db: Any,
+    *,
+    workspace_id: uuid.UUID = TEST_WORKSPACE_ID,
+    status: RunStatus = RunStatus.ESCALATED,
+    state: str = "executing",
+    context: dict[str, Any] | None = None,
+    at: datetime = T0,
+) -> uuid.UUID:
+    task_id = workflow_db.seed_task(workspace_id)
+    with workflow_db.factory() as s:
+        run = WorkflowRun(
+            workspace_id=workspace_id,
+            task_id=task_id,
+            status=status,
+            current_state=state,
+            context=context or {},
+            created_at=at,
+            updated_at=at,
+            completed_at=at if status == RunStatus.FAILED else None,
+        )
+        s.add(run)
+        s.commit()
+        return run.id
+
+
+def _update(workflow_db: Any, run_id: uuid.UUID, **values: Any) -> None:
+    with workflow_db.factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        for name, value in values.items():
+            setattr(run, name, value)
+        s.commit()
+
+
+def _review(workflow_db: Any, *, at: datetime) -> tuple[uuid.UUID, uuid.UUID]:
+    """A run whose pull request got ``changes_requested``: (agent run, intervention)."""
+    run_id = _run(workflow_db, status=RunStatus.RUNNING, state="awaiting_review")
+    with workflow_db.factory() as s:
+        workflow_run = s.get(WorkflowRun, run_id)
+        assert workflow_run is not None
+        agent = AgentRun(
+            workspace_id=TEST_WORKSPACE_ID,
+            workflow_run_id=run_id,
+            task_id=workflow_run.task_id,
+            status=RunStatus.SUCCEEDED,
+            created_at=at - timedelta(minutes=30),  # the attempt the review answers
+        )
+        s.add(agent)
+        s.flush()
+        review = RunIntervention(
+            workspace_id=TEST_WORKSPACE_ID,
+            agent_run_id=agent.id,
+            kind="review_changes_requested",
+            source_key="review:77",
+            occurred_at=at,
+        )
+        s.add(review)
+        s.commit()
+        return agent.id, review.id
+
+
+def _ids(client: TestClient, **query: Any) -> list[str]:
+    resp = client.get("/inbox", params=query)
+    assert resp.status_code == 200, resp.text
+    return [item["id"] for item in resp.json()["items"]]
+
+
+def test_the_inbox_gathers_every_kind_oldest_first_in_the_callers_workspace(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    """Criterion 1: kinds, fields, order, paging, approvals as /approvals has them,
+    never another workspace's items."""
+    client = make_client()
+    approval_id = _approval(client)
+    parked = _run(
+        workflow_db,
+        context={"parked": {"state": "review", "visit": 1, "reason": "budget_exhausted"}},
+        at=T0 - timedelta(hours=4),
+    )
+    failed = _run(
+        workflow_db,
+        status=RunStatus.FAILED,
+        state="failed",
+        context={"last_event": "checks_failed"},
+        at=T0 - timedelta(hours=3),
+    )
+    waiting = _run(
+        workflow_db,
+        state="needs_human_input",
+        context={"transitions": [{"payload": {"reason": "verifier_not_configured"}}]},
+        at=T0 - timedelta(hours=2),
+    )
+    _, review = _review(workflow_db, at=T0 - timedelta(hours=1))
+    _run(workflow_db, workspace_id=OTHER_WORKSPACE, state="needs_human_input")
+    _approval(make_client(workspace_id=OTHER_WORKSPACE), "Theirs")
+
+    body = client.get("/inbox").json()
+
+    by_kind = {item["kind"]: item for item in body["items"]}
+    assert list(by_kind) == [
+        "run_parked",
+        "run_failed",
+        "run_needs_input",
+        "changes_requested",
+        "approval",
+    ]
+    assert by_kind["run_parked"]["id"] == f"run:{parked}:review.1"
+    assert by_kind["run_parked"]["reason"] == "budget_exhausted"
+    assert by_kind["run_failed"]["id"].startswith(f"run:{failed}:")
+    assert by_kind["run_failed"]["reason"] == "checks_failed"
+    assert by_kind["run_needs_input"]["id"].startswith(f"run:{waiting}:")
+    assert by_kind["run_needs_input"]["reason"] == "verifier_not_configured"
+    assert by_kind["changes_requested"]["id"] == f"review:{review}"
+    assert by_kind["approval"]["id"] == f"approval:{approval_id}"
+    for item in body["items"]:
+        assert set(item) == {"id", "kind", "title", "reason", "waiting_since", "link", "state"}
+        assert item["state"] == "open" and item["link"].startswith("/")
+    mine = client.get("/approvals", params={"mine": "true", "status": "pending"}).json()
+    assert [f"approval:{a['id']}" for a in mine] == [
+        i["id"] for i in body["items"] if i["kind"] == "approval"
+    ]
+
+    first = client.get("/inbox", params={"limit": 2}).json()
+    rest = client.get("/inbox", params={"limit": 10, "cursor": first["next_cursor"]}).json()
+    assert [i["id"] for i in first["items"] + rest["items"]] == [i["id"] for i in body["items"]]
+    assert rest["next_cursor"] is None
+
+
+def test_an_item_leaves_when_its_source_resolves(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    """Criterion 2: approval decided, run resumed, cancelled or succeeded, a failed
+    run's task started again, a new commit after changes requested."""
+    client = make_client()
+    approval_id = _approval(client)
+    parked = _run(workflow_db, context={"parked": {"state": "review", "visit": 1}})
+    waiting = _run(workflow_db, state="needs_human_input")
+    cancelled = _run(workflow_db, state="needs_human_input")
+    failed = _run(workflow_db, status=RunStatus.FAILED, state="failed")
+    agent_id, _ = _review(workflow_db, at=T0)
+    assert len(_ids(client)) == 6
+
+    decided = client.post(f"/approvals/{approval_id}/decision", json={"decision": "approve"})
+    assert decided.status_code == 200, decided.text
+    _update(workflow_db, parked, context={})  # resumed: the station no longer parks
+    _update(workflow_db, waiting, status=RunStatus.SUCCEEDED, current_state="merged")
+    _update(workflow_db, cancelled, status=RunStatus.CANCELLED)
+    with workflow_db.factory() as s:
+        task_id = s.get(WorkflowRun, failed).task_id  # type: ignore[union-attr]
+        s.add(
+            WorkflowRun(
+                workspace_id=TEST_WORKSPACE_ID,
+                task_id=task_id,
+                status=RunStatus.RUNNING,
+                created_at=T0 + timedelta(minutes=5),
+            )
+        )
+        s.add(
+            RunIntervention(
+                workspace_id=TEST_WORKSPACE_ID,
+                agent_run_id=agent_id,
+                kind="foreign_commit",
+                source_key="commit:" + "a" * 40,
+                occurred_at=T0 + timedelta(minutes=1),
+            )
+        )
+        s.commit()
+
+    assert _ids(client) == []
+
+
+def test_a_closed_pull_request_or_a_new_attempt_answers_requested_changes(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    client = make_client()
+    closed, _ = _review(workflow_db, at=T0)
+    retried, _ = _review(workflow_db, at=T0)
+    with workflow_db.factory() as s:
+        s.add(
+            ChangeOutcome(
+                workspace_id=TEST_WORKSPACE_ID,
+                agent_run_id=closed,
+                repo_full_name="acme/app",
+                pr_number=1,
+                outcome="closed",
+                outcome_at=T0 + timedelta(minutes=1),
+            )
+        )
+        builder = s.get(AgentRun, retried)
+        assert builder is not None
+        s.add(
+            AgentRun(
+                workspace_id=TEST_WORKSPACE_ID,
+                workflow_run_id=builder.workflow_run_id,
+                task_id=builder.task_id,
+                status=RunStatus.RUNNING,
+                created_at=T0 + timedelta(minutes=2),
+            )
+        )
+        s.commit()
+
+    assert _ids(client) == []
+
+
+def test_a_mark_hides_an_item_for_the_caller_only(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    """Criteria 3 and 4: done or dismissed for the caller; include=dismissed shows it;
+    the count follows; a mark for an item whose source is gone is ignored."""
+    mine, theirs = make_client(), make_client(user_id=OTHER_USER_ID)
+    first = _run(workflow_db, state="needs_human_input")
+    _run(workflow_db, state="needs_human_input", at=T0 + timedelta(minutes=1))
+    [item, other] = _ids(mine)
+    assert mine.get("/inbox/count").json() == {"count": 2}
+
+    resp = mine.put(f"/inbox/items/{item}/state", json={"state": "dismissed"})
+    assert resp.status_code == 204, resp.text
+
+    assert _ids(mine) == [other]
+    assert mine.get("/inbox/count").json() == {"count": 1}
+    assert _ids(theirs) == [item, other]
+    assert theirs.get("/inbox/count").json() == {"count": 2}
+    shown = mine.get("/inbox", params={"include": "dismissed"}).json()["items"]
+    assert [(i["id"], i["state"]) for i in shown] == [(item, "dismissed"), (other, "open")]
+    assert mine.put(f"/inbox/items/{other}/state", json={"state": "done"}).status_code == 204
+    assert mine.get("/inbox/count").json() == {"count": 0}
+
+    _update(workflow_db, first, status=RunStatus.SUCCEEDED)
+    assert item not in _ids(mine, include="dismissed")
+    assert mine.put(f"/inbox/items/{item}/state", json={"state": "done"}).status_code == 404
+    assert mine.put("/inbox/items/run:nope/state", json={"state": "open"}).status_code == 422

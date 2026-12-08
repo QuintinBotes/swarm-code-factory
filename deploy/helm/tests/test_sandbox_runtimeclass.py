@@ -74,7 +74,8 @@ def test_worker_env_reflects_values_sandbox() -> None:
     assert data["FORGE_SANDBOX_JAILER_ROOT"] == "/var/lib/forge/jailer"
 
 
-def test_default_sandbox_kind_is_worktree() -> None:
-    """Opt-in isolation: the chart default stays the V1 worktree kind."""
+def test_default_sandbox_kind_is_container() -> None:
+    """The chart runs as production, where the worker refuses the worktree tier (#184)."""
     data = _configmap_data(_render())
-    assert data["FORGE_SANDBOX_KIND"] == "worktree"
+    assert data["FORGE_ENVIRONMENT"] == "production"
+    assert data["FORGE_SANDBOX_KIND"] == "container"

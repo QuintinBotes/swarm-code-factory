@@ -55,8 +55,10 @@ from scf_contracts.attestation import (
     AssistanceIdentity,
     ChangesetProvenance,
     CheckOutcome,
+    CriteriaSummary,
     DigestSet,
     HeldOutSummary,
+    ScopeSummary,
     StageVerdict,
     Statement,
     Subject,
@@ -67,11 +69,14 @@ from scf_contracts.attestation import (
 from scf_contracts.audit import AuditEvent, canonical_json
 from scf_contracts.run_context import (
     CHECKS_KEY,
+    CRITERIA_KEY,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
+    INSTRUCTION_FILES_KEY,
     MERGE_GUARD_KEY,
     RED_TEAM_CHECK,
     REVIEWS_KEY,
+    SCOPE_KEY,
     TEST_INTEGRITY_KEY,
 )
 from scf_contracts.sandbox import SandboxKind
@@ -179,6 +184,22 @@ def _tool_calls(steps: list[Any]) -> list[str]:
             if isinstance(tool, str) and tool:
                 names.append(tool)
     return names
+
+
+def _criteria_summary(criteria: list[Mapping[str, Any]]) -> CriteriaSummary:
+    """The proven, unproven and person-waiting criteria a check attempt recorded (#384)."""
+    ids = {
+        verdict: [str(c.get("id")) for c in criteria if c.get("verdict") == verdict]
+        for verdict in ("proven", "unproven", "waiting_for_person")
+    }
+    return CriteriaSummary(
+        proven=len(ids["proven"]),
+        unproven=len(ids["unproven"]),
+        waiting_for_person=len(ids["waiting_for_person"]),
+        proven_ids=ids["proven"],
+        unproven_ids=ids["unproven"],
+        waiting_for_person_ids=ids["waiting_for_person"],
+    )
 
 
 def _model_version(output: Mapping[str, Any] | None) -> str | None:
@@ -405,7 +426,7 @@ class AttestationService:
     def _verification(
         self, run: WorkflowRun, head_commit: str | None, phase: Literal["pr", "merge"] = "pr"
     ) -> Verification:
-        """The checks, CI, reviewer, red-team and held-out verdicts recorded on ``run``.
+        """The checks, CI, reviewer, red-team, held-out and criterion verdicts on ``run``.
 
         A stage with nothing recorded is ``not_run``: never omitted, never a pass.
         Each check names its source (#394): only the checks SCF ran or a model
@@ -490,10 +511,15 @@ class AttestationService:
             else StageVerdict(verdict="not_run"),
             # Counts only (#286): the per-scenario results are not on the run.
             held_out=HeldOutSummary.model_validate((last or {}).get(HELD_OUT_KEY) or {}),
+            criteria=_criteria_summary((last or {}).get(CRITERIA_KEY) or []),
             phase=phase,
             spec_validated=read.get("spec_validated") if read is not None else None,
             test_integrity=WeakenedTestsSummary.model_validate(
                 (last or {}).get(TEST_INTEGRITY_KEY) or {}
+            ),
+            scope=ScopeSummary(
+                verdict=(last or {}).get(SCOPE_KEY) or "not_run",
+                instruction_files=len((last or {}).get(INSTRUCTION_FILES_KEY) or []),
             ),
         )
 

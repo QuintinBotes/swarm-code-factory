@@ -255,8 +255,13 @@ class GenericAdapter(BaseAdapter):
         await self._request("POST", path, json=body)
 
     async def list_external(
-        self, *, cursor: str | None = None, limit: int = 50
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        updated_since: datetime | None = None,
     ) -> tuple[list[ExternalTask], str | None]:
+        self.refuse_changed_since(updated_since)
         path = _format(
             self.config.endpoints.list,
             project_id=self.ctx.external_project_id,

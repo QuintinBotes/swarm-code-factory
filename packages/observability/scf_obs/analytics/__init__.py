@@ -4,6 +4,8 @@ live Grafana/OTLP dashboards.
 * :mod:`scf_obs.analytics.incidents` — MTTA/MTTR/remediation accept rate.
 * :mod:`scf_obs.analytics.dora` — deploy frequency, lead time, change-failure
   rate, MTTR from deploy events.
+* :mod:`scf_obs.analytics.lead_time` — commit-to-production lead time per change,
+  split into waiting and active time.
 * :mod:`scf_obs.analytics.factory` — the five factory metrics (spec 005,
   ``docs/metrics/factory-metrics.md``).
 * :mod:`scf_obs.analytics.fx` + :mod:`scf_obs.analytics.budgets` — spend
@@ -35,6 +37,7 @@ from scf_obs.analytics.incidents import (
     SqlIncidentReliabilityReader,
     compute_incident_reliability,
 )
+from scf_obs.analytics.lead_time import LeadTimeReport, SqlLeadTimeReader, compute_lead_time
 from scf_obs.analytics.skill_snapshot import (
     SkillProfileSnapshotDTO,
     SqlSkillProfileSnapshotRepository,
@@ -53,18 +56,21 @@ __all__ = [
     "FxRateBook",
     "InMemoryFxRateBook",
     "IncidentReliabilityMetrics",
+    "LeadTimeReport",
     "SkillProfileSnapshotDTO",
     "SqlBudgetReader",
     "SqlCoverageRepository",
     "SqlDoraReader",
     "SqlFactoryMetricsReader",
     "SqlIncidentReliabilityReader",
+    "SqlLeadTimeReader",
     "SqlSkillProfileSnapshotRepository",
     "build_directives_payload",
     "compute_coverage_pct",
     "compute_dora_metrics",
     "compute_factory_metrics",
     "compute_incident_reliability",
+    "compute_lead_time",
     "convert",
     "evaluate_budget",
 ]

@@ -40,6 +40,9 @@ _RULE = {
     "actions": [{"type": "send_workflow_event", "event": "close"}],
 }
 
+#: A board route's rule, sent to the caller's own repository connection.
+_ROUTE = {"priority": 0, "targets": [{"repository_connection_id": "{RepositoryConnection}"}]}
+
 #: How workspace A's instance of each resource type is made, in order: a create route
 #: called by A's admin (the id is read from the response's ``id``), or a model whose row
 #: is inserted with these columns. ``"{Type}"`` stands for A's instance of that type.
@@ -106,6 +109,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         "ApprovalRequest",
         {"gate": "spec", "workflow_run_id": "{WorkflowRun}", "project_id": "{Project}"},
     ),
+    ("ChangeAudit", "ChangeAudit", {"workflow_run_id": "{WorkflowRun}", "reason": "sampled"}),
     (
         "RedTeamRecord",
         "RedTeamRecord",
@@ -237,6 +241,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("RepositoryConnection", "RepositoryConnection", {"repo_id": "a/repo", "name": "a-repo"}),
+    ("BoardRoute", "POST /integration/routes", {"pm_connection_id": "{PMConnection}", **_ROUTE}),
     ("PolicyProfile", "PolicyProfile", {"name": "a-policy"}),
     (
         "Attestation",
@@ -509,6 +514,10 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ("RepositoryConnection",),
     ),
     **dict.fromkeys(
+        ["PATCH /integration/routes/{route_id}", "DELETE /integration/routes/{route_id}"],
+        ("BoardRoute",),
+    ),
+    **dict.fromkeys(
         [
             "POST /integration/slack/approvals/{approval_id}/notify",
             "GET /approvals/{approval_id}",
@@ -519,6 +528,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ],
         ("ApprovalRequest",),
     ),
+    "PUT /change-audits/{audit_id}": ("ChangeAudit",),
     "GET /cost/changes/{change_id}": ("ChangeOutcome",),
     "GET /attestations/{attestation_id}": ("Attestation",),
     "GET /attestations/{attestation_id}/envelope": ("Attestation",),
@@ -775,6 +785,12 @@ NAMED: dict[str, str] = {
     "PUT /ao/role-config/{role} project_id": "Project",
     "DELETE /ao/role-config/{role} project_id": "Project",
     "POST /mcp/connections id": "MCPConnection",
+    "POST /integration/routes pm_connection_id": "PMConnection",
+    "POST /integration/routes project_id": "Project",
+    "POST /integration/routes targets[].repository_connection_id": "RepositoryConnection",
+    "PATCH /integration/routes/{route_id} targets[].repository_connection_id": (
+        "RepositoryConnection"
+    ),
     "POST /access/grants principal.id": "User",
     "POST /access/grants scope.id": "Project",
     "PUT /projects/{project_id}/pipeline environments[].gate_config.approver_user_ids": "User",
@@ -787,6 +803,7 @@ NAMED: dict[str, str] = {
 LISTS: dict[str, tuple[str, ...]] = {
     "GET /auth/api-keys": ("PlatformAPIKey",),
     "GET /integration/repositories": ("RepositoryConnection",),
+    "GET /integration/routes/map": ("BoardRoute",),
     "GET /auth/secrets": ("Secret",),
     "GET /board/tasks": ("Task",),
     "GET /board/epics": ("Epic",),
@@ -807,6 +824,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /marketplace/installations": ("MarketplaceInstallation",),
     "GET /marketplace/audit": ("MarketplaceAuditLog",),
     "GET /approvals": ("ApprovalRequest",),
+    "GET /change-audits": ("ChangeAudit",),
     "GET /attestations": ("Attestation",),
     "GET /cost/changes": ("ChangeOutcome",),
     "GET /audit": ("AuditLog",),
@@ -832,6 +850,16 @@ LISTS: dict[str, tuple[str, ...]] = {
 #: A key ``"METHOD /path param"`` gives the body for naming ``param`` there.
 BODIES: dict[str, Any] = {
     "POST /board/tasks/bulk": [{"task_id": "{Task}"}],
+    **dict.fromkeys(
+        ["POST /integration/routes pm_connection_id", "POST /integration/routes project_id"],
+        _ROUTE,
+    ),
+    "POST /integration/routes targets[].repository_connection_id": {
+        "pm_connection_id": "{PMConnection}",
+        "priority": 0,
+        "targets": [{}],
+    },
+    "PATCH /integration/routes/{route_id} targets[].repository_connection_id": {"targets": [{}]},
     "POST /world/facts subject_id": {"phrase": "x", "value": "x"},
     "POST /world/facts object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /world/facts/{fact_id}/supersede subject_id": {"phrase": "x", "value": "x"},
@@ -946,12 +974,15 @@ B_SEEDS = {
     "WorkflowRun",
     "Pipeline",
     "RepositoryConnection",
+    "PMConnection",
+    "BoardRoute",
 }
 
 #: Models the API serves only under a parent's identifier (swept in :data:`ROUTES`) or for
 #: the caller's own workspace with no identifier at all, and the routes that serve them.
 SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "AoWorkspaceSettings": ("GET /ao/settings", "PUT /ao/settings"),
+    "SlackDigestSetting": ("GET /integration/slack/digest", "PUT /integration/slack/digest"),
     "AgentRoleConfig": ("PUT /ao/role-config/{role}", "DELETE /ao/role-config/{role}"),
     "AgentRunEvent": ("GET /agent/runs/{run_id}/events",),
     "ApprovalDecision": ("GET /approvals/{approval_id}/decisions",),
@@ -999,8 +1030,15 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorldFactFeedback": ("GET /world/facts",),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
-    "ChangeOutcome": ("GET /observability/analytics/factory",),
+    "ChangeOutcome": (
+        "GET /observability/analytics/factory",
+        "GET /observability/analytics/lead-time",
+        "GET /observability/analytics/outcomes",
+    ),
+    "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
+    # The caller's own marks, for the caller's own workspace and user (no identifier taken).
+    "InboxItemState": ("GET /inbox", "GET /inbox/count", "PUT /inbox/items/{item_id}/state"),
 }
 
 #: Workspace-scoped models with no API surface, each with the reviewed reason.
@@ -1027,6 +1065,8 @@ NO_API_SURFACE: dict[str, str] = {
     "route names it",
     "SignInLink": "Redeemed by its one-time secret (GET /auth/sign-in-link), never by an id",
     "SubAgentRun": "Written and read only by the multi-agent coordinator inside a run",
+    "SlackDigestDelivery": "The once-a-day key of the Slack digest, written and read only by "
+    "the worker's slack.post_daily_digests task; no route reads it or takes its identifier",
     **dict.fromkeys(
         ["TraceabilityCriterionLink", "TraceabilitySpecRollup"],
         "The traceability projection: written and read by the projection and attestation "
@@ -1036,6 +1076,9 @@ NO_API_SURFACE: dict[str, str] = {
 
 #: Routes taking a path parameter that the matrix does not sweep, each with why.
 NOT_AN_IDENTIFIER: dict[str, str] = {
+    "PUT /inbox/items/{item_id}/state": "An inbox item id (``approval:<id>``, "
+    "``run:<id>:<n>``, ``review:<id>``) is looked up only among the caller's own "
+    "workspace's waiting items; any other id is 404 and nothing is stored",
     "WS /ws/spec/{spec_id}": "A WebSocket: the spec room resolves the spec in the caller's own "
     "spec root, as the spec routes swept here do",
     "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "

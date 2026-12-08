@@ -232,6 +232,8 @@ class Task(WorkspaceScopedModel):
     skill_profile: Mapped[str | None] = mapped_column(String(128), nullable=True)
     allowed_actions: Mapped[list[str]] = mapped_column(json_type(), default=list, nullable=False)
     restricted_actions: Mapped[list[str]] = mapped_column(json_type(), default=list, nullable=False)
+    #: Globs of the paths the task's change may touch; empty when undeclared (#396).
+    allowed_paths: Mapped[list[str]] = mapped_column(json_type(), default=list, nullable=False)
     requires_approval: Mapped[dict[str, Any]] = mapped_column(
         json_type(), default=dict, nullable=False
     )
@@ -306,6 +308,10 @@ class Incident(WorkspaceScopedModel):
     detected_at: Mapped[datetime | None] = mapped_column(nullable=True)
     acknowledged_at: Mapped[datetime | None] = mapped_column(nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    #: The deployment the incident is attributed to: a change's outcome fails on it (#228).
+    #: Plain UUID, no FK, like ``postmortem_id``: a metadata-built baseline would otherwise
+    #: tie ``incident`` to ``deployment`` before 0013 creates it.
+    deployment_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
 
     project: Mapped[Project] = relationship(back_populates="incidents")
 
