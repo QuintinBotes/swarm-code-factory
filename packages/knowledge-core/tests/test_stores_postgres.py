@@ -26,6 +26,7 @@ from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_db.base import Base
 from scf_db.models import (
     KnowledgeSource,
+    RetrievalChunk,
     RetrievalTermStat,
     RetrievalWorkspaceStat,
     Workspace,
@@ -765,3 +766,25 @@ def test_concurrent_stat_upserts_add_up(pg_session_factory: sessionmaker[Session
     assert df == 2
     assert totals is not None
     assert (totals.chunk_count, totals.total_tokens) == (2, 12)
+
+
+def test_a_nul_chunk_fails_only_its_own_batch_on_postgres(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    # Postgres refuses NUL in a text column (#517): the batch holding it is
+    # reported in errors and every other batch is committed.
+    _, source_id = _seed(pg_session_factory)
+    chunks = [Chunk(content=f"chunk {i} body", path=f"f{i:03}.md") for i in range(300)]
+    chunks[0] = Chunk(content="bad \x00 byte", path="f000.md")
+
+    result = PgVectorStore(pg_session_factory, None).index(str(source_id), chunks)
+
+    with pg_session_factory() as session:
+        paths = set(
+            session.scalars(
+                select(RetrievalChunk.path).where(RetrievalChunk.knowledge_source_id == source_id)
+            )
+        )
+    assert result.errors and "f000.md" in result.errors[0]
+    assert len(paths) == result.indexed > 0
+    assert "f299.md" in paths and "f000.md" not in paths

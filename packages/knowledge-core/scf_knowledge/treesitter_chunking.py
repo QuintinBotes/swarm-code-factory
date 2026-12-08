@@ -29,8 +29,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import threading
 from dataclasses import dataclass, field
-from functools import cache
 from typing import TYPE_CHECKING
 
 from scf_contracts.dtos import Chunk
@@ -148,9 +148,22 @@ def language_for_path(path: str | None) -> str | None:
 # --------------------------------------------------------------------------- #
 
 
-@cache
+#: Parsers of the calling thread: a tree-sitter ``Parser`` refuses a second
+#: concurrent ``parse`` ("the parser is already in use"), and sync handlers run
+#: on a thread pool.
+_thread_parsers = threading.local()
+
+
 def _load_parser(language: str) -> object | None:
-    """Build a cached tree-sitter ``Parser`` for ``language`` (or ``None``).
+    """This thread's cached tree-sitter ``Parser`` for ``language`` (or ``None``)."""
+    parsers: dict[str, object | None] = _thread_parsers.__dict__.setdefault("parsers", {})
+    if language not in parsers:
+        parsers[language] = _new_parser(language)
+    return parsers[language]
+
+
+def _new_parser(language: str) -> object | None:
+    """Build a tree-sitter ``Parser`` for ``language`` (or ``None``).
 
     Returns ``None`` — never raises — when ``tree_sitter`` or the grammar
     package is not installed, so callers fall back to the ``ast`` path.
