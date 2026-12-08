@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+import yaml
 from sqlalchemy.orm import Session
 
 from scf_agent import AgentRunner
@@ -81,11 +82,12 @@ from scf_worker.observability import process_usage_meter
 from scf_worker.observability.cost import MeteredModelClient, RunCostScope
 from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
 from scf_worker.reliability import ScfTask
+from scf_worker.review_rules import default_branch_policy
 from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
-from scf_worker.run_workspace import prepared_workspace
+from scf_worker.run_workspace import prepared_workspace, run_declared_checks
 
 if TYPE_CHECKING:
     from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -748,6 +750,7 @@ def close_out_run(
     """
     if deliver:  # a workflow run (deliver=False) is judged by its own gates
         _escalate_unproven_work(run.objective, result)
+        _check_claimed_criteria(run, result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -795,6 +798,59 @@ def _escalate_unproven_work(objective: AgentObjective, result: AgentRunResult) -
     result.status = RunStatus.ESCALATED
     result.needs_human = True
     result.error = reason
+
+
+def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
+    """Prove the agent's claimed criteria with the declared checks, or say they are only claimed.
+
+    With no workflow run nothing else checks the work, so the criteria the agent
+    reports met are its own claim (#527). The repository's declared checks run on
+    the head commit: when every one passes the claimed criteria are recorded as
+    proven, a failing one escalates the run, and with none declared (or none run)
+    they stay claimed. ``artifacts["criteria"]`` and the summary say which.
+    """
+    claimed = list(result.acceptance_criteria_satisfied)
+    if not claimed:
+        return
+    repo_path = run.objective.context.get("repo_path")
+    head = result.artifacts.get("head_commit")
+    runs = []
+    if result.status == RunStatus.SUCCEEDED and repo_path and head:
+        mirror = Path(str(repo_path))
+        try:
+            policy = default_branch_policy(mirror)
+        except (ValueError, yaml.YAMLError):
+            policy = None  # an unreadable policy declares no command
+        runs = run_declared_checks(
+            mirror, str(head), policy, run_id=run.run_id, workspace_id=run.workspace_id
+        )
+    failed = [r.id for r in runs if not r.passed]
+    proven = claimed if runs and not failed else []
+    result.artifacts["criteria"] = {
+        "proven": proven,
+        "claimed": [c for c in claimed if c not in proven],
+    }
+    if runs:
+        result.artifacts["declared_checks"] = {r.id: r.outcome for r in runs}
+    if proven:
+        checks = ", ".join(r.id for r in runs)
+        note = (
+            f"Acceptance criteria proven by the declared checks ({checks} passed on the head): "
+            f"{', '.join(proven)}."
+        )
+    else:
+        why = (
+            f"declared checks failed: {', '.join(failed)}"
+            if failed
+            else "no declared check ran to prove them"
+        )
+        note = f"Acceptance criteria only claimed by the agent, not proven ({why}): "
+        note += f"{', '.join(claimed)}."
+    result.summary = f"{result.summary}\n\n{note}" if result.summary else note
+    if failed:
+        result.status = RunStatus.ESCALATED
+        result.needs_human = True
+        result.error = f"declared checks failed: {', '.join(failed)}"
 
 
 def failure_result(
