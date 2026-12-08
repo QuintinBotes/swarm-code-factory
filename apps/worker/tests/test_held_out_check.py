@@ -77,7 +77,7 @@ from scf_workflow.temporal.payloads import (
 WS = uuid.UUID("00000000-0000-0000-0000-0000000002e6")
 REPO = "acme/app"
 BRANCH = "scf/run-286286286286"
-POLICY = 'repo_id: app\nwrite_rules:\n  allow: ["*"]\ncommands:\n  tests: "test -f health.py"\n'
+POLICY = 'repo_id: app\ntests_command: "sh"\ncommands:\n  tests: "test -f health.py"\n'
 #: Placed in each scenario's files and command: it must reach no record the builder sees.
 MARKER = "HELD-OUT-MARKER-286-c4f1"
 TITLE = "Health answers ok"
@@ -189,7 +189,12 @@ def _seed(factory: sessionmaker[Session], mirror: Path) -> tuple[uuid.UUID, uuid
                 inputs={"acceptance_criteria": [{"id": "AC-1", "text": "health() is ok"}]},
                 output={
                     "status": "succeeded",
-                    "artifacts": {"branch": BRANCH, "head_commit": head},
+                    "artifacts": {
+                        "branch": BRANCH,
+                        "head_commit": head,
+                        # The check `tests` proves the one criterion (#384).
+                        "criterion_proof": {"AC-1": {"kind": "check", "check": "tests"}},
+                    },
                 },
             )
         )
@@ -283,6 +288,7 @@ async def test_an_approved_scenario_runs_on_a_fresh_checkout_of_the_head_commit(
         "secret_scan": True,
         "dependency_check": True,
         "sast": True,
+        "criterion_proof": True,
         "test_integrity": True,
         "scope": True,
         "independent_review": True,

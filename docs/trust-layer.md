@@ -225,10 +225,26 @@ binds every activity except `forge.resume_agent`:
   there is at least one check run and every one completed as `success`,
   `neutral` or `skipped`; none, a pending one, or any other conclusion is not
   green, and so is CI that cannot be read. The GitHub App needs the **Checks:
-  Read-only** permission for this read. `spec_validated` is the spec engine's
-  rollup for the task's spec (`passing`: every criterion validated against the
-  current spec version), or true for a run with no spec. A
-  caller's `ci_status_green` or `spec_validated` is ignored. The run's
+  Read-only** permission for this read. `spec_validated` comes from the gate's
+  own criterion proof (#384, #392):
+  - **A task with a spec:** each time a run records its proof, the worker
+    rebuilds the spec's traceability rows (`traceability_criterion_link`,
+    `traceability_spec_rollup`), recording the spec version the proof was made
+    against. A criterion is `validated` only by a passing proof at the current
+    spec version, `failed` when its latest proof failed, `stale` when the spec
+    version changed after the proof, and `claimed` when only a test reference
+    links it. `spec_validated` is true only when every criterion of the spec is
+    `validated` by a proof on the run's head commit (reason `spec_rollup`); the
+    reason names the others (`not validated`, `stale`, `proven on another
+    commit`, `waiting for a person`).
+  - **A task with no spec but with acceptance criteria:** the run's own proof on
+    its head commit decides (reason `task_criteria`). Only a task with neither is
+    true with `no_spec`.
+  - **A `person` criterion** counts once a person has approved the run's `pr`
+    gate through the approvals service; until then the reason names it.
+  - **A store error** leaves `spec_validated` false (`spec_unreadable: <error>`).
+
+  A caller's `ci_status_green` or `spec_validated` is ignored. The run's
   `merge_guard` context records the head commit, the reason (`ci_green`,
   `ci_no_check_runs`, `ci_pending: <names>`, `ci_failed: <names>`,
   `ci_unreadable: <why>`) and where `spec_validated` came from. A refused
@@ -476,6 +492,56 @@ the builder's objective.
   - **The attestation:** the pull request's verification summary records
     `held_out` as the verdict and the counts `defined`, `passed` and `failed`,
     never a scenario id or title.
+
+### Criterion proof (#384)
+
+A task's acceptance criteria are proven by the gate itself, not claimed by the
+builder. In `forge.run_checks`, once the declared checks and the diff gates pass
+and before the independent review, each criterion is proven on the change. The
+result is one more check, `criterion_proof`, so a failure takes the existing
+`checks_failed` route.
+
+- **The test command:** the default branch's `.forge/policy.yaml` declares
+  `tests_command`. The gate appends one test path or node id to it as a single,
+  shell-quoted argument. A test id that is absolute, contains `..` or starts with
+  `-` is refused (`invalid_test_id`).
+- **The map:** the builder passes `criterion_proof` to `finish`, mapping each
+  criterion id to `{"kind", "tests"}` (and `"check"` for kind `check`). The kinds:
+  - `change` (the default): each test must fail on the code before the change and
+    pass on the change;
+  - `keep`: each test must pass on both;
+  - `check`: proven when the named declared policy command passed on the head in
+    the same run;
+  - `person`: neither run nor proven; listed as waiting for a person.
+
+  An unknown criterion id or a malformed entry invalidates the whole map
+  (`invalid_map`). A criterion the map leaves out is `not_mapped`. A mapped test
+  whose file is not in the head commit is `test_not_in_head: <file>`.
+- **The two trees:** each `change` and `keep` test runs alone, in the sandbox the
+  declared checks get, with no network. Before: a fresh worktree of the merge base
+  with the head's test files laid over it (the files the head adds or changes
+  matching `tests/**`, `**/test_*.py`, `**/*_test.*`, `**/*.test.*` or
+  `**/*.spec.*`, overlaid as held-out scenario files are). After: a fresh worktree
+  of the head commit. Only the exit status is read. Any other outcome leaves the
+  criterion unproven with its reason: `passed_before`, `failed_before` (a `keep`
+  test), `failed_after` or `could_not_run` (a timeout, an exit of `126` or `127`,
+  a sandbox or overlay failure, more than 10 tests, or the time budget
+  `FORGE_CRITERION_PROOF_BUDGET_SECONDS`, 900 s by default, ran out).
+- **Pauses:** a task with criteria on a repository whose default branch declares
+  no `tests_command` pauses for a person with `no_tests_command`; the builder is
+  not retried. When the map would run a `change` or `keep` test, a change to a
+  test hook, as the held-out guard defines it, pauses with
+  `could_not_verify: <files>`. A task with no criteria runs no proof.
+- **What the builder learns:** its next attempt gets the failing check's output:
+  each unproven criterion id with its reason.
+- **Where the results go:** each check attempt records `criteria`: per criterion
+  its `id`, `kind`, `tests`, `before` and `after` exit statuses, `verdict`
+  (`proven`, `unproven` or `waiting_for_person`) and `reason`. The attestation's
+  verification summary records `criteria`: the proven, unproven and
+  person-waiting counts and their criterion ids.
+- **Limits:** the builder chooses the map; a test that fails for the wrong reason
+  is #399's to catch. As for the checks, only the container tiers enforce the
+  no-network sandbox (#184).
 
 ---
 
