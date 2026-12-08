@@ -515,7 +515,11 @@ def spec_plan(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
 
 @router.post("/specs/{spec_id}/approve", response_model=SpecManifest, dependencies=[WriteGate])
 def approve_spec(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
-    """Approve a spec (the human gate); moves it to ``approved``."""
+    """Approve a spec (the human gate); moves it to ``approved``.
+
+    409 naming what is missing when the spec has no repositories or no
+    acceptance criteria: its tasks would have nothing to run against or verify.
+    """
     with _spec_errors():
         return engine.approve_spec(spec_id)
 

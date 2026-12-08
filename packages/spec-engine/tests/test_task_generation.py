@@ -13,7 +13,7 @@ import uuid
 
 import pytest
 
-from scf_contracts import Requirement, TaskStatus
+from scf_contracts import AcceptanceCriterion, Requirement, TaskStatus
 from scf_spec import FileSpecEngine, spec_id_for_key
 
 
@@ -28,6 +28,10 @@ def _approved(engine: FileSpecEngine, epic_id: uuid.UUID, **kw):
         "Dedupe onboarding records",
         [Requirement(id="R1", text="Reject a duplicate submission at the API boundary.")],
     )
+    manifest.repos = ["acme/api"]
+    manifest.acceptance_criteria = [
+        AcceptanceCriterion(id="A1", req_refs=["R1"], text="A repeat is refused.")
+    ]
     for key, value in kw.items():
         setattr(manifest, key, value)
     engine.write_manifest(manifest)
@@ -85,6 +89,9 @@ def test_a_paragraph_requirement_yields_a_one_line_title(engine: FileSpecEngine)
     manifest = engine.spec_create(
         uuid.uuid4(), "Gate endpoints", [Requirement(id="R1", text=long_text)]
     )
+    manifest.repos = ["acme/api"]
+    manifest.acceptance_criteria = [AcceptanceCriterion(id="A1", req_refs=["R1"], text="Gated.")]
+    engine.write_manifest(manifest)
     spec_id = spec_id_for_key(manifest.id)
     engine.approve_spec(spec_id)
 

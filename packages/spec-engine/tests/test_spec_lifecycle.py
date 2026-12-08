@@ -13,6 +13,7 @@ import uuid
 import pytest
 
 from scf_contracts import (
+    AcceptanceCriterion,
     CheckResult,
     Constitution,
     Constraint,
@@ -36,6 +37,17 @@ def _requirements() -> list[Requirement]:
         Requirement(id="R1", text="Add customer search endpoint with pagination"),
         Requirement(id="R2", text="Endpoint must support bearer token authentication"),
     ]
+
+
+def _approvable_spec(engine: FileSpecEngine) -> uuid.UUID:
+    """Create a spec with the repositories and criteria the approval gate requires."""
+    manifest = engine.spec_create(uuid.uuid4(), "Customer endpoint", _requirements())
+    manifest.repos = ["acme/api"]
+    manifest.acceptance_criteria = [
+        AcceptanceCriterion(id="A1", req_refs=["R1"], text="Search pages with a cursor.")
+    ]
+    engine.write_manifest(manifest)
+    return spec_id_for_key(manifest.id)
 
 
 # --------------------------------------------------------------------------- #
@@ -140,9 +152,27 @@ def test_ensure_implementable_blocks_unapproved_spec(engine) -> None:
         engine.ensure_implementable(spec_id)
 
 
+@pytest.mark.parametrize(
+    ("field", "named"),
+    [("repos", "repositories"), ("acceptance_criteria", "acceptance criteria")],
+)
+def test_approve_refuses_a_spec_missing_repos_or_criteria(engine, field, named) -> None:
+    spec_id = _approvable_spec(engine)
+    manifest = engine.read_manifest(spec_id)
+    setattr(manifest, field, [])
+    engine.write_manifest(manifest)
+
+    with pytest.raises(SpecGateError, match=named) as exc:
+        engine.approve_spec(spec_id)
+
+    assert ("repositories" in str(exc.value)) is (field == "repos")
+    assert engine.read_manifest(spec_id).status is SpecStatus.DRAFT
+    with pytest.raises(SpecGateError):
+        engine.spec_tasks(spec_id)
+
+
 def test_approve_then_tasks_succeeds(engine) -> None:
-    manifest = engine.spec_create(uuid.uuid4(), "Customer endpoint", _requirements())
-    spec_id = spec_id_for_key(manifest.id)
+    spec_id = _approvable_spec(engine)
     engine.spec_clarify(spec_id)
     engine.spec_plan(spec_id)
 
@@ -157,8 +187,7 @@ def test_approve_then_tasks_succeeds(engine) -> None:
 
 
 def test_spec_tasks_writes_tasks_artifacts(engine) -> None:
-    manifest = engine.spec_create(uuid.uuid4(), "Customer endpoint", _requirements())
-    spec_id = spec_id_for_key(manifest.id)
+    spec_id = _approvable_spec(engine)
     engine.approve_spec(spec_id)
     engine.spec_tasks(spec_id)
 
@@ -217,8 +246,7 @@ def test_reject_without_note_stores_none(engine) -> None:
 
 
 def test_reject_already_approved_spec_raises_gate_error(engine) -> None:
-    manifest = engine.spec_create(uuid.uuid4(), "Customer endpoint", _requirements())
-    spec_id = spec_id_for_key(manifest.id)
+    spec_id = _approvable_spec(engine)
     engine.approve_spec(spec_id)
 
     with pytest.raises(SpecGateError):
@@ -228,8 +256,7 @@ def test_reject_already_approved_spec_raises_gate_error(engine) -> None:
 
 
 def test_request_changes_on_approved_spec_raises_gate_error(engine) -> None:
-    manifest = engine.spec_create(uuid.uuid4(), "Customer endpoint", _requirements())
-    spec_id = spec_id_for_key(manifest.id)
+    spec_id = _approvable_spec(engine)
     engine.approve_spec(spec_id)
 
     with pytest.raises(SpecGateError):
@@ -268,8 +295,7 @@ def test_changes_requested_spec_is_not_implementable(engine) -> None:
 
 
 def test_approve_after_review_decision_clears_the_note(engine) -> None:
-    manifest = engine.spec_create(uuid.uuid4(), "Customer endpoint", _requirements())
-    spec_id = spec_id_for_key(manifest.id)
+    spec_id = _approvable_spec(engine)
     engine.request_changes(spec_id, "add auth first")
 
     approved = engine.approve_spec(spec_id)
@@ -367,8 +393,7 @@ def test_latest_validation_none_before_validate_runs(engine) -> None:
 
 
 def test_latest_validation_reflects_recorded_verification(engine) -> None:
-    manifest = engine.spec_create(uuid.uuid4(), "Customer endpoint", _requirements())
-    spec_id = spec_id_for_key(manifest.id)
+    spec_id = _approvable_spec(engine)
     engine.spec_clarify(spec_id)
     engine.spec_plan(spec_id)
     engine.approve_spec(spec_id)
@@ -393,8 +418,7 @@ def test_latest_validation_reflects_recorded_verification(engine) -> None:
 
 
 def test_latest_validation_is_non_mutating(engine) -> None:
-    manifest = engine.spec_create(uuid.uuid4(), "Customer endpoint", _requirements())
-    spec_id = spec_id_for_key(manifest.id)
+    spec_id = _approvable_spec(engine)
     engine.spec_clarify(spec_id)
     engine.spec_plan(spec_id)
     engine.approve_spec(spec_id)

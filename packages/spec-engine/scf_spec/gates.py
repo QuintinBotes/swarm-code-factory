@@ -58,9 +58,32 @@ def check_review_gate(manifest: SpecManifest) -> SpecManifest:
     return manifest
 
 
+def check_approval_gate(manifest: SpecManifest) -> SpecManifest:
+    """Return ``manifest`` if it names what a run needs; else raise ``SpecGateError``.
+
+    A spec with no repositories yields tasks with ``repo_targets: []`` that no
+    run can act on, and one with no acceptance criteria has nothing to verify
+    against, so the human gate refuses both and names what is missing.
+    """
+    missing = [
+        label
+        for label, present in (
+            ("repositories (`repos`)", manifest.repos),
+            ("acceptance criteria (`acceptance_criteria`)", manifest.acceptance_criteria),
+        )
+        if not present
+    ]
+    if missing:
+        raise SpecGateError(
+            f"spec {manifest.id!r} cannot be approved: it has no {' and no '.join(missing)}"
+        )
+    return manifest
+
+
 __all__ = [
     "IMPLEMENTABLE_STATUSES",
     "REVIEWABLE_STATUSES",
+    "check_approval_gate",
     "check_implementation_gate",
     "check_review_gate",
 ]
