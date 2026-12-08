@@ -541,6 +541,9 @@ class DiffGateRules(_Model):
     recorded as allowed. Each is one file path relative to the repository root,
     matched exactly: a wildcard, or a path ending in ``/``, is refused when the policy
     loads, and a directory's name matches no file under it.
+
+    ``test_integrity`` is what a change that deletes, skips or loosens tests does (#390):
+    ``hold`` pauses the run for a person; ``report`` records the findings and goes on.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -550,6 +553,7 @@ class DiffGateRules(_Model):
     secret_allowed_files: list[str] = Field(default_factory=list)
     sast_analyzer: Literal["bandit"] = "bandit"
     sast_severity: Literal["low", "medium", "high"] = "high"
+    test_integrity: Literal["hold", "report"] = "hold"
 
     @field_validator("secret_allowed_files")
     @classmethod
@@ -658,6 +662,23 @@ class ConditionalRule(_Model):
     enabled: bool = True
 
 
+class E2ECheck(_Model):
+    """The ``e2e`` block: a declared end-to-end check (#404).
+
+    ``command`` starts the application, waits for it, drives its journeys and exits
+    with their result; SCF does not learn how to start an app. It runs when the change
+    touches a path matching one of ``paths`` (globs from the repository root, ``**``
+    for any depth), on a fresh worktree of the head with only loopback network, for at
+    most ``timeout_seconds``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1)
+    paths: list[str] = Field(min_length=1)
+    timeout_seconds: int = Field(default=1800, gt=0)
+
+
 class Policy(_Model):
     """Parsed ``.forge/policy.yaml`` (spec: policy.yaml Schema).
 
@@ -685,6 +706,8 @@ class Policy(_Model):
     rules: list[ConditionalRule] = Field(default_factory=list)
     #: Spec A: absent means nothing is classified and behaviour is unchanged.
     risk_rules: RiskRules | None = None
+    #: #404: absent means no end-to-end check is declared (``e2e: none_declared``).
+    e2e: E2ECheck | None = None
 
     @model_validator(mode="after")
     def _validate_rules(self) -> Policy:
@@ -1325,6 +1348,7 @@ __all__ = [
     "Decision",
     "DeployRules",
     "DiffGateRules",
+    "E2ECheck",
     "EpicDTO",
     "EscalationPolicy",
     "ExternalTask",

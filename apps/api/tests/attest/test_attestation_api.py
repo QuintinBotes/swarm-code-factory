@@ -98,13 +98,15 @@ def factory() -> Iterator[sessionmaker[Session]]:
 def _seed_run(factory: sessionmaker[Session], *, workspace_id: uuid.UUID = WS) -> uuid.UUID:
     """Seed workspace -> project -> task -> workflow_run + agent_run; return run id."""
     with factory() as s:
-        project = Project(workspace_id=workspace_id, name="Core", key=f"C{uuid.uuid4().hex[:4]}")
+        project = Project(
+            workspace_id=workspace_id, name="Core", key=f"C{uuid.uuid4().hex}"
+        )  # unique per call: tests seed many
         s.add(project)
         s.flush()
         task = Task(
             workspace_id=workspace_id,
             project_id=project.id,
-            key=f"TASK-{uuid.uuid4().hex[:6]}",
+            key=f"TASK-{uuid.uuid4().hex}",
             title="attested changeset task",
         )
         s.add(task)
@@ -321,6 +323,32 @@ def test_a_stage_that_did_not_pass_is_never_attested_as_a_pass(
     assert verification["checks_verdict"] == checks_verdict
     assert verification["reviewer"]["verdict"] == reviewer
     assert verification["red_team"]["verdict"] == "not_run"
+    assert verification["test_integrity"]["verdict"] == "not_run"
+
+
+def test_the_attestation_counts_each_kind_of_weakened_test(factory, signer) -> None:
+    """#390 criterion 5: the verification summary records the test_integrity findings
+    of each kind, as the check attempt recorded them."""
+    counts = {"deleted_test_file": 1, "removed_test": 2, "skip_marker": 3, "test_hook": 0}
+    run_id = _seed_run(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        attempt = {
+            "attempt": 0,
+            "head_commit": "a1" * 20,
+            "checks": [{"id": "test_integrity", "passed": False}],
+            "test_integrity": {"verdict": "held", **counts},
+        }
+        run.context = {**run.context, "checks": [attempt]}
+        s.commit()
+        row = AttestationService(s, signer=signer).attest_pull_request(
+            run_id, repository="acme/app", head_commit="a1" * 20
+        )
+        s.commit()
+        verification = decode_statement(row.envelope["payload"]).predicate["verification"]
+
+    assert verification["test_integrity"] == {"verdict": "held", **counts}
 
 
 def test_the_attested_run_is_the_builder_not_the_verifier(factory, signer) -> None:
@@ -718,3 +746,177 @@ def test_the_envelope_of_an_unknown_or_foreign_attestation_is_404(factory, signe
     unknown = _client(factory, _principal()).get(f"/attestations/{uuid.uuid4()}/envelope")
 
     assert (foreign.status_code, unknown.status_code) == (404, 404)
+
+
+# --------------------------------------------------------------------------- #
+# #394: the source of every check result, and CI once it is read             #
+# --------------------------------------------------------------------------- #
+
+
+def _set_context(factory: sessionmaker[Session], run_id: uuid.UUID, **context: Any) -> None:
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        run.context = {**run.context, **context}
+        s.commit()
+
+
+def _attest(
+    factory: sessionmaker[Session], signer: DsseSigner, run_id: uuid.UUID, phase: str = "pr"
+) -> uuid.UUID:
+    with factory() as s:
+        row = AttestationService(s, signer=signer).attest_pull_request(
+            run_id,
+            repository="acme/app",
+            head_commit=HEAD,
+            phase=phase,  # type: ignore[arg-type]
+        )
+        s.commit()
+        return row.id
+
+
+def _verification(factory: sessionmaker[Session], attestation_id: uuid.UUID) -> dict[str, Any]:
+    return dict(_statement_of(factory, attestation_id).predicate["verification"])
+
+
+#: The merge guard's record of a read where ``lint`` failed (``scf_worker.temporal_services``).
+GUARD = {
+    "head_commit": HEAD,
+    "ci_status_green": False,
+    "ci_reason": "ci_failed: lint",
+    "ci_checks": [
+        {"name": "tests", "conclusion": "success", "outcome": "passed"},
+        {"name": "lint", "conclusion": "failure", "outcome": "failed"},
+    ],
+    "spec_validated": True,
+}
+
+
+def test_an_agent_reported_check_never_counts_toward_the_verdict(factory, signer) -> None:
+    """#394 criterion 1: each entry names its source; the builder's report is not evidence."""
+    run_id = _seed_run(factory)
+    gate = {"id": "tests", "passed": True, "source": "gate", "command_sha256": "ab" * 32}
+    claim = {"id": "e2e", "passed": True, "source": "agent"}
+    _set_context(factory, run_id, checks=[{"attempt": 0, "head_commit": HEAD, "checks": [claim]}])
+
+    only_claimed = _verification(factory, _attest(factory, signer, run_id))
+
+    assert only_claimed["checks_verdict"] == "failed", "a report alone passes nothing"
+    assert [(c["id"], c["source"]) for c in only_claimed["checks"]] == [("e2e", "agent")]
+
+    failed_claim = {**claim, "passed": False}
+    later = {"attempt": 1, "head_commit": HEAD, "checks": [gate, failed_claim]}
+    _set_context(factory, run_id, checks=[later])
+    with factory() as s:  # a fresh statement for the new attempt
+        row = AttestationService(s, signer=signer).attest_changeset(run_id, head=("acme/app", HEAD))
+        s.commit()
+    verification = _verification(factory, row.id)
+    assert verification["checks_verdict"] == "passed", "nor fails anything"
+    tests = next(c for c in verification["checks"] if c["id"] == "tests")
+    assert (tests["source"], tests["command_sha256"], tests["commit"]) == ("gate", "ab" * 32, HEAD)
+
+
+def test_checks_recorded_before_394_are_named_by_who_ran_them(factory, signer) -> None:
+    """A run checked before the worker recorded sources: SCF ran or a model judged them."""
+    run_id = _seed_run(factory)
+    old = [{"id": "tests", "passed": True}, {"id": "red_team", "passed": True}]
+    _set_context(factory, run_id, checks=[{"attempt": 0, "head_commit": HEAD, "checks": old}])
+
+    checks = _verification(factory, _attest(factory, signer, run_id))["checks"]
+
+    assert [(c["id"], c["source"]) for c in checks] == [("tests", "gate"), ("red_team", "model")]
+
+
+def test_the_pull_request_attestation_records_ci_as_pending(factory, signer) -> None:
+    """#394 criterion 3: signed before CI is read, so CI is pending, never not_run. A read
+    of another commit is not this commit's CI."""
+    run_id = _seed_run(factory)
+    _set_context(factory, run_id, merge_guard={**GUARD, "head_commit": "ff" * 20})
+
+    verification = _verification(factory, _attest(factory, signer, run_id))
+
+    assert (verification["phase"], verification["ci"]) == ("pr", "pending")
+    assert verification["spec_validated"] is None
+    assert not [c for c in verification["checks"] if c["source"] == "ci"]
+
+
+def test_ci_is_signed_again_once_the_merge_guard_read_it(factory, signer) -> None:
+    """#394 criterion 4: a second attestation for the same head commit records the check
+    runs, the CI verdict and spec_validated; both read through the attestation route."""
+    run_id = _seed_run(factory)
+    opened = _attest(factory, signer, run_id)
+    _set_context(factory, run_id, merge_guard=GUARD)
+
+    merged = _attest(factory, signer, run_id, phase="merge")
+
+    assert _attest(factory, signer, run_id, phase="merge") == merged, "a retry signs nothing"
+    assert _attest(factory, signer, run_id) == opened
+    assert merged != opened
+    verification = _verification(factory, merged)
+    assert (verification["phase"], verification["ci"]) == ("merge", "failed")
+    assert verification["spec_validated"] is True
+    assert [
+        (c["id"], c["source"], c["conclusion"], c["outcome"], c["commit"])
+        for c in verification["checks"]
+    ] == [
+        ("tests", "ci", "success", "passed", HEAD),
+        ("lint", "ci", "failure", "failed", HEAD),
+    ]
+    # CI read again, now green: that read is signed too.
+    green_read = {**GUARD, "ci_status_green": True, "ci_reason": "ci_green"}
+    _set_context(factory, run_id, merge_guard=green_read)
+    green = _attest(factory, signer, run_id, phase="merge")
+    assert green != merged and _verification(factory, green)["ci"] == "passed"
+    resp = _client(factory, _principal()).get(
+        "/attestations", params={"workflow_run_id": str(run_id)}
+    )
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["items"]
+    assert {i["id"] for i in items} == {str(opened), str(merged), str(green)}
+    assert all(i["verified"] for i in items)
+
+
+def test_scf_verify_checks_both_and_reports_a_missing_ci_attestation(
+    factory, signer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#394 criterion 5: every attestation of the run is verified; a head commit with no
+    attestation of its CI is reported."""
+    run_id = _seed_run(factory)
+    opened = _attest(factory, signer, run_id)
+    monkeypatch.setattr(cli_verify, "_session_factory", lambda _url: factory)
+    argv = ["--run", str(run_id), "--public-key", signer.public_key_b64]
+
+    assert cli_verify.main(argv) == 0
+    out = capsys.readouterr().out
+    assert f"attestation: {opened}" in out
+    assert f"missing: no attestation of CI for head commit {HEAD}" in out
+
+    _set_context(factory, run_id, merge_guard=GUARD)
+    merged = _attest(factory, signer, run_id, phase="merge")
+    assert cli_verify.main(argv) == 0
+    out = capsys.readouterr().out
+    assert f"attestation: {opened}" in out and f"attestation: {merged}" in out
+    assert out.count("VERIFIED") == 2 and "missing" not in out
+
+
+def test_a_builders_claims_are_never_gate_or_ci_results(factory, signer) -> None:
+    """#394 criterion 6: the builder says every check passed; the gate ran none."""
+    run_id = _seed_run(factory)
+    _record_change(factory, run_id, head=HEAD)
+    claims = [{"id": "tests", "passed": True, "source": "gate"}]
+    with factory() as s:
+        agent = s.query(AgentRun).filter(AgentRun.workflow_run_id == run_id).one()
+        agent.output = {
+            **(agent.output or {}),
+            "summary": "All checks pass: tests, lint and CI are green.",
+            "acceptance_criteria_satisfied": ["AC-1"],
+            "checks": claims,
+            "artifacts": {**agent.output["artifacts"], "checks": claims, "ci_status": "passed"},
+        }
+        s.commit()
+    _set_context(factory, run_id, ci_status="passed")  # the key nothing writes
+
+    verification = _verification(factory, _attest(factory, signer, run_id))
+
+    assert not [c for c in verification["checks"] if c["source"] in ("gate", "ci")]
+    assert (verification["checks_verdict"], verification["ci"]) == ("not_run", "pending")

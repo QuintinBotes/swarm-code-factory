@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import os
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from functools import lru_cache
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import ValidationError
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -54,6 +54,14 @@ from scf_api.services.agent_dispatch import (
 from scf_api.services.fork_service import (
     PromptOverrideModelClient,
     fork_recording,
+)
+from scf_api.services.pull_request_status import (
+    ClientFactory,
+    PullRequestStatus,
+    PullRequestUnavailable,
+    StatusCache,
+    run_pull_request_status,
+    workspace_github_client,
 )
 from scf_api.services.replay_service import replay_recording
 from scf_api.services.workflow_engine import resolve_backend
@@ -248,7 +256,9 @@ def get_agent_store(session: SessionDep) -> AgentRunStore:
 def _celery_app() -> Any:
     from celery import Celery
 
-    url = os.environ.get("FORGE_REDIS_URL", "redis://localhost:6379/0")
+    from scf_api.settings import redis_url_from_env
+
+    url = redis_url_from_env()
     return Celery("forge-api-enqueue", broker=url, backend=url)
 
 
@@ -401,9 +411,7 @@ def get_tracker_adapter_factory() -> Callable[[Any], Any]:
     def _factory(connection: Any) -> Any:
         from scf_api.routers.pm import get_pm_service
 
-        return get_pm_service().get_adapter_for_project(
-            connection.workspace_id, connection.project_id, connection.provider.value
-        )
+        return get_pm_service().adapter_for(connection)
 
     return _factory
 
@@ -526,6 +534,50 @@ def run(
         ) from exc
 
 
+class AgentRunSummary(BaseModel):
+    """One row of ``GET /agent/runs``."""
+
+    id: uuid.UUID
+    status: str
+    #: ``provider:key`` of the tracker issue the run was started from, if any.
+    tracker_ref: str | None = None
+    created_at: datetime
+    finished_at: datetime | None = None
+
+
+def _tracker_ref(inputs: dict | None) -> str | None:
+    tracker = ((inputs or {}).get("context") or {}).get("tracker")
+    ref = tracker.get("ref") if isinstance(tracker, dict) else None
+    return ref if isinstance(ref, str) else None
+
+
+@router.get("/runs", response_model=list[AgentRunSummary])
+def list_runs(
+    session: SessionDep,
+    principal: ReaderDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[AgentRunSummary]:
+    """The caller's workspace runs, newest first (#222)."""
+    rows = session.scalars(
+        select(AgentRun)
+        .where(AgentRun.workspace_id == principal.workspace_id)
+        .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return [
+        AgentRunSummary(
+            id=row.id,
+            status=row.status.value,
+            tracker_ref=_tracker_ref(row.inputs),
+            created_at=row.created_at,
+            finished_at=row.completed_at,
+        )
+        for row in rows
+    ]
+
+
 @router.get("/runs/{run_id}", response_model=AgentRunResult)
 def get_run(store: StoreDep, principal: ReaderDep, run_id: uuid.UUID) -> AgentRunResult:
     """Fetch a recorded agent run result with its steps (own workspace only)."""
@@ -533,6 +585,55 @@ def get_run(store: StoreDep, principal: ReaderDep, run_id: uuid.UUID) -> AgentRu
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no agent run {run_id}")
     return result
+
+
+_STATUS_CACHE = StatusCache()
+
+
+def get_pull_request_client_factory() -> ClientFactory:
+    """How a status read reaches GitHub (override in tests)."""
+    return workspace_github_client
+
+
+def get_pull_request_status_cache() -> StatusCache:
+    return _STATUS_CACHE
+
+
+@router.get("/runs/{run_id}/pull-request", response_model=PullRequestStatus)
+def get_run_pull_request(
+    session: SessionDep,
+    principal: ReaderDep,
+    run_id: uuid.UUID,
+    client_for: Annotated[ClientFactory, Depends(get_pull_request_client_factory)],
+    cache: Annotated[StatusCache, Depends(get_pull_request_status_cache)],
+) -> PullRequestStatus:
+    """The run's pull request: state, checks, reviews and what blocks its merge (#388)."""
+    run = session.scalar(
+        select(AgentRun).where(
+            AgentRun.id == run_id, AgentRun.workspace_id == principal.workspace_id
+        )
+    )
+    try:
+        found = (
+            run_pull_request_status(
+                session,
+                run,
+                client_for=client_for,
+                cache=cache,
+                ttl=get_settings().pull_request_status_ttl_seconds,
+            )
+            if run is not None
+            else None
+        )
+    except PullRequestUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="github_unavailable"
+        ) from exc
+    if found is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"no pull request for run {run_id}"
+        )
+    return found
 
 
 @router.post("/runs/{run_id}/replay", response_model=ReplayRunResponse)

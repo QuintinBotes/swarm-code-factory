@@ -1,7 +1,7 @@
 """External PM-adapter router (F18), mounted at ``/integrations/pm``.
 
-Connection management (admin), health probe, link listing (members), and the two
-signature/secret-verified webhook intake routes (no bearer). All queries are
+Connection management (admin), health probe, link listing (members), and the
+signature/secret-verified webhook intake route, one path per provider (no bearer). All queries are
 workspace-scoped (cross-workspace ids -> 404, no existence leak).
 
 An accepted webhook now completes the inbound loop: the service persists the
@@ -31,14 +31,16 @@ from scf_api.schemas.pm import (
     PMConnectionPatch,
     PMConnectionResponse,
     PMDispatchConfig,
+    PMDispatchState,
     PMLinkResponse,
+    PMQueueEntryResponse,
 )
 from scf_api.services.pm_service import (
     PMConflictExists,
     PMConnectionNotFound,
     PMConnectionService,
 )
-from scf_contracts.pm import PMConnectionConfig
+from scf_contracts.pm import PMConnectionConfig, PMProvider
 from scf_db.models.enums import PMSyncState
 from scf_db.models.pm import PMConnection
 
@@ -47,6 +49,7 @@ router = APIRouter(prefix="/integrations/pm", tags=["integrations", "pm"])
 AdminDep = Annotated[Principal, Depends(require_permission(Permission.MANAGE_SECRETS))]
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
 ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
+WorkspaceAdminDep = Annotated[Principal, Depends(require_permission(Permission.ADMIN))]
 
 
 @lru_cache(maxsize=1)
@@ -99,10 +102,17 @@ def create_connection(
         conn = service.create(principal.workspace_id, config)
     except PMConflictExists as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except PMConnectionNotFound as exc:
+        raise HTTPException(status_code=404, detail="project not found") from exc
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"invalid dispatch config: {exc.errors()[0]['msg']}",
+        ) from exc
+    except ValueError as exc:  # allowed senders not in the provider's user id format
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"invalid dispatch config: {exc}",
         ) from exc
     return _to_response(service, conn)
 
@@ -146,6 +156,11 @@ def patch_connection(
         )
     except PMConnectionNotFound as exc:
         raise HTTPException(status_code=404, detail="connection not found") from exc
+    except ValueError as exc:  # allowed senders not in the provider's user id format
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"invalid dispatch config: {exc}",
+        ) from exc
     return _to_response(service, conn)
 
 
@@ -185,49 +200,86 @@ def list_links(
     return [PMLinkResponse.model_validate(link) for link in links]
 
 
+@router.get("/connections/{connection_id}/queue", response_model=list[PMQueueEntryResponse])
+def list_queue(
+    connection_id: uuid.UUID, principal: ReaderDep, service: PMServiceDep
+) -> list[PMQueueEntryResponse]:
+    """Labelled issues waiting for a dispatch slot, in pick order, with why each waits."""
+    try:
+        entries = service.list_queue(principal.workspace_id, connection_id)
+    except PMConnectionNotFound as exc:
+        raise HTTPException(status_code=404, detail="connection not found") from exc
+    return [PMQueueEntryResponse.model_validate(entry) for entry in entries]
+
+
+# --------------------------------------------------------------------------- #
+# dispatch pause (#393)                                                        #
+# --------------------------------------------------------------------------- #
+
+
+def _dispatch_state(service: PMConnectionService, workspace_id: uuid.UUID) -> PMDispatchState:
+    pause = service.dispatch_pause(workspace_id)
+    if pause is None:
+        return PMDispatchState(paused=False)
+    return PMDispatchState(
+        paused=True,
+        reason=pause.reason,
+        paused_by=pause.paused_by,
+        paused_at=pause.paused_at,
+        run_id=pause.run_id,
+    )
+
+
+@router.get("/dispatch", response_model=PMDispatchState)
+def get_dispatch_state(principal: ReaderDep, service: PMServiceDep) -> PMDispatchState:
+    """Whether issue dispatch is paused for the workspace, and why."""
+    return _dispatch_state(service, principal.workspace_id)
+
+
+@router.post("/dispatch/resume", response_model=PMDispatchState)
+def resume_dispatch(principal: WorkspaceAdminDep, service: PMServiceDep) -> PMDispatchState:
+    """Resume issue dispatch; the worker then starts queued issues up to each cap."""
+    service.resume_dispatch(principal.workspace_id, actor=f"user:{principal.user_id}")
+    return _dispatch_state(service, principal.workspace_id)
+
+
 # --------------------------------------------------------------------------- #
 # webhook intake (no bearer; verified by signature/secret)                     #
 # --------------------------------------------------------------------------- #
 
 
-# Headers that carry a webhook's authenticity proof. An inbound request lacking
-# all of them is rejected up-front (cheap, no DB) as unsigned — both correct
+# The header that carries each provider's webhook authenticity proof. A delivery
+# lacking it is rejected up-front (cheap, no DB) as unsigned: both correct
 # security behaviour and what keeps a bare/unsigned probe from reaching storage.
-_SIGNATURE_HEADERS = ("linear-signature", "x-forge-pm-secret", "x-hub-signature-256")
+# ``generic`` is absent: its signature scheme lives in a per-connection config.
+_SIGNATURE_HEADERS: dict[PMProvider, str] = {
+    PMProvider.jira: "x-forge-pm-secret",
+    PMProvider.linear: "linear-signature",
+    PMProvider.asana: "x-hook-signature",
+    PMProvider.monday: "x-forge-pm-secret",
+    PMProvider.github_projects: "x-hub-signature-256",
+    PMProvider.github_issues: "x-hub-signature-256",
+    PMProvider.clickup: "x-signature",
+    PMProvider.trello: "x-trello-webhook",
+    PMProvider.gitlab: "x-gitlab-token",
+}
 
 
-async def _intake(
-    connection_id: uuid.UUID, request: Request, service: PMConnectionService
+@router.post("/webhooks/{provider}/{connection_id}")
+async def webhook(
+    provider: PMProvider, connection_id: uuid.UUID, request: Request, service: PMServiceDep
 ) -> Response:
-    headers = {k.lower(): v for k, v in request.headers.items()}
-    if not any(headers.get(h) for h in _SIGNATURE_HEADERS):
+    header = _SIGNATURE_HEADERS.get(provider)
+    if header is None:
+        raise HTTPException(status_code=404, detail="no webhook intake for this provider")
+    if not request.headers.get(header):
         raise HTTPException(status_code=401, detail="missing webhook signature")
     connection = service.get_connection_any_workspace(connection_id)
-    if connection is None:
+    if connection is None or connection.provider.value != provider.value:
         raise HTTPException(status_code=404, detail="connection not found")
     body = await request.body()
+    headers = {k.lower(): v for k, v in request.headers.items()}
     code, _event = service.receive_webhook(connection, body, headers)
     if code == 401:
         raise HTTPException(status_code=401, detail="invalid signature")
     return Response(status_code=202)
-
-
-@router.post("/webhooks/jira/{connection_id}")
-async def jira_webhook(
-    connection_id: uuid.UUID, request: Request, service: PMServiceDep
-) -> Response:
-    return await _intake(connection_id, request, service)
-
-
-@router.post("/webhooks/linear/{connection_id}")
-async def linear_webhook(
-    connection_id: uuid.UUID, request: Request, service: PMServiceDep
-) -> Response:
-    return await _intake(connection_id, request, service)
-
-
-@router.post("/webhooks/github_issues/{connection_id}")
-async def github_issues_webhook(
-    connection_id: uuid.UUID, request: Request, service: PMServiceDep
-) -> Response:
-    return await _intake(connection_id, request, service)

@@ -35,6 +35,7 @@ from scf_db.risk_repository import DbRiskReader
 from scf_worker.approval_activity import expire_open_gates
 from scf_worker.dispatch import workspace_mirrors
 from scf_worker.held_out_drafting import draft_scenarios_service
+from scf_worker.run_lessons import queue_run_lessons
 from scf_worker.run_workspace import remove_run_worktrees
 from scf_worker.tasks.pm_dispatch import post_workflow_writeback
 from scf_worker.temporal_services import (
@@ -43,6 +44,8 @@ from scf_worker.temporal_services import (
     guard_inputs_service,
     notify_service,
     open_pr_service,
+    open_station_gate_service,
+    read_station_gate_service,
     red_team_service,
     run_checks_service,
 )
@@ -92,6 +95,8 @@ class SessionPerCallStore:
             session.commit()
         # The issue a governed run came from hears its state (#278); this never raises.
         post_workflow_writeback(self._factory, result)
+        # After that write-back, a run that just ended may propose lessons (#400).
+        queue_run_lessons(result.status.value, result.current_state, result.id)
         return result
 
     def save_station_visit(self, visit: StationVisitRecord) -> None:
@@ -173,7 +178,8 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
     #251 binds ``forge.run_checks`` and #252 the pull request (opened once).
     ``forge.resume_agent`` still refuses, and so does ``forge.run_agent`` for a line's
     agent station. No line service body is bound yet (#181), so every service
-    station reads ``not_configured``.
+    station reads ``not_configured``. A human station's gate is opened and read
+    through the approval tables (#180).
     """
     factory = factory or create_session_factory()
     return WorkflowActivities(
@@ -187,6 +193,8 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
         red_team_fn=red_team_service(factory),
         draft_scenarios_fn=draft_scenarios_service(factory),
         cleanup_fn=make_cleanup_fn(factory),
+        open_station_gate_fn=open_station_gate_service(factory),
+        read_station_gate_fn=read_station_gate_service(factory),
         allow_fakes=os.environ.get("FORGE_ALLOW_FAKE_ACTIVITIES") == "1",
     )
 

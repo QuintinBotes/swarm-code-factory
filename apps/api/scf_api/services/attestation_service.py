@@ -34,7 +34,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Callable, Mapping
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -61,6 +61,7 @@ from scf_contracts.attestation import (
     Statement,
     Subject,
     Verification,
+    WeakenedTestsSummary,
     decode_statement,
 )
 from scf_contracts.audit import AuditEvent, canonical_json
@@ -68,7 +69,10 @@ from scf_contracts.run_context import (
     CHECKS_KEY,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
+    MERGE_GUARD_KEY,
+    RED_TEAM_CHECK,
     REVIEWS_KEY,
+    TEST_INTEGRITY_KEY,
 )
 from scf_contracts.sandbox import SandboxKind
 from scf_db.attest.repository import AttestationRepository
@@ -99,6 +103,28 @@ def _names_commit(row: Attestation, repository: str, head_commit: str) -> bool:
     )
 
 
+def _signed_verification(row: Attestation) -> Mapping[str, Any]:
+    """The verification summary ``row`` signed, ``{}`` when it has none."""
+    try:
+        statement = decode_statement(dict(row.envelope or {}).get("payload", ""))
+    except (ValueError, TypeError):
+        return {}
+    return statement.predicate.get("verification") or {}
+
+
+def attestation_for(
+    session: Session,
+    workspace_id: uuid.UUID,
+    workflow_run_id: uuid.UUID,
+    *,
+    repository: str,
+    head_commit: str,
+) -> Attestation | None:
+    """The run's stored attestation naming ``head_commit`` of ``repository``, if any (#195)."""
+    rows = AttestationRepository(session).list(workspace_id, workflow_run_id=workflow_run_id)
+    return next((r for r in rows if _names_commit(r, repository, head_commit)), None)
+
+
 def _artifacts(run: AgentRun) -> Mapping[str, Any]:
     return (run.output or {}).get("artifacts") or {}
 
@@ -114,6 +140,7 @@ __all__ = [
     "ATTESTED_ACTION",
     "AttestationService",
     "PrAttestationResolutionHook",
+    "attestation_for",
     "compute_policy_version_hash",
     "spec_and_prs",
 ]
@@ -208,6 +235,7 @@ class AttestationService:
         policy: Mapping[str, Any] | None = None,
         actor_id: uuid.UUID | None = None,
         head: tuple[str, str] | None = None,
+        phase: Literal["pr", "merge"] = "pr",
     ) -> Attestation:
         """Attest the changeset produced by ``workflow_run_id``.
 
@@ -217,7 +245,8 @@ class AttestationService:
 
         ``head`` is ``(repository, head commit)``: the statement then names the
         commit as a subject, and the run that built it is the one attested (#175).
-        Without it, the change is the one the run record holds: the latest builder run
+        ``phase`` is ``merge`` when the merge guard has just read CI (#394). Without
+        ``head``, the change is the one the run record holds: the latest builder run
         that made commits, in the task's repository. A run that made none names no
         commit (#214).
         """
@@ -259,7 +288,7 @@ class AttestationService:
             spec_version=spec_version,
             repository=repository,
             head_commit=head_commit,
-            verification=self._verification(run, head_commit),
+            verification=self._verification(run, head_commit, phase),
             base_commit=base_commit,
             assisted_by=[AssistanceIdentity(model=agent.model or None)] if head_commit else [],
         )
@@ -335,26 +364,35 @@ class AttestationService:
         )
 
     def attest_pull_request(
-        self, workflow_run_id: uuid.UUID, *, repository: str, head_commit: str
+        self,
+        workflow_run_id: uuid.UUID,
+        *,
+        repository: str,
+        head_commit: str,
+        phase: Literal["pr", "merge"] = "pr",
     ) -> Attestation:
         """The attestation for a governed run's pull request, minted once (#175).
 
-        A retry finds the attestation already stored for this run and head commit.
+        ``pr`` is signed when the pull request opens, ``merge`` once the merge guard
+        has read CI (#394). A retry finds the attestation already stored for this
+        run, head commit and phase; a merge-phase one is signed again when CI reads
+        differently.
         """
-        for row in self._repo.list(
-            self._workspace(workflow_run_id), workflow_run_id=workflow_run_id
-        ):
-            if _names_commit(row, repository, head_commit):
-                return row
-        return self.attest_changeset(workflow_run_id, head=(repository, head_commit))
-
-    # ---------------------------------------------------------------- reads #
-
-    def _workspace(self, workflow_run_id: uuid.UUID) -> uuid.UUID:
         run = self._session.get(WorkflowRun, workflow_run_id)
         if run is None:
             raise ValueError(f"workflow_run {workflow_run_id} not found")
-        return run.workspace_id
+        ci = self._verification(run, head_commit, phase).ci
+        for row in self._repo.list(run.workspace_id, workflow_run_id=workflow_run_id):
+            signed = _signed_verification(row)
+            if (
+                _names_commit(row, repository, head_commit)
+                and signed.get("phase", "pr") == phase
+                and (phase == "pr" or signed.get("ci") == ci)
+            ):
+                return row
+        return self.attest_changeset(workflow_run_id, head=(repository, head_commit), phase=phase)
+
+    # ---------------------------------------------------------------- reads #
 
     def _repository(self, run: WorkflowRun) -> str | None:
         """The task's primary repository, as the pull request is opened against it."""
@@ -364,10 +402,15 @@ class AttestationService:
         target = AgentObjective(objective="attest", repo_targets=task.repo_targets)
         return target.primary_repo_target.repo if target.primary_repo_target else None
 
-    def _verification(self, run: WorkflowRun, head_commit: str | None) -> Verification:
+    def _verification(
+        self, run: WorkflowRun, head_commit: str | None, phase: Literal["pr", "merge"] = "pr"
+    ) -> Verification:
         """The checks, CI, reviewer, red-team and held-out verdicts recorded on ``run``.
 
         A stage with nothing recorded is ``not_run``: never omitted, never a pass.
+        Each check names its source (#394): only the checks SCF ran or a model
+        judged count toward ``checks_verdict``, never what the builder reported.
+        CI is ``pending`` until the merge guard reads it for ``head_commit``.
         """
         context = run.context or {}
         attempts = list(context.get(CHECKS_KEY) or [])
@@ -375,16 +418,45 @@ class AttestationService:
         chosen = for_head or attempts
         last = max(chosen, key=lambda a: a.get("attempt", 0)) if chosen else None
         checks = [
-            CheckOutcome(id=c["id"], outcome="passed" if c.get("passed") else "failed")
+            CheckOutcome(
+                id=c["id"],
+                outcome="passed" if c.get("passed") else "failed",
+                # Recorded since #394; SCF ran or judged every check recorded before it.
+                source=c.get("source") or ("model" if c["id"] == RED_TEAM_CHECK else "gate"),
+                command_sha256=c.get("command_sha256"),
+                commit=(last or {}).get("head_commit"),
+                sandbox_tier=c.get("sandbox_tier"),
+                image_digest=c.get("image_digest"),
+            )
             for c in (last or {}).get("checks", [])
             if c.get("id") != INDEPENDENT_REVIEW_CHECK  # the reviewer has its own verdict
         ]
+        counted = [c for c in checks if c.source in ("gate", "model")]
         if last is None:
             checks_verdict = "not_run"
-        elif last.get("no_checks_declared") or not checks:
+        elif last.get("no_checks_declared") or not counted:
             checks_verdict = "failed"
         else:
-            checks_verdict = "passed" if all(c.outcome == "passed" for c in checks) else "failed"
+            checks_verdict = "passed" if all(c.outcome == "passed" for c in counted) else "failed"
+
+        guard = context.get(MERGE_GUARD_KEY) or {}
+        read = guard if head_commit and guard.get("head_commit") == head_commit else None
+        if read is None:
+            ci = "pending" if head_commit else "not_run"
+        elif read.get("ci_status_green"):
+            ci = "passed"
+        else:  # ci_failed, ci_pending, ci_no_check_runs or ci_unreadable, with detail
+            ci = str(read.get("ci_reason") or "").partition(":")[0].removeprefix("ci_")
+        checks += [
+            CheckOutcome(
+                id=str(c.get("name")),
+                outcome=c["outcome"],
+                source="ci",
+                commit=head_commit,
+                conclusion=c.get("conclusion"),
+            )
+            for c in (read or {}).get("ci_checks") or []
+        ]
 
         reviews = [r for r in context.get(REVIEWS_KEY) or [] if r.get("verdict")]
         review = max(reviews, key=lambda r: r.get("attempt", 0)) if reviews else None
@@ -400,7 +472,7 @@ class AttestationService:
         return Verification(
             checks_verdict=checks_verdict,
             checks=checks,
-            ci=str(context.get("ci_status") or "not_run"),
+            ci=ci,
             reviewer=StageVerdict(verdict=review["verdict"], model=review.get("reviewer_model"))
             if review is not None
             else StageVerdict(verdict="not_run"),
@@ -409,6 +481,11 @@ class AttestationService:
             else StageVerdict(verdict="not_run"),
             # Counts only (#286): the per-scenario results are not on the run.
             held_out=HeldOutSummary.model_validate((last or {}).get(HELD_OUT_KEY) or {}),
+            phase=phase,
+            spec_validated=read.get("spec_validated") if read is not None else None,
+            test_integrity=WeakenedTestsSummary.model_validate(
+                (last or {}).get(TEST_INTEGRITY_KEY) or {}
+            ),
         )
 
     def _representative_agent_run(

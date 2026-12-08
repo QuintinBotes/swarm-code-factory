@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import uuid
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -34,6 +35,7 @@ import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.rbac import Permission
@@ -46,11 +48,18 @@ from scf_api.observability.redaction import redact_mapping, redact_text
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.agent import AgentRunStore, get_agent_store
 from scf_api.schemas.repositories import RepositoryCreate, RepositoryOut, RepositoryPatch
-from scf_api.services.change_outcomes import record_change_event
+from scf_api.services.change_outcomes import (
+    ClientFactory,
+    Revision,
+    record_change_event,
+    record_revision,
+    revision_for_review,
+)
 from scf_api.services.context_service import (
     record_pull_request_outcome,
     resolve_run_for_pull_request,
 )
+from scf_api.services.pull_request_status import workspace_github_client
 from scf_api.services.repositories import (
     RepositoryExists,
     RepositoryNotFound,
@@ -60,6 +69,7 @@ from scf_api.services.repositories import (
     list_repositories,
     update_repository,
 )
+from scf_api.services.workflow_gate_hook import EngineFactory, _default_engine_factory
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
     ApprovalRequest,
@@ -74,6 +84,7 @@ from scf_contracts import (
     WebhookEvent,
 )
 from scf_contracts.enums import APIKeyKind, ApprovalStatus, RepoProvider
+from scf_db.models import AgentRun
 from scf_integrations import (
     AuditSink,
     GitHubAuditEvent,
@@ -88,6 +99,9 @@ from scf_integrations import (
     verify_slack_signature,
 )
 from scf_integrations.github_auth import WORKSPACE_SECRET_NAME, build_app_jwt
+from scf_workflow.temporal.payloads import EVENT_CHANGES_REQUESTED
+
+logger = logging.getLogger("scf_api.routers.integration")
 
 router = APIRouter(
     prefix="/integration",
@@ -387,7 +401,19 @@ def get_slack_signing_secret() -> str | None:
     return get_settings().slack_signing_secret
 
 
+def get_review_client_factory() -> ClientFactory:
+    """How a review delivery reaches GitHub with the run's workspace App (#387)."""
+    return workspace_github_client
+
+
+def get_review_engine_factory() -> EngineFactory:
+    """The workflow engine a review's ``changes_requested`` is submitted to (#387)."""
+    return _default_engine_factory
+
+
 GitHubDep = Annotated[GitHubClient, Depends(get_github_client)]
+ReviewClientDep = Annotated[ClientFactory, Depends(get_review_client_factory)]
+ReviewEngineDep = Annotated[EngineFactory, Depends(get_review_engine_factory)]
 GitHubOptionalDep = Annotated[GitHubClient | None, Depends(get_github_client_optional)]
 SlackDep = Annotated[SlackNotifier, Depends(get_slack_notifier)]
 WebhookSecretDep = Annotated[str | None, Depends(get_github_webhook_secret)]
@@ -676,7 +702,11 @@ _CHANGE_DELIVERIES = frozenset(
 )
 
 
-def _record_pr_feedback(factory: sessionmaker[Session], event: WebhookEvent) -> None:
+def _record_pr_feedback(
+    factory: sessionmaker[Session],
+    event: WebhookEvent,
+    client_for: ClientFactory | None = None,
+) -> Revision | None:
     """Write what a run's PR delivery says (spec J §2.5, spec 005 FR-009); else no-op.
 
     A ``pull_request`` ``closed``/``reopened``/``synchronize`` or
@@ -686,14 +716,17 @@ def _record_pr_feedback(factory: sessionmaker[Session], event: WebhookEvent) -> 
     them, idempotent per ``(run_id, fact_id)``. Every such delivery then records
     the change outcome, a revert or an intervention (``change_outcomes``),
     idempotent under redelivery. A PR that maps to no run is ignored.
+
+    A review that requests changes returns the revision to send the run back to
+    work with, when ``client_for`` can confirm the reviewer may write (#387).
     """
     event_type = (event.event_type or "").lower()
     payload: dict[str, Any] = event.payload or {}
     if (event_type, payload.get("action")) not in _CHANGE_DELIVERIES:
-        return
+        return None
     pull_request = payload.get("pull_request")
     if not isinstance(pull_request, dict):
-        return
+        return None
     raw_number = pull_request.get("number", payload.get("number"))
     is_int = isinstance(raw_number, int) and not isinstance(raw_number, bool)
     number = raw_number if is_int else None
@@ -734,6 +767,25 @@ def _record_pr_feedback(factory: sessionmaker[Session], event: WebhookEvent) -> 
             repo_full_name=repo,
             number=number,
         )
+        review = payload.get("review")
+        if (
+            client_for is None
+            or event_type != "pull_request_review"
+            or not isinstance(review, dict)
+            or str(review.get("state") or "").lower() != "changes_requested"
+        ):
+            return None
+        if run is None or repo is None or number is None:
+            logger.info("a review requesting changes was ignored: no_run")
+            return None
+        return revision_for_review(
+            session,
+            run=run,
+            review=review,
+            repo_full_name=repo,
+            number=number,
+            client_for=client_for,
+        )
 
 
 def _webhook_event(body: bytes, github_event: str | None) -> WebhookEvent:
@@ -757,6 +809,8 @@ async def github_webhook(
     request: Request,
     secret: WebhookSecretDep,
     feedback_factory: FeedbackFactoryDep,
+    client_for: ReviewClientDep,
+    engine_for: ReviewEngineDep,
     x_hub_signature_256: Annotated[str | None, Header()] = None,
     x_github_event: Annotated[str | None, Header()] = None,
 ) -> CIStatus:
@@ -785,8 +839,35 @@ async def github_webhook(
     # Signature-verified by here: a closed PR writes outcome feedback for
     # the facts its run consumed (spec J §2.5). Every other event keeps
     # the long-standing pure CI-parsing behaviour and response.
-    _record_pr_feedback(feedback_factory, event)
+    revision = _record_pr_feedback(feedback_factory, event, client_for)
+    if revision is not None:
+        await _send_back_to_work(feedback_factory, engine_for, revision)
     return parse_github_webhook(event)
+
+
+async def _send_back_to_work(
+    factory: sessionmaker[Session], engine_for: EngineFactory, revision: Revision
+) -> None:
+    """Submit ``changes_requested`` to the run's workflow, and audit the outcome (#387)."""
+    reason: str | None = None
+    try:
+        with engine_for(revision.workspace_id) as engine:
+            await engine.atransition(
+                revision.workflow_run_id,
+                EVENT_CHANGES_REQUESTED,
+                actor=f"github:{revision.reviewer}",
+                **revision.payload,
+            )
+    except Exception:  # the run is not at its pr gate: nothing to send back
+        reason = "not_awaiting_review"
+    with factory() as session:
+        run = session.scalar(
+            select(AgentRun).where(AgentRun.workflow_run_id == revision.workflow_run_id).limit(1)
+        )
+        if run is not None:
+            record_revision(
+                session, run=run, review_id=revision.payload["review_id"], reason=reason
+            )
 
 
 @router.post(

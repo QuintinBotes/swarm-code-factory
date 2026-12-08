@@ -7,6 +7,8 @@ let mockPathname: string | null = "/board";
 vi.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
 }));
+// The session control reads `/auth/me`; it has its own tests in session-gate.test.tsx.
+vi.mock("@/components/auth/session-gate", () => ({ SessionMenu: () => null }));
 
 describe("AppShell", () => {
   it("renders the SCF brand", () => {

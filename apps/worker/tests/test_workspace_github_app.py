@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.crypto import FernetCipher
 from scf_api.auth.vault import SecretVault
-from scf_api.settings import get_settings
+from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
 from scf_contracts.enums import APIKeyKind
 from scf_db.base import Base
@@ -175,6 +175,10 @@ def two_workspaces(
 def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     def _set(name: str) -> None:
         monkeypatch.setenv("FORGE_ENVIRONMENT", name)
+        if name == "production":  # production refuses in-memory stores at load (#366)
+            for store in DURABLE_STORE_BACKENDS:
+                monkeypatch.setenv(f"FORGE_{store.upper()}", "db")
+            monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
         monkeypatch.setenv("WORKFLOW_ENGINE_BACKEND", "postgres_fsm")
         get_settings.cache_clear()
 
@@ -198,7 +202,7 @@ def mirrors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, 
     monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
     fetched: list[tuple[str, str]] = []
 
-    def ensure(full_name: str, *, root: Path, remote_url: str, token: str | None) -> Path:
+    def ensure(full_name: str, *, root: Path, remote_url: str, token: str | None, **_: Any) -> Path:
         fetched.append((remote_url, str(token)))
         return root / full_name
 
@@ -438,20 +442,16 @@ def test_the_merge_guard_reads_ci_with_the_workspaces_own_read_token(
     two_workspaces: None,
     factory: sessionmaker[Session],
 ) -> None:
-    from scf_integrations.github import GitHubClient
     from scf_worker import temporal_services
 
     transport = httpx.MockTransport(github.handler)
-    monkeypatch.setattr(
-        temporal_services, "GitHubClient", functools.partial(GitHubClient, transport=transport)
-    )
     run = uuid.uuid4()
 
-    runs = temporal_services.github_check_runs(
-        REPO, "a1" * 20, workspace_id=WS_A, run_id=run, session_factory=factory
+    verdict = temporal_services.commit_ci(
+        REPO, "a1" * 20, workspace_id=WS_A, run_id=run, session_factory=factory, transport=transport
     )
 
-    assert [r["name"] for r in runs] == ["tests"]
+    assert verdict[:2] == (True, "ci_green")
     [mint] = github.mints
     assert (mint.app_id, mint.installation) == ("11", "222")
     assert mint.body == {"repositories": ["app"], "permissions": {"checks": "read"}}

@@ -5,6 +5,8 @@ feedback of spec J. Every write is keyed so a redelivery writes nothing new:
 
 * ``pull_request`` ``closed`` stores the run's outcome (landed or closed) and its
   time. A later outcome replaces an earlier close; a landing is never replaced.
+  A landing keeps its merge commit's full hash: the deploy gate finds the change's
+  risk class by it (#335).
   ``reopened`` removes a close it follows: the pull request is open again.
 * A landed pull request whose body carries GitHub's revert reference
   (``Reverts owner/repo#N``) marks change ``N`` of the same repository reverted.
@@ -18,6 +20,9 @@ feedback of spec J. Every write is keyed so a redelivery writes nothing new:
 from __future__ import annotations
 
 import re
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -25,15 +30,19 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from scf_db.models import AgentRun, ChangeOutcome, RunIntervention
+from scf_api.services.audit import SqlAuditWriter
+from scf_contracts.audit import AuditEvent
+from scf_db.models import AgentRun, AuditLog, ChangeOutcome, RunIntervention
 from scf_db.models.factory_metrics import CHANGE_CLOSED, CHANGE_LANDED
+from scf_integrations.errors import GitHubError
+from scf_integrations.github import GitHubClient
 from scf_obs.analytics.factory import FOREIGN_COMMIT, REVIEW_CHANGES_REQUESTED
 
-__all__ = ["record_change_event"]
+__all__ = ["Revision", "record_change_event", "record_revision", "revision_for_review"]
 
 #: The first line GitHub's "Revert" button writes into the new pull request's body.
 _REVERT_RE = re.compile(r"(?m)^Reverts ([\w.-]+/[\w.-]+)#(\d{1,9})\b")
-#: A pushed head: SHA-1 or SHA-256 hex. Anything else is not keyed or stored.
+#: A full commit hash: SHA-1 or SHA-256 hex. Anything else is not keyed or stored.
 _SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -79,7 +88,9 @@ def record_change_event(
             _mark_reverted(session, pull_request.get("body"), repo_full_name, number, at)
         if run is not None and repo_full_name and number is not None:
             outcome = CHANGE_LANDED if merged else CHANGE_CLOSED
-            _record_outcome(session, run, repo_full_name, number, outcome, at)
+            sha = pull_request.get("merge_commit_sha") if merged else None
+            merge_sha = sha if isinstance(sha, str) and _SHA_RE.fullmatch(sha) else None
+            _record_outcome(session, run, repo_full_name, number, outcome, at, merge_sha)
     elif run is None:
         return
     elif event_type == "pull_request" and action == "reopened":
@@ -114,7 +125,13 @@ def record_change_event(
 
 
 def _record_outcome(
-    session: Session, run: AgentRun, repo: str, number: int, outcome: str, at: datetime
+    session: Session,
+    run: AgentRun,
+    repo: str,
+    number: int,
+    outcome: str,
+    at: datetime,
+    merge_sha: str | None,
 ) -> None:
     existing = session.scalar(select(ChangeOutcome).where(ChangeOutcome.agent_run_id == run.id))
     if existing is None:
@@ -126,10 +143,12 @@ def _record_outcome(
                 pr_number=number,
                 outcome=outcome,
                 outcome_at=at,
+                merge_commit_sha=merge_sha,
             )
         )
     elif existing.outcome == CHANGE_CLOSED and at > _utc(existing.outcome_at):
         existing.outcome, existing.outcome_at = outcome, at
+        existing.merge_commit_sha = merge_sha
 
 
 def _record_intervention(
@@ -172,3 +191,107 @@ def _mark_reverted(
         )
     ):
         row.reverted_at, row.reverted_by_pr_number = at, number
+
+
+#: The audit action recording what became of a review that requested changes (#387).
+REVIEW_REVISION = "github.review_revision"
+#: GitHub logins (and App bots): what may name a reviewer in an API path.
+_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?")
+#: The bounds a revision's review carries into the run (ADR-0014).
+MAX_REVIEW_BODY_CHARS = 4_000
+MAX_REVIEW_COMMENTS = 20
+MAX_REVIEW_COMMENT_CHARS = 1_000
+_WRITERS = frozenset({"admin", "write"})
+
+ClientFactory = Callable[[Session, uuid.UUID, str], GitHubClient | None]
+
+
+@dataclass(frozen=True)
+class Revision:
+    """A review to send ``workflow_run_id`` back to work with."""
+
+    workspace_id: uuid.UUID
+    workflow_run_id: uuid.UUID
+    reviewer: str
+    payload: dict[str, Any]
+
+
+def revision_for_review(
+    session: Session,
+    *,
+    run: AgentRun,
+    review: dict[str, Any],
+    repo_full_name: str,
+    number: int,
+    client_for: ClientFactory,
+) -> Revision | None:
+    """The revision a ``changes_requested`` review asks of ``run``, or ``None`` (#387).
+
+    ``None`` once the review was submitted before (a redelivery), or when it is
+    ignored: the run is not governed, the reviewer lacks write permission on the
+    repository, or GitHub cannot say. Each ignore is audited with its reason.
+    """
+    review_id, login = review.get("id"), _login(review.get("user"))
+    if type(review_id) is not int:
+        return None
+    if run.workflow_run_id is None:
+        record_revision(session, run=run, review_id=review_id, reason="not_governed")
+        return None
+    if review_id in _submitted_reviews(session, run.workflow_run_id):
+        return None
+    if login is None or not _LOGIN_RE.fullmatch(login):
+        record_revision(session, run=run, review_id=review_id, reason="no_reviewer")
+        return None
+    try:
+        client = client_for(session, run.workspace_id, repo_full_name)
+        if client is None:
+            raise GitHubError("no GitHub App credentials for this workspace")
+        try:
+            if client.collaborator_permission(repo_full_name, login) not in _WRITERS:
+                record_revision(session, run=run, review_id=review_id, reason="no_write_access")
+                return None
+            comments = client.list_comments_for_review(repo_full_name, number, review_id)
+        finally:
+            client.close()
+    except GitHubError:
+        record_revision(session, run=run, review_id=review_id, reason="github_unavailable")
+        return None
+    payload = {
+        "review_id": review_id,
+        "reviewer": login,
+        "pr_number": number,
+        "body": str(review.get("body") or "")[:MAX_REVIEW_BODY_CHARS],
+        "comments": [
+            {"path": c.path, "line": c.line, "body": (c.body or "")[:MAX_REVIEW_COMMENT_CHARS]}
+            for c in comments[:MAX_REVIEW_COMMENTS]
+        ],
+    }
+    return Revision(run.workspace_id, run.workflow_run_id, login, payload)
+
+
+def record_revision(
+    session: Session, *, run: AgentRun, review_id: int, reason: str | None = None
+) -> None:
+    """Audit that review ``review_id`` was submitted to ``run``'s workflow, or why not."""
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=run.workspace_id,
+            action=REVIEW_REVISION,
+            actor_type="system",
+            target_type="workflow_run" if run.workflow_run_id else "agent_run",
+            target_id=run.workflow_run_id or run.id,
+            result="success" if reason is None else "ignored",
+            reason=reason,
+            details={"review_id": review_id, "submitted": reason is None},
+        )
+    )
+    session.commit()
+
+
+def _submitted_reviews(session: Session, workflow_run_id: uuid.UUID) -> set[Any]:
+    rows = session.scalars(
+        select(AuditLog.details).where(
+            AuditLog.action == REVIEW_REVISION, AuditLog.target_id == workflow_run_id
+        )
+    )
+    return {d.get("review_id") for d in rows if isinstance(d, dict) and d.get("submitted")}
