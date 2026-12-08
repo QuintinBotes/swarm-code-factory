@@ -30,13 +30,14 @@ import hashlib
 import logging
 import os
 import subprocess
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy.orm import Session
 
@@ -71,6 +72,7 @@ from scf_contracts import (
 )
 from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
+from scf_db.models.enums import SandboxKind as DbSandboxKind
 from scf_db.session import create_session_factory
 from scf_obs.genai import agent_span
 from scf_worker.celery_app import celery_app
@@ -86,6 +88,9 @@ from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
 from scf_worker.run_workspace import prepared_workspace
 
+if TYPE_CHECKING:
+    from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
+
 __all__ = [
     "PreparedRun",
     "build_agent_runner",
@@ -95,6 +100,7 @@ __all__ = [
     "prepare_run",
     "run_agent_task",
     "run_objective",
+    "spend_cap_guard",
 ]
 
 logger = logging.getLogger("forge.agent_runner")
@@ -161,6 +167,70 @@ def _run_token_budget() -> int:
     """``FORGE_AGENT_RUN_TOKEN_BUDGET`` — the hard per-run token cap (ADR-0008)."""
     raw = os.environ.get("FORGE_AGENT_RUN_TOKEN_BUDGET", "").strip()
     return int(raw) if raw else DEFAULT_RUN_TOKEN_BUDGET
+
+
+#: The objective context key that gives a run its own USD spend cap (#230).
+RUN_COST_CAP_KEY = "cost_cap_usd"
+
+#: How long a hard-cap reading is reused before the next model call re-reads it (#230).
+SPEND_CAP_TTL_SECONDS = 5.0
+
+
+def _run_cost_cap(objective: AgentObjective) -> float | None:
+    """The run's own USD cap from ``context["cost_cap_usd"]``; a cap only ever restricts."""
+    raw = objective.context.get(RUN_COST_CAP_KEY)
+    return None if raw is None else float(raw)
+
+
+def spend_cap_guard(
+    caps: ObservabilityAnalyticsService,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    ttl: float = SPEND_CAP_TTL_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> Callable[[], str | None]:
+    """A check of the hard caps over a run's workspace and project, cached for ``ttl``.
+
+    One ledger read per ``ttl`` at most, however fast the loop calls the model; a
+    spent cap stays spent for the rest of the run. A known hard cap whose ledger cannot
+    be read stops the run; a budget store that cannot be read shows no cap, so a
+    workspace with no hard cap never fails a run here (admission refused it already).
+    """
+    read_at: float | None = None
+    reason: str | None = None
+
+    def check() -> str | None:
+        nonlocal read_at, reason
+        now = clock()
+        if reason is None and (read_at is None or now - read_at >= ttl):
+            read_at = now
+            refusal = caps.hard_cap_refusal(
+                workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+            )
+            reason = refusal.reason if refusal is not None else None
+        return reason
+
+    return check
+
+
+def _run_spend_cap(run: PreparedRun) -> Callable[[], str | None]:
+    """The hard-cap check for a persisted run, read through the worker's database."""
+    from scf_api.services.observability_analytics_service import build_analytics_service
+    from scf_db.models import Task
+
+    factory = create_session_factory()
+    project_id = None
+    if run.objective.task_id is not None:
+        try:
+            with factory() as session:
+                task = session.get(Task, run.objective.task_id)
+                project_id = task.project_id if task is not None else None
+        except Exception:  # an unreadable store holds no cap to enforce; admission checked
+            logger.exception("could not read the task of run %s for its spend caps", run.run_id)
+    return spend_cap_guard(
+        build_analytics_service(factory), workspace_id=run.workspace_id, project_id=project_id
+    )
 
 
 def configured_model() -> str | None:
@@ -266,6 +336,8 @@ def build_agent_runner(
     token_budget: int | None = None,
     on_step: Callable[[Step], None] | None = None,
     genai_spans: bool = False,
+    cost_cap_usd: float | None = None,
+    spend_cap: Callable[[], str | None] | None = None,
     cost_scope: RunCostScope | None = None,
 ) -> AgentRunner:
     """Build the agent runner, resolving a real BYOK ``ModelClient`` when possible.
@@ -294,6 +366,8 @@ def build_agent_runner(
     ``genai_spans`` wraps both boundaries, outermost, in the GenAI span wrappers
     (#213); the caller opens the run's agent span.
 
+    ``cost_cap_usd`` and ``spend_cap`` stop the run at a currency cap, beside the
+    token budget (#230); they apply only with a ``token_budget``.
     ``cost_scope`` records each model call in the cost ledger (#467), innermost so
     only calls that reached the provider are recorded. Canned scripted output calls
     no model, so it is not recorded.
@@ -302,7 +376,9 @@ def build_agent_runner(
     resolved = _resolve_model_client(model_client)
     client = metered_model_client(resolved, cost_scope)
     if token_budget is not None:
-        client = BudgetedModelClient(client, max_tokens=token_budget)
+        client = BudgetedModelClient(
+            client, max_tokens=token_budget, max_cost_usd=cost_cap_usd, spend_cap=spend_cap
+        )
     registry = tools if tools is not None else ToolRegistry()
 
     cassette = None
@@ -537,8 +613,9 @@ def run_agent_objective(
     if result is None:
         with _closed_out_on_failure(run):
             persisted = run.persisted_row
+            spend_cap = _run_spend_cap(run) if persisted else None
             scope = _run_cost_scope(parsed, run.run_id, run.workspace_id) if persisted else None
-            result = execute_run(run, cost_scope=scope)
+            result = execute_run(run, spend_cap=spend_cap, cost_scope=scope)
     close_out_run(run, result, deliver=deliver)
     return result, run.objective
 
@@ -581,12 +658,17 @@ def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | N
 
 
 def execute_run(
-    run: PreparedRun, *, persist_recording: bool = True, cost_scope: RunCostScope | None = None
+    run: PreparedRun,
+    *,
+    persist_recording: bool = True,
+    spend_cap: Callable[[], str | None] | None = None,
+    cost_scope: RunCostScope | None = None,
 ) -> AgentRunResult:
     """The loop: workspace, model loop, step events and (best effort) recording.
 
-    ``cost_scope`` records each model call in the cost ledger (#467); a run process,
-    which holds no database credential, passes none.
+    ``spend_cap`` checks the hard caps over the run's scope before each model call
+    (#230), and ``cost_scope`` records each model call in the cost ledger (#467); a
+    run process, which holds no database credential, passes neither.
 
     Needs model access, the run's event stream and the sandbox, never source-control
     application credentials. The agent works in a per-run worktree of the resolved
@@ -619,6 +701,8 @@ def execute_run(
             token_budget=_run_token_budget(),
             on_step=events.on_step if events is not None else None,
             genai_spans=True,
+            cost_cap_usd=_run_cost_cap(parsed),
+            spend_cap=spend_cap,
             cost_scope=cost_scope,
         )
         with agent_span(run_id=run.run_id, workspace_id=run.workspace_id):
@@ -629,6 +713,8 @@ def execute_run(
             head = _git(workspace.path, "rev-parse", "HEAD").stdout.strip()
             result.artifacts["head_commit"] = head
             result.artifacts["base_commit"] = workspace.base_commit
+            if workspace.sandbox_kind is not None:  # recorded on the run's row (#184)
+                result.artifacts["sandbox_kind"] = workspace.sandbox_kind.value
     if persist_recording:
         _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
     return result
@@ -844,6 +930,10 @@ def _record_run_outcome(
                 if previous.get(key)
             }
             row.confidence = result.confidence
+            # The tier the run's commands ran in (#184); an unknown value never fails the record.
+            sandbox_kind = result.artifacts.get("sandbox_kind")
+            if isinstance(sandbox_kind, str) and sandbox_kind in DbSandboxKind.__members__.values():
+                row.sandbox_kind = DbSandboxKind(sandbox_kind)
             row.completed_at = datetime.now(UTC)
             session.commit()
     except Exception:

@@ -55,6 +55,7 @@ from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig
 from scf_api.services.agent_dispatch import (
     AgentEnqueueFailed,
     RepoNotConnected,
+    SpendCapRefused,
     TaskNotFound,
     UngovernedRunRefused,
     build_tracker_objective,
@@ -414,7 +415,10 @@ def maybe_dispatch(
                 objective=objective,
                 enqueue=enqueue_run or _default_run_enqueue,
                 server_context=server_context,
+                audit=audit,
             )
+        except SpendCapRefused as exc:
+            return skipped(exc.reason)
         except RepoNotConnected:
             return skipped("repository_not_connected")
         except TaskNotFound:

@@ -824,6 +824,36 @@ export interface RunEvent {
   payload: Record<string, unknown>;
 }
 
+/** Why a pull request cannot merge yet, first that holds (`scf_api.services.pull_request_status`). */
+export type PullRequestBlockedCode =
+  | "draft"
+  | "checks_failing"
+  | "checks_pending"
+  | "required_check_missing"
+  | "changes_requested"
+  | "needs_approval"
+  | "merge_conflict"
+  | "base_behind"
+  | "scf_gate_held"
+  | "unknown";
+
+/** `GET /agent/runs/{run_id}/pull-request` (`PullRequestStatus`). */
+export interface PullRequestStatus {
+  number: number;
+  url: string | null;
+  state: "open" | "closed" | "merged" | "draft";
+  draft: boolean;
+  head_commit: string | null;
+  checks: { passed: number; failed: number; pending: number; failing: string[] };
+  /** Each reviewer's latest review state, e.g. `APPROVED`. */
+  reviews: { reviewer: string; state: string }[];
+  mergeable_state: string | null;
+  /** `null` when nothing blocks, or the pull request is merged or closed. */
+  blocked_reason: { code: PullRequestBlockedCode; detail: string | null } | null;
+  /** GitHub could not be read; this is the last known answer. */
+  stale: boolean;
+}
+
 // --- Time-Travel Runs: replay (POST /agent/runs/{run_id}/replay) --------- //
 // Mirrors scf_api.schemas.replay.* — a RunRecording cassette holds no
 // objective (see that module's docstring), so the caller supplies the same

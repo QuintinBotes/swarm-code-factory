@@ -28,6 +28,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_agent.sandbox.settings import SandboxSettings
 from scf_contracts import RunStatus, WorkflowRun
 from scf_db import create_session_factory
 from scf_db.models import AgentRun
@@ -226,6 +227,8 @@ async def run(settings: TemporalSettings | None = None) -> None:
 
 
 def main() -> None:
+    # Refuses to start on an unknown tier, or worktree outside development (#184).
+    SandboxSettings.from_env()
     asyncio.run(run())
 
 

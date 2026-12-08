@@ -11,7 +11,7 @@ request, wait for its CI and mark the pull request ready for a person.
 
 from __future__ import annotations
 
-import subprocess
+import subprocess  # nosec B404  # runs git with an argv list, never a shell string
 import tempfile
 import time
 import uuid
@@ -235,7 +235,7 @@ def line_services(
             # Removed when the run finishes or is cancelled; the holder's prefix is what
             # that cleanup removes.
             tree = str(Path(tempfile.mkdtemp(prefix="forge-wt-")) / "tree")
-            exists = not subprocess.run(
+            exists = not subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
                 ["git", "-C", str(run.mirror), "rev-parse", "-q", "--verify", run.branch],
                 capture_output=True,
             ).returncode
