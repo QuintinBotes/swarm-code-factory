@@ -8,8 +8,8 @@ verdict once recorded. The workspace's ``audit_sample_rate`` lives in the existi
 Idempotent like 0056: the baseline is metadata-driven, so on a fresh chain the
 table already exists and ``upgrade`` changes nothing.
 
-Revision ID: 0061_change_audit
-Revises: 0060_pm_dispatch_pause
+Revision ID: 0070_change_audit
+Revises: 0069_task_allowed_paths
 Create Date: 2026-12-02
 """
 
@@ -24,8 +24,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0061_change_audit"
-down_revision: str | None = "0060_pm_dispatch_pause"
+revision: str = "0070_change_audit"
+down_revision: str | None = "0069_task_allowed_paths"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
