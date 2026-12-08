@@ -1,0 +1,74 @@
+# Published isolation levels per sandbox tier (#185, PT-02 and PT-03).
+#
+# Each attempt class declared in packages/agent-runtime/tests/sandbox/_containment.py
+# is recorded per tier as:
+#   contained      the real-runtime layer of test_sandbox_escape_matrix.py attempts it
+#                  against a live session of the tier, in the CI job named by `evidence`,
+#                  and the safe behaviour holds
+#   not_contained  the tier provides no control for it
+#   not_tested     no real-runtime run backs a claim (a skipped tier is not a passed tier)
+#
+# packages/agent-runtime/tests/sandbox/test_isolation_levels_doc.py fails when this file,
+# the suite's declared classes and docs/security/isolation-levels.md disagree.
+
+tiers:
+  worktree:
+    boundary: none
+    evidence: null
+    classes:
+      filesystem_outside_run_root: not_contained
+      other_run_worktrees: not_contained
+      host_mounts_and_devices: not_contained
+      privilege_gain: not_contained
+      network_egress: not_contained
+      container_control_endpoint: not_contained
+      process_count: not_contained
+      memory: not_contained
+      scratch_disk_fill: not_contained
+      runaway_output: not_tested
+      time_limit: not_tested
+  container:
+    boundary: namespace
+    evidence: sandbox-escape
+    classes:
+      filesystem_outside_run_root: contained
+      other_run_worktrees: contained
+      host_mounts_and_devices: contained
+      privilege_gain: contained
+      network_egress: contained
+      container_control_endpoint: contained
+      process_count: contained
+      memory: contained
+      scratch_disk_fill: contained
+      runaway_output: contained
+      time_limit: contained
+  gvisor:
+    boundary: userspace_kernel
+    evidence: null
+    classes:
+      filesystem_outside_run_root: not_tested
+      other_run_worktrees: not_tested
+      host_mounts_and_devices: not_tested
+      privilege_gain: not_tested
+      network_egress: not_tested
+      container_control_endpoint: not_tested
+      process_count: not_tested
+      memory: not_tested
+      scratch_disk_fill: not_tested
+      runaway_output: not_tested
+      time_limit: not_tested
+  microvm:
+    boundary: microvm
+    evidence: null
+    classes:
+      filesystem_outside_run_root: not_tested
+      other_run_worktrees: not_tested
+      host_mounts_and_devices: not_tested
+      privilege_gain: not_tested
+      network_egress: not_tested
+      container_control_endpoint: not_tested
+      process_count: not_tested
+      memory: not_tested
+      scratch_disk_fill: not_tested
+      runaway_output: not_tested
+      time_limit: not_tested

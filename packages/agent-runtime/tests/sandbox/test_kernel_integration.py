@@ -10,17 +10,12 @@ faked) when the runtime is unregistered or ``/dev/kvm`` is absent.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import uuid
 
 import pytest
 
-from scf_agent.sandbox import (
-    GvisorSandboxProvider,
-    MicroVMSandboxProvider,
-    detect_registered_runtimes,
-)
+from scf_agent.sandbox import GvisorSandboxProvider, MicroVMSandboxProvider
 from scf_contracts import SandboxKind, SandboxSpec
 
 _OPT_IN = os.environ.get("FORGE_SANDBOX_DOCKER_TESTS") == "1"
@@ -35,40 +30,6 @@ skip_unless_docker = pytest.mark.skipif(
         "virtualization-gated CI job to close."
     ),
 )
-
-
-def _live_client_or_skip(required_runtime: str):
-    docker = pytest.importorskip("docker")
-    client = docker.from_env()
-    try:
-        client.ping()
-    except Exception as exc:
-        pytest.skip(f"docker daemon unreachable: {exc}")
-    if required_runtime not in detect_registered_runtimes(client):
-        pytest.skip(f"OCI runtime {required_runtime!r} not registered with the daemon")
-    return client
-
-
-@pytest.fixture
-def real_gvisor():
-    client = _live_client_or_skip("runsc")
-    created: list[str] = []
-    yield client, created
-    for name in created:
-        with contextlib.suppress(Exception):
-            client.containers.get(name).remove(force=True)
-
-
-@pytest.fixture
-def real_firecracker():
-    client = _live_client_or_skip("kata-fc")
-    if not os.path.exists("/dev/kvm"):
-        pytest.skip("/dev/kvm absent — microvm tier needs a KVM-capable host")
-    created: list[str] = []
-    yield client, created
-    for name in created:
-        with contextlib.suppress(Exception):
-            client.containers.get(name).remove(force=True)
 
 
 def _spec(kind: SandboxKind, runtime: str, volume: str) -> SandboxSpec:

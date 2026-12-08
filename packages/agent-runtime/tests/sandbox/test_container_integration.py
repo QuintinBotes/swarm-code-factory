@@ -9,7 +9,6 @@ default offline gate skips them — parked, never faked).
 
 from __future__ import annotations
 
-import contextlib
 import os
 import uuid
 
@@ -31,21 +30,6 @@ skip_unless_docker = pytest.mark.skipif(
         "in the offline gate. Run in the Docker-gated CI job to close."
     ),
 )
-
-
-@pytest.fixture
-def real_docker():
-    docker = pytest.importorskip("docker")
-    client = docker.from_env()
-    try:
-        client.ping()
-    except Exception as exc:  # daemon down -> skip the integration tier
-        pytest.skip(f"docker daemon unreachable: {exc}")
-    created: list[str] = []
-    yield client, created
-    for name in created:
-        with contextlib.suppress(Exception):
-            client.containers.get(name).remove(force=True)
 
 
 def _spec(volume: str, subpath: str) -> SandboxSpec:
@@ -105,15 +89,15 @@ _REACH_OUTSIDE = (
 
 
 @skip_unless_docker
-async def test_network_none_keeps_loopback_and_nothing_else(real_docker) -> None:
+async def test_network_none_keeps_loopback_and_nothing_else(real_docker, run_volume) -> None:
     """#404 criterion 5: the e2e check's posture reaches a local port, not the outside."""
     client, created = real_docker
     provider = ContainerSandboxProvider(client=client)
-    spec = _spec("forge_repos", "")
+    spec = _spec(run_volume, "run")
     session = await provider.create(spec)
     created.append(f"forge-sbx-{spec.agent_run_id}")
-    local = await session.run(_REACH_LOOPBACK, cwd="/tmp", timeout_s=20)
-    outside = await session.run(_REACH_OUTSIDE, cwd="/tmp", timeout_s=20)
+    local = await session.run(_REACH_LOOPBACK, cwd="/workspace", timeout_s=20)
+    outside = await session.run(_REACH_OUTSIDE, cwd="/workspace", timeout_s=20)
     assert local.exit_code == 0, local.stderr
     assert outside.exit_code != 0
     await session.teardown(reason="completed")
