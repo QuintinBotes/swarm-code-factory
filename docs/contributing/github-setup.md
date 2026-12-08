@@ -76,10 +76,11 @@ the resulting configuration so you can confirm it landed.
 - `build (images + sbom + smoke)`
 
 > The Helm jobs in `.github/workflows/helm-chart.yml` are **intentionally
-> excluded**. They are path-filtered to `deploy/helm/**`, so requiring them would
-> leave every non-Helm PR stuck waiting on a check that never runs. Keep this
-> list in sync with the CI job names if a job is renamed, added, or removed —
-> the list lives in `REQUIRED_CHECKS` at the top of the script.
+> excluded**. They are path-filtered to the chart, the images and the
+> migrations, so requiring them would leave every non-Helm PR stuck waiting on a
+> check that never runs. Keep this list in sync with the CI job names if a job
+> is renamed, added, or removed — the list lives in `REQUIRED_CHECKS` at the
+> top of the script.
 
 ### Secret scanning
 

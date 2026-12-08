@@ -12,6 +12,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SBOM_DIR="${SBOM_DIR:-$REPO_ROOT/deploy/sbom}"
 FORGE_VERSION="${FORGE_VERSION:-0.1.0}"
+FORGE_IMAGE_REGISTRY="${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}"
 
 command -v syft >/dev/null || {
   echo "syft is required (https://github.com/anchore/syft): brew install syft" >&2
@@ -25,7 +26,7 @@ fi
 
 mkdir -p "$SBOM_DIR"
 for svc in "${services[@]}"; do
-  image="swarm-code-factory/${svc}:${FORGE_VERSION}"
+  image="${FORGE_IMAGE_REGISTRY}/${svc}:${FORGE_VERSION}"
   out="$SBOM_DIR/${svc}.cdx.json"
   echo "syft $image -> $out"
   syft "$image" -o "cyclonedx-json=$out" -q
