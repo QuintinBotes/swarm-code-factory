@@ -490,7 +490,10 @@ def run(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="objective is required when tracker_ref is not given",
             )
-        objective = AgentObjective.model_validate(body.model_dump(exclude={"tracker_ref"}))
+        # Unset fields stay unset, so admission can tell a base branch nobody named (#515).
+        objective = AgentObjective.model_validate(
+            body.model_dump(exclude={"tracker_ref"}, exclude_unset=True)
+        )
         _enforce_skill_profiles(objective)
     governable = (
         objective.primary_repo_target is not None
