@@ -27,9 +27,10 @@ from scf_agent.replay import RunCassette
 from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.auth.rbac import Permission
 from scf_api.db import get_db
-from scf_api.deps import Principal, get_current_principal
+from scf_api.deps import Principal, SettingsDep, get_current_principal
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
+from scf_api.routers.policy import _policy_path
 from scf_api.schemas.fork import ForkRunRequest, ForkRunResponse
 from scf_api.schemas.pm import PMDispatchConfig
 from scf_api.schemas.replay import (
@@ -66,7 +67,7 @@ from scf_api.services.pull_request_status import (
 )
 from scf_api.services.replay_service import replay_recording
 from scf_api.services.workflow_engine import resolve_backend
-from scf_api.settings import get_settings
+from scf_api.settings import Settings, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
 from scf_db.models import AgentRun, RunRecording
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -348,18 +349,21 @@ def _requested_skill_profiles(objective: AgentObjective) -> list[str]:
     return list(names)
 
 
-def _enforce_skill_profiles(objective: AgentObjective) -> None:
+def _enforce_skill_profiles(
+    objective: AgentObjective, settings: Settings, principal: Principal
+) -> None:
     """Hard-enforce ``policy.skill_profiles.allowed`` before a run is admitted.
 
-    The policy is loaded from ``context['repo_root']`` when supplied; a run that
-    requests a profile the repo policy does not allow is rejected with HTTP 422
-    (fail-closed governance). No resolvable policy means no restriction to apply.
+    The policy is loaded from ``context['repo_root']`` when supplied, resolved
+    inside the workspace's directory like the ``/policy`` routes (403 outside it);
+    a run that requests a profile the repo policy does not allow is rejected with
+    HTTP 422 (fail-closed governance). No policy file means no restriction to apply.
     """
     repo_root = objective.context.get("repo_root")
     if not isinstance(repo_root, str) or not repo_root:
         return
     try:
-        policy = load_policy(repo_root)
+        policy = load_policy(_policy_path(settings, principal, repo_root))
     except (FileNotFoundError, ValueError, ValidationError):
         return
     names = _requested_skill_profiles(objective)
@@ -470,6 +474,7 @@ def run(
     store: StoreDep,
     enqueue: EnqueueDep,
     tracker_adapters: TrackerAdapterFactoryDep,
+    settings: SettingsDep,
     body: CreateRunRequest,
 ) -> AgentRunResult:
     """Admit a run only when a provider is available, then dispatch it.
@@ -491,7 +496,7 @@ def run(
                 detail="objective is required when tracker_ref is not given",
             )
         objective = AgentObjective.model_validate(body.model_dump(exclude={"tracker_ref"}))
-        _enforce_skill_profiles(objective)
+        _enforce_skill_profiles(objective, settings, principal)
     governable = (
         objective.primary_repo_target is not None
         # A supervised run stays on its direct path (ADR-0007), governed nowhere (#277).
