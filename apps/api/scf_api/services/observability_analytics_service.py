@@ -12,21 +12,33 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import TYPE_CHECKING
 from uuid import UUID
 
-from scf_api.services.cost_service import ScopeResolver
-from scf_obs.analytics.budgets import Budget, BudgetStatus, SqlBudgetReader, evaluate_budget
+from scf_api.services.cost_service import ScopeResolver, SqlScopeResolver
+from scf_obs.analytics.budgets import (
+    Budget,
+    BudgetStatus,
+    CapRefusal,
+    SqlBudgetReader,
+    evaluate_budget,
+    hard_cap_reason,
+)
 from scf_obs.analytics.coverage import (
     CoverageSnapshotDTO,
     CoverageTrendPoint,
     SqlCoverageRepository,
 )
 from scf_obs.analytics.dora import DoraMetrics, SqlDoraReader
-from scf_obs.analytics.fx import FxRateBook
+from scf_obs.analytics.fx import DbFxRateBook, FxRateBook
 from scf_obs.analytics.incidents import IncidentReliabilityMetrics, SqlIncidentReliabilityReader
-from scf_obs.cost.repository import CostReader
+from scf_obs.cost.models import CostSummary
+from scf_obs.cost.repository import CostReader, SqlCostReader
 
-__all__ = ["ObservabilityAnalyticsService", "ScopeNotFoundError"]
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session, sessionmaker
+
+__all__ = ["ObservabilityAnalyticsService", "ScopeNotFoundError", "build_analytics_service"]
 
 #: Approximate lookback window per budget period (a calendar-exact rolling
 #: period is a product decision left to a later slice; documented here rather
@@ -103,6 +115,9 @@ class ObservabilityAnalyticsService:
         return [self._evaluate(b) for b in self._budgets.list(workspace_id=workspace_id)]
 
     def _evaluate(self, budget: Budget) -> BudgetStatus:
+        return self._evaluate_with_spend(budget)[0]
+
+    def _evaluate_with_spend(self, budget: Budget) -> tuple[BudgetStatus, CostSummary]:
         now = datetime.now(UTC)
         window_days = _PERIOD_DAYS.get(budget.period, 30)
         since = now - timedelta(days=window_days)
@@ -119,7 +134,52 @@ class ObservabilityAnalyticsService:
             frm=since,
             to=now,
         )
-        return evaluate_budget(budget, Decimal(spend.total_cost_usd), fx=self._fx, at=now)
+        status = evaluate_budget(budget, Decimal(spend.total_cost_usd), fx=self._fx, at=now)
+        return status, spend
+
+    def hard_cap_refusal(
+        self,
+        *,
+        workspace_id: UUID,
+        project_id: UUID | None,
+        refuse_unreadable_store: bool = True,
+    ) -> CapRefusal | None:
+        """The first hard cap covering a run in this workspace/project that is spent (#230).
+
+        Fails closed (ADR-0007): a ledger that cannot be read under a hard cap refuses,
+        and so, by default, does a budget store that cannot be read. A run already
+        admitted passes ``refuse_unreadable_store=False``: admission checked its caps,
+        and a store it cannot read now shows no hard cap to enforce.
+        A workspace with no hard cap never reads the ledger, so it is unaffected.
+        """
+        try:
+            caps = [
+                budget
+                for budget in self._budgets.list(workspace_id=workspace_id)
+                if budget.hard_cap and budget.project_id in (None, project_id)
+            ]
+        except Exception:
+            if not refuse_unreadable_store:
+                return None
+            return CapRefusal(reason="spend_cap_unavailable: the budget store could not be read")
+        for budget in caps:
+            try:
+                status, spend = self._evaluate_with_spend(budget)
+            except Exception:
+                return CapRefusal(
+                    reason=f"spend_cap_unavailable: budget {budget.name!r} ({budget.id}) "
+                    "could not be evaluated: the cost ledger could not be read",
+                    budget=budget,
+                )
+            # shortcut: zero-cost ledger rows stand for unpriced usage; the summary
+            # carries no price ids. Read ``price_id`` if priced zero-cost calls appear.
+            unpriced_only = spend.total_cost_usd == 0 and any(
+                bucket.request_count for bucket in spend.buckets
+            )
+            reason = hard_cap_reason(budget, status, unpriced_only=unpriced_only)
+            if reason is not None:
+                return CapRefusal(reason=reason, budget=budget, status=status)
+        return None
 
     def coverage_trend(
         self,
@@ -137,3 +197,16 @@ class ObservabilityAnalyticsService:
         self, *, workspace_id: UUID, frm: date | None, to: date | None
     ) -> list[CoverageTrendPoint]:
         return self._coverage.org_rollup(workspace_id=workspace_id, frm=frm, to=to)
+
+
+def build_analytics_service(factory: sessionmaker[Session]) -> ObservabilityAnalyticsService:
+    """The DB-backed analytics service over ``factory``."""
+    return ObservabilityAnalyticsService(
+        incidents=SqlIncidentReliabilityReader(factory),
+        dora=SqlDoraReader(factory),
+        budgets=SqlBudgetReader(factory),
+        coverage=SqlCoverageRepository(factory),
+        cost_reader=SqlCostReader(factory),
+        fx=DbFxRateBook(factory),
+        scopes=SqlScopeResolver(factory),
+    )
