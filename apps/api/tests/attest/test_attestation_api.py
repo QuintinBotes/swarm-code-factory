@@ -301,8 +301,22 @@ def test_a_pull_request_attestation_lists_as_verified_with_the_stored_key(
             "failed",
             "request_changes",
         ),
+        (
+            {
+                "checks": [
+                    {
+                        "attempt": 0,
+                        "head_commit": "a1" * 20,
+                        # #402: flaky, and the policy does not allow a flaky pass.
+                        "checks": [{"id": "t", "passed": False, "outcome": "flaky"}],
+                    }
+                ],
+            },
+            "failed",
+            "not_run",
+        ),
     ],
-    ids=["nothing ran", "no checks declared", "a check failed"],
+    ids=["nothing ran", "no checks declared", "a check failed", "a check was flaky"],
 )
 def test_a_stage_that_did_not_pass_is_never_attested_as_a_pass(
     factory, signer, context, checks_verdict, reviewer
