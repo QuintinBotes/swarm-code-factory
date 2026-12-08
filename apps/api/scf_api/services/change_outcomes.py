@@ -219,7 +219,7 @@ _LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?")
 MAX_REVIEW_BODY_CHARS = 4_000
 MAX_REVIEW_COMMENTS = 20
 MAX_REVIEW_COMMENT_CHARS = 1_000
-_WRITERS = frozenset({"admin", "write"})
+_WRITERS = frozenset({"admin", "maintain", "write"})
 
 ClientFactory = Callable[[Session, uuid.UUID, str], GitHubClient | None]
 

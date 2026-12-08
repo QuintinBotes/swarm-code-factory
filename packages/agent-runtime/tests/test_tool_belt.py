@@ -61,6 +61,17 @@ def test_search_code_cannot_escape_the_worktree(repo: Path) -> None:
     assert "escapes sandbox root" in (result.error or "")
 
 
+def test_search_code_skips_links_that_leave_the_worktree(repo: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text("TODO: outside the worktree\n")
+    (repo / "src" / "link.txt").symlink_to(outside)
+    (repo / "src" / "inside.txt").symlink_to(repo / "src" / "app.py")
+    belt = agent_tool_belt(repo, run_id="r1")
+    output = belt.dispatch("search_code", {"query": "TODO"}).output
+    assert "outside the worktree" not in output
+    assert "src/inside.txt:2:" in output  # a link that stays inside is still searched
+
+
 def test_command_tools_exist_only_for_declared_commands_with_a_sandbox(repo: Path) -> None:
     ran: list[str] = []
 
