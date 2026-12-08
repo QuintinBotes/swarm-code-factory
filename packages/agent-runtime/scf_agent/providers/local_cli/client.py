@@ -33,6 +33,9 @@ __all__ = ["LocalCliModelClient"]
 
 _logger = logging.getLogger("scf_agent.providers.local_cli")
 
+#: The most characters of a failed CLI's stderr a run's error keeps (#529).
+_FAILURE_DETAIL_CAP = 500
+
 _REPAIR = (
     "Your previous reply was not the required JSON object. "
     "Reply again with the JSON object only, no prose and no code fence."
@@ -182,7 +185,9 @@ class LocalCliModelClient:
             prompt_path: str | None = None
             if self._backend.needs_prompt_file:
                 prompt_dir = tempfile.mkdtemp(prefix="forge-cli-")
-                prompt_path = _write_prompt_file(prompt_dir, f"{system}\n\n{user}")
+                prompt_path = _write_prompt_file(
+                    prompt_dir, self._backend.prompt_file_text(system=system, user=user)
+                )
             argv = self._backend.argv(
                 system=system,
                 user=user,
@@ -216,15 +221,16 @@ class LocalCliModelClient:
         """
         return response.model_copy(update={"model": self._model_id})
 
-    def _failure(self, reason: ProviderFailureStopReason) -> ModelResponse:
+    def _failure(self, reason: ProviderFailureStopReason, detail: str = "") -> ModelResponse:
         """A failed turn, carrying the namespaced model id like any other.
 
         ``reason`` is typed with the shared ``ProviderFailureStopReason``
         literal (``scf_contracts``), which is the same definition the agent
         runtime matches against — a value outside it fails type-checking here
         rather than becoming a silently-successful empty run downstream.
+        ``detail`` (already redacted) becomes the run's error text (#529).
         """
-        return ModelResponse(content="", model=self._model_id, stop_reason=reason)
+        return ModelResponse(content=detail, model=self._model_id, stop_reason=reason)
 
     def _failure_for(self, result: CliResult) -> ModelResponse | None:
         if result.timed_out:
@@ -249,7 +255,8 @@ class LocalCliModelClient:
                 "auth_error" if _looks_like_auth_failure(stderr) else "provider_error"
             )
             _logger.warning("local cli %s failed (%s): %s", self._cli_name, reason, scrubbed)
-            return self._failure(reason)
+            # The tail of stderr names the cause; bounded so a run's error stays short.
+            return self._failure(reason, scrubbed.strip()[-_FAILURE_DETAIL_CAP:])
         return None
 
     def _scrub(self, stderr: str) -> str:

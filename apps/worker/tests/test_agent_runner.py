@@ -443,3 +443,79 @@ def test_a_read_only_run_succeeds_with_no_diff() -> None:
     result = _closed_out(repo=False, criteria=[], head="base", satisfied=[])
 
     assert result.status is RunStatus.SUCCEEDED
+
+
+def test_criteria_with_no_check_to_prove_them_are_recorded_as_claimed() -> None:
+    """#527: on the ungoverned path the agent's criteria are its own claim."""
+    result = _closed_out(repo=True, criteria=_CRITERIA, head="new", satisfied=["AC-1"])
+
+    assert result.status is RunStatus.SUCCEEDED
+    assert result.artifacts["criteria"] == {"proven": [], "claimed": ["AC-1"]}
+    assert result.summary is not None
+    assert "only claimed by the agent, not proven" in result.summary
+    assert "no declared check ran" in result.summary
+
+
+def _closed_out_in_repo(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, check_exit: int
+) -> AgentRunResult:
+    """Close out a run whose repository declares one check exiting ``check_exit``."""
+    import subprocess
+
+    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    repo = tmp_path / "repo"
+    (repo / ".forge").mkdir(parents=True)
+    (repo / ".forge" / "policy.yaml").write_text(
+        "repo_id: r\nlanguages: [python]\ncommands:\n"
+        f'  test: python -c "raise SystemExit({check_exit})"\n'
+    )
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+    head = subprocess.run(
+        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    objective = AgentObjective.model_validate(
+        {
+            "objective": "add slugify",
+            "task_id": str(uuid.uuid4()),
+            "repo_targets": [{"repo": "acme/app"}],
+            "acceptance_criteria": _CRITERIA,
+            "context": {"repo_path": str(repo)},
+        }
+    )
+    result = AgentRunResult(
+        run_id=uuid.uuid4(),
+        status=RunStatus.SUCCEEDED,
+        summary="Added slugify.",
+        acceptance_criteria_satisfied=["AC-1"],
+        artifacts={"base_commit": "base", "head_commit": head},
+    )
+    run = PreparedRun(objective, uuid.uuid4(), uuid.uuid4(), persisted_row=False, events=None)
+    close_out_run(run, result)
+    return result
+
+
+def test_criteria_are_proven_when_every_declared_check_passes(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _closed_out_in_repo(tmp_path, monkeypatch, check_exit=0)
+
+    assert result.status is RunStatus.SUCCEEDED
+    assert result.artifacts["criteria"] == {"proven": ["AC-1"], "claimed": []}
+    assert result.artifacts["declared_checks"] == {"test": "passed"}
+    assert result.summary is not None and result.summary.startswith("Added slugify.")
+    assert "proven by the declared checks (test passed" in result.summary
+
+
+def test_a_failing_declared_check_escalates_and_leaves_criteria_claimed(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _closed_out_in_repo(tmp_path, monkeypatch, check_exit=1)
+
+    assert result.status is RunStatus.ESCALATED
+    assert result.needs_human is True
+    assert result.error == "declared checks failed: test"
+    assert result.artifacts["criteria"] == {"proven": [], "claimed": ["AC-1"]}
+    assert result.summary is not None and "declared checks failed: test" in result.summary

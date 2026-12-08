@@ -13,8 +13,14 @@ from scf_agent.providers.local_cli.detect import CliName
 _DANGEROUS_PROMPT = "--dangerously-skip-permissions"
 
 
+def _claude_argv() -> list[str]:
+    return backend_for(CliName.claude).argv(
+        system="S", user="U", schema_path=None, prompt_path="/p/prompt.txt"
+    )
+
+
 def test_claude_argv_disables_tools_and_prints():
-    argv = backend_for(CliName.claude).argv(system="S", user="U", schema_path=None)
+    argv = _claude_argv()
     assert "--print" in argv
     assert "--output-format" in argv and "json" in argv
     assert "--allowedTools" in argv
@@ -30,7 +36,7 @@ def test_claude_argv_is_pinned_and_never_uses_plan_mode():
     it then applied to the write tools SCF asks it to propose. ``dontAsk``
     still refuses every tool not pre-approved (none are), with no such text.
     """
-    argv = backend_for(CliName.claude).argv(system="S", user="U", schema_path=None)
+    argv = _claude_argv()
     assert argv == [
         "claude",
         "--print",
@@ -44,10 +50,22 @@ def test_claude_argv_is_pinned_and_never_uses_plan_mode():
         "dontAsk",
         "--permission-prompts",
         "none",
-        "--append-system-prompt",
-        "S",
+        "--append-system-prompt-file",
+        "/p/prompt.txt",
     ]
     assert "plan" not in argv
+
+
+def test_claude_system_prompt_goes_in_the_prompt_file_not_argv():
+    """#516: a large system prompt as one argv value hit Linux's 128 KiB cap."""
+    backend = backend_for(CliName.claude)
+    system = "x" * 200_000
+    argv = backend.argv(system=system, user="U", schema_path=None, prompt_path="/p/prompt.txt")
+    assert system not in argv
+    assert backend.needs_prompt_file is True
+    assert backend.prompt_file_text(system=system, user="U") == system
+    with pytest.raises(ValueError):
+        backend.argv(system="S", user="U", schema_path=None)
 
 
 #: claude's --allowedTools/--disallowedTools are documented as variadic
@@ -70,7 +88,7 @@ def test_claude_argv_terminates_variadic_flags_before_bare_values():
     each variadic flag's value must itself be a `--`-prefixed flag, never a
     bare value.
     """
-    argv = backend_for(CliName.claude).argv(system="S", user="U", schema_path=None)
+    argv = _claude_argv()
     for flag in _VARIADIC_TOOL_FLAGS:
         assert flag in argv
         value_index = argv.index(flag) + 1
@@ -94,7 +112,9 @@ def test_claude_prompt_never_appears_in_argv():
     back onto argv through a different flag. It must be delivered only via
     stdin_payload.
     """
-    argv = backend_for(CliName.claude).argv(system="S", user=_DANGEROUS_PROMPT, schema_path=None)
+    argv = backend_for(CliName.claude).argv(
+        system="S", user=_DANGEROUS_PROMPT, schema_path=None, prompt_path="/p/prompt.txt"
+    )
     assert _DANGEROUS_PROMPT not in argv
     assert backend_for(CliName.claude).stdin_payload(system="S", user=_DANGEROUS_PROMPT) == (
         _DANGEROUS_PROMPT
@@ -271,8 +291,10 @@ def test_muse_final_text_is_the_terminal_event_text():
 
 
 def test_model_flag_reaches_claude_and_codex_argv():
-    claude = backend_for(CliName.claude).argv(system="S", user="U", schema_path=None, model="m1")
+    claude = backend_for(CliName.claude).argv(
+        system="S", user="U", schema_path=None, model="m1", prompt_path="/p/prompt.txt"
+    )
     codex = backend_for(CliName.codex).argv(system="S", user="U", schema_path=None, model="m2")
     assert claude[claude.index("--model") + 1] == "m1"
     assert codex[codex.index("-m") + 1] == "m2"
-    assert "--model" not in backend_for(CliName.claude).argv(system="S", user="U", schema_path=None)
+    assert "--model" not in _claude_argv()

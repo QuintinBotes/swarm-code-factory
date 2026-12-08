@@ -67,6 +67,20 @@ class CriterionVerdict(BaseModel):
     satisfied: bool = False
     test_refs: tuple[str, ...] = ()
     rationale: str | None = None
+    #: The spec version this criterion's own proof was made against, when it has one
+    #: (#392); otherwise the report's version applies.
+    spec_version: int | None = None
+
+
+class CriterionProof(BaseModel):
+    """The gate's latest proof of one criterion, on one commit (#384, #392)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    proven: bool
+    spec_version: int
+    commit: str
+    tests: tuple[str, ...] = ()
 
 
 class EvidenceIndex(BaseModel):
@@ -80,6 +94,8 @@ class EvidenceIndex(BaseModel):
     diff_refs: dict[str, list[str]] = Field(default_factory=dict)
     pr_numbers: dict[str, list[int]] = Field(default_factory=dict)
     task_ids: dict[str, list[str]] = Field(default_factory=dict)
+    #: The gate's latest proof of each criterion (#392); none before a run proves one.
+    proofs: dict[str, CriterionProof] = Field(default_factory=dict)
 
 
 class TraceCell(BaseModel):
