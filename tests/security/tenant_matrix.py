@@ -594,6 +594,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         [
             "GET /deployments/{deployment_id}",
             "GET /deployments/{deployment_id}/gate",
+            "GET /deployments/{deployment_id}/rollout",
             "POST /deployments/{deployment_id}/decision",
             "POST /deployments/{deployment_id}/cancel",
             "POST /deployments/{deployment_id}/rollback",

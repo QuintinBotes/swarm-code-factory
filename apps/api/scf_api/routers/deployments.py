@@ -33,6 +33,7 @@ from scf_api.schemas.deployments import (
     FreezeOverrideRequest,
     PipelineRead,
     PipelineUpsert,
+    RolloutRead,
 )
 from scf_api.services.deployment_service import DeploymentService, NotInitiatorError
 from scf_contracts.deployment import (
@@ -192,6 +193,16 @@ def get_gate(deployment_id: uuid.UUID, principal: ReaderDep, service: ServiceDep
         return service.get_gate(ws=principal.workspace_id, deployment_id=deployment_id)
     except Exception as exc:
         raise _handle(exc) from exc
+
+
+@router.get("/deployments/{deployment_id}/rollout", response_model=RolloutRead)
+def get_rollout(deployment_id: uuid.UUID, principal: ReaderDep, service: ServiceDep) -> RolloutRead:
+    """The live rollout of a deployment (#226): strategy, stage, evaluations, decision."""
+    try:
+        data = service.get_rollout(ws=principal.workspace_id, deployment_id=deployment_id)
+    except Exception as exc:
+        raise _handle(exc) from exc
+    return RolloutRead.model_validate(data)
 
 
 @router.post("/deployments/{deployment_id}/decision", response_model=DeploymentRead)

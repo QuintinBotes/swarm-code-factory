@@ -7,13 +7,14 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from scf_contracts.deployment import DeploymentDTO
+from scf_contracts.deployment import DeploymentDTO, DeploymentState
 from scf_deploy.schemas import (
     DeployProviderConfig,
     GateCheckResult,
     GateConfig,
     GateEvaluation,
     HealthCheckSpec,
+    RolloutStrategy,
 )
 
 
@@ -90,6 +91,21 @@ class DeploymentDetail(DeploymentRead):
     diff_since: dict[str, Any] | None = None
 
 
+class RolloutRead(BaseModel):
+    """A deployment's live rollout (#226): its strategy, stage, evaluations and decision."""
+
+    deployment_id: uuid.UUID
+    strategy: RolloutStrategy
+    #: The deployment's state; ``canary`` while its health is being evaluated.
+    stage: DeploymentState
+    started_at: str | None = None
+    evaluations: list[dict[str, Any]] = Field(default_factory=list)
+    #: ``promoted`` or ``aborted`` once decided.
+    decision: str | None = None
+    #: The breaching signal of an aborted canary.
+    breach: str | None = None
+
+
 class DecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -113,4 +129,5 @@ __all__ = [
     "FreezeOverrideRequest",
     "PipelineRead",
     "PipelineUpsert",
+    "RolloutRead",
 ]

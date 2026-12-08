@@ -5,12 +5,20 @@ the current state and emitting the next event, until a terminal or wait state
 (``awaiting_approval``, pending provider) is reached. Mirrors F08's
 ``advance_workflow`` re-enqueue loop, but synchronous (the foundation is sync).
 Both the API service and the Celery worker use it.
+
+A change whose enforced risk class requires a gated rollout deploys as a canary
+(#226): after the deploy it stays in ``canary`` while health is evaluated, and is
+promoted after enough passing evaluations or aborted, and the previous version
+restored through the provider, on a failing one. Missing health data is waited out
+for the canary's grace period and is a breach after it.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from datetime import datetime
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -28,7 +36,7 @@ from scf_deploy.gate import (
 from scf_deploy.health import HealthChecker, NullHealthChecker
 from scf_deploy.providers import DeployProvider, NullDeployProvider
 from scf_deploy.repository import DeploymentRepository
-from scf_deploy.schemas import DeployRequest, HealthCheckSpec
+from scf_deploy.schemas import DeployRequest, GateConfig, HealthCheckResult, HealthCheckSpec
 from scf_deploy.states import (
     TERMINAL_STATES,
     DeploymentEvent,
@@ -41,6 +49,8 @@ from scf_deploy.states import (
 
 ProviderResolver = Callable[[dict], DeployProvider]
 HealthResolver = Callable[[dict], HealthChecker]
+#: Records a rollout decision in the audit log: ``(action, deployment, metadata)``.
+AuditHook = Callable[[str, Deployment, dict[str, Any]], object]
 
 
 def _default_provider_resolver(config: dict) -> DeployProvider:
@@ -69,8 +79,10 @@ class DeploymentOrchestrator:
         clock: Clock | None = None,
         max_steps: int = 64,
         risk: RiskReader | None = None,
+        audit: AuditHook | None = None,
     ) -> None:
         self.session = session
+        self.audit = audit
         self.workspace_id = workspace_id
         self.repo = DeploymentRepository(session, workspace_id=workspace_id)
         self.engine = engine or DeploymentStateMachine(session, workspace_id=workspace_id)
@@ -109,6 +121,12 @@ class DeploymentOrchestrator:
                     break  # provider pending; await callback/poll
             elif state == DeploymentState.VERIFYING:
                 self._run_health(dep)
+            elif state == DeploymentState.CANARY:
+                if not self._evaluate_canary(dep):
+                    # shortcut: nothing re-advances a waiting canary on a timer; the next
+                    # advance (the deployments task, a callback) resumes it. Add a
+                    # scheduled re-advance if canaries wait on health data in practice.
+                    break  # waiting for health data within the grace period
             elif state == DeploymentState.ROLLING_BACK:
                 self._do_rollback(dep)
             else:  # pragma: no cover - defensive
@@ -118,6 +136,16 @@ class DeploymentOrchestrator:
     # ----------------------------------------------------------------- steps
     def _evaluate_gate(self, dep: Deployment) -> bool:
         ev = self.evaluator.evaluate(dep.id, persist=True)
+        if ev.rollout_strategy == "canary":
+            dep.rollout = {"strategy": "canary", "evaluations": []}
+            env = self._env_for(dep)
+            health = HealthCheckSpec.model_validate((env.health_check if env else {}) or {})
+            if health.kind == "none":  # a canary nothing can judge is never started
+                ev.can_proceed = False
+                ev.blocking_reasons.append(
+                    "the change's risk class requires a canary rollout, which needs a health "
+                    f"check; none is configured for {dep.environment_name!r}"
+                )
         if not ev.can_proceed:
             dep.failure_reason = "; ".join(ev.blocking_reasons) or "gate blocked"
             self.engine.transition(
@@ -206,6 +234,84 @@ class DeploymentOrchestrator:
                 ),
             )
 
+    def _evaluate_canary(self, dep: Deployment) -> bool:
+        """One health evaluation of a canary; ``False`` while it waits for health data."""
+        env = self._env_for(dep)
+        health = (env.health_check if env else {}) or {}
+        canary = GateConfig.model_validate((env.gate_config if env else {}) or {}).canary
+        now = self.clock.now()
+        rollout = dict(dep.rollout or {"strategy": "canary"})
+        started = datetime.fromisoformat(rollout.setdefault("started_at", now.isoformat()))
+        try:
+            result = self.health_resolver(health).check(
+                HealthCheckSpec.model_validate(health), deployment_id=dep.id
+            )
+        except Exception as exc:  # a checker that cannot answer gives no health data
+            result = HealthCheckResult(
+                status=HealthStatus.UNKNOWN, attempts=0, detail=f"health check error: {exc}"
+            )
+        evaluation = {"at": now.isoformat(), "status": result.status.value, "detail": result.detail}
+        evaluations = [*rollout.get("evaluations", []), evaluation]
+        dep.rollout = {**rollout, "evaluations": evaluations}
+        dep.health_status = result.status
+        self.session.flush()
+        if result.status == HealthStatus.PASSING:
+            passed = sum(e["status"] == HealthStatus.PASSING.value for e in evaluations)
+            if passed >= canary.evaluations:
+                dep.rollout = {**dep.rollout, "decision": "promoted"}
+                self.engine.transition(
+                    dep.id,
+                    DeploymentEvent(
+                        type=DeploymentEventType.CANARY_PROMOTED,
+                        payload={"evaluations": evaluations},
+                    ),
+                )
+            return True
+        if result.status == HealthStatus.FAILING:
+            self._abort_canary(dep, f"health check failing: {result.detail}")
+            return True
+        waited = (now - started).total_seconds()
+        if waited < canary.grace_s:
+            return False
+        self._abort_canary(
+            dep,
+            f"no health data {waited:.0f}s into the canary, past its {canary.grace_s}s grace "
+            f"period: {result.detail}",
+        )
+        return True
+
+    def _abort_canary(self, dep: Deployment, signal: str) -> None:
+        """Abort a breached canary, whatever ``auto_rollback`` says, and restore the
+        previous version when the provider can; otherwise fail it for a person."""
+        env = self._env_for(dep)
+        provider = self.provider_resolver(dict(env.provider_config or {}) if env else {})
+        can_restore = provider.supports_native_rollback()
+        dep.rollout = {**(dep.rollout or {}), "decision": "aborted", "breach": signal}
+        dep.failure_reason = f"canary aborted: {signal}"
+        if not can_restore:
+            dep.failure_reason += (
+                "; the provider cannot restore the previous version: a person must restore it"
+            )
+        self.engine.transition(
+            dep.id,
+            DeploymentEvent(
+                type=DeploymentEventType.CANARY_BREACHED,
+                payload={"signal": signal, "provider_can_restore": can_restore},
+            ),
+        )
+        if can_restore:
+            self._do_rollback(dep)
+        if self.audit is not None:
+            self.audit(
+                "deployment.canary_aborted",
+                dep,
+                {
+                    "signal": signal,
+                    "rollback": dep.state.value if can_restore else "needs_person",
+                    "state": dep.state.value,
+                },
+            )
+
     def _do_rollback(self, dep: Deployment) -> None:
         target = self.repo.last_good(dep.environment_id, exclude_id=dep.id)
         if target is None:
@@ -250,4 +356,4 @@ class DeploymentOrchestrator:
             )
 
 
-__all__ = ["DeploymentOrchestrator", "HealthResolver", "ProviderResolver"]
+__all__ = ["AuditHook", "DeploymentOrchestrator", "HealthResolver", "ProviderResolver"]

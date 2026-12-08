@@ -1587,7 +1587,7 @@ export interface AuditQuery {
 
 // --- Deployments / gates (F31 deployment-gates) --------------------------- //
 
-/** The 12 states of the deployment promotion FSM (scf_contracts.DeploymentState). */
+/** The 13 states of the deployment promotion FSM (scf_contracts.DeploymentState). */
 export const DEPLOYMENT_STATES = [
   "requested",
   "gate_evaluating",
@@ -1595,6 +1595,7 @@ export const DEPLOYMENT_STATES = [
   "approved",
   "deploying",
   "verifying",
+  "canary",
   "succeeded",
   "failed",
   "gate_rejected",
