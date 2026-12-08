@@ -1,11 +1,13 @@
-"""Deterministic identifier helpers for the spec engine.
+"""Identifier helpers for the spec engine.
 
 Specs and tasks expose two identifiers: a human-facing ``key`` (e.g. ``SPEC-17``,
 ``SPEC-17-T1``) stored in artifacts, and a ``uuid.UUID`` used by the frozen
-``SpecEngine`` Protocol (``scf_contracts``). The uuid is derived
-*deterministically* from the key with :func:`uuid.uuid5`, so a re-instantiated,
-filesystem-backed engine resolves the same spec/task from disk without any
-in-process or sidecar index.
+``SpecEngine`` Protocol (``scf_contracts``). A spec's uuid is derived
+*deterministically* from its key with :func:`uuid.uuid5`, so a re-instantiated,
+filesystem-backed engine resolves the same spec from disk without any in-process
+or sidecar index. A generated task's uuid is random and kept with the spec's
+tasks (#452): a task's id is a board row's id, unique across workspaces, and two
+workspaces may each have a ``SPEC-1``.
 """
 
 from __future__ import annotations
@@ -46,7 +48,11 @@ def spec_id_for_key(key: str) -> uuid.UUID:
 
 
 def task_id_for(spec_key: str, task_key: str) -> uuid.UUID:
-    """Return the deterministic uuid for a task within a spec."""
+    """Return the uuid a task within a spec was given before #452.
+
+    Derived from the keys alone, so the same in every workspace: a task generated
+    before #452 keeps it, and no new task is given it.
+    """
     return uuid.uuid5(TASK_NAMESPACE, f"{spec_key}:{task_key}")
 
 

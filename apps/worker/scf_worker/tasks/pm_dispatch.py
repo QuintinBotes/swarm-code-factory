@@ -571,7 +571,7 @@ def _give_task_the_repository(
     the issue names none: it gets the one the dispatch config names. A task that
     already names another repository is refused rather than run against two.
     """
-    from scf_api.services.agent_dispatch import claim_task_repository
+    from scf_api.services.agent_dispatch import claim_task_repository, with_default_branches
     from scf_db.models import Task
 
     if objective.primary_repo_target is None:
@@ -580,6 +580,7 @@ def _give_task_the_repository(
         task = session.get(Task, task_id)
         if task is None:
             return "no_board_task"
+        objective = with_default_branches(session, task.workspace_id, objective)
         if not claim_task_repository(task, objective):
             return "task_repository_mismatch"
         session.commit()
