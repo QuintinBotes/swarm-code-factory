@@ -1,11 +1,12 @@
 "use client";
 
-import { ExternalLink } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { RUN_EVENT_TYPES, type RunEvent } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
+
+import { PullRequestCard } from "./pull-request-card";
 
 const TERMINAL = new Set<string>(["thread.completed", "thread.failed"]);
 
@@ -65,20 +66,16 @@ export function RunEvents({
 
   return (
     <section aria-label="Run events" className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-4">
-        <h2 className="font-display text-base font-semibold tracking-tight">Events</h2>
-        {pull ? (
-          <a
-            href={pull.url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-sm text-primary underline-offset-4 hover:underline"
-          >
-            Pull request{pull.number !== undefined ? ` #${pull.number}` : ""}
-            <ExternalLink aria-hidden className="h-3.5 w-3.5" />
-          </a>
-        ) : null}
-      </div>
+      {pull ? (
+        <PullRequestCard
+          runId={runId}
+          client={client}
+          url={pull.url}
+          number={pull.number}
+          refresh={events[events.length - 1].seq}
+        />
+      ) : null}
+      <h2 className="font-display text-base font-semibold tracking-tight">Events</h2>
       {events.length === 0 ? (
         <p className="text-sm text-muted-foreground">Waiting for the run&apos;s first event…</p>
       ) : (

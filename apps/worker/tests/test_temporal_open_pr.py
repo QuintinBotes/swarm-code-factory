@@ -446,10 +446,50 @@ async def test_the_pull_request_names_its_signed_attestation(
         "gate",
         HEAD,
     )
+    assert check["attempts"] == 1
     assert verification["reviewer"] == {"verdict": "approve", "model": "gpt-6-astra"}
     # Signed before CI is read (#394): CI is pending, never not_run.
     assert (verification["phase"], verification["ci"]) == ("pr", "pending")
     assert verification["red_team"] == {"verdict": "not_run", "model": None}
+
+
+async def test_a_flaky_check_that_counted_as_passed_is_named_in_the_pr_and_attestation(
+    factory: sessionmaker[Session], remotes: Path, pem: str
+) -> None:
+    """#402 criteria 4 and 5: with allow_flaky_pass a flaky check lets the change
+    through, but the pull request body and the attestation still say it was flaky."""
+    run_id = _seed(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        flaky = {
+            "id": "tests",
+            "passed": True,
+            "outcome": "flaky",
+            "exit_code": 1,
+            "attempts": [
+                {"exit_code": 1, "timed_out": False, "duration_ms": 40},
+                {"exit_code": 0, "timed_out": False, "duration_ms": 35},
+            ],
+        }
+        run.context = {
+            **run.context,
+            "checks": [{"attempt": 0, "head_commit": HEAD, "checks": [flaky]}],
+        }
+        s.commit()
+    github = FakeGitHub()
+
+    await ActivityEnvironment().run(
+        _activities(factory, remotes, pem, github).open_pr_with_spec_traceability, _input(run_id)
+    )
+
+    body = str(github.created[0]["body"])
+    assert "Flaky checks, failed and then passed on a rerun of the same commit: `tests`." in body
+    [attestation] = _attestations(factory, run_id)
+    verification = decode_statement(attestation.envelope["payload"]).predicate["verification"]
+    [check] = verification["checks"]
+    assert (check["id"], check["outcome"], check["attempts"]) == ("tests", "flaky", 2)
+    assert verification["checks_verdict"] == "passed"
 
 
 async def test_a_run_from_an_issue_titles_its_pull_request_with_the_issue_key(
