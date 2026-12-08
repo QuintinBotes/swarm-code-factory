@@ -71,7 +71,7 @@ def test_every_evidence_entry_names_something_in_the_corpus() -> None:
 def test_the_committed_corpus_loads_and_a_changed_one_is_refused(tmp_path: Path) -> None:
     records = load_corpus(SUITE_DIR)
     kinds = Counter(r["kind"] for r in records)
-    assert kinds == {"file": 33, "commit": 174, "issue": 137, "pull": 44}
+    assert kinds == {"file": 39, "commit": 180, "issue": 141, "pull": 44}
     suite = tmp_path / "suite"
     shutil.copytree(SUITE_DIR, suite)
     corpus = suite / "corpus.jsonl"
