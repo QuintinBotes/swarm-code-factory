@@ -50,7 +50,8 @@ def test_full_matrix_never_downgrades(workspace_min, policy) -> None:
         (G, W, G),  # never weaken below gvisor
         (C, G, G),  # policy strengthens container -> gvisor
         (W, M, M),  # policy may jump straight to microvm
-        (W, None, W),  # both unset -> worktree
+        (W, None, W),  # an explicit worktree minimum, no policy -> worktree
+        (SandboxSettings().kind, None, C),  # the default minimum, no policy -> container
     ],
 )
 def test_spec_examples(workspace_min, policy, expected) -> None:

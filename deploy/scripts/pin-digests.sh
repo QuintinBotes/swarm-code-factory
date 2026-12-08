@@ -19,16 +19,18 @@ COMPOSE_FILES=(
 )
 MANIFEST="$REPO_ROOT/deploy/build-manifest.json"
 FORGE_VERSION="${FORGE_VERSION:-0.1.0}"
+FORGE_IMAGE_REGISTRY="${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}"
 DIGEST_RE='@sha256:[0-9a-f]{64}$'
 
 dockerfiles() {
   find "$REPO_ROOT/deploy/docker" -maxdepth 1 -name '*.Dockerfile' | sort
 }
 
-# Every pulled `image:` ref in the compose files (first-party swarm-code-factory/* excluded).
+# Every pulled `image:` ref in the compose files. First-party images are excluded:
+# the dev stack's swarm-code-factory/*:dev and the release images tagged by FORGE_VERSION.
 compose_refs() {
   grep -hE '^[[:space:]]+image:[[:space:]]' "${COMPOSE_FILES[@]}" \
-    | awk '{print $2}' | grep -v '^swarm-code-factory/' | sort -u
+    | awk '{print $2}' | grep -v -e '^swarm-code-factory/' -e 'FORGE_VERSION' | sort -u
 }
 
 # Every `FROM <ref>` in the Dockerfiles (multi-stage: ref is the 2nd token).
@@ -111,6 +113,7 @@ write_manifest() {
   COMPOSE_REFS="$compose_list" \
   DOCKERFILE_REFS="$dockerfile_list" \
   FORGE_VERSION="$FORGE_VERSION" \
+  FORGE_IMAGE_REGISTRY="$FORGE_IMAGE_REGISTRY" \
   MANIFEST_PATH="$MANIFEST" \
   REPO_ROOT="$REPO_ROOT" \
   python3 - <<'PYEOF'
@@ -139,7 +142,7 @@ for ref in os.environ["DOCKERFILE_REFS"].split():
 # Locally built first-party images: record the content-addressed image ID
 # (local builds have no registry digest until pushed) + the SBOM path.
 for svc in ("api", "worker", "mcp-gateway", "web"):
-    tag = f"swarm-code-factory/{svc}:{version}"
+    tag = f"{os.environ['FORGE_IMAGE_REGISTRY']}/{svc}:{version}"
     proc = subprocess.run(
         ["docker", "image", "inspect", "--format", "{{.Id}}", tag],
         capture_output=True,
