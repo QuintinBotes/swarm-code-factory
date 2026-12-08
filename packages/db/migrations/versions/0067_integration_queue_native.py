@@ -4,10 +4,11 @@ Adds the ``queue`` column: ``scf`` for SCF's own queue (every row before it) or
 ``native`` for the repository host's merge queue.
 
 Idempotent like 0055: ``upgrade`` adds the column only when it is missing (a fresh
-chain's metadata-driven baseline and 0062 already have it); ``downgrade`` drops it only when present.
+chain's metadata-driven baseline and 0062 already have it); ``downgrade`` drops it
+only when present.
 
-Revision ID: 0063_integration_queue_native
-Revises: 0062_integration_queue
+Revision ID: 0067_integration_queue_native
+Revises: 0066_dispatch_repository_routes
 Create Date: 2026-12-08
 """
 
@@ -19,8 +20,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0063_integration_queue_native"
-down_revision: str | None = "0062_integration_queue"
+revision: str = "0067_integration_queue_native"
+down_revision: str | None = "0066_dispatch_repository_routes"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

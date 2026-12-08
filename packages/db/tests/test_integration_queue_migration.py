@@ -39,7 +39,7 @@ def test_migration_0062_creates_and_drops_the_integration_queue(tmp_path: Path) 
         engine.dispose()
 
 
-def test_migration_0063_adds_and_drops_the_queue_column(tmp_path: Path) -> None:
+def test_migration_0067_adds_and_drops_the_queue_column(tmp_path: Path) -> None:
     """Which queue integrates an entry: SCF's own or the host's (#259)."""
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
@@ -51,11 +51,11 @@ def test_migration_0063_adds_and_drops_the_queue_column(tmp_path: Path) -> None:
         return {c["name"] for c in inspect(engine).get_columns(TABLE)}
 
     try:
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0067_integration_queue_native")
         assert "queue" in columns()
-        command.downgrade(cfg, REVISION)
+        command.downgrade(cfg, "0066_dispatch_repository_routes")
         assert "queue" not in columns()
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0067_integration_queue_native")
         assert "queue" in columns()
     finally:
         engine.dispose()
