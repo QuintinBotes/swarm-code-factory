@@ -1,0 +1,19 @@
+suite: the reranker pulls its own registry, not the first-party one (#370)
+templates:
+  - templates/reranker/deployment.yaml
+set:
+  reranker.enabled: true
+tests:
+  - it: ignores image.registry
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: jinaai/jina-reranker-v2-base-multilingual:latest
+  - it: takes a mirror's global.imageRegistry and a digest
+    set:
+      global.imageRegistry: mirror.example.com
+      reranker.image.digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example.com/jinaai/jina-reranker-v2-base-multilingual@sha256:3333333333333333333333333333333333333333333333333333333333333333

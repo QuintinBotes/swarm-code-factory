@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import StaticPool, create_engine, select
@@ -35,7 +36,7 @@ from scf_contracts import (
 )
 from scf_db.base import Base
 from scf_db.models import Project, Task, Workspace
-from scf_spec import spec_id_for_key
+from scf_spec import spec_id_for_key, task_id_for
 
 #: conftest's test workspace, and a second one.
 WORKSPACE_A = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -103,11 +104,13 @@ def client(app: FastAPI) -> Iterator[TestClient]:
         yield c
 
 
-def _approved_spec(client: TestClient, specs: SpecEngineRegistry) -> tuple[str, dict]:
-    """An approved spec on workspace A's epic, naming one repository."""
+def _approved_spec(
+    client: TestClient, specs: SpecEngineRegistry, workspace: uuid.UUID = WORKSPACE_A
+) -> tuple[str, dict]:
+    """An approved spec on the caller's epic in ``workspace``, naming one repository."""
     epic = client.post("/board/epics", json=EpicDTO(title="Greeter").model_dump(mode="json"))
     assert epic.status_code == 201, epic.text
-    engine = specs.for_workspace(WORKSPACE_A)
+    engine = specs.for_workspace(workspace)
     manifest = engine.spec_create(
         uuid.UUID(epic.json()["id"]),
         "Greeter",
@@ -175,14 +178,7 @@ def test_another_workspace_cannot_put_a_specs_tasks_on_its_board(
 ) -> None:
     """Criterion 3: workspace B neither reads A's spec nor gets its tasks on any board."""
     key, _ = _approved_spec(client, specs)
-    app.dependency_overrides[get_current_principal] = lambda: Principal(
-        user_id=uuid.uuid4(),
-        workspace_id=WORKSPACE_B,
-        role=UserRole.ADMIN,
-        email="b@forge.local",
-        auth_method="test",
-        scopes=["*"],
-    )
+    _as_workspace_b(app)
 
     resp = client.post(f"/spec/specs/{key}/tasks")
 
@@ -206,3 +202,96 @@ def test_a_task_a_person_edited_is_left_alone(
     on_board = client.get(f"/board/tasks/{task['id']}").json()
     assert on_board["title"] == "Greet people politely"
     assert on_board["acceptance_criteria"] == []
+
+
+def _as_workspace_b(app: FastAPI) -> None:
+    app.dependency_overrides[get_current_principal] = lambda: Principal(
+        user_id=uuid.uuid4(),
+        workspace_id=WORKSPACE_B,
+        role=UserRole.ADMIN,
+        email="b@forge.local",
+        auth_method="test",
+        scopes=["*"],
+    )
+
+
+def test_two_workspaces_each_generate_their_own_spec_1s_tasks(
+    app: FastAPI, client: TestClient, specs: SpecEngineRegistry
+) -> None:
+    """#452 criteria 1 and 2: the same spec key in two workspaces; each regenerates."""
+    key_a, _ = _approved_spec(client, specs)
+    first_a = client.post(f"/spec/specs/{key_a}/tasks").json()
+    as_a = app.dependency_overrides[get_current_principal]
+    _as_workspace_b(app)
+    key_b, epic_b = _approved_spec(client, specs, WORKSPACE_B)
+
+    first_b = client.post(f"/spec/specs/{key_b}/tasks")
+    again_b = client.post(f"/spec/specs/{key_b}/tasks")
+
+    assert key_a == key_b == "SPEC-1"
+    assert first_b.status_code == again_b.status_code == 200, first_b.text
+    assert [t["id"] for t in again_b.json()] == [t["id"] for t in first_b.json()]
+    assert {t["id"] for t in first_b.json()}.isdisjoint(t["id"] for t in first_a)
+    on_b = client.get("/board/tasks").json()
+    assert sorted(t["id"] for t in on_b) == sorted(t["id"] for t in first_b.json())
+    assert {t["project_id"] for t in on_b} == {epic_b["project_id"]}
+    app.dependency_overrides[get_current_principal] = as_a
+    again_a = client.post(f"/spec/specs/{key_a}/tasks").json()
+    assert [t["id"] for t in again_a] == [t["id"] for t in first_a]
+    assert sorted(t["id"] for t in client.get("/board/tasks").json()) == sorted(
+        t["id"] for t in first_a
+    )
+
+
+def _to_key_derived_ids(specs: SpecEngineRegistry, workspace: uuid.UUID, key: str) -> None:
+    """Rewrite the spec's kept task ids as #449 derived them, from the keys alone."""
+    saved = specs.for_workspace(workspace).spec_path(spec_id_for_key(key)) / "tasks.yaml"
+    rows = yaml.safe_load(saved.read_text())
+    for row in rows:
+        row["id"] = str(task_id_for(key, row["key"]))
+    saved.write_text(yaml.safe_dump(rows))
+
+
+def test_tasks_generated_before_452_keep_working(
+    app: FastAPI,
+    client: TestClient,
+    specs: SpecEngineRegistry,
+    factory: sessionmaker[Session],
+) -> None:
+    """#452 criterion 3: A's tasks keep their key-derived ids and still validate; B,
+    which #449 refused with 409 after writing those ids, now gets its own."""
+    key, _ = _approved_spec(client, specs)
+    specs.for_workspace(WORKSPACE_A).spec_tasks(spec_id_for_key(key))
+    _to_key_derived_ids(specs, WORKSPACE_A, key)
+    legacy = sorted(str(task_id_for(key, f"{key}-T{n}")) for n in (1, 2))
+    with factory() as session:  # on A's board under those ids, as #449 put them
+        project = session.scalars(select(Project).where(Project.workspace_id == WORKSPACE_A))
+        project_id = project.first().id  # type: ignore[union-attr]
+        for n, task_id in enumerate(legacy, start=1):
+            session.add(
+                Task(
+                    id=uuid.UUID(task_id),
+                    workspace_id=WORKSPACE_A,
+                    project_id=project_id,
+                    key=f"{key}-T{n}",
+                    title=f"legacy {n}",
+                    spec_id=spec_id_for_key(key),
+                )
+            )
+        session.commit()
+
+    regenerated = client.post(f"/spec/specs/{key}/tasks")
+    validated = client.post(f"/spec/tasks/{legacy[0]}/validate")
+
+    assert regenerated.status_code == 200, regenerated.text
+    assert sorted(t["id"] for t in regenerated.json()) == legacy
+    assert validated.status_code == 200, validated.text
+    _as_workspace_b(app)
+    key_b, _ = _approved_spec(client, specs, WORKSPACE_B)
+    specs.for_workspace(WORKSPACE_B).spec_tasks(spec_id_for_key(key_b))
+    _to_key_derived_ids(specs, WORKSPACE_B, key_b)
+
+    theirs = client.post(f"/spec/specs/{key_b}/tasks")
+
+    assert theirs.status_code == 200, theirs.text
+    assert {t["id"] for t in theirs.json()}.isdisjoint(legacy)

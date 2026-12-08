@@ -41,8 +41,11 @@ containers, and per-container log rotation. The web image ships the Next.js
 ### Digest pinning + build evidence
 
 `deploy/build-manifest.json` records the resolved digest of every pulled/base
-image and the locally-built image IDs + SBOM paths of the 4 first-party images
-(`swarm-code-factory/api|worker|mcp-gateway|web`). To roll digests forward deliberately:
+image and the image IDs + SBOM paths of the 4 first-party images
+(`ghcr.io/quintinbotes/swarm-code-factory/api|worker|mcp-gateway|web`, the name
+`docker compose build` tags; a release records the pushed multi-arch digests).
+`deploy/scripts/images_txt.py` prints every image an install can pull (the release
+attaches it as `images.txt`). To roll digests forward deliberately:
 
 ```bash
 make pin-digests    # docker buildx imagetools inspect each tag; rewrite refs + manifest
