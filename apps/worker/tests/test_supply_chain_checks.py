@@ -709,15 +709,21 @@ def test_a_change_within_the_write_rules_and_no_task_paths_is_undeclared(
     assert facts["scope"] == "undeclared"
 
 
-def test_a_policy_whose_write_rules_allow_nothing_waits_for_a_person(
+def test_a_policy_without_allow_rules_allows_every_path_not_denied(
     repo: tuple[Path, Path],
 ) -> None:
-    """No change could pass it, so the builder is not sent to try."""
-    checks, pause, facts = _gates(*repo, {}, {"app/ok.py": "A = 1\n"}, write_rules=WriteRules())
+    """No ``write_rules.allow`` means anything not denied may change (owner's call on #396)."""
+    change = {"app/ok.py": "A = 1\n", "infra/main.tf": "x\n"}
+    checks, pause, facts = _gates(*repo, {}, change, write_rules=WriteRules())
+    assert checks["scope"].exit_code == 0 and pause is None and facts["scope"] == "undeclared"
 
+
+def test_deny_rules_still_hold_without_allow_rules(repo: tuple[Path, Path]) -> None:
+    change = {"app/ok.py": "A = 1\n", "infra/main.tf": "x\n"}
+    checks, _, _ = _gates(*repo, {}, change, write_rules=WriteRules(deny=["infra/*"]))
     assert checks["scope"].exit_code == 1
-    assert pause == "scope could not verify: the default branch's write_rules allow no path"
-    assert facts["scope"] == "could_not_verify"
+    assert "infra/main.tf:0 [write_rules.deny:infra/*]" in checks["scope"].output_tail
+    assert "default_deny" not in checks["scope"].output_tail
 
 
 def test_a_path_outside_the_tasks_allowed_paths_waits_for_a_person(
