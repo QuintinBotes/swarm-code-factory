@@ -374,7 +374,11 @@ def sync(
         response.status_code = status.HTTP_202_ACCEPTED
         return KnowledgeSyncEnqueued(source_id=str(source.id))
     try:
-        root = request.root and _workspace_root(settings, principal.workspace_id, request.root)
+        root = (
+            _workspace_root(settings, principal.workspace_id, request.root)
+            if request.root
+            else None
+        )
         max_commits = commit_limit(source.config)
         if request.mode == SyncMode.INCREMENTAL:
             if not root or not request.base_ref:
