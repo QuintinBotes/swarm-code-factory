@@ -85,6 +85,7 @@ EXPECTED_MODELS = [
     "AutomationExecution",
     "HeldAutomationAction",
     "IntegrationQueueEntry",
+    "FeatureFlag",
     # F22 multi-repo execution tables.
     "PRGroup",
     "AgentRepoWorkspace",
@@ -205,6 +206,11 @@ EXPECTED_MODELS = [
     # #196: the factory metrics' change outcomes and interventions from GitHub.
     "ChangeOutcome",
     "RunIntervention",
+    # #373: board routes and the repository connections they target.
+    "BoardRoute",
+    "BoardRouteTarget",
+    # #389: a member's done or dismissed mark on an inbox item.
+    "InboxItemState",
     # J retrieval (ADR-0017): incrementally maintained BM25 corpus statistics —
     # per-workspace document frequencies + per-workspace corpus totals.
     "RetrievalTermStat",
@@ -240,6 +246,8 @@ NON_WORKSPACE_SCOPED = {
     "attestation_signing_key",
     "pm_webhook_delivery",
     "marketplace_listing_version",
+    # #373: scoped through its parent ``board_route``, like the listing version above.
+    "board_route_target",
     "saml_replay",
     # The observability audit store is a *global* (cross-workspace) hash chain,
     # mirroring the in-memory store: the entry carries only an optional, un-FK'd
