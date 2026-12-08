@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
 from types import TracebackType
 
@@ -25,7 +26,13 @@ from scf_agent.sandbox.base import SandboxError
 from scf_policy.static_gate import StaticGateResult
 from scf_policy.verification import run_static_gate
 
-__all__ = ["SandboxError", "WorktreeSandbox", "discover_agents_md", "load_agents_md"]
+__all__ = [
+    "AGENTS_MD_MAX_BYTES",
+    "SandboxError",
+    "WorktreeSandbox",
+    "discover_agents_md",
+    "load_agents_md",
+]
 
 #: Candidate AGENTS.md filenames, in priority order.
 _AGENTS_FILENAMES = ("AGENTS.md", "agents.md", "AGENTS.MD")
@@ -93,7 +100,16 @@ def discover_agents_md(repo_root: str | Path, *, subpath: str | Path | None = No
     return ([root_file] if root_file is not None else []) + nested_files
 
 
-def load_agents_md(repo_root: str | Path, *, subpath: str | Path | None = None) -> str | None:
+#: Total size cap on the merged AGENTS.md text that enters a system prompt (#516).
+AGENTS_MD_MAX_BYTES = 32 * 1024
+
+
+def load_agents_md(
+    repo_root: str | Path,
+    *,
+    subpaths: Iterable[str | Path] | None = None,
+    max_bytes: int = AGENTS_MD_MAX_BYTES,
+) -> str | None:
     """Return the merged ``AGENTS.md`` narrative for ``repo_root``, or ``None``.
 
     Spec: ``AGENTS.md`` is "narrative instructions loaded into agent context at
@@ -101,19 +117,50 @@ def load_agents_md(repo_root: str | Path, *, subpath: str | Path | None = None) 
     to add path-scoped instructions; this loader merges them (root first) under
     per-file headers. A lone root file is returned verbatim (no header) so the
     single-file case is byte-for-byte unchanged.
+
+    With ``subpaths`` only the root file and the files on each root→subpath
+    chain are merged (an empty list means the root file alone); without it,
+    every file in the tree. The result is capped at ``max_bytes``: files past
+    the cap are left out and a closing note names them.
     """
     root = Path(repo_root)
-    files = discover_agents_md(root, subpath=subpath)
+    if subpaths is None:
+        files = discover_agents_md(root)
+    else:
+        # Repo-relative paths only: an absolute path or ``..`` would leave the repo.
+        safe = [p for p in subpaths if not Path(p).is_absolute() and ".." not in Path(p).parts]
+        chains = [discover_agents_md(root, subpath=p) for p in ["", *safe]]
+        files = sorted(
+            {f for chain in chains for f in chain},
+            key=lambda f: (len(f.relative_to(root).parts), f.as_posix()),
+        )
     if not files:
         return None
     if len(files) == 1 and files[0].parent == root:
-        return files[0].read_text()
+        sections = [files[0].read_text()]
+    else:
+        sections = [
+            f"# AGENTS.md ({f.relative_to(root).as_posix()})\n{f.read_text().strip()}"
+            for f in files
+        ]
 
-    sections: list[str] = []
-    for path in files:
-        rel = path.relative_to(root).as_posix()
-        sections.append(f"# AGENTS.md ({rel})\n{path.read_text().strip()}")
-    return "\n\n".join(sections)
+    kept: list[str] = []
+    used = 0
+    for section in sections:
+        used += len(section.encode()) + 2
+        if used > max_bytes:
+            break
+        kept.append(section)
+    if len(kept) == len(sections):
+        return "\n\n".join(kept)
+    cut = [f.relative_to(root).as_posix() for f in files[len(kept) :]]
+    if not kept:  # the first file alone is over the cap: keep its head
+        kept = [sections[0].encode()[:max_bytes].decode(errors="ignore")]
+    note = (
+        f"[AGENTS.md content over the {max_bytes}-byte cap was left out: "
+        f"{', '.join(cut)}. Read those files directly if they apply to your work.]"
+    )
+    return "\n\n".join([*kept, note])
 
 
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:

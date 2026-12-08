@@ -47,6 +47,7 @@ from scf_contracts import (
     RepoTarget,
 )
 from scf_contracts.pm import ExternalTask
+from scf_db.default_branch import with_default_branch
 from scf_db.models import AgentRun, RepositoryConnection, Task
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -162,6 +163,14 @@ def repo_connected(session: Session, workspace_id: uuid.UUID, repo: str) -> bool
     return row is not None
 
 
+def with_default_branches(
+    session: Session, workspace_id: uuid.UUID, objective: AgentObjective
+) -> AgentObjective:
+    """``objective`` with each target lacking a base branch based on its repository's default."""
+    targets = [with_default_branch(session, workspace_id, t) for t in objective.repo_targets]
+    return objective.model_copy(update={"repo_targets": targets})
+
+
 def _with_task_spec(objective: AgentObjective, task: Task) -> AgentObjective:
     """Fill what the caller left empty from the task, so the agent works to its spec (#433).
 
@@ -271,6 +280,7 @@ def create_and_enqueue_run(
     for target in objective.repo_targets:
         if not repo_connected(session, workspace_id, target.repo):
             raise RepoNotConnected(target.repo)
+    objective = with_default_branches(session, workspace_id, objective)
     if objective.primary_repo_target is not None:
         context["repo_full_name"] = objective.primary_repo_target.repo
     if objective.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
@@ -366,6 +376,7 @@ def start_governed_run(
     for target in objective.repo_targets:
         if not repo_connected(session, workspace_id, target.repo):
             raise RepoNotConnected(target.repo)
+    objective = with_default_branches(session, workspace_id, objective)
     if not claim_task_repository(task, objective):
         raise GovernedRunRefused("task_repository_mismatch")
     objective = _with_task_spec(objective, task)
@@ -570,4 +581,5 @@ __all__ = [
     "session_analytics",
     "start_governed_run",
     "ungoverned_runs_allowed",
+    "with_default_branches",
 ]

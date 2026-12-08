@@ -1053,6 +1053,7 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
             "POST /agent/runs/{run_id}/record/events",
             "POST /agent/runs/{run_id}/record/handoff",
             "POST /agent/runs/{run_id}/record/usage",
+            "GET /agent/runs/{run_id}/record/spend-cap",
         ],
         "Run token only (require_run_token): every credential but the live token of the run "
         "in the path gets the same 401, so B's admin is refused whatever it names; "

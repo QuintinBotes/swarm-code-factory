@@ -165,6 +165,35 @@ def test_task_full_round_trip(svc: SqlAlchemyBoardService, seed: dict[str, uuid.
     assert fetched.handoff_rules is None
 
 
+def test_task_without_a_base_branch_takes_the_connections_default(
+    svc: SqlAlchemyBoardService, factory: sessionmaker[Session], seed: dict[str, uuid.UUID]
+) -> None:
+    """#515: a generated task names its repository only; it must not branch from ``main``."""
+    from scf_db.models import RepositoryConnection
+
+    with factory() as session:
+        session.add(
+            RepositoryConnection(
+                workspace_id=seed["ws"],
+                repo_id="acme/dev",
+                name="acme/dev",
+                default_branch="develop",
+            )
+        )
+        session.commit()
+    task = _task(
+        svc,
+        seed["proj_a"],
+        repo_targets=[
+            RepoTarget(repo="acme/dev"),
+            RepoTarget(repo="acme/dev", base_branch="release"),
+            RepoTarget(repo="acme/unconnected"),
+        ],
+    )
+    stored = svc.get_task(task.id)
+    assert [t.base_branch for t in stored.repo_targets] == ["develop", "release", "main"]
+
+
 def test_get_missing_task_raises(svc: SqlAlchemyBoardService) -> None:
     with pytest.raises(EntityNotFoundError):
         svc.get_task(uuid.uuid4())

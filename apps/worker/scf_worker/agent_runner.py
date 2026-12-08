@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+import yaml
 from sqlalchemy.orm import Session
 
 from scf_agent import AgentRunner
@@ -82,11 +83,12 @@ from scf_worker.observability import process_usage_meter
 from scf_worker.observability.cost import MeteredModelClient, RunCostScope
 from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
 from scf_worker.reliability import ScfTask
+from scf_worker.review_rules import default_branch_policy
 from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
-from scf_worker.run_workspace import ToolchainMissing, prepared_workspace
+from scf_worker.run_workspace import ToolchainMissing, prepared_workspace, run_declared_checks
 
 if TYPE_CHECKING:
     from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -94,6 +96,7 @@ if TYPE_CHECKING:
 __all__ = [
     "PreparedRun",
     "build_agent_runner",
+    "cached_spend_cap",
     "close_out_run",
     "execute_run",
     "persist_run_recording",
@@ -101,9 +104,13 @@ __all__ = [
     "run_agent_task",
     "run_objective",
     "spend_cap_guard",
+    "with_tests_command",
 ]
 
 logger = logging.getLogger("forge.agent_runner")
+
+#: The most characters of an exception message a run's error keeps (#529).
+_ERROR_TEXT_CAP = 500
 
 #: Cap (bytes) beyond which a recorded tool-call output is truncated inline and
 #: offloaded to the ``ArtifactStore`` (mirrors ``FORGE_SANDBOX_OUTPUT_CAP_BYTES``).
@@ -192,10 +199,30 @@ def spend_cap_guard(
 ) -> Callable[[], str | None]:
     """A check of the hard caps over a run's workspace and project, cached for ``ttl``.
 
-    One ledger read per ``ttl`` at most, however fast the loop calls the model; a
-    spent cap stays spent for the rest of the run. A known hard cap whose ledger cannot
-    be read stops the run; a budget store that cannot be read shows no cap, so a
-    workspace with no hard cap never fails a run here (admission refused it already).
+    A known hard cap whose ledger cannot be read stops the run; a budget store that
+    cannot be read shows no cap, so a workspace with no hard cap never fails a run here
+    (admission refused it already).
+    """
+
+    def read() -> str | None:
+        refusal = caps.hard_cap_refusal(
+            workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+        )
+        return refusal.reason if refusal is not None else None
+
+    return cached_spend_cap(read, ttl=ttl, clock=clock)
+
+
+def cached_spend_cap(
+    read: Callable[[], str | None],
+    *,
+    ttl: float = SPEND_CAP_TTL_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> Callable[[], str | None]:
+    """``read`` (why a hard cap is spent, or ``None``) at most once per ``ttl``.
+
+    One read per ``ttl`` at most, however fast the loop calls the model; a spent cap
+    stays spent for the rest of the run.
     """
     read_at: float | None = None
     reason: str | None = None
@@ -205,10 +232,7 @@ def spend_cap_guard(
         now = clock()
         if reason is None and (read_at is None or now - read_at >= ttl):
             read_at = now
-            refusal = caps.hard_cap_refusal(
-                workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
-            )
-            reason = refusal.reason if refusal is not None else None
+            reason = read()
         return reason
 
     return check
@@ -649,12 +673,32 @@ def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | N
     run = PreparedRun(parsed, run_id, workspace_id, persisted_row, events)
     with _closed_out_on_failure(run):
         try:
-            run.objective = resolve_run_repository(parsed)
+            run.objective = with_tests_command(resolve_run_repository(parsed))
         except RepositoryUnavailable as exc:
             return run, AgentRunResult(
                 run_id=run_id, task_id=parsed.task_id, status=RunStatus.FAILED, error=str(exc)
             )
     return run, None
+
+
+def with_tests_command(objective: AgentObjective) -> AgentObjective:
+    """``objective`` with its repository's ``tests_command`` in context (#384).
+
+    The builder maps each criterion to test ids the gate appends to that command, so
+    it needs the command to write ids in the form it accepts. Unchanged without
+    criteria, a resolved repository or a declared command.
+    """
+    repo_path = objective.context.get("repo_path")
+    if not objective.acceptance_criteria or not repo_path:
+        return objective
+    try:
+        policy = default_branch_policy(Path(str(repo_path)))
+    except (ValueError, yaml.YAMLError):
+        return objective  # the gate pauses on an unreadable policy; nothing to tell
+    if policy is None or not policy.tests_command:
+        return objective
+    context = {**objective.context, "tests_command": policy.tests_command}
+    return objective.model_copy(update={"context": context})
 
 
 def execute_run(
@@ -668,7 +712,8 @@ def execute_run(
 
     ``spend_cap`` checks the hard caps over the run's scope before each model call
     (#230), and ``cost_scope`` records each model call in the cost ledger (#467); a
-    run process, which holds no database credential, passes neither.
+    run process, which holds no database credential, passes both over its run record
+    (#472).
 
     Needs model access, the run's event stream and the sandbox, never source-control
     application credentials. The agent works in a per-run worktree of the resolved
@@ -751,6 +796,7 @@ def close_out_run(
     """
     if deliver:  # a workflow run (deliver=False) is judged by its own gates
         _escalate_unproven_work(run.objective, result)
+        _check_claimed_criteria(run, result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -800,6 +846,59 @@ def _escalate_unproven_work(objective: AgentObjective, result: AgentRunResult) -
     result.error = reason
 
 
+def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
+    """Prove the agent's claimed criteria with the declared checks, or say they are only claimed.
+
+    With no workflow run nothing else checks the work, so the criteria the agent
+    reports met are its own claim (#527). The repository's declared checks run on
+    the head commit: when every one passes the claimed criteria are recorded as
+    proven, a failing one escalates the run, and with none declared (or none run)
+    they stay claimed. ``artifacts["criteria"]`` and the summary say which.
+    """
+    claimed = list(result.acceptance_criteria_satisfied)
+    if not claimed:
+        return
+    repo_path = run.objective.context.get("repo_path")
+    head = result.artifacts.get("head_commit")
+    runs = []
+    if result.status == RunStatus.SUCCEEDED and repo_path and head:
+        mirror = Path(str(repo_path))
+        try:
+            policy = default_branch_policy(mirror)
+        except (ValueError, yaml.YAMLError):
+            policy = None  # an unreadable policy declares no command
+        runs = run_declared_checks(
+            mirror, str(head), policy, run_id=run.run_id, workspace_id=run.workspace_id
+        )
+    failed = [r.id for r in runs if not r.passed]
+    proven = claimed if runs and not failed else []
+    result.artifacts["criteria"] = {
+        "proven": proven,
+        "claimed": [c for c in claimed if c not in proven],
+    }
+    if runs:
+        result.artifacts["declared_checks"] = {r.id: r.outcome for r in runs}
+    if proven:
+        checks = ", ".join(r.id for r in runs)
+        note = (
+            f"Acceptance criteria proven by the declared checks ({checks} passed on the head): "
+            f"{', '.join(proven)}."
+        )
+    else:
+        why = (
+            f"declared checks failed: {', '.join(failed)}"
+            if failed
+            else "no declared check ran to prove them"
+        )
+        note = f"Acceptance criteria only claimed by the agent, not proven ({why}): "
+        note += f"{', '.join(claimed)}."
+    result.summary = f"{result.summary}\n\n{note}" if result.summary else note
+    if failed:
+        result.status = RunStatus.ESCALATED
+        result.needs_human = True
+        result.error = f"declared checks failed: {', '.join(failed)}"
+
+
 def failure_result(
     run_id: uuid.UUID, task_id: uuid.UUID | None, exc: BaseException
 ) -> AgentRunResult:
@@ -817,11 +916,19 @@ def failure_result(
             error="soft_time_limit_exceeded",
         )
     error = (
-        exc.reason
-        if isinstance(exc, ModelCreditExhausted | ToolchainMissing)
-        else type(exc).__name__
+        exc.reason if isinstance(exc, ModelCreditExhausted | ToolchainMissing) else _error_text(exc)
     )
     return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
+
+
+def _error_text(exc: BaseException) -> str:
+    """The class name and a redacted, bounded message, so a run says why it failed (#529)."""
+    message = str(exc).strip()
+    if not message:
+        return type(exc).__name__
+    # Both redactors, as on delivery: the shared one knows no PEM block (#186).
+    text = SecretRedactor().redact(_default_redactor()(f"{type(exc).__name__}: {message}"))
+    return text if len(text) <= _ERROR_TEXT_CAP else text[: _ERROR_TEXT_CAP - 1] + "…"
 
 
 @contextmanager
