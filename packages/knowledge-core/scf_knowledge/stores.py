@@ -75,9 +75,9 @@ from scf_db.models import (
     RetrievalWorkspaceStat,
 )
 from scf_knowledge.text import (
+    chunk_tokens,
     identifier_terms,
     strip_uri_credentials,
-    tokenize,
     tsquery_literal,
     tsvector_literal,
 )
@@ -383,7 +383,7 @@ def rebuild_bm25_stats(session: Session, workspace_id: uuid.UUID) -> int:
     total_tokens = 0
     last_id: uuid.UUID | None = None
     while True:
-        stmt = select(RetrievalChunk.id, RetrievalChunk.content).where(
+        stmt = select(RetrievalChunk.id, RetrievalChunk.content, RetrievalChunk.path).where(
             RetrievalChunk.workspace_id == workspace_id
         )
         if last_id is not None:
@@ -393,7 +393,7 @@ def rebuild_bm25_stats(session: Session, workspace_id: uuid.UUID) -> int:
             break
         updates: list[dict[str, Any]] = []
         for row in rows:
-            tokens = tokenize(row.content or "")
+            tokens = chunk_tokens(row.content or "", row.path)
             chunk_count += 1
             total_tokens += len(tokens)
             doc_freq.update({t for t in set(tokens) if len(t) <= _TERM_MAX_LEN})
@@ -507,7 +507,7 @@ class PgVectorStore:
             df_delta: Counter[str] = Counter()
             tokens_total = 0
             for (chunk, content_hash), vector in zip(pending, vectors, strict=True):
-                tokens = tokenize(chunk.content)
+                tokens = chunk_tokens(chunk.content, chunk.path)
                 tokens_total += len(tokens)
                 df_delta.update(set(tokens))
                 metadata = dict(chunk.metadata)
@@ -671,12 +671,13 @@ class PgVectorStore:
                     .returning(
                         RetrievalChunk.workspace_id,
                         RetrievalChunk.content,
+                        RetrievalChunk.path,
                         RetrievalChunk.token_count,
                     )
                 ).all()
                 removed += len(rows)
                 for row in rows:
-                    tokens = tokenize(row.content)
+                    tokens = chunk_tokens(row.content, row.path)
                     df_by_workspace.setdefault(row.workspace_id, Counter()).update(set(tokens))
                     chunks_n, tokens_n = totals_by_workspace.get(row.workspace_id, (0, 0))
                     totals_by_workspace[row.workspace_id] = (
@@ -798,7 +799,7 @@ class Bm25Store:
                 (
                     bm25_score(
                         query_terms,
-                        tokenize(row.content),
+                        chunk_tokens(row.content, row.path),
                         df,
                         n_docs,
                         avg_len,
@@ -943,7 +944,7 @@ class Bm25Store:
         doc_freq: Counter[str] = Counter()
         total_tokens = 0
         for row in corpus:
-            tokens = tokenize(row.content)
+            tokens = chunk_tokens(row.content, row.path)
             total_tokens += len(tokens)
             doc_freq.update(set(tokens) & wanted)
         n_docs = len(corpus)
