@@ -91,7 +91,9 @@ def test_500_is_provider_error():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, text="boom")
 
-    assert _client(handler).complete(_request()).stop_reason == "provider_error"
+    response = _client(handler).complete(_request())
+    assert response.stop_reason == "provider_error"
+    assert response.content == "the bridge returned HTTP 500"
 
 
 def test_redirect_is_handled_deliberately_as_provider_error():
