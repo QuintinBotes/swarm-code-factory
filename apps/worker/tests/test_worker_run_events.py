@@ -217,5 +217,5 @@ def test_unhandled_exception_records_failed_then_reraises(
         run = session.get(AgentRun, run_id)
         assert run is not None
         assert run.status.value == "failed"
-        assert run.output["error"] == "RuntimeError"
+        assert run.output["error"] == "RuntimeError: upstream 503"
         assert run.completed_at is not None

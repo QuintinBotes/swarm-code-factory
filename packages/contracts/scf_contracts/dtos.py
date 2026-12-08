@@ -693,6 +693,8 @@ class Policy(_Model):
     languages: list[str] = Field(default_factory=list)
     entrypoints: list[str] = Field(default_factory=list)
     commands: dict[str, str] = Field(default_factory=dict)
+    #: Runs one test: the criterion-proof gate appends one test path or node id (#384).
+    tests_command: str | None = None
     #: How many times a failing command reruns on the same commit, to tell a flaky
     #: check from a failing one (#402). A check that passes only on a rerun is flaky.
     flaky_reruns: int = Field(default=1, ge=0, le=3)

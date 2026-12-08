@@ -322,19 +322,18 @@ def _scope(
     paths: list[str], rules: WriteRules, allowed_paths: Sequence[str]
 ) -> tuple[GateResult, list[str]]:
     """Each changed path against the default branch's ``write_rules`` (deny, then allow,
-    else denied) and, when the task declares them, its ``allowed_paths``; and the paths
-    outside the latter. A builder cannot widen its own scope, so those go to a person,
-    and so does a policy that allows nothing: no change could pass it."""
+    else denied; no allow rules at all allows every path not denied) and, when the task
+    declares them, its ``allowed_paths``; and the paths outside the latter. A builder
+    cannot widen its own scope, so those go to a person."""
     findings = []
     for path in paths:
         if denied := first_match(path, rules.deny):
             findings.append(GateFinding(file=path, line=0, rule=f"write_rules.deny:{denied}"))
-        elif first_match(path, rules.allow) is None:
+        elif rules.allow and first_match(path, rules.allow) is None:
             findings.append(GateFinding(file=path, line=0, rule="write_rules.default_deny"))
     outside = [p for p in paths if allowed_paths and first_match(p, allowed_paths) is None]
     findings += [GateFinding(file=p, line=0, rule=OUT_OF_SCOPE) for p in outside]
-    nothing = [] if rules.allow else ["the default branch's write_rules allow no path"]
-    return gate_result(findings, unavailable=nothing), outside
+    return gate_result(findings), outside
 
 
 class PublicRegistry:
