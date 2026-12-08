@@ -1028,6 +1028,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
     "ChangeOutcome": ("GET /observability/analytics/factory",),
     "RunIntervention": ("GET /observability/analytics/factory",),
+    # The caller's own marks, for the caller's own workspace and user (no identifier taken).
+    "InboxItemState": ("GET /inbox", "GET /inbox/count", "PUT /inbox/items/{item_id}/state"),
 }
 
 #: Workspace-scoped models with no API surface, each with the reviewed reason.
@@ -1063,6 +1065,9 @@ NO_API_SURFACE: dict[str, str] = {
 
 #: Routes taking a path parameter that the matrix does not sweep, each with why.
 NOT_AN_IDENTIFIER: dict[str, str] = {
+    "PUT /inbox/items/{item_id}/state": "An inbox item id (``approval:<id>``, "
+    "``run:<id>:<n>``, ``review:<id>``) is looked up only among the caller's own "
+    "workspace's waiting items; any other id is 404 and nothing is stored",
     "WS /ws/spec/{spec_id}": "A WebSocket: the spec room resolves the spec in the caller's own "
     "spec root, as the spec routes swept here do",
     "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "

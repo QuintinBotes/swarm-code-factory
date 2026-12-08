@@ -119,6 +119,20 @@ binds every activity except `forge.resume_agent`:
     the run goes on. Test files the change modifies without a finding are listed
     on the attempt as `tests_modified`, and the reviewer reads their diff first.
     The attestation counts each kind of finding.
+  - **`scope`** (#396) holds every path the change adds, changes or deletes to
+    the default branch's `write_rules`, with the tool-time matcher
+    (`scf_policy.evaluator.first_match`): deny first, then allow, anything else
+    denied. A denied path fails the check and reaches the builder's next attempt.
+    A policy whose `write_rules.allow` is empty allows nothing, so it pauses for a
+    person instead. A task's `allowed_paths` (globs, settable through the task API)
+    narrow it further: a path outside them pauses the run with `out_of_scope` and
+    the paths, and the builder is not retried. With none declared the attempt
+    records `scope: undeclared`. Generated files get no exemption. Agent
+    instruction files the change touches (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` at
+    any depth, `.claude/**`, `.cursor/rules/**`, `.github/copilot-instructions.md`,
+    case-insensitive, deletions included) are listed as `instruction_files`, and
+    the reviewer reads their diff first. The attestation records the scope result
+    and how many instruction files changed.
 - **The end-to-end check** (#404) runs a repository's declared journeys when the
   change adds, changes or removes a file matching `e2e.paths`:
 

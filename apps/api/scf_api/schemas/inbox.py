@@ -1,0 +1,41 @@
+"""Schemas for the inbox (#389)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel
+
+__all__ = ["InboxCount", "InboxItem", "InboxItemStateIn", "InboxKind", "InboxPage"]
+
+InboxKind = Literal["approval", "run_parked", "run_failed", "run_needs_input", "changes_requested"]
+
+
+class InboxItem(BaseModel):
+    """One thing waiting on a person."""
+
+    #: Derived from the source (``approval:<id>``, ``run:<id>:<n>``, ``review:<id>``).
+    id: str
+    kind: InboxKind
+    title: str
+    reason: str
+    waiting_since: datetime
+    #: Where to act, as a path in the web app.
+    link: str
+    #: The caller's mark: ``open`` until they mark it ``done`` or ``dismissed``.
+    state: Literal["open", "done", "dismissed"] = "open"
+
+
+class InboxPage(BaseModel):
+    items: list[InboxItem]
+    #: Pass as ``cursor`` for the next page; ``None`` on the last one.
+    next_cursor: str | None = None
+
+
+class InboxCount(BaseModel):
+    count: int
+
+
+class InboxItemStateIn(BaseModel):
+    state: Literal["done", "dismissed"]

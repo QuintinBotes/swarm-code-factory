@@ -209,6 +209,8 @@ EXPECTED_MODELS = [
     # #373: board routes and the repository connections they target.
     "BoardRoute",
     "BoardRouteTarget",
+    # #389: a member's done or dismissed mark on an inbox item.
+    "InboxItemState",
     # J retrieval (ADR-0017): incrementally maintained BM25 corpus statistics —
     # per-workspace document frequencies + per-workspace corpus totals.
     "RetrievalTermStat",

@@ -54,6 +54,7 @@ from scf_contracts.run_context import (
     HELD_OUT_CHECK,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
+    INSTRUCTION_FILES_KEY,
     MERGE_GUARD_KEY,
     PULL_REQUEST_KEY,
     RED_TEAM_CHECK,
@@ -175,6 +176,11 @@ __all__ = [
 NOT_IN_USE_KEY = "preconditions_not_in_use"
 #: The run-context key naming why ``policy_loaded`` is unmet, or null when it is met (#272).
 POLICY_HELD_KEY = "policy_not_loaded"
+#: Why the reviewer reads the instruction files the change touches first (#396).
+_INSTRUCTIONS_WHY = (
+    "The change edits files agents load as instructions: they change what later "
+    "agent sessions are told, so judge them as instructions, not as code."
+)
 #: Why the reviewer reads the test files the change modifies before the rest (#390).
 _TESTS_MODIFIED_WHY = (
     "The change modifies these tests without deleting or skipping any: "
@@ -999,7 +1005,7 @@ def run_checks_service(
             head = artifacts.get("head_commit")
             task = session.get(Task, workflow_run.task_id)
             assert task is not None  # workflow_run.task_id is a non-null foreign key
-            targets = task.repo_targets
+            targets, allowed_paths = task.repo_targets, list(task.allowed_paths or [])
         if agent_run is None or not head:
             raise ApplicationError(
                 f"workflow run {inp.workflow_run_id} has no agent run with a commit to check",
@@ -1047,6 +1053,7 @@ def run_checks_service(
                 head=str(head),
                 policy=policy,
                 registry=registry or PublicRegistry(),
+                allowed_paths=allowed_paths,
             )
             rules = policy.diff_gates.model_dump(mode="json")
             # A gate on the diff runs in the worker, not in a sandbox: its rules are its command.
@@ -1099,7 +1106,10 @@ def run_checks_service(
                 bound=bound,
             )
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=proof_pause)
-        read_first = [(_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or [])]
+        read_first = [
+            (_INSTRUCTIONS_WHY, facts.get(INSTRUCTION_FILES_KEY) or []),
+            (_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or []),
+        ]
         try:
             review = _independent_review(
                 factory,

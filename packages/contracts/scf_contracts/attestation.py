@@ -72,6 +72,7 @@ __all__ = [
     "DsseEnvelope",
     "DsseSignature",
     "HeldOutSummary",
+    "ScopeSummary",
     "StageVerdict",
     "Statement",
     "Subject",
@@ -262,6 +263,18 @@ class WeakenedTestsSummary(_Model):
     test_hook: int = 0
 
 
+class ScopeSummary(_Model):
+    """The ``scope`` gate's result and how many agent instruction files changed (#396).
+
+    ``verdict`` is ``passed`` within the task's ``allowed_paths``, ``undeclared`` when
+    the task declares none and ``write_rules`` passed, ``failed``, ``could_not_verify``,
+    ``out_of_scope``, or ``not_run`` when the gate was not reached.
+    """
+
+    verdict: str = "not_run"
+    instruction_files: int = 0
+
+
 class Verification(_Model):
     """What SCF verified about the change before a person reviewed it (#175).
 
@@ -284,6 +297,7 @@ class Verification(_Model):
     #: The spec engine's validation as the merge guard read it; ``None`` before then.
     spec_validated: bool | None = None
     test_integrity: WeakenedTestsSummary = Field(default_factory=WeakenedTestsSummary)
+    scope: ScopeSummary = Field(default_factory=ScopeSummary)
 
 
 #: The agent name SCF writes in each commit's ``Assisted-by:`` trailer (#214).
