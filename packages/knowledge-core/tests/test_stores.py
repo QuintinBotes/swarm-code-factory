@@ -224,6 +224,26 @@ def test_vector_search_scopes_by_workspace(
     assert results == []
 
 
+@pytest.mark.parametrize(
+    "repo", ["e2e/synth-x", "github.com/e2e/synth-x", "https://github.com/e2e/synth-x"]
+)
+def test_repo_scope_matches_the_whole_repository_not_a_name_prefix(
+    session_factory: sessionmaker[Session], workspace_id: uuid.UUID, repo: str
+) -> None:
+    store = PgVectorStore(session_factory, DeterministicEmbeddingClient(dimension=64))
+    for uri, path in [
+        ("https://github.com/e2e/synth-x", "x.py"),
+        ("https://github.com/e2e/synth-xy", "xy.py"),
+        ("https://github.com/other/e2e/synth-x-fork.git", "fork.py"),
+    ]:
+        source = _make_source(session_factory, workspace_id, uri=uri)
+        store.index(source_id=str(source), chunks=[_chunk("alpha beta gamma", path)])
+    scope = KnowledgeScope(workspace_id=workspace_id, repos=[repo])
+
+    assert [hit.path for hit in store.search("alpha", scope, k=5)] == ["x.py"]
+    assert [hit.path for hit in Bm25Store(session_factory).search("alpha", scope)] == ["x.py"]
+
+
 def test_retrieved_chunks_never_carry_source_uri_credentials(
     session_factory: sessionmaker[Session], workspace_id: uuid.UUID
 ) -> None:
