@@ -50,8 +50,10 @@ class _ApiShim:
         )
         return {"Id": f"exec-{len(self._client.exec_create_calls)}"}
 
-    def exec_start(self, exec_id: str, *, demux: bool = False) -> Any:
+    def exec_start(self, exec_id: str, *, stream: bool = False, demux: bool = False) -> Any:
         result = self._client.next_exec()
+        if stream and demux:
+            return iter([(result.stdout or None, result.stderr or None)])
         if demux:
             return (result.stdout, result.stderr)
         return result.stdout + result.stderr
