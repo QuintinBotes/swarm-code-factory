@@ -41,8 +41,14 @@ binds every activity except `forge.resume_agent`:
   with `no_checks_declared`. Each check is recorded on the run's context under
   `checks` (command id, exit status, commit, start time, duration and a redacted
   tail of at most 400 lines of each output stream), and the agent's next attempt
-  sees the failing ones in its prompt, as data. The check stage's time limit is
-  `CHECKS_ACTIVITY_TIMEOUT` (30 minutes by default).
+  sees the failing ones in its prompt, as data. A declared check that fails runs
+  again in the same worktree, up to the policy's `flaky_reruns` times (0 to 3,
+  default 1), while the stage's time allows (#402). One that passes only on a
+  rerun is `flaky`, with every attempt's exit status and duration recorded; it
+  counts as failed and reaches the builder marked flaky, unless the policy sets
+  `allow_flaky_pass: true`, when it counts as passed and the pull request body
+  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (30 minutes
+  by default).
 - **The diff gates** (#187, #316) run beside the declared checks, in the worker, on
   the diff from the merge base to the head commit
   (`apps/worker/scf_worker/diff_gates.py` over `scf_policy`'s `secret_gate`,
@@ -286,7 +292,7 @@ binds every activity except `forge.resume_agent`:
   `forge.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
   an attempt that runs out of time runs the checks again.
 - **The checks have network on the worktree tier (#184).** Only the container
-  tiers enforce the no-network sandbox; the default `worktree` tier runs the
+  tiers enforce the no-network sandbox; the development-only `worktree` tier runs the
   commands on the worker's host with its network and environment.
 - **Held-out scenarios run with network on the worktree tier (#184, #286).**
   As for the checks, only the container tiers enforce their no-network sandbox.
@@ -671,8 +677,8 @@ Forge-Run: 6f1c...  (the agent run id)
 
 **What was verified (#175).** The predicate's `verification` block records:
 
-- **`checks`:** each check's id, outcome and `source` (#394), with a
-  `checks_verdict`. The source says who produced the result: `gate` (SCF ran it),
+- **`checks`:** each check's id, outcome (`passed`, `failed` or `flaky`, #402),
+  number of attempts and `source` (#394), with a `checks_verdict`. The source says who produced the result: `gate` (SCF ran it),
   `ci` (read from the repository host), `model` (the adversary's verdict) or
   `agent` (the builder reported it). Only `gate` and `model` entries count toward
   `checks_verdict`; an `agent` entry never does. A `gate` entry carries the sha256

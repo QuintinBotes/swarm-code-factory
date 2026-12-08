@@ -303,7 +303,8 @@ def test_a_dry_run_refuses_oversized_rules_before_it_classifies(
         rules = {"default": "low", "derive": derive}
         response = client.post("/risk/classify", json={"changes": changes, "rules": rules})
         assert response.status_code == 422, response.text[:200]
-    assert time.monotonic() - started < 5
+    # Bounded, these take about 2 s locally and 5 s on a busy CI runner; unbounded took 21 s.
+    assert time.monotonic() - started < 10
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES)

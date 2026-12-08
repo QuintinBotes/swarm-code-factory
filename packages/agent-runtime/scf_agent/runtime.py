@@ -180,7 +180,7 @@ class AgentRunner:
         # use" path below would end the run as an empty SUCCEEDED — the silent
         # no-op spec F §3 / AC6 forbid.
         if _is_provider_failure(response.stop_reason):
-            self._apply_provider_failure(state, response.stop_reason)
+            self._apply_provider_failure(state, response.stop_reason, response.content)
             return state
         state.last_content = response.content or ""
         state.messages.append(ModelMessage(role="assistant", content=response.content or ""))
@@ -318,7 +318,9 @@ class AgentRunner:
         state.risks.append(risk)
         state.add_step(Step(kind=StepKind.OBSERVATION, observation=risk))
 
-    def _apply_provider_failure(self, state: AgentState, stop_reason: str | None) -> None:
+    def _apply_provider_failure(
+        self, state: AgentState, stop_reason: str | None, detail: str = ""
+    ) -> None:
         """Handle a provider failure reported as a ``stop_reason``: fail the run.
 
         Shaped like :meth:`_apply_refusal` (stop the loop, drop pending calls,
@@ -330,6 +332,8 @@ class AgentRunner:
         behind a queue of review requests.
         """
         reason = str(stop_reason) if stop_reason else "unknown"
+        if detail:  # e.g. which budget or cap stopped the run (#230)
+            reason = f"{reason}: {detail}"
         risk = f"model provider failure: {reason}"
         state.finished = True
         state.pending = []

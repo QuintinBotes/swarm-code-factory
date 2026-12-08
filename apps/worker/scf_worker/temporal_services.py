@@ -20,6 +20,7 @@ import httpx
 import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
+from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scf_agent.sandbox import resolve_sandbox_settings
@@ -171,6 +172,8 @@ __all__ = [
 
 #: The run-context key naming the optional preconditions a workspace has not configured.
 NOT_IN_USE_KEY = "preconditions_not_in_use"
+#: The run-context key naming why ``policy_loaded`` is unmet, or null when it is met (#272).
+POLICY_HELD_KEY = "policy_not_loaded"
 #: Why the reviewer reads the test files the change modifies before the rest (#390).
 _TESTS_MODIFIED_WHY = (
     "The change modifies these tests without deleting or skipping any: "
@@ -457,21 +460,23 @@ def _mirror(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> Path:
     return Path(str(resolve_run_repository(objective).context["repo_path"]))
 
 
-def _policy_loads(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> bool:
-    """The default branch's policy file parses, or there is none and the default applies.
+def _policy_held(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> str | None:
+    """Why the default branch's policy does not count as loaded; ``None`` when it does.
 
     The mirror is fetched first when code host credentials exist, so the file is the
     default branch's current one; with no credentials and no mirror nothing is readable.
+    A policy, or the default with no file, that declares no check command holds the run
+    (#272): the checks come from the default branch, so every agent run would fail them.
     """
     try:
         mirror = _mirror(workspace_id, repo, run_id)
     except RepositoryUnavailable:
-        return False
+        return "repository_unavailable"
     try:
-        default_branch_policy(mirror)
+        policy = default_branch_policy(mirror)
     except (ValueError, yaml.YAMLError):  # a git failure raises on, so the activity retries
-        return False
-    return True
+        return "policy_invalid"
+    return None if policy is not None and policy.commands else "no_checks_declared"
 
 
 #: The merge guard's CI read: check runs on the one repository, nothing else (#280).
@@ -577,8 +582,9 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
     """The execute preconditions, read from stored data (#250, owner decisions 2026-11-15).
 
     A repository target on the task is always required, connected to the workspace
-    (the check the API makes before a run), and so is a policy that loads; an
-    unconnected target is not fetched, and the workflow waits at the guard. A skill
+    (the check the API makes before a run), and so is a policy that loads and declares
+    a check command (#272; the run records why it does not); an unconnected target is
+    not fetched, and the workflow waits at the guard. A skill
     profile and a knowledge sync are required only once the workspace has configured
     one; the run records which of the two were not in use. Every phase keeps the plan
     gate.
@@ -612,11 +618,14 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
             connected = target is not None and repo_connected(
                 session, req.workspace_id, target.repo
             )
+        policy_held = (
+            _policy_held(req.workspace_id, target.repo, req.workflow_run_id)
+            if connected and target is not None
+            else "repository_not_connected"
+        )
         preconditions = {
             "repo_target_set": connected,
-            "policy_loaded": connected
-            and target is not None
-            and _policy_loads(req.workspace_id, target.repo, req.workflow_run_id),
+            "policy_loaded": policy_held is None,
             "skill_profile_set": not profiles or skill_profile in profiles,
             "knowledge_synced": all(at is not None for at in synced_at),
         }
@@ -630,8 +639,9 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
         ]
         with factory() as session:
             run = _owned_run(session, req.workflow_run_id, req.workspace_id)
-            if run.context.get(NOT_IN_USE_KEY) != not_in_use:
-                run.context = {**run.context, NOT_IN_USE_KEY: not_in_use}
+            recorded = {NOT_IN_USE_KEY: not_in_use, POLICY_HELD_KEY: policy_held}
+            if any(run.context.get(key) != value for key, value in recorded.items()):
+                run.context = {**run.context, **recorded}
                 session.commit()
         return GuardInputs(plan_required=True, preconditions=preconditions)
 
@@ -910,7 +920,12 @@ def run_checks_service(
         except (ValueError, yaml.YAMLError):
             policy = None  # an unreadable policy declares no command: the checks fail
         runs = run_declared_checks(
-            mirror, str(head), policy, run_id=agent_run.id, workspace_id=inp.workspace_id
+            mirror,
+            str(head),
+            policy,
+            run_id=agent_run.id,
+            workspace_id=inp.workspace_id,
+            deadline=_activity_deadline(),
         )
         gates_pause: str | None = None  # a gate the worker could not run asks a person
         facts: dict[str, Any] = {}  # what the gates found beyond pass or fail
@@ -1114,6 +1129,15 @@ def _criterion_proof(
         [asdict(r) for r in results],
         None,
     )
+
+
+def _activity_deadline() -> datetime | None:
+    """When this activity attempt times out, so a check's reruns stop before it (#402)."""
+    if not activity.in_activity():
+        return None
+    info = activity.info()
+    timeout = info.start_to_close_timeout
+    return info.started_time + timeout if timeout else None
 
 
 def _held_out(
@@ -1430,9 +1454,19 @@ def _record_checks(
                 "exit_code": run.exit_code,
                 "timed_out": run.timed_out,
                 "passed": run.passed,
+                "outcome": run.outcome,
                 "started_at": run.started_at.isoformat(),
                 "duration_ms": run.duration_ms,
                 "output_tail": redact_text(run.output_tail),
+                # Every run of the command, first to last, when it was rerun (#402).
+                "attempts": [
+                    {
+                        "exit_code": a.exit_code,
+                        "timed_out": a.timed_out,
+                        "duration_ms": a.duration_ms,
+                    }
+                    for a in run.attempts or (run,)
+                ],
                 "source": "model" if run.id in _MODEL_CHECKS else "gate",
                 **(bound or {}).get(run.id, {}),
             }
@@ -1460,6 +1494,7 @@ def _failing_checks(context: dict[str, Any], before_attempt: int) -> list[dict[s
     """The checks that failed in the attempt just before ``before_attempt`` (#172).
 
     Never the held-out check: the builder learns only how many scenarios failed (#286).
+    A flaky one is marked, so the builder can look for a race it introduced (#402).
     """
     last = _last_attempt(context, before_attempt)
     if last is None:
@@ -1467,7 +1502,12 @@ def _failing_checks(context: dict[str, Any], before_attempt: int) -> list[dict[s
     if last.get("no_checks_declared"):
         return [{"id": "no_checks_declared", "exit_code": None, "output_tail": ""}]
     return [
-        {"id": c["id"], "exit_code": c["exit_code"], "output_tail": c["output_tail"]}
+        {
+            "id": c["id"],
+            "exit_code": c["exit_code"],
+            "output_tail": c["output_tail"],
+            **({"flaky": True} if c.get("outcome") == "flaky" else {}),
+        }
         for c in last.get("checks", [])
         if not c.get("passed") and c["id"] != HELD_OUT_CHECK
     ]
@@ -1536,6 +1576,7 @@ def open_pr_service(
             artifacts = ((agent_run.output or {}).get("artifacts") or {}) if agent_run else {}
             reviews = [r for r in workflow_run.context.get(REVIEWS_KEY, []) if r.get("verdict")]
             checked = _last_attempt(workflow_run.context, sys.maxsize) or {}
+        flaky = [c["id"] for c in checked.get("checks", []) if c.get("outcome") == "flaky"]
         branch = inp.branch_name or artifacts.get("branch")
         head = artifacts.get("head_commit")
         assert task is not None  # workflow_run.task_id is a non-null foreign key
@@ -1594,6 +1635,12 @@ def open_pr_service(
                 f"\n\nIndependent review: `{review['verdict']}` by "
                 f"`{review.get('reviewer_model')}`; the builder ran on "
                 f"`{review.get('builder_model')}`."
+            )
+        if flaky:  # passed only because the policy allows a flaky pass (#402)
+            body += (
+                "\n\nFlaky checks, failed and then passed on a rerun of the same commit: "
+                + ", ".join(f"`{name}`" for name in flaky)
+                + "."
             )
         if e2e := checked.get(E2E_CHECK):  # what proved user-facing behaviour (#404)
             body += "\n\n" + _E2E_SAYS.get(e2e, f"End-to-end check `{E2E_CHECK}`: `{e2e}`.")

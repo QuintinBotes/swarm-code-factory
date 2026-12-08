@@ -289,8 +289,12 @@ def test_a_supervised_run_has_one_agent_span_per_role_under_one_trace(
 
 @pytest.mark.parametrize("in_worktree", [False, True], ids=["no_worktree", "worktree"])
 def test_each_role_span_carries_its_role_runs_id(
-    exported: InMemorySpanExporter, tmp_path: Path, in_worktree: bool
+    exported: InMemorySpanExporter,
+    tmp_path: Path,
+    in_worktree: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")  # host processes, no daemon
     context = {"role": "implementer", **({"worktree_path": str(tmp_path)} if in_worktree else {})}
     model = ScriptedModelClient([], default=finish_response("done", confidence=0.9))
 

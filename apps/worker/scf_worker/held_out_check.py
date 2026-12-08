@@ -202,7 +202,7 @@ def run_scenario(
                 settings=None,
                 network=SandboxNetwork.NONE,  # whatever the policy asks for
                 timeout_s=scenario_timeout(),
-            ) as run_command:
+            ) as (_, run_command):
                 output = run_command(command)
         except (SandboxError, OSError, ValueError):
             elapsed = int((time.monotonic() - started) * 1000)

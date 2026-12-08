@@ -21,7 +21,9 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: reranker
-          image: {{ include "swarm-code-factory.image" (dict "ctx" . "wl" .Values.reranker) }}
+          {{- /* A third-party image: never under image.registry, only a mirror's global.imageRegistry. */}}
+          {{- $img := .Values.reranker.image }}
+          image: {{ with .Values.global.imageRegistry }}{{ . }}/{{ end }}{{ $img.repository }}{{ if $img.digest }}@{{ $img.digest }}{{ else }}:{{ $img.tag }}{{ end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}

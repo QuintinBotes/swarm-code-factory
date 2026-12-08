@@ -135,7 +135,10 @@ def _failed_checks_section(context: dict[str, Any]) -> list[str]:
         if not isinstance(check, dict):
             continue
         tail = str(check.get("output_tail") or "")[-_MAX_CHECK_OUTPUT_CHARS:]
-        body.append(f"Check {check.get('id')} (exit {check.get('exit_code')}):\n{tail}")
+        status = f"exit {check.get('exit_code')}"
+        if check.get("flaky"):  # #402: likely a race or order dependence the change introduced
+            status += "; flaky: it failed, then passed on a rerun of the same commit"
+        body.append(f"Check {check.get('id')} ({status}):\n{tail}")
     if not body:
         return []
     return [
