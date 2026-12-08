@@ -238,6 +238,19 @@ controls:
       Default Settings has no origins; a wildcard+credentials misconfiguration
       does not reflect arbitrary origins with credentials.
 
+  - id: sandbox-containment
+    title: Every container-backed sandbox tier carries the PT-02/PT-03 hardening
+    spec: specs/003-containment FR-006, FR-010 (PT-02)
+    mode: offline
+    check: check_sandbox_containment
+    asserts: >
+      Runs the hermetic layer of the escape suite: for container, gvisor and
+      microvm, the create arguments carry every control the attempt classes in
+      packages/agent-runtime/tests/sandbox/_containment.py rely on (all
+      capabilities dropped, no-new-privileges, non-root user, read-only root, no
+      network, pids, memory and tmpfs limits, no privileged mode or devices, one
+      mount of the run's worktree subpath), and removing any one is caught.
+
   - id: audit-immutability-trigger
     title: Postgres trigger rejects UPDATE/DELETE on audit_log
     spec: SCF_SPEC Security ("audit log immutable") / migration 0022

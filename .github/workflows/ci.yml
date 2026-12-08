@@ -326,6 +326,41 @@ jobs:
         run: pnpm --filter @scf/web test:e2e
 
   # ------------------------------------------------------------------- #
+  # #185 (PT-02, PT-03): the sandbox escape and exhaustion suite against  #
+  # a live container sandbox. docs/security/evidence/isolation-levels.yaml #
+  # cites this job for the container tier; gvisor and microvm need        #
+  # runtimes this runner lacks, so they stay not_tested.                  #
+  # ------------------------------------------------------------------- #
+  sandbox-escape:
+    name: sandbox-escape (container tier, real Docker)
+    runs-on: ubuntu-latest
+    env:
+      FORGE_SANDBOX_DOCKER_TESTS: "1"
+      FORGE_SANDBOX_IMAGE_PYTHON: scf-sandbox-python:ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the sandbox images
+        run: |
+          docker build -t scf-sandbox-base:ci -f deploy/sandbox/base.Dockerfile deploy/sandbox
+          docker build -t scf-sandbox-python:ci --build-arg FORGE_SANDBOX_BASE=scf-sandbox-base:ci \
+            -f deploy/sandbox/python.Dockerfile deploy/sandbox
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      - name: Sync workspace
+        run: uv sync --all-packages
+
+      - name: Escape and exhaustion suite (docker marker)
+        run: uv run pytest -m docker packages/agent-runtime/tests/sandbox -q
+
+  # ------------------------------------------------------------------- #
   # Security (HARD-09, G-SEC-AUTOMATED): SAST + deps + secrets + SBOM +   #
   # the wired enforcement-matrix regression suite. Blocking on            #
   # high/critical; accepted risk is dated in security/waivers.yaml.       #
