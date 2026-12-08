@@ -7,6 +7,7 @@ import {
   Compass,
   Cpu,
   Gauge,
+  GitBranch,
   KanbanSquare,
   KeyRound,
   Layers,
@@ -223,6 +224,13 @@ export const DEFAULT_COMMANDS: CommandAction[] = [
     group: "Admin",
     icon: <Cable />,
     run: (router) => router.push("/settings/integrations"),
+  },
+  {
+    id: "go-repositories",
+    label: "Go to Repositories and routes",
+    group: "Admin",
+    icon: <GitBranch />,
+    run: (router) => router.push("/settings/repositories"),
   },
   // Help
   {
