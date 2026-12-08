@@ -66,7 +66,7 @@ async def test_exec_shape_identical_across_runtimes(runtime, kind) -> None:
     client.exec_create_calls.clear()  # ignore any provider post-start probes
     await session.run("pytest -q", cwd="/workspace", timeout_s=30)
     call = client.exec_create_calls[0]
-    quoted = shlex.quote("pytest -q")
+    quoted = shlex.quote("umask 0000; pytest -q")
     assert call["cmd"] == ["/bin/sh", "-lc", f"timeout --kill-after=10s 30s sh -lc {quoted}"]
     assert call["kwargs"]["user"] == "10001:10001"
     assert call["kwargs"]["workdir"] == "/workspace"

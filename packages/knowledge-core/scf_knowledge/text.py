@@ -5,6 +5,12 @@ the BM25 keyword store (lexical leg) consistent. Identifiers are preserved whole
 (underscores and digits are word characters) so an exact symbol like
 ``compute_rrf_score`` survives as one token — the property the hybrid pipeline's
 keyword leg depends on to recover matches the semantic leg dilutes.
+
+Each identifier also yields its words (``ListActiveWidgetsQueryHandler`` adds
+``list``, ``active``, ``widget``, ``query``, ``handler``), and plain words a
+light plural stem, so a plain-English question finds code (#525). These are
+added beside the whole token, never in place of it: an exact symbol still
+matches itself, and chunks indexed before the split keep matching it.
 """
 
 from __future__ import annotations
@@ -14,11 +20,62 @@ import re
 
 #: Word = run of ASCII letters/digits/underscores (keeps identifiers intact).
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+#: Where an identifier splits into words: underscores, a lower-case letter or
+#: digit before a capital (``getUser``), and an acronym's end (``MCPClient``).
+_PART_SPLIT_RE = re.compile(r"_+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
-def tokenize(text: str) -> list[str]:
-    """Lower-case word tokens, identifiers preserved whole."""
-    return _TOKEN_RE.findall(text.lower())
+def _stem(word: str) -> str:
+    """A light plural stem (the S-stemmer): ``widgets`` -> ``widget``.
+
+    Only alphabetic words over three letters that are not stopwords, so short
+    words, numbers and the stopword filter keep working on the original form.
+    """
+    if len(word) <= 3 or not word.isalpha() or word in ENGLISH_STOPWORDS:
+        return word
+    if word.endswith("ies") and not word.endswith(("eies", "aies")):
+        return word[:-3] + "y"
+    if word.endswith(("sses", "xes")):
+        return word[:-2]
+    if word.endswith("es") and not word.endswith(("aes", "ees", "oes")):
+        return word[:-1]
+    if word.endswith("s") and not word.endswith(("us", "ss")):
+        return word[:-1]
+    return word
+
+
+def chunk_tokens(content: str, path: str | None) -> list[str]:
+    """A stored chunk's tokens: its content's, then its file name's (#525).
+
+    Every writer and the BM25 rescorer use this, so the stored ``tsv``, the
+    statistics and the score all see the same tokens. Only the file name, not
+    every directory: directory words (``apps``, ``packages``, ``tests``) land
+    on every chunk under them and measurably cost ranking on the real-corpus
+    eval, while the file name carries the words a question uses.
+    """
+    return tokenize(content) + tokenize((path or "").replace("\\", "/").rsplit("/", 1)[-1])
+
+
+def tokenize(text: str, *, split_identifiers: bool = True) -> list[str]:
+    """Lower-case word tokens: each whole, then its identifier words and stems.
+
+    ``getUserNames`` yields ``getusernames``, ``get``, ``user``, ``name``;
+    ``widgets`` yields ``widgets``, ``widget``. A token is never followed by a
+    copy of itself. Without ``split_identifiers`` an identifier stays whole
+    (queries: a symbol the caller wrote out is matched as that symbol).
+    """
+    tokens: list[str] = []
+    for word in _TOKEN_RE.findall(text):
+        lowered = word.lower()
+        tokens.append(lowered)
+        parts = [part.lower() for part in _PART_SPLIT_RE.split(word) if len(part) > 1]
+        if len(parts) > 1 and not split_identifiers:
+            continue
+        for part in parts if len(parts) > 1 else [lowered]:
+            stemmed = _stem(part)
+            if stemmed != lowered:
+                tokens.append(stemmed)
+    return tokens
 
 
 #: English stopwords dropped from *queries* on every dialect (spec J §2.5
@@ -175,7 +232,11 @@ def query_terms(query: str) -> list[str]:
     The single query-side token view shared by both BM25 dialects: a
     stopword-only query yields ``[]`` (and therefore no hits) everywhere.
     """
-    terms = [term for term in dict.fromkeys(tokenize(query)) if term not in ENGLISH_STOPWORDS]
+    # Identifiers stay whole here: documents carry both the whole symbol and its
+    # words, so a written-out symbol keeps its precision and prose still finds
+    # split identifiers (#525).
+    tokens = tokenize(query, split_identifiers=False)
+    terms = [term for term in dict.fromkeys(tokens) if term not in ENGLISH_STOPWORDS]
     return terms[:MAX_QUERY_TERMS]
 
 
@@ -268,6 +329,7 @@ def strip_uri_credentials(uri: str) -> str:
 __all__ = [
     "ENGLISH_STOPWORDS",
     "MAX_QUERY_TERMS",
+    "chunk_tokens",
     "identifier_terms",
     "pg_lexeme",
     "query_terms",

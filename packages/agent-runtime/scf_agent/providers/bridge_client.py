@@ -102,8 +102,9 @@ class LocalCliBridgeClient:
         except httpx.TimeoutException:
             return self._failure("timeout")
         except httpx.HTTPError as exc:
-            _logger.warning("cli bridge transport error: %s", self._redactor(str(exc)))
-            return self._failure("provider_error")
+            detail = self._redactor(f"{type(exc).__name__}: {exc}")[:500]
+            _logger.warning("cli bridge transport error: %s", detail)
+            return self._failure("provider_error", detail)
 
         if response.status_code in (401, 403):
             return self._failure("auth_error")
@@ -116,7 +117,9 @@ class LocalCliBridgeClient:
             # about what a non-2xx/non-auth status means. Handling the full
             # range here is deliberate instead.
             _logger.warning("cli bridge returned %s", response.status_code)
-            return self._failure("provider_error")
+            return self._failure(
+                "provider_error", f"the bridge returned HTTP {response.status_code}"
+            )
 
         try:
             return self._namespaced(ModelResponse.model_validate(response.json()))
@@ -129,15 +132,16 @@ class LocalCliBridgeClient:
 
     # -- internals ---------------------------------------------------------
 
-    def _failure(self, reason: ProviderFailureStopReason) -> ModelResponse:
+    def _failure(self, reason: ProviderFailureStopReason, detail: str = "") -> ModelResponse:
         """A failed turn, carrying a namespaced model id like any other.
 
         ``reason`` is typed with the shared ``ProviderFailureStopReason``
         literal (``scf_contracts``) -- the same definition the agent runtime
         matches against to fail the run, so a value outside it is a
         type-checking error here rather than a silent empty success there.
+        ``detail`` (already redacted) becomes the run's error text (#529).
         """
-        return ModelResponse(content="", model=self._model_id, stop_reason=reason)
+        return ModelResponse(content=detail, model=self._model_id, stop_reason=reason)
 
     def _namespaced(self, response: ModelResponse) -> ModelResponse:
         """Force the bridge's reply into the ``local-cli`` pricing namespace.

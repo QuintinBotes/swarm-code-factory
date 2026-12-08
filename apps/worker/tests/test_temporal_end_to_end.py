@@ -77,6 +77,7 @@ from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.pm import PMConnection, PMWebhookDelivery
 from scf_db.models.role_config import AgentRoleConfig
+from scf_db.models.routing import BoardRoute, BoardRouteTarget
 from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_worker.finalizer import GitHubAppCredentials
 from scf_worker.tasks import pm_dispatch
@@ -93,7 +94,15 @@ REPO = "acme/app"
 TASK_QUEUE = "scf-253-end-to-end"
 TOKEN = "ghs_" + "t" * 36
 #: The repository's one declared check passes only on the agent's commit.
-POLICY = 'repo_id: app\ncommands:\n  tests: "test -f health.py"\n'
+POLICY = 'repo_id: app\ntests_command: "sh"\ncommands:\n  tests: "test -f health.py"\n'
+#: The builder's proof for the issue's one criterion (#384): its test fails before, passes after.
+PROOF = {"AC-1": {"tests": ["tests/health_ok.sh"]}}
+
+
+def _proving_finish(output: str) -> Any:
+    finish = finish_response(output, confidence=0.9)
+    finish.tool_calls[0].arguments["criterion_proof"] = PROOF
+    return finish
 
 
 @pytest.fixture
@@ -183,10 +192,14 @@ def committing_agent(monkeypatch: pytest.MonkeyPatch) -> None:
                     "write_file",
                     {"path": "health.py", "content": "def health():\n    return 'ok'\n"},
                 ),
+                tool_response(
+                    "write_file",
+                    {"path": "tests/health_ok.sh", "content": "grep -q ok health.py\n"},
+                ),
                 tool_response("git_commit", {"message": "Add a health endpoint"}),
-                finish_response("Added health()", confidence=0.9),
+                _proving_finish("Added health()"),
             ],
-            default=finish_response("Done", confidence=0.9),
+            default=_proving_finish("Done"),
         )
 
     monkeypatch.setattr(agent_runner_module, "_scripted_client", scripted)
@@ -853,7 +866,6 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
                 "dispatch": {
                     "enabled": True,
                     "label": "forge:run",
-                    "repository": REPO,
                     "allowed_senders": ["octocat"],
                     "status_on_pr_opened": "started",
                 }
@@ -862,6 +874,20 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
         )
         s.add(connection)
         s.flush()
+        repo = s.scalars(
+            select(RepositoryConnection).where(RepositoryConnection.name == REPO)
+        ).one()
+        s.add(  # the board's default route sends every issue to REPO (#374)
+            BoardRoute(
+                workspace_id=WS,
+                pm_connection_id=connection.id,
+                priority=1000,
+                match={},
+                targets=[
+                    BoardRouteTarget(repository_connection_id=repo.id, role="primary", position=0)
+                ],
+            )
+        )
         delivery = PMWebhookDelivery(
             provider=DbPMProvider.GITHUB_ISSUES,
             connection_id=connection.id,

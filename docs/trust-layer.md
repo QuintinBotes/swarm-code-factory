@@ -211,10 +211,26 @@ binds every activity except `forge.resume_agent`:
   there is at least one check run and every one completed as `success`,
   `neutral` or `skipped`; none, a pending one, or any other conclusion is not
   green, and so is CI that cannot be read. The GitHub App needs the **Checks:
-  Read-only** permission for this read. `spec_validated` is the spec engine's
-  rollup for the task's spec (`passing`: every criterion validated against the
-  current spec version), or true for a run with no spec. A
-  caller's `ci_status_green` or `spec_validated` is ignored. The run's
+  Read-only** permission for this read. `spec_validated` comes from the gate's
+  own criterion proof (#384, #392):
+  - **A task with a spec:** each time a run records its proof, the worker
+    rebuilds the spec's traceability rows (`traceability_criterion_link`,
+    `traceability_spec_rollup`), recording the spec version the proof was made
+    against. A criterion is `validated` only by a passing proof at the current
+    spec version, `failed` when its latest proof failed, `stale` when the spec
+    version changed after the proof, and `claimed` when only a test reference
+    links it. `spec_validated` is true only when every criterion of the spec is
+    `validated` by a proof on the run's head commit (reason `spec_rollup`); the
+    reason names the others (`not validated`, `stale`, `proven on another
+    commit`, `waiting for a person`).
+  - **A task with no spec but with acceptance criteria:** the run's own proof on
+    its head commit decides (reason `task_criteria`). Only a task with neither is
+    true with `no_spec`.
+  - **A `person` criterion** counts once a person has approved the run's `pr`
+    gate through the approvals service; until then the reason names it.
+  - **A store error** leaves `spec_validated` false (`spec_unreadable: <error>`).
+
+  A caller's `ci_status_green` or `spec_validated` is ignored. The run's
   `merge_guard` context records the head commit, the reason (`ci_green`,
   `ci_no_check_runs`, `ci_pending: <names>`, `ci_failed: <names>`,
   `ci_unreadable: <why>`) and where `spec_validated` came from. A refused
@@ -283,6 +299,16 @@ binds every activity except `forge.resume_agent`:
   `gates/pr/sync`.
 - **A repository with no declared checks spends the agent's retries** before it
   pauses (#272, an owner decision).
+- **No .NET sandbox image ships (#528).** `deploy/sandbox` has python, node and
+  go recipes. With no `languages` in the policy, the sandbox language is
+  detected from the repository root (`package.json` gives node, `go.mod` gives
+  go, `*.sln` or `*.csproj` gives dotnet, anything else python), and dotnet
+  falls back to the python image. Before any model call, the agent's run
+  checks that the program each declared command starts exists in its sandbox,
+  and fails with `toolchain_missing: <program>` (for example
+  `toolchain_missing: dotnet`) when it does not. To run .NET checks, build an
+  image with the SDK on `sandbox-base`, list it in
+  `FORGE_SANDBOX_ALLOWED_IMAGES` and name it in the policy's `sandbox.image`.
 - **Some builders cannot be reviewed.** A scripted builder records no model,
   and a local CLI other than Claude's (`local-cli:codex`, for example) names no
   family the reviewer can be shown to differ from, so their runs pause with
@@ -292,7 +318,7 @@ binds every activity except `forge.resume_agent`:
   `forge.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
   an attempt that runs out of time runs the checks again.
 - **The checks have network on the worktree tier (#184).** Only the container
-  tiers enforce the no-network sandbox; the default `worktree` tier runs the
+  tiers enforce the no-network sandbox; the development-only `worktree` tier runs the
   commands on the worker's host with its network and environment.
 - **Held-out scenarios run with network on the worktree tier (#184, #286).**
   As for the checks, only the container tiers enforce their no-network sandbox.
@@ -463,6 +489,56 @@ the builder's objective.
     `held_out` as the verdict and the counts `defined`, `passed` and `failed`,
     never a scenario id or title.
 
+### Criterion proof (#384)
+
+A task's acceptance criteria are proven by the gate itself, not claimed by the
+builder. In `forge.run_checks`, once the declared checks and the diff gates pass
+and before the independent review, each criterion is proven on the change. The
+result is one more check, `criterion_proof`, so a failure takes the existing
+`checks_failed` route.
+
+- **The test command:** the default branch's `.forge/policy.yaml` declares
+  `tests_command`. The gate appends one test path or node id to it as a single,
+  shell-quoted argument. A test id that is absolute, contains `..` or starts with
+  `-` is refused (`invalid_test_id`).
+- **The map:** the builder passes `criterion_proof` to `finish`, mapping each
+  criterion id to `{"kind", "tests"}` (and `"check"` for kind `check`). The kinds:
+  - `change` (the default): each test must fail on the code before the change and
+    pass on the change;
+  - `keep`: each test must pass on both;
+  - `check`: proven when the named declared policy command passed on the head in
+    the same run;
+  - `person`: neither run nor proven; listed as waiting for a person.
+
+  An unknown criterion id or a malformed entry invalidates the whole map
+  (`invalid_map`). A criterion the map leaves out is `not_mapped`. A mapped test
+  whose file is not in the head commit is `test_not_in_head: <file>`.
+- **The two trees:** each `change` and `keep` test runs alone, in the sandbox the
+  declared checks get, with no network. Before: a fresh worktree of the merge base
+  with the head's test files laid over it (the files the head adds or changes
+  matching `tests/**`, `**/test_*.py`, `**/*_test.*`, `**/*.test.*` or
+  `**/*.spec.*`, overlaid as held-out scenario files are). After: a fresh worktree
+  of the head commit. Only the exit status is read. Any other outcome leaves the
+  criterion unproven with its reason: `passed_before`, `failed_before` (a `keep`
+  test), `failed_after` or `could_not_run` (a timeout, an exit of `126` or `127`,
+  a sandbox or overlay failure, more than 10 tests, or the time budget
+  `FORGE_CRITERION_PROOF_BUDGET_SECONDS`, 900 s by default, ran out).
+- **Pauses:** a task with criteria on a repository whose default branch declares
+  no `tests_command` pauses for a person with `no_tests_command`; the builder is
+  not retried. When the map would run a `change` or `keep` test, a change to a
+  test hook, as the held-out guard defines it, pauses with
+  `could_not_verify: <files>`. A task with no criteria runs no proof.
+- **What the builder learns:** its next attempt gets the failing check's output:
+  each unproven criterion id with its reason.
+- **Where the results go:** each check attempt records `criteria`: per criterion
+  its `id`, `kind`, `tests`, `before` and `after` exit statuses, `verdict`
+  (`proven`, `unproven` or `waiting_for_person`) and `reason`. The attestation's
+  verification summary records `criteria`: the proven, unproven and
+  person-waiting counts and their criterion ids.
+- **Limits:** the builder chooses the map; a test that fails for the wrong reason
+  is #399's to catch. As for the checks, only the container tiers enforce the
+  no-network sandbox (#184).
+
 ---
 
 ## Automatic integration (#195)
@@ -492,10 +568,10 @@ repository's own policy must allow merging
   an eligible integration is not held; without one it is held for a person as
   every irreversible automatic action is (#191). The audit entry of each
   integration names the classification id and the authorisation id.
-- **The queue.** Every repository uses SCF's own queue today (`queue_for` in
-  `scf_worker.tasks.integration_queue`); using a host's native queue is a
-  follow-up. An eligible change becomes an `integration_queue_entry` keyed by
-  repository and target branch, and the action reports `queued`. The worker
+- **The queue.** SCF's own queue, unless the target branch requires the host's
+  (see "The host's merge queue" below). An eligible change becomes an
+  `integration_queue_entry` keyed by repository and target branch, and the
+  action reports `queued`. The worker
   takes the oldest active entry of a key under a row lock, so one entry per
   key is processed at a time, in arrival order. It brings the branch up to the
   target's head, classifies an updated head again, confirms its checks, and
@@ -508,6 +584,39 @@ repository's own policy must allow merging
 - **Tokens.** Checking a change reads with `contents`, `pull_requests` and
   `checks` read; a queue step adds `contents` and `pull_requests` write. Each is
   minted for the one repository from the workspace's own credentials (#186).
+- **The host's merge queue (#259).** Each time an eligible change is handed
+  to a queue, SCF asks the host whether the target branch's active rules
+  require its merge queue (`select_queue`; on GitHub, a `merge_queue` rule from
+  `GET /repos/{owner}/{repo}/rules/branches/{branch}`, which needs only
+  `metadata` read, granted to every installation token). If they do, the entry
+  is marked `native` and handed to the host's queue; otherwise, and for a host
+  with no such queue, SCF's own queue is used. There is no setting that
+  overrides the answer. When the host cannot be asked, the action returns an
+  error that names the cause and neither queue is chosen.
+  - *What SCF checks first.* Every eligibility precondition above, on the head
+    the check read. The queue step hands the pull request in with that head as
+    the expected head (GraphQL `enqueuePullRequest`), and that is the only
+    write SCF sends: it never updates the branch and never calls the direct
+    merge. When the host refuses because the head moved, the refusal is
+    recorded (`auto_integration.refused`) and the new head is classified
+    again; a change of class takes the entry out, otherwise it is handed in at
+    the new head. Any other refusal takes the entry out with the host's reason.
+  - *What the host checks.* The host re-runs the branch's required checks on
+    its own combined commit and integrates in its own order. SCF does not
+    classify that combined commit. **The repository owner must configure the
+    required checks to run for the merge queue** (on GitHub, workflows
+    triggered by `merge_group`); otherwise the host's queue waits on checks
+    that never start.
+  - *Following it.* The queue step reads the pull request's queue state on
+    every pass and sends nothing again for one already in the host's queue,
+    also after a worker restart. The action reports `queued` while it is
+    there, and `ok` with the commit only once the host reports it integrated;
+    a pull request a person integrated is recorded as done. One the host takes
+    out of its queue leaves with `removed_by_host: <the host's reason>`, and
+    handing in the same head again returns an error. If the repository's
+    standing authorisation is revoked meanwhile, SCF removes the entry from the
+    host's queue (`dequeuePullRequest`) and records `authorisation_revoked`.
+    Every audit entry also names the queue used (`scf` or `native`).
 
 Limits: an entry waits without a deadline for checks to start on an updated
 branch; a held `auto_merge` that a person approves runs in the API process,

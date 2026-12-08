@@ -57,8 +57,9 @@ individual screens mark in-progress areas inline.
 - **Spec-driven development** — author a `manifest.yaml` spec; the spec engine
   validates it and drives the work. Includes a spec-validation dashboard.
 - **Agent runtime** — a LangGraph agent loop that runs work inside sandboxed
-  execution (`worktree` git-worktree isolation by default, a per-task Docker
-  `container` sandbox also available; gVisor / Firecracker isolation classes
+  execution (a per-task Docker `container` sandbox by default; the `worktree`
+  tier, host subprocesses with no isolation boundary, must be set explicitly and
+  runs only in a development environment; gVisor / Firecracker isolation classes
   are modelled and mapped, with the real-runtime tiers gated behind a
   virtualization-enabled CI job).
 - **Multi-agent coordination** — a coordinator for fanning work across agents.
