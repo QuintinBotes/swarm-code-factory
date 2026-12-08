@@ -1,8 +1,8 @@
-import { act, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 import { ScfApiClient } from "@/lib/api/client";
-import type { RunEvent } from "@/lib/api/types";
+import type { PullRequestStatus, RunEvent } from "@/lib/api/types";
 
 import { RunEvents } from "./run-events";
 
@@ -23,9 +23,11 @@ class FakeEventSource extends EventTarget {
   }
 }
 
-function renderEvents() {
+const notFound = () => Promise.resolve(new Response("{}", { status: 404 }));
+
+function renderEvents(fetchImpl: typeof fetch = notFound) {
   const sources: FakeEventSource[] = [];
-  const client = new ScfApiClient({ baseUrl: "http://api.test" });
+  const client = new ScfApiClient({ baseUrl: "http://api.test", fetch: fetchImpl });
   render(
     <RunEvents
       runId={RUN_ID}
@@ -113,5 +115,65 @@ describe("RunEvents", () => {
 
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("shows the pull request card and re-reads it when the run reports a change", async () => {
+    const pending: PullRequestStatus = {
+      number: 9,
+      url: "https://github.com/acme/widgets/pull/9",
+      state: "open",
+      draft: false,
+      head_commit: "abc123",
+      checks: { passed: 2, failed: 0, pending: 1, failing: [] },
+      reviews: [{ reviewer: "alice", state: "APPROVED" }],
+      mergeable_state: "blocked",
+      blocked_reason: { code: "checks_pending", detail: "e2e" },
+      stale: false,
+    };
+    const failing: PullRequestStatus = {
+      ...pending,
+      checks: { passed: 2, failed: 1, pending: 0, failing: ["e2e"] },
+      reviews: [{ reviewer: "bob", state: "CHANGES_REQUESTED" }],
+      blocked_reason: { code: "checks_failing", detail: "e2e" },
+    };
+    const answers = [pending, failing];
+    const fetchImpl = vi.fn((url: string) => {
+      expect(url).toBe(`http://api.test/agent/runs/${RUN_ID}/pull-request`);
+      return Promise.resolve(Response.json(answers.shift()));
+    });
+    const [source] = renderEvents(fetchImpl as unknown as typeof fetch);
+
+    act(() =>
+      source.emit({
+        seq: 1,
+        type: "artifact.created",
+        summary: "Opened pull request #9",
+        enforcement: "gated",
+        payload: { kind: "pull_request", url: "https://github.com/acme/widgets/pull/9", number: 9 },
+      }),
+    );
+    const card = screen.getByRole("region", { name: /pull request status/i });
+    expect(within(card).getByRole("link", { name: /pull request #9/i })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/widgets/pull/9",
+    );
+    expect(await within(card).findByText("Checks are still running: e2e.")).toBeInTheDocument();
+    expect(within(card).getByText("Open")).toBeInTheDocument();
+    expect(within(card).getByText("2 passed, 0 failed, 1 pending")).toBeInTheDocument();
+    expect(within(card).getByText("alice approved")).toBeInTheDocument();
+
+    act(() =>
+      source.emit({
+        seq: 2,
+        type: "thread.state",
+        summary: "Waiting for review",
+        enforcement: "observed",
+        payload: {},
+      }),
+    );
+    expect(await within(card).findByText("Checks are failing: e2e.")).toBeInTheDocument();
+    expect(within(card).getByText("2 passed, 1 failed (e2e), 0 pending")).toBeInTheDocument();
+    expect(within(card).getByText("bob requested changes")).toBeInTheDocument();
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
   });
 });
