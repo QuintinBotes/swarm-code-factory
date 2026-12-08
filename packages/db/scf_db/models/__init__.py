@@ -88,6 +88,7 @@ from scf_db.models.enums import (
     WorkflowState,
 )
 from scf_db.models.factory_metrics import ChangeOutcome, RunIntervention
+from scf_db.models.feature_flag import FeatureFlag
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
 from scf_db.models.incidents import (
@@ -270,6 +271,7 @@ __all__ = [
     "ExecutionMode",
     "ExternalIdentity",
     "ExternalIdentityProvider",
+    "FeatureFlag",
     "FxRate",
     "GateCheckName",
     "GateCheckStatus",
