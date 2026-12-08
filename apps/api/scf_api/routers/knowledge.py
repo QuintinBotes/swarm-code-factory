@@ -31,7 +31,6 @@ import os
 import uuid
 from datetime import UTC, datetime
 from functools import lru_cache, partial
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -242,14 +241,18 @@ def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> s
             status_code=status.HTTP_403_FORBIDDEN,
             detail="reading a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
         )
-    base = Path(settings.knowledge_sync_root, str(workspace_id)).resolve()
-    path = (base / root).resolve()
-    if not path.is_relative_to(base):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="path is outside the workspace's sync directory",
-        )
-    return str(path)
+    base = os.path.realpath(os.path.join(settings.knowledge_sync_root, str(workspace_id)))
+    path = os.path.realpath(os.path.join(base, root))
+    outside = HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="path is outside the workspace's sync directory",
+    )
+    # realpath then a plain prefix check: the guard form code scanners recognise.
+    if not path.startswith(base):
+        raise outside
+    if path != base and path[len(base)] != os.sep:  # a sibling such as <base>0
+        raise outside
+    return path
 
 
 # --------------------------------------------------------------------------- #
@@ -374,7 +377,11 @@ def sync(
         response.status_code = status.HTTP_202_ACCEPTED
         return KnowledgeSyncEnqueued(source_id=str(source.id))
     try:
-        root = request.root and _workspace_root(settings, principal.workspace_id, request.root)
+        root = (
+            _workspace_root(settings, principal.workspace_id, request.root)
+            if request.root
+            else None
+        )
         max_commits = commit_limit(source.config)
         if request.mode == SyncMode.INCREMENTAL:
             if not root or not request.base_ref:
