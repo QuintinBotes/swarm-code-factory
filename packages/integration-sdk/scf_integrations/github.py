@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -51,7 +52,7 @@ from scf_contracts import (
 )
 
 from .audit import AuditSink, GitHubAuditEvent
-from .errors import GitHubError
+from .errors import GitHubError, GitHubRefusedError
 from .github_auth import (
     API_VERSION,
     DEFAULT_BASE_URL,
@@ -96,6 +97,7 @@ class ReviewComment:
     body: str | None = None
     path: str | None = None
     user: str | None = None
+    line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -549,6 +551,17 @@ class GitHubClient:
             )
         )
 
+    def commit_sha(self, repo: str, ref: str) -> str:
+        """The full hash of the commit ``ref`` (a branch, tag or abbreviated hash) names (#335)."""
+        if not ref or ref.startswith(("/", "-")) or ".." in ref:  # not a git ref, so never a path
+            raise GitHubError(f"not a ref: {ref!r}")
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "GET", f"/repos/{r}/commits/{quote(ref, safe='/')}", action="commit_sha", repo=r
+        )
+        self._raise_for_status(resp)
+        return str(resp.json().get("sha") or "")
+
     def request_reviews(self, pr: PullRequest, reviewers: list[str]) -> None:
         repo = self.owner_repo(pr.repo)
         users, teams = self._split_reviewers(reviewers)
@@ -750,6 +763,59 @@ class GitHubClient:
             )
         ]
 
+    def list_comments_for_review(
+        self, repo: str, number: int, review_id: int
+    ) -> list[ReviewComment]:
+        """The inline comments one review left (``.../reviews/{id}/comments``, #387)."""
+        r = self.owner_repo(repo)
+        return [
+            ReviewComment(
+                id=item.get("id"),
+                body=item.get("body"),
+                path=item.get("path"),
+                user=(item.get("user") or {}).get("login"),
+                line=item.get("line") or item.get("original_line"),
+            )
+            for item in self._paginate(
+                "GET",
+                f"/repos/{r}/pulls/{number}/reviews/{review_id}/comments",
+                params={"per_page": 100},
+                action="list_review_comments",
+                repo=r,
+                max_pages=10,
+            )
+        ]
+
+    def collaborator_permission(self, repo: str, user: str) -> str:
+        """``user``'s permission on ``repo``: ``admin``, ``write``, ``read`` or ``none``.
+
+        ``GET .../collaborators/{user}/permission`` (#387; #391 can share it). A user
+        GitHub does not know reads as ``none``.
+        """
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "GET",
+            f"/repos/{r}/collaborators/{user}/permission",
+            action="collaborator_permission",
+            repo=r,
+        )
+        if resp.status_code == 404:
+            return "none"
+        self._raise_for_status(resp)
+        return str(resp.json().get("permission") or "none")
+
+    def create_issue_comment(self, repo: str, number: int, body: str) -> None:
+        """Comment on issue or pull request ``number`` (``POST .../issues/{n}/comments``)."""
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "POST",
+            f"/repos/{r}/issues/{number}/comments",
+            json={"body": body},
+            action="create_issue_comment",
+            repo=r,
+        )
+        self._raise_for_status(resp)
+
     def iter_pages(
         self,
         repo: str,
@@ -808,10 +874,100 @@ class GitHubClient:
         return self._pr_ref_sha(repo, number, "head")
 
     def _pr_ref_sha(self, repo: str, number: int, side: str) -> str:
+        return str((self.get_pull_request(repo, number).get(side) or {}).get("sha") or "")
+
+    def get_pull_request(self, repo: str, number: int) -> dict[str, Any]:
+        """The raw ``GET .../pulls/{n}`` object (state, draft, head, ``mergeable_state``)."""
         r = self.owner_repo(repo)
         resp = self._request("GET", f"/repos/{r}/pulls/{number}", action="get_pr", repo=r)
         self._raise_for_status(resp)
-        return str((resp.json().get(side) or {}).get("sha") or "")
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+
+    def merge_pr(self, repo: str, number: int, *, method: str, expected_head: str) -> str:
+        """Integrate pull request ``number`` with ``method``; the resulting commit (#195).
+
+        GitHub merges only while the head is still ``expected_head``. A refusal (the
+        head moved, a conflict, a branch rule) raises :class:`GitHubRefusedError`.
+        """
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "PUT",
+            f"/repos/{r}/pulls/{number}/merge",
+            json={"merge_method": method, "sha": expected_head},
+            action="merge_pr",
+            repo=r,
+        )
+        self._raise_refusal(resp)
+        return str(resp.json()["sha"])
+
+    def update_pr_branch(self, repo: str, number: int, *, expected_head: str) -> None:
+        """Bring pull request ``number``'s branch up to its base branch's head (#195).
+
+        GitHub does it asynchronously; a moved head or a conflict raises
+        :class:`GitHubRefusedError`.
+        """
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "PUT",
+            f"/repos/{r}/pulls/{number}/update-branch",
+            json={"expected_head_sha": expected_head},
+            action="update_pr_branch",
+            repo=r,
+        )
+        self._raise_refusal(resp)
+
+    def behind_by(self, repo: str, base: str, head: str) -> int:
+        """How many commits of ``base`` are missing from ``head``."""
+        r = self.owner_repo(repo)
+        resp = self._request("GET", f"/repos/{r}/compare/{base}...{head}", action="compare", repo=r)
+        self._raise_for_status(resp)
+        return int(resp.json().get("behind_by") or 0)
+
+    @classmethod
+    def _raise_refusal(cls, resp: httpx.Response) -> None:
+        # 405 not mergeable, 409 head moved, 422 conflict or stale expected head.
+        if resp.status_code in (405, 409, 422):
+            try:
+                message = str(resp.json().get("message", ""))
+            except (ValueError, AttributeError):
+                message = resp.text
+            raise GitHubRefusedError(message or "refused", status_code=resp.status_code)
+        cls._raise_for_status(resp)
+
+    def merge_rules(self, repo: str, branch: str) -> tuple[list[str], int]:
+        """The checks and approval count merging into ``branch`` requires (#388).
+
+        Read from the rulesets that apply to the branch and its classic
+        protection. Classic protection answers 404 when absent and 403 to a
+        token without Administration read; both read as demanding nothing.
+        """
+        r = self.owner_repo(repo)
+        demands: list[dict[str, Any]] = [
+            rule.get("parameters") or {}
+            for rule in self._paginate(
+                "GET",
+                f"/repos/{r}/rules/branches/{branch}",
+                params={"per_page": 100},
+                action="merge_rules",
+                repo=r,
+                max_pages=10,
+            )
+        ]
+        checks = [c.get("context") for d in demands for c in d.get("required_status_checks") or []]
+        approvals = [int(d.get("required_approving_review_count") or 0) for d in demands]
+        resp = self._request(
+            "GET", f"/repos/{r}/branches/{branch}/protection", action="merge_rules", repo=r
+        )
+        if resp.status_code not in (403, 404):
+            self._raise_for_status(resp)
+            classic = resp.json()
+            status_checks = classic.get("required_status_checks") or {}
+            checks += status_checks.get("contexts") or []
+            checks += [c.get("context") for c in status_checks.get("checks") or []]
+            reviews = classic.get("required_pull_request_reviews") or {}
+            approvals.append(int(reviews.get("required_approving_review_count") or 0))
+        return sorted({c for c in checks if isinstance(c, str)}), max(approvals, default=0)
 
     def close_pr(self, pr: PullRequest) -> PullRequest:
         """Close a PR (``PATCH .../pulls/{n}`` with ``state=closed``)."""

@@ -2,7 +2,8 @@
 
 Orchestrates repository + authorizer + registry + activity bus + audit +
 redaction. Any slice creates a gate with :meth:`create`; any surface resolves
-through :meth:`resolve` (identical authorization + audit everywhere).
+through :meth:`resolve` (identical authorization + audit everywhere). A ``pr``
+gate's quorum may be raised by its change's risk class (#194), never lowered.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import builtins
 import logging
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -35,6 +37,7 @@ from scf_approval.models import (
     ApprovalContext,
     ApprovalDecisionRecord,
     ApprovalDecisionRequest,
+    ApprovalPrecedent,
     ApprovalRequest,
     ApprovalResolution,
     ApprovalSummary,
@@ -57,11 +60,16 @@ from scf_approval.repository import (
     ApprovalNotFoundError,
     ApprovalRepository,
 )
+from scf_contracts import GatedChange, RiskReader, gate_decision, tighten_approvals
 
 logger = logging.getLogger(__name__)
 
 #: ``ResolutionOutcome.details["error_code"]`` when the gate's hook raised.
 HOOK_FAILED = "resolution_hook_failed"
+
+#: How many precedents a held action shows by default, and at most (#191).
+PRECEDENT_LIMIT = 10
+PRECEDENT_MAX = 50
 
 
 class ApprovalService:
@@ -75,8 +83,10 @@ class ApprovalService:
         events: ActivityBus | None = None,
         audit: ApprovalAuditSink | None = None,
         redactor: Redactor | None = None,
+        risk: RiskReader | None = None,
     ) -> None:
         self._repo = repo
+        self._risk = risk
         self._registry = registry
         self._authorizer = authorizer
         self._events = events or InMemoryActivityBus()
@@ -144,8 +154,12 @@ class ApprovalService:
         )
         # Policy-driven quorum: a repo raising review_rules.min_approvals turns the
         # PR gate into a multi-approver quorum even if the caller passed 1.
-        request.required_approvals = max(
-            request.required_approvals, self._authorizer.min_approvals_for(request)
+        request.required_approvals = gate_decision(
+            self._risk,
+            _gated_change(request),
+            "approval",
+            max(request.required_approvals, self._authorizer.min_approvals_for(request)),
+            lambda count, req: tighten_approvals(count, req.approvals),
         )
         stored = await self._repo.add(request)
 
@@ -252,10 +266,52 @@ class ApprovalService:
         try:
             provider = self._registry.provider(request.gate_type)
         except MissingProviderError:
-            return self._fallback_context(request)
-        context = await provider.build_context(request, session=session)
-        context.gate_payload = self._redact(context.gate_payload)
+            context = self._fallback_context(request)
+        else:
+            context = await provider.build_context(request, session=session)
+            context.gate_payload = self._redact(context.gate_payload)
+        action_type = request.gate_payload.get("action_type")
+        if request.gate_type is GateType.AUTOMATION_ACTION and isinstance(action_type, str):
+            context.precedents = await self.precedents(
+                workspace_id=workspace_id, action_type=action_type, exclude=request.id
+            )
         return context
+
+    async def precedents(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        action_type: str,
+        limit: int = PRECEDENT_LIMIT,
+        exclude: uuid.UUID | None = None,
+    ) -> builtins.list[ApprovalPrecedent]:
+        """People's earlier decisions on held ``action_type`` actions here, newest first.
+
+        Only a person decides (the authorizer refuses anyone else), so every
+        recorded decision is a person's; an expiry records none. A vote that lost
+        a race (another decision or an expiry landed first) decided nothing and is
+        left out by the repository. Precedent informs: nothing here resolves a
+        request (FR-030).
+        """
+        records = await self._repo.held_action_decisions(
+            workspace_id=workspace_id,
+            action_type=action_type,
+            limit=max(1, min(limit, PRECEDENT_MAX)),
+            exclude=exclude,
+        )
+        return [
+            ApprovalPrecedent(
+                approval_id=r.approval_request_id,
+                decision_id=r.id,
+                action_type=action_type,
+                decision=r.decision,
+                decider_id=r.approver_user_id,
+                decided_at=r.created_at,
+                # A blank note recorded before notes were normalised is no reason.
+                reason=r.note if r.note and r.note.strip() else None,
+            )
+            for r in records
+        ]
 
     async def latest_for_gate(
         self,
@@ -275,6 +331,11 @@ class ApprovalService:
         rows = await self._repo.list(workspace_id=workspace_id, gate_type=gate_type)
         matches = [r for r in rows if r.subject_type == subject_type and r.subject_id == subject_id]
         return matches[-1] if matches else None
+
+    @property
+    def audit_sink(self) -> ApprovalAuditSink:
+        """Where this service audits; gate sync records the recovery it applies here too."""
+        return self._audit
 
     def resolution_hook(self, gate_type: GateType) -> GateResolutionHook | None:
         """The hook :meth:`resolve` runs for ``gate_type`` (gate sync re-runs part of it)."""
@@ -305,12 +366,14 @@ class ApprovalService:
         *,
         workspace_id: uuid.UUID,
         session: Any = None,
+        before_decision: Callable[[ApprovalRequest], None] | None = None,
     ) -> ApprovalResolution:
         """Record one reviewer's decision and run the gate's resolution hook.
 
         1. load (workspace-scoped; cross-workspace => not-found, never 403);
         2. reject already-resolved gates;
-        3. ``authorizer.check`` — the single policy;
+        3. ``authorizer.check`` — the single policy; then the caller's
+           ``before_decision``, whose exception refuses the decision unrecorded;
         4. persist the (unique-per-approver) decision row;
         5. derive gate status (escalate keeps pending, raises the bar);
         6. invoke the gate's hook; fold its :class:`ResolutionOutcome` in;
@@ -319,8 +382,14 @@ class ApprovalService:
         request = await self.get(approval_id, workspace_id=workspace_id)
         if request.status is not GateStatus.PENDING:
             raise AlreadyResolvedError(approval_id, request.status)
+        if request.gate_type is GateType.AUTOMATION_ACTION and past_deadline(request):
+            # A held action's deadline holds even where no SLA sweep runs (#191).
+            await self.expire(request, actor="system", reason="deadline_passed")
+            raise AlreadyResolvedError(approval_id, GateStatus.EXPIRED)
 
         self._authorizer.check(actor, request, decision)
+        if before_decision is not None:
+            before_decision(request)
 
         assert actor.id is not None  # guaranteed: authorizer requires kind == "user"
         await self._repo.add_decision(
@@ -345,7 +414,9 @@ class ApprovalService:
         request.resolved_at = now
         request.resolver_user_id = actor.id
         request.decision_note = decision.note
-        request = await self._repo.update(request)
+        # Only from pending: a racing decision or expiry that landed first stands,
+        # and this one's hook (which may run a held action) never runs.
+        request = await self._write_pending_only(request, decision, actor)
 
         hook = self._registry.hook(request.gate_type)
         if hook is None:
@@ -650,6 +721,29 @@ class ApprovalService:
             ),
         )
 
+    async def _write_pending_only(
+        self, request: ApprovalRequest, decision: ApprovalDecisionRequest, actor: Principal
+    ) -> ApprovalRequest:
+        """Write only while still pending; a refused (already stored) vote is audited."""
+        try:
+            return await self._repo.update(request, from_status=GateStatus.PENDING)
+        except AlreadyResolvedError as exc:
+            self._audit.record_approval(
+                request.gate_type.value,
+                status="decision_refused",
+                actor=actor.actor_ref,
+                run_id=request.workflow_run_id or request.agent_run_id,
+                request_id=request.id,
+                workspace_id=request.workspace_id,
+                detail=decision.note,
+                metadata={
+                    **_decision_metadata(actor),
+                    "decision": decision.decision.value,
+                    "reason": f"already_{exc.status.value}",
+                },
+            )
+            raise
+
     async def _escalate(
         self,
         request: ApprovalRequest,
@@ -659,7 +753,8 @@ class ApprovalService:
         """Escalate: keep pending, raise risk to critical + required role to admin."""
         request.risk_level = "critical"
         request.escalated = True
-        request = await self._repo.update(request)
+        # Never writes a gate decided meanwhile back to pending (a later approval would run it).
+        request = await self._write_pending_only(request, decision, actor)
         self._audit.record_approval(
             request.gate_type.value,
             status="escalated",
@@ -688,6 +783,23 @@ class ApprovalService:
         return [i.model_copy(deep=True) for i in items.values() if i.status is GateStatus.PENDING]
 
 
+def _gated_change(request: ApprovalRequest) -> GatedChange | None:
+    """The change a ``pr`` gate approves: the run the workflow engine opened it on.
+
+    Only the engine opens a gate whose subject is a workflow run (the API refuses
+    one from a caller). A caller's gate approves no classified change, so it neither
+    reads nor records risk: its observations would be the caller's to choose.
+    """
+    run = request.subject_id if request.subject_type == "workflow_run" else None
+    if request.gate_type is not GateType.PR or run is None:
+        return None
+    return GatedChange(workspace_id=request.workspace_id, workflow_run_id=run)
+
+
+def past_deadline(request: ApprovalRequest) -> bool:
+    return request.expires_at is not None and request.expires_at <= datetime.now(UTC)
+
+
 def _decision_metadata(actor: Principal) -> dict[str, Any]:
     """What a decision's audit row records about the credential (spec L §6a)."""
     key_id = str(actor.credential_id) if actor.credential_id else None
@@ -712,4 +824,4 @@ _STATUS_FOR_ACTION: dict[ApprovalAction, GateStatus] = {
 }
 
 
-__all__ = ["HOOK_FAILED", "ApprovalService"]
+__all__ = ["HOOK_FAILED", "PRECEDENT_LIMIT", "PRECEDENT_MAX", "ApprovalService"]

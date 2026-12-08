@@ -18,17 +18,49 @@ CHART_DIR = Path(__file__).resolve().parents[1] / "swarm-code-factory"
 VALUES_DEFAULT = CHART_DIR / "values.yaml"
 VALUES_EXAMPLE = CHART_DIR / "values.example.yaml"
 VALUES_PRODUCTION = CHART_DIR / "values-production.yaml"
+# Managed-cloud reference values (#409), each layered on the production profile.
+PLATFORM_EXAMPLES = {
+    name: CHART_DIR / "examples" / f"values-{name}.yaml" for name in ("eks", "gke", "aks")
+}
+
+# The durable engine on, against an external Temporal frontend (#293).
+ENGINE_HOST = "temporal-frontend.example.com:7233"
+ENGINE_CODEC_KEY = "chart-test-codec-key"
 
 # Profile name -> extra `helm template` args.
 PROFILES: dict[str, list[str]] = {
     "default": [],
     "example": ["-f", str(VALUES_EXAMPLE)],
     "production": ["-f", str(VALUES_PRODUCTION)],
+    "engine": [
+        "--set",
+        "temporal.enabled=true",
+        "--set",
+        f"temporal.host={ENGINE_HOST}",
+        "--set",
+        f"secrets.data.TEMPORAL_CODEC_KEY={ENGINE_CODEC_KEY}",
+    ],
+    # The Gateway API edge with a chart-rendered Gateway (#409).
+    "gateway": [
+        "--set",
+        "ingress.api=gateway",
+        "--set",
+        "ingress.gateway.create=true",
+        "--set",
+        "ingress.gateway.gatewayClassName=example",
+        "--set",
+        r"networkPolicy.ingressControllerNamespaceSelector.kubernetes\.io/metadata\.name=gateway-system",
+    ],
+    **{
+        name: ["-f", str(VALUES_PRODUCTION), "-f", str(path)]
+        for name, path in PLATFORM_EXAMPLES.items()
+    },
 }
 
 # Every stateless workload; "every workload" assertions parametrize over this so
-# they stay DRY as workloads are added.
-WORKLOADS = ["forge-api", "forge-worker", "forge-web", "forge-mcp-gateway"]
+# they stay DRY as workloads are added. They render the "engine" profile, the only
+# one where all of them exist (the Temporal worker needs the engine on).
+WORKLOADS = ["forge-api", "forge-worker", "forge-web", "forge-mcp-gateway", "forge-temporal-worker"]
 
 HELM = shutil.which("helm")
 KUBECONFORM = shutil.which("kubeconform")

@@ -12,7 +12,7 @@ See the full operator guide: [`docs/self-hosting/kubernetes.md`](../../../docs/s
 helm dependency build deploy/helm/swarm-code-factory
 helm install forge deploy/helm/swarm-code-factory -n forge --create-namespace \
   --set forge.domain=forge.example.com \
-  --set-string secrets.data.SECRET_KEY="$(openssl rand -hex 32)" \
+  --set-string secrets.data.FORGE_SECRET_KEY="$(openssl rand -hex 32)" \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
   --set-string secrets.data.API_KEY_PEPPER="$(openssl rand -hex 32)" \
   --set-string secrets.data.INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" \
@@ -75,13 +75,19 @@ retrieval (F05) has the `vector` extension.
 | `*.pdb` | enabled, `minAvailable: 1` | `PodDisruptionBudget`. |
 | `worker.keda` | disabled | KEDA `ScaledObject` on Redis list length. |
 | `secrets.create` | `true` | Render an in-chart Secret (dev). Set `false` + `secrets.existingSecret` in production. |
-| `secrets.existingSecret` | `""` | Operator-managed Secret name. |
+| `secrets.existingSecret` | `""` | Operator-managed Secret name. With `temporal.enabled` it must carry a non-blank `TEMPORAL_CODEC_KEY`: without the key the api and both worker pods refuse to start (required `secretKeyRef`); the chart cannot see a blank value. |
 | `secrets.data.*` | dev placeholders | Boot-critical + integration secret keys. |
 | `postgresql.enabled` / `externalDatabase.host` | bundled on | Bundled XOR external Postgres. |
 | `redis.enabled` / `externalRedis.host` | bundled on | Bundled XOR external Redis. |
 | `minio.enabled` / `externalObjectStore.endpoint` | bundled on | Bundled XOR external object store. |
 | `reranker.enabled` / `reranker.external.url` | disabled | Self-hosted or external Jina reranker (F05). |
-| `ingress.enabled` | `true` | Render an `Ingress` (or `HTTPRoute` when `ingress.api: gateway`). |
+| `temporal.enabled` / `temporal.host` | disabled | Durable engine on an external Temporal frontend, plus a Temporal worker; needs `TEMPORAL_CODEC_KEY` in the Secret. Off, production refuses repository-changing runs (#277). No bundled Temporal server. |
+| `ingress.enabled` | `true` | Render the edge. |
+| `ingress.api` | `ingress` | `ingress` (classic `Ingress`) or `gateway` (Gateway API `HTTPRoute`). |
+| `ingress.routes` | compose edge | Path, service, prefix strip, raw body, streaming; drives both renderers. |
+| `ingress.gateway.parentRefs` / `ingress.gateway.create` | `[]` / `false` | The Gateway the `HTTPRoute` attaches to, or one rendered with `gatewayClassName`. |
+| `ingress.nginx.annotations` | `{}` | Extra annotations, rendered only for `className: nginx`. |
+| `networkPolicy.edgeFrom` | `[]` | Where edge traffic comes from; required for any edge except a classic nginx Ingress. |
 | `ingress.tls.certManager.enabled` | `true` | cert-manager-issued TLS. |
 | `ingress.tls.secretName` | `""` | Existing TLS secret (alternative to cert-manager). |
 | `networkPolicy.enabled` | `true` | Default-deny + data-tier allowlist. |

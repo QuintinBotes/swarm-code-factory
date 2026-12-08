@@ -60,6 +60,10 @@ SERVER_OWNED_CONTEXT = frozenset(
         "role",
         "workflow_run_id",
         "failing_checks",
+        "held_out_failed",
+        # A revision's pull request branch and the review it answers (#387).
+        "revision_branch",
+        "requested_changes",
     }
 )
 
@@ -143,6 +147,26 @@ def repo_connected(session: Session, workspace_id: uuid.UUID, repo: str) -> bool
     return row is not None
 
 
+def _with_task_spec(objective: AgentObjective, task: Task) -> AgentObjective:
+    """Fill what the caller left empty from the task, so the agent works to its spec (#433).
+
+    A caller's own description or criteria win; a description taken from the task
+    leads with its key and title.
+    """
+    update: dict[str, object] = {}
+    if not objective.key:
+        update["key"] = task.key
+    if not objective.description:
+        update["description"] = "\n\n".join(
+            part for part in (f"Task {task.key}: {task.title}", task.description) if part
+        )
+    if not objective.acceptance_criteria and task.acceptance_criteria:
+        update["acceptance_criteria"] = [
+            AcceptanceCriterion.model_validate(c) for c in task.acceptance_criteria
+        ]
+    return objective.model_copy(update=update)
+
+
 def create_and_enqueue_run(
     session: Session,
     *,
@@ -164,6 +188,11 @@ def create_and_enqueue_run(
     refused here (``UngovernedRunRefused``), before anything is persisted (#277).
     """
     refuse_ungoverned(objective)
+    if objective.task_id is not None:
+        task = session.get(Task, objective.task_id)
+        if task is None or task.workspace_id != workspace_id:
+            raise TaskNotFound(str(objective.task_id))
+        objective = _with_task_spec(objective, task)
     run_id = uuid.uuid4()
     context = {k: v for k, v in objective.context.items() if k not in _STRIPPED_CONTEXT}
     context |= {"agent_run_id": str(run_id), "workspace_id": str(workspace_id)}
@@ -269,6 +298,7 @@ def start_governed_run(
             raise RepoNotConnected(target.repo)
     if not claim_task_repository(task, objective):
         raise GovernedRunRefused("task_repository_mismatch")
+    objective = _with_task_spec(objective, task)
     own = {k: v for k, v in objective.context.items() if k not in STRIPPED_CONTEXT}
     trigger: dict[str, object] = {
         "source": "api",

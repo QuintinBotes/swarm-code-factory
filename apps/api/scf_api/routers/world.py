@@ -4,10 +4,12 @@ Every route requires an authenticated principal and scopes by
 ``principal.workspace_id``; cross-workspace ids are 404. Reads need READ;
 writes need WRITE, except proposing and decision-recording, which also
 admit RUN_AGENT (agents propose; only people with WRITE — never the
-proposer — decide). Ingest resolves the workspace model client and refuses
-with 503 when none is configured. Every mutation emits exactly one audit
-event (``world.<verb>``) in the same transaction, with fact text clipped to
-200 characters. Domain rules live in ``scf_world``; this module only maps
+proposer — decide), and the workspace's run-lessons setting, which needs
+ADMIN. A personal access token or an agent's token never records a decision,
+which would be stored as its owner's own. Ingest resolves the workspace model
+client and refuses with 503 when none is configured. Every mutation emits
+exactly one audit event (``world.<verb>``) in the same transaction, with fact
+text clipped to 200 characters. Domain rules live in ``scf_world``; this module only maps
 HTTP <-> service and translates domain errors (404/403/409/422/503).
 """
 
@@ -25,6 +27,7 @@ from scf_api.auth.rbac import Permission, can
 from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.world import (
+    RUN_LESSONS_SETTING,
     ChangeOut,
     ChangesOut,
     ClassesOut,
@@ -44,6 +47,8 @@ from scf_api.schemas.world import (
     FactListOut,
     FactOut,
     FactWriteOut,
+    FeedbackListOut,
+    FeedbackOut,
     IngestIn,
     IngestOut,
     MergeIn,
@@ -57,6 +62,7 @@ from scf_api.schemas.world import (
     RelationOut,
     RelationsOut,
     RevertIn,
+    RunLessonsSettings,
     StatementIn,
     ViolationOut,
 )
@@ -68,6 +74,7 @@ from scf_api.services.world_service import (
 )
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
+from scf_db.models import Workspace
 from scf_world import (
     ClassDef,
     ConflictError,
@@ -96,6 +103,7 @@ router = APIRouter(
 
 ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
+AdminDep = Annotated[Principal, Depends(require_permission(Permission.ADMIN))]
 ServiceDep = Annotated[WorldModelService, Depends(get_world_service)]
 ModelClientDep = Annotated[ModelClient, Depends(resolve_world_model_client)]
 
@@ -113,6 +121,25 @@ def _require_write_or_run_agent(
 
 
 ProposerDep = Annotated[Principal, Depends(_require_write_or_run_agent)]
+
+
+def _require_decision_recorder(principal: ProposerDep) -> Principal:
+    """A narrowed key or an agent's token may not record a decision: it would be
+    stored as its owner's own."""
+    if principal.narrowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="a personal access token cannot record a decision",
+        )
+    if principal.agent:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="an agent's token cannot record a decision",
+        )
+    return principal
+
+
+RecorderDep = Annotated[Principal, Depends(_require_decision_recorder)]
 
 
 @contextmanager
@@ -329,6 +356,9 @@ def _decision_out(decision: DecisionData) -> DecisionOut:
 # Entities and facts (reads)                                                  #
 # --------------------------------------------------------------------------- #
 
+# Keeps OFFSET inside a 32-bit signed integer, which every backend binds.
+_MAX_OFFSET = 2**31 - 1
+
 
 @router.get("/entities", response_model=EntityListOut)
 def search_entities(
@@ -339,7 +369,7 @@ def search_entities(
     at: Annotated[datetime | None, Query()] = None,
     as_of: Annotated[datetime | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> EntityListOut:
     """Search entities by name (``known_as`` values and labels)."""
     with _world_errors():
@@ -423,7 +453,7 @@ def query_facts(
     at: Annotated[datetime | None, Query()] = None,
     as_of: Annotated[datetime | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> FactListOut:
     """Facts holding at ``at`` as known at ``as_of``, with evidence."""
     with _world_errors():
@@ -442,6 +472,25 @@ def query_facts(
     effective = _effective(service, principal.workspace_id, facts)
     return FactListOut(
         items=[_fact_out(fact, evidence, effective_confidence=effective[fact.id]) for fact in facts]
+    )
+
+
+@router.get("/facts/{fact_id}/feedback", response_model=FeedbackListOut)
+def list_fact_feedback(
+    principal: ReaderDep,
+    service: ServiceDep,
+    fact_id: uuid.UUID,
+    limit: Annotated[int, Query(ge=1, le=500)] = 500,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
+) -> FeedbackListOut:
+    """Run outcomes recorded against one fact, oldest first."""
+    with _world_errors():
+        service.get_fact(principal.workspace_id, fact_id)
+        rows = service.list_feedback(
+            principal.workspace_id, fact_id=fact_id, limit=limit, offset=offset
+        )
+    return FeedbackListOut(
+        items=[FeedbackOut(run_id=row.run_id, outcome=row.outcome) for row in rows]
     )
 
 
@@ -592,7 +641,7 @@ def list_proposals(
     service: ServiceDep,
     status_filter: Annotated[ProposalStatus | None, Query(alias="status")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> ProposalListOut:
     """The review queue, newest first, optionally filtered by status."""
     with _world_errors():
@@ -894,7 +943,7 @@ def create_relation(principal: WriterDep, service: ServiceDep, body: RelationIn)
 
 
 @router.post("/decisions", response_model=DecisionOut, status_code=status.HTTP_201_CREATED)
-def record_decision(principal: ProposerDep, service: ServiceDep, body: DecisionIn) -> DecisionOut:
+def record_decision(principal: RecorderDep, service: ServiceDep, body: DecisionIn) -> DecisionOut:
     """Record a decision and the facts it rested on (append-only)."""
     with _world_errors():
         decision = service.record_decision(
@@ -946,6 +995,47 @@ def get_decision_drift(
             for item in report.items
         ],
     )
+
+
+# --------------------------------------------------------------------------- #
+# Workspace settings                                                          #
+# --------------------------------------------------------------------------- #
+
+
+def _workspace(session: DbSession, principal: Principal) -> Workspace:
+    workspace = session.get(Workspace, principal.workspace_id)
+    if workspace is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="workspace not found")
+    return workspace
+
+
+@router.get("/settings/run-lessons", response_model=RunLessonsSettings)
+def get_run_lessons_settings(principal: ReaderDep, session: DbSession) -> RunLessonsSettings:
+    """Whether finished runs propose repository lessons (#400); off by default."""
+    stored = (_workspace(session, principal).settings or {}).get(RUN_LESSONS_SETTING)
+    return RunLessonsSettings.model_validate(stored or {})
+
+
+@router.put("/settings/run-lessons", response_model=RunLessonsSettings)
+def put_run_lessons_settings(
+    principal: AdminDep, session: DbSession, body: RunLessonsSettings
+) -> RunLessonsSettings:
+    """Turn run lessons on or off for the workspace (admin, audited)."""
+    workspace = _workspace(session, principal)
+    workspace.settings = {**(workspace.settings or {}), RUN_LESSONS_SETTING: body.model_dump()}
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="world.run_lessons_settings_updated",
+            actor_id=principal.user_id,
+            target_type="workspace",
+            target_id=workspace.id,
+            result="success",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    return body
 
 
 __all__ = ["router"]

@@ -367,15 +367,17 @@ async def test_the_check_activity_takes_its_configured_limit_and_heartbeats(
     assert scheduled.heartbeat_timeout.seconds > 0
 
 
+@pytest.mark.parametrize("reason", ["reviewer_not_configured", "red_team_not_configured"])
 async def test_a_change_no_reviewer_can_judge_pauses_for_a_person_without_a_pr(
-    harness: Any,
+    harness: Any, reason: str
 ) -> None:
     """#173 criterion 4: with no usable independent reviewer, the run moves to
-    needs_human_input with the reason, and no pull request is opened."""
+    needs_human_input with the reason, and no pull request is opened. #283 criterion 5:
+    so does a run with no adversary configured."""
     opened: list[Any] = []
 
     def no_reviewer(_: RunChecksInput) -> ChecksResult:
-        return ChecksResult(results={"tests": True}, pause_reason="reviewer_not_configured")
+        return ChecksResult(results={"tests": True}, pause_reason=reason)
 
     h = harness(run_checks_fn=no_reviewer, open_pr_fn=opened.append)
     async with h.worker():
@@ -385,10 +387,34 @@ async def test_a_change_no_reviewer_can_judge_pauses_for_a_person_without_a_pr(
         result = await h.handle(run).result()
 
     assert result.final_state == WorkflowState.NEEDS_HUMAN_INPUT
-    assert result.failure_reason == "reviewer_not_configured"
+    assert result.failure_reason == reason
     paused = [t for t in h.transitions(run) if t["to_state"] == "needs_human_input"]
-    assert [t["payload"]["reason"] for t in paused] == ["reviewer_not_configured"]
+    assert [t["payload"]["reason"] for t in paused] == [reason]
     assert opened == []
+
+
+async def test_a_change_that_weakened_tests_waits_for_a_person_without_a_retry(
+    harness: Any,
+) -> None:
+    """#390 criterion 2: a failed ``test_integrity`` check with ``tests_weakened`` pauses
+    the run for a person; the builder is not sent back to try again."""
+    calls: list[RunChecksInput] = []
+    reason = "tests_weakened: tests/test_math.py"
+
+    def weakened(inp: RunChecksInput) -> ChecksResult:
+        calls.append(inp)
+        return ChecksResult(results={"tests": True, "test_integrity": False}, pause_reason=reason)
+
+    h = harness(run_checks_fn=weakened)
+    async with h.worker():
+        run = await h.start()
+        await h.wait_awaiting(run, {"spec_approved_by_human"})
+        await h.engine.atransition(run.id, "spec_approved_by_human")
+        result = await h.handle(run).result()
+
+    assert result.final_state == WorkflowState.NEEDS_HUMAN_INPUT
+    assert result.failure_reason == reason
+    assert len(calls) == 1
 
 
 async def test_an_activity_that_refuses_records_the_run_failed_with_why(harness: Any) -> None:
@@ -415,6 +441,34 @@ async def test_an_activity_that_refuses_records_the_run_failed_with_why(harness:
     [last] = h.transitions(run)[-1:]
     assert (last["from_state"], last["to_state"]) == ("pr_opened", "failed")
     assert last["payload"]["reason"] == ("NoChangesToDeliver: scf/run has no commits ahead of main")
+
+
+async def test_a_blocked_red_team_verdict_goes_back_to_the_builder_then_to_a_person(
+    harness: Any,
+) -> None:
+    """#283 criterion 2: a ``blocked`` scan is the failed check ``red_team``: no pull
+    request opens, the builder retries within the budget, and then a person decides."""
+    opened: list[Any] = []
+    attempts: list[int] = []
+
+    def agent(inp: Any) -> AgentRunResultDTO:
+        attempts.append(inp.attempt)
+        return AgentRunResultDTO(agent_run_id=uuid.uuid4(), status="succeeded")
+
+    def blocked(_: RunChecksInput) -> ChecksResult:
+        return ChecksResult(results={"tests": True, "independent_review": True, "red_team": False})
+
+    h = harness(run_agent_fn=agent, run_checks_fn=blocked, open_pr_fn=opened.append)
+    async with h.worker():
+        run = await h.start()
+        await h.wait_awaiting(run, {"spec_approved_by_human"})
+        await h.engine.atransition(run.id, "spec_approved_by_human")
+        result = await h.handle(run).result()
+
+    assert result.final_state == WorkflowState.NEEDS_HUMAN_INPUT
+    assert result.failure_reason == "retry_budget_exhausted"
+    assert attempts == [0, 1, 2, 3]
+    assert opened == []
 
 
 async def test_held_out_scenarios_are_drafted_before_the_spec_gate_opens(harness: Any) -> None:
@@ -446,3 +500,40 @@ async def test_held_out_scenarios_are_drafted_before_the_spec_gate_opens(harness
     assert calls == ["draft", "approval:spec"]
     states = [t["to_state"] for t in h.transitions(run)]
     assert states[-1] == "spec_review"
+
+
+async def test_the_verifier_drafts_again_each_time_the_spec_returns_for_changes(
+    harness: Any,
+) -> None:
+    """#288 criterion 3: after the spec gate returns changes and before it opens again,
+    the drafting step runs with a key of its own (it withdraws the earlier drafts)."""
+    import uuid as _uuid
+
+    from scf_workflow.temporal.payloads import (
+        ApprovalInput,
+        DraftScenariosInput,
+        DraftScenariosResult,
+    )
+
+    calls: list[str] = []
+    keys: list[str] = []
+
+    def draft(inp: DraftScenariosInput) -> DraftScenariosResult:
+        calls.append("draft")
+        keys.append(inp.idempotency_key)
+        return DraftScenariosResult(scenario_ids=[f"s-{len(keys)}"])
+
+    def approval(inp: ApprovalInput) -> _uuid.UUID:
+        calls.append(f"approval:{inp.gate}")
+        return _uuid.uuid4()
+
+    h = harness(draft_scenarios_fn=draft, approval_fn=approval)
+    async with h.worker():
+        run = await h.start()
+        for _ in range(2):
+            await h.wait_awaiting(run, {"spec_approved_by_human"})
+            await h.engine.atransition(run.id, "spec_changes_requested")
+        await h.wait_awaiting(run, {"spec_approved_by_human"})
+
+    assert calls == ["draft", "approval:spec"] * 3
+    assert keys[0].endswith(":draft_held_out:0") and len(set(keys)) == 3

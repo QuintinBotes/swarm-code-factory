@@ -73,9 +73,18 @@ Caddy serves the UI and `/api/*` from one origin, so the browser needs no CORS
 and everything resolves. The web (3000) and API (8000) ports are published for
 debugging only — a browser pointed at 3000 has no `/api` to reach.
 
-`make dev` also prints a one-time **admin API key**; paste it into the UI's
-Connect dialog. Every API route is authenticated and there is no password login
-yet, so this is how you get in. `scripts/dev.sh seed` prints a fresh one.
+Every API route is authenticated, and the web app signs you in through your
+workspace's identity provider by session cookie; it has no API-key field. Before
+an identity provider is set up, print a single-use sign-in link on the server and
+open it in the browser:
+
+```bash
+docker compose -f deploy/docker-compose.dev.yml exec \
+  api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+```
+
+`make dev` also prints a development admin API key, for `curl` and scripts only.
+See [signing in](docs/self-hosting/security.md#signing-in-to-the-web-app).
 
 Useful stack commands:
 
@@ -114,11 +123,44 @@ make typecheck   # mypy (module-mode, per the Makefile package list)
 make fmt         # auto-format + auto-fix before you push
 ```
 
-Some Python tests need a live pgvector-enabled Postgres; they skip cleanly if
-one is not available (CI runs them against a real `pgvector/pgvector:pg16`
-service). Tests are marked (`postgres`, `integration`, `docker`, `security`,
+Some Python tests need a live pgvector-enabled Postgres or a Redis (CI runs them
+against real `pgvector/pgvector:pg16` and `redis:7.4-alpine` services). Postgres
+tests skip, with the reason, when `FORGE_TEST_DATABASE_URL` is unset, but error
+when it is set and the server is down. Redis tests skip, with the reason, when
+the configured Redis does not answer a ping. With Docker you can run them
+locally too:
+
+```bash
+make test-services-up    # scripts/test-services.sh up: create/start forge-test-pg + forge-test-redis
+make test-full           # start the services, export the two URLs, run uv run pytest
+make test-services-down  # stop and remove the two containers
+```
+
+The services listen on loopback only: Postgres on `127.0.0.1:5432` and Redis on
+`127.0.0.1:6379`. Set `SCF_TEST_PG_PORT` or `SCF_TEST_REDIS_PORT` when a port is
+taken. `eval "$(scripts/test-services.sh env)"` exports `FORGE_TEST_DATABASE_URL`
+and `FORGE_REDIS_URL` for a plain `uv run pytest`; `scripts/test-services.sh status`
+shows whether each container is running.
+
+**The test fixtures drop tables.** Point `FORGE_TEST_DATABASE_URL` only at this
+disposable test database, never at one whose data you want to keep.
+
+Tests are marked (`postgres`, `integration`, `docker`, `security`,
 `kind`, `gvisor`, `firecracker`) so you can select or skip tiers, e.g.
-`uv run pytest -m security`.
+`uv run pytest -m security`. On a machine with only Docker, these lanes still
+skip after `make test-full`, and you opt in to each:
+
+- `docker` (real sandbox containers): `FORGE_SANDBOX_DOCKER_TESTS=1` and a
+  curated `FORGE_SANDBOX_IMAGE_PYTHON`.
+- `kind` (the Helm chart on a kind cluster): `kind`, `helm` and `kubectl` on
+  `PATH` and the images from `make build-images`; `FORGE_KIND_CLUSTER` reuses an
+  existing cluster.
+- `gvisor` and `firecracker` (kernel-boundary sandboxes): the docker opt-in
+  above, plus the `runsc` or `kata-fc` runtime registered with the daemon
+  (`firecracker` also needs `/dev/kvm`).
+- `live_*` (real external services, for example `live_github`, `live_model`,
+  `live_mcp`): the credentials or switch named in each marker's description in
+  `pyproject.toml` (`uv run pytest --markers`).
 
 **Web** (`apps/web`):
 

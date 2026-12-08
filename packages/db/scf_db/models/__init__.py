@@ -12,7 +12,7 @@ from scf_db.models.approval import ApprovalDecision, PolicyOverrideGrant
 from scf_db.models.attestation import Attestation
 from scf_db.models.attestation_key import AttestationSigningKey
 from scf_db.models.audit import AuditChainHead, AuditLog, AuditLogImmutableError
-from scf_db.models.automation import AutomationExecution, AutomationRule
+from scf_db.models.automation import AutomationExecution, AutomationRule, HeldAutomationAction
 from scf_db.models.benchmark import BenchmarkSubmission, BenchmarkSuite, SelfEvalBaseline
 from scf_db.models.connections import MCPConnection, RepositoryConnection
 from scf_db.models.cost import CostEvent, ModelPrice
@@ -87,6 +87,7 @@ from scf_db.models.enums import (
     UserRole,
     WorkflowState,
 )
+from scf_db.models.factory_metrics import ChangeOutcome, RunIntervention
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
 from scf_db.models.incidents import (
@@ -96,6 +97,7 @@ from scf_db.models.incidents import (
     PostmortemActionItem,
     RemediationPlan,
 )
+from scf_db.models.integration_queue import IntegrationQueueEntry
 from scf_db.models.knowledge import (
     CHUNK_TYPE_WEIGHTS,
     EMBEDDING_DIM,
@@ -132,7 +134,13 @@ from scf_db.models.planning import (
     TaskDependency,
 )
 from scf_db.models.platform_api_key import PlatformAPIKey
-from scf_db.models.pm import PMConnection, PMTaskLink, PMWebhookDelivery
+from scf_db.models.pm import (
+    PMConnection,
+    PMDispatchPause,
+    PMDispatchQueueEntry,
+    PMTaskLink,
+    PMWebhookDelivery,
+)
 from scf_db.models.pm_depth import (
     EstimationScale,
     SprintMemberCapacity,
@@ -144,6 +152,7 @@ from scf_db.models.profiles import PolicyProfile, SkillProfile
 from scf_db.models.project import Constitution, Project
 from scf_db.models.project_team_access import ProjectTeamAccess
 from scf_db.models.red_team import RedTeamRecord
+from scf_db.models.risk import RiskClassification, RiskGateObservation
 from scf_db.models.role_config import AgentRoleConfig
 from scf_db.models.role_grant import RoleGrant
 from scf_db.models.run_recording import RunRecording
@@ -186,7 +195,7 @@ from scf_db.models.workflow_editor import (
     WorkflowDefinitionRevision,
     WorkflowDefinitionSource,
 )
-from scf_db.models.workspace import APIKey, SignInLink, User, Workspace
+from scf_db.models.workspace import APIKey, DeviceAuthorization, SignInLink, User, Workspace
 from scf_db.models.world import (
     WorldClass,
     WorldDecision,
@@ -234,6 +243,7 @@ __all__ = [
     "Budget",
     "BudgetPeriod",
     "BudgetScope",
+    "ChangeOutcome",
     "ChunkType",
     "Constitution",
     "CostEvent",
@@ -247,6 +257,7 @@ __all__ = [
     "DeploymentState",
     "DeploymentTransition",
     "DeploymentTrigger",
+    "DeviceAuthorization",
     "Effort",
     "EngineBackend",
     "Environment",
@@ -260,6 +271,7 @@ __all__ = [
     "GateCheckName",
     "GateCheckStatus",
     "HealthStatus",
+    "HeldAutomationAction",
     "HeldOutScenario",
     "IdempotencyKey",
     "Incident",
@@ -267,6 +279,7 @@ __all__ = [
     "IncidentEvent",
     "IncidentSeverity",
     "IncidentState",
+    "IntegrationQueueEntry",
     "KnowledgeSource",
     "KnowledgeSourceKind",
     "KnowledgeSyncRun",
@@ -292,6 +305,8 @@ __all__ = [
     "PMConnection",
     "PMConnectionStatus",
     "PMDeliveryStatus",
+    "PMDispatchPause",
+    "PMDispatchQueueEntry",
     "PMProvider",
     "PMSyncDirection",
     "PMSyncState",
@@ -322,7 +337,10 @@ __all__ = [
     "RetrievalWorkspaceStat",
     "RevisionStatus",
     "RevisionValidationStatus",
+    "RiskClassification",
+    "RiskGateObservation",
     "RoleGrant",
+    "RunIntervention",
     "RunRecording",
     "RunStatus",
     "SamlReplay",

@@ -109,6 +109,121 @@ plaintext), and minted agent-runner tokens auto-expire after
 `FORGE_AGENT_TOKEN_TTL` (default 24h). A 15-minute sweep flags/purges expired
 rows (`secrets sweep-expired`).
 
+## GitHub App credentials per workspace
+
+Agent runs reach GitHub with the GitHub App credentials of **their own
+workspace**, stored encrypted in that workspace's vault. A run never borrows
+another workspace's App, installation or token, so one host can serve several
+workspaces without one workspace's run acting with another's access.
+
+**Set them** (a workspace administrator; the route needs the `manage_keys`
+permission):
+
+```bash
+curl -X PUT "$SCF_API/integration/github/app-credentials" \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  --data "$(jq -n --arg key "$(cat github-app.pem)" \
+    '{app_id: "123456", installation_id: "7890123", private_key: $key}')"
+```
+
+The answer repeats `app_id` and `installation_id` and never the key. Setting again
+replaces the stored credentials; `DELETE` on the same path clears them, after
+which the workspace's runs can neither fetch nor deliver. `GET /auth/secrets`
+lists the entry as `github-app`, without its value.
+
+- **Installation.** When the run's repository connection records an
+  installation id, the run uses it; otherwise the stored `installation_id`.
+  Either must be a number.
+- **One App, many workspaces.** A deployment with one shared GitHub App stores the
+  same App id and key in each workspace, each with that workspace's installation
+  id.
+- **Tokens.** Every step mints its own installation token: one repository, only
+  the step's permissions (`contents: read` to fetch the mirror,
+  `contents: write` and `pull_requests: write` to deliver, `checks: read` for the
+  merge guard), GitHub's one-hour lifetime at most. No run or workspace reuses
+  another's token.
+- **Audit.** Each token issued writes a `github.token_issued` audit record with
+  the workspace, run, repository, installation, permissions and expiry. The
+  token, the App JWT and the private key appear in no audit record, log, run
+  event or error.
+- **More than one workspace needs a container tier.** On the container tiers
+  (`container`, `gvisor`, `microvm`) an agent run's commands start from an
+  environment of their own: no token and no `FORGE_GITHUB_*` variable reaches
+  them. The `worktree` tier is not a boundary. Its commands are host processes
+  with the worker's privileges: they inherit the worker's environment, including
+  `FORGE_SECRET_KEY` and `FORGE_DATABASE_URL`, which together open every
+  workspace's stored `github-app` entry, and they can read the worker's own
+  process environment. A production install that serves more than one workspace
+  must run a container tier (#184 makes one the default). The `worktree` tier
+  drops the `FORGE_GITHUB_*` variables from a command's environment; that is
+  defence in depth, not isolation.
+
+**The environment variables are a development fallback only.**
+`FORGE_GITHUB_APP_ID`, `FORGE_GITHUB_INSTALLATION_ID` and
+`FORGE_GITHUB_APP_PRIVATE_KEY_PATH` on the worker are used only when the worker
+runs as development and the workspace stored no credentials. A worker runs as
+development when `FORGE_ENVIRONMENT=development`, when `FORGE_ENVIRONMENT` is not
+set at all (development is the default), and with the deprecated
+`FORGE_ENV=development`. **Set `FORGE_ENVIRONMENT=production` on every worker**
+(`deploy/docker-compose.yml` does). In any other environment a workspace without
+stored credentials has none: delivery refuses (`GitHubAppNotConfigured`, or
+`not_configured` on a development run), and a repository with no mirror yet is
+unavailable, even when the variables are set. The API's own GitHub client for
+webhooks and repository sync still reads the API container's variables.
+
+**Upgrade in this order**, so delivery never fails in between:
+
+1. Upgrade the API, which adds the route.
+2. Store each workspace's credentials with `PUT /integration/github/app-credentials`.
+3. Upgrade the workers. From now on they use only the stored credentials.
+4. Remove the `FORGE_GITHUB_*` variables and the mounted key from the workers.
+
+A worker upgraded before a workspace has stored its credentials refuses the
+environment's App, and that workspace's deliveries fail without a retry.
+
+## Alert webhook secrets per workspace
+
+An alert delivered to `POST /integrations/alerts/{provider}/webhook` (PagerDuty,
+Datadog, Sentry, Grafana) names its workspace in the `workspace_id` query. The
+provider's signature covers only the body, so the API verifies each delivery
+with the **named workspace's own secret** for that provider, stored encrypted in
+its vault. A delivery signed with another workspace's secret, or replayed with
+another `workspace_id`, is refused with 401 and creates nothing. A workspace
+with no secret refuses every delivery the same way.
+
+**Set it** (a workspace administrator; the route needs the `manage_keys`
+permission). Use a random value of at least 16 characters, and give the
+provider the same value as that webhook's signing secret:
+
+```bash
+curl -X PUT "$SCF_API/integrations/alerts/datadog/webhook-secret" \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  --data "{\"secret\": \"$(openssl rand -hex 32)\"}"
+```
+
+The answer is `204` with no body: the secret is never returned. Setting it again
+replaces it; `DELETE` on the same path clears it. `GET /auth/secrets` lists the
+entry as `alert-webhook-<provider>`, without its value.
+
+**The environment variables are a development fallback only.**
+`FORGE_PAGERDUTY_WEBHOOK_SECRET`, `FORGE_DATADOG_WEBHOOK_SECRET`,
+`FORGE_SENTRY_WEBHOOK_SECRET` and `FORGE_GRAFANA_WEBHOOK_SECRET` on the API are
+used only when the API runs as development (`FORGE_ENVIRONMENT=development`, or
+unset) and the named workspace stored no secret of its own. In any other
+environment they are ignored.
+
+**Upgrade in this order:**
+
+1. Upgrade the API. From now on, outside development, a workspace without a
+   stored secret refuses its deliveries until step 2.
+2. For each workspace that receives alerts, `PUT` the deployment-wide secret
+   it uses today. Its deliveries are accepted again.
+3. Give each workspace a secret of its own: set a new signing secret at the
+   provider for that workspace's webhook, and `PUT` the same value straight
+   after. Until each workspace has a different secret, one workspace's
+   deliveries can still be replayed to another that shares the secret.
+4. Remove the `FORGE_*_WEBHOOK_SECRET` variables from the API.
+
 ## Credential rotation
 
 Rotate on a schedule and immediately after any suspected exposure or staff
@@ -121,7 +236,9 @@ departure.
 | `AUTH_SECRET` | Update `.env`, recreate `api`/`web`; existing sessions are invalidated. |
 | `SECRET_KEY` | Rotate, then re-encrypt the BYOK vault with the new key; recreate `api`/`worker`. |
 | Provider / BYOK keys | Replace in the per-workspace vault through the UI/API; old key stops being used immediately. |
-| GitHub App / Slack secrets | Rotate at the provider, update `.env`, recreate dependent services. |
+| GitHub App key (agent runs) | Generate a new key at GitHub, `PUT /integration/github/app-credentials` for each workspace that uses the App, then revoke the old key at GitHub. |
+| Alert webhook secret (PagerDuty, Datadog, Sentry, Grafana) | Set a new signing secret at the provider and `PUT /integrations/alerts/{provider}/webhook-secret` with the same value for that workspace. |
+| GitHub App (API webhooks and sync) / Slack secrets | Rotate at the provider, update `.env`, recreate dependent services. |
 
 After any rotation, recreate the affected services so they pick up the new
 values:
@@ -171,7 +288,7 @@ These operator knobs default to the safe value; tune only with intent.
 | `FORGE_RATELIMIT_RPM` | `120` | requests/minute per principal (or client IP) |
 | `FORGE_RATELIMIT_BURST` | `60` | token-bucket burst allowance |
 | `FORGE_MAX_BODY_BYTES` | `1048576` | max request body (1 MiB) before 413 |
-| `FORGE_SSRF_ALLOW_PRIVATE` | `false` | allow private/RFC1918 outbound targets (self-hosted embedder/reranker on an internal network) — loopback and the cloud metadata endpoint stay blocked even when `true` |
+| `FORGE_SSRF_ALLOW_PRIVATE` | `false` | allow private/RFC1918 outbound targets (self-hosted embedder/reranker on an internal network) — loopback, unspecified (`0.0.0.0`, `::`) and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`) stay blocked even when `true` |
 | `FORGE_OUTBOUND_ALLOWLIST` | `[]` | JSON list of exact hostnames always permitted outbound |
 | `FORGE_DOCS_ENABLED` | `true` | OpenAPI docs; forced **off** when `FORGE_ENVIRONMENT=production` unless explicitly set |
 
@@ -185,6 +302,12 @@ Notes:
   `mcp` network segmentation below. If your embedder/reranker/MCP endpoints live
   on a private network, add their hostnames to `FORGE_OUTBOUND_ALLOWLIST` (narrow)
   or set `FORGE_SSRF_ALLOW_PRIVATE=true` (broad) — do not disable the guard.
+- The guard **pins the address it approved**: the embedder and the release of a
+  held automation webhook connect to the address the guard checked, not to a
+  second DNS answer (DNS rebinding). The `Host` header and TLS (SNI and
+  certificate verification) still use the host name. Allowlisted hostnames are
+  trusted by name and are not pinned. These guarded clients do not use the
+  `HTTP(S)_PROXY` environment variables.
 - **Security headers** (HSTS, `X-Content-Type-Options`, `X-Frame-Options: DENY`,
   `Referrer-Policy`, a deny-all CSP on JSON) are added at the API edge and
   mirrored for the web app in `apps/web/next.config`.
@@ -205,9 +328,31 @@ the gate closed) in [`../../security/waivers.yaml`](../../security/waivers.yaml)
 the triage of every automated finding is in
 [`../../SECURITY_FINDINGS.md`](../../SECURITY_FINDINGS.md).
 
+## Signing in to the web app
+
+The web app keeps no credential in the browser and has no API-key field. A
+visitor enters a work email; the app asks the API which identity provider owns
+that address (`POST /auth/saml/discover`) and sends the browser to its login
+address. When sign-in completes, the API sets the HTTP-only `forge_session`
+cookie, which page scripts cannot read, and every request and WebSocket carries
+it by itself. A sign-in through OIDC that fails sends the browser
+back to the sign-in screen with one of a fixed set of codes (`expired`,
+`idp_error`, `invalid_response`, `not_allowed`, `unavailable`), never the
+identity provider's own text; a client that sends `Accept: application/json`
+gets the `400` JSON error instead. Any `401` returns the visitor to the sign-in screen, and after
+signing in they land on the page they asked for. Until an identity provider is
+set up, the first administrator signs in with
+[a sign-in link from the CLI](#first-administrator-a-sign-in-link-from-the-cli).
+
+**Run one API process while people sign in through OIDC.** The API keeps each
+OIDC sign-in in progress (state, nonce, PKCE verifier) in the memory of the
+process that started it (`InMemoryOidcStateStore`). A callback that reaches a
+different API process or replica fails, so sign-in needs a single API process
+until that store is shared.
+
 ## Browser storage on `localhost`
 
-SCF holds the API key you paste into the Connect dialog in browser storage.
+SCF keeps no credential in browser storage, but it does keep view state there.
 Browser storage is scoped to an **origin** — scheme, host *and* port — and
 `http://localhost:8080` is not a private origin. It is the same origin as every
 other local application that has ever been served from that port on this
@@ -221,11 +366,11 @@ apps, and theirs by SCF.
 
 What SCF does about it:
 
-- **The key is held per-tab by default.** The Connect dialog uses
-  `sessionStorage`, so the credential dies when the tab closes. "Remember on
-  this browser" opts into `localStorage`; the dialog says what that means.
-- **Every key SCF writes is namespaced** under `forge.` (`forge.api.token`,
-  `forge.board.savedViews`, …), so SCF cannot silently collide with another
+- **No credential in storage.** The session is an HTTP-only cookie. Earlier
+  versions kept a pasted key under `forge.api.token`; it is no longer read or
+  written, and you can clear it from the browser's site data.
+- **Every key SCF writes is namespaced** under `forge.`
+  (`forge.board.savedViews`, …), so SCF cannot silently collide with another
   app's state on a shared origin. Namespacing prevents collisions; it does not
   and cannot prevent reads.
 
@@ -234,10 +379,8 @@ What you should do about it:
 - **Prefer a real hostname over `localhost`, even locally.** Point a hostname at
   your machine (`forge.localhost`, an `/etc/hosts` entry, or a LAN name), set
   `DOMAIN`, and browse that. A distinct origin is a distinct storage bucket.
-- **Do not tick "remember" for an admin key** on a machine that runs other local
-  web apps. A tab-scoped token is a much smaller window.
-- **Mint per-person, least-privilege keys** for anything beyond evaluation, and
-  revoke the shared bootstrap key (`DELETE /auth/api-keys/{id}`).
+- **Mint per-person, least-privilege keys** for scripts and the CLI, and revoke
+  the development bootstrap key (`DELETE /auth/api-keys/{id}`).
 
 This is a property of browsers, not of SCF's deployment posture: the same
 reasoning applies to any app you run on `localhost`.
@@ -306,9 +449,11 @@ locked-down Docker container.
 - **Curated image allowlist.** The sandbox image must be on
   `FORGE_SANDBOX_ALLOWED_IMAGES`; a repo policy cannot point the sandbox at an
   arbitrary image.
-- **Secrets never enter the sandbox.** The BYOK model key and GitHub App
-  credentials are never placed in the sandbox environment or any persisted
-  `sandbox_instance` row.
+- **Secrets never enter a container sandbox.** The BYOK model key and GitHub App
+  credentials are never placed in a container sandbox's environment or any
+  persisted `sandbox_instance` row. The `worktree` tier is no sandbox: its
+  commands inherit the worker's environment and can reach the worker's secrets.
+  It drops only the `FORGE_GITHUB_*` variables, as defence in depth.
 - **No silent downgrade.** If `container` is requested but the daemon/proxy is
   unreachable, the run fails loudly — SCF never quietly executes untrusted code
   on the host when the operator asked for containment.
@@ -433,6 +578,192 @@ docker compose -f deploy/docker-compose.single-user.yml exec -e FORGE_PUBLIC_URL
 > chat or tickets. A reverse proxy in front of SCF may log the full link in its
 > own access log; the link is useless once used or expired.
 
+## Personal access tokens for desktop clients and the CLI
+
+Give a desktop client (tervin), the ACP shim and your scripts a personal access
+token, never an administrator's key. A person mints a token for themselves with
+`POST /auth/personal-tokens`, from a browser session or their own unscoped key; a
+token cannot mint a token. A token is bound to the person, names its surface
+(`tervin` or `cli`), expires (`expires_in_days`, default 90, at most 365) and
+carries one of three fixed scope sets:
+
+| Scope set | Request body | What the token can do |
+|---|---|---|
+| `read` | `"decide": false` (the default) | Read what a workspace viewer reads. |
+| `read`, `approvals:decide` | `"decide": true` | Also decide approvals, as its owner with the owner's current role. |
+| `read`, `runs:execute` | `"start_runs": true` | Also what the agent-runner role may do, such as starting and forking agent runs (`POST /agent/runs`), simulating policy, calling the read tools of a connected MCP server, and proposing world-model facts (recorded as an agent's). It cannot record a world-model decision, which would be stored as the person's own. |
+
+```bash
+curl -fsS -X POST https://<host>/api/auth/personal-tokens \
+  -H "Authorization: Bearer $YOUR_KEY" -H 'Content-Type: application/json' \
+  -d '{"name": "laptop runner", "surface": "cli", "start_runs": true}'
+```
+
+- **No token both starts runs and decides approvals.** A request with both
+  `decide` and `start_runs` is refused (`422`), and the key store refuses that
+  scope set. A token that starts runs is refused on
+  `POST /approvals/{id}/decision`, so one leaked token cannot approve its own
+  work.
+- **No token administers the workspace.** No token holds `write` or an
+  administrator's permissions: none changes the board, opens an approval, or
+  manages keys, secrets, members, teams or grants. Team and project access
+  (F30) see every token as a workspace viewer.
+- **A token is never more than its owner.** A deciding token decides with its
+  owner's current role. A token that starts runs is minted only when both the
+  credential that mints it and its owner's current role may run agents (an
+  administrator or a member; a viewer may not). It is checked again on every
+  call: once its owner is demoted to viewer, deactivated or removed, the token
+  gets `401` at its next call.
+- **Listing.** `GET /auth/api-keys` (administrators) shows each key's `scopes`
+  (`null` for an unscoped key) and never the token. Revoke a token with
+  `DELETE /auth/api-keys/{id}`.
+
+**What a desktop client should hold.** A read token, with `approvals:decide` only
+if the person answers approvals from that client. Give a process that runs agents
+on the machine (the ACP shim) its own token with `runs:execute`, in its own
+environment variable, apart from the deciding token: an agent that can read its
+token can start runs with it but cannot approve them.
+
+**Read the token from a named environment variable.** A client stores no secret:
+it reads the token from an environment variable whose name it is given, never
+from a command-line argument or a file it writes. `scf-cli board`, `specs`,
+`approvals` and `runs` read `FORGE_TOKEN`, or the variable `--token-env <NAME>`
+names (for example `TERVIN_FORGE_TOKEN`), and never print it.
+
+### Device sign-in: a token for the CLI without pasting a key
+
+A client with no browser and no stored secret gets a token by showing you a short
+code to approve (the device authorization flow of RFC 8628):
+
+```bash
+export FORGE_URL=https://<host>/api
+eval "$(scf-cli login --token-env FORGE_TOKEN)"
+```
+
+`scf-cli login` prints the code and where to approve it to standard error, waits,
+and prints only `export FORGE_TOKEN=<token>` to standard output. The token lives in
+that shell's environment; the command writes it nowhere. The approve address it
+prints is on the server it reached (`FORGE_URL` or `--url`). It keeps polling
+through a dropped connection, a `429` (after its `Retry-After`) or a `5xx`, until
+the server gives a final answer or the code expires.
+
+While signed in, first see who asked: `POST /auth/device/preview` with the same body
+answers the client name, the address and user agent the request came from, and
+when. Then approve the code with your browser session or your own unscoped key
+(there is no web page for it yet), or deny it with `"decision": "deny"`:
+
+```bash
+curl -fsS -X POST https://<host>/api/auth/device/approve \
+  -H "Authorization: Bearer $YOUR_KEY" -H 'Content-Type: application/json' \
+  -d '{"user_code": "WDJB-MJHT"}'
+```
+
+- **What the client gets.** One personal access token with the run-start scope
+  set (`read`, `runs:execute`), bound to the person who approved, named after the
+  client (`--client-name`, default `scf-cli`), on surface `cli`. It is a
+  personal token like any other: it cannot decide approvals, it is checked
+  against its owner's current role on every call, and you revoke it with
+  `DELETE /auth/api-keys/{id}`.
+- **Who can approve.** Only a person: a session or their own unscoped key; no
+  token approves. Approving needs `run_agent` in both that credential's role
+  and the person's current role (an administrator or a member); any person with
+  a current role may deny. A denial is final. The token is minted when the client collects
+  it, and refused (`access_denied`) if the person may no longer run agents by
+  then.
+- **Lifetimes.** A request can be approved and its token collected for 10
+  minutes. The client polls no more than once every 5 seconds; a faster poll is
+  answered `slow_down`. The token expires after 24 hours: run `scf-cli login`
+  again. There are no refresh tokens.
+- **Once.** The token is returned to the first poll after approval; every later
+  poll gets `invalid_grant`. A retry with an `Idempotency-Key` is not replayed.
+- **Guessing.** The user code is 8 letters from 20 consonants (20^8, about
+  2.6 × 10^10 codes), unique among pending requests. Its first half names the
+  request; 5 wrong codes that name a request end it, whether sent to approve or to
+  preview. An unknown code and a wrong one get the same answer, and only a
+  signed-in person can try codes, at the per-caller rate limit (default 120 a
+  minute per API process): in a request's 10 minutes one credential tries at most
+  1,200 codes per process, which hit any of 100 pending requests with a chance of
+  about 5 in a million. The device code is 32 random bytes.
+- **Flooding.** The two routes that take no credential, `POST /auth/device/code`
+  and `POST /auth/device/token`, are rate-limited by the client address the API
+  sees, whatever headers a caller sends. One address may hold at most 20 pending
+  requests; a further one gets `429` and is not stored. Behind a proxy that the
+  API server does not trust to name the client (uvicorn trusts forwarded headers
+  only from `127.0.0.1` by default), every client has the proxy's address and
+  shares that budget and that cap.
+- **What is stored.** Only SHA-256 hashes of the device code and the user code,
+  the user code's first half, the client name, and the address and user agent
+  the request came from; never the token. Neither code
+  nor the token is in any audit entry or log line SCF writes; both travel only in
+  request and response bodies, which are marked `Cache-Control: no-store`.
+- **Audit.** When a person decides, the workspace records
+  `auth.device_code_requested` and `auth.device_code_approved` or
+  `auth.device_code_denied`; when the client collects its token,
+  `auth.device_token_issued` (with the token's key id, or `result: denied`).
+  Each names the client and the address and user agent it asked from, and has
+  the deciding person as the actor. A request nobody decides belongs to no
+  workspace yet, so it is only in the API log, by id and client name. Requests
+  that ended more than a day ago are deleted. The token is marked taken before
+  it is minted, so a failure part-way costs the client an `invalid_grant`, never
+  a second token; a token minted just before such a failure exists without its
+  `auth.device_token_issued` entry and shows in `GET /auth/api-keys`.
+- **Approve only a code your own client printed.** Whoever started the request
+  gets the token. Someone who sends you a code and gets you to approve it can
+  start runs as you until you revoke the token. The preview's address and time
+  help you check, but the client name is whatever the requester chose.
+- **Other clients.** The routes follow RFC 8628 with JSON bodies:
+  `POST /auth/device/code` with `{"client_name": ...}` returns `device_code`,
+  `user_code`, `verification_uri` (built from `FORGE_PUBLIC_URL`, as for a
+  [sign-in link](#first-administrator-a-sign-in-link-from-the-cli), so wrong
+  where that is unset; `scf-cli login` does not use it),
+  `expires_in`, `interval` and `scope`; `POST /auth/device/token` with
+  `{"device_code": ...}` returns `access_token`, or `400` with `error`
+  `authorization_pending`, `slow_down`, `access_denied`, `expired_token` or
+  `invalid_grant`.
+
+## Run tokens: a run process reaches only its own run record
+
+A run process that executes one agent run in its own container or Job never
+holds the database credential (spec 011, FR-011). It reaches its run record
+through the API with a **run token**: a token that belongs to exactly one run of
+one workspace and expires. The worker issues one with
+`scf_api.auth.run_token.issue_run_token` when it launches the run's unit, hands it
+to that unit alone as `FORGE_RUN_TOKEN`, and revokes it with `revoke_run_token` at
+close-out (see [reliability.md](reliability.md#run-executor)). How a token reaches a
+Kubernetes pod is still open (FR-013).
+
+| Route (run token only) | What it does |
+|---|---|
+| `GET /agent/runs/{run_id}/record/inputs` | The run's stored objective. |
+| `POST /agent/runs/{run_id}/record/events` | Appends one event (`type`, `summary`, `payload`). SCF numbers it, redacts and truncates its text as the worker does, and sets its provenance (`enforcement`, `observed_by`, `enforceable`); the caller's claims are ignored. A type outside the event vocabulary gets `422`. A retry with the same `Idempotency-Key` stores one event. |
+| `POST /agent/runs/{run_id}/record/handoff` | Records the run's result for close-out, once: a second attempt gets `409` and the first is kept. |
+| `POST /agent/runs/{run_id}/record/usage` | Records one model call (`request_id`, `provider`, `model`, `kind`, `prompt_tokens`, `completion_tokens`) in the cost ledger, priced. SCF sets the workspace, run, task, project and time; the caller's claims are ignored. A retry with the same `request_id` stores one row; a ledger failure gets `503`. |
+
+- **Its own run, nothing else.** These routes accept only the live run token of
+  the run in the path, read from `Authorization: Bearer`. Every other
+  credential gets `401`: API keys of every role, agents' tokens, personal tokens
+  of every scope set, sessions, a token in `X-API-Key` or the session cookie, and
+  another run's token, whether or not that run exists. A run token is not an API
+  key: every other route that reads a credential refuses it with `401`, a
+  socket closes `1008`, and a public route answers it as it answers no
+  credential.
+- **Short-lived.** It lives as long as its run may: the wall-clock limit
+  (`FORGE_RUN_TIME_LIMIT`) plus the reconciler's grace
+  (`FORGE_RUN_RECONCILE_GRACE_SECONDS`), or `FORGE_RUN_TOKEN_TTL_SECONDS` when
+  that is shorter. It is refused once it expires, is revoked, is replaced by a
+  newer token of the same run, or once its run is closed out.
+- **Never written down.** The plaintext is returned once. The run keeps only its
+  SHA-256 and expiry (`agent_run.output["run_token"]`), which close-out removes.
+  Text in events and logs is scrubbed of anything shaped like a run token
+  (`scf_run_…`), such as one an agent read from its environment.
+- **Audited.** Issuing a token (`run_token.issued`) and recording a handoff
+  (`agent_run.handoff_recorded`) each write one audit entry naming the
+  workspace, the run and the token's expiry.
+- **What it is not.** The run process is SCF's own code, trusted like the
+  worker. The token limits what a leaked credential can do (one run's record,
+  for at most one run's lifetime); it is not a sandbox boundary, and it does not
+  protect a run's record from the code running in that run.
+
 ## Enterprise SSO — SAML + SCIM (F33)
 
 - **SAML 2.0 (SCF as SP).** Per-workspace federation with a corporate IdP
@@ -492,6 +823,7 @@ accidentally publishes internal benchmark scores. Before opting in:
 - [ ] MCP connections that need writes are explicitly reviewed and audited.
 - [ ] Backups are encrypted in transit and at rest off-host.
 - [ ] The seed's bootstrap admin key is revoked once per-person keys exist.
+- [ ] Desktop clients hold [personal access tokens](#personal-access-tokens-for-desktop-clients-and-the-cli), never an admin key, and a token that starts runs is kept apart from one that decides.
 - [ ] Shell access to the API server is limited to people trusted to become an administrator (see [the sign-in link](#first-administrator-a-sign-in-link-from-the-cli)).
 - [ ] Operators browse a real hostname, not `localhost` (see [browser storage](#browser-storage-on-localhost)).
 

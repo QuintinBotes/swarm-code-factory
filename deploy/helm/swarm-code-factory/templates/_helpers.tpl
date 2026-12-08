@@ -116,6 +116,102 @@ imagePullSecrets:
 {{- end -}}
 
 {{/*
+Pod-template annotations summing the env a pod reads at start. envFrom is not
+re-read, so a changed ConfigMap (or chart-created Secret) must change the pod
+template for `helm upgrade` to roll it; the engine workloads must roll together.
+*/}}
+{{- define "swarm-code-factory.envChecksums" -}}
+checksum/config: {{ include "swarm-code-factory.configEnv" . | sha256sum }}
+{{- if .Values.secrets.create }}
+{{- /* The Secret is secrets.data plus URLs built from it and from ConfigMap values. */}}
+checksum/secret: {{ toYaml .Values.secrets.data | sha256sum }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Explicit env of the engine workloads (temporal.enabled): the codec key by a
+required secretKeyRef. The chart cannot read an existingSecret, so a Secret
+without the key must stop the pod from starting rather than let the process run
+without the codec (payloads to Temporal unencrypted and unredacted).
+*/}}
+{{- define "swarm-code-factory.codecKeyEnv" -}}
+- name: TEMPORAL_CODEC_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "swarm-code-factory.secretName" . }}
+      key: TEMPORAL_CODEC_KEY
+      optional: false
+{{- end -}}
+
+{{/* The codec key alone, as an env block. shortcut: kept for the beat Deployment in
+     open PR #412, which includes it; switch that to podEnv and delete this. */}}
+{{- define "swarm-code-factory.engineEnv" -}}
+env:
+  {{- include "swarm-code-factory.codecKeyEnv" . | nindent 2 }}
+{{- end -}}
+
+{{/*
+The external datastores' passwords (#405), by secretKeyRef so the operator's
+secret manager fills them and no URL carries them: PGPASSWORD (libpq reads it)
+and FORGE_REDIS_PASSWORD (SCF escapes it into the Redis URL). Optional, so an
+operator Secret that still carries full URLs, which win, keeps working.
+*/}}
+{{- define "swarm-code-factory.datastoreEnv" -}}
+{{- if not .Values.postgresql.enabled }}
+- name: PGPASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.externalDatabase.existingSecret | default (include "swarm-code-factory.secretName" .) }}
+      key: {{ .Values.externalDatabase.passwordKey }}
+      optional: true
+{{- end }}
+{{- if not .Values.redis.enabled }}
+- name: FORGE_REDIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.externalRedis.existingSecret | default (include "swarm-code-factory.secretName" .) }}
+      key: {{ .Values.externalRedis.passwordKey }}
+      optional: true
+{{- end }}
+{{- end -}}
+
+{{/*
+The env block of a pod that talks to the datastores: datastoreEnv, plus the codec
+key when engine is true and temporal.enabled. Call with (dict "ctx" . "engine"
+true). Renders nothing when there is nothing to set.
+*/}}
+{{- define "swarm-code-factory.podEnv" -}}
+{{- $items := include "swarm-code-factory.datastoreEnv" .ctx -}}
+{{- if and .engine .ctx.Values.temporal.enabled -}}
+{{- $items = printf "%s\n%s" $items (include "swarm-code-factory.codecKeyEnv" .ctx) -}}
+{{- end -}}
+{{- with trim $items }}
+env:
+  {{- . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/* The external Postgres CA bundle (externalDatabase.caSecret), as PGSSLROOTCERT reads it. */}}
+{{- define "swarm-code-factory.dbCaVolumeMount" -}}
+{{- if and (not .Values.postgresql.enabled) .Values.externalDatabase.caSecret }}
+- name: db-ca
+  mountPath: /etc/forge/db-ca
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "swarm-code-factory.dbCaVolume" -}}
+{{- if and (not .Values.postgresql.enabled) .Values.externalDatabase.caSecret }}
+- name: db-ca
+  secret:
+    secretName: {{ .Values.externalDatabase.caSecret }}
+    items:
+      - key: {{ .Values.externalDatabase.caKey }}
+        path: {{ .Values.externalDatabase.caKey }}
+{{- end }}
+{{- end -}}
+
+{{/*
 envFrom block shared by every workload + hook: non-secret ConfigMap then Secret.
 */}}
 {{- define "swarm-code-factory.envFrom" -}}
@@ -157,17 +253,32 @@ envFrom block shared by every workload + hook: non-secret ConfigMap then Secret.
 {{- end -}}
 
 {{/*
+secrets.data with the deprecated SECRET_KEY input (accepted for one release)
+written under its canonical name FORGE_SECRET_KEY, as YAML. An explicit
+SECRET_KEY wins over the FORGE_SECRET_KEY placeholder default: only an operator
+sets it.
+*/}}
+{{- define "swarm-code-factory.secretData" -}}
+{{- $in := .Values.secrets.data | default dict -}}
+{{- $out := omit $in "SECRET_KEY" -}}
+{{- with get $in "SECRET_KEY" -}}
+{{- $_ := set $out "FORGE_SECRET_KEY" . -}}
+{{- end -}}
+{{- toYaml $out -}}
+{{- end -}}
+
+{{/*
 Validate the secret surface. When the chart creates the Secret, the boot-critical
 keys must be non-empty (mirrors F37 fail-closed). When using an existingSecret,
 its name is required (and the same keys are the operator's responsibility).
 */}}
 {{- define "swarm-code-factory.validateSecrets" -}}
 {{- if .Values.secrets.create -}}
-{{- $data := .Values.secrets.data | default dict -}}
+{{- $data := include "swarm-code-factory.secretData" . | fromYaml -}}
 {{- /* The BYOK model key (FORGE_MODEL_API_KEY) is intentionally NOT here: the
        worker/api boot fine without it (offline scripted fallback), so it is
        optional, not fail-closed. */ -}}
-{{- range $key := (list "SECRET_KEY" "AUTH_SECRET" "FORGE_VAULT_KEYS" "API_KEY_PEPPER" "INTERNAL_SERVICE_TOKEN") -}}
+{{- range $key := (list "FORGE_SECRET_KEY" "AUTH_SECRET" "FORGE_VAULT_KEYS" "API_KEY_PEPPER" "INTERNAL_SERVICE_TOKEN") -}}
 {{- if not (get $data $key) -}}
 {{- fail (printf "secrets.data.%s is required (api/worker fail closed without it — F37). Generate one (e.g. openssl rand -hex 32) and pass it via --set or a values file." $key) -}}
 {{- end -}}
@@ -188,6 +299,105 @@ secret name.
 {{- fail "ingress.tls.enabled=true requires either ingress.tls.certManager.enabled=true or ingress.tls.secretName." -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.ingress.enabled -}}
+{{- $gw := .Values.ingress.gateway -}}
+{{- if eq .Values.ingress.api "gateway" -}}
+{{- if and (not $gw.create) (not $gw.parentRefs) -}}
+{{- fail "ingress.api=gateway needs a Gateway to attach to: set ingress.gateway.parentRefs, or ingress.gateway.create=true with ingress.gateway.gatewayClassName." -}}
+{{- end -}}
+{{- if and $gw.create (not $gw.gatewayClassName) -}}
+{{- fail "ingress.gateway.create=true requires ingress.gateway.gatewayClassName." -}}
+{{- end -}}
+{{- else if and (ne .Values.ingress.className "nginx") (not .Values.ingress.stripPrefixAnnotations) -}}
+{{- range .Values.ingress.routes -}}
+{{- if .stripPrefix -}}
+{{- fail (printf "ingress.routes %s strips its prefix, which a classic Ingress can do portably only on nginx. For ingress.className=%q set ingress.stripPrefixAnnotations to your controller's prefix-strip annotations, or use ingress.api=gateway." .path $.Values.ingress.className) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The NetworkPolicy peers allowed to reach web and api from the edge:
+networkPolicy.edgeFrom, else the namespace in
+networkPolicy.ingressControllerNamespaceSelector, else ingress-nginx for a classic
+nginx Ingress. Any other edge (a Gateway data plane, a cloud load balancer,
+another controller) has no safe default, so it must be named.
+*/}}
+{{- define "swarm-code-factory.edgePeers" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- if $np.edgeFrom -}}
+{{- toYaml $np.edgeFrom -}}
+{{- else if $np.ingressControllerNamespaceSelector -}}
+- namespaceSelector:
+    matchLabels:
+      {{- toYaml $np.ingressControllerNamespaceSelector | nindent 6 }}
+{{- else if and (eq .Values.ingress.api "ingress") (eq .Values.ingress.className "nginx") -}}
+- namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: ingress-nginx
+{{- else -}}
+{{- fail (printf "networkPolicy.edgeFrom (NetworkPolicy peers) or networkPolicy.ingressControllerNamespaceSelector is required with ingress.api=%s and className %q: name where your edge's traffic comes from (the Gateway data-plane namespace, or the load balancer's source ranges as ipBlock)." .Values.ingress.api .Values.ingress.className) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The Temporal frontend: the evaluation dev engine's Service, else temporal.host. */}}
+{{- define "swarm-code-factory.temporalHost" -}}
+{{- if .Values.temporal.dev.enabled -}}
+{{- printf "%s-temporal-dev:7233" (include "swarm-code-factory.fullname" .) -}}
+{{- else -}}
+{{- .Values.temporal.host -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validate the durable engine: enabling it needs a frontend, either external or the
+evaluation dev engine and never both, and a chart-created Secret needs the codec
+key (an existingSecret must carry it; that is the operator's responsibility).
+*/}}
+{{- define "swarm-code-factory.validateTemporal" -}}
+{{- $dev := .Values.temporal.dev.enabled -}}
+{{- if and $dev .Values.temporal.host -}}
+{{- fail "temporal.dev.enabled runs an evaluation Temporal in the release and cannot be combined with temporal.host. The production profile (values-production.yaml) sets temporal.host: production uses Temporal Cloud or a Temporal cluster, never the dev engine." -}}
+{{- end -}}
+{{- if and $dev (not .Values.temporal.enabled) -}}
+{{- fail "temporal.dev.enabled=true needs temporal.enabled=true: the dev engine only serves the durable engine." -}}
+{{- end -}}
+{{- if .Values.temporal.enabled -}}
+{{- $_ := required "temporal.enabled=true requires temporal.host (the host:port of Temporal Cloud or a Temporal cluster), or temporal.dev.enabled=true for an evaluation engine in the release." (include "swarm-code-factory.temporalHost" .) -}}
+{{- if and .Values.secrets.create (not (get (.Values.secrets.data | default dict) "TEMPORAL_CODEC_KEY")) -}}
+{{- fail "temporal.enabled=true requires secrets.data.TEMPORAL_CODEC_KEY (workflow payloads are encrypted with it). Generate one (e.g. openssl rand -hex 32) and pass it via --set or a values file." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The spec-store claim: the operator's existingClaim or the chart's own. */}}
+{{- define "swarm-code-factory.specsClaimName" -}}
+{{- .Values.specs.persistence.existingClaim | default (printf "%s-specs" (include "swarm-code-factory.fullname" .)) -}}
+{{- end -}}
+
+{{/*
+A ReadWriteOnce spec store attaches to one node, so every pod that mounts it
+must be a single replica: refuse any mounting workload that can scale past one.
+*/}}
+{{- define "swarm-code-factory.validateSpecStore" -}}
+{{- if eq .Values.specs.persistence.accessMode "ReadWriteOnce" -}}
+{{- $multi := list -}}
+{{- range $name, $wl := dict "api" .Values.api "worker" .Values.worker "mcpGateway" .Values.mcpGateway -}}
+{{- $keda := and $wl.keda $wl.keda.enabled (gt (int $wl.keda.maxReplicaCount) 1) -}}
+{{- $hpa := and $wl.autoscaling.enabled (gt (int $wl.autoscaling.maxReplicas) 1) -}}
+{{- if and $wl.enabled (or (gt (int $wl.replicaCount) 1) $hpa $keda) -}}
+{{- $multi = append $multi $name -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.temporal.enabled (gt (int .Values.temporal.worker.replicaCount) 1) -}}
+{{- $multi = append $multi "temporal.worker" -}}
+{{- end -}}
+{{- if $multi -}}
+{{- fail (printf "specs.persistence.accessMode=ReadWriteOnce mounts on one node only, but %s can run more than one replica. Use ReadWriteMany (EFS, Filestore, Azure Files or an NFS provisioner) or run each of them as a single replica with autoscaling off." (join ", " $multi)) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/* Run all validations once, from a single included template. */}}
@@ -195,6 +405,8 @@ secret name.
 {{- include "swarm-code-factory.validateDatastores" . -}}
 {{- include "swarm-code-factory.validateSecrets" . -}}
 {{- include "swarm-code-factory.validateIngress" . -}}
+{{- include "swarm-code-factory.validateTemporal" . -}}
+{{- include "swarm-code-factory.validateSpecStore" . -}}
 {{- end -}}
 
 {{/* Non-secret Postgres connection host (bundled service or external host). */}}

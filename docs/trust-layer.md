@@ -43,6 +43,96 @@ binds every activity except `forge.resume_agent`:
   tail of at most 400 lines of each output stream), and the agent's next attempt
   sees the failing ones in its prompt, as data. The check stage's time limit is
   `CHECKS_ACTIVITY_TIMEOUT` (30 minutes by default).
+- **The diff gates** (#187, #316) run beside the declared checks, in the worker, on
+  the diff from the merge base to the head commit
+  (`apps/worker/scf_worker/diff_gates.py` over `scf_policy`'s `secret_gate`,
+  `dependency_gate` and `sast_gate`). Each is one check, recorded like the others
+  with a finding per line (file, line, rule), and fails on a finding or when it
+  could not verify the change (`could_not_verify`, with the reason). A failed gate
+  means no review and no pull request. A gate the worker could not run (no
+  `bandit`, a registry that errors or times out) pauses the run for a person with
+  the reason, instead of spending the builder's retries. What they allow comes from
+  the default branch's `diff_gates` policy block, so a change cannot loosen its own
+  gates. Nothing from the change runs.
+  - **`secret_scan`** matches the lines each commit adds, each commit message and
+    each path a commit adds or renames against a small set of high-precision
+    credential shapes (private keys; AWS, GitHub, GitLab, Slack, Stripe, Google,
+    Anthropic, OpenAI, npm and PyPI tokens). A finding never holds the value, and
+    a path that holds one is masked in every gate's recorded output.
+    `secret_allowed_files` allows matches in named files only (no wildcard; a path
+    is matched exactly), never in a commit message or a path; allowed matches are
+    recorded as `allowed by policy`.
+  - **`dependency_check`** compares each changed `pyproject.toml`, pip requirements
+    or constraints file (`.txt`, `.in`) and `package.json`, and a `uv.lock` or
+    `package-lock.json` changed beside its manifest, before and after the change.
+    It asks PyPI or npm about every dependency or locked version the change adds,
+    and fails on one the registry does not know or one published less than
+    `min_dependency_age_days` ago (7 by default) unless `allowed_packages` names
+    it. A pin is dated by its release's newest file (PyPI takes new files for an
+    old release); a range by the newest release it may install (on PyPI
+    pre-releases included, as pip and uv fall back to them). A
+    locked package is identified by what is downloaded: a `uv.lock` entry's files
+    must be its release's on `files.pythonhosted.org` and a `package-lock.json`
+    entry's `resolved` its own tarball on `registry.npmjs.org`; files or a hash
+    that change under the same release cannot be verified. A package counts as
+    local (not looked up) only when the base branch's `[tool.uv.sources]` (the
+    project's own, or the root's for a member of the base branch's workspace)
+    takes it from the workspace or a directory in the repository and the change
+    leaves that source as it was; a path to an archive is not local.
+  - **The dependency gate is a deny-list over the install inputs it names, and
+    fails closed on anything it cannot read**: a manifest or lockfile that is a
+    symlink or does not parse; a requirements file pip may decode other than as
+    UTF-8 (a BOM, or a `coding:` comment naming another codec); a URL, VCS, path
+    or archive requirement (pip reads `stream.zip` as a local file); an option
+    line (`-r`, `--extra-index-url`); an
+    npm dist-tag (`latest`, `next`), `*`, or a range with a pre-release tag; a
+    change to `[tool.uv]`, a `[tool.uv.sources]` entry that is neither a
+    workspace member nor a path in the repository, another tool's table
+    (`[tool.poetry]`, `[tool.hatch]`, `[tool.pixi]`...) or npm's `overrides`,
+    `workspaces` or `packageManager`; another installer's or ecosystem's file
+    (`uv.toml`, `pip.conf`, `.npmrc`, `pylock.toml`, `requirements.lock`,
+    `hatch.toml`, `pixi.toml`, `environment.yml`, `poetry.lock`, `yarn.lock`,
+    `go.mod`...), its name compared case-folded (`.NPMRC`, `Package.json`); and
+    a lockfile changed without its manifest. Install inputs
+    outside that list are not seen: a Dockerfile, a CI workflow, `tox.ini`, a
+    pre-commit config, or a script that runs an installer.
+  - **`sast`** runs `bandit` over the changed Python files, ignoring `# nosec`,
+    and fails on a finding at or above `sast_severity` (`high` by default; `low`
+    and `medium` are stricter). A changed Python path that is a symlink or not a
+    regular file, and a worker without `bandit`, cannot be verified.
+  - **`test_integrity`** (#390) finds tests the change weakens: a deleted test
+    file; a test present at the base and gone at the head (Python `def test_*`,
+    JavaScript and TypeScript `it(`/`test(` names); an added skip,
+    expected-failure or focus marker (`mark.skip`, `skipif`, `xfail`,
+    `pytest.skip(`, `unittest.skip`, `it`/`describe`/`test.skip`, `.only(`,
+    `xit(`, `@Disabled`), matched on any added line, in strings and comments too;
+    and a changed test hook, as the held-out scenarios define one. Test files are
+    `scf_policy.diff_gate.TEST_FILE_GLOBS`. A finding pauses the run for a person
+    with `tests_weakened` and the files; the builder is not retried. With
+    `diff_gates.test_integrity: report` the findings are recorded as allowed and
+    the run goes on. Test files the change modifies without a finding are listed
+    on the attempt as `tests_modified`, and the reviewer reads their diff first.
+    The attestation counts each kind of finding.
+- **The end-to-end check** (#404) runs a repository's declared journeys when the
+  change adds, changes or removes a file matching `e2e.paths`:
+
+  ```yaml
+  e2e:
+    command: "make e2e"        # starts the app, waits for it, runs the journeys
+    paths: ["web/**", "api/routes/**"]
+    timeout_seconds: 900       # 1800 by default; never above the sandbox's limit
+  ```
+
+  The command runs, beside the declared checks, on its own fresh worktree of the
+  head commit, in a sandbox asked for no network: a container tier keeps loopback,
+  so the app can listen on a local port and the journeys reach it, but nothing
+  outside. Its result is the check `e2e`; a failure or a timeout goes back to the
+  builder with its output tail, like any check. When it does not run, the attempt
+  records `e2e: not_required` (no path in `e2e.paths` touched) or
+  `e2e: none_declared` (no `e2e` block), neither counted as a pass, and the pull
+  request body says which. SCF does not install browsers: a journey that drives one
+  needs a sandbox image that has it (and its driver, such as Playwright's), since
+  the sandbox cannot download one.
 - **The independent reviewer** (#173) judges a change whose checks all pass,
   before its pull request. It is an agent run with role `reviewer` on the
   workflow run, with read-only tools (`read_file`, `list_dir`, `search_code`).
@@ -67,15 +157,48 @@ binds every activity except `forge.resume_agent`:
     `reviewer_family_unknown`.
   - **Each verdict**, its findings and both model ids are on the run's context
     under `reviews`.
+- **The red-team adversary** (#283) attacks a change the reviewer approved,
+  before its pull request, inside the same `forge.run_checks` activity
+  (`apps/worker/scf_worker/red_team.py`). It is given the diff against the base
+  branch and the acceptance criteria only as untrusted data, in the same fenced
+  block as the reviewer, cut at the same 60,000 characters (the record's
+  evidence then says `truncated`). Its repository instructions are the base
+  branch's root `AGENTS.md`. Its test runs in the sandbox the declared checks
+  get (the workspace's settings strengthened by the default branch's policy, no
+  network) on a fresh, detached worktree of the head commit, which is removed
+  afterwards, so the test never reaches the run branch.
+  - **Its model** is the `adversary` role's model in the role configuration,
+    resolved and keyed as for the reviewer, and its family must differ from the
+    builder's (`HomogeneousAdversaryError` before any model call).
+  - **The off switch** is the `adversary` role's model `off`, in any case (a
+    workspace or project override): the run goes on, and the record reads
+    `not_run` with the reason `red_team_off`.
+  - **Its verdict** is the check `red_team` and a `red_team_record` row at phase
+    `pr` with the head commit and both model ids, once per head commit. `blocked`
+    fails the checks, so the builder's next attempt sees the failing test's
+    output within the retry budget, and a new head commit is scanned again;
+    `survived` lets the pull request open.
+  - **Without a usable adversary**, the run moves to `needs_human_input` with
+    the reason, and the record reads `not_run`: `red_team_not_configured`,
+    `red_team_same_family`, or `red_team_failed` (an unknown model family, an
+    adversary run that did not finish, or a sandbox fault).
 - **The pull request** is opened once: a retry finds the one already opened. A
   branch with no commits is not delivered, and without GitHub App credentials
   the step refuses.
 - **The gates** (`spec`, `plan`, `pr`) open approval requests, and only an
-  approval moves the run past one. Approving a `pr` request records its
-  attestation when the decision is made. When the merge guard refuses the event
-  (CI has not reported yet), the request's `gate_payload.workflow_event.status`
-  reads `failed` until `POST /workflow/runs/{id}/gates/pr/sync` applies the event
-  with the same attestation; then it reads `submitted`.
+  approval moves the run past one: the transition route refuses the gate events
+  (`409 gate_events_come_from_approvals`), and the web app decides them in the
+  approvals inbox. Approving a `pr` request records its
+  attestation when the decision is made. When the run's engine refuses the event
+  (unreachable, or the merge guard: CI has not reported yet), the request's
+  `gate_payload.workflow_event.status` reads `failed`, and the audit log gets an
+  `approval` entry with status `workflow_event_failed` (the decider, the event
+  and the error) before the decision's own entry (#182). The request's status
+  stays `failed` until `POST /workflow/runs/{id}/gates/{gate}/sync` applies the
+  event (for `pr`, with the same attestation); then the request reads
+  `submitted`, and the audit log gets a further `workflow_event_synced` entry
+  naming who ran the sync (audit entries are never changed). A failed audit
+  write is logged and changes nothing else.
 - **The merge guard reads CI and the spec itself** (#280, FR-011). For each `pr`
   approval, the workflow reads the check runs on the agent's head commit, with a
   token for the one repository that can only read checks. CI is green only when
@@ -136,19 +259,22 @@ binds every activity except `forge.resume_agent`:
     (default `postgres_fsm`) and the `TEMPORAL_*` settings to the API and the
     Celery worker. Set `WORKFLOW_ENGINE_BACKEND=temporal` and start the
     `temporal` profile to run repository changes; without that, a production
-    stack refuses them. The Helm chart renders no Temporal yet, so a Helm
-    production install refuses repository-changing runs until it does (#293).
+    stack refuses them. The Helm chart does the same with `temporal.enabled`
+    and `temporal.host` (an external Temporal frontend; the chart bundles no
+    server) and `TEMPORAL_CODEC_KEY` in its Secret: it renders a Temporal worker
+    and gives the API, the Celery worker and that worker the same settings
+    (#293). With the engine off, a Helm install refuses repository changes too.
 - **A cancel** at a gate expires that gate's open request with the reason
   `run_cancelled`, recorded as whoever cancelled the run. The workflow's own
   cancel path does it again, for a request it opened after the cancel arrived.
 
 ### Current limitations
 
-- **No adversary attacks the change yet (#283).** Every scan records `not_run`,
-  as described under [Red-Team Gate](#red-team-gate).
-- **A failed gate submission is not audited (#182).** It is logged and recorded
-  on the request (`workflow_event` `failed`), but the audit log records only the
-  decision; nothing retries it when CI turns green.
+- **The adversary's test runs on the checks' sandbox tier (#184).** On the
+  `worktree` tier that is the worker's host, and the command is the one the
+  adversary chose.
+- **Nothing retries a refused `pr` approval when CI turns green.** It waits for
+  `gates/pr/sync`.
 - **A repository with no declared checks spends the agent's retries** before it
   pauses (#272, an owner decision).
 - **Some builders cannot be reviewed.** A scripted builder records no model,
@@ -162,7 +288,31 @@ binds every activity except `forge.resume_agent`:
 - **The checks have network on the worktree tier (#184).** Only the container
   tiers enforce the no-network sandbox; the default `worktree` tier runs the
   commands on the worker's host with its network and environment.
-- **Held-out scenarios are stored but not run yet (#286).** See below.
+- **Held-out scenarios run with network on the worktree tier (#184, #286).**
+  As for the checks, only the container tiers enforce their no-network sandbox.
+- **A retried check attempt runs the held-out scenarios again (#286).** Each run
+  adds its own `held_out.ran` entries; the results route returns them all.
+- **The held-out scenarios share the check stage's time limit (#286).** Each has
+  its own limit (`FORGE_HELD_OUT_TIMEOUT_SECONDS`, 300 s by default), so a hung
+  one is recorded as `timed_out`; they run one after another, so many slow ones
+  can still run the stage out of time.
+- **The held-out test-hook guard is a deny-list, not a boundary (#286).** A
+  scenario runs in the change's own checkout. The guard refuses the ways we know
+  for a change to hook into the test run; the boundary is #184's container tier
+  running the scenarios with the base branch's test setup.
+- **The diff gates have limits (#187).** `sast` reads Python only; the worker
+  image installs no `bandit` (`uv sync --no-dev`), so until it does (#311) every
+  Python change fails `sast` as `could_not_verify` and the run pauses for a
+  person. `secret_scan` finds only the shapes it names. `dependency_check` reads
+  PyPI and npm only (no private registry or mirror), judges a range by the
+  package's newest release rather than the newest one the range admits (so a
+  range can fail on a release it excludes), reads only the root
+  `pyproject.toml` as the workspace root, and does not follow a symlink the base
+  branch already has to a file the change edits.
+- **Drafts stored before migration `0051` name no run (#288).** The spec gate
+  does not list, wait on or withdraw them; decide them through the scenario
+  routes. A verifier's such draft (`drafted_by` `agent:...`) is never run, even
+  approved (#286): it was drafted for some run's spec, not the current one.
 
 ### Held-out acceptance scenarios (#176)
 
@@ -178,12 +328,17 @@ the builder's objective.
 - **Drafts:** a scenario is created as a draft, recording the identity that
   drafted it. A file path that could leave the checkout is refused with `422`:
   an absolute path, a `..` segment, or a `.git` segment.
-- **Approval:** `POST .../{id}/approve` is a person's decision, recorded with who
-  and when. A credential that is not a person (an agent, or an API key that does
-  not decide approvals) is refused, and so is the user who drafted the scenario,
-  through any credential.
-- **Audit:** creating, approving and deleting a scenario are chained into the
-  audit log with who did it, never the files or the command.
+- **Approval and rejection:** `POST .../{id}/approve` and `POST .../{id}/reject`
+  are a person's decision. An approval is recorded with who and when. A
+  credential that is not a person (an agent, or an API key that does not decide
+  approvals) is refused, and so is the user who drafted the scenario, through any
+  credential. Only a draft is decided: approving a rejected or withdrawn
+  scenario, or rejecting an approved or withdrawn one, is refused with `409`, so
+  a rejected or withdrawn scenario can never become approved, and only approved
+  scenarios are run.
+- **Audit:** creating, approving, rejecting, withdrawing and deleting a scenario
+  are chained into the audit log with who did it and, for a verifier's draft, the
+  workflow run, never the files or the command.
 - **Who drafts them (#258):** per the owner decision of 2026-11-15 (spec FR-022),
   a verifier agent drafts scenarios from the spec before the first `spec`
   approval opens (`forge.draft_held_out_scenarios`, behind the patch marker
@@ -213,13 +368,146 @@ the builder's objective.
   - **What is kept out of records:** scenario content. The verifier's agent run
     keeps only ids and titles, with no steps and no events; the workflow run
     keeps only ids and counts; the audit entry keeps only counts and the model.
-- **Who approves them (#288):** the spec gate naming the drafted scenarios,
-  refusing approval while one is undecided, and withdrawing them when the spec
-  changes, is still to come. Until then, scenarios are approved through
-  `POST .../approve` above.
-- **Running them (#286):** running the approved scenarios against the change
-  after the checks pass, and returning only a count of failures to the builder,
-  is still to come.
+- **Who approves them (#288):** the person who decides the run's `spec` gate,
+  there, before the spec is approved.
+  - **Where:** the `spec` approval request names the scenarios drafted for the
+    run's spec in `gate_payload.held_out_scenarios`, by id and title only. A
+    person with write access reads each one's files and command through `GET
+    /tasks/{task_id}/held-out-scenarios` and approves or rejects it with the
+    routes above. Each scenario records the run it was drafted for
+    (`workflow_run_id`, migration `0051`); one a person wrote has none.
+  - **An undecided scenario:** approving the `spec` gate is refused with `409`
+    and `{"error": "held_out_scenarios_undecided", "scenario_ids": [...]}` while
+    a scenario drafted for that spec is still a draft. This is a closed default
+    (ADR-0007): an undecided scenario is neither run nor silently dropped; the
+    person decides each one, then approves the spec. Requesting changes or
+    rejecting the spec is never refused. A verifier's draft cannot be deleted
+    (`409`), since deleting it would pass the gate undecided.
+  - **When the spec changes:** each time the `spec` gate returns changes, before
+    the gate opens again, the drafting step runs again (behind the patch marker
+    `held-out-redraft-288`, so recorded histories replay unchanged). It first
+    withdraws every scenario drafted for the run's earlier spec text, whatever
+    its state, an approved one included, each with a `held_out.withdrawn` audit
+    entry by `system`; then the verifier drafts again from the spec text the
+    run now holds. For a run started on a task that is the task's current
+    description and criteria, which a person can revise. A run started from an
+    issue keeps the issue text fetched at dispatch (spec 001), so its redraft
+    reads the same text and its earlier decisions are lost (an open question
+    for the owner on #288). A withdrawn scenario is never decided and never run. If the redraft drafts
+    nothing, the run's `held_out` records why, as for the first draft.
+  - **What the builder can and cannot see:** no agent-facing surface reads a
+    scenario's files or command, whatever its state, and the approval request
+    and audit entries carry none. The titles are on the `spec` approval
+    request, which any reader of the workspace can see, so a title should name
+    the check, not spell it out. The builder learns nothing else about the
+    scenarios beyond how many failed (#286).
+- **Running them (#286):** in `forge.run_checks`, once the declared checks, the
+  independent review and the red-team scan pass, the run's approved scenarios
+  run on the change. The result is one more check, `held_out_scenarios`, so a
+  failure takes the existing `checks_failed` route: no pull request, and the
+  run goes back to the builder within the retry budget.
+  - **Which run:** every scenario a person wrote for the task and every one the
+    verifier drafted for this run, approved and not withdrawn. One drafted for
+    another run of the task was decided against that run's spec and does not run,
+    nor does a verifier's draft stored before migration `0051`.
+  - **A change that hooks into the test run:** the scenarios run in the change's
+    own checkout, so a change could make any of them pass, for example with a
+    `conftest.py` that resets pytest's exit status. When `base...head` adds,
+    changes or removes such a file, no scenario runs: the attempt's verdict is
+    `could_not_verify` and the run pauses for a person with the reason
+    `held_out_test_hooks_changed: <files>`. It never goes back to the builder.
+    The deny-list, matched on file names in any letter case: any `conftest.py`,
+    `pytest.ini`, `tox.ini`, `setup.cfg`,
+    `sitecustomize.py`, `usercustomize.py`, `*.pth`, `jest.config.*`,
+    `vitest.config.*` or `.mocharc*`; a `pyproject.toml` whose `[tool.pytest*]`
+    tables changed; a `package.json` whose `scripts`, `jest` or `mocha` changed;
+    and a top-level module or package named like a program, or `-m` module, of
+    an approved scenario's command (`pytest.py` or `pytest/` for `pytest`). It
+    is a deny-list, not a boundary (see the limitations above).
+  - **How:** each scenario gets its own fresh, detached worktree of the head
+    commit. Its files are overlaid there, never through a link the change made:
+    a link in a file's directory path is refused, and a link at the file's own
+    path is replaced. Its command runs in the sandbox the declared checks get,
+    with no network, within `FORGE_HELD_OUT_TIMEOUT_SECONDS` (300 s by default,
+    or the sandbox's own limit if lower). The worktree is removed afterwards, so
+    the overlay never reaches the run branch.
+  - **Pass or fail:** a scenario passes when its command exits `0` in time. One
+    that times out (`timed_out`), cannot start (`could_not_start`: the overlay
+    was refused, the sandbox failed, or the shell exited `126` or `127`) or
+    exits otherwise (`exited_nonzero`) fails, with that reason.
+  - **Where the results go:** each scenario's outcome (pass or fail, exit status,
+    whether it timed out, duration, reason, the run, attempt and head commit) is
+    a `held_out.ran` entry in the audit log, by scenario id, written as the
+    scenario finishes. The output is not kept.
+    `GET /tasks/{task_id}/held-out-scenarios/results` (optionally
+    `?workflow_run_id=`) reads them back by scenario id and title, for people
+    with write access only. They are not on the workflow run: its context, which
+    `GET /workflow/runs/{id}` serves to readers, keeps only the check and, on
+    each check attempt, the counts `held_out: {verdict, defined, passed, failed}`.
+    `defined` counts the run's scenarios that are not withdrawn, whatever their
+    state.
+  - **No approved scenario:** with none, the check attempt records `held_out`
+    with the verdict `none_defined`; with only undecided or rejected ones,
+    `none_approved`. The run proceeds, and no check reports a pass. The run's own
+    `held_out` stays the drafting step's reason (#258).
+  - **What the builder learns:** the failing check is left out of the feedback
+    its next attempt gets (`failing_checks`); the objective carries only
+    `held_out_failed`, the number of scenarios that failed.
+  - **The attestation:** the pull request's verification summary records
+    `held_out` as the verdict and the counts `defined`, `passed` and `failed`,
+    never a scenario id or title.
+
+---
+
+## Automatic integration (#195)
+
+An automation rule's `auto_merge` action integrates a low-risk agent change
+into its target branch without a person, through a real call to the
+repository host. It is off unless the rule sets `enabled: true`, and the task
+repository's own policy must allow merging
+(`review_rules.approval_required_for_merge: false`, `merge` in
+`allowed_actions`); without a readable policy the secure default refuses it.
+
+- **Which change.** The board task resolves to exactly one open pull request
+  that an agent run opened for it. None, or more than one, is an error and
+  nothing is integrated.
+- **Eligibility.** All must hold, and a refusal names each one that does not:
+  `risk_rules` are `enforcing`; a stored classification exists for the pull
+  request's head commit, did not use the fallback, and its final class is at or
+  below `risk_rules.automatic_threshold` (default `low`; a policy setting it
+  above `low` does not load, and `high` or `critical` is never eligible); every
+  check run on that head passed; the latest independent review approved; and
+  the run's attestation names that head.
+- **Standing authorisation.** A repository is opted in by an approved
+  `automation_action` request with `subject_type: auto_integration` and
+  `gate_payload: {"repository": "<owner>/<name>"}` (`POST /approvals`), decided
+  by a person; a reason is recorded when given. The newest such request a
+  person decided stands: a later one they reject revokes it. While one stands,
+  an eligible integration is not held; without one it is held for a person as
+  every irreversible automatic action is (#191). The audit entry of each
+  integration names the classification id and the authorisation id.
+- **The queue.** Every repository uses SCF's own queue today (`queue_for` in
+  `scf_worker.tasks.integration_queue`); using a host's native queue is a
+  follow-up. An eligible change becomes an `integration_queue_entry` keyed by
+  repository and target branch, and the action reports `queued`. The worker
+  takes the oldest active entry of a key under a row lock, so one entry per
+  key is processed at a time, in arrival order. It brings the branch up to the
+  target's head, classifies an updated head again, confirms its checks, and
+  integrates it at exactly that head; the action's result is `ok` only with the
+  commit the host returned. An entry whose checks fail, whose branch conflicts
+  or whose class changes leaves the queue with the reason, and the next one
+  proceeds. A pull request already merged, by a person or by an attempt that
+  did not record it, is done and is never merged twice. A beat entry resumes
+  every key with an active entry every five minutes.
+- **Tokens.** Checking a change reads with `contents`, `pull_requests` and
+  `checks` read; a queue step adds `contents` and `pull_requests` write. Each is
+  minted for the one repository from the workspace's own credentials (#186).
+
+Limits: an entry waits without a deadline for checks to start on an updated
+branch; a held `auto_merge` that a person approves runs in the API process,
+which has no repository policy, so it is refused there as before (the person
+merges through the `pr` gate); a pull request opened by a direct agent run has
+no independent review or attestation, so it is never eligible.
 
 ---
 
@@ -333,13 +621,34 @@ Forge-Run: 6f1c...  (the agent run id)
 
 **What was verified (#175).** The predicate's `verification` block records:
 
-- **`checks`:** each declared check's id and outcome, with a `checks_verdict`;
-- **`ci`:** `not_run` until CI is read back (#280);
+- **`checks`:** each check's id, outcome and `source` (#394), with a
+  `checks_verdict`. The source says who produced the result: `gate` (SCF ran it),
+  `ci` (read from the repository host), `model` (the adversary's verdict) or
+  `agent` (the builder reported it). Only `gate` and `model` entries count toward
+  `checks_verdict`; an `agent` entry never does. A `gate` entry carries the sha256
+  of its command text (`command_sha256`), the commit it ran on (`commit`), the
+  sandbox tier (`sandbox_tier`) and, for a digest-pinned container image, its
+  digest (`image_digest`). The gates on the diff (`secret_scan`,
+  `dependency_check`, `sast`) run in the worker, not in a sandbox: they name no
+  tier, and their hash is over their rules. The held-out check's hash is over the
+  scenario commands, which the run never records in the clear;
+- **`ci`:** `pending` when the pull request opens; once the merge guard has read
+  CI on the head commit, `passed`, `failed`, `pending`, `no_check_runs` or
+  `unreadable` (#280, #394). The guard's read is kept once, under the run's
+  `merge_guard` context key, which both the guard and the attestation read;
+- **`phase`:** `pr` when signed as the pull request opens, `merge` when signed
+  after the merge guard read CI; **`spec_validated`:** the guard's read of the
+  spec's validation, `null` before it;
 - **`reviewer`:** the independent reviewer's verdict and model;
-- **`red_team`:** the verdict and model of a scan at the `pr` phase.
+- **`red_team`:** the verdict and model of a scan at the `pr` phase;
+- **`held_out`:** the held-out scenarios' verdict (`passed`, `failed`,
+  `none_defined` or `none_approved`) and the counts `defined`, `passed` and
+  `failed`, never a scenario id or title (#286).
 
 A stage that did not run reads `not_run`: never omitted, never a pass.
-Attestations made before #175 have none of these fields and still verify.
+Attestations made before #175 have none of these fields and still verify. The
+predicate type is `changeset-provenance/v2` since #394; a `v1` statement has no
+`source`, `phase` or `spec_validated` and still verifies.
 
 ### Data model
 
@@ -371,6 +680,11 @@ Attestations are minted at two points, and no HTTP route mints one:
   run and head commit (a retry finds it). The pull request description names its
   id, payload digest and key id, and the command that verifies that attestation:
   `scf-verify --run <run> --attestation-id <id>`.
+- **When the merge guard has read CI (#394).** `forge.load_guard_inputs` at the
+  `merge` phase signs a second attestation for the same head commit, with
+  `phase: merge`, each check run's name and conclusion as a `ci` entry, the CI
+  verdict and `spec_validated`. A repeated read with the same verdict finds it; a
+  read with another verdict (pending, then green) is signed again.
 - **When the `pr` gate is approved.** `PrAttestationResolutionHook` is
   registered against the F36 approval system, so approving a `pr` gate that
   carries a `workflow_run_id` records a further attestation naming the approving
@@ -413,7 +727,7 @@ they can gate a release:
 | Mode | Does | Needs a DB? |
 |------|------|-------------|
 | `--attestation <file\|->` | Offline DSSE-verify an envelope's Ed25519 signature against `--public-key` (or the public half of `FORGE_ATTEST_SIGNING_KEY`; without either it exits `3`) | No |
-| `--run <id>` | Load the run's newest `Attestation` (or the one `--attestation-id` names), re-derive `payload_hash` from the envelope's PAE and confirm it matches the recorded column, then verify the signature against `--public-key` or the public half of the deployment's signing key (configured or stored) | Yes |
+| `--run <id>` | Load every `Attestation` of the run (or only the one `--attestation-id` names), re-derive each `payload_hash` from the envelope's PAE and confirm it matches the recorded column, then verify the signature against `--public-key` or the public half of the deployment's signing key (configured or stored). It prints `missing:` for a head commit attested when its pull request opened but not yet once CI was read; that alone does not fail it | Yes |
 | `--audit-export <ndjson>` | Re-walk an F39 audit-chain export offline: recompute each row's `payload_hash`/`entry_hash` and re-check the per-workspace `prev_hash` linkage | No |
 
 Exit codes: `0` verified / chain intact, `1` rejected or tampered, `3` no
@@ -450,8 +764,9 @@ so a verifier can check that it holds the key that signed.
 - **The public key is handed out by the operator.** No endpoint publishes it. It
   is the public half of `FORGE_ATTEST_SIGNING_KEY` when that is set, else the
   `public_key_b64` column of the `attestation_signing_key` row.
-- **CI and the red-team scan read `not_run` (#280, #283)** in a pull-request
-  attestation until CI is read back and an adversary attacks the diff.
+- **CI reads `pending`** in the attestation signed when the pull request opens;
+  the CI verdict is in the second, `merge`-phase attestation (#394). The red-team scan reads the latest `pr` scan's verdict: `not_run` when
+  the workspace turned the scan off.
 - `merkle_leaf_hash` is reserved and unused; there is no batch-Merkle-root
   anchoring yet.
 
@@ -567,7 +882,10 @@ through the shared `scf_workflow.red_team_gate` helper:
   exactly `self._red_team_fn(inp)` and persists nothing itself; the worker's
   bound `red_team_fn` (`apps/worker/scf_worker/temporal_services.py`) records
   the `RedTeamRecord` and, on a survive, the `redteam.survived` audit event
-  through `ensure_red_team_verdict`, once per run and phase.
+  through `ensure_red_team_verdict`, once per run and phase. At the `pr` phase,
+  after the checks and the independent review pass, `forge.run_checks` runs the
+  real adversary and records its verdict once per head commit (#283), as
+  described under [The governed pipeline on Temporal](#the-governed-pipeline-on-temporal).
 - **V1 (Postgres FSM)** — the FSM is a plain transition graph with no gate
   hooks, and its one production driver is the workflow router: when a
   transition lands a V1 run in `spec_review` (the human spec gate — the same
@@ -608,12 +926,19 @@ foreign runs (no existence leak).
   `ensure_red_team_verdict` when a run reaches `spec_review`. The Temporal
   worker binds the same function to `forge.run_red_team_scan`
   (`apps/worker/scf_worker/temporal_services.py`), so a Temporal run also has
-  one `not_run` row per phase. A retried scan records no second row. A
-  `WorkflowActivities` built without a `red_team_fn` and without `allow_fakes`
-  refuses the scan instead of passing it.
-- **No adversary attacks the change yet (#283).** Running the heterogeneous,
-  sandboxed adversary (`run_red_team`) on the run's diff at the `pr` phase,
-  before the pull request, is split out of #174.
+  one `not_run` row at the `spec` phase, and one row per head commit at the
+  `pr` phase. A retried scan records no second row. A `WorkflowActivities`
+  built without a `red_team_fn` and without `allow_fakes` refuses the scan
+  instead of passing it.
+- **The adversary runs on the Temporal spine only (#283).** The V1 router and
+  the explicit trigger keep the `not_run` default; on Temporal a run with no
+  adversary configured stops for a person instead (FR-017).
+- **Two overlapping scans of one head commit can disagree (#283).** The
+  once-per-head check reads before it records, with no lock or unique index. When
+  a checks activity times out, its thread runs on beside the retry, so both can
+  run an adversary and record different verdicts (say `blocked` and
+  `survived`) for the same head commit. Each row is an honest scan; the
+  attestation reads the newest.
 
 ---
 

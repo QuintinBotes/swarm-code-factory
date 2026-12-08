@@ -64,7 +64,7 @@ def test_every_object_has_recommended_labels() -> None:
 def test_workload_is_hardened(name: str) -> None:
     """§4.2 — every workload renders the hardened securityContext + resources."""
     require_helm()
-    deploy = _named(render_docs("default"), "Deployment", name)
+    deploy = _named(render_docs("engine"), "Deployment", name)
     pod = deploy["spec"]["template"]["spec"]
     assert pod["securityContext"]["runAsNonRoot"] is True
     sc = _containers(deploy)[0]["securityContext"]
@@ -82,7 +82,7 @@ def test_workload_is_hardened(name: str) -> None:
 def test_workload_consumes_config_and_secret(name: str) -> None:
     """§4.2 — each pod reads env from the ConfigMap and the Secret via envFrom."""
     require_helm()
-    deploy = _named(render_docs("default"), "Deployment", name)
+    deploy = _named(render_docs("engine"), "Deployment", name)
     refs = {next(iter(e)) for e in _containers(deploy)[0]["envFrom"]}
     assert {"configMapRef", "secretRef"} <= refs
 
@@ -96,7 +96,7 @@ def test_secret_and_config_keys_are_disjoint() -> None:
     sec_keys = set(secret.get("stringData") or {}) | set(secret.get("data") or {})
     assert cm_keys & sec_keys == set(), f"leaked keys: {cm_keys & sec_keys}"
     boot = {
-        "SECRET_KEY",
+        "FORGE_SECRET_KEY",
         "AUTH_SECRET",
         "FORGE_VAULT_KEYS",
         "API_KEY_PEPPER",
@@ -127,11 +127,15 @@ def test_production_images_are_digest_pinned() -> None:
 
 
 def test_production_emits_no_bundled_stateful_objects() -> None:
-    """AC11 — external/managed mode renders no bundled StatefulSet/PVC."""
+    """AC11 — external/managed mode renders no bundled StatefulSet/PVC.
+
+    The one claim is the chart's own spec store (#366), not a bundled datastore.
+    """
     require_helm()
     docs = render_docs("production")
     assert _by_kind(docs, "StatefulSet") == []
-    assert _by_kind(docs, "PersistentVolumeClaim") == []
+    claims = [d["metadata"]["name"] for d in _by_kind(docs, "PersistentVolumeClaim")]
+    assert claims == ["forge-specs"]
     cm = _named(docs, "ConfigMap", "forge-env")["data"]
     assert cm["POSTGRES_HOST"] == "forge-postgres.managed.example.com"
 

@@ -11,6 +11,7 @@ import subprocess
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -143,6 +144,7 @@ class FakeGitHub:
     def __init__(self) -> None:
         self.created: list[dict[str, object]] = []
         self.lookups: list[httpx.QueryParams] = []
+        self.mints: list[str] = []
 
     def _pr(self, number: int) -> dict[str, object]:
         return {
@@ -156,6 +158,7 @@ class FakeGitHub:
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/access_tokens"):
+            self.mints.append(request.url.path)
             return httpx.Response(201, json={"token": TOKEN, "expires_at": "2099-01-01T00:00:00Z"})
         if request.url.path == "/repos/acme/app/pulls" and request.method == "GET":
             self.lookups.append(request.url.params)
@@ -173,7 +176,7 @@ def _activities(
         app_id="1", installation_id="2", private_key_pem=pem, git_base_url=remotes.as_uri()
     )
     service = open_pr_service(
-        factory, credentials=lambda: credentials, transport=httpx.MockTransport(github.handler)
+        factory, credentials=lambda *_: credentials, transport=httpx.MockTransport(github.handler)
     )
     return WorkflowActivities(open_pr_fn=service)
 
@@ -233,10 +236,13 @@ async def test_the_run_records_the_pull_request_it_opened(
     with factory() as s:
         run = s.get(WorkflowRun, run_id)
         assert run is not None
-        assert run.context["pull_request"] == {
+        recorded = run.context["pull_request"]
+        assert {k: recorded[k] for k in ("number", "url")} == {
             "number": 1,
             "url": "https://github.com/acme/app/pull/1",
         }
+        # The branch and head a revision continues from (#387).
+        assert recorded["branch"] and recorded["head"]
 
 
 async def test_the_lookup_asks_for_the_run_branch_before_creating(
@@ -288,6 +294,102 @@ async def test_without_github_app_credentials_the_activity_refuses(
     assert caught.value.non_retryable is True
 
 
+@pytest.fixture
+def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
+
+    monkeypatch.setenv("FORGE_ENVIRONMENT", "production")
+    # Production refuses in-memory stores at load (#366); these tests only read the environment.
+    for name in DURABLE_STORE_BACKENDS:
+        monkeypatch.setenv(f"FORGE_{name.upper()}", "db")
+    monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def vault(monkeypatch: pytest.MonkeyPatch) -> Any:
+    from scf_api.auth.crypto import FernetCipher
+    from scf_api.auth.vault import SecretVault
+    from scf_worker import finalizer
+
+    vault = SecretVault(cipher=FernetCipher(b"o" * 32))
+    monkeypatch.setattr(finalizer, "_workspace_vault", lambda: vault)
+    return vault
+
+
+async def test_in_production_delivery_uses_only_the_workspaces_own_credentials(
+    factory: sessionmaker[Session],
+    remotes: Path,
+    pem: str,
+    production: None,
+    vault: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#186 criteria 1 and 2: the delivery step resolves the run's workspace's vault
+    credentials, never a process-wide lookup, and audits the token it issues."""
+    from scf_contracts.enums import APIKeyKind
+    from scf_db.models import AuditLog
+    from scf_integrations.github_auth import WORKSPACE_SECRET_NAME
+
+    def refuse(cls: type, env: Any = None) -> None:
+        raise AssertionError("a process-wide credential lookup outside development")
+
+    monkeypatch.setattr(GitHubAppCredentials, "from_env", classmethod(refuse))
+    payload = {"app_id": "7", "installation_id": "4242", "private_key_pem": pem}
+    vault.put_secret(
+        workspace_id=WS,
+        name=WORKSPACE_SECRET_NAME,
+        secret=json.dumps(payload),
+        kind=APIKeyKind.INTEGRATION_TOKEN,
+    )
+    run_id = _seed(factory)
+    github, pushed = FakeGitHub(), []
+    service = open_pr_service(
+        factory, transport=httpx.MockTransport(github.handler), push=lambda *a: pushed.append(a)
+    )
+
+    result = await ActivityEnvironment().run(
+        WorkflowActivities(open_pr_fn=service).open_pr_with_spec_traceability, _input(run_id)
+    )
+
+    assert result.pr_number == 1
+    assert github.mints == ["/app/installations/4242/access_tokens"]
+    assert [token for *_, token in pushed] == [TOKEN]
+    with factory() as s:
+        [issued] = s.query(AuditLog).filter(AuditLog.action == "github.token_issued")
+        assert issued.workspace_id == WS and issued.details["run_id"] == str(run_id)
+
+
+async def test_in_production_a_workspace_without_credentials_refuses_despite_the_env(
+    factory: sessionmaker[Session],
+    remotes: Path,
+    pem: str,
+    production: None,
+    vault: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#186 criterion 3: the FORGE_GITHUB_* variables are not a fallback outside development."""
+    key = tmp_path / "app.pem"
+    key.write_text(pem)
+    monkeypatch.setenv("FORGE_GITHUB_APP_ID", "1")
+    monkeypatch.setenv("FORGE_GITHUB_INSTALLATION_ID", "2")
+    monkeypatch.setenv("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", str(key))
+    run_id = _seed(factory)
+    github = FakeGitHub()
+    service = open_pr_service(factory, transport=httpx.MockTransport(github.handler))
+
+    with pytest.raises(ApplicationError) as caught:
+        await ActivityEnvironment().run(
+            WorkflowActivities(open_pr_fn=service).open_pr_with_spec_traceability, _input(run_id)
+        )
+
+    assert caught.value.type == "GitHubAppNotConfigured"
+    assert github.mints == [] and github.created == []
+
+
 async def test_a_run_outside_the_workspace_is_refused(
     factory: sessionmaker[Session], remotes: Path, pem: str
 ) -> None:
@@ -337,8 +439,93 @@ async def test_the_pull_request_names_its_signed_attestation(
     ] == [(f"{REPO}@refs/heads/{BRANCH}", HEAD)]
     verification = statement.predicate["verification"]
     assert verification["checks_verdict"] == "passed"
-    assert verification["checks"] == [{"id": "tests", "outcome": "passed"}]
+    [check] = verification["checks"]
+    assert (check["id"], check["outcome"], check["source"], check["commit"]) == (
+        "tests",
+        "passed",
+        "gate",
+        HEAD,
+    )
     assert verification["reviewer"] == {"verdict": "approve", "model": "gpt-6-astra"}
-    # Stages that did not run are named, never omitted and never a pass.
-    assert verification["ci"] == "not_run"
+    # Signed before CI is read (#394): CI is pending, never not_run.
+    assert (verification["phase"], verification["ci"]) == ("pr", "pending")
     assert verification["red_team"] == {"verdict": "not_run", "model": None}
+
+
+async def test_a_run_from_an_issue_titles_its_pull_request_with_the_issue_key(
+    factory: sessionmaker[Session], remotes: Path, pem: str
+) -> None:
+    """#379 AC5: Jira and Linear link a pull request whose title names the issue key."""
+    run_id = _seed(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        tracker = {"provider": "jira", "external_key": "ENG-7", "external_id": "10001"}
+        run.context = {**run.context, "trigger": {"source": "issue", "tracker": tracker}}
+        s.commit()
+    github = FakeGitHub()
+
+    await ActivityEnvironment().run(
+        _activities(factory, remotes, pem, github).open_pr_with_spec_traceability, _input(run_id)
+    )
+
+    assert str(github.created[0]["title"]).startswith("ENG-7: Add a health endpoint")
+
+
+async def test_a_provider_with_no_code_host_fails_closed_and_names_it(
+    factory: sessionmaker[Session], remotes: Path, vault: Any
+) -> None:
+    """#375 criterion 2: the connection's provider picks the code host; none refuses."""
+    from scf_contracts.enums import APIKeyKind
+    from scf_db.models.enums import RepoProvider
+
+    vault.put_secret(
+        workspace_id=WS, name="bitbucket-token", secret="t", kind=APIKeyKind.INTEGRATION_TOKEN
+    )
+    run_id = _seed(factory)
+    with factory() as s:
+        connection = s.query(RepositoryConnection).one()
+        connection.provider = RepoProvider.BITBUCKET
+        s.commit()
+    github = FakeGitHub()
+    service = open_pr_service(factory, transport=httpx.MockTransport(github.handler))
+
+    with pytest.raises(ApplicationError) as caught:
+        await ActivityEnvironment().run(
+            WorkflowActivities(open_pr_fn=service).open_pr_with_spec_traceability, _input(run_id)
+        )
+
+    assert caught.value.type == "CodeHostUnsupported" and caught.value.non_retryable
+    assert "'bitbucket'" in str(caught.value)
+    assert github.mints == [] and github.created == []
+
+
+@pytest.mark.parametrize(
+    ("e2e", "says"),
+    [
+        ("not_required", "End-to-end check: `not_required`."),
+        ("none_declared", "End-to-end check: `none_declared`."),
+        ("ran", "End-to-end check: `e2e` ran on this commit and passed."),
+    ],
+)
+async def test_the_pull_request_says_whether_the_end_to_end_check_ran(
+    factory: sessionmaker[Session], remotes: Path, pem: str, e2e: str, says: str
+) -> None:
+    """#404 criterion 3: the body names a skipped end-to-end check, never as a pass."""
+    run_id = _seed(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        earlier = {"attempt": 0, "head_commit": HEAD, "checks": [], "e2e": "ran"}
+        last = {"attempt": 1, "head_commit": HEAD, "checks": [], "e2e": e2e}
+        run.context = {**run.context, "checks": [last, earlier]}
+        s.commit()
+    github = FakeGitHub()
+
+    await ActivityEnvironment().run(
+        _activities(factory, remotes, pem, github).open_pr_with_spec_traceability, _input(run_id)
+    )
+
+    body = str(github.created[0]["body"])
+    assert says in body
+    assert ("no journey run verified user-facing behaviour" in body) is (e2e != "ran")

@@ -30,17 +30,28 @@ from typing import Annotated
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import Cookie, Depends, Header, HTTPException, status
+from sqlalchemy.orm import Session
 
-from scf_api.auth.apikeys import APPROVALS_DECIDE, APIKeyBackend, APIKeyInfo, APIKeyStore
+from scf_api.auth.apikeys import (
+    AGENT_SURFACE,
+    APPROVALS_DECIDE,
+    RUNS_EXECUTE,
+    APIKeyBackend,
+    APIKeyInfo,
+    APIKeyStore,
+)
 from scf_api.auth.crypto import EnvelopeCipher, default_cipher
 from scf_api.auth.keyring import KeyRing
 from scf_api.auth.models import OAuthChallenge, OAuthResult
 from scf_api.auth.oauth import OAuthClient, UnsupportedOAuthProviderError
 from scf_api.auth.providers import get_default_provider, resolve_secret
-from scf_api.auth.rbac import Permission, PermissionDeniedError, ensure
+from scf_api.auth.rbac import Permission, PermissionDeniedError, can, ensure
+from scf_api.auth.run_token import RUN_TOKEN_PREFIX
 from scf_api.auth.vault import SecretStore, SecretVault
+from scf_api.db import get_db
 from scf_api.deps import SESSION_COOKIE, Principal, request_method
 from scf_api.observability.redaction import redact_text
+from scf_api.services.approval_service import owner_role
 from scf_api.services.auth_audit import AuthAuditEmitter
 from scf_auth.errors import AuthenticationError as SdkAuthenticationError
 from scf_auth.rbac import has_at_least
@@ -285,6 +296,8 @@ class AuthService:
         """
         from scf_api.auth.rbac import permissions_for
 
+        if token.startswith(RUN_TOKEN_PREFIX):  # only its own run's record accepts it (#256)
+            raise AuthenticationError("a run token is accepted only by its own run's record")
         if looks_like_jwt(token):
             if not self._auth_secret:
                 raise AuthenticationError(
@@ -310,10 +323,14 @@ class AuthService:
             raise AuthenticationError("invalid or expired API key")
 
         # A narrowed key acts as a viewer, so every existing role check confines it to reads
-        # (and its role column is VIEWER too). shortcut: narrowing supports read(+decide)
-        # only; general subsets need scope checks at each role check.
+        # (and its role column is VIEWER too); with runs:execute it acts as an agent-runner
+        # (read + run_agent), which never decides. shortcut: narrowing supports the three
+        # fixed sets only; general subsets need scope checks at each role check.
         narrowed = record.scopes is not None
-        role = UserRole.VIEWER if narrowed else record.role
+        role = record.role
+        if narrowed:
+            runs = RUNS_EXECUTE in (record.scopes or ())
+            role = UserRole.AGENT_RUNNER if runs else UserRole.VIEWER
         # Spec L §6a: only a key bound to a person decides (as that person); agents never.
         decides = (
             record.user_id is not None
@@ -329,6 +346,7 @@ class AuthService:
             scopes=[p.value for p in sorted(permissions_for(role))],
             decides=decides,
             narrowed=narrowed,
+            agent=record.surface == AGENT_SURFACE,
             surface=record.surface or "api",
             credential_id=record.id,
             credential_expires_at=record.expires_at,
@@ -361,7 +379,6 @@ class AuthService:
         *,
         workspace_id: uuid.UUID,
         name: str,
-        role: UserRole,
         user_id: uuid.UUID | None = None,
         ttl_seconds: int | None = None,
         now: datetime | None = None,
@@ -371,17 +388,19 @@ class AuthService:
         Satisfies the spec's "automatic expiry for agent tokens": every minted
         agent token carries ``expires_at = now + FORGE_AGENT_TOKEN_TTL`` (default
         24h) so a dormant token cannot outlive its run. ``apikeys.verify`` rejects
-        it once expired.
+        it once expired. The role is always ``agent-runner``, whoever ``user_id`` is,
+        and the ``agent`` surface marks the token as an agent's (PT-01, #188).
         """
         seconds = ttl_seconds if ttl_seconds is not None else _agent_token_ttl_seconds()
         reference = now or datetime.now(UTC)
         return self.api_keys.mint(
             workspace_id=workspace_id,
             name=name,
-            role=role,
+            role=UserRole.AGENT_RUNNER,
             kind=APIKeyKind.SYSTEM,
             user_id=user_id,
             expires_at=reference + timedelta(seconds=seconds),
+            surface=AGENT_SURFACE,
         )
 
     # -- BYOK model client (HARD-02) ---------------------------------------- #
@@ -572,11 +591,14 @@ def get_authenticated_principal(
     origin: Annotated[str | None, Header()] = None,
     sec_fetch_site: Annotated[str | None, Header()] = None,
     method: Annotated[str | None, Depends(request_method)] = None,
+    session: Annotated[Session | None, Depends(get_db)] = None,
 ) -> Principal:
     """Authenticate the request via API key or session cookie; raise 401 if absent/invalid.
 
     A state change the cookie alone authenticates must come from SCF's own origin
     (403 otherwise): a browser attaches the cookie to requests other sites start.
+    A token that starts runs (``runs:execute``) works only while its owner's
+    current role grants ``run_agent`` (spec L §6b), checked here on every call.
     """
     token = _extract_token(authorization, x_api_key, session_cookie)
     if token is None:
@@ -592,13 +614,43 @@ def get_authenticated_principal(
             detail="a session cookie may change something only from SCF's own origin",
         )
     try:
-        return service.authenticate(token)
+        principal = service.authenticate(token)
     except AuthenticationError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid or expired API key",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+    try:
+        ensure_run_token_owner(principal, session)
+    except AuthenticationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    return principal
+
+
+def ensure_run_token_owner(principal: Principal, session: Session | None) -> None:
+    """Refuse a token that runs agents for a person whose role no longer grants ``run_agent``.
+
+    A run-start token (spec L §6b), and an agent's token bound to a person, which would
+    otherwise act as an agent-runner whatever its owner's role (#188, #256). Checked on
+    every HTTP call and every socket, so demoting, deactivating or removing the owner
+    stops the token at once. Any other principal passes, an unbound agent's token too.
+    """
+    # An unbound key's principal carries the key's own id as its user_id.
+    bound_agent = principal.agent and principal.user_id != principal.credential_id
+    if not (bound_agent or (principal.narrowed and principal.role is UserRole.AGENT_RUNNER)):
+        return
+    current = None
+    if session is not None:
+        # Its own session: the caller's stays open for a whole event stream or socket.
+        with Session(session.get_bind()) as lookup:
+            current = owner_role(lookup, principal)
+    if current is None or not can(current, Permission.RUN_AGENT):
+        raise AuthenticationError("this token's owner may no longer start runs")
 
 
 AuthedPrincipal = Annotated[Principal, Depends(get_authenticated_principal)]
@@ -653,6 +705,7 @@ __all__ = [
     "AuthServiceDep",
     "AuthedPrincipal",
     "AuthenticationError",
+    "ensure_run_token_owner",
     "get_auth_service",
     "get_authenticated_principal",
     "is_own_origin",

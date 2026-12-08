@@ -21,10 +21,11 @@ spec:
     metadata:
       labels:
         {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "worker") | nindent 8 }}
-      {{- with .Values.worker.podAnnotations }}
       annotations:
+        {{- include "swarm-code-factory.envChecksums" . | nindent 8 }}
+        {{- with .Values.worker.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}
     spec:
       serviceAccountName: {{ include "swarm-code-factory.serviceAccountName" . }}
       {{- include "swarm-code-factory.imagePullSecrets" . | nindent 6 }}
@@ -63,6 +64,7 @@ spec:
           command: ["celery", "-A", "scf_worker", "worker", "--loglevel=info", "-Q", {{ .Values.worker.queues | quote }}]
           envFrom:
             {{- include "swarm-code-factory.envFrom" . | nindent 12 }}
+          {{- include "swarm-code-factory.podEnv" (dict "ctx" . "engine" true) | nindent 10 }}
           # No HTTP port -> broker-ping liveness (mirrors F14). No readiness probe
           # (the worker is not behind a Service).
           livenessProbe:
@@ -81,6 +83,9 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "swarm-code-factory.dbCaVolumeMount" . | nindent 12 }}
+            - name: specs
+              mountPath: /srv/forge/specs
             - name: worktrees
               mountPath: /srv/forge/worktrees
             - name: github-app-key
@@ -89,6 +94,10 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "swarm-code-factory.dbCaVolume" . | nindent 8 }}
+        - name: specs
+          persistentVolumeClaim:
+            claimName: {{ include "swarm-code-factory.specsClaimName" . }}
         - name: worktrees
           emptyDir: {}
         - name: github-app-key

@@ -7,15 +7,23 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
+from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 
 import scf_worker.temporal_main as tm
 from scf_api.services.approval_repository_db import SqlAlchemyApprovalRepository
 from scf_approval.models import GateStatus, GateType
+from scf_contracts import GateRequirements, RiskClass
 from scf_db.base import Base
-from scf_db.models import Project, Task, WorkflowRun, Workspace
+from scf_db.models import (
+    Project,
+    RiskClassification,
+    RiskGateObservation,
+    Task,
+    WorkflowRun,
+    Workspace,
+)
 from scf_worker.approval_activity import make_create_approval_fn
 from scf_workflow.temporal.activities import WorkflowActivities
 from scf_workflow.temporal.payloads import ApprovalInput
@@ -85,6 +93,82 @@ async def test_create_approval_opens_one_workflow_run_request_while_pending(
 
     # Idempotency is per gate: the plan gate is its own request.
     assert await create(_input(task_id, run_id, "plan")) != first
+
+
+async def test_a_pr_request_needs_the_approvals_its_changes_class_enforces(
+    factory: sessionmaker[Session],
+) -> None:
+    """#194 criterion 9: the worker's approval gate reads the run's classification."""
+    task_id, run_id = _seed_run(factory)
+    requirements = GateRequirements(
+        risk_class=RiskClass.HIGH, approvals=2, deploy_mode="gated", red_team=False, self_eval=True
+    )
+    with factory() as s:
+        s.add(
+            RiskClassification(
+                workspace_id=WS,
+                commit_sha="c" * 40,
+                workflow_run_id=run_id,
+                derived_class=RiskClass.HIGH,
+                final_class=RiskClass.HIGH,
+                enforcement_mode="enforcing",
+                class_requirements={"high": requirements.model_dump(mode="json")},
+            )
+        )
+        s.commit()
+
+    await make_create_approval_fn(factory)(_input(task_id, run_id, "pr"))
+
+    [request] = await SqlAlchemyApprovalRepository(factory).list(workspace_id=WS)
+    assert (request.gate_type, request.required_approvals) == (GateType.PR, 2)
+    with factory() as s:
+        [seen] = s.scalars(select(RiskGateObservation)).all()
+    assert (seen.gate_name, seen.actual_decision, seen.risk_decision) == ("approval", "1", "2")
+
+
+async def test_the_spec_request_names_the_drafted_scenarios_by_id_and_title(
+    factory: sessionmaker[Session],
+) -> None:
+    """#288 criterion 1: ids and titles only; a withdrawn one is not named, and only
+    the spec gate names them."""
+    from scf_api.schemas.held_out import HeldOutScenarioCreate
+    from scf_api.services.held_out import store_agent_draft
+
+    task_id, run_id = _seed_run(factory)
+    body = HeldOutScenarioCreate.model_validate(
+        {
+            "title": "Refunds settle",
+            "files": [{"path": "t.py", "content": "SECRET"}],
+            "command": "x",
+        }
+    )
+    with factory() as s:
+        withdrawn, drafted = (
+            store_agent_draft(
+                s,
+                workspace_id=WS,
+                task_id=task_id,
+                body=body,
+                drafted_by="agent:verifier/gpt-6-astra",
+                agent_run_id=uuid.uuid4(),
+                workflow_run_id=run_id,
+            )
+            for _ in range(2)
+        )
+        withdrawn.state = "withdrawn"
+        s.commit()
+    create = make_create_approval_fn(factory)
+
+    await create(_input(task_id, run_id))
+    await create(_input(task_id, run_id, "plan"))
+
+    requests = await SqlAlchemyApprovalRepository(factory).list(workspace_id=WS)
+    by_gate = {r.gate_type: r.gate_payload for r in requests}
+    assert by_gate[GateType.SPEC]["held_out_scenarios"] == [
+        {"id": str(drafted.id), "title": "Refunds settle"}
+    ]
+    assert "SECRET" not in str(by_gate[GateType.SPEC])
+    assert "held_out_scenarios" not in by_gate[GateType.PLAN]
 
 
 async def test_the_worker_wires_create_approval_without_fakes(

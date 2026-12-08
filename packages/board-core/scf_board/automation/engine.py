@@ -132,10 +132,10 @@ class AutomationEngine:
         if not results:
             return AutomationExecutionStatus.NO_OP
         statuses = {r.status for r in results}
-        if statuses <= {"no_op"}:
+        if statuses <= {"no_op", "held"}:  # a held action has not run (#191)
             return AutomationExecutionStatus.NO_OP
         has_error = any(s in ("error", "forbidden") for s in statuses)
-        has_ok = any(s == "ok" for s in statuses)
+        has_ok = any(s in ("ok", "queued") for s in statuses)  # queued: accepted (#195)
         if has_error and has_ok:
             return AutomationExecutionStatus.PARTIAL_FAILURE
         if has_error and not has_ok:

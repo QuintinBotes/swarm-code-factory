@@ -17,16 +17,21 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.deps import Principal
 from scf_api.observability.audit import AuditCategory, AuditLog
+from scf_contracts import RiskRules
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
 )
 from scf_contracts.dtos import DeployRules
 from scf_contracts.enums import UserRole
+from scf_db.base import in_workspace
+from scf_db.models import AgentRun, Project, Team, User, WorkflowRun
 from scf_db.models.deployment import Deployment, Environment, EnvironmentPipeline
+from scf_db.risk_repository import DbRiskReader
 from scf_deploy.engine import DeploymentStateMachine
 from scf_deploy.errors import (
     DeploymentConflictError,
+    DeploymentNotFoundError,
     EnvironmentNotFoundError,
     InvalidTransitionError,
     PipelineNotFoundError,
@@ -37,10 +42,12 @@ from scf_deploy.errors import (
 from scf_deploy.freeze import Clock, SystemClock
 from scf_deploy.gate import (
     CIReader,
+    CommitResolver,
     DeploymentGateEvaluator,
     PolicyReader,
     SecurityReader,
     ValidationReader,
+    resolve_commit,
 )
 from scf_deploy.health import HealthChecker, NullHealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
@@ -71,6 +78,9 @@ class _DefaultPolicyReader:
     def deploy_rules(self, repo_id: str) -> DeployRules:
         return DeployRules()
 
+    def risk_rules(self, repo_id: str) -> RiskRules | None:
+        return None
+
 
 class _DefaultCIReader:
     def get_combined_status(self, repo_id: str, commit_sha: str) -> str | None:
@@ -95,6 +105,7 @@ class DeploymentService:
         ci_reader: CIReader | None = None,
         validation_reader: ValidationReader | None = None,
         security_reader: SecurityReader | None = None,
+        commit_resolver: CommitResolver | None = None,
         provider_resolver: Callable[[dict], DeployProvider] | None = None,
         health_resolver: Callable[[dict], HealthChecker] | None = None,
         clock: Clock | None = None,
@@ -105,6 +116,7 @@ class DeploymentService:
         self._ci = ci_reader or _DefaultCIReader()
         self._validation = validation_reader
         self._security = security_reader
+        self._commits = commit_resolver
         self._provider_resolver = provider_resolver or _default_provider_resolver
         self._health_resolver = health_resolver or _default_health_resolver
         self._clock = clock or SystemClock()
@@ -128,6 +140,7 @@ class DeploymentService:
             validation=self._validation,
             security=self._security,
             clock=self._clock,
+            risk=DbRiskReader(session),
         )
 
     @staticmethod
@@ -185,6 +198,16 @@ class DeploymentService:
         resolved = resolve_environments(spec, rules, requested_restricted=requested_restricted)
 
         with self._sf() as session:
+            project = session.get(Project, project_id)
+            if project is None or project.workspace_id != ws:
+                raise PipelineNotFoundError(str(project_id))
+            for env in environments:
+                approvers = [(User, i) for i in env.gate_config.approver_user_ids] + [
+                    (Team, i) for i in env.gate_config.approver_team_ids
+                ]
+                for model, ident in approvers:
+                    if in_workspace(session, model, ident, ws) is None:
+                        raise PipelineNotFoundError(f"approver {ident} not found")
             repo = self._repo(session, ws)
             existing = repo.get_pipeline_for_project(project_id)
             if existing is None:
@@ -283,6 +306,12 @@ class DeploymentService:
         initiated_by: str,
     ) -> DeploymentDTO:
         with self._sf() as session:
+            for model, run_id in (
+                (AgentRun, request.agent_run_id),
+                (WorkflowRun, request.workflow_run_id),
+            ):
+                if run_id is not None and in_workspace(session, model, run_id, ws) is None:
+                    raise DeploymentNotFoundError(f"no run {run_id}")
             repo = self._repo(session, ws)
             pipeline = repo.get_pipeline_for_project(project_id)
             if pipeline is None:
@@ -299,6 +328,9 @@ class DeploymentService:
                     f"an active deployment already exists for {env.name!r}"
                 )
             pred = repo.predecessor(env)
+            commit_sha = resolve_commit(
+                pipeline.repo_id, request.commit_sha, commits=self._commits, policy=self._policy
+            )
             try:
                 dep = repo.create_deployment(
                     project_id=project_id,
@@ -306,7 +338,7 @@ class DeploymentService:
                     environment_id=env.id,
                     environment_name=env.name,
                     repo_id=pipeline.repo_id,
-                    commit_sha=request.commit_sha,
+                    commit_sha=commit_sha,
                     artifact_ref=request.artifact_ref,
                     from_environment_name=pred.name if pred else None,
                     kind=request.kind,
@@ -448,6 +480,8 @@ class DeploymentService:
                 validation=self._validation,
                 security=self._security,
                 clock=self._clock,
+                # A preview decides nothing, so it shows the risk without recording it.
+                risk=DbRiskReader(session, record=False),
             )
             return evaluator.evaluate(deployment_id, persist=False)
 
@@ -618,6 +652,9 @@ class DeploymentService:
                 environment_name=dep.environment_name,
                 repo_id=dep.repo_id,
                 commit_sha=dep.commit_sha,
+                # The same change: its gate reads the same risk class (#194).
+                workflow_run_id=dep.workflow_run_id,
+                agent_run_id=dep.agent_run_id,
                 artifact_ref=dep.artifact_ref,
                 from_environment_name=dep.from_environment_name,
                 kind=DeploymentKind.PROMOTION,

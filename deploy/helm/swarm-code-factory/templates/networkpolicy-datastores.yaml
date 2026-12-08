@@ -15,7 +15,7 @@ spec:
   ingress: []
 {{- if or .Values.postgresql.enabled .Values.redis.enabled .Values.minio.enabled }}
 ---
-# Bundled data tier: ingress only from api / worker pods (mirrors the compose
+# Bundled data tier: ingress only from api / worker / beat pods (mirrors the compose
 # `data` internal network — db is never on the edge).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -43,6 +43,6 @@ spec:
                 values: [{{ .Release.Name }}]
               - key: app.kubernetes.io/component
                 operator: In
-                values: [api, worker]
+                values: [api, worker, beat{{ if .Values.temporal.enabled }}, temporal-worker{{ end }}]
 {{- end }}
 {{- end }}
