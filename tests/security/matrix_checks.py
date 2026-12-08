@@ -9,8 +9,10 @@ no DB, no external creds (live-db rows live in ``test_enforcement_matrix.py``).
 
 from __future__ import annotations
 
+import sys
 import uuid
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -820,6 +822,22 @@ def check_cors_lockdown() -> None:
     acac = resp.headers.get("access-control-allow-credentials")
     assert acao != "https://evil.example"
     assert not (acao == "*" and acac == "true")
+
+
+# --------------------------------------------------------------------------- #
+# Sandbox containment (PT-02)                                                  #
+# --------------------------------------------------------------------------- #
+
+#: The escape suite's declarations (#185), imported so the row and the suite cannot drift.
+SANDBOX_SUITE = Path(__file__).resolve().parents[2] / "packages/agent-runtime/tests/sandbox"
+
+
+def check_sandbox_containment() -> None:
+    if str(SANDBOX_SUITE) not in sys.path:
+        sys.path.insert(0, str(SANDBOX_SUITE))
+    from _containment import check_hardening
+
+    check_hardening()
 
 
 #: check-name -> callable; consumed by test_enforcement_matrix.py.
