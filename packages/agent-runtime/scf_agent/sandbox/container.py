@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import posixpath
 import re
 import shlex
 import time
@@ -38,6 +39,8 @@ SANDBOX_LABEL = "forge.sandbox"
 _KILL_GRACE_SECONDS = 10
 #: Volume subpath mounts arrived in Docker Engine 26.1 (API 1.45).
 _MIN_API_VERSION = (1, 45)
+#: The most of one stream kept for the artifact store; past it the output is dropped.
+_MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 
 
 def _load_docker() -> Any:
@@ -60,6 +63,11 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         raise SandboxStartupError(
             "refusing to mount the whole worktree volume: the sandbox needs the run's "
             "checkout under FORGE_SANDBOX_WORKTREE_ROOT"
+        )
+    subpath = spec.worktree_subpath
+    if {"", ".", ".."} & set(subpath.split("/")):  # absolute, the volume root, or out of it
+        raise SandboxStartupError(
+            f"refusing worktree subpath {subpath!r}: it must name one directory inside the volume"
         )
     docker = _load_docker()
     # The docker SDK Mount does not yet expose ``subpath`` (Engine >= 26.1's
@@ -155,6 +163,9 @@ class ContainerSandboxSession:
         timeout_s: int,
         env: Mapping[str, str] | None = None,
     ) -> CommandOutput:
+        normalized = posixpath.normpath(cwd)
+        if normalized != self.workspace_dir and not normalized.startswith(f"{self.workspace_dir}/"):
+            raise SandboxExecError(f"working directory {cwd!r} is outside {self.workspace_dir}")
         # The worker, a different uid, edits, commits and removes what a command writes.
         quoted = shlex.quote(f"umask 0000; {command}")
         wrapped = f"timeout --kill-after={_KILL_GRACE_SECONDS}s {timeout_s}s sh -lc {quoted}"
@@ -215,14 +226,21 @@ class ContainerSandboxSession:
             user=f"{self._spec.run_as_uid}:{self._spec.run_as_gid}",
         )
         exec_id = created["Id"] if isinstance(created, dict) else created
-        out = api.exec_start(exec_id, demux=True)
-        stdout_b, stderr_b = out if isinstance(out, tuple) else (out, b"")
+        # Stream and keep only what can be returned or offloaded, so a command's
+        # output cannot grow the worker's memory; the rest is read and dropped.
+        keep = _MAX_ARTIFACT_BYTES if self._artifact_store else self._output_cap_bytes + 1
+        stdout_b, stderr_b = bytearray(), bytearray()
+        for out_chunk, err_chunk in api.exec_start(exec_id, stream=True, demux=True):
+            if out_chunk and len(stdout_b) < keep:
+                stdout_b += out_chunk[: keep - len(stdout_b)]
+            if err_chunk and len(stderr_b) < keep:
+                stderr_b += err_chunk[: keep - len(stderr_b)]
         inspected = api.exec_inspect(exec_id)
         exit_code = inspected.get("ExitCode")
         return {
             "exit_code": 0 if exit_code is None else int(exit_code),
-            "stdout": stdout_b or b"",
-            "stderr": stderr_b or b"",
+            "stdout": bytes(stdout_b),
+            "stderr": bytes(stderr_b),
             "timed_out": False,
         }
 

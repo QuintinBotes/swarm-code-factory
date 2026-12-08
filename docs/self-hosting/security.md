@@ -498,6 +498,9 @@ adds two **kernel-boundary** tiers behind the same `SandboxProvider` seam:
 | `gvisor` | `runsc` | `userspace_kernel` | gVisor application kernel services the guest's syscalls in userspace |
 | `microvm` | `kata-fc` | `microvm` | Firecracker microVM with its **own guest kernel** (Kata Containers) |
 
+What each tier contains, per PT-02 and PT-03 attempt class and as proven by the
+escape suite, is published in [Sandbox isolation levels](../security/isolation-levels.md).
+
 - **Monotonic isolation lattice.** `worktree < container < gvisor < microvm`.
   `FORGE_SANDBOX_KIND` is the workspace **minimum**; a repo's
   `.forge/policy.yaml` `sandbox.isolation` may *strengthen* it but never weaken
