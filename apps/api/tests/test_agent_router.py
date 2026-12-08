@@ -234,6 +234,32 @@ def test_connected_repository_is_named_server_side(
     assert "repo_path" not in enqueued[0].context
 
 
+def test_run_branches_from_the_connections_default_branch(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    """#515: a repository whose default branch is not ``main`` is branched from it."""
+    from scf_db.models import RepositoryConnection
+
+    agent_session.add(
+        RepositoryConnection(
+            workspace_id=TEST_WORKSPACE_ID,
+            repo_id="acme/develop-only",
+            name="acme/develop-only",
+            default_branch="develop",
+        )
+    )
+    agent_session.commit()
+    for target, expected in (
+        ({"repo": "acme/develop-only"}, "develop"),
+        ({"repo": "acme/develop-only", "base_branch": "release"}, "release"),
+    ):
+        resp = client.post("/agent/runs", json={"objective": "x", "repo_targets": [target]})
+        assert resp.status_code == 202, resp.text
+        assert enqueued[-1].repo_targets[0].base_branch == expected
+        row = agent_session.get(AgentRun, uuid.UUID(resp.json()["run_id"]))
+        assert row.inputs["repo_targets"][0]["base_branch"] == expected
+
+
 _CRITERIA = [
     {"id": "AC-1", "text": "slugify lowercases its input"},
     {"id": "AC-2", "text": "slugify joins words with hyphens"},
