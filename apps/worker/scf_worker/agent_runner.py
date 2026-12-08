@@ -782,6 +782,12 @@ def execute_run(
                         has_changes=True,
                     )
                 ]
+            # When the change's first commit was authored: the start of its lead time (#227).
+            authored = _git(
+                workspace.path, "log", "--reverse", "--format=%aI", f"{workspace.base_commit}..HEAD"
+            ).stdout.split()
+            if authored:
+                result.artifacts["first_commit_at"] = authored[0]
             if workspace.sandbox_kind is not None:  # recorded on the run's row (#184)
                 result.artifacts["sandbox_kind"] = workspace.sandbox_kind.value
     if persist_recording:

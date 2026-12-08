@@ -45,6 +45,9 @@ RUN_RECONCILE_TASK = "agent.reconcile_launched_runs"
 # #395: post each workspace's daily Slack digest once its local time has passed
 # (default every 5m; the once-a-day key lives in the database, not the beat).
 SLACK_DIGEST_TASK = "slack.post_daily_digests"
+# #380: re-enqueue stuck tracker deliveries; poll boards whose webhooks go quiet.
+PM_REPROCESS_TASK = "forge.pm.reprocess_stuck_deliveries"
+PM_POLL_TASK = "forge.pm.poll_connections"
 # #514: fail inline runs left open past a staleness timeout (every 5m).
 STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 # #195: resume every automatic integration queue with an active entry (default 5m).
@@ -108,6 +111,16 @@ def run_reconcile_seconds() -> float:
 def slack_digest_seconds() -> float:
     """Beat cadence for the #395 daily-digest check (default 5m)."""
     return float(os.environ.get("FORGE_SLACK_DIGEST_INTERVAL_SECONDS", "300"))
+
+
+def pm_reprocess_seconds() -> float:
+    """Beat cadence for the stuck tracker delivery sweep (default 5m)."""
+    return float(os.environ.get("FORGE_PM_REPROCESS_INTERVAL_SECONDS", "300"))
+
+
+def pm_poll_seconds() -> float:
+    """Beat cadence for the tracker board poll (default 15m)."""
+    return float(os.environ.get("FORGE_PM_POLL_INTERVAL_SECONDS", "900"))
 
 
 def configure_beat(app: object) -> dict[str, object]:
@@ -183,6 +196,14 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": SLACK_DIGEST_TASK,
             "schedule": slack_digest_seconds(),
         },
+        "pm-reprocess-stuck-deliveries": {
+            "task": PM_REPROCESS_TASK,
+            "schedule": pm_reprocess_seconds(),
+        },
+        "pm-poll-connections": {
+            "task": PM_POLL_TASK,
+            "schedule": pm_poll_seconds(),
+        },
         "agent-sweep-stale-inline-runs": {
             "task": STALE_INLINE_SWEEP_TASK,
             "schedule": 300.0,
@@ -212,6 +233,8 @@ __all__ = [
     "MARKETPLACE_SYNC_TASK",
     "MCP_REFRESH_TASK",
     "OBS_FRESHNESS_TASK",
+    "PM_POLL_TASK",
+    "PM_REPROCESS_TASK",
     "RUN_RECONCILE_TASK",
     "SANDBOX_REAP_TASK",
     "SLACK_DIGEST_TASK",
@@ -227,6 +250,8 @@ __all__ = [
     "marketplace_sync_seconds",
     "mcp_index_poll_seconds",
     "obs_freshness_seconds",
+    "pm_poll_seconds",
+    "pm_reprocess_seconds",
     "reap_interval_seconds",
     "run_reconcile_seconds",
     "slack_digest_seconds",

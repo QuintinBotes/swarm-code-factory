@@ -7,6 +7,7 @@ feedback of spec J. Every write is keyed so a redelivery writes nothing new:
   time. A later outcome replaces an earlier close; a landing is never replaced.
   A landing keeps its merge commit's full hash: the deploy gate finds the change's
   risk class by it (#335).
+  A landing also keeps when the run's first commit was authored (#227).
   ``reopened`` removes a close it follows: the pull request is open again.
 * A landed pull request whose body carries GitHub's revert reference
   (``Reverts owner/repo#N``) marks change ``N`` of the same repository reverted.
@@ -90,7 +91,8 @@ def record_change_event(
             outcome = CHANGE_LANDED if merged else CHANGE_CLOSED
             sha = pull_request.get("merge_commit_sha") if merged else None
             merge_sha = sha if isinstance(sha, str) and _SHA_RE.fullmatch(sha) else None
-            _record_outcome(session, run, repo_full_name, number, outcome, at, merge_sha)
+            first = _first_commit(run) if merged else None
+            _record_outcome(session, run, repo_full_name, number, outcome, at, merge_sha, first)
     elif run is None:
         return
     elif event_type == "pull_request" and action == "reopened":
@@ -132,6 +134,7 @@ def _record_outcome(
     outcome: str,
     at: datetime,
     merge_sha: str | None,
+    first_commit_at: datetime | None,
 ) -> None:
     existing = session.scalar(select(ChangeOutcome).where(ChangeOutcome.agent_run_id == run.id))
     if existing is None:
@@ -144,11 +147,26 @@ def _record_outcome(
                 outcome=outcome,
                 outcome_at=at,
                 merge_commit_sha=merge_sha,
+                first_commit_at=first_commit_at,
             )
         )
     elif existing.outcome == CHANGE_CLOSED and at > _utc(existing.outcome_at):
         existing.outcome, existing.outcome_at = outcome, at
         existing.merge_commit_sha = merge_sha
+        existing.first_commit_at = first_commit_at
+
+
+def _first_commit(run: AgentRun) -> datetime | None:
+    """When ``run``'s first commit was authored, as its worker recorded it (#227).
+
+    Read from the run, never from GitHub: ``None`` when the run did not record it.
+    """
+    artifacts = (run.output or {}).get("artifacts")
+    raw = artifacts.get("first_commit_at") if isinstance(artifacts, dict) else None
+    try:
+        return _utc(datetime.fromisoformat(raw)).astimezone(UTC) if isinstance(raw, str) else None
+    except ValueError:
+        return None
 
 
 def _record_intervention(

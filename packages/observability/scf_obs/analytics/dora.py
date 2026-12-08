@@ -1,13 +1,10 @@
 """DORA metrics: deploy frequency, lead time, change-failure rate, MTTR.
 
-Computed from the F31 ``deployment`` FSM-run table — no new columns, purely an
-aggregation over the existing deployment-gates seam (``scf_db.models.deployment``).
-
-Conformance note: "lead time for changes" is properly commit-to-production; this
-foundation's ``deployment`` row carries no commit-authored/merged timestamp
-(only ``commit_sha``), so ``lead_time_seconds`` uses ``requested_at ->
-finished_at`` (the promotion's own request-to-live duration) as the measurable
-proxy — documented here rather than silently approximated.
+Deploy frequency, change-failure rate and MTTR aggregate the F31 ``deployment``
+FSM-run table (``scf_db.models.deployment``). Lead time for changes is the mean
+commit-to-production time of the changes that landed in the window
+(:mod:`scf_obs.analytics.lead_time`, #227). A promotion's own request-to-live time is
+reported apart, as ``promotion_seconds``.
 """
 
 from __future__ import annotations
@@ -18,6 +15,8 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import UUID
 
 from pydantic import BaseModel
+
+from scf_obs.analytics.lead_time import ChangeTimeline, SqlLeadTimeReader, compute_lead_time
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -63,7 +62,10 @@ class DoraMetrics(BaseModel):
     deployment_count: int = 0
     successful_count: int = 0
     deploy_frequency_per_day: float = 0.0
+    #: Mean first commit to deployment finished over the measured changes.
     lead_time_seconds: float | None = None
+    #: Mean request to finish of the successful promotions.
+    promotion_seconds: float | None = None
     change_failure_rate: float | None = None
     mttr_seconds: float | None = None
 
@@ -99,9 +101,12 @@ def _deploy_mttr(deployments: Sequence[DeploymentLike]) -> float | None:
 
 
 def compute_dora_metrics(
-    deployments: Iterable[DeploymentLike], *, window_days: float
+    deployments: Iterable[DeploymentLike],
+    *,
+    window_days: float,
+    changes: Iterable[ChangeTimeline] = (),
 ) -> DoraMetrics:
-    """Aggregate the four DORA keys over ``deployments`` within ``window_days``.
+    """Aggregate the four DORA keys over ``deployments`` and ``changes`` within ``window_days``.
 
     ``window_days`` must be > 0 (the caller's query window, e.g. ``(to -
     frm).days``); deploy frequency is undefined (returned as ``0.0``) otherwise.
@@ -111,7 +116,7 @@ def compute_dora_metrics(
     successful = [r for r in terminal if _state_of(r) == "succeeded"]
     failed = [r for r in terminal if _state_of(r) in _FAILURE_STATES]
 
-    lead_times = [
+    promotions = [
         (r.finished_at - r.requested_at).total_seconds()
         for r in successful
         if r.requested_at is not None and r.finished_at is not None
@@ -121,7 +126,8 @@ def compute_dora_metrics(
         deployment_count=len(rows),
         successful_count=len(successful),
         deploy_frequency_per_day=(len(successful) / window_days) if window_days > 0 else 0.0,
-        lead_time_seconds=(sum(lead_times) / len(lead_times)) if lead_times else None,
+        lead_time_seconds=compute_lead_time(changes).lead_time_seconds,
+        promotion_seconds=(sum(promotions) / len(promotions)) if promotions else None,
         change_failure_rate=(len(failed) / len(terminal)) if terminal else None,
         mttr_seconds=_deploy_mttr(rows),
     )
@@ -159,4 +165,7 @@ class SqlDoraReader:
             window_days = (to - frm).total_seconds() / 86400
         else:
             window_days = 1
-        return compute_dora_metrics(deployments, window_days=window_days or 1)
+        changes = SqlLeadTimeReader(self._session_factory).timelines(
+            workspace_id=workspace_id, project_id=project_id, frm=frm, to=to
+        )
+        return compute_dora_metrics(deployments, window_days=window_days or 1, changes=changes)

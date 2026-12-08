@@ -8,11 +8,12 @@ adapter behaves identically — the OSS extension-point promise.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import ClassVar
 
 from scf_contracts.enums import Direction
 from scf_contracts.pm import PMProvider
-from scf_integrations.pm.errors import MappingError
+from scf_integrations.pm.errors import MappingError, ProviderError
 
 
 def resolve_value(
@@ -48,6 +49,8 @@ class BaseAdapter:
     """
 
     provider: PMProvider
+    #: Whether ``list_external`` honours ``updated_since`` (#380 polling).
+    supports_changed_since: ClassVar[bool] = False
 
     # SCF category -> external status value (OUT)
     status_out_table: ClassVar[dict[str, str]] = {}
@@ -71,6 +74,11 @@ class BaseAdapter:
         self.status_map = dict(status_map or {})
         self.priority_map = dict(priority_map or {})
         self.field_map = dict(field_map or {})
+
+    def refuse_changed_since(self, updated_since: datetime | None) -> None:
+        """Refuse a changed-since listing this provider cannot do."""
+        if updated_since is not None:
+            raise ProviderError(f"{self.provider.value} cannot list items changed since a time")
 
     # ------------------------------------------------------------------ #
     # mapping (pure)                                                      #

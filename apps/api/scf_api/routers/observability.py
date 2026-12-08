@@ -42,6 +42,7 @@ from scf_obs.analytics.coverage import (
 from scf_obs.analytics.dora import DoraMetrics
 from scf_obs.analytics.factory import FactoryMetricsReport, SqlFactoryMetricsReader
 from scf_obs.analytics.incidents import IncidentReliabilityMetrics
+from scf_obs.analytics.lead_time import LeadTimeReport, SqlLeadTimeReader
 from scf_obs.metrics import RecordingMetrics, get_metrics, render_prometheus
 
 router = APIRouter(
@@ -70,6 +71,14 @@ def get_factory_metrics_reader() -> SqlFactoryMetricsReader:
 
 
 FactoryReaderDep = Annotated[SqlFactoryMetricsReader, Depends(get_factory_metrics_reader)]
+
+
+def get_lead_time_reader() -> SqlLeadTimeReader:
+    """The DB-backed lead-time reader (overridable in tests via DI)."""
+    return SqlLeadTimeReader(get_session_factory())
+
+
+LeadTimeReaderDep = Annotated[SqlLeadTimeReader, Depends(get_lead_time_reader)]
 
 
 def _guard[T](call: Callable[[], T]) -> T:
@@ -240,6 +249,21 @@ def dora_metrics(
             workspace_id=principal.workspace_id, project_id=project_id, frm=from_, to=to
         )
     )
+
+
+@router.get(
+    "/analytics/lead-time",
+    response_model=LeadTimeReport,
+    summary="Commit-to-production lead time per change, split into waiting and active time.",
+)
+def lead_time(
+    principal: ReaderDep,
+    reader: LeadTimeReaderDep,
+    from_: Annotated[datetime | None, Query(alias="from")] = None,
+    to: Annotated[datetime | None, Query()] = None,
+) -> LeadTimeReport:
+    """Changes that landed in the window; unmeasured ones are counted, not averaged."""
+    return reader.report(workspace_id=principal.workspace_id, frm=from_, to=to)
 
 
 @router.get(
