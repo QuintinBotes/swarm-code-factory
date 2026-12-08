@@ -36,13 +36,19 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api._stubs import NotImplementedResponse
 from scf_api.auth.rbac import Permission
 from scf_api.db import get_session_factory
-from scf_api.deps import CurrentPrincipal, DbSession, Principal, get_current_principal
+from scf_api.deps import (
+    CurrentPrincipal,
+    DbSession,
+    Principal,
+    SettingsDep,
+    get_current_principal,
+)
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.knowledge import (
     KnowledgeDocumentResponse,
@@ -62,7 +68,7 @@ from scf_contracts import (
 from scf_contracts import ChunkType as ContractChunkType
 from scf_contracts.enums import SyncMode
 from scf_contracts.protocols import EmbeddingClient
-from scf_db.models import ChunkType, KnowledgeSource, RetrievalChunk
+from scf_db.models import ChunkType, KnowledgeSource, RepositoryConnection, RetrievalChunk
 from scf_db.models.enums import KnowledgeSourceKind
 from scf_knowledge import (
     KnowledgeService,
@@ -224,6 +230,32 @@ def _assert_source_in_workspace(
         return source
 
 
+def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> str:
+    """``root`` resolved inside the workspace's sync directory (403 otherwise).
+
+    The directory is ``<FORGE_KNOWLEDGE_SYNC_ROOT>/<workspace_id>``; a relative
+    ``root`` is taken from it. Links are resolved before the containment check,
+    so neither ``..`` nor a link can reach a path outside it.
+    """
+    if not settings.knowledge_sync_root:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="reading a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
+        )
+    base = os.path.realpath(os.path.join(settings.knowledge_sync_root, str(workspace_id)))
+    path = os.path.realpath(os.path.join(base, root))
+    outside = HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="path is outside the workspace's sync directory",
+    )
+    # realpath then a plain prefix check: the guard form code scanners recognise.
+    if not path.startswith(base):
+        raise outside
+    if path != base and path[len(base)] != os.sep:  # a sibling such as <base>0
+        raise outside
+    return path
+
+
 # --------------------------------------------------------------------------- #
 # Request bodies                                                              #
 # --------------------------------------------------------------------------- #
@@ -252,7 +284,8 @@ class SyncRequest(BaseModel):
 
     Full sync accepts either inline ``files`` (``{path: content}``) or a
     checked-out ``root`` directory. Incremental sync requires a ``root`` plus a
-    ``base_ref`` to diff against (and an optional ``head_ref``).
+    ``base_ref`` to diff against (and an optional ``head_ref``). ``root`` must
+    lie inside the workspace's sync directory (see :func:`_workspace_root`).
     """
 
     source_id: str
@@ -332,6 +365,7 @@ def sync(
     principal: WriterDep,
     request: SyncRequest,
     response: Response,
+    settings: SettingsDep,
 ) -> IndexResult | KnowledgeSyncEnqueued:
     """Full or incremental (git-diff) sync of a knowledge source.
 
@@ -344,9 +378,14 @@ def sync(
         response.status_code = status.HTTP_202_ACCEPTED
         return KnowledgeSyncEnqueued(source_id=str(source.id))
     try:
+        root = (
+            _workspace_root(settings, principal.workspace_id, request.root)
+            if request.root
+            else None
+        )
         max_commits = commit_limit(source.config)
         if request.mode == SyncMode.INCREMENTAL:
-            if not request.root or not request.base_ref:
+            if not root or not request.base_ref:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="incremental sync requires 'root' and 'base_ref'",
@@ -354,7 +393,7 @@ def sync(
             result = sync_source(
                 svc,
                 request.source_id,
-                request.root,
+                root,
                 mode=SyncMode.INCREMENTAL,
                 base_ref=request.base_ref,
                 head_ref=request.head_ref,
@@ -362,11 +401,11 @@ def sync(
             )
         elif request.files is not None:
             result = full_sync(svc, request.source_id, request.files, prune=request.prune)
-        elif request.root is not None:
+        elif root:
             result = sync_source(
                 svc,
                 request.source_id,
-                request.root,
+                root,
                 mode=SyncMode.FULL,
                 prune=request.prune,
                 max_commits=max_commits,
@@ -442,28 +481,91 @@ def sources(
         .order_by(KnowledgeSource.name, KnowledgeSource.id)
     )
     now = datetime.now(UTC)
-    out: list[KnowledgeSourceSummary] = []
     with factory() as session:
-        for source, chunks, embedded, newest in session.execute(stmt).all():
-            tracker = (source.config or {}).get("tracker")
-            out.append(
-                KnowledgeSourceSummary(
-                    id=str(source.id),
-                    name=source.name,
-                    kind=source.kind.value,
-                    uri=strip_uri_credentials(source.uri),
-                    tracker=tracker if isinstance(tracker, str) else None,
-                    syncable=is_tracker_source(source),
-                    sync_mode=source.sync_mode.value,
-                    last_synced_at=_utc(source.last_synced_at),
-                    freshness_sla_minutes=freshness_sla_minutes(source),
-                    stale=is_stale(source, now),
-                    chunk_count=chunks,
-                    embedded_chunk_count=embedded,
-                    newest_chunk_at=_utc(newest),
-                )
+        return [
+            _summary(source, now, chunks, embedded, newest)
+            for source, chunks, embedded, newest in session.execute(stmt).all()
+        ]
+
+
+def _summary(
+    source: KnowledgeSource,
+    now: datetime,
+    chunks: int = 0,
+    embedded: int = 0,
+    newest: datetime | None = None,
+) -> KnowledgeSourceSummary:
+    tracker = (source.config or {}).get("tracker")
+    return KnowledgeSourceSummary(
+        id=str(source.id),
+        name=source.name,
+        kind=source.kind.value,
+        uri=strip_uri_credentials(source.uri),
+        tracker=tracker if isinstance(tracker, str) else None,
+        syncable=is_tracker_source(source),
+        sync_mode=source.sync_mode.value,
+        last_synced_at=_utc(source.last_synced_at),
+        freshness_sla_minutes=freshness_sla_minutes(source),
+        stale=is_stale(source, now),
+        chunk_count=chunks,
+        embedded_chunk_count=embedded,
+        newest_chunk_at=_utc(newest),
+    )
+
+
+class SourceCreateRequest(BaseModel):
+    """Body for ``POST /knowledge/sources``: a repository source on a connection."""
+
+    repository_connection_id: uuid.UUID
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    freshness_sla_minutes: int | None = Field(default=None, ge=1)
+
+
+@router.post("/sources", response_model=KnowledgeSourceSummary, status_code=status.HTTP_201_CREATED)
+def create_source(
+    principal: WriterDep, request: SourceCreateRequest, factory: KnowledgeSessionFactoryDep
+) -> KnowledgeSourceSummary:
+    """Create a ``repo`` knowledge source bound to a repository connection (WRITE).
+
+    The connection must be an active one in the caller's workspace (404 otherwise,
+    never revealing another tenant's); its uri is ``<host>/<name>`` and its name
+    defaults to the connection's. One repo source per connection (409 on a second).
+    Fill it with ``POST /knowledge/sync``.
+    """
+    with factory() as session:
+        connection = session.get(RepositoryConnection, request.repository_connection_id)
+        if (
+            connection is None
+            or connection.workspace_id != principal.workspace_id
+            or not connection.is_active
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="repository connection not found"
             )
-    return out
+        taken = session.scalar(
+            select(KnowledgeSource.id).where(
+                KnowledgeSource.workspace_id == principal.workspace_id,
+                KnowledgeSource.repository_connection_id == connection.id,
+                KnowledgeSource.kind == KnowledgeSourceKind.REPO,
+            )
+        )
+        if taken is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"repository connection already has knowledge source {taken}",
+            )
+        source = KnowledgeSource(
+            workspace_id=principal.workspace_id,
+            kind=KnowledgeSourceKind.REPO,
+            name=request.name or connection.name,
+            uri=f"{connection.host}/{connection.name}",
+            repository_connection_id=connection.id,
+            freshness_sla_minutes=request.freshness_sla_minutes,
+            config={},
+        )
+        session.add(source)
+        session.commit()
+        return _summary(source, datetime.now(UTC))
 
 
 _KINDS = frozenset(k.value for k in KnowledgeSourceKind)
@@ -478,8 +580,8 @@ def source_is_id(source: str) -> bool:
 
 
 def _workspace_source(session: Session, workspace_id: uuid.UUID, source: str) -> KnowledgeSource:
-    """The caller's source by id, uri, or a passage label's ``kind:uri``; 404 for a
-    missing *or* foreign one."""
+    """The caller's source by id, name (as ``GET /knowledge/sources`` lists it), uri,
+    or a passage label's ``kind:uri``; 404 for a missing *or* foreign one."""
     kind, _, uri = source.partition(":")
     try:
         match = KnowledgeSource.id == uuid.UUID(source)
@@ -490,6 +592,7 @@ def _workspace_source(session: Session, workspace_id: uuid.UUID, source: str) ->
             )
         else:
             match = KnowledgeSource.uri == source
+        match = or_(match, KnowledgeSource.name == source)
     found = session.scalars(
         select(KnowledgeSource)
         .where(KnowledgeSource.workspace_id == workspace_id, match)
@@ -519,7 +622,7 @@ def _workspace_source(session: Session, workspace_id: uuid.UUID, source: str) ->
     if len(found) > 1:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="several knowledge sources have this uri; pass the source id",
+            detail="several knowledge sources match this name or uri; pass the source id",
         )
     return found[0]
 
@@ -528,7 +631,7 @@ def _workspace_source(session: Session, workspace_id: uuid.UUID, source: str) ->
 def document(
     principal: ReaderDep,
     session: DbSession,
-    source: Annotated[str, Query(min_length=1, description="Knowledge source id or uri")],
+    source: Annotated[str, Query(min_length=1, description="Knowledge source id, name or uri")],
     path: Annotated[str, Query(min_length=1, description="Document path in that source")],
     max_tokens: Annotated[int, Query(ge=1, le=MAX_DOCUMENT_TOKENS)] = 8_000,
 ) -> KnowledgeDocumentResponse:

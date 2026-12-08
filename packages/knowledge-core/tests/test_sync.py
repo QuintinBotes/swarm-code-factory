@@ -384,8 +384,7 @@ def test_iter_source_files_skips_excluded(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
     (tmp_path / "docs.md").write_text("# Docs\n", encoding="utf-8")
-    (tmp_path / ".git").mkdir()
-    (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q")  # a real .git: its metadata is never indexed
     (tmp_path / "__pycache__").mkdir()
     (tmp_path / "__pycache__" / "x.pyc").write_bytes(b"\x00\x01")
     (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n")
@@ -394,6 +393,20 @@ def test_iter_source_files_skips_excluded(tmp_path: Path) -> None:
 
     assert set(found) == {"src/app.py", "docs.md"}
     assert found["src/app.py"] == "print('hi')\n"
+
+
+def test_iter_source_files_never_follows_a_link_out_of_the_root(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    (outside / "dir").mkdir(parents=True)
+    (outside / "secret.txt").write_text("secret\n", encoding="utf-8")
+    (outside / "dir" / "inner.py").write_text("inner = 1\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (repo / "secret.txt").symlink_to(outside / "secret.txt")
+    (repo / "linked").symlink_to(outside / "dir", target_is_directory=True)
+
+    assert dict(iter_source_files(repo)) == {"a.py": "a = 1\n"}
 
 
 def test_read_repo_files_round_trips(tmp_path: Path) -> None:
@@ -1023,3 +1036,194 @@ def test_tracker_sync_refuses_a_uri_that_is_not_one_repository(
 
 def _columns(source: KnowledgeSource) -> dict[str, Any]:
     return {k: getattr(source, k) for k in ("id", "workspace_id", "kind", "name", "config")}
+
+
+# --------------------------------------------------------------------------- #
+# Robustness: duplicates, skipped files, partial writes (#517, #518, #522)     #
+# --------------------------------------------------------------------------- #
+
+
+def test_identical_files_at_different_paths_are_each_indexed(
+    source_id: uuid.UUID, session_factory: sessionmaker[Session]
+) -> None:
+    embedder = _FlakyEmbedder(dimension=128)
+    store = PgVectorStore(session_factory, embedder)
+    body = "export const LIMIT = 10;\nexport const NAME = 'app';\n"  # no symbol summary
+    full_sync(store, str(source_id), {"dup1/index.ts": body})
+
+    # The copy reuses the stored vector: no provider call is needed for it.
+    embedder.fail = True
+    full_sync(store, str(source_id), {"dup1/index.ts": body, "dup2/index.ts": body})
+
+    rows = _rows_by_path(session_factory, source_id)
+    assert set(rows) == {"dup1/index.ts", "dup2/index.ts"}
+    assert sorted(h for _, h in rows["dup1/index.ts"]) == sorted(
+        h for _, h in rows["dup2/index.ts"]
+    )
+    with session_factory() as session:
+        vectors = session.scalars(
+            select(RetrievalChunk.embedding).where(RetrievalChunk.path == "dup2/index.ts")
+        ).all()
+    assert vectors and all(v is not None for v in vectors)
+    again = full_sync(store, str(source_id), {"dup1/index.ts": body, "dup2/index.ts": body})
+    assert (again.indexed, again.deleted) == (0, 0)
+
+
+def test_sync_skips_and_reports_files_it_cannot_index(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "good.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    (tmp_path / "nul.ts").write_text("export const s = 'a\x00b';\n", encoding="utf-8")
+    (tmp_path / "latin1.cs").write_bytes("// caf\xe9\n".encode("latin-1"))
+    (tmp_path / "blob.dat").write_bytes(b"\x00\xff\xfe\x00\x81")
+    (tmp_path / "big.txt").write_text("x" * 2_000_000, encoding="utf-8")
+    (tmp_path / "wide.cs").write_bytes("// wide\r\nclass Wide {}\r\n".encode("utf-16"))
+
+    result = sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)
+
+    assert set(_rows_by_path(session_factory, source_id)) == {"good.ts", "wide.cs"}
+    assert read_repo_files(tmp_path)["wide.cs"] == "// wide\nclass Wide {}\n"
+    assert result.files_skipped == {"encoding": 1, "not_text": 1, "nul": 1, "too_large": 1}
+    assert sorted(result.files_skipped_sample) == [
+        "big.txt (too_large)",
+        "blob.dat (not_text)",
+        "latin1.cs (encoding)",
+        "nul.ts (nul)",
+    ]
+
+
+def test_the_skipped_file_sample_is_bounded(
+    store: PgVectorStore, source_id: uuid.UUID, tmp_path: Path
+) -> None:
+    for i in range(sync_module.SKIPPED_SAMPLE + 5):
+        (tmp_path / f"n{i:02}.ts").write_text("a\x00b\n", encoding="utf-8")
+
+    result = sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)
+
+    assert result.files_skipped == {"nul": sync_module.SKIPPED_SAMPLE + 5}
+    assert len(result.files_skipped_sample) == sync_module.SKIPPED_SAMPLE
+
+
+def test_a_refused_write_batch_keeps_the_others_and_deletes_nothing(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy.exc import DataError
+
+    full_sync(store, str(source_id), {"old.md": "# Old\n\nstill here\n"})
+    files = {f"f{i:03}.md": f"# File {i}\n\nbody {i}\n" for i in range(300)}
+    write = PgVectorStore._write_batch
+
+    def refuse_first(
+        self: PgVectorStore, src: uuid.UUID, ws: uuid.UUID, batch: Any, *a: Any
+    ) -> None:
+        if any(chunk.path == "f000.md" for chunk, _ in batch):
+            raise DataError("INSERT", {}, ValueError("text fields cannot contain NUL"))
+        write(self, src, ws, batch, *a)
+
+    monkeypatch.setattr(PgVectorStore, "_write_batch", refuse_first)
+    result = full_sync(store, str(source_id), files)
+
+    rows = _rows_by_path(session_factory, source_id)
+    assert result.errors and "f000.md" in result.errors[0]
+    assert 0 < result.indexed < 300
+    assert "old.md" in rows  # a sync that could not write everything prunes nothing
+    assert "f299.md" in rows and "f000.md" not in rows
+
+
+# --------------------------------------------------------------------------- #
+# What a sync leaves out: default excludes, .gitignore, knowledge_rules (#521) #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/bin/Debug/App.cs",
+        "src/obj/project.assets.cs",
+        "api/generated/client.ts",
+        "web/vendor.min.js",
+        "src/Model.g.cs",
+        "src/Form1.Designer.cs",
+        "package-lock.json",
+        "web/pnpm-lock.yaml",
+    ],
+)
+def test_build_and_generated_output_is_not_indexed(tmp_path: Path, path: str) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "App.cs").write_text("class App {}\n", encoding="utf-8")
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text("generated = 1\n", encoding="utf-8")
+
+    assert set(read_repo_files(tmp_path)) == {"src/App.cs"}
+
+
+def test_a_checkouts_gitignore_is_honoured(git_repo: Path) -> None:
+    (git_repo / ".gitignore").write_text("secrets.env\nout/\n", encoding="utf-8")
+    (git_repo / "app.py").write_text("app = 1\n", encoding="utf-8")
+    (git_repo / "secrets.env").write_text("TOKEN=x\n", encoding="utf-8")
+    (git_repo / "out").mkdir()
+    (git_repo / "out" / "bundle.js").write_text("bundle()\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "baseline")
+    (git_repo / "new.py").write_text("new = 1\n", encoding="utf-8")  # untracked, not ignored
+
+    assert set(read_repo_files(git_repo)) == {".gitignore", "app.py", "new.py"}
+
+
+def _write_policy(root: Path, knowledge_rules: str) -> None:
+    from scf_policy.loader import POLICY_RELATIVE_PATH
+
+    policy = root / POLICY_RELATIVE_PATH
+    policy.parent.mkdir(parents=True)
+    policy.write_text(f"repo_id: app\nknowledge_rules:\n{knowledge_rules}", encoding="utf-8")
+
+
+def _tree(root: Path) -> None:
+    for path in ("src/app.py", "src/legacy/old.py", "docs/guide.md", "scripts/run.sh"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(f"# {path}\n", encoding="utf-8")
+
+
+def test_sync_indexes_only_the_policys_index_paths(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    _tree(tmp_path)
+    _write_policy(tmp_path, "  index_paths: ['src/*', 'docs/*']\n")
+
+    sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)
+
+    paths = set(_rows_by_path(session_factory, source_id))
+    assert paths == {"src/app.py", "src/legacy/old.py", "docs/guide.md"}
+
+
+def test_sync_leaves_out_the_policys_exclude_paths(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    _tree(tmp_path)
+    _write_policy(tmp_path, "  index_paths: ['src/*']\n  exclude_paths: ['src/legacy/*']\n")
+
+    sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)
+
+    assert set(_rows_by_path(session_factory, source_id)) == {"src/app.py"}
+
+
+def test_an_invalid_policy_refuses_the_sync(
+    store: PgVectorStore, source_id: uuid.UUID, tmp_path: Path
+) -> None:
+    _tree(tmp_path)
+    _write_policy(tmp_path, "  exclude_paths: 7\n")
+
+    with pytest.raises(ValueError):
+        sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)

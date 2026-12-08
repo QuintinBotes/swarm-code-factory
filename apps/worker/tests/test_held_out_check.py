@@ -290,6 +290,7 @@ async def test_an_approved_scenario_runs_on_a_fresh_checkout_of_the_head_commit(
         "sast": True,
         "criterion_proof": True,
         "test_integrity": True,
+        "scope": True,
         "independent_review": True,
         "held_out_scenarios": True,
     }

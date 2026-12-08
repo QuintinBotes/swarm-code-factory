@@ -209,6 +209,10 @@ EXPECTED_MODELS = [
     # #373: board routes and the repository connections they target.
     "BoardRoute",
     "BoardRouteTarget",
+    # #389: a member's done or dismissed mark on an inbox item.
+    "InboxItemState",
+    # #403: delivered changes sampled for a person's audit, and their verdicts.
+    "ChangeAudit",
     # J retrieval (ADR-0017): incrementally maintained BM25 corpus statistics —
     # per-workspace document frequencies + per-workspace corpus totals.
     "RetrievalTermStat",
@@ -228,6 +232,9 @@ EXPECTED_MODELS = [
     # J outcome feedback (spec J §2.5): one append-only reinforced/weakened
     # row per (run, fact) a closed PR produced.
     "WorldFactFeedback",
+    # #395: the daily Slack digest's setting and its once-a-day delivery key.
+    "SlackDigestSetting",
+    "SlackDigestDelivery",
 ]
 
 # Tables that are NOT the tenant root and therefore must carry a workspace FK.

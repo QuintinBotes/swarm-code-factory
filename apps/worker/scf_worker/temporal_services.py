@@ -29,6 +29,7 @@ from scf_api.observability.redaction import redact_text
 from scf_api.realtime.approval_events import create_published, decided, publish_sync, relay_url
 from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repo_connected
 from scf_api.services.attestation_service import AttestationService
+from scf_api.services.change_audit import select_for_audit
 from scf_api.services.held_out import record_result, scenarios_for_run
 from scf_api.services.projection_service import SqlAlchemySpecSource, refresh_spec_projection
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
@@ -54,6 +55,7 @@ from scf_contracts.run_context import (
     HELD_OUT_CHECK,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
+    INSTRUCTION_FILES_KEY,
     MERGE_GUARD_KEY,
     PULL_REQUEST_KEY,
     RED_TEAM_CHECK,
@@ -175,6 +177,11 @@ __all__ = [
 NOT_IN_USE_KEY = "preconditions_not_in_use"
 #: The run-context key naming why ``policy_loaded`` is unmet, or null when it is met (#272).
 POLICY_HELD_KEY = "policy_not_loaded"
+#: Why the reviewer reads the instruction files the change touches first (#396).
+_INSTRUCTIONS_WHY = (
+    "The change edits files agents load as instructions: they change what later "
+    "agent sessions are told, so judge them as instructions, not as code."
+)
 #: Why the reviewer reads the test files the change modifies before the rest (#390).
 _TESTS_MODIFIED_WHY = (
     "The change modifies these tests without deleting or skipping any: "
@@ -226,13 +233,20 @@ def red_team_service(factory: sessionmaker[Session]) -> RedTeamFn:
 def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
     """Open the gate's approval request, refusing a run outside the caller's workspace.
 
-    The request itself is opened by ``approval_activity.make_create_approval_fn``.
+    The request itself is opened by ``approval_activity.make_create_approval_fn``. The
+    ``pr`` gate marks the run ready for a person: it may be selected for audit then,
+    before any later outcome (#403).
     """
     create = make_create_approval_fn(factory)
 
     async def create_for_owned_run(inp: ApprovalInput) -> uuid.UUID:
         with factory() as session:
-            _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            if inp.gate == "pr":
+                builder = _latest_agent_run(session, inp.workflow_run_id, inp.workspace_id)
+                criteria = (builder.inputs or {}).get("acceptance_criteria") if builder else None
+                select_for_audit(session, run, [str(c.get("id")) for c in criteria or []])
+                session.commit()
         return await create(inp)
 
     return create_for_owned_run
@@ -999,7 +1013,7 @@ def run_checks_service(
             head = artifacts.get("head_commit")
             task = session.get(Task, workflow_run.task_id)
             assert task is not None  # workflow_run.task_id is a non-null foreign key
-            targets = task.repo_targets
+            targets, allowed_paths = task.repo_targets, list(task.allowed_paths or [])
         if agent_run is None or not head:
             raise ApplicationError(
                 f"workflow run {inp.workflow_run_id} has no agent run with a commit to check",
@@ -1047,6 +1061,7 @@ def run_checks_service(
                 head=str(head),
                 policy=policy,
                 registry=registry or PublicRegistry(),
+                allowed_paths=allowed_paths,
             )
             rules = policy.diff_gates.model_dump(mode="json")
             # A gate on the diff runs in the worker, not in a sandbox: its rules are its command.
@@ -1099,7 +1114,10 @@ def run_checks_service(
                 bound=bound,
             )
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=proof_pause)
-        read_first = [(_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or [])]
+        read_first = [
+            (_INSTRUCTIONS_WHY, facts.get(INSTRUCTION_FILES_KEY) or []),
+            (_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or []),
+        ]
         try:
             review = _independent_review(
                 factory,

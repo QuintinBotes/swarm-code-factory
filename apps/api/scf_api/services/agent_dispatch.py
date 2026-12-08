@@ -15,6 +15,8 @@ webhook (``scf_worker.tasks.pm_dispatch``):
   it is labelled with its source in the run context and can never set a
   server-owned context key — the builder writes no tracker-derived context
   at all; provenance is returned separately as forge-set server context.
+* :func:`route_task_run` — give a native task run with no repository the one its
+  project's board routes choose (#374).
 * :func:`resolve_tracker_ref` — resolve ``provider:key`` (e.g.
   ``github_issues:acme/widgets#42``) through the PM link store / connection,
   workspace-scoped; anything unknown or foreign is simply not found.
@@ -34,6 +36,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_api.observability.audit import AuditCategory, AuditLog
+from scf_api.services.board_routes import routed_target, routes_of
 from scf_api.services.observability_analytics_service import (
     ObservabilityAnalyticsService,
     build_analytics_service,
@@ -46,7 +49,7 @@ from scf_contracts import (
     ExecutionMode,
     RepoTarget,
 )
-from scf_contracts.pm import ExternalTask
+from scf_contracts.pm import ExternalTask, RoutingFacts
 from scf_db.default_branch import with_default_branch
 from scf_db.models import AgentRun, RepositoryConnection, Task
 from scf_db.models.enums import PMProvider as DbPMProvider
@@ -189,6 +192,27 @@ def _with_task_spec(objective: AgentObjective, task: Task) -> AgentObjective:
             AcceptanceCriterion.model_validate(c) for c in task.acceptance_criteria
         ]
     return objective.model_copy(update=update)
+
+
+def route_task_run(
+    session: Session, workspace_id: uuid.UUID, objective: AgentObjective
+) -> AgentObjective:
+    """A native task run naming no repository gets its project's routed one (#374).
+
+    Only when neither the run nor its task names a repository and the project has
+    routes: a task that names one keeps it, and a project without routes runs as
+    before. ``NotRouted`` when the routes give no single repository.
+    """
+    if objective.task_id is None or objective.repo_targets:
+        return objective
+    task = session.get(Task, objective.task_id)
+    if task is None or task.workspace_id != workspace_id or task.repo_targets:
+        return objective  # an unknown task is refused (404) where the run is admitted
+    if not routes_of(session, workspace_id, project_id=task.project_id):
+        return objective
+    facts = RoutingFacts(labels=[str(label) for label in task.labels or []])
+    target = routed_target(session, workspace_id, facts, project_id=task.project_id)
+    return objective.model_copy(update={"repo_targets": [target]})
 
 
 def session_analytics(session: Session) -> ObservabilityAnalyticsService:
@@ -435,7 +459,7 @@ def build_tracker_objective(
     external: ExternalTask,
     *,
     connection_id: uuid.UUID,
-    repository: str | None,
+    repo_target: RepoTarget | None,
     actor: str,
     sender_login: str | None = None,
     delivery_id: str | None = None,
@@ -457,7 +481,7 @@ def build_tracker_objective(
         key=external.external_key,
         objective=external.title,
         description=body,
-        repo_targets=[RepoTarget(repo=repository)] if repository else [],
+        repo_targets=[repo_target] if repo_target else [],
         acceptance_criteria=parse_acceptance_criteria(body),
     )
     server_context = {
@@ -578,6 +602,7 @@ __all__ = [
     "refuse_ungoverned",
     "repo_connected",
     "resolve_tracker_ref",
+    "route_task_run",
     "session_analytics",
     "start_governed_run",
     "ungoverned_runs_allowed",

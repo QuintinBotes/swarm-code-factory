@@ -39,18 +39,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from pydantic import ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from scf_agent.providers.base import ModelCreditExhausted
-from scf_api.observability.audit import AuditCategory, AuditLog
+from scf_api.observability.audit import AuditCategory, AuditEntry, AuditLog
 from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig
 from scf_api.services.agent_dispatch import (
     AgentEnqueueFailed,
@@ -62,6 +64,7 @@ from scf_api.services.agent_dispatch import (
     create_and_enqueue_run,
     repo_connected,
 )
+from scf_api.services.board_routes import NotRouted, routed_target
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus, WorkflowRun
 from scf_contracts.pm import ExternalTask, StatusCategory, TriggerHint
@@ -78,12 +81,14 @@ from scf_db.models.pm import (
     PMWebhookDelivery,
 )
 from scf_db.models.runs import WorkflowRun as DbWorkflowRun
-from scf_integrations.github import GitHubClient
+from scf_integrations.errors import GitHubError
+from scf_integrations.github import REPOSITORY_PERMISSIONS, GitHubClient
 from scf_integrations.pm import PMError
 from scf_integrations.pm.errors import NoTransition
 from scf_integrations.pm.sync_engine import render_run_comment
 from scf_worker.celery_app import celery_app
 from scf_worker.reliability import ScfTask as ScfReliableTask
+from scf_worker.reliability import TransientError
 from scf_worker.run_record import EXECUTOR_KEY
 
 if TYPE_CHECKING:
@@ -103,6 +108,61 @@ PM_RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
 _ACTIVE_RUN_STATUSES = (DbRunStatus.PENDING, DbRunStatus.RUNNING)
 #: A workflow run waiting at a gate is still active (it holds its issue's slot).
 _ACTIVE_WORKFLOW_STATUSES = (*_ACTIVE_RUN_STATUSES, DbRunStatus.ESCALATED)
+
+#: How long GitHub's answer about one sender on one repository is reused (#391).
+SENDER_PERMISSION_TTL_S = 300.0
+_permission_cache: dict[tuple[uuid.UUID, str, str], tuple[str, float]] = {}
+_monotonic = time.monotonic
+
+
+class SenderPermissionUnknown(TransientError):
+    """GitHub could not say what the label's sender may do: never dispatch, retry (#391)."""
+
+
+class _SenderAudit(AuditLog):
+    """``audit`` with the sender's resolved repository permission on every row (#391)."""
+
+    def __init__(self, inner: AuditLog, permission: str) -> None:
+        super().__init__(inner.store)
+        self._inner = inner
+        self._permission = permission
+
+    def record(self, **kwargs: Any) -> AuditEntry:
+        metadata = {**(kwargs.pop("metadata", None) or {}), "sender_permission": self._permission}
+        return self._inner.record(**kwargs, metadata=metadata)
+
+
+def _github_client_for(
+    session: Session, workspace_id: uuid.UUID, repo: str
+) -> GitHubClient | None:  # pragma: no cover - prod seam
+    from scf_api.services.pull_request_status import workspace_github_client
+
+    return workspace_github_client(session, workspace_id, repo)
+
+
+def _sender_permission(
+    session_factory: sessionmaker[Session], workspace_id: uuid.UUID, repo: str, login: str
+) -> str | None:
+    """``login``'s role on ``repo`` from GitHub, reused for five minutes; ``None`` when
+    GitHub cannot answer. The client carries an installation token for ``repo`` only."""
+    key = (workspace_id, repo.lower(), login.lower())
+    cached = _permission_cache.get(key)
+    if cached is not None and cached[1] > _monotonic():
+        return cached[0]
+    try:
+        with session_factory() as session:
+            client = _github_client_for(session, workspace_id, repo)
+        if client is None:
+            return None
+        try:
+            permission = client.collaborator_permission(repo, login)
+        finally:
+            client.close()
+    except (GitHubError, httpx.HTTPError):
+        logger.warning("GitHub did not say what %s may do on %s", login, repo, exc_info=True)
+        return None
+    _permission_cache[key] = (permission, _monotonic() + SENDER_PERMISSION_TTL_S)
+    return permission
 
 
 @dataclass(frozen=True)
@@ -295,17 +355,15 @@ def maybe_dispatch(
             return skipped("repository_mismatch")
     if config.label not in hint.labels_added:
         return skipped("label_mismatch")
-    if not config.repository:
-        return skipped("repository_not_configured")
     if delivery.external_id is None:
         return skipped("missing_external_id")
     sender_login = hint.sender_id
-    if not config.sender_allowed(sender_login):
+    # On GitHub the sender's repository permission is checked below (#391).
+    github = connection.provider == PMProvider.GITHUB_ISSUES
+    if not config.sender_allowed(sender_login, empty_allows=github):
         return skipped("sender_not_allowed")
 
     with session_factory() as session:
-        if not repo_connected(session, connection.workspace_id, config.repository):
-            return skipped("repository_not_connected")
         guard = _dispatch_guard(
             session,
             workspace_id=connection.workspace_id,
@@ -333,6 +391,30 @@ def maybe_dispatch(
         return skipped("issue_closed")
     if config.label.lower() not in {label.lower() for label in external.labels}:
         return skipped("label_removed")
+    # The board's routes choose the repository from the re-fetched issue (#374); a
+    # route can outlive its repository, so the connection is checked after.
+    with session_factory() as session:
+        try:
+            repo_target = routed_target(
+                session, connection.workspace_id, external.routing, pm_connection_id=connection.id
+            )
+        except NotRouted as exc:
+            return skipped(str(exc))
+        if not repo_connected(session, connection.workspace_id, repo_target.repo):
+            return skipped("repository_not_connected")
+    if github:
+        assert sender_login  # sender_allowed refuses an empty sender
+        permission = _sender_permission(
+            session_factory, connection.workspace_id, repo_target.repo, sender_login
+        )
+        if audit is not None:
+            audit = _SenderAudit(audit, permission or "unknown")
+        if permission is None:
+            skipped("sender_permission_unknown")
+            raise SenderPermissionUnknown(f"sender_permission_unknown: {repo_target.repo}")
+        rank = REPOSITORY_PERMISSIONS.index
+        if rank(permission) < rank(config.min_sender_permission):
+            return skipped("sender_permission_insufficient")
     if open_dependency is not None:
         with session_factory() as session:
             session.execute(
@@ -351,7 +433,7 @@ def maybe_dispatch(
     objective, server_context = build_tracker_objective(
         external,
         connection_id=connection.id,
-        repository=config.repository,
+        repo_target=repo_target,
         actor=f"pm:{connection.id}",
         sender_login=sender_login,
         delivery_id=delivery.delivery_id,

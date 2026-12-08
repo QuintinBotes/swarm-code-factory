@@ -177,6 +177,8 @@ class RoutingFacts(_PMModel):
     linear_project: str | None = None  # the project's name
     #: GitHub Projects single-select fields, field name -> chosen option.
     project_fields: dict[str, str] = Field(default_factory=dict)
+    #: A GitHub Issues item's own repository (``owner/name``), from the connection (#374).
+    repository: str | None = None
 
 
 class ExternalTask(_PMModel):
@@ -335,6 +337,7 @@ class RouteMatch(_RouteModel):
     linear_team: str | None = Field(default=None, min_length=1)  # team key
     linear_project: str | None = Field(default=None, min_length=1)  # project name
     project_field: ProjectFieldMatch | None = None
+    repository: str | None = Field(default=None, min_length=1)  # a GitHub issue's own repo
 
 
 class RouteTarget(_RouteModel):

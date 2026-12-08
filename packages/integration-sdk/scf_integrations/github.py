@@ -61,6 +61,7 @@ from .github_auth import (
 from .webhooks import parse_github_webhook
 
 __all__ = [
+    "REPOSITORY_PERMISSIONS",
     "GitHubClient",
     "RetryPolicy",
     "Review",
@@ -84,6 +85,9 @@ class RetryPolicy:
     jitter: bool = True
     retry_statuses: frozenset[int] = field(default_factory=lambda: frozenset({500, 502, 503, 504}))
 
+
+#: A user's role on a repository as GitHub names it, lowest first (#391).
+REPOSITORY_PERMISSIONS = ("none", "read", "triage", "write", "maintain", "admin")
 
 #: Legacy/static-token clients do not retry (behaviour identical to pre-HARD-01).
 _NO_RETRY = RetryPolicy(max_attempts=1)
@@ -787,10 +791,11 @@ class GitHubClient:
         ]
 
     def collaborator_permission(self, repo: str, user: str) -> str:
-        """``user``'s permission on ``repo``: ``admin``, ``write``, ``read`` or ``none``.
+        """``user``'s role on ``repo``, one of :data:`REPOSITORY_PERMISSIONS`.
 
-        ``GET .../collaborators/{user}/permission`` (#387; #391 can share it). A user
-        GitHub does not know reads as ``none``.
+        ``GET .../collaborators/{user}/permission`` (#387, #391). ``role_name`` names
+        ``maintain`` and ``triage``; a custom role reads as its base (the legacy
+        ``permission``). A 404, a non-collaborator or any other answer is ``none``.
         """
         r = self.owner_repo(repo)
         resp = self._request(
@@ -802,7 +807,13 @@ class GitHubClient:
         if resp.status_code == 404:
             return "none"
         self._raise_for_status(resp)
-        return str(resp.json().get("permission") or "none")
+        data = resp.json()
+        if not isinstance(data, dict):
+            return "none"
+        role = data.get("role_name")
+        if role not in REPOSITORY_PERMISSIONS:
+            role = data.get("permission")
+        return str(role) if role in REPOSITORY_PERMISSIONS else "none"
 
     def create_issue_comment(self, repo: str, number: int, body: str) -> None:
         """Comment on issue or pull request ``number`` (``POST .../issues/{n}/comments``)."""
@@ -934,6 +945,108 @@ class GitHubClient:
                 message = resp.text
             raise GitHubRefusedError(message or "refused", status_code=resp.status_code)
         cls._raise_for_status(resp)
+
+    def native_queue_enabled(self, repo: str, branch: str) -> bool:
+        """Whether ``branch``'s active rules require GitHub's merge queue (#259)."""
+        r = self.owner_repo(repo)
+        return any(
+            rule.get("type") == "merge_queue"
+            for rule in self._paginate(
+                "GET",
+                f"/repos/{r}/rules/branches/{branch}",
+                params={"per_page": 100},
+                action="native_queue_enabled",
+                repo=r,
+                max_pages=10,
+            )
+        )
+
+    def enqueue_pr(self, pull_request_id: str, *, expected_head: str, repo: str) -> None:
+        """Add a pull request (by node id) to its base branch's merge queue (#259).
+
+        GitHub queues it only while its head is still ``expected_head``; a refusal
+        raises :class:`GitHubRefusedError`.
+        """
+        self._graphql(
+            "mutation($id: ID!, $head: GitObjectID) {"
+            " enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head})"
+            " { mergeQueueEntry { id } } }",
+            {"id": pull_request_id, "head": expected_head},
+            action="enqueue_pr",
+            repo=repo,
+        )
+
+    def dequeue_pr(self, pull_request_id: str, *, repo: str) -> None:
+        """Remove a pull request (by node id) from its merge queue (#259)."""
+        self._graphql(
+            "mutation($id: ID!) {"
+            " dequeuePullRequest(input: {id: $id}) { mergeQueueEntry { id } } }",
+            {"id": pull_request_id},
+            action="dequeue_pr",
+            repo=repo,
+        )
+
+    def merge_queue_state(self, repo: str, number: int) -> dict[str, Any]:
+        """Where pull request ``number`` stands in its base branch's merge queue (#259).
+
+        ``state`` is ``queued`` while it has a queue entry, ``integrated`` (with
+        ``commit``) once merged, and ``removed`` otherwise: never queued, or taken
+        out, with the host's ``reason`` from its latest removal. ``id`` is the node
+        id the queue mutations take; ``head`` the current head; ``open`` whether
+        the pull request is open.
+        """
+        owner, name = self.owner_repo(repo).split("/", 1)
+        data = self._graphql(
+            "query($owner: String!, $name: String!, $number: Int!) {"
+            " repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
+            " id state merged headRefOid mergeCommit { oid } mergeQueueEntry { state }"
+            " timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT])"
+            " { nodes { ... on RemovedFromMergeQueueEvent { reason } } } } } }",
+            {"owner": owner, "name": name, "number": number},
+            action="merge_queue_state",
+            repo=repo,
+        )
+        pr = (data.get("repository") or {}).get("pullRequest")
+        if not pr:
+            raise GitHubError(f"{repo}#{number}: no such pull request")
+        removals = (pr.get("timelineItems") or {}).get("nodes") or []
+        if pr.get("merged"):
+            state = "integrated"
+        elif pr.get("mergeQueueEntry"):
+            state = "queued"
+        else:
+            state = "removed"
+        return {
+            "id": pr["id"],
+            "head": pr.get("headRefOid"),
+            "open": pr.get("state") == "OPEN",
+            "state": state,
+            "commit": (pr.get("mergeCommit") or {}).get("oid"),
+            "reason": (removals[-1] or {}).get("reason") if removals else None,
+        }
+
+    def _graphql(
+        self, query: str, variables: dict[str, Any], *, action: str, repo: str
+    ) -> dict[str, Any]:
+        """One GraphQL request through ``_request`` (same token, retry and audit)."""
+        base = str(self._client.base_url).rstrip("/")
+        # GitHub Enterprise serves REST at ``/api/v3`` and GraphQL at ``/api/graphql``.
+        url = base[: -len("/v3")] + "/graphql" if base.endswith("/api/v3") else base + "/graphql"
+        resp = self._request(
+            "POST",
+            url,
+            json={"query": query, "variables": variables},
+            action=action,
+            repo=self.owner_repo(repo),
+        )
+        self._raise_for_status(resp)
+        body = resp.json()
+        if body.get("errors"):
+            # GraphQL answers a refused mutation (a moved head, no queue) with 200 and errors.
+            message = "; ".join(str(e.get("message", "")) for e in body["errors"])
+            raise GitHubRefusedError(message or "refused", status_code=resp.status_code)
+        data = body.get("data")
+        return data if isinstance(data, dict) else {}
 
     def merge_rules(self, repo: str, branch: str) -> tuple[list[str], int]:
         """The checks and approval count merging into ``branch`` requires (#388).

@@ -375,6 +375,130 @@ export interface ApprovalCount {
   count: number;
 }
 
+// --- Inbox (GET /inbox, #389) ---------------------------------------------- //
+
+export type InboxKind =
+  | "approval"
+  | "run_parked"
+  | "run_failed"
+  | "run_needs_input"
+  | "changes_requested";
+
+export type InboxItemState = "done" | "dismissed";
+
+/** One thing in the workspace waiting on the member. */
+export interface InboxItem {
+  /** Derived from the source, e.g. `approval:<id>` or `review:<id>`. */
+  id: string;
+  kind: InboxKind;
+  title: string;
+  reason: string;
+  waiting_since: string;
+  /** Where to act: a path in this app. */
+  link: string;
+  state: "open" | InboxItemState;
+}
+
+export interface InboxPage {
+  items: InboxItem[];
+  next_cursor: string | null;
+}
+
+export interface InboxCount {
+  count: number;
+}
+
+// --- Repositories and board routes (/integration, #427 / #373) ------------ //
+
+/** One `GET /integration/repositories` row. */
+export interface RepositoryConnection {
+  id: string;
+  provider: string;
+  host: string;
+  /** `owner/name` on the host. */
+  path: string;
+  repo_id: string;
+  installation_id: string | null;
+  default_branch: string;
+  policy_profile_id: string | null;
+  is_active: boolean;
+}
+
+/** Body of `POST /integration/repositories`; the host's ids come from the host. */
+export interface RepositoryCreate {
+  path: string;
+  host?: string;
+  default_branch?: string;
+}
+
+/** What an item must have for a route to take it; no key set is the board's default. */
+export interface RouteMatch {
+  labels?: string[];
+  jira_component?: string | null;
+  linear_team?: string | null;
+  linear_project?: string | null;
+  project_field?: { field: string; value: string } | null;
+  repository?: string | null;
+}
+
+export interface RouteTarget {
+  repository_connection_id: string;
+  role?: "primary" | "secondary";
+  base_branch?: string | null;
+}
+
+export interface RouteTargetOut {
+  repository_connection_id: string;
+  /** `host/owner/name` of the repository connection. */
+  repository: string | null;
+  role: "primary" | "secondary";
+  base_branch: string | null;
+}
+
+export interface BoardRouteOut {
+  id: string;
+  pm_connection_id: string | null;
+  project_id: string | null;
+  priority: number;
+  match: RouteMatch;
+  targets: RouteTargetOut[];
+}
+
+/** Body of `POST /integration/routes`: exactly one board id. */
+export interface RouteCreate {
+  pm_connection_id?: string;
+  project_id?: string;
+  priority: number;
+  match: RouteMatch;
+  targets: RouteTarget[];
+}
+
+export type RoutePatch = Partial<Pick<RouteCreate, "priority" | "match" | "targets">>;
+
+/** One `GET /integration/routes/map` board, its routes in the order they are tried. */
+export interface BoardMap {
+  kind: "tracker" | "project";
+  board_id: string;
+  name: string;
+  /** The tracker provider, or `scf` for a native project. */
+  provider: string;
+  external_project: string;
+  routes: BoardRouteOut[];
+}
+
+/** `POST /integration/routes/resolve`: where a tracker item would go. */
+export interface ResolveOut {
+  pm_connection_id: string;
+  decision: {
+    outcome: "routed" | "unroutable" | "ambiguous";
+    route_id: string | null;
+    targets: RouteTarget[];
+    route_ids: string[];
+    reason: string | null;
+  };
+  route: BoardRouteOut | null;
+}
+
 // --- Red-Team Gate (GET /workflow/runs/{run_id}/red-team) ----------------- //
 // Hand-maintained mirror of `scf_api.schemas.red_team.*`. Surfaces the
 // adversarial-review verdict on the human approval gate: before a spec/PR

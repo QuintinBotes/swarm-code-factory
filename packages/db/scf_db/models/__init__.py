@@ -14,6 +14,7 @@ from scf_db.models.attestation_key import AttestationSigningKey
 from scf_db.models.audit import AuditChainHead, AuditLog, AuditLogImmutableError
 from scf_db.models.automation import AutomationExecution, AutomationRule, HeldAutomationAction
 from scf_db.models.benchmark import BenchmarkSubmission, BenchmarkSuite, SelfEvalBaseline
+from scf_db.models.change_audit import ChangeAudit
 from scf_db.models.connections import MCPConnection, RepositoryConnection
 from scf_db.models.cost import CostEvent, ModelPrice
 from scf_db.models.deployment import (
@@ -91,6 +92,7 @@ from scf_db.models.factory_metrics import ChangeOutcome, RunIntervention
 from scf_db.models.feature_flag import FeatureFlag
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
+from scf_db.models.inbox import InboxItemState
 from scf_db.models.incidents import (
     IncidentAlert,
     IncidentEvent,
@@ -168,6 +170,7 @@ from scf_db.models.runs import (
 )
 from scf_db.models.sandbox import SandboxInstance
 from scf_db.models.secret import Secret
+from scf_db.models.slack_digest import SlackDigestDelivery, SlackDigestSetting
 from scf_db.models.spec_version import SpecVersion
 from scf_db.models.sprint_velocity import (
     SprintBurndownSnapshot,
@@ -247,6 +250,7 @@ __all__ = [
     "Budget",
     "BudgetPeriod",
     "BudgetScope",
+    "ChangeAudit",
     "ChangeOutcome",
     "ChunkType",
     "Constitution",
@@ -279,6 +283,7 @@ __all__ = [
     "HeldAutomationAction",
     "HeldOutScenario",
     "IdempotencyKey",
+    "InboxItemState",
     "Incident",
     "IncidentAlert",
     "IncidentEvent",
@@ -363,6 +368,8 @@ __all__ = [
     "SignInLink",
     "SkillProfile",
     "SkillProfileSnapshot",
+    "SlackDigestDelivery",
+    "SlackDigestSetting",
     "SpecDocument",
     "SpecStatus",
     "SpecVersion",

@@ -33,7 +33,10 @@ class KnowledgeSearchIn(BaseModel):
 
 
 class KnowledgeDocumentIn(BaseModel):
-    source: str = Field(min_length=1, description="Knowledge source id (or its uri)")
+    source: str = Field(
+        min_length=1,
+        description="Knowledge source id, or its name or uri as GET /knowledge/sources lists them",
+    )
     path: str = Field(min_length=1, description="Document path, as search results show it")
     max_tokens: int = Field(default=8_000, ge=1, le=MAX_DOCUMENT_TOKENS)
 

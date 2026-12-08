@@ -109,6 +109,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         "ApprovalRequest",
         {"gate": "spec", "workflow_run_id": "{WorkflowRun}", "project_id": "{Project}"},
     ),
+    ("ChangeAudit", "ChangeAudit", {"workflow_run_id": "{WorkflowRun}", "reason": "sampled"}),
     (
         "RedTeamRecord",
         "RedTeamRecord",
@@ -527,6 +528,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ],
         ("ApprovalRequest",),
     ),
+    "PUT /change-audits/{audit_id}": ("ChangeAudit",),
     "GET /cost/changes/{change_id}": ("ChangeOutcome",),
     "GET /attestations/{attestation_id}": ("Attestation",),
     "GET /attestations/{attestation_id}/envelope": ("Attestation",),
@@ -700,6 +702,7 @@ NAMED: dict[str, str] = {
     "POST /spec/specs epic_id": "Epic",
     "POST /knowledge/index source_id": "KnowledgeSource",
     "POST /knowledge/sync source_id": "KnowledgeSource",
+    "POST /knowledge/sources repository_connection_id": "RepositoryConnection",
     "GET /knowledge/document source": "KnowledgeSource",
     "POST /world/facts subject_id": "WorldEntity",
     "POST /world/facts object_id": "WorldEntity",
@@ -809,6 +812,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /board/milestones": ("Milestone",),
     "GET /board/incidents": ("Incident",),
     "GET /knowledge/sources": ("KnowledgeSource",),
+    "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/proposals": ("WorldProposal",),
@@ -822,6 +826,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /marketplace/installations": ("MarketplaceInstallation",),
     "GET /marketplace/audit": ("MarketplaceAuditLog",),
     "GET /approvals": ("ApprovalRequest",),
+    "GET /change-audits": ("ChangeAudit",),
     "GET /attestations": ("Attestation",),
     "GET /cost/changes": ("ChangeOutcome",),
     "GET /audit": ("AuditLog",),
@@ -979,6 +984,7 @@ B_SEEDS = {
 #: the caller's own workspace with no identifier at all, and the routes that serve them.
 SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "AoWorkspaceSettings": ("GET /ao/settings", "PUT /ao/settings"),
+    "SlackDigestSetting": ("GET /integration/slack/digest", "PUT /integration/slack/digest"),
     "AgentRoleConfig": ("PUT /ao/role-config/{role}", "DELETE /ao/role-config/{role}"),
     "AgentRunEvent": ("GET /agent/runs/{run_id}/events",),
     "ApprovalDecision": ("GET /approvals/{approval_id}/decisions",),
@@ -1028,6 +1034,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
     "ChangeOutcome": ("GET /observability/analytics/factory",),
     "RunIntervention": ("GET /observability/analytics/factory",),
+    # The caller's own marks, for the caller's own workspace and user (no identifier taken).
+    "InboxItemState": ("GET /inbox", "GET /inbox/count", "PUT /inbox/items/{item_id}/state"),
 }
 
 #: Workspace-scoped models with no API surface, each with the reviewed reason.
@@ -1054,6 +1062,8 @@ NO_API_SURFACE: dict[str, str] = {
     "route names it",
     "SignInLink": "Redeemed by its one-time secret (GET /auth/sign-in-link), never by an id",
     "SubAgentRun": "Written and read only by the multi-agent coordinator inside a run",
+    "SlackDigestDelivery": "The once-a-day key of the Slack digest, written and read only by "
+    "the worker's slack.post_daily_digests task; no route reads it or takes its identifier",
     **dict.fromkeys(
         ["TraceabilityCriterionLink", "TraceabilitySpecRollup"],
         "The traceability projection: written and read by the projection and attestation "
@@ -1063,6 +1073,9 @@ NO_API_SURFACE: dict[str, str] = {
 
 #: Routes taking a path parameter that the matrix does not sweep, each with why.
 NOT_AN_IDENTIFIER: dict[str, str] = {
+    "PUT /inbox/items/{item_id}/state": "An inbox item id (``approval:<id>``, "
+    "``run:<id>:<n>``, ``review:<id>``) is looked up only among the caller's own "
+    "workspace's waiting items; any other id is 404 and nothing is stored",
     "WS /ws/spec/{spec_id}": "A WebSocket: the spec room resolves the spec in the caller's own "
     "spec root, as the spec routes swept here do",
     "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "

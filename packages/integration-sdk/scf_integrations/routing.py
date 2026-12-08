@@ -3,8 +3,9 @@
 A pure function with no I/O, shared by dispatch, the API and the dry-run route.
 
 It reads only :class:`~scf_contracts.pm.RoutingFacts` (labels, a Jira component, a
-Linear team or project, GitHub Projects single-select values), never the item's
-title or description, so issue text cannot pick a repository (ADR 0014). Labels can
+Linear team or project, GitHub Projects single-select values, a GitHub issue's own
+repository), never the item's title or description, so issue text cannot pick a
+repository (ADR 0014). Labels can
 be edited by anyone with tracker access; that is acceptable because an item can only
 reach a target of its own board's routes, which an admin set, and dispatch still
 applies its sender allow-list.
@@ -34,6 +35,8 @@ def matches(match: RouteMatch, facts: RoutingFacts) -> bool:
     if not _same(match.linear_team, facts.linear_team):
         return False
     if not _same(match.linear_project, facts.linear_project):
+        return False
+    if not _same(match.repository, facts.repository):
         return False
     if match.project_field is not None:
         fields = {k.casefold(): v for k, v in facts.project_fields.items()}

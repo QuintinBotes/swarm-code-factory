@@ -32,6 +32,7 @@ from scf_api.routers.knowledge import (
     get_knowledge_service,
     get_knowledge_session_factory,
 )
+from scf_api.settings import get_settings
 from scf_contracts import Chunk
 from scf_db.base import Base
 from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace
@@ -95,6 +96,16 @@ def client(
     app.dependency_overrides[get_knowledge_session_factory] = lambda: session_factory
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture
+def sync_dir(client: TestClient, tmp_path: Path) -> Path:
+    """The workspace's sync directory, under a configured FORGE_KNOWLEDGE_SYNC_ROOT."""
+    settings = get_settings().model_copy(update={"knowledge_sync_root": str(tmp_path / "sync")})
+    client.app.dependency_overrides[get_settings] = lambda: settings
+    workspace = tmp_path / "sync" / WORKSPACE_ID
+    workspace.mkdir(parents=True)
+    return workspace
 
 
 def _seed_other_workspace(
@@ -242,6 +253,41 @@ def test_sync_full_requires_files_or_root(client: TestClient, source_id: uuid.UU
         json={"source_id": str(source_id), "mode": "full"},
     )
     assert resp.status_code == 422
+
+
+def test_sync_of_a_server_path_is_refused_when_no_sync_directory_is_configured(
+    client: TestClient, source_id: uuid.UUID, tmp_path: Path
+) -> None:
+    (tmp_path / "a.py").write_text("a = 1\n", encoding="utf-8")
+    resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": str(tmp_path)})
+    assert resp.status_code == 403, resp.text
+
+
+def test_sync_reads_a_root_inside_the_workspace_sync_directory(
+    client: TestClient, source_id: uuid.UUID, sync_dir: Path
+) -> None:
+    (sync_dir / "repo").mkdir()
+    (sync_dir / "repo" / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+    for root in ("repo", str(sync_dir / "repo")):
+        resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": root})
+        assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("mode", ["full", "incremental"])
+def test_sync_refuses_a_root_outside_the_workspace_sync_directory(
+    client: TestClient, source_id: uuid.UUID, sync_dir: Path, mode: str
+) -> None:
+    other = sync_dir.parent / "00000000-0000-0000-0000-0000000000b2"
+    other.mkdir()
+    sibling = sync_dir.parent / f"{sync_dir.name}0"  # shares the workspace dir's prefix
+    sibling.mkdir()
+    (sync_dir / "escape").symlink_to(other, target_is_directory=True)
+    for root in ("/etc", "..", f"../{other.name}", str(other), "escape", str(sibling)):
+        resp = client.post(
+            "/knowledge/sync",
+            json={"source_id": str(source_id), "mode": mode, "root": root, "base_ref": "HEAD"},
+        )
+        assert resp.status_code == 403, (root, resp.text)
 
 
 # --------------------------------------------------------------------------- #
@@ -510,9 +556,9 @@ def _git(repo: Path, *args: str) -> None:
 
 
 def test_sync_of_a_repo_source_indexes_commits_only_when_its_config_enables_them(
-    client: TestClient, session_factory: sessionmaker[Session], tmp_path: Path
+    client: TestClient, session_factory: sessionmaker[Session], sync_dir: Path
 ) -> None:
-    repo = tmp_path / "repo"
+    repo = sync_dir / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
     _git(repo, "config", "user.email", "scf@example.com")
@@ -779,7 +825,7 @@ def test_a_successful_sync_records_freshness_and_a_failed_one_never_does(
     client: TestClient,
     session_factory: sessionmaker[Session],
     source_id: uuid.UUID,
-    tmp_path: Path,
+    sync_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from scf_api.routers import knowledge as knowledge_router
@@ -791,7 +837,7 @@ def test_a_successful_sync_records_freshness_and_a_failed_one_never_does(
         json={
             "source_id": str(source_id),
             "mode": "incremental",
-            "root": str(tmp_path),
+            "root": str(sync_dir),
             "base_ref": "--output=x",
         },
     )
