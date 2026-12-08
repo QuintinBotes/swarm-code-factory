@@ -32,6 +32,7 @@
 | `audit-tamper-evident` | The audit hash chain detects tampering; store is append-only | offline | SCF_SPEC Security ("audit log immutable") | `check_audit_tamper_evident` |
 | `webhook-signature-fail-closed` | Webhook ingest rejects unsigned/forged deliveries | offline | SCF_SPEC Security (webhook verification) | `check_webhook_signature_fail_closed` |
 | `cors-lockdown` | CORS is deny-by-default; wildcard never pairs with credentials | offline | Task 2.3-fix-r1 (regression pin) | `check_cors_lockdown` |
+| `sandbox-containment` | Every container-backed sandbox tier carries the PT-02/PT-03 hardening | offline | specs/003-containment FR-006, FR-010 (PT-02) | `check_sandbox_containment` |
 | `audit-immutability-trigger` | Postgres trigger rejects UPDATE/DELETE on audit_log | live-db | SCF_SPEC Security ("audit log immutable") / migration 0022 | `check_audit_immutability_trigger` |
 | `pg-vault-roundtrip` | DB-backed secret column round-trips under the real cipher | live-db | HARD-01/HARD-10 handshake | `check_pg_vault_roundtrip` |
 
@@ -128,6 +129,10 @@ verify_github_signature rejects a missing/forged X-Hub-Signature-256 and accepts
 ### `cors-lockdown`
 
 Default Settings has no origins; a wildcard+credentials misconfiguration does not reflect arbitrary origins with credentials.
+
+### `sandbox-containment`
+
+Runs the hermetic layer of the escape suite: for container, gvisor and microvm, the create arguments carry every control the attempt classes in packages/agent-runtime/tests/sandbox/_containment.py rely on (all capabilities dropped, no-new-privileges, non-root user, read-only root, no network, pids, memory and tmpfs limits, no privileged mode or devices, one mount of the run's worktree subpath), and removing any one is caught.
 
 ### `audit-immutability-trigger`
 

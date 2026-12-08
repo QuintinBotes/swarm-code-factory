@@ -41,7 +41,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api._stubs import NotImplementedResponse
 from scf_api.auth.rbac import Permission
 from scf_api.db import get_session_factory
-from scf_api.deps import CurrentPrincipal, DbSession, Principal, get_current_principal
+from scf_api.deps import (
+    CurrentPrincipal,
+    DbSession,
+    Principal,
+    SettingsDep,
+    get_current_principal,
+)
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.knowledge import (
     KnowledgeDocumentResponse,
@@ -223,6 +229,32 @@ def _assert_source_in_workspace(
         return source
 
 
+def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> str:
+    """``root`` resolved inside the workspace's sync directory (403 otherwise).
+
+    The directory is ``<FORGE_KNOWLEDGE_SYNC_ROOT>/<workspace_id>``; a relative
+    ``root`` is taken from it. Links are resolved before the containment check,
+    so neither ``..`` nor a link can reach a path outside it.
+    """
+    if not settings.knowledge_sync_root:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="syncing a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
+        )
+    base = os.path.realpath(os.path.join(settings.knowledge_sync_root, str(workspace_id)))
+    path = os.path.realpath(os.path.join(base, root))
+    outside = HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="root is outside the workspace's sync directory",
+    )
+    # realpath then a plain prefix check: the guard form code scanners recognise.
+    if not path.startswith(base):
+        raise outside
+    if path != base and path[len(base)] != os.sep:  # a sibling such as <base>0
+        raise outside
+    return path
+
+
 # --------------------------------------------------------------------------- #
 # Request bodies                                                              #
 # --------------------------------------------------------------------------- #
@@ -251,7 +283,8 @@ class SyncRequest(BaseModel):
 
     Full sync accepts either inline ``files`` (``{path: content}``) or a
     checked-out ``root`` directory. Incremental sync requires a ``root`` plus a
-    ``base_ref`` to diff against (and an optional ``head_ref``).
+    ``base_ref`` to diff against (and an optional ``head_ref``). ``root`` must
+    lie inside the workspace's sync directory (see :func:`_workspace_root`).
     """
 
     source_id: str
@@ -331,6 +364,7 @@ def sync(
     principal: WriterDep,
     request: SyncRequest,
     response: Response,
+    settings: SettingsDep,
 ) -> IndexResult | KnowledgeSyncEnqueued:
     """Full or incremental (git-diff) sync of a knowledge source.
 
@@ -343,9 +377,14 @@ def sync(
         response.status_code = status.HTTP_202_ACCEPTED
         return KnowledgeSyncEnqueued(source_id=str(source.id))
     try:
+        root = (
+            _workspace_root(settings, principal.workspace_id, request.root)
+            if request.root
+            else None
+        )
         max_commits = commit_limit(source.config)
         if request.mode == SyncMode.INCREMENTAL:
-            if not request.root or not request.base_ref:
+            if not root or not request.base_ref:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="incremental sync requires 'root' and 'base_ref'",
@@ -353,7 +392,7 @@ def sync(
             result = sync_source(
                 svc,
                 request.source_id,
-                request.root,
+                root,
                 mode=SyncMode.INCREMENTAL,
                 base_ref=request.base_ref,
                 head_ref=request.head_ref,
@@ -361,11 +400,11 @@ def sync(
             )
         elif request.files is not None:
             result = full_sync(svc, request.source_id, request.files, prune=request.prune)
-        elif request.root is not None:
+        elif root:
             result = sync_source(
                 svc,
                 request.source_id,
-                request.root,
+                root,
                 mode=SyncMode.FULL,
                 prune=request.prune,
                 max_commits=max_commits,
