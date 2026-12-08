@@ -122,6 +122,8 @@ class RiskRules(_Strict):
     fallback: RiskClass = RiskClass.CRITICAL
     derive: list[RiskRule] = Field(default_factory=list)
     classes: dict[RiskClass, RiskClassRequirements] = Field(default_factory=dict)
+    #: The highest class integrated without a person (#195); never above ``low``.
+    automatic_threshold: RiskClass = RiskClass.LOW
 
     def rule_ids(self) -> list[str]:
         """Each ``derive`` rule's id, or ``derive[<index>]`` when the policy gave none."""
@@ -134,6 +136,14 @@ class RiskRules(_Strict):
         if duplicates:
             raise ValueError(f"duplicate risk rule ids {duplicates}")
         return self
+
+    @field_validator("automatic_threshold")
+    @classmethod
+    def _at_most_low(cls, threshold: RiskClass) -> RiskClass:
+        """A ``high`` or ``critical`` change always waits for a person (FR-018)."""
+        if threshold > RiskClass.LOW:
+            raise ValueError(f"automatic_threshold {threshold.value!r} is above 'low'")
+        return threshold
 
 
 class ChangeSignals(_Model):

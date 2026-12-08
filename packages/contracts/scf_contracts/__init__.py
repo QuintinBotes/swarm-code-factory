@@ -191,6 +191,7 @@ from scf_contracts.lines import (
 from scf_contracts.protocols import (
     AgentRuntime,
     BoardService,
+    CodeHost,
     EmbeddingClient,
     GitHubClient,
     IntegrationClient,
@@ -304,6 +305,7 @@ __all__ = [
     "Chunk",
     "ChunkType",
     "ClassifiedChange",
+    "CodeHost",
     "CommandOutput",
     "Condition",
     "ConditionGroup",

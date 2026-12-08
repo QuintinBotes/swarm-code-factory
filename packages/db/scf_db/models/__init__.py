@@ -98,6 +98,7 @@ from scf_db.models.incidents import (
     PostmortemActionItem,
     RemediationPlan,
 )
+from scf_db.models.integration_queue import IntegrationQueueEntry
 from scf_db.models.knowledge import (
     CHUNK_TYPE_WEIGHTS,
     EMBEDDING_DIM,
@@ -280,6 +281,7 @@ __all__ = [
     "IncidentEvent",
     "IncidentSeverity",
     "IncidentState",
+    "IntegrationQueueEntry",
     "KnowledgeSource",
     "KnowledgeSourceKind",
     "KnowledgeSyncRun",

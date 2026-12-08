@@ -64,6 +64,13 @@ export function useCurrentPrincipal(
   });
 }
 
+/** The roles holding `RUN_AGENT` in `scf_api.auth.rbac.ROLE_PERMISSIONS`; the API still decides. */
+const RUN_AGENT_ROLES: ReadonlySet<string> = new Set(["admin", "member", "agent-runner"]);
+
+export function canRunAgents(role: string | undefined): boolean {
+  return role !== undefined && RUN_AGENT_ROLES.has(role);
+}
+
 // --- Members / role grants ------------------------------------------------- //
 
 /** Role grants in the workspace (filter by scope / principal). */
