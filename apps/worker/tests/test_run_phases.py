@@ -327,7 +327,7 @@ def test_a_failed_loop_is_still_handed_off(
     assert _run_process(factory, run_id) == 0
 
     handoff = _handoff(factory, run_id)
-    assert (handoff.status, handoff.error) == (RunStatus.FAILED, "RuntimeError")
+    assert (handoff.status, handoff.error) == (RunStatus.FAILED, "RuntimeError: upstream 503")
     assert _row(factory, run_id).status is DbRunStatus.PENDING
 
 
