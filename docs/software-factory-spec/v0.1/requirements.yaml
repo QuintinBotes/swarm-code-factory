@@ -1,0 +1,46 @@
+# Requirement index of the Software Factory Specification v0.1 (spec.md, section 6).
+# Each identifier appears once, with its level, its keyword and whether a machine
+# can check it from a bundle (machine) or it needs a person (person).
+spec_version: "0.1"
+levels: [traceable, attested, verified, contained]
+requirements:
+  - {id: TRC-01, level: traceable, keyword: MUST, check: machine}
+  - {id: TRC-02, level: traceable, keyword: MUST, check: machine}
+  - {id: TRC-03, level: traceable, keyword: MUST, check: machine}
+  - {id: TRC-04, level: traceable, keyword: MUST, check: machine}
+  - {id: TRC-05, level: traceable, keyword: MUST, check: machine}
+  - {id: TRC-06, level: traceable, keyword: MUST, check: machine}
+  - {id: TRC-07, level: traceable, keyword: MUST, check: machine}
+  - {id: TRC-08, level: traceable, keyword: MUST, check: person}
+  - {id: TRC-09, level: traceable, keyword: MUST, check: person}
+  - {id: TRC-10, level: traceable, keyword: MUST NOT, check: person}
+  - {id: TRC-11, level: traceable, keyword: MUST, check: machine}
+  - {id: TRC-12, level: traceable, keyword: MUST NOT, check: machine}
+  - {id: ATT-01, level: attested, keyword: MUST, check: machine}
+  - {id: ATT-02, level: attested, keyword: MUST, check: machine}
+  - {id: ATT-03, level: attested, keyword: MUST, check: machine}
+  - {id: ATT-04, level: attested, keyword: MUST, check: machine}
+  - {id: ATT-05, level: attested, keyword: MUST, check: machine}
+  - {id: ATT-06, level: attested, keyword: MUST, check: machine}
+  - {id: ATT-07, level: attested, keyword: MUST, check: person}
+  - {id: VER-01, level: verified, keyword: MUST, check: machine}
+  - {id: VER-02, level: verified, keyword: MUST, check: machine}
+  - {id: VER-03, level: verified, keyword: MUST, check: machine}
+  - {id: VER-04, level: verified, keyword: MUST NOT, check: person}
+  - {id: VER-05, level: verified, keyword: MUST, check: machine}
+  - {id: VER-06, level: verified, keyword: MUST, check: machine}
+  - {id: VER-07, level: verified, keyword: MUST, check: machine}
+  - {id: VER-08, level: verified, keyword: MUST, check: machine}
+  - {id: VER-09, level: verified, keyword: MUST, check: person}
+  - {id: VER-10, level: verified, keyword: MUST, check: machine}
+  - {id: VER-11, level: verified, keyword: MUST, check: machine}
+  - {id: VER-12, level: verified, keyword: MUST NOT, check: person}
+  - {id: CON-01, level: contained, keyword: MUST, check: machine}
+  - {id: CON-02, level: contained, keyword: MUST, check: machine}
+  - {id: CON-03, level: contained, keyword: MUST, check: person}
+  - {id: CON-04, level: contained, keyword: MUST, check: machine}
+  - {id: CON-05, level: contained, keyword: MUST, check: person}
+  - {id: CON-06, level: contained, keyword: MUST, check: machine}
+  - {id: CON-07, level: contained, keyword: MUST, check: machine}
+  - {id: CON-08, level: contained, keyword: MUST, check: machine}
+  - {id: CON-09, level: contained, keyword: MUST, check: person}

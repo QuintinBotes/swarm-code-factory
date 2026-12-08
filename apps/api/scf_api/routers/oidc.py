@@ -17,8 +17,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Annotated
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -62,6 +63,44 @@ def get_oidc_client() -> OidcClient:
 
 StateStoreDep = Annotated[InMemoryOidcStateStore, Depends(get_oidc_state_store)]
 OidcClientDep = Annotated[OidcClient, Depends(get_oidc_client)]
+
+# The ``?error=`` codes the web sign-in screen explains. A failed callback sends the
+# browser back with one of these, never the IdP's own text (#476).
+CALLBACK_ERROR_CODES = frozenset(
+    {"expired", "idp_error", "invalid_response", "not_allowed", "unavailable"}
+)
+
+
+def _callback_error_code(reason: str) -> str:
+    if reason.startswith("idp_error:"):
+        return "idp_error"
+    if reason in {"missing_state", "invalid_state"}:
+        return "expired"
+    if reason == "provisioning_rejected":
+        return "not_allowed"
+    if reason == "oidc_config_error":
+        return "unavailable"
+    return "invalid_response"
+
+
+def _sign_in_error_redirect(
+    settings: Settings, code: str, next_path: str | None
+) -> RedirectResponse:
+    """303 to the web app's sign-in at ``next_path`` with ``?error=<code>``.
+
+    The origin is always ``public_url``'s (the web and the API share it behind the
+    proxy), and ``next_path`` goes through ``_safe_next``, so an off-origin ``next``
+    falls back to ``/``.
+    """
+    scheme, netloc, _path, _query, _fragment = urlsplit(settings.public_url)
+    target = urlsplit(_safe_next(next_path))
+    query = [(k, v) for k, v in parse_qsl(target.query) if k != "error"] + [("error", code)]
+    url = urlunsplit((scheme, netloc, target.path, urlencode(query), ""))
+    return RedirectResponse(url=url, status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _wants_json(request: Request) -> bool:
+    return "application/json" in request.headers.get("accept", "")
 
 
 def _load(
@@ -132,6 +171,7 @@ def oidc_login(
 
 @router.get("/{slug}/callback", summary="OIDC authorization-code callback")
 def oidc_callback(
+    request: Request,
     slug: str,
     session: DbSession,
     settings: SettingsDep,
@@ -141,11 +181,21 @@ def oidc_callback(
     code: Annotated[str | None, Query()] = None,
     error: Annotated[str | None, Query()] = None,
 ) -> RedirectResponse:
-    workspace, config, service = _load(session, settings, slug)
-    _require_enabled(config)
+    # A browser lands on the web sign-in screen with an error code; an API client
+    # (``Accept: application/json``) keeps the JSON error.
+    try:
+        workspace, config, service = _load(session, settings, slug)
+        _require_enabled(config)
+    except HTTPException:
+        if _wants_json(request):
+            raise
+        return _sign_in_error_redirect(settings, "unavailable", None)
     now = datetime.now(UTC)
+    next_path: str | None = None
 
-    def _login_failed(reason: str, http_status: int = status.HTTP_400_BAD_REQUEST) -> HTTPException:
+    def _login_failed(
+        reason: str, http_status: int = status.HTTP_400_BAD_REQUEST
+    ) -> RedirectResponse:
         emit_sso_audit(
             session,
             workspace_id=workspace.id,
@@ -155,20 +205,23 @@ def oidc_callback(
             details={"reason": reason, "protocol": "oidc"},
         )
         session.commit()
-        return HTTPException(
-            status_code=http_status,
-            detail={"error": "oidc_login_failed", "reason": reason},
-        )
+        if _wants_json(request):
+            raise HTTPException(
+                status_code=http_status,
+                detail={"error": "oidc_login_failed", "reason": reason},
+            )
+        return _sign_in_error_redirect(settings, _callback_error_code(reason), next_path)
 
     if error:
-        raise _login_failed(f"idp_error:{error}")
+        return _login_failed(f"idp_error:{error}")
     if not state:
-        raise _login_failed("missing_state")
+        return _login_failed("missing_state")
     txn = store.consume(state)
     if txn is None:
-        raise _login_failed("invalid_state")
+        return _login_failed("invalid_state")
+    next_path = txn.relay_state
     if not code:
-        raise _login_failed("missing_code")
+        return _login_failed("missing_code")
 
     dto = service.oidc_config_dto(config)
     try:
@@ -191,9 +244,9 @@ def oidc_callback(
         )
         identity = extract_identity(claims, dto)
     except OidcValidationError as exc:
-        raise _login_failed(exc.reason) from exc
-    except SsoConfigError as exc:
-        raise _login_failed("oidc_config_error", status.HTTP_502_BAD_GATEWAY) from exc
+        return _login_failed(exc.reason)
+    except SsoConfigError:
+        return _login_failed("oidc_config_error", status.HTTP_502_BAD_GATEWAY)
 
     try:
         user = link_or_jit_provision(
@@ -202,8 +255,8 @@ def oidc_callback(
             identity=identity,
             provider=ExternalIdentityProvider.OIDC,
         )
-    except SsoConfigError as exc:
-        raise _login_failed("provisioning_rejected", status.HTTP_403_FORBIDDEN) from exc
+    except SsoConfigError:
+        return _login_failed("provisioning_rejected", status.HTTP_403_FORBIDDEN)
 
     emit_sso_audit(
         session,

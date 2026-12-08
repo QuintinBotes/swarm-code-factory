@@ -14,6 +14,7 @@ __all__ = [
     "HELD_OUT_KEY",
     "INDEPENDENT_REVIEW_CHECK",
     "MERGE_GUARD_KEY",
+    "PULL_REQUESTS_KEY",
     "PULL_REQUEST_KEY",
     "RED_TEAM_CHECK",
     "REVIEWS_KEY",
@@ -28,6 +29,9 @@ CHECKS_KEY = "checks"
 MERGE_GUARD_KEY = "merge_guard"
 #: The pull request the run opened, ``{"number", "url"}``; its issue is told of it (#278).
 PULL_REQUEST_KEY = "pull_request"
+#: Every pull request a run opened when it opened more than one, a list shaped
+#: like :data:`PULL_REQUEST_KEY`; its issue's comment lists them all (#379).
+PULL_REQUESTS_KEY = "pull_requests"
 #: Each independent review's verdict, findings and model ids (#173).
 REVIEWS_KEY = "reviews"
 #: The check id the independent review is reported under (#173).
