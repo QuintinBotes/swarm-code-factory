@@ -69,6 +69,7 @@ from scf_contracts import (
 )
 from scf_contracts import enums as ce
 from scf_db.base import WorkspaceScopedModel, in_workspace
+from scf_db.default_branch import with_default_branch
 from scf_db.models import (
     Epic,
     Incident,
@@ -336,7 +337,10 @@ class SqlAlchemyBoardService:
         row.priority = dbe.Priority(data.priority.value)
         row.estimate = data.estimate
         row.execution_mode = dbe.ExecutionMode(data.execution_mode.value)
-        row.repo_targets = [m.model_dump(mode="json") for m in data.repo_targets]
+        row.repo_targets = [
+            with_default_branch(session, self._ws, m).model_dump(mode="json")
+            for m in data.repo_targets
+        ]
         row.instructions_profile = data.instructions_profile
         row.skill_profile = data.skill_profile
         row.allowed_actions = list(data.allowed_actions)
