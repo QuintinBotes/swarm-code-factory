@@ -239,13 +239,13 @@ def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> s
     if not settings.knowledge_sync_root:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="syncing a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
+            detail="reading a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
         )
     base = os.path.realpath(os.path.join(settings.knowledge_sync_root, str(workspace_id)))
     path = os.path.realpath(os.path.join(base, root))
     outside = HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail="root is outside the workspace's sync directory",
+        detail="path is outside the workspace's sync directory",
     )
     # realpath then a plain prefix check: the guard form code scanners recognise.
     if not path.startswith(base):
