@@ -8,8 +8,8 @@ CHECK constraint.
 Idempotent like 0061: ``upgrade`` adds the column only when missing (a fresh chain's
 metadata-driven baseline already has it); ``downgrade`` drops it only when present.
 
-Revision ID: 0064_deployment_rollout
-Revises: 0063_feature_flag
+Revision ID: 0076_deployment_rollout
+Revises: 0075_chunk_is_instruction
 Create Date: 2026-12-08
 """
 
@@ -23,8 +23,8 @@ from alembic import op
 from scf_db.base import json_type
 
 # revision identifiers, used by Alembic.
-revision: str = "0064_deployment_rollout"
-down_revision: str | None = "0063_feature_flag"
+revision: str = "0076_deployment_rollout"
+down_revision: str | None = "0075_chunk_is_instruction"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
