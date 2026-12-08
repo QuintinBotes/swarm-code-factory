@@ -2,9 +2,10 @@
 
 :class:`FileSpecEngine` materialises the SDD lifecycle on disk under a ``root``
 directory, one folder per spec (SCF_SPEC: Spec Folder Layout). It is
-*stateless*: spec/task uuids are derived deterministically from their keys
-(:mod:`scf_spec.ids`), so any engine instance over the same root resolves the
-same specs and tasks — no in-process registry, no sidecar index.
+*stateless*: spec uuids are derived deterministically from their keys
+(:mod:`scf_spec.ids`), and a spec's generated task ids are kept in its folder, so
+any engine instance over the same root resolves the same specs and tasks — no
+in-process registry.
 
 Lifecycle: ``constitution_init`` -> ``spec_create`` (draft) -> ``spec_clarify``
 -> ``spec_plan`` -> ``approve_spec`` (the human gate) -> ``spec_tasks`` ->
@@ -35,7 +36,7 @@ from scf_contracts import (
 from scf_contracts.dtos import ADR
 from scf_spec import manifest as manifest_io
 from scf_spec.errors import SpecKeyError, SpecNotFoundError, SpecReconcileWarning
-from scf_spec.gates import check_implementation_gate, check_review_gate
+from scf_spec.gates import check_approval_gate, check_implementation_gate, check_review_gate
 from scf_spec.ids import (
     DEFAULT_SPEC_PREFIX,
     constitution_id_for,
@@ -45,6 +46,7 @@ from scf_spec.ids import (
     spec_key,
     spec_number,
     spec_prefix,
+    task_id_for,
 )
 from scf_spec.markdown import parse_spec_md
 from scf_spec.tasks import generate_tasks
@@ -243,6 +245,7 @@ class FileSpecEngine:
         decision — the note belongs to the latest review outcome.
         """
         spec_dir, manifest = self._resolve(spec_id)
+        check_approval_gate(manifest)
         manifest.status = SpecStatus.APPROVED
         manifest.review_note = None
         self._persist(manifest, spec_dir)
@@ -281,7 +284,13 @@ class FileSpecEngine:
         """Generate implementation tasks from an *approved* spec (gated)."""
         spec_dir, manifest = self._resolve(spec_id)
         check_implementation_gate(manifest)
-        tasks = generate_tasks(manifest)
+        kept = {
+            key: task_id
+            for key, task_id in self._task_ids(spec_dir).items()
+            # An id from before #452 derives from the keys alone: another workspace may hold it.
+            if task_id != task_id_for(manifest.id, key)
+        }
+        tasks = generate_tasks(manifest, kept)
         manifest.tasks_ref = manifest_io.TASKS_FILENAME
         self._persist(manifest, spec_dir)
         self._write(spec_dir / manifest_io.TASKS_FILENAME, render_tasks_md(manifest, tasks))
@@ -540,11 +549,21 @@ class FileSpecEngine:
     def _locate_task(self, task_id: uuid.UUID) -> tuple[Path, SpecManifest, TaskDTO, list[TaskDTO]]:
         for spec_dir in self._iter_spec_dirs():
             manifest = self._load_dir_manifest(spec_dir)
-            tasks = generate_tasks(manifest)
+            tasks = generate_tasks(manifest, self._task_ids(spec_dir))
             for task in tasks:
-                if task.id == task_id:
+                # A task on a board since before #452 keeps its key-derived id.
+                if task_id in (task.id, task_id_for(manifest.id, task.key or "")):
                     return spec_dir, manifest, task, tasks
         raise SpecNotFoundError(f"no task resolves to id {task_id}")
+
+    @staticmethod
+    def _task_ids(spec_dir: Path) -> dict[str, uuid.UUID]:
+        """The id each of the spec's generated tasks was given, by task key."""
+        path = spec_dir / manifest_io.TASKS_DATA_FILENAME
+        if not path.exists():
+            return {}
+        saved = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        return {t["key"]: uuid.UUID(t["id"]) for t in saved if t.get("key") and t.get("id")}
 
     def _verification_data(self, spec_dir: Path) -> dict[str, Any]:
         path = spec_dir / manifest_io.VERIFICATION_FILENAME

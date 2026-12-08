@@ -67,8 +67,11 @@ class NullDeployProvider:
 
     name = "null"
 
-    def __init__(self, statuses: list[DeployStatus] | None = None) -> None:
+    def __init__(
+        self, statuses: list[DeployStatus] | None = None, *, native_rollback: bool = False
+    ) -> None:
         self.triggered: list[DeployRequest] = []
+        self._native_rollback = native_rollback
         self._statuses = list(statuses or [DeployStatus(state="success", finished=True)])
         self._idx = 0
 
@@ -84,7 +87,7 @@ class NullDeployProvider:
         return self._statuses[-1]
 
     def supports_native_rollback(self) -> bool:
-        return False
+        return self._native_rollback
 
 
 class GitHubActionsProvider:

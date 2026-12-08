@@ -21,7 +21,7 @@ from scf_contracts import SpecManifest, ValidationReport
 from scf_spec.dashboard import (
     build_criterion_links,
     compute_spec_rollup,
-    verdicts_from_report,
+    verdicts_from_proofs,
 )
 from scf_spec.dashboard_schemas import (
     CriterionLinkRecord,
@@ -152,7 +152,8 @@ class TraceabilityProjector:
         header = self._specs.spec_header(spec_id)
         evidence = self._evidence.evidence_for_spec(spec_id)
 
-        verdicts = verdicts_from_report(manifest, report)
+        # Only the gate's own proof validates a criterion (#392); a reference claims it.
+        verdicts = verdicts_from_proofs(manifest, report, evidence.proofs)
         cells = build_criterion_links(
             manifest,
             verdicts,

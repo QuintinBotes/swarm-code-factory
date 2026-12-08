@@ -375,6 +375,39 @@ export interface ApprovalCount {
   count: number;
 }
 
+// --- Inbox (GET /inbox, #389) ---------------------------------------------- //
+
+export type InboxKind =
+  | "approval"
+  | "run_parked"
+  | "run_failed"
+  | "run_needs_input"
+  | "changes_requested";
+
+export type InboxItemState = "done" | "dismissed";
+
+/** One thing in the workspace waiting on the member. */
+export interface InboxItem {
+  /** Derived from the source, e.g. `approval:<id>` or `review:<id>`. */
+  id: string;
+  kind: InboxKind;
+  title: string;
+  reason: string;
+  waiting_since: string;
+  /** Where to act: a path in this app. */
+  link: string;
+  state: "open" | InboxItemState;
+}
+
+export interface InboxPage {
+  items: InboxItem[];
+  next_cursor: string | null;
+}
+
+export interface InboxCount {
+  count: number;
+}
+
 // --- Red-Team Gate (GET /workflow/runs/{run_id}/red-team) ----------------- //
 // Hand-maintained mirror of `scf_api.schemas.red_team.*`. Surfaces the
 // adversarial-review verdict on the human approval gate: before a spec/PR
@@ -1587,7 +1620,7 @@ export interface AuditQuery {
 
 // --- Deployments / gates (F31 deployment-gates) --------------------------- //
 
-/** The 12 states of the deployment promotion FSM (scf_contracts.DeploymentState). */
+/** The 13 states of the deployment promotion FSM (scf_contracts.DeploymentState). */
 export const DEPLOYMENT_STATES = [
   "requested",
   "gate_evaluating",
@@ -1595,6 +1628,7 @@ export const DEPLOYMENT_STATES = [
   "approved",
   "deploying",
   "verifying",
+  "canary",
   "succeeded",
   "failed",
   "gate_rejected",

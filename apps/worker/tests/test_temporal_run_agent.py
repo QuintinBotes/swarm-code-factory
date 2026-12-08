@@ -514,3 +514,37 @@ async def test_the_builder_never_sees_a_held_out_scenario(
         seen.append(json.dumps([row.inputs, row.output, row.steps], default=str))
         seen.extend(json.dumps(e.payload, default=str) for e in s.scalars(select(AgentRunEvent)))
     assert not any(marker in record for record in seen)
+
+
+async def test_the_builder_never_learns_its_run_was_selected_for_audit(
+    factory: sessionmaker[Session], mirror: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#403 criterion 2: a run selected for a person's audit, then built again, shows
+    the builder nothing of it in its prompt, context, tools or records."""
+    from scf_agent.testing import ScriptedModelClient, finish_response
+    from scf_api.services.change_audit import select_for_audit
+    from scf_db.models import AgentRunEvent
+
+    marker = "AUDIT-SAMPLE-MARKER-403-e7a"
+    run_id, task_id = _seed(factory)
+    with factory() as s:
+        s.get_one(Workspace, WS).settings = {"audit_sample_rate": 1}
+        audit = select_for_audit(s, s.get_one(WorkflowRun, run_id), [marker])
+        assert audit is not None
+        audit.note = marker
+        audit_id = str(audit.id)
+        s.commit()
+    builder = ScriptedModelClient([], default=finish_response("Done", confidence=0.9))
+    monkeypatch.setattr(agent_runner_module, "_scripted_client", lambda: builder)
+
+    result = await _run(factory, _input(run_id, task_id))
+
+    assert builder.requests, "the builder ran"
+    seen = [r.model_dump_json() for r in builder.requests]
+    with factory() as s:
+        row = s.get_one(AgentRun, result.agent_run_id)
+        seen.append(json.dumps([row.inputs, row.output, row.steps], default=str))
+        seen.append(json.dumps(s.get_one(WorkflowRun, run_id).context, default=str))
+        seen.extend(json.dumps(e.payload, default=str) for e in s.scalars(select(AgentRunEvent)))
+    for hidden in (marker, audit_id, "audit_sample", "change_audit"):
+        assert not any(hidden in record for record in seen), hidden

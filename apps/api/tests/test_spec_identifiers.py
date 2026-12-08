@@ -113,6 +113,9 @@ def test_every_read_route_accepts_the_key(client: TestClient, suffix: str) -> No
 
 def test_lifecycle_actions_accept_the_key(client: TestClient) -> None:
     manifest = _create(client)
+    manifest["repos"] = ["acme/api"]
+    manifest["acceptance_criteria"] = [{"id": "A1", "req_refs": ["R1"], "text": "Finds by name."}]
+    assert client.put(f"/spec/specs/{manifest['id']}", json=manifest).status_code == 200
     key = manifest["id"]
 
     assert client.post(f"/spec/specs/{key}/plan").status_code == 200

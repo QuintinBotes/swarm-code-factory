@@ -104,10 +104,8 @@ def test_repair_retry_can_succeed():
 
 
 def test_stderr_passes_through_redactor(caplog):
-    """``response.content`` is unconditionally "" on every failure path, so
-    asserting the secret is absent from it is vacuous (it cannot fail). What
-    actually matters: the redactor sees the raw stderr, and only the
-    redacted value it returns ever reaches the log — never the raw secret.
+    """The redactor sees the raw stderr, and only the redacted value it returns
+    reaches the log and the failed turn's detail (#529) — never the raw secret.
     """
     seen: list[str] = []
 
@@ -121,11 +119,23 @@ def test_stderr_passes_through_redactor(caplog):
         redactor=redactor,
     )
     with caplog.at_level(logging.WARNING, logger="scf_agent.providers.local_cli"):
-        client.complete(_request())
+        response = client.complete(_request())
 
     assert seen == ["key sk-abc123"], "redactor must be consulted with the raw stderr"
     assert "sk-abc123" not in caplog.text, "the raw secret must never reach the log"
     assert "[scrubbed]" in caplog.text, "only the redacted value must reach the log"
+    assert response.content == "[scrubbed]", "the failed turn carries the redacted detail"
+
+
+def test_a_failed_cli_reports_the_bounded_tail_of_its_stderr():
+    stderr = "x" * 2000 + "\nError: model overloaded\n"
+    client = LocalCliModelClient(
+        cli_name=CliName.claude, runner=_runner("", returncode=1, stderr=stderr)
+    )
+    response = client.complete(_request())
+    assert response.stop_reason == "provider_error"
+    assert response.content.endswith("Error: model overloaded")
+    assert len(response.content) == 500
 
 
 def test_stream_yields_one_chunk():
@@ -404,3 +414,25 @@ def test_muse_reads_a_private_prompt_file_that_is_removed_afterwards():
     assert "hi" in seen["prompt"]
     assert not os.path.exists(seen["path"])
     assert not os.path.exists(os.path.dirname(seen["path"]))
+
+
+def test_claude_reads_its_system_prompt_from_a_private_file():
+    """#516: the system prompt reaches claude through a file, never argv."""
+    seen = {}
+
+    def run(argv, **kwargs):
+        path = argv[argv.index("--append-system-prompt-file") + 1]
+        seen["path"] = path
+        with open(path, encoding="utf-8") as fh:
+            seen["system"] = fh.read()
+        seen["stdin"] = kwargs.get("input")
+        return subprocess.CompletedProcess(argv, 0, stdout=ENVELOPE, stderr="")
+
+    request = ModelRequest(
+        model="claude", system="S" * 200_000, messages=[ModelMessage(role="user", content="hi")]
+    )
+    response = LocalCliModelClient(cli_name=CliName.claude, runner=run).complete(request)
+    assert response.stop_reason != "parse_error"
+    assert "S" * 200_000 in seen["system"]
+    assert "hi" in seen["stdin"] and "S" * 1000 not in seen["stdin"]
+    assert not os.path.exists(seen["path"])

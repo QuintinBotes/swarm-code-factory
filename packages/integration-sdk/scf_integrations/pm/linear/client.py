@@ -53,7 +53,7 @@ class LinearClient:
             updatedAt
             state { id name type }
             assignee { id email }
-            labels { nodes { name } }
+            labels { nodes { name } } team { key } project { name }
           }
         }
         """
@@ -68,7 +68,7 @@ class LinearClient:
             issue {
               id identifier url title description priority updatedAt
               state { id name type } assignee { id email }
-              labels { nodes { name } }
+              labels { nodes { name } } team { key } project { name }
             }
           }
         }
@@ -85,7 +85,7 @@ class LinearClient:
             issue {
               id identifier url title description priority updatedAt
               state { id name type } assignee { id email }
-              labels { nodes { name } }
+              labels { nodes { name } } team { key } project { name }
             }
           }
         }
@@ -113,23 +113,31 @@ class LinearClient:
         await self._gql(mutation, {"input": {"issueId": issue_id, "url": url, "title": title}})
 
     async def list_team_issues(
-        self, team_id: str, *, after: str | None = None, first: int = 50
+        self,
+        team_id: str,
+        *,
+        after: str | None = None,
+        first: int = 50,
+        updated_since: str | None = None,
     ) -> dict[str, Any]:
+        variables: dict[str, Any] = {"teamId": team_id, "after": after, "first": first}
+        if updated_since is not None:
+            variables["filter"] = {"updatedAt": {"gte": updated_since}}
         query = """
-        query TeamIssues($teamId: String!, $after: String, $first: Int!) {
+        query TeamIssues($teamId: String!, $after: String, $first: Int!, $filter: IssueFilter) {
           team(id: $teamId) {
-            issues(after: $after, first: $first) {
+            issues(after: $after, first: $first, filter: $filter) {
               nodes {
                 id identifier url title description priority updatedAt
                 state { id name type } assignee { id email }
-                labels { nodes { name } }
+                labels { nodes { name } } team { key } project { name }
               }
               pageInfo { hasNextPage endCursor }
             }
           }
         }
         """
-        data = await self._gql(query, {"teamId": team_id, "after": after, "first": first})
+        data = await self._gql(query, variables)
         return dict((data.get("team") or {}).get("issues") or {})
 
     async def workflow_states(self, team_id: str) -> list[dict[str, Any]]:

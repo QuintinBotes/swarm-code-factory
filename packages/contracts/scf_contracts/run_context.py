@@ -8,14 +8,18 @@ from __future__ import annotations
 
 __all__ = [
     "CHECKS_KEY",
+    "CRITERIA_KEY",
+    "CRITERION_PROOF_CHECK",
     "HELD_OUT_CHECK",
     "HELD_OUT_KEY",
     "INDEPENDENT_REVIEW_CHECK",
+    "INSTRUCTION_FILES_KEY",
     "MERGE_GUARD_KEY",
     "PULL_REQUESTS_KEY",
     "PULL_REQUEST_KEY",
     "RED_TEAM_CHECK",
     "REVIEWS_KEY",
+    "SCOPE_KEY",
     "TESTS_MODIFIED_KEY",
     "TEST_INTEGRITY_KEY",
 ]
@@ -42,9 +46,20 @@ HELD_OUT_CHECK = "held_out_scenarios"
 #: held-out verdict and counts ``{"verdict", "defined", "passed", "failed"}`` (#286).
 #: Never scenario ids or titles.
 HELD_OUT_KEY = "held_out"
+#: The check id each acceptance criterion's proof is reported under, as one check (#384).
+CRITERION_PROOF_CHECK = "criterion_proof"
+#: On a check attempt, each criterion's proof: ``{"id", "kind", "tests", "before",
+#: "after", "verdict", "reason"}`` (#384).
+CRITERIA_KEY = "criteria"
 #: On a check attempt, the ``test_integrity`` gate's verdict and its count of each
 #: kind of finding (#390): ``{"verdict", "deleted_test_file", "removed_test", ...}``.
 TEST_INTEGRITY_KEY = "test_integrity"
 #: On a check attempt, the test files the change modifies without weakening them
 #: (#390): the independent reviewer reads their diffs first.
 TESTS_MODIFIED_KEY = "tests_modified"
+#: On a check attempt, the ``scope`` gate's result (#396): ``passed`` within the task's
+#: ``allowed_paths``, ``undeclared`` when the task has none and ``write_rules`` passed,
+#: ``failed``, ``could_not_verify`` or ``out_of_scope``.
+SCOPE_KEY = "scope"
+#: On a check attempt, the agent instruction files the change touches (#396).
+INSTRUCTION_FILES_KEY = "instruction_files"

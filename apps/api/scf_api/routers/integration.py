@@ -42,12 +42,13 @@ from scf_api.auth.rbac import Permission
 from scf_api.auth.service import AuthService, AuthServiceDep
 from scf_api.auth.vault import SecretNotFoundError
 from scf_api.db import get_db, get_session_factory
-from scf_api.deps import Principal, SettingsDep
+from scf_api.deps import DbSession, Principal, SettingsDep
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.observability.redaction import redact_mapping, redact_text
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.agent import AgentRunStore, get_agent_store
 from scf_api.schemas.repositories import RepositoryCreate, RepositoryOut, RepositoryPatch
+from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.change_outcomes import (
     ClientFactory,
     Revision,
@@ -69,6 +70,7 @@ from scf_api.services.repositories import (
     list_repositories,
     update_repository,
 )
+from scf_api.services.slack_digest import DigestSettingIn, DigestSettingOut
 from scf_api.services.workflow_gate_hook import EngineFactory, _default_engine_factory
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
@@ -83,8 +85,9 @@ from scf_contracts import (
     SlackMessage,
     WebhookEvent,
 )
+from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import APIKeyKind, ApprovalStatus, RepoProvider
-from scf_db.models import AgentRun
+from scf_db.models import AgentRun, SlackDigestSetting
 from scf_integrations import (
     AuditSink,
     GitHubAuditEvent,
@@ -114,6 +117,8 @@ router = APIRouter(
 WriteGate = Depends(require_permission(Permission.WRITE))
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
 ReadGate = Depends(require_permission(Permission.READ))
+ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
+AdminDep = Annotated[Principal, Depends(require_permission(Permission.ADMIN))]
 KeyManagerDep = Annotated[Principal, Depends(require_permission(Permission.MANAGE_KEYS))]
 
 
@@ -128,7 +133,6 @@ def get_repository_host_transport() -> httpx.BaseTransport | None:
 
 
 SessionDep = Annotated[Session, Depends(get_db)]
-ReaderDep = Annotated[Principal, ReadGate]
 HostTransportDep = Annotated[httpx.BaseTransport | None, Depends(get_repository_host_transport)]
 
 
@@ -881,6 +885,56 @@ def slack_notify(notifier: SlackDep, message: SlackMessage) -> SlackDeliveryResu
         return notifier.notify(message)
     except SlackError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+def _digest_out(row: SlackDigestSetting) -> DigestSettingOut:
+    return DigestSettingOut(
+        workspace_id=row.workspace_id,
+        enabled=row.enabled,
+        channel=row.channel,
+        local_time=row.local_time,
+        timezone=row.timezone,
+    )
+
+
+@router.get(
+    "/slack/digest", response_model=DigestSettingOut, summary="The daily Slack digest setting."
+)
+def get_slack_digest(principal: ReaderDep, session: DbSession) -> DigestSettingOut:
+    """404 until a workspace admin has set it."""
+    row = session.scalar(
+        select(SlackDigestSetting).where(SlackDigestSetting.workspace_id == principal.workspace_id)
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no digest is set")
+    return _digest_out(row)
+
+
+@router.put("/slack/digest", response_model=DigestSettingOut, summary="Set the daily Slack digest.")
+def put_slack_digest(
+    principal: AdminDep, session: DbSession, body: DigestSettingIn
+) -> DigestSettingOut:
+    """Turn the digest on or off and set its channel, local time and time zone (admin)."""
+    row = session.scalar(
+        select(SlackDigestSetting).where(SlackDigestSetting.workspace_id == principal.workspace_id)
+    )
+    if row is None:
+        row = SlackDigestSetting(workspace_id=principal.workspace_id, **body.model_dump())
+        session.add(row)
+    else:
+        for name, value in body.model_dump().items():
+            setattr(row, name, value)
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="integration.slack_digest.updated",
+            actor_id=principal.user_id,
+            target_type="slack_digest_setting",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    return _digest_out(row)
 
 
 @router.post(

@@ -818,6 +818,18 @@
     "subagent_rules": {
       "$ref": "#/$defs/SubagentRules"
     },
+    "tests_command": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tests Command"
+    },
     "write_rules": {
       "$ref": "#/$defs/WriteRules"
     }

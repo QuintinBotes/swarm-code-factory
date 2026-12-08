@@ -17,7 +17,7 @@ from itertools import pairwise
 
 from scf_contracts.constants import RRF_K
 from scf_contracts.dtos import Ranked, RetrievedChunk
-from scf_knowledge.fusion import fuse
+from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER, fuse
 
 
 def _ranking(ids: list[str]) -> list[Ranked]:
@@ -98,3 +98,19 @@ def test_fuse_falls_back_to_position_when_rank_unset() -> None:
     scores = {r.chunk_id: r.score for r in fused}
     assert math.isclose(scores["p"], 1 / 61, rel_tol=1e-12)
     assert math.isclose(scores["q"], 1 / 62, rel_tol=1e-12)
+
+
+def _ranked(cid: str, rank: int, *, defines: bool = False) -> Ranked:
+    metadata = {DEFINES_QUERY_IDENTIFIER: True} if defines else {}
+    chunk = RetrievedChunk(id=cid, content=cid, metadata=metadata)
+    return Ranked(chunk_id=cid, score=0.0, rank=rank, chunk=chunk)
+
+
+def test_a_definition_of_a_query_identifier_survives_fusion() -> None:
+    """Keyword rank 1 on an exact identifier beats chunks both legs rank (#525)."""
+    semantic = [_ranked("caller", 1), _ranked("test", 2)]
+    keyword = [_ranked("definition", 1, defines=True), _ranked("test", 2), _ranked("caller", 3)]
+    assert fuse([semantic, keyword])[0].chunk_id == "definition"
+    # Without the flag, plain RRF puts the chunks both legs found first.
+    keyword[0] = _ranked("definition", 1)
+    assert fuse([semantic, keyword])[0].chunk_id != "definition"

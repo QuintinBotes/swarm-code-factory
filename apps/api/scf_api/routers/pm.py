@@ -36,6 +36,7 @@ from scf_api.schemas.pm import (
     PMQueueEntryResponse,
 )
 from scf_api.services.pm_service import (
+    DEFAULT_WEBHOOK_WINDOW_MINUTES,
     PMConflictExists,
     PMConnectionNotFound,
     PMConnectionService,
@@ -131,7 +132,17 @@ def get_connection(
     except PMConnectionNotFound as exc:
         raise HTTPException(status_code=404, detail="connection not found") from exc
     base = _to_response(service, conn)
-    return PMConnectionDetail(**base.model_dump(), link_counts=service.link_counts(connection_id))
+    last_webhook_at = service.last_webhook_at(connection_id)
+    return PMConnectionDetail(
+        **base.model_dump(),
+        link_counts=service.link_counts(connection_id),
+        last_webhook_at=last_webhook_at,
+        last_polled_at=conn.last_polled_at,
+        webhook_degraded=service.webhook_degraded(conn, last_webhook_at),
+        webhook_window_minutes=(conn.config or {}).get("webhook_window_minutes")
+        or DEFAULT_WEBHOOK_WINDOW_MINUTES,
+        missed_triggers=conn.missed_triggers or [],
+    )
 
 
 @router.patch("/connections/{connection_id}", response_model=PMConnectionResponse)
@@ -153,6 +164,7 @@ def patch_connection(
             conflict_policy=patch.conflict_policy,
             dispatch=patch.dispatch,
             enabled=patch.enabled,
+            webhook_window_minutes=patch.webhook_window_minutes,
         )
     except PMConnectionNotFound as exc:
         raise HTTPException(status_code=404, detail="connection not found") from exc

@@ -16,7 +16,13 @@ from typing import Any, Protocol
 
 from sqlalchemy.orm import Session
 
-from scf_api.services.run_record import HANDOFF_KEY, RunEventSink, record_handoff, record_usage
+from scf_api.services.run_record import (
+    HANDOFF_KEY,
+    RunEventSink,
+    record_handoff,
+    record_usage,
+    spend_cap_reason,
+)
 from scf_contracts import AgentRunResult, RunEventDraft, Step
 from scf_db.models import AgentRun
 from scf_obs.cost.models import ModelUsage
@@ -47,6 +53,13 @@ class RunRecord(Protocol):
 
     def record_usage(self, usage: ModelUsage) -> bool:
         """Record one model call in the cost ledger (#472); ``False``, never raised, when not."""
+        ...
+
+    def spend_cap(self) -> str | None:
+        """Why a hard spend cap over the run's scope stops it (#230, #472).
+
+        ``None``, never raised, when none does or the caps cannot be read.
+        """
         ...
 
 
@@ -109,3 +122,10 @@ class InProcessRunRecord:
         except Exception:
             logger.exception("could not record a model call of run %s", self._run_id)
             return False
+
+    def spend_cap(self) -> str | None:
+        try:
+            return spend_cap_reason(self._factory, self._run_id, self._workspace_id)
+        except Exception:
+            logger.exception("could not read the spend caps of run %s", self._run_id)
+            return None
