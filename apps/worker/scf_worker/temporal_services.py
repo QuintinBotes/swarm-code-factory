@@ -6,7 +6,9 @@ activity. An activity with no service here keeps refusing (ADR-0007).
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import sys
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
@@ -20,13 +22,20 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 
+from scf_agent.sandbox import resolve_sandbox_settings
+from scf_agent.sandbox.settings import SandboxSettings
 from scf_api.observability.redaction import redact_text
+from scf_api.realtime.approval_events import create_published, decided, publish_sync, relay_url
 from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repo_connected
 from scf_api.services.attestation_service import AttestationService
 from scf_api.services.held_out import record_result, scenarios_for_run
+from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
+from scf_approval.models import ApprovalRequest as DomainApprovalRequest
+from scf_approval.models import GateType
 from scf_contracts import (
     AgentObjective,
     AgentRunResult,
+    CodeHost,
     ExecutionMode,
     GatedChange,
     ModelClient,
@@ -34,31 +43,42 @@ from scf_contracts import (
     RiskReader,
 )
 from scf_contracts import RunStatus as ResultStatus
+from scf_contracts.audit import canonical_json
 from scf_contracts.review import ReviewVerdict
 from scf_contracts.run_context import (
     CHECKS_KEY,
     HELD_OUT_CHECK,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
+    MERGE_GUARD_KEY,
     PULL_REQUEST_KEY,
+    RED_TEAM_CHECK,
     REVIEWS_KEY,
+    TESTS_MODIFIED_KEY,
 )
 from scf_contracts.run_events import RunEventDraft, RunEventType
 from scf_db.models import (
     AgentRun,
     AgentRunEvent,
+    ApprovalDecision,
+    ApprovalRequest,
+    ApprovalStatus,
+    Attestation,
     KnowledgeSource,
     SkillProfile,
     Task,
+    User,
     WorkflowRun,
 )
-from scf_db.models.enums import RunStatus
+from scf_db.models.enums import ApprovalGate, RunStatus, UserRole
 from scf_db.models.held_out import SCENARIO_APPROVED
+from scf_db.models.runs import WorkflowStationVisit
 from scf_db.models.traceability import TraceabilitySpecRollup
-from scf_integrations.github import GitHubClient
+from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_policy.dependency_gate import RegistryClient
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
-from scf_worker.approval_activity import make_create_approval_fn
+from scf_worker.approval_activity import build_approval_service, make_create_approval_fn
+from scf_worker.code_hosts import run_code_host
 from scf_worker.diff_gates import PublicRegistry, diff_gate_checks
 from scf_worker.dispatch import (
     RepositoryUnavailable,
@@ -67,17 +87,10 @@ from scf_worker.dispatch import (
     split_repo_name,
     workspace_mirrors,
 )
-from scf_worker.finalizer import (
-    GitHubAppCredentials,
-    Pusher,
-    git_push,
-    mint_token,
-    push_and_open_pr,
-    workspace_credentials,
-)
+from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
-from scf_worker.red_team import RED_TEAM_CHECK, RED_TEAM_OFF, adversary_model, attack_change
+from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
     REVIEWER_ROLE,
     ReviewerRefused,
@@ -86,9 +99,20 @@ from scf_worker.review import (
     reviewer_client,
     reviewer_model,
 )
-from scf_worker.review_rules import default_branch_policy
+from scf_worker.review_rules import default_branch_policy, review_rules_stamp
 from scf_worker.run_events import RunEventSink
-from scf_worker.run_workspace import NO_DECLARED_CHECKS, CheckRun, run_declared_checks
+from scf_worker.run_workspace import (
+    E2E_CHECK,
+    E2E_NONE_DECLARED,
+    E2E_NOT_REQUIRED,
+    NO_DECLARED_CHECKS,
+    REVISION_BRANCH_KEY,
+    CheckRun,
+    e2e_not_run_reason,
+    run_declared_checks,
+    run_e2e_check,
+)
+from scf_worker.tasks.approvals import _expire_gate, _to_domain
 from scf_workflow.red_team_gate import (
     RED_TEAM_REQUIRED,
     REDTEAM_BLOCKED,
@@ -104,7 +128,9 @@ from scf_workflow.temporal.activities import (
     RedTeamFn,
     RunAgentFn,
     RunChecksFn,
+    StationGateFn,
 )
+from scf_workflow.temporal.ids import station_visit_id
 from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ApprovalInput,
@@ -118,7 +144,10 @@ from scf_workflow.temporal.payloads import (
     RedTeamResult,
     RunAgentInput,
     RunChecksInput,
+    StationGateInput,
+    StationGateResult,
 )
+from scf_workflow.temporal.station_workflow import ATTESTATION_MISSING
 
 __all__ = [
     "agent_run_service",
@@ -126,12 +155,19 @@ __all__ = [
     "guard_inputs_service",
     "notify_service",
     "open_pr_service",
+    "open_station_gate_service",
+    "read_station_gate_service",
     "red_team_service",
     "run_checks_service",
 ]
 
 #: The run-context key naming the optional preconditions a workspace has not configured.
 NOT_IN_USE_KEY = "preconditions_not_in_use"
+#: Why the reviewer reads the test files the change modifies before the rest (#390).
+_TESTS_MODIFIED_WHY = (
+    "The change modifies these tests without deleting or skipping any: "
+    "check that each still tests what it did before."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -190,22 +226,237 @@ def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
     return create_for_owned_run
 
 
-def _policy_loads(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> bool:
-    """The default branch's policy file parses, or there is none and the default applies.
+def _gate_refused(reason: str) -> ApplicationError:
+    return ApplicationError(reason, type="StationGateRefused", non_retryable=True)
 
-    The mirror is fetched first when GitHub App credentials exist, so the file is the
-    default branch's current one; with no credentials and no mirror nothing is readable.
+
+def _station_gate(session: Session, inp: StationGateInput) -> ApprovalRequest | None:
+    """The visit's gate in any status; refuses a request on its subject it did not open.
+
+    Only the worker opens ``step`` gates (``POST /approvals`` refuses them), so the
+    visit's one request names its run, gate, state and visit, and the run's agent asked.
+    """
+    run = inp.workflow_run_id
+    rows = session.scalars(
+        select(ApprovalRequest).where(
+            ApprovalRequest.workspace_id == inp.workspace_id,
+            ApprovalRequest.subject_type == STEP_SUBJECT,
+            ApprovalRequest.subject_id == station_visit_id(run, inp.state, inp.visit),
+        )
+    ).all()
+    ours = (run, inp.gate, agent_actor_for_run(run), {"run": str(run), "state": inp.state})
+    for row in rows:
+        payload = {k: row.payload.get(k) for k in ("run", "state")}
+        named = (row.workflow_run_id, row.gate.value, row.requested_actor, payload)
+        if named != ours or row.payload.get("visit") != inp.visit or len(rows) > 1:
+            raise _gate_refused(f"approval request {row.id} is not the gate of this visit")
+    return rows[0] if rows else None
+
+
+def open_station_gate_service(factory: sessionmaker[Session]) -> StationGateFn:
+    """Open a human station visit's approval request, once (spec K §4.2).
+
+    A request the visit already has, in any status, is returned instead: the approval
+    service reuses only a pending one, so a retry after a quick decision would open a
+    second gate. A ``pr`` gate carries the repository's review rules, which may raise
+    its quorum, as a feature run's does.
+    """
+    redis_url = relay_url()
+
+    async def open_gate(inp: StationGateInput) -> StationGateResult:
+        with factory() as session:
+            run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            row = _station_gate(session, inp)
+            if row is not None:
+                return StationGateResult(row.id, row.status.value)
+            task = session.get(Task, run.task_id)
+            task_id, project_id = run.task_id, task.project_id if task is not None else None
+            targets = task.repo_targets if task is not None else []
+        payload: dict[str, Any] = {
+            "run": str(inp.workflow_run_id),
+            "state": inp.state,
+            "visit": inp.visit,
+            "summary": inp.summary,
+        }
+        if inp.gate == GateType.PR.value:
+            target = AgentObjective(objective="review rules", repo_targets=targets)
+            if (repo := target.primary_repo_target) is not None:
+                with factory() as session:  # only a repository this workspace connected
+                    if not repo_connected(session, inp.workspace_id, repo.repo):
+                        raise _gate_refused(f"{repo.repo} is not connected to this workspace")
+                try:  # fetched as an agent run fetches it; review_rules_stamp needs the mirror
+                    _mirror(inp.workspace_id, repo.repo, inp.workflow_run_id)
+                except RepositoryUnavailable as exc:
+                    raise _gate_refused(f"the pr gate cannot read {repo.repo}: {exc}") from exc
+            payload |= review_rules_stamp(factory, workspace_id=inp.workspace_id, task_id=task_id)
+        service = build_approval_service(factory)
+        request = await create_published(
+            service,
+            redis_url=redis_url,
+            workspace_id=inp.workspace_id,
+            gate_type=GateType(inp.gate),
+            subject_type=STEP_SUBJECT,
+            subject_id=station_visit_id(inp.workflow_run_id, inp.state, inp.visit),
+            workflow_run_id=inp.workflow_run_id,
+            task_id=task_id,
+            project_id=project_id,
+            title=inp.summary or f"{inp.gate} approval for {inp.state}",
+            requested_actor=agent_actor_for_run(inp.workflow_run_id),
+            required_approvals=inp.required_approvals,
+            expires_at=inp.expires_at,
+            gate_payload=payload,
+        )
+        if _visit_cancelled(factory, inp):
+            # Cancelled while this opened: the cancel's cleanup may have run before the
+            # request existed. The visit is marked cancelled before that cleanup runs.
+            await service.expire(request, actor="system", reason="run_cancelled")
+            _announce_expired(redis_url, request)
+        return StationGateResult(request.id, request.status.value)
+
+    return open_gate
+
+
+def _visit_cancelled(factory: sessionmaker[Session], inp: StationGateInput) -> bool:
+    visit_id = station_visit_id(inp.workflow_run_id, inp.state, inp.visit)
+    with factory() as session:
+        return (
+            session.scalar(
+                select(WorkflowStationVisit.status).where(WorkflowStationVisit.id == visit_id)
+            )
+            == "cancelled"
+        )
+
+
+def _announce_expired(redis_url: str | None, request: DomainApprovalRequest) -> None:
+    """Tell ``/ws`` clients the gate expired, as the SLA sweep does."""
+    publish_sync(redis_url, decided(request, decided_by="system", surface="system"))
+
+
+def _attested(session: Session, row: ApprovalRequest) -> bool | None:
+    """Whether an approved ``pr`` gate's attestation is recorded for its run.
+
+    ``None`` while the gate hook may still be recording it: the decision is written
+    before the hook runs, and the hook stamps either the attestation's id or a block.
+    """
+    proof = row.payload.get("attestation_id")
+    if proof is None:
+        blocked = (row.payload.get("workflow_event") or {}).get("status") == GATE_BLOCKED
+        return False if blocked else None
+    try:
+        attestation_id = uuid.UUID(str(proof))
+    except ValueError:
+        return False
+    found = session.scalar(
+        select(Attestation.id).where(
+            Attestation.id == attestation_id,
+            Attestation.workspace_id == row.workspace_id,
+            Attestation.workflow_run_id == row.workflow_run_id,
+        )
+    )
+    return found is not None
+
+
+#: The vote that resolves a gate to each decided status.
+_VOTE_FOR_STATUS = {
+    ApprovalStatus.APPROVED: "approve",
+    ApprovalStatus.REJECTED: "reject",
+    ApprovalStatus.CHANGES_REQUESTED: "request_changes",
+}
+
+
+def _decider(session: Session, row: ApprovalRequest) -> str:
+    """``user:<id>`` of whoever decided ``row``, once every voter is a person of its workspace.
+
+    An agent (an agent-runner user), an outsider, or a status no vote stands behind (an
+    automation or system write) refuses: it is never an outcome (ADR-0020).
+    """
+    votes: dict[uuid.UUID, str] = dict(
+        session.execute(
+            select(ApprovalDecision.approver_user_id, ApprovalDecision.decision).where(
+                ApprovalDecision.approval_request_id == row.id
+            )
+        ).all()
+    )
+    people = set(
+        session.scalars(
+            select(User.id).where(
+                User.id.in_(votes),
+                User.workspace_id == row.workspace_id,
+                User.role != UserRole.AGENT_RUNNER,
+            )
+        )
+    )
+    decider = row.decided_by_id
+    vote = votes.get(decider) if decider is not None else None
+    if vote is None or vote != _VOTE_FOR_STATUS.get(row.status) or people != set(votes):
+        raise _gate_refused(f"approval request {row.id} was not decided by a person")
+    return f"user:{decider}"
+
+
+def read_station_gate_service(factory: sessionmaker[Session]) -> StationGateFn:
+    """Read a human station visit's gate and its decisions (spec K §4.2, ADR-0020).
+
+    A decision is the outcome only on this visit's request and only when a person of
+    the run's workspace made it; anything else refuses, so the station fails rather
+    than move on a decision nobody may make. An approved ``pr`` gate counts only once
+    the attestation for it is recorded; without one the outcome is
+    ``attestation_missing``, which parks the run (fail closed, as feature runs block).
+    Past the deadline (``expire``) a gate still pending expires with the SLA sweep's
+    conditional update, which never overwrites a decision that landed first, and the
+    expiry is announced as the sweep announces it.
+    """
+    redis_url = relay_url()
+
+    def read(inp: StationGateInput) -> StationGateResult:
+        with factory() as session:
+            _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            row = _station_gate(session, inp)
+            if row is None:
+                raise _gate_refused(f"{inp.state}#{inp.visit} has no gate")
+            if row.status is ApprovalStatus.PENDING and inp.expire:
+                if _expire_gate(session, row, datetime.now(UTC)):
+                    session.commit()
+                    _announce_expired(redis_url, _to_domain(row))
+                    return StationGateResult(row.id, ApprovalStatus.EXPIRED.value)
+                session.refresh(row)  # decided since it was read
+            if row.status in (ApprovalStatus.PENDING, ApprovalStatus.EXPIRED):
+                return StationGateResult(row.id, row.status.value)
+            actor = _decider(session, row)
+            if row.gate is ApprovalGate.PR and row.status is ApprovalStatus.APPROVED:
+                attested = _attested(session, row)
+                if attested is None and not inp.expire:
+                    return StationGateResult(row.id, ApprovalStatus.PENDING.value)
+                if not attested:
+                    return StationGateResult(row.id, ATTESTATION_MISSING, actor=actor)
+            return StationGateResult(row.id, row.status.value, actor=actor)
+
+    return read
+
+
+def _mirror(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> Path:
+    """The workspace's mirror of ``repo``, fetched first when code host credentials exist.
+
+    Raises :class:`RepositoryUnavailable` with no credentials and no mirror.
     """
     objective = AgentObjective(
-        objective="guard inputs",
+        objective="mirror",
         context={
             "repo_full_name": repo,
             "workspace_id": str(workspace_id),
             "workflow_run_id": str(run_id),
         },
     )
+    return Path(str(resolve_run_repository(objective).context["repo_path"]))
+
+
+def _policy_loads(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> bool:
+    """The default branch's policy file parses, or there is none and the default applies.
+
+    The mirror is fetched first when code host credentials exist, so the file is the
+    default branch's current one; with no credentials and no mirror nothing is readable.
+    """
     try:
-        mirror = Path(str(resolve_run_repository(objective).context["repo_path"]))
+        mirror = _mirror(workspace_id, repo, run_id)
     except RepositoryUnavailable:
         return False
     try:
@@ -217,56 +468,29 @@ def _policy_loads(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> bool
 
 #: The merge guard's CI read: check runs on the one repository, nothing else (#280).
 CI_TOKEN_PERMISSIONS: dict[str, str] = {"checks": "read"}
-#: Completed conclusions that do not fail CI; any other (failure, cancelled,
-#: timed_out, action_required, stale, startup_failure) does.
-_CI_PASSING = frozenset({"success", "neutral", "skipped"})
-#: The run-context key recording the last merge guard read (FR-011, FR-012).
-MERGE_GUARD_KEY = "merge_guard"
 
 
 class CiUnreadable(RuntimeError):
     """CI could not be read for the run; it does not count as green."""
 
 
-def github_check_runs(
+def commit_ci(
     repo: str,
     ref: str,
     *,
     workspace_id: uuid.UUID,
     run_id: uuid.UUID,
     session_factory: sessionmaker[Session],
-) -> list[dict[str, Any]]:
-    """The check runs on commit ``ref``, read with the workspace's token for ``repo`` alone."""
+    transport: httpx.BaseTransport | None = None,
+) -> tuple[bool, str, list[dict[str, Any]]]:
+    """CI on commit ``ref`` as the code host reports it, read with a token for ``repo`` alone."""
     split_repo_name(repo)
-    creds = workspace_credentials(workspace_id, repo, session_factory=session_factory)
-    if creds is None:
-        raise CiUnreadable("no GitHub App credentials for this workspace")
-    token = mint_token(
-        creds,
-        repo,
-        CI_TOKEN_PERMISSIONS,
-        workspace_id=workspace_id,
-        run_id=run_id,
-        session_factory=session_factory,
+    host = run_code_host(
+        workspace_id, repo, run_id=run_id, session_factory=session_factory, transport=transport
     )
-    client = GitHubClient(token=token, base_url=creds.api_base_url)
-    try:
-        return client.check_runs_for_ref(repo, ref)
-    finally:
-        client.close()
-
-
-def ci_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str]:
-    """Green only when there are check runs and every one completed and passed."""
-    if not runs:
-        return False, "ci_no_check_runs"
-    pending = sorted(str(r.get("name")) for r in runs if r.get("status") != "completed")
-    if pending:  # read once per approval: gates/pr/sync re-reads it later
-        return False, f"ci_pending: {', '.join(pending)}"
-    failed = sorted(str(r.get("name")) for r in runs if r.get("conclusion") not in _CI_PASSING)
-    if failed:
-        return False, f"ci_failed: {', '.join(failed)}"
-    return True, "ci_green"
+    if host is None:
+        raise CiUnreadable("no code host credentials for this workspace")
+    return host.ci_verdict(repo, ref, token=host.token(repo, CI_TOKEN_PERMISSIONS))
 
 
 def _spec_validated(session: Session, task: Task) -> tuple[bool, str]:
@@ -300,28 +524,32 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         ).primary_repo_target
         builder = _latest_agent_run(session, req.workflow_run_id, req.workspace_id)
         artifacts = ((builder.output or {}).get("artifacts") or {}) if builder else {}
-        head = artifacts.get("head_commit")
+        # The head SCF delivered to the pull request (#387), else the builder's.
+        delivered = (run.context.get(PULL_REQUEST_KEY) or {}).get("head")
+        head = delivered or artifacts.get("head_commit")
         spec_validated, spec_source = _spec_validated(session, task)
+    checks: list[dict[str, Any]] = []
     if target is None or not head:
         green, ci_reason = False, "ci_unreadable: the run has no repository or head commit"
     else:
         try:
-            runs = github_check_runs(
+            green, ci_reason, checks = commit_ci(
                 target.repo,
                 str(head),
                 workspace_id=req.workspace_id,
                 run_id=req.workflow_run_id,
                 session_factory=factory,
             )
-            green, ci_reason = ci_verdict(runs)
         except Exception as exc:  # an unreadable CI blocks the merge; it never fails the run
-            # GitHub's own message names the status (for example a missing checks:read).
+            # The host's own message names the status (for example a missing checks:read).
             logger.warning("CI could not be read for workflow run %s", req.workflow_run_id)
             green, ci_reason = False, f"ci_unreadable: {type(exc).__name__}: {exc}"[:500]
     record = {
         "head_commit": head,
         "ci_status_green": green,
         "ci_reason": ci_reason,
+        # Each check run as read, for the merge-phase attestation (#394).
+        "ci_checks": checks,
         "spec_validated": spec_validated,
         "spec_source": spec_source,
         "read_at": datetime.now(UTC).isoformat(),
@@ -329,6 +557,10 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
     with factory() as session:
         run = _owned_run(session, req.workflow_run_id, req.workspace_id)
         run.context = {**run.context, MERGE_GUARD_KEY: record}
+        if target is not None and head:  # what CI said, signed for the same head (#394)
+            AttestationService(session).attest_pull_request(
+                req.workflow_run_id, repository=target.repo, head_commit=str(head), phase="merge"
+            )
         session.commit()
     return GuardInputs(plan_required=True, ci_status_green=green, spec_validated=spec_validated)
 
@@ -503,6 +735,15 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             if held_out and held_out.get("failed"):
                 # Of the held-out scenarios, only how many failed (#286).
                 objective.context["held_out_failed"] = held_out["failed"]
+            if inp.review is not None:
+                # A revision (#387): the review as data, on the pull request's branch.
+                objective.context["requested_changes"] = inp.review
+                opened = workflow_run.context.get(PULL_REQUEST_KEY) or {}
+                if opened.get("branch") and opened.get("head"):
+                    objective.context[REVISION_BRANCH_KEY] = {
+                        "branch": opened["branch"],
+                        "head": opened["head"],
+                    }
             session.add(
                 AgentRun(
                     id=agent_run_id,
@@ -581,6 +822,24 @@ def _latest_agent_run(
     ).first()
 
 
+def _attempt_agent_run(
+    session: Session, workflow_run_id: uuid.UUID, workspace_id: uuid.UUID, attempt: int | None
+) -> AgentRun | None:
+    """The builder run of ``attempt``, else the latest one.
+
+    ``forge.run_agent`` keys each attempt's run by its idempotency key, so the run is
+    found exactly. "Latest" orders by ``created_at``, which ties when two attempts
+    start in the same clock tick (SQLite keeps seconds): a revision (#387) must check
+    and deliver its own commit, never an earlier attempt's.
+    """
+    if attempt is not None:
+        key = f"{workflow_run_id}:run_agent:{attempt}"
+        row = session.get(AgentRun, uuid.uuid5(workflow_run_id, key))
+        if row is not None and row.workspace_id == workspace_id:
+            return row
+    return _latest_agent_run(session, workflow_run_id, workspace_id)
+
+
 def run_checks_service(
     factory: sessionmaker[Session],
     *,
@@ -591,7 +850,7 @@ def run_checks_service(
 ) -> RunChecksFn:
     """Run the repository's declared checks on the agent's commit (#251).
 
-    The commit is the head the latest agent run recorded, so a retry checks the same
+    The commit is the head the attempt's agent run recorded, so a retry checks the same
     code even if the run branch moved. The commands come from the default branch's
     ``.forge/policy.yaml``, as the pull-request gate's review rules do, so an agent
     cannot change its own checks. A repository that declares none fails. Beside them
@@ -611,7 +870,9 @@ def run_checks_service(
     def run(inp: RunChecksInput) -> ChecksResult:
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
-            agent_run = _latest_agent_run(session, inp.workflow_run_id, inp.workspace_id)
+            agent_run = _attempt_agent_run(
+                session, inp.workflow_run_id, inp.workspace_id, inp.attempt
+            )
             artifacts = ((agent_run.output or {}).get("artifacts") or {}) if agent_run else {}
             head = artifacts.get("head_commit")
             task = session.get(Task, workflow_run.task_id)
@@ -642,19 +903,50 @@ def run_checks_service(
             mirror, str(head), policy, run_id=agent_run.id, workspace_id=inp.workspace_id
         )
         gates_pause: str | None = None  # a gate the worker could not run asks a person
+        facts: dict[str, Any] = {}  # what the gates found beyond pass or fail
+        bound: dict[str, dict[str, Any]] = {}  # what each check SCF ran is bound to (#394)
+        sandbox: dict[str, Any] = {}
         if runs and policy is not None:  # none declared still fails as no_checks_declared
-            gates, gates_pause = diff_gate_checks(
+            sandbox = _sandbox_facts(
+                mirror, policy, run_id=agent_run.id, workspace_id=inp.workspace_id
+            )
+            bound = {
+                name: {**sandbox, "command_sha256": _sha256(command)}
+                for name, command in policy.commands.items()
+            }
+            gates, gates_pause, facts = diff_gate_checks(
                 mirror,
                 base=target.base_branch,
                 head=str(head),
-                rules=policy.diff_gates,
+                policy=policy,
                 registry=registry or PublicRegistry(),
             )
+            rules = policy.diff_gates.model_dump(mode="json")
+            # A gate on the diff runs in the worker, not in a sandbox: its rules are its command.
+            bound |= {
+                g.id: {"command_sha256": _sha256(canonical_json({"gate": g.id, "rules": rules}))}
+                for g in gates
+            }
             runs += gates
+            # #404: a change to user-facing paths runs the declared journeys; one that
+            # skips them records why, never as a pass.
+            skipped = e2e_not_run_reason(mirror, target.base_branch, str(head), policy)
+            if skipped is None:
+                runs.append(
+                    run_e2e_check(
+                        mirror,
+                        str(head),
+                        policy,
+                        run_id=agent_run.id,
+                        workspace_id=inp.workspace_id,
+                    )
+                )
+            facts = {**facts, E2E_CHECK: skipped or "ran"}
         if not runs or not all(r.passed for r in runs):
-            _record_checks(factory, inp, head=str(head), runs=runs)
+            _record_checks(factory, inp, head=str(head), runs=runs, facts=facts, bound=bound)
             results = {r.id: r.passed for r in runs} or dict(NO_DECLARED_CHECKS)
             return ChecksResult(results=results, pause_reason=gates_pause)
+        read_first = [(_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or [])]
         try:
             review = _independent_review(
                 factory,
@@ -665,9 +957,10 @@ def run_checks_service(
                 builder=agent_run,
                 project_id=task.project_id,
                 reviewer=reviewer,
+                read_first=read_first,
             )
         except ReviewerRefused as refused:
-            _record_checks(factory, inp, head=str(head), runs=runs)
+            _record_checks(factory, inp, head=str(head), runs=runs, facts=facts, bound=bound)
             _record_review(factory, inp, {"refused": refused.reason, "detail": str(refused)})
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=refused.reason)
         runs = [*runs, review]
@@ -688,7 +981,7 @@ def run_checks_service(
             runs += [scan] if scan is not None else []
         held_out: dict[str, Any] | None = None
         if pause is None and all(r.passed for r in runs):
-            hidden, held_out, pause = _held_out(
+            hidden, held_out, pause, commands = _held_out(
                 factory,
                 inp,
                 mirror=mirror,
@@ -699,7 +992,10 @@ def run_checks_service(
                 policy=policy,
             )
             runs += [hidden] if hidden is not None else []
-        _record_checks(factory, inp, head=str(head), runs=runs, held_out=held_out)
+            bound[HELD_OUT_CHECK] = {**sandbox, "command_sha256": _sha256("\n".join(commands))}
+        _record_checks(
+            factory, inp, head=str(head), runs=runs, held_out=held_out, facts=facts, bound=bound
+        )
         return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=pause)
 
     return run
@@ -715,12 +1011,13 @@ def _held_out(
     builder: AgentRun,
     task: Task,
     policy: Policy | None,
-) -> tuple[CheckRun | None, dict[str, Any], str | None]:
+) -> tuple[CheckRun | None, dict[str, Any], str | None, list[str]]:
     """Run the run's approved held-out scenarios on the head commit, as one check (#286).
 
     Returns the check ``held_out_scenarios`` (none when no scenario ran), the counts
     the attempt records (``none_defined`` or ``none_approved`` when none is approved),
-    and the reason to pause for a person, if any. A change that touches a file hooking
+    the reason to pause for a person, if any, and the commands that ran (only their
+    hash is recorded, #394). A change that touches a file hooking
     into the test run could make any scenario pass, so then none runs and the run
     pauses, naming the files; the builder is not told (sec_001). Each outcome is
     audited by scenario id (``held_out.ran``) as it finishes, never put on the run,
@@ -737,11 +1034,12 @@ def _held_out(
     approved = [s for s in scenarios if s.state == SCENARIO_APPROVED]
     counts = {"defined": len(scenarios), "passed": 0, "failed": 0}
     if not approved:
-        return None, {"verdict": "none_approved" if scenarios else "none_defined", **counts}, None
+        verdict = "none_approved" if scenarios else "none_defined"
+        return None, {"verdict": verdict, **counts}, None, []
     hooks = changed_test_hooks(mirror, base, head, [s.command for s in approved])
     if hooks:
         named = ", ".join(hooks[:10]) + (f" and {len(hooks) - 10} more" if len(hooks) > 10 else "")
-        return None, {"verdict": "could_not_verify", **counts}, f"{HOOKS_CHANGED}: {named}"
+        return None, {"verdict": "could_not_verify", **counts}, f"{HOOKS_CHANGED}: {named}", []
     for scenario in approved:
         outcome = run_scenario(
             mirror,
@@ -775,6 +1073,7 @@ def _held_out(
         ),
         {"verdict": "failed" if failed else "passed", **counts},
         None,
+        [s.command for s in approved],
     )
 
 
@@ -866,6 +1165,7 @@ def _independent_review(
     builder: AgentRun,
     project_id: uuid.UUID,
     reviewer: Callable[[str], ModelClient],
+    read_first: list[tuple[str, list[str]]],
 ) -> CheckRun:
     """Judge the change with a reviewer of another model family, as one check (#173).
 
@@ -895,6 +1195,7 @@ def _independent_review(
             client=reviewer(model),
             reviewer=model,
             builder_model=str(builder.model),
+            read_first=read_first,
         )
         with factory() as session:
             session.merge(
@@ -952,6 +1253,34 @@ def _record_review(
         session.commit()
 
 
+#: The checks a model judges; SCF runs every other check it records (#394).
+_MODEL_CHECKS = frozenset({INDEPENDENT_REVIEW_CHECK, RED_TEAM_CHECK})
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _sandbox_facts(
+    mirror: Path, policy: Policy, *, run_id: uuid.UUID, workspace_id: uuid.UUID
+) -> dict[str, Any]:
+    """The sandbox tier the checks ran under and its image digest, if it has one (#394).
+
+    The spec ``run_declared_checks`` resolves: the workspace settings strengthened
+    by the policy. A digest is recorded only for a digest-pinned image.
+    """
+    spec = resolve_sandbox_settings(
+        SandboxSettings.from_env(),
+        policy.sandbox,
+        language=policy.languages[0] if policy.languages else "python",
+        agent_run_id=run_id,
+        workspace_id=workspace_id,
+        host_worktree_path=str(mirror),
+    )
+    digest = (spec.image or "").partition("@")[2]
+    return {"sandbox_tier": spec.kind.value, "image_digest": digest or None}
+
+
 def _record_checks(
     factory: sessionmaker[Session],
     inp: RunChecksInput,
@@ -959,15 +1288,22 @@ def _record_checks(
     head: str,
     runs: list[CheckRun],
     held_out: dict[str, Any] | None = None,
+    facts: dict[str, Any] | None = None,
+    bound: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """Record one check attempt on the workflow run, replacing a retry of the same one.
 
     Each check keeps its command id, exit status, start time, duration and a redacted
     tail of its output; the attempt keeps the commit it checked and, once the held-out
-    scenarios were reached, their counts (#286). ``GET /workflow/runs/{id}`` returns
-    them with the run's context.
+    scenarios were reached, their counts (#286). Each check also names its source,
+    ``model`` for a verdict and ``gate`` for what SCF ran, with what it is ``bound``
+    to: the command's sha256, the sandbox tier and image digest (#394).
+    ``GET /workflow/runs/{id}`` returns them with the run's context. ``facts`` are what
+    the diff gates found beside their checks, such as the tests the change weakened or
+    modified (#390).
     """
     attempt = {
+        **(facts or {}),
         "attempt": inp.attempt,
         "head_commit": head,
         "no_checks_declared": not runs,
@@ -980,6 +1316,8 @@ def _record_checks(
                 "started_at": run.started_at.isoformat(),
                 "duration_ms": run.duration_ms,
                 "output_tail": redact_text(run.output_tail),
+                "source": "model" if run.id in _MODEL_CHECKS else "gate",
+                **(bound or {}).get(run.id, {}),
             }
             for run in runs
         ],
@@ -1017,28 +1355,69 @@ def _failing_checks(context: dict[str, Any], before_attempt: int) -> list[dict[s
     ]
 
 
+#: What the pull request says about the end-to-end check, by its recorded outcome (#404).
+_E2E_SAYS = {
+    "ran": f"End-to-end check: `{E2E_CHECK}` ran on this commit and passed.",
+    E2E_NOT_REQUIRED: (
+        f"End-to-end check: `{E2E_NOT_REQUIRED}`. The change touches no path in "
+        "`e2e.paths`, so no journey run verified user-facing behaviour."
+    ),
+    E2E_NONE_DECLARED: (
+        f"End-to-end check: `{E2E_NONE_DECLARED}`. The repository declares no `e2e` "
+        "check, so no journey run verified user-facing behaviour."
+    ),
+}
+
+
+#: The reviews a revision already replied to on the pull request (#387).
+REVIEW_REPLIES_KEY = "review_replies"
+
+
+def _review_reply(review: dict[str, Any], head: str) -> str:
+    """The one reply a revision posts: the comments it addressed and the new head (#387).
+
+    Locations only: the reviewer's text is not echoed back onto the pull request.
+    """
+    comments = [c for c in review.get("comments") or [] if isinstance(c, dict)]
+    addressed = [f"- `{c.get('path')}` line {c.get('line')}" for c in comments] or [
+        "- the review's summary"
+    ]
+    return "\n".join(
+        [
+            f"Pushed `{head}` to address review {review.get('review_id')}. Addressed:",
+            *addressed,
+            "",
+            "Checks, the independent review and the adversary ran again on this head.",
+        ]
+    )
+
+
 def open_pr_service(
     factory: sessionmaker[Session],
     *,
     credentials: Callable[[uuid.UUID, str], GitHubAppCredentials | None] | None = None,
     transport: httpx.BaseTransport | None = None,
-    push: Pusher = git_push,
+    push: Pusher | None = None,
 ) -> OpenPrFn:
     """Push the run branch and open its pull request, exactly once (#252).
 
     The branch comes from the workspace's mirror, where the agent committed it. A
-    retry finds the pull request the first attempt opened and returns it. Without the
-    workspace's GitHub App credentials (#186) the activity refuses: nothing can be
-    delivered.
+    retry finds the pull request the first attempt opened and returns it. The
+    repository's code host does the work (#375); without the workspace's credentials
+    for it (#186), or with no code host for the connection's provider, the activity
+    refuses: nothing can be delivered.
     """
 
     def open_pr(inp: OpenPrInput) -> OpenPrResult:
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             task = session.get(Task, workflow_run.task_id)
-            agent_run = _latest_agent_run(session, inp.workflow_run_id, inp.workspace_id)
+            agent_run = _attempt_agent_run(
+                session, inp.workflow_run_id, inp.workspace_id, inp.attempt
+            )
             artifacts = ((agent_run.output or {}).get("artifacts") or {}) if agent_run else {}
             reviews = [r for r in workflow_run.context.get(REVIEWS_KEY, []) if r.get("verdict")]
+            checked = _last_attempt(workflow_run.context, sys.maxsize) or {}
         branch = inp.branch_name or artifacts.get("branch")
         head = artifacts.get("head_commit")
         assert task is not None  # workflow_run.task_id is a non-null foreign key
@@ -1051,12 +1430,24 @@ def open_pr_service(
                 type="AgentRunNotFound",
                 non_retryable=True,
             )
-        creds = (
-            credentials(inp.workspace_id, target.repo)
-            if credentials
-            else workspace_credentials(inp.workspace_id, target.repo, session_factory=factory)
-        )
-        if creds is None:
+        scope: dict[str, Any] = {
+            "workspace_id": inp.workspace_id,
+            "run_id": inp.workflow_run_id,
+            "session_factory": factory,
+            "transport": transport,
+        }
+        host: CodeHost | None
+        try:
+            if credentials is None:
+                host = run_code_host(repo=target.repo, **scope)
+            else:  # a caller's GitHub App credentials, as tests supply them
+                creds = credentials(inp.workspace_id, target.repo)
+                host = None if creds is None else github_code_host(creds, **scope)
+        except CodeHostUnsupported as exc:
+            raise ApplicationError(
+                str(exc), type="CodeHostUnsupported", non_retryable=True
+            ) from exc
+        if host is None:
             raise ApplicationError(
                 "this workspace has no GitHub App credentials: the pull request cannot be opened",
                 type="GitHubAppNotConfigured",
@@ -1065,13 +1456,16 @@ def open_pr_service(
         owner, name = split_repo_name(target.repo)
         mirror = workspace_mirrors(inp.workspace_id) / owner / name
         if _commits_ahead(mirror, target.base_branch, str(branch)) == 0:
-            # The Celery finalizer's ``no_changes``: GitHub refuses an empty pull request.
+            # The Celery finalizer's ``no_changes``: hosts refuse an empty pull request.
             raise ApplicationError(
                 f"{branch} has no commits ahead of {target.base_branch}: nothing to deliver",
                 type="NoChangesToDeliver",
                 non_retryable=True,
             )
-        title = f"{task.key + ': ' if task.key else ''}{task.title}"[:120]
+        # A run from a tracker issue leads with the issue's key, so the tracker links it (#379).
+        tracker = (workflow_run.context.get("trigger") or {}).get("tracker") or {}
+        key = tracker.get("external_key") or task.key
+        title = f"{key + ': ' if key else ''}{task.title}"[:120]
         body = (
             f"Opened by SCF workflow run `{inp.workflow_run_id}` for task {task.key or task.id}."
             "\n\nMerging requires human approval through the SCF `pr` gate."
@@ -1083,6 +1477,8 @@ def open_pr_service(
                 f"`{review.get('reviewer_model')}`; the builder ran on "
                 f"`{review.get('builder_model')}`."
             )
+        if e2e := checked.get(E2E_CHECK):  # what proved user-facing behaviour (#404)
+            body += "\n\n" + _E2E_SAYS.get(e2e, f"End-to-end check `{E2E_CHECK}`: `{e2e}`.")
         with factory() as session:
             # Signed before a person sees the pull request, once per head commit (#175).
             attestation = AttestationService(session).attest_pull_request(
@@ -1094,6 +1490,9 @@ def open_pr_service(
                 f"`{attestation.payload_hash}`, key `{attestation.keyid}`. Verify it with "
                 f"`scf-verify --run {inp.workflow_run_id} --attestation-id {attestation.id}`."
             )
+        replied = inp.review is not None and inp.review.get("review_id") in (
+            workflow_run.context.get(REVIEW_REPLIES_KEY) or []
+        )
         pr = push_and_open_pr(
             repo_path=mirror,
             branch=str(branch),
@@ -1101,18 +1500,21 @@ def open_pr_service(
             base_branch=target.base_branch,
             title=title,
             body=body,
-            credentials=creds,
+            host=host,
             workspace_id=inp.workspace_id,
-            run_id=inp.workflow_run_id,
-            session_factory=factory,
-            transport=transport,
             push=push,
             reuse_existing=True,
+            reply=None if inp.review is None or replied else _review_reply(inp.review, str(head)),
         )
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
-            opened = {"number": pr.number, "url": pr.url}
-            workflow_run.context = {**workflow_run.context, PULL_REQUEST_KEY: opened}
+            # The branch and head a revision continues from (#387).
+            opened = {"number": pr.number, "url": pr.url, "branch": str(branch), "head": str(head)}
+            update: dict[str, Any] = {PULL_REQUEST_KEY: opened}
+            if inp.review is not None and not replied:
+                done = workflow_run.context.get(REVIEW_REPLIES_KEY) or []
+                update[REVIEW_REPLIES_KEY] = [*done, inp.review.get("review_id")]
+            workflow_run.context = {**workflow_run.context, **update}
             session.commit()
         return OpenPrResult(pr_number=pr.number, pr_url=pr.url)
 

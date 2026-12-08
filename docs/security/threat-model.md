@@ -133,6 +133,12 @@ limiter is future work. A WAF / L7 protection is the operator's edge control.
 
 ---
 
+## External agent-security lists
+
+[`agentic-controls-mapping.md`](agentic-controls-mapping.md) maps each OWASP
+Top 10 for Agentic Applications risk and each Agent Baseline control to the
+controls above, with a status, evidence and the open gaps (for S6, #184 and #185).
+
 ## Continuous verification
 
 All ✅ rows are re-checked on every CI run by the `security` job (SAST +

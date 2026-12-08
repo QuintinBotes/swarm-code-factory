@@ -48,6 +48,7 @@ from scf_agent.providers import (
     ModelClientConfig,
     ModelClientError,
     ModelClientUnavailable,
+    ModelCreditExhausted,
     build_model_client,
 )
 from scf_agent.replay import RecordingModelClient, RecordingToolRegistry, RunCassette
@@ -68,12 +69,16 @@ from scf_contracts import (
     RunStatus,
     Step,
 )
-from scf_db.models import AgentRun, RunRecording
+from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
+from scf_obs.genai import agent_span
 from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.finalizer import push_and_open_pr, workspace_credentials
+from scf_worker.observability import process_usage_meter
+from scf_worker.observability.cost import MeteredModelClient, RunCostScope
+from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
 from scf_worker.reliability import ScfTask
 from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
@@ -227,6 +232,31 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
     return _scripted_client()
 
 
+def _provider_label(resolved: ModelClient) -> str:
+    """The provider ``resolved`` calls, as spans and the cost ledger name it."""
+    config = None if isinstance(resolved, ScriptedModelClient) else ModelClientConfig.from_env()
+    return config.provider.value if config is not None else "scf.scripted"
+
+
+def traced_model_client(client: ModelClient, resolved: ModelClient) -> TracedModelClient:
+    """``client`` with an inference span per call, labelled from the ``resolved`` client (#213)."""
+    return TracedModelClient(
+        client, provider=_provider_label(resolved), model=assisted_model(resolved, None)
+    )
+
+
+def metered_model_client(client: ModelClient, scope: RunCostScope | None) -> ModelClient:
+    """``client`` recording each call in the cost ledger through ``scope`` (#467, #472).
+
+    Canned scripted output calls no model, so it is never recorded.
+    """
+    if scope is None or isinstance(client, ScriptedModelClient):
+        return client
+    return MeteredModelClient(
+        client, scope, provider=_provider_label(client), model=assisted_model(client, None)
+    )
+
+
 def build_agent_runner(
     *,
     workspace_id: uuid.UUID | None = None,
@@ -235,6 +265,8 @@ def build_agent_runner(
     repo_root: Path | None = None,
     token_budget: int | None = None,
     on_step: Callable[[Step], None] | None = None,
+    genai_spans: bool = False,
+    cost_scope: RunCostScope | None = None,
 ) -> AgentRunner:
     """Build the agent runner, resolving a real BYOK ``ModelClient`` when possible.
 
@@ -258,29 +290,34 @@ def build_agent_runner(
     since both boundaries are already constructor-injected. The resulting
     cassette is exposed as ``runner.cassette`` (``None`` when recording is
     disabled) for a caller to persist via :func:`persist_run_recording`.
+
+    ``genai_spans`` wraps both boundaries, outermost, in the GenAI span wrappers
+    (#213); the caller opens the run's agent span.
+
+    ``cost_scope`` records each model call in the cost ledger (#467), innermost so
+    only calls that reached the provider are recorded. Canned scripted output calls
+    no model, so it is not recorded.
     """
     del workspace_id  # env-based resolution below; vault path lives in the API
-    client = _resolve_model_client(model_client)
+    resolved = _resolve_model_client(model_client)
+    client = metered_model_client(resolved, cost_scope)
     if token_budget is not None:
         client = BudgetedModelClient(client, max_tokens=token_budget)
     registry = tools if tools is not None else ToolRegistry()
 
-    if not _recording_enabled():
-        return _RecordableAgentRunner(
-            client, tools=registry, cassette=None, repo_root=repo_root, on_step=on_step
-        )
-
-    cassette = RunCassette.with_env(os.environ, redactor=SecretRedactor())
-    # ``RecordingToolRegistry`` is a duck-typed ``ToolRegistry`` facade (delegates
-    # every attribute it does not itself intercept) rather than a nominal
-    # subclass — see its docstring in ``scf_agent.replay.recorder``.
-    recorded = cast(ToolRegistry, RecordingToolRegistry(registry, cassette))
+    cassette = None
+    if _recording_enabled():
+        cassette = RunCassette.with_env(os.environ, redactor=SecretRedactor())
+        client = RecordingModelClient(client, cassette)
+        # ``RecordingToolRegistry`` is a duck-typed ``ToolRegistry`` facade (delegates
+        # every attribute it does not itself intercept) rather than a nominal
+        # subclass — see its docstring in ``scf_agent.replay.recorder``.
+        registry = cast(ToolRegistry, RecordingToolRegistry(registry, cassette))
+    if genai_spans:
+        client = traced_model_client(client, resolved)
+        registry = cast(ToolRegistry, TracedToolRegistry(registry))
     return _RecordableAgentRunner(
-        RecordingModelClient(client, cassette),
-        tools=recorded,
-        cassette=cassette,
-        repo_root=repo_root,
-        on_step=on_step,
+        client, tools=registry, cassette=cassette, repo_root=repo_root, on_step=on_step
     )
 
 
@@ -499,7 +536,9 @@ def run_agent_objective(
     result = refused
     if result is None:
         with _closed_out_on_failure(run):
-            result = execute_run(run)
+            persisted = run.persisted_row
+            scope = _run_cost_scope(parsed, run.run_id, run.workspace_id) if persisted else None
+            result = execute_run(run, cost_scope=scope)
     close_out_run(run, result, deliver=deliver)
     return result, run.objective
 
@@ -541,8 +580,13 @@ def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | N
     return run, None
 
 
-def execute_run(run: PreparedRun, *, persist_recording: bool = True) -> AgentRunResult:
+def execute_run(
+    run: PreparedRun, *, persist_recording: bool = True, cost_scope: RunCostScope | None = None
+) -> AgentRunResult:
     """The loop: workspace, model loop, step events and (best effort) recording.
+
+    ``cost_scope`` records each model call in the cost ledger (#467); a run process,
+    which holds no database credential, passes none.
 
     Needs model access, the run's event stream and the sandbox, never source-control
     application credentials. The agent works in a per-run worktree of the resolved
@@ -574,8 +618,11 @@ def execute_run(run: PreparedRun, *, persist_recording: bool = True) -> AgentRun
             repo_root=workspace.path if workspace else None,
             token_budget=_run_token_budget(),
             on_step=events.on_step if events is not None else None,
+            genai_spans=True,
+            cost_scope=cost_scope,
         )
-        result = run_objective(runner, parsed)
+        with agent_span(run_id=run.run_id, workspace_id=run.workspace_id):
+            result = run_objective(runner, parsed)
         if workspace is not None:
             # The branch outlives the worktree; close-out delivers it.
             result.artifacts["branch"] = workspace.branch
@@ -587,6 +634,27 @@ def execute_run(run: PreparedRun, *, persist_recording: bool = True) -> AgentRun
     return result
 
 
+def _run_cost_scope(
+    objective: AgentObjective,
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    sessions: Callable[[], Session] | None = None,
+) -> RunCostScope:
+    """The ledger keys of a persisted run's model calls, through the process meter (#467)."""
+    task = None
+    if objective.task_id is not None:
+        with (sessions or create_session_factory())() as session:
+            task = session.get(Task, objective.task_id)
+    return RunCostScope(
+        process_usage_meter(),
+        workspace_id=workspace_id,
+        agent_run_id=run_id,
+        # Keys only a row that exists: the ledger's foreign keys refuse any other.
+        task_id=task.id if task is not None else None,
+        project_id=task.project_id if task is not None else None,
+    )
+
+
 def close_out_run(
     run: PreparedRun, result: AgentRunResult, *, deliver: bool = True, reuse_existing: bool = False
 ) -> None:
@@ -595,6 +663,8 @@ def close_out_run(
     ``reuse_existing`` delivers to a pull request already open for the branch, for a
     close-out that may be a retry.
     """
+    if deliver:  # a workflow run (deliver=False) is judged by its own gates
+        _escalate_unproven_work(run.objective, result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -624,10 +694,33 @@ def close_out_run(
     )
 
 
+def _escalate_unproven_work(objective: AgentObjective, result: AgentRunResult) -> None:
+    """A task run with acceptance criteria that changed nothing or proved none did
+    not do the work: escalate it instead of reporting success (#434).
+
+    A run with no criteria (a question, an investigation) is left as it is.
+    """
+    if result.status != RunStatus.SUCCEEDED or not objective.acceptance_criteria:
+        return
+    no_diff = result.artifacts.get("head_commit") == result.artifacts.get("base_commit")
+    if objective.primary_repo_target is not None and no_diff:
+        reason = "no changes: the run made no commit to its repository"
+    elif not result.acceptance_criteria_satisfied:
+        reason = "no acceptance criterion proven"
+    else:
+        return
+    result.status = RunStatus.ESCALATED
+    result.needs_human = True
+    result.error = reason
+
+
 def failure_result(
     run_id: uuid.UUID, task_id: uuid.UUID | None, exc: BaseException
 ) -> AgentRunResult:
-    """The result a failure leaves: Celery's soft time limit escalates, anything else fails."""
+    """The result a failure leaves: Celery's soft time limit escalates, anything else fails.
+
+    A provider that refuses for want of credit leaves ``model_credit_exhausted`` (#393).
+    """
     from celery.exceptions import SoftTimeLimitExceeded
 
     if isinstance(exc, SoftTimeLimitExceeded):
@@ -637,9 +730,10 @@ def failure_result(
             status=RunStatus.ESCALATED,
             error="soft_time_limit_exceeded",
         )
-    return AgentRunResult(
-        run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=type(exc).__name__
+    error = (
+        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else type(exc).__name__
     )
+    return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
 
 
 @contextmanager
@@ -778,7 +872,7 @@ def _maybe_tracker_writeback(
     if not isinstance(tracker, dict) or not tracker.get("connection_id"):
         return
     try:
-        from scf_worker.tasks.pm_dispatch import post_run_writeback
+        from scf_worker.tasks.pm_dispatch import free_slot, pause_dispatch, post_run_writeback
 
         factory = session_factory or create_session_factory()
         service = connections
@@ -786,7 +880,10 @@ def _maybe_tracker_writeback(
             from scf_worker.tasks.pm_dispatch import _connection_service
 
             service = _connection_service(factory)
-        post_run_writeback(
+        if result.error == ModelCreditExhausted.reason:
+            # The account is spent: stop starting issues before this one frees its slot.
+            pause_dispatch(factory, workspace_id, run_id=run_id)
+        outcome = post_run_writeback(
             factory,
             run_id=run_id,
             workspace_id=workspace_id,
@@ -794,6 +891,10 @@ def _maybe_tracker_writeback(
             tracker=tracker,
             connections=service,
         )
+        # The run's slot is free: start the connection's next queued issue (#386),
+        # once per run (a redelivered outcome finds its write-back recorded).
+        if outcome != "already_recorded":
+            free_slot(factory, tracker, service)
     except Exception:
         logger.exception("tracker write-back seam failed for run %s (non-fatal)", run_id)
 

@@ -180,6 +180,12 @@ class GitHubIssuesAdapter(BaseAdapter):
         )
         return str(response.json()["id"])
 
+    async def add_label_external(self, external_id: str, label: str) -> None:
+        """Add one label, leaving every other label as it is."""
+        await self._request(
+            "POST", f"{self._issue_path(external_id)}/labels", json={"labels": [label]}
+        )
+
     async def transition_external(self, external_id: str, category: StatusCategory) -> ExternalTask:
         """Move only the issue's status (spec M M2's one mapped transition).
 

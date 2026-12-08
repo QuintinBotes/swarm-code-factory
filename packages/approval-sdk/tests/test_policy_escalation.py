@@ -20,17 +20,17 @@ BOB = uuid.UUID("00000000-0000-0000-0000-0000000000e2")
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000ef")
 
 
+NOW = datetime.now(UTC)
+
+
 def _request(age_seconds: int) -> ApprovalRequest:
-    now = datetime.now(UTC)
+    # Age against the same NOW the tests pass in: collection and run can be minutes apart.
     return ApprovalRequest(
         id=uuid.uuid4(),
         workspace_id=WS,
         gate_type=GateType.PR,
-        requested_at=now - timedelta(seconds=age_seconds),
+        requested_at=NOW - timedelta(seconds=age_seconds),
     )
-
-
-NOW = datetime.now(UTC)
 
 
 def test_within_sla_is_no_action() -> None:

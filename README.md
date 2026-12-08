@@ -107,9 +107,18 @@ Caddy serves the UI and `/api/*` from one origin, so the browser needs no CORS
 and everything resolves. The web (3000) and API (8000) ports are published for
 debugging only — a browser pointed at 3000 has no `/api` to reach.
 
-`make dev` also prints a one-time **admin API key**; paste it into the UI's
-Connect dialog. Every API route is authenticated and there is no password login
-yet, so this is how you get in. `scripts/dev.sh seed` prints a fresh one.
+Every API route is authenticated, and the web app signs you in through your
+workspace's identity provider by session cookie; it has no API-key field. Before
+an identity provider is set up, print a single-use sign-in link on the server and
+open it in the browser:
+
+```bash
+docker compose -f deploy/docker-compose.dev.yml exec \
+  api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+```
+
+`make dev` also prints a development admin API key, for `curl` and scripts only.
+See [signing in](docs/self-hosting/security.md#signing-in-to-the-web-app).
 
 For a **production** deployment (hardened, digest-pinned images) use the
 production compose file directly:
@@ -228,6 +237,9 @@ Full docs index: **[`docs/`](./docs/README.md)**.
 - [Infrastructure as Code](./docs/self-hosting/iac.md) — OpenTofu apply runbook
   for Hetzner + Cloudflare + Fly.io (dev/staging/prod).
 - [Platform specification](./docs/SCF_SPEC.md) — the full SCF spec.
+- [Software Factory Specification v0.1](./docs/software-factory-spec/v0.1/spec.md) —
+  the open "work item in, attested change out" contract, its levels and evidence format
+  (draft for comment).
 - [Security policy](./SECURITY.md) and the
   [threat model](./docs/security/threat-model.md).
 - [Examples](./examples/README.md) — copy-paste, schema-validated configuration.

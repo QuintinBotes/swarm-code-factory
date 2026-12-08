@@ -228,7 +228,7 @@ export interface NotImplementedResponse {
 // Hand-maintained mirror of `scf_approval.models` (Pydantic v2). Enum string
 // values match the Python StrEnum members verbatim.
 
-/** The six approval gate types (scf_contracts.enums.ApprovalGate). */
+/** The approval gate types (scf_contracts.enums.ApprovalGate). */
 export const GATE_TYPES = [
   "spec",
   "plan",
@@ -236,6 +236,7 @@ export const GATE_TYPES = [
   "deploy",
   "incident_remediation",
   "policy_override",
+  "automation_action",
 ] as const;
 export type GateType = (typeof GATE_TYPES)[number];
 
@@ -324,6 +325,19 @@ export interface ApprovalContext {
   run_trace_ref?: Record<string, unknown> | null; // 8 — {workflow_run_id, agent_run_id}
   available_actions?: ApprovalAction[]; // 9
   gate_payload?: Record<string, unknown>;
+  /** A held action's earlier decisions of the same type, newest first (#191). */
+  precedents?: ApprovalPrecedent[] | null;
+}
+
+/** One earlier decision by a person on a held action of the same type (FR-029). */
+export interface ApprovalPrecedent {
+  approval_id: string;
+  decision_id: string;
+  action_type: string;
+  decision: ApprovalAction;
+  decider_id: string;
+  decided_at?: string | null;
+  reason?: string | null;
 }
 
 /** One immutable per-approver decision row (GET /approvals/{id}/decisions). */
@@ -760,6 +774,54 @@ export interface RunTrace {
   confidence?: number | null;
   has_subagents: boolean;
   summary?: string | null;
+}
+
+// --- Agent runs (GET/POST /agent/runs, GET /agent/runs/{id}/events) ------- //
+
+/** One row of `GET /agent/runs` (`scf_api.routers.agent.AgentRunSummary`). */
+export interface AgentRunSummary {
+  id: string;
+  status: RunStatus;
+  /** `provider:key` of the tracker issue the run started from, if any. */
+  tracker_ref?: string | null;
+  created_at: string;
+  finished_at?: string | null;
+}
+
+/** `POST /agent/runs` answer: the agent run, and the workflow run it runs in. */
+export interface StartRunResult {
+  run_id: string;
+  status: RunStatus;
+  workflow_run_id?: string | null;
+}
+
+/** The named event types the run event stream sends (`scf_contracts.RunEventType`). */
+export const RUN_EVENT_TYPES = [
+  "thread.started",
+  "agent.message",
+  "tool.requested",
+  "permission.granted",
+  "permission.denied",
+  "permission.requested",
+  "tool.completed",
+  "git.changed",
+  "artifact.created",
+  "cost.updated",
+  "thread.completed",
+  "thread.failed",
+  "thread.state",
+] as const;
+export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
+
+/** One event of a run, as streamed (`scf_contracts.RunEvent`). */
+export interface RunEvent {
+  run_id: string;
+  seq: number;
+  type: RunEventType;
+  ts: string;
+  summary: string;
+  enforcement: "gated" | "observed";
+  payload: Record<string, unknown>;
 }
 
 // --- Time-Travel Runs: replay (POST /agent/runs/{run_id}/replay) --------- //

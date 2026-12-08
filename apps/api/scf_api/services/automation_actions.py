@@ -15,11 +15,10 @@ protocols to the real platform seams:
   (typically ``PMConnectionService``), so this only crosses the executor's
   sync port to the adapter's ``async create_external``.
 * :class:`HttpxWebhookSender` performs the real ``WEBHOOK_POST`` HTTP call.
-* :class:`MockDeployDispatcher` / :class:`MockGitHubMergeDispatcher` are
-  documented mocks: no CD webhook or GitHub merge call exists in this
-  foundation yet, so they record what *would* be dispatched rather than
-  faking a real outbound call (mirrors the "mock the outbound side" slice
-  instruction and the foundation-deviation pattern used elsewhere in F21).
+* :class:`MockDeployDispatcher` is a documented mock: no CD webhook exists in
+  this foundation yet, so it records what *would* be dispatched rather than
+  faking a real outbound call. ``AUTO_MERGE`` calls the repository host through
+  the worker's integration queue (#195).
 
 #191: :class:`ApprovalActionHolder` holds an irreversible external action as an
 ``automation_action`` approval request; :class:`HeldActionResolutionHook` runs it,
@@ -34,7 +33,6 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
@@ -45,18 +43,22 @@ from sqlalchemy.orm import Session
 
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.realtime.approval_events import create_published, relay_url
-from scf_api.security.ssrf import assert_safe_url
+from scf_api.security.ssrf import SsrfPinnedTransport
 from scf_api.services.incident_service import IncidentService
 from scf_api.settings import get_settings
 from scf_approval import ApprovalAuditSink, ApprovalService
 from scf_approval.models import (
+    ApprovalAction,
+    ApprovalContext,
     ApprovalDecisionRequest,
     ApprovalRequest,
     GateStatus,
     GateType,
     Principal,
     ResolutionOutcome,
+    RiskFlag,
 )
+from scf_approval.registry import default_actions
 from scf_approval.service import past_deadline
 from scf_board.automation.executor import ActionContext, ExternalActionExecutor
 from scf_board.automation.schemas import ActionSpec
@@ -157,23 +159,6 @@ class MockDeployDispatcher:
         deploy_id = f"deploy-{uuid.uuid4().hex[:10]}"
         self.dispatched.append({"deploy_id": deploy_id, "environment": environment, "ref": ref})
         return deploy_id
-
-
-class MockGitHubMergeDispatcher:
-    """Records an auto-merge dispatch; the real GitHub merge call is mocked.
-
-    ``AutoMergeAction`` is DEFAULT OFF, policy-gated and held for a person well
-    before this class is ever reached — see ``ExternalActionExecutor._refusal``
-    and the impact gate (#191).
-    """
-
-    def __init__(self) -> None:
-        self.merged: list[dict[str, str]] = []
-
-    def merge(self, *, ref: str, method: str, ctx: ActionContext) -> str:
-        merge_id = f"merge-{uuid.uuid4().hex[:10]}"
-        self.merged.append({"merge_id": merge_id, "ref": ref, "method": method})
-        return merge_id
 
 
 class IncidentServiceDeclarer:
@@ -278,6 +263,9 @@ class PmAdapterIssueCreator:
 
 #: The subject every ``automation_action`` request carries.
 HELD_ACTION_SUBJECT = "automation_action"
+#: #195: the subject of a request opting a repository in to automatic integration;
+#: its ``gate_payload["repository"]`` names the repository.
+AUTO_INTEGRATION_SUBJECT = "auto_integration"
 #: Approval audit statuses the hook writes beside the decision's own entry.
 HELD_ACTION_RELEASED = "held_action_released"
 HELD_ACTION_WITHHELD = "held_action_withheld"
@@ -420,25 +408,85 @@ def release_executor(workspace_id: uuid.UUID, actor: str) -> ExternalActionExecu
     from scf_api.observability.service import get_observability_service
 
     settings = get_settings()
-    guard = partial(
-        assert_safe_url,
-        allow_private=settings.ssrf_allow_private,
-        allowlist=settings.outbound_allowlist,
+    # The pinned transport checks each request and connects to the address it approved.
+    guarded = httpx.Client(
+        transport=SsrfPinnedTransport(
+            allow_private=settings.ssrf_allow_private, allowlist=settings.outbound_allowlist
+        )
     )
     return ExternalActionExecutor(
-        webhook=HttpxWebhookSender(url_validator=guard),
+        webhook=HttpxWebhookSender(client=guarded),
         deploys=MockDeployDispatcher(),
-        merges=MockGitHubMergeDispatcher(),
+        # No merge port here: an integration runs in the worker, which reads the
+        # repository's policy and host (#195); this secure default refuses it anyway.
         audit=AutomationActionAuditSink(
             get_observability_service().audit, workspace_id=workspace_id, actor=actor
         ),
     )
 
 
+def standing_authorisation(
+    session: Session, workspace_id: uuid.UUID, repository: str
+) -> uuid.UUID | None:
+    """The approved request opting ``repository`` in to automatic integration, if it stands.
+
+    The newest request a person decided for the repository decides (#195): approved,
+    it stands; a later one they reject revokes it. Undecided or expired ones count
+    for nothing.
+    """
+    rows = session.scalars(
+        select(ApprovalRequestRow)
+        .where(
+            ApprovalRequestRow.workspace_id == workspace_id,
+            ApprovalRequestRow.subject_type == AUTO_INTEGRATION_SUBJECT,
+            ApprovalRequestRow.decided_by_id.is_not(None),
+            ApprovalRequestRow.status.in_([DbApprovalStatus.APPROVED, DbApprovalStatus.REJECTED]),
+        )
+        .order_by(ApprovalRequestRow.decided_at.desc(), ApprovalRequestRow.id.desc())
+    )
+    wanted = repository.lower()
+    for row in rows:
+        if str((row.payload or {}).get("repository", "")).lower() == wanted:
+            return row.id if row.status is DbApprovalStatus.APPROVED else None
+    return None
+
+
 def _default_session_factory() -> Session:
     from scf_api.db import get_session_factory
 
     return get_session_factory()()
+
+
+class HeldActionGateProvider:
+    """The ``automation_action`` gate's context: what would run, and that it is final.
+
+    The approval service adds the precedents (people's earlier decisions on the
+    same action type) to this context; they inform the person and decide nothing.
+    """
+
+    gate_type: ClassVar[GateType] = GateType.AUTOMATION_ACTION
+
+    async def build_context(
+        self, request: ApprovalRequest, *, session: Any = None
+    ) -> ApprovalContext:
+        return ApprovalContext(
+            approval_id=request.id,
+            gate_type=request.gate_type,
+            goal=request.title or "An automatic action is waiting for a person",
+            risk_flags=[
+                RiskFlag(
+                    severity="warning",
+                    category="impact",
+                    message="Irreversible and outside SCF: it runs only if a person approves.",
+                    source="impact_gate",
+                )
+            ],
+            available_actions=self.available_actions(request),
+            gate_payload=request.gate_payload,
+        )
+
+    def available_actions(self, request: ApprovalRequest) -> list[ApprovalAction]:
+        return default_actions(request.gate_type)
 
 
 class HeldActionResolutionHook:
@@ -465,6 +513,9 @@ class HeldActionResolutionHook:
         *,
         session: Any = None,
     ) -> ResolutionOutcome:
+        if request.subject_type == AUTO_INTEGRATION_SUBJECT:
+            # A standing authorisation runs nothing now: the worker reads it (#195).
+            return ResolutionOutcome(completed=True, follow_up_state=request.status.value)
         if request.status is not GateStatus.APPROVED or past_deadline(request):
             why = "deadline_passed" if request.status is GateStatus.APPROVED else "not_run"
             self._record(request, actor, HELD_ACTION_WITHHELD, result=why)
@@ -516,19 +567,21 @@ class HeldActionResolutionHook:
 
 
 __all__ = [
+    "AUTO_INTEGRATION_SUBJECT",
     "HELD_ACTION_RELEASED",
     "HELD_ACTION_SUBJECT",
     "HELD_ACTION_WITHHELD",
     "ApprovalActionHolder",
     "AutomationActionAuditSink",
+    "HeldActionGateProvider",
     "HeldActionResolutionHook",
     "HttpxWebhookSender",
     "IncidentServiceDeclarer",
     "MockDeployDispatcher",
-    "MockGitHubMergeDispatcher",
     "PmAdapterIssueCreator",
     "PmConnectionDisabledError",
     "SprintServiceAutoStarter",
     "claim_held_action",
     "release_executor",
+    "standing_authorisation",
 ]

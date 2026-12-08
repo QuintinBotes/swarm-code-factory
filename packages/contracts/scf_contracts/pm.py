@@ -56,6 +56,7 @@ __all__ = [
     "StatusCategory",
     "SyncDirection",
     "SyncOutcome",
+    "TriggerHint",
     "WebhookEvent",
     "check_targets",
 ]
@@ -229,6 +230,19 @@ class WebhookEvent(_PMModel):
     signature_valid: bool = False
     received_at: datetime
     payload: dict = Field(default_factory=dict)  # parsed, secret-free subset
+
+
+class TriggerHint(_PMModel):
+    """A tracker update that added labels: a dispatch trigger (#378), a hint only.
+
+    ``sender_id`` is the provider's stable id of the person who made the change
+    (Jira ``accountId``, Linear user id, GitLab numeric user id; GitHub Issues
+    keeps its login). Dispatch re-fetches the item before it builds anything.
+    """
+
+    labels_added: list[str]
+    sender_id: str | None = None
+    external_id: str | None = None
 
 
 class HealthResult(_PMModel):

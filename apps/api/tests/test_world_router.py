@@ -323,6 +323,31 @@ def test_audit_event_emitted_per_mutation(factory, clock) -> None:
         assert set(details["typed_entity_ids"]) == {works["subject_id"], works["object_id"]}
 
 
+# --- run-lessons setting (#400) ---------------------------------------------- #
+
+
+def test_run_lessons_setting_is_off_admin_only_and_audited(factory, clock) -> None:
+    member = _client(factory, clock, _principal())
+    assert member.get("/world/settings/run-lessons").json() == {"enabled": False}
+    resp = member.put("/world/settings/run-lessons", json={"enabled": True})
+    assert resp.status_code == 403, resp.text
+
+    admin = _client(factory, clock, _principal(UserRole.ADMIN))
+    assert admin.put("/world/settings/run-lessons", json={"bogus": 1}).status_code == 422
+    resp = admin.put("/world/settings/run-lessons", json={"enabled": True})
+    assert resp.status_code == 200, resp.text
+    assert member.get("/world/settings/run-lessons").json() == {"enabled": True}
+    with factory() as session:
+        workspace = session.get(Workspace, WS)
+        assert workspace is not None and workspace.settings["run_lessons"] == {"enabled": True}
+        (row,) = session.scalars(
+            select(AuditLog).where(AuditLog.action == "world.run_lessons_settings_updated")
+        ).all()
+        assert row.workspace_id == WS and row.details == {"enabled": True}
+    other = _client(factory, clock, _principal(workspace_id=WS2))
+    assert other.get("/world/settings/run-lessons").json() == {"enabled": False}
+
+
 # --- proposals ---------------------------------------------------------------- #
 
 
@@ -754,3 +779,23 @@ def test_fact_feedback_offset_beyond_integer_range_is_422(factory, clock) -> Non
     assert client.get(f"/world/facts/{fact_id}/feedback", params={"offset": 2**31 - 1}).json() == {
         "items": []
     }
+
+
+_LIST_ROUTES = ["/world/entities", "/world/facts", "/world/proposals"]
+
+
+@pytest.mark.parametrize("path", _LIST_ROUTES)
+def test_list_offset_beyond_integer_range_is_422(factory, clock, path: str) -> None:
+    client = _client(factory, clock, _principal(UserRole.VIEWER))
+    assert client.get(path, params={"offset": 2**63}).status_code == 422
+
+
+@pytest.mark.parametrize("path", _LIST_ROUTES)
+def test_list_offset_zero_still_answers(factory, clock, path: str) -> None:
+    client = _client(factory, clock, _principal())
+    _declare_based_in(client)
+    _assert_based(client, "Berlin")
+    _propose_based(client, value="Paris")
+    resp = client.get(path, params={"offset": 0, "limit": 50})
+    assert resp.status_code == 200
+    assert resp.json()["items"]

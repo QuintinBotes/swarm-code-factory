@@ -3,23 +3,21 @@
 The :class:`~celery.Celery` instance is created at import time but does **not**
 open a broker connection until a worker starts or a task is dispatched, so
 importing this module stays hermetic (tests register/inspect tasks without a live
-Redis). Broker/result-backend URLs come from ``FORGE_REDIS_URL`` to match the
-rest of the workspace; ``include`` pre-imports the task modules so their
-``@celery_app.task`` registrations are present.
+Redis). Broker/result-backend URLs come from ``FORGE_REDIS_URL`` (with
+``FORGE_REDIS_PASSWORD`` inserted) to match the rest of the workspace; ``include``
+pre-imports the task modules so their ``@celery_app.task`` registrations are present.
 """
 
 from __future__ import annotations
 
-import os
-
 from celery import Celery
 
-DEFAULT_REDIS_URL = "redis://localhost:6379/0"
+from scf_api.settings import redis_url_from_env
 
 
 def get_broker_url() -> str:
     """Resolve the Celery broker/result URL from the environment."""
-    return os.environ.get("FORGE_REDIS_URL", DEFAULT_REDIS_URL)
+    return redis_url_from_env()
 
 
 celery_app = Celery(
@@ -31,10 +29,12 @@ celery_app = Celery(
         "scf_worker.syncer",
         "scf_worker.agent_runner",
         "scf_worker.launched_runs",
+        "scf_worker.run_lessons",
         "scf_worker.tasks.incident",
         "scf_worker.tasks.sandbox",
         "scf_worker.tasks.knowledge_mcp",
         "scf_worker.tasks.automations",
+        "scf_worker.tasks.integration_queue",
         "scf_worker.tasks.sprint_tasks",
         "scf_worker.tasks.auth",
         "scf_worker.tasks.authz",
@@ -47,6 +47,7 @@ celery_app = Celery(
         "scf_worker.tasks.self_eval_run",
         "scf_worker.tasks.deployments",
         "scf_worker.tasks.pm_sync",
+        "scf_worker.tasks.triage",
         "scf_worker.beat",
     ],
 )

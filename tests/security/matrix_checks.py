@@ -205,6 +205,8 @@ PUBLIC_BY_DESIGN: dict[str, str] = {
     "codes, and nothing is issued until a signed-in person approves (#207)",
     "/auth/device/token": "the device code is the authentication: a token once, only for a "
     "request a signed-in person approved (#207)",
+    "/auth/oidc/{slug}/callback": "OIDC redirect target: the IdP's authorization code is the "
+    "authentication; a browser whose sign-in fails is sent to the sign-in screen (#476)",
     "/saml/metadata": "SP metadata is public by SAML design (no secrets inside)",
     "/saml/acs": "IdP-POSTed assertion is its own signed credential",
     "/saml/login": "SP-initiated login redirect (pre-authentication)",
@@ -298,12 +300,45 @@ _SELECTOR_BODIES: dict[str, Any] = {
     "POST /workspaces/{workspace_id}/scim/tokens": {"name": "t"},
 }
 
-#: Routes that authenticate no principal yet take a workspace selector, each with why.
-UNAUTHENTICATED_WORKSPACE_SELECTORS: dict[str, str] = {
-    "POST /integrations/alerts/{provider}/webhook": (
-        "OPEN DEFECT (#321): the workspace_id query is not covered by the provider's"
-        " signature, which is over the body only and under one secret per deployment"
-    ),
+
+def _alert_delivery_aimed_at(client: TestClient, workspace: uuid.UUID) -> int:
+    """A delivery signed with this workspace's own alert secret, sent naming ``workspace`` (#321).
+
+    The same delivery naming this workspace is accepted, so a refusal for any other is
+    the selector's binding to the signing workspace, not a bad signature.
+    """
+    from scf_api.auth.service import get_auth_service
+    from scf_contracts.enums import APIKeyKind
+    from scf_contracts.incident import AlertProvider
+    from scf_integrations.alerts import get_alert_adapter
+
+    vault = get_auth_service().vault
+    stored = vault.put_secret(
+        workspace_id=WORKSPACE_ID,
+        name="alert-webhook-datadog",
+        secret="matrix-home-workspace-alert-secret",
+        kind=APIKeyKind.INTEGRATION_TOKEN,
+    )
+    adapter = get_alert_adapter(AlertProvider.DATADOG)
+    body = b'{"id":"m1","title":"matrix","priority":"P1","aggreg_key":"matrix"}'
+    headers = {adapter.signature_header: adapter.sign("matrix-home-workspace-alert-secret", body)}
+
+    def deliver(target: uuid.UUID) -> int:
+        params = {"workspace_id": str(target), "project_id": str(uuid.uuid4())}
+        route = "/integrations/alerts/datadog/webhook"
+        return client.post(route, params=params, content=body, headers=headers).status_code
+
+    try:
+        assert deliver(WORKSPACE_ID) == 202, "the probe delivery must be one its workspace takes"
+        return deliver(workspace)
+    finally:
+        vault.delete_secret(WORKSPACE_ID, stored.id)
+
+
+#: Routes that authenticate no principal yet take a workspace selector: each is called
+#: with a request its own workspace would accept, naming another workspace instead.
+UNAUTHENTICATED_WORKSPACE_SELECTORS: dict[str, Callable[[TestClient, uuid.UUID], int]] = {
+    "POST /integrations/alerts/{provider}/webhook": _alert_delivery_aimed_at,
 }
 
 
@@ -365,10 +400,17 @@ def check_workspace_selector_scoped() -> None:
             named = {p.alias: str(other) for p in params if "workspace" in p.alias.lower()}
             if not named:
                 continue
-            # A route that reads no principal has no caller's workspace to hold it to,
-            # so its selector must be accounted for by name, never skipped silently.
+            # A route that reads no principal has no caller's workspace to hold it to, so
+            # it is probed by name with what binds a request to its own workspace instead.
             if not any(dep.call in authenticators for dep in deps):
-                unauthenticated.update(f"{m} {route.path}" for m in route.methods or ())
+                for m in route.methods or ():
+                    key = f"{m} {route.path}"
+                    unauthenticated.add(key)
+                    if key in UNAUTHENTICATED_WORKSPACE_SELECTORS:
+                        seen.append(key)
+                        code = UNAUTHENTICATED_WORKSPACE_SELECTORS[key](client, other)
+                        if code not in (401, 403, 404):
+                            wrong.append(f"{key} -> {code}")
                 continue
             probe = route.path
             for param in route.param_convertors:
@@ -383,7 +425,7 @@ def check_workspace_selector_scoped() -> None:
     assert len(seen) >= 11, f"the selector walk found too few routes: {seen}"
     assert wrong == [], f"routes acting on another workspace: {wrong}"
     assert unauthenticated == set(UNAUTHENTICATED_WORKSPACE_SELECTORS), (
-        "unauthenticated routes taking a workspace selector must be listed with a reason: "
+        "unauthenticated routes taking a workspace selector must each be listed with a probe: "
         f"{sorted(unauthenticated ^ set(UNAUTHENTICATED_WORKSPACE_SELECTORS))}"
     )
 
@@ -739,11 +781,14 @@ def check_security_headers() -> None:
 
 
 def check_docs_lockdown_prod() -> None:
-    with _client(None, Settings(environment="production")) as client:
+    # model_construct: these in-memory stores would fail the production boot guard (#366).
+    with _client(None, Settings.model_construct(environment="production")) as client:
         for path in ("/docs", "/redoc", "/openapi.json"):
             assert client.get(path).status_code == 404, path
     # Explicit operator opt-in still works.
-    with _client(None, Settings(environment="production", docs_enabled=True)) as client:
+    with _client(
+        None, Settings.model_construct(environment="production", docs_enabled=True)
+    ) as client:
         assert client.get("/docs").status_code == 200
     # Non-production keeps the default developer experience.
     with _client(None, Settings()) as client:

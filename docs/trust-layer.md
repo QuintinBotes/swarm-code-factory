@@ -100,6 +100,39 @@ binds every activity except `forge.resume_agent`:
     and fails on a finding at or above `sast_severity` (`high` by default; `low`
     and `medium` are stricter). A changed Python path that is a symlink or not a
     regular file, and a worker without `bandit`, cannot be verified.
+  - **`test_integrity`** (#390) finds tests the change weakens: a deleted test
+    file; a test present at the base and gone at the head (Python `def test_*`,
+    JavaScript and TypeScript `it(`/`test(` names); an added skip,
+    expected-failure or focus marker (`mark.skip`, `skipif`, `xfail`,
+    `pytest.skip(`, `unittest.skip`, `it`/`describe`/`test.skip`, `.only(`,
+    `xit(`, `@Disabled`), matched on any added line, in strings and comments too;
+    and a changed test hook, as the held-out scenarios define one. Test files are
+    `scf_policy.diff_gate.TEST_FILE_GLOBS`. A finding pauses the run for a person
+    with `tests_weakened` and the files; the builder is not retried. With
+    `diff_gates.test_integrity: report` the findings are recorded as allowed and
+    the run goes on. Test files the change modifies without a finding are listed
+    on the attempt as `tests_modified`, and the reviewer reads their diff first.
+    The attestation counts each kind of finding.
+- **The end-to-end check** (#404) runs a repository's declared journeys when the
+  change adds, changes or removes a file matching `e2e.paths`:
+
+  ```yaml
+  e2e:
+    command: "make e2e"        # starts the app, waits for it, runs the journeys
+    paths: ["web/**", "api/routes/**"]
+    timeout_seconds: 900       # 1800 by default; never above the sandbox's limit
+  ```
+
+  The command runs, beside the declared checks, on its own fresh worktree of the
+  head commit, in a sandbox asked for no network: a container tier keeps loopback,
+  so the app can listen on a local port and the journeys reach it, but nothing
+  outside. Its result is the check `e2e`; a failure or a timeout goes back to the
+  builder with its output tail, like any check. When it does not run, the attempt
+  records `e2e: not_required` (no path in `e2e.paths` touched) or
+  `e2e: none_declared` (no `e2e` block), neither counted as a pass, and the pull
+  request body says which. SCF does not install browsers: a journey that drives one
+  needs a sandbox image that has it (and its driver, such as Playwright's), since
+  the sandbox cannot download one.
 - **The independent reviewer** (#173) judges a change whose checks all pass,
   before its pull request. It is an agent run with role `reviewer` on the
   workflow run, with read-only tools (`read_file`, `list_dir`, `search_code`).
@@ -426,6 +459,58 @@ the builder's objective.
 
 ---
 
+## Automatic integration (#195)
+
+An automation rule's `auto_merge` action integrates a low-risk agent change
+into its target branch without a person, through a real call to the
+repository host. It is off unless the rule sets `enabled: true`, and the task
+repository's own policy must allow merging
+(`review_rules.approval_required_for_merge: false`, `merge` in
+`allowed_actions`); without a readable policy the secure default refuses it.
+
+- **Which change.** The board task resolves to exactly one open pull request
+  that an agent run opened for it. None, or more than one, is an error and
+  nothing is integrated.
+- **Eligibility.** All must hold, and a refusal names each one that does not:
+  `risk_rules` are `enforcing`; a stored classification exists for the pull
+  request's head commit, did not use the fallback, and its final class is at or
+  below `risk_rules.automatic_threshold` (default `low`; a policy setting it
+  above `low` does not load, and `high` or `critical` is never eligible); every
+  check run on that head passed; the latest independent review approved; and
+  the run's attestation names that head.
+- **Standing authorisation.** A repository is opted in by an approved
+  `automation_action` request with `subject_type: auto_integration` and
+  `gate_payload: {"repository": "<owner>/<name>"}` (`POST /approvals`), decided
+  by a person; a reason is recorded when given. The newest such request a
+  person decided stands: a later one they reject revokes it. While one stands,
+  an eligible integration is not held; without one it is held for a person as
+  every irreversible automatic action is (#191). The audit entry of each
+  integration names the classification id and the authorisation id.
+- **The queue.** Every repository uses SCF's own queue today (`queue_for` in
+  `scf_worker.tasks.integration_queue`); using a host's native queue is a
+  follow-up. An eligible change becomes an `integration_queue_entry` keyed by
+  repository and target branch, and the action reports `queued`. The worker
+  takes the oldest active entry of a key under a row lock, so one entry per
+  key is processed at a time, in arrival order. It brings the branch up to the
+  target's head, classifies an updated head again, confirms its checks, and
+  integrates it at exactly that head; the action's result is `ok` only with the
+  commit the host returned. An entry whose checks fail, whose branch conflicts
+  or whose class changes leaves the queue with the reason, and the next one
+  proceeds. A pull request already merged, by a person or by an attempt that
+  did not record it, is done and is never merged twice. A beat entry resumes
+  every key with an active entry every five minutes.
+- **Tokens.** Checking a change reads with `contents`, `pull_requests` and
+  `checks` read; a queue step adds `contents` and `pull_requests` write. Each is
+  minted for the one repository from the workspace's own credentials (#186).
+
+Limits: an entry waits without a deadline for checks to start on an updated
+branch; a held `auto_merge` that a person approves runs in the API process,
+which has no repository policy, so it is refused there as before (the person
+merges through the `pr` gate); a pull request opened by a direct agent run has
+no independent review or attestation, so it is never eligible.
+
+---
+
 ## Attested Changesets
 
 ### What it is
@@ -536,8 +621,24 @@ Forge-Run: 6f1c...  (the agent run id)
 
 **What was verified (#175).** The predicate's `verification` block records:
 
-- **`checks`:** each declared check's id and outcome, with a `checks_verdict`;
-- **`ci`:** `not_run` until CI is read back (#280);
+- **`checks`:** each check's id, outcome and `source` (#394), with a
+  `checks_verdict`. The source says who produced the result: `gate` (SCF ran it),
+  `ci` (read from the repository host), `model` (the adversary's verdict) or
+  `agent` (the builder reported it). Only `gate` and `model` entries count toward
+  `checks_verdict`; an `agent` entry never does. A `gate` entry carries the sha256
+  of its command text (`command_sha256`), the commit it ran on (`commit`), the
+  sandbox tier (`sandbox_tier`) and, for a digest-pinned container image, its
+  digest (`image_digest`). The gates on the diff (`secret_scan`,
+  `dependency_check`, `sast`) run in the worker, not in a sandbox: they name no
+  tier, and their hash is over their rules. The held-out check's hash is over the
+  scenario commands, which the run never records in the clear;
+- **`ci`:** `pending` when the pull request opens; once the merge guard has read
+  CI on the head commit, `passed`, `failed`, `pending`, `no_check_runs` or
+  `unreadable` (#280, #394). The guard's read is kept once, under the run's
+  `merge_guard` context key, which both the guard and the attestation read;
+- **`phase`:** `pr` when signed as the pull request opens, `merge` when signed
+  after the merge guard read CI; **`spec_validated`:** the guard's read of the
+  spec's validation, `null` before it;
 - **`reviewer`:** the independent reviewer's verdict and model;
 - **`red_team`:** the verdict and model of a scan at the `pr` phase;
 - **`held_out`:** the held-out scenarios' verdict (`passed`, `failed`,
@@ -545,7 +646,9 @@ Forge-Run: 6f1c...  (the agent run id)
   `failed`, never a scenario id or title (#286).
 
 A stage that did not run reads `not_run`: never omitted, never a pass.
-Attestations made before #175 have none of these fields and still verify.
+Attestations made before #175 have none of these fields and still verify. The
+predicate type is `changeset-provenance/v2` since #394; a `v1` statement has no
+`source`, `phase` or `spec_validated` and still verifies.
 
 ### Data model
 
@@ -577,6 +680,11 @@ Attestations are minted at two points, and no HTTP route mints one:
   run and head commit (a retry finds it). The pull request description names its
   id, payload digest and key id, and the command that verifies that attestation:
   `scf-verify --run <run> --attestation-id <id>`.
+- **When the merge guard has read CI (#394).** `forge.load_guard_inputs` at the
+  `merge` phase signs a second attestation for the same head commit, with
+  `phase: merge`, each check run's name and conclusion as a `ci` entry, the CI
+  verdict and `spec_validated`. A repeated read with the same verdict finds it; a
+  read with another verdict (pending, then green) is signed again.
 - **When the `pr` gate is approved.** `PrAttestationResolutionHook` is
   registered against the F36 approval system, so approving a `pr` gate that
   carries a `workflow_run_id` records a further attestation naming the approving
@@ -619,7 +727,7 @@ they can gate a release:
 | Mode | Does | Needs a DB? |
 |------|------|-------------|
 | `--attestation <file\|->` | Offline DSSE-verify an envelope's Ed25519 signature against `--public-key` (or the public half of `FORGE_ATTEST_SIGNING_KEY`; without either it exits `3`) | No |
-| `--run <id>` | Load the run's newest `Attestation` (or the one `--attestation-id` names), re-derive `payload_hash` from the envelope's PAE and confirm it matches the recorded column, then verify the signature against `--public-key` or the public half of the deployment's signing key (configured or stored) | Yes |
+| `--run <id>` | Load every `Attestation` of the run (or only the one `--attestation-id` names), re-derive each `payload_hash` from the envelope's PAE and confirm it matches the recorded column, then verify the signature against `--public-key` or the public half of the deployment's signing key (configured or stored). It prints `missing:` for a head commit attested when its pull request opened but not yet once CI was read; that alone does not fail it | Yes |
 | `--audit-export <ndjson>` | Re-walk an F39 audit-chain export offline: recompute each row's `payload_hash`/`entry_hash` and re-check the per-workspace `prev_hash` linkage | No |
 
 Exit codes: `0` verified / chain intact, `1` rejected or tampered, `3` no
@@ -656,8 +764,8 @@ so a verifier can check that it holds the key that signed.
 - **The public key is handed out by the operator.** No endpoint publishes it. It
   is the public half of `FORGE_ATTEST_SIGNING_KEY` when that is set, else the
   `public_key_b64` column of the `attestation_signing_key` row.
-- **CI reads `not_run` (#280)** in a pull-request attestation until CI is read
-  back. The red-team scan reads the latest `pr` scan's verdict: `not_run` when
+- **CI reads `pending`** in the attestation signed when the pull request opens;
+  the CI verdict is in the second, `merge`-phase attestation (#394). The red-team scan reads the latest `pr` scan's verdict: `not_run` when
   the workspace turned the scan off.
 - `merkle_leaf_hash` is reserved and unused; there is no batch-Merkle-root
   anchoring yet.

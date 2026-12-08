@@ -1,0 +1,18 @@
+{
+  "object_kind": "issue",
+  "event_type": "issue",
+  "user": {"id": 4242, "name": "Mia Krystof", "username": "mia"},
+  "project": {"id": 7, "path_with_namespace": "acme/widgets"},
+  "object_attributes": {"id": 301, "iid": 23, "title": "Make widgets accessible", "action": "update", "state": "opened"},
+  "labels": [{"id": 206, "title": "bug"}, {"id": 207, "title": "forge:run"}],
+  "changes": {
+    "updated_at": {"previous": "2026-01-02 09:59:00 UTC", "current": "2026-01-02 10:00:00 UTC"},
+    "labels": {
+      "previous": [{"id": 206, "title": "bug", "color": "#dc143c", "project_id": 7, "type": "ProjectLabel", "group_id": null}],
+      "current": [
+        {"id": 206, "title": "bug", "color": "#dc143c", "project_id": 7, "type": "ProjectLabel", "group_id": null},
+        {"id": 207, "title": "forge:run", "color": "#428bca", "project_id": 7, "type": "ProjectLabel", "group_id": null}
+      ]
+    }
+  }
+}

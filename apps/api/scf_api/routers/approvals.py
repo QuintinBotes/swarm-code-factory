@@ -27,19 +27,25 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission
 from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.realtime import approval_events
 from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaster
 from scf_api.routers._rbac import require_permission
+from scf_api.routers.board import BoardServiceDep
 from scf_api.schemas.approvals import ApprovalCount, CreateApprovalRequest
 from scf_api.services.approval_service import (
     get_approval_service,
     to_decider,
 )
 from scf_api.services.held_out import ScenariosUndecided, ensure_scenarios_decided
-from scf_api.services.workflow_gate_hook import APPROVED_EVENT_BY_GATE, WORKFLOW_RUN_SUBJECT
+from scf_api.services.workflow_gate_hook import (
+    APPROVED_EVENT_BY_GATE,
+    STEP_SUBJECT,
+    WORKFLOW_RUN_SUBJECT,
+)
 from scf_approval import (
     AlreadyResolvedError,
     ApprovalNotFoundError,
@@ -61,6 +67,10 @@ from scf_approval.models import (
 from scf_approval.models import (
     Principal as ApprovalPrincipal,
 )
+from scf_board.exceptions import EntityNotFoundError
+from scf_contracts import BoardService
+from scf_db.base import WorkspaceScopedModel, in_workspace
+from scf_db.models import AgentRun, Project, WorkflowRun
 
 router = APIRouter(
     prefix="/approvals",
@@ -95,25 +105,65 @@ def _not_found(approval_id: uuid.UUID) -> HTTPException:
     )
 
 
+#: Records a gate may name (in a field, or as its subject), other than the board's tasks.
+_RECORDS: dict[str, type[WorkspaceScopedModel]] = {
+    "project": Project,
+    "agent_run": AgentRun,
+    "workflow_run": WorkflowRun,
+}
+
+
+def _require_own_records(
+    body: CreateApprovalRequest, session: Session, board: BoardService, workspace_id: uuid.UUID
+) -> None:
+    """Every record the gate names is the caller's: another workspace's is refused as none.
+
+    A subject of a type that names no record here (``changeset``, ``pr``) is not checked.
+    """
+    named = [
+        ("project", body.project_id),
+        ("task", body.task_id),
+        ("agent_run", body.agent_run_id),
+        ("workflow_run", body.workflow_run_id),
+        (body.subject_type, body.subject_id),
+    ]
+    for kind, ref in named:
+        if ref is None:
+            continue
+        if kind == "task":
+            try:
+                board.get_task(ref)
+                continue
+            except EntityNotFoundError:
+                pass
+        elif kind not in _RECORDS or in_workspace(session, _RECORDS[kind], ref, workspace_id):
+            continue
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no {kind} {ref}")
+
+
 @router.post("", response_model=ApprovalRequest, status_code=status.HTTP_201_CREATED)
 async def create_approval(
     service: ServiceDep,
     principal: WriterDep,
     broadcaster: BroadcasterDep,
     body: CreateApprovalRequest,
+    session: DbSession,
+    board: BoardServiceDep,
 ) -> ApprovalRequest:
     """Open a gate in the caller's workspace (idempotent while pending).
 
     Workflow-run gates are opened only by the workflow engines: their
     payload feeds the run's merge guard, so a caller-made one could assert
-    signals (e.g. ``ci_status_green``) SCF never observed (spec K §4.7).
+    signals (e.g. ``ci_status_green``) SCF never observed (spec K §4.7). So are
+    a line's human-station (``step``) gates, whose outcome moves the line (#180).
     """
-    if body.subject_type == WORKFLOW_RUN_SUBJECT and body.gate_type in APPROVED_EVENT_BY_GATE:
+    engine_subjects = (WORKFLOW_RUN_SUBJECT, STEP_SUBJECT)
+    if body.subject_type in engine_subjects and body.gate_type in APPROVED_EVENT_BY_GATE:
         # With or without workflow_run_id: the engine's idempotent open keys on
         # (subject, gate), so a caller-made request would be reused for the run.
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="workflow_run gates are opened by the workflow engine",
+            detail=f"{body.subject_type} gates are opened by the workflow engine",
         )
     if body.gate_type is GateType.AUTOMATION_ACTION:
         # Approving one runs the action the automation executor stored for it (#191).
@@ -121,6 +171,7 @@ async def create_approval(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="automation_action gates are opened by the automation executor",
         )
+    _require_own_records(body, session, board, principal.workspace_id)
     request = await service.create(
         workspace_id=principal.workspace_id,
         gate_type=body.gate_type,
