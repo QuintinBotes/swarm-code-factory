@@ -29,7 +29,7 @@ from scf_db.models import KnowledgeSource, Workspace
 from scf_db.session import create_session_factory
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
 from scf_knowledge.reranker import FixtureRerankerClient
-from scf_knowledge.service import KnowledgeService
+from scf_knowledge.service import MAX_RESULTS_PER_FILE, KnowledgeService
 from scf_knowledge.stores import VectorLegUnconfiguredError
 
 
@@ -226,3 +226,61 @@ def test_rerank_off_service_orders_by_weighted_rrf(
     assert results
     assert results[0].path == "auth.py"
     assert all(c.rerank_score is None for c in results)
+
+
+def _bm25_service(chunks: list[Chunk]) -> tuple[KnowledgeService, KnowledgeScope]:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    factory = create_session_factory(engine)
+    with factory() as session:
+        workspace = Workspace(name="Acme", slug="acme")
+        session.add(workspace)
+        session.flush()
+        source = KnowledgeSource(
+            workspace_id=workspace.id, kind="repo", name="api", uri="github.com/org/api"
+        )
+        session.add(source)
+        session.flush()
+        workspace_id, source_id = workspace.id, source.id
+        session.commit()
+    service = KnowledgeService.from_session_factory(factory, None, None)
+    assert service.index(str(source_id), chunks).errors == []
+    return service, KnowledgeScope(workspace_id=workspace_id)
+
+
+def test_a_plain_english_question_finds_a_pascal_case_handler() -> None:
+    service, scope = _bm25_service(
+        [
+            Chunk(content="public class ListActiveWidgetsQueryHandler { }", path="Handlers.cs"),
+            Chunk(content="public class OrderTotals { }", path="Orders.cs"),
+        ]
+    )
+    hits = service.search("active widgets", scope, k=5)
+    assert [hit.path for hit in hits] == ["Handlers.cs"]
+    # The exact identifier still finds it.
+    assert service.search("ListActiveWidgetsQueryHandler", scope, k=5)[0].path == "Handlers.cs"
+
+
+def test_a_question_finds_a_file_by_its_path() -> None:
+    service, scope = _bm25_service(
+        [
+            Chunk(content="export const x = 1;", path="src/billing/invoice_totals.ts"),
+            Chunk(content="export const y = 2;", path="src/auth/session.ts"),
+        ]
+    )
+    assert [hit.path for hit in service.search("invoice totals", scope, k=5)] == [
+        "src/billing/invoice_totals.ts"
+    ]
+
+
+def test_one_file_never_fills_every_result_slot() -> None:
+    big = [
+        Chunk(content=f"widget widget handler part {n}", path="Big.cs", start_line=n * 10)
+        for n in range(6)
+    ]
+    service, scope = _bm25_service(
+        [*big, Chunk(content="widget handler", path="Small.cs", start_line=1)]
+    )
+    paths = [hit.path for hit in service.search("widget handler", scope, k=5)]
+    assert paths.count("Big.cs") == MAX_RESULTS_PER_FILE
+    assert "Small.cs" in paths
