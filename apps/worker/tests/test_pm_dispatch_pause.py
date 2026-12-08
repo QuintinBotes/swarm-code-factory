@@ -65,7 +65,7 @@ def test_a_spent_account_fails_the_run_with_its_reason() -> None:
     assert (result.status, result.error) == (RunStatus.FAILED, "model_credit_exhausted")
     # Any other provider failure keeps its own name.
     other = failure_result(uuid.uuid4(), None, RuntimeError("boom"))
-    assert other.error == "RuntimeError"
+    assert other.error == "RuntimeError: boom"
 
 
 def test_out_of_credit_pauses_dispatch_queues_new_issues_and_spares_runs_in_flight(
