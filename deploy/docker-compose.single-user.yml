@@ -90,7 +90,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: swarm-code-factory/api:${FORGE_VERSION:-0.1.0}
+    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/api:${FORGE_VERSION:-0.1.0}
     command: ["alembic", "-c", "packages/db/alembic.ini", "upgrade", "head"]
     environment: *python-env
     restart: "no"
@@ -102,7 +102,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: swarm-code-factory/api:${FORGE_VERSION:-0.1.0}
+    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/api:${FORGE_VERSION:-0.1.0}
     restart: unless-stopped
     user: "1000:1000"
     environment:
@@ -136,7 +136,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: swarm-code-factory/worker:${FORGE_VERSION:-0.1.0}
+    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/worker:${FORGE_VERSION:-0.1.0}
     restart: unless-stopped
     user: "1000:1000"
     # `-B` (#346): the one worker also runs the stack's one beat scheduler. Do not scale it.

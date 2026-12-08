@@ -73,6 +73,25 @@ The production file follows the spec's "Production Docker Compose Requirements":
 - **Log rotation** — `json-file` driver capped at `max-size: 100m`,
   `max-file: 5` per container.
 
+## Pull the released images
+
+The stack pulls `ghcr.io/quintinbotes/swarm-code-factory/<image>:${FORGE_VERSION}`
+for the API, worker, web, MCP gateway and sandbox images (`linux/amd64` and
+`linux/arm64`). Set the version in `.env`, then pull instead of building:
+
+```bash
+# in .env
+FORGE_VERSION=0.2.0
+
+docker compose -f deploy/docker-compose.yml pull
+docker compose -f deploy/docker-compose.yml up -d --remove-orphans
+```
+
+`docker compose build` still builds from source under the same names. To use a
+mirror, set `FORGE_IMAGE_REGISTRY` (for example `registry.internal/swarm-code-factory`)
+and copy the images listed in the release's `images.txt`; verify signatures with
+`cosign verify` as shown in [kubernetes.md](kubernetes.md#verify-signatures).
+
 ## Operating the stack
 
 ```bash
