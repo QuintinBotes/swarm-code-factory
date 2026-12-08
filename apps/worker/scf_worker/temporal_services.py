@@ -163,6 +163,8 @@ __all__ = [
 
 #: The run-context key naming the optional preconditions a workspace has not configured.
 NOT_IN_USE_KEY = "preconditions_not_in_use"
+#: The run-context key naming why ``policy_loaded`` is unmet, or null when it is met (#272).
+POLICY_HELD_KEY = "policy_not_loaded"
 #: Why the reviewer reads the test files the change modifies before the rest (#390).
 _TESTS_MODIFIED_WHY = (
     "The change modifies these tests without deleting or skipping any: "
@@ -449,21 +451,23 @@ def _mirror(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> Path:
     return Path(str(resolve_run_repository(objective).context["repo_path"]))
 
 
-def _policy_loads(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> bool:
-    """The default branch's policy file parses, or there is none and the default applies.
+def _policy_held(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> str | None:
+    """Why the default branch's policy does not count as loaded; ``None`` when it does.
 
     The mirror is fetched first when code host credentials exist, so the file is the
     default branch's current one; with no credentials and no mirror nothing is readable.
+    A policy, or the default with no file, that declares no check command holds the run
+    (#272): the checks come from the default branch, so every agent run would fail them.
     """
     try:
         mirror = _mirror(workspace_id, repo, run_id)
     except RepositoryUnavailable:
-        return False
+        return "repository_unavailable"
     try:
-        default_branch_policy(mirror)
+        policy = default_branch_policy(mirror)
     except (ValueError, yaml.YAMLError):  # a git failure raises on, so the activity retries
-        return False
-    return True
+        return "policy_invalid"
+    return None if policy is not None and policy.commands else "no_checks_declared"
 
 
 #: The merge guard's CI read: check runs on the one repository, nothing else (#280).
@@ -569,8 +573,9 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
     """The execute preconditions, read from stored data (#250, owner decisions 2026-11-15).
 
     A repository target on the task is always required, connected to the workspace
-    (the check the API makes before a run), and so is a policy that loads; an
-    unconnected target is not fetched, and the workflow waits at the guard. A skill
+    (the check the API makes before a run), and so is a policy that loads and declares
+    a check command (#272; the run records why it does not); an unconnected target is
+    not fetched, and the workflow waits at the guard. A skill
     profile and a knowledge sync are required only once the workspace has configured
     one; the run records which of the two were not in use. Every phase keeps the plan
     gate.
@@ -604,11 +609,14 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
             connected = target is not None and repo_connected(
                 session, req.workspace_id, target.repo
             )
+        policy_held = (
+            _policy_held(req.workspace_id, target.repo, req.workflow_run_id)
+            if connected and target is not None
+            else "repository_not_connected"
+        )
         preconditions = {
             "repo_target_set": connected,
-            "policy_loaded": connected
-            and target is not None
-            and _policy_loads(req.workspace_id, target.repo, req.workflow_run_id),
+            "policy_loaded": policy_held is None,
             "skill_profile_set": not profiles or skill_profile in profiles,
             "knowledge_synced": all(at is not None for at in synced_at),
         }
@@ -622,8 +630,9 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
         ]
         with factory() as session:
             run = _owned_run(session, req.workflow_run_id, req.workspace_id)
-            if run.context.get(NOT_IN_USE_KEY) != not_in_use:
-                run.context = {**run.context, NOT_IN_USE_KEY: not_in_use}
+            recorded = {NOT_IN_USE_KEY: not_in_use, POLICY_HELD_KEY: policy_held}
+            if any(run.context.get(key) != value for key, value in recorded.items()):
+                run.context = {**run.context, **recorded}
                 session.commit()
         return GuardInputs(plan_required=True, preconditions=preconditions)
 
