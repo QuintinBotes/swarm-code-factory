@@ -37,7 +37,8 @@ NEXT_CONFIG = REPO_ROOT / "apps" / "web" / "next.config.mjs"
 BUILD_MANIFEST = DEPLOY / "build-manifest.json"
 
 # HARD-07 §4 image-reference contract: every *pulled* image is pinned by tag AND
-# immutable digest; first-party built images keep `build:` + a `swarm-code-factory/<svc>` tag.
+# immutable digest; first-party images keep `build:` + an `image:` tagged by
+# FORGE_VERSION (or `:dev`).
 PINNED_IMAGE_RE = re.compile(r"^[^:@\s]+:[^@\s]+@sha256:[0-9a-f]{64}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -229,7 +230,12 @@ def test_docker_compose_config_validates() -> None:
         pytest.skip("PARKED: docker CLI unavailable in this sandbox")
     # HARD-13: FORGE_SECRET_KEY is fail-closed (${...:?...}) in the production
     # compose, so a valid render must supply it — mirror an operator's .env.
-    env = {**os.environ, "FORGE_SECRET_KEY": "compose-config-validation-key-000"}
+    # #304: so is FORGE_PUBLIC_URL.
+    env = {
+        **os.environ,
+        "FORGE_SECRET_KEY": "compose-config-validation-key-000",
+        "FORGE_PUBLIC_URL": "https://scf.example/api",
+    }
     result = subprocess.run(
         ["docker", "compose", "-f", str(COMPOSE), "config"],
         capture_output=True,
@@ -263,8 +269,8 @@ def _pulled_images(compose_path: Path) -> dict[str, str]:
     pulled: dict[str, str] = {}
     for name, svc in services.items():
         image = svc.get("image")
-        if image is None or image.startswith("swarm-code-factory/"):
-            # First-party images are built locally (build: + swarm-code-factory/<svc> tag) —
+        if image is None or image.startswith("swarm-code-factory/") or "FORGE_VERSION" in image:
+            # First-party images (build: + a swarm-code-factory/<svc> or release tag) —
             # their digests are recorded in deploy/build-manifest.json instead.
             continue
         pulled[name] = image
@@ -370,7 +376,7 @@ def test_build_manifest_covers_every_image() -> None:
             bare = image.split("@", 1)[0]
             assert bare in recorded, f"manifest missing base image {bare} ({dockerfile})"
     for svc in ("api", "worker", "mcp-gateway", "web"):
-        matches = [r for r in recorded if r.startswith(f"swarm-code-factory/{svc}:")]
+        matches = [r for r in recorded if f"swarm-code-factory/{svc}:" in r]
         assert matches, f"manifest missing built image swarm-code-factory/{svc}:<version>"
         assert all(images[m]["kind"] == "built" for m in matches)
 

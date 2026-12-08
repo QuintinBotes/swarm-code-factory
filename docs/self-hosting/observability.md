@@ -68,6 +68,24 @@ redactor. Spans always land in the worker's in-memory span store (the newest
 log line written inside a span carries that exported span's `trace_id` and
 `span_id`. A telemetry failure is logged and never fails the run.
 
+## Spend caps
+
+A budget marked `hard_cap` stops spending under its workspace or project. When
+its spend for the current period reaches its amount, `POST /agent/runs` refuses
+new runs with `402 Payment Required` and a detail naming the budget, a tracker
+label records a skipped dispatch with the same reason, and the refusal is written
+to the audit log with the budget's id, its spend and its limit. A run already
+going stops before its next model call and fails with a reason naming the
+budget; the worker re-reads the caps at most every five seconds. A cap that
+cannot be evaluated (no exchange rate for its currency, or a budget store or
+ledger that cannot be read) refuses too. A budget that is not a hard cap never
+refuses: its overrun shows on `/observability/analytics/budgets`. A run can carry
+its own US-dollar cap in `context.cost_cap_usd`. Unpriced usage (local CLIs)
+counts toward no currency cap; the token budget (`FORGE_AGENT_RUN_TOKEN_BUDGET`)
+still bounds it. A run in its own process (`FORGE_RUN_EXECUTOR`) holds no
+database credential, so it honours its own cap and the token budget but not the
+workspace and project caps while it runs; those are checked when it is admitted.
+
 ## Environment
 
 | Variable | Default | Meaning |

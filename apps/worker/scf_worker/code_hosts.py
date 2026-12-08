@@ -8,6 +8,7 @@ credentials. A provider with no implementation raises
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable
 
@@ -18,6 +19,7 @@ from scf_contracts import CodeHost
 from scf_db.models import RepositoryConnection
 from scf_db.models.enums import RepoProvider
 from scf_integrations.code_hosts import CodeHostUnsupported
+from scf_integrations.code_hosts.gitlab import GitLabCodeHost, GitLabCredentials, secret_name
 from scf_worker import finalizer
 from scf_worker.finalizer import SessionFactory
 
@@ -46,7 +48,53 @@ def _github(
     )
 
 
-CODE_HOSTS: dict[str, HostFactory] = {RepoProvider.GITHUB.value: _github}
+def _connection(
+    session_factory: SessionFactory | None, workspace_id: uuid.UUID, repo: str
+) -> RepositoryConnection | None:
+    with (session_factory or finalizer.create_session_factory())() as session:
+        return session.scalar(
+            select(RepositoryConnection)
+            .where(
+                RepositoryConnection.workspace_id == workspace_id,
+                RepositoryConnection.is_active.is_(True),
+                (RepositoryConnection.repo_id == repo) | (RepositoryConnection.name == repo),
+            )
+            .limit(1)
+        )
+
+
+def _gitlab(
+    workspace_id: uuid.UUID,
+    repo: str,
+    *,
+    run_id: uuid.UUID | None,
+    session_factory: SessionFactory | None,
+    transport: httpx.BaseTransport | None,
+) -> CodeHost | None:
+    """GitLab with the connection's own token and instance, both from the vault (#376)."""
+    row = _connection(session_factory, workspace_id, repo)
+    if row is None:
+        return None
+    vault = finalizer._workspace_vault()
+    stored = next(
+        (s for s in vault.list_secrets(workspace_id) if s.name == secret_name(row.id)), None
+    )
+    if stored is None:
+        return None
+    try:
+        data = json.loads(vault.get_secret(workspace_id, stored.id))
+        creds = GitLabCredentials(
+            token=str(data["token"]), project_id=row.repo_id, base_url=str(data["base_url"])
+        )
+    except (KeyError, TypeError, ValueError):  # expired or malformed: unusable, never echoed
+        return None
+    return GitLabCodeHost(creds, transport=transport)
+
+
+CODE_HOSTS: dict[str, HostFactory] = {
+    RepoProvider.GITHUB.value: _github,
+    RepoProvider.GITLAB.value: _gitlab,
+}
 
 
 def code_host_for(provider: str) -> HostFactory:
@@ -65,17 +113,8 @@ def connection_provider(
         # Every host's credentials live in the vault: with none stored, no connection
         # changes the outcome, and only GitHub's development fallback can apply.
         return RepoProvider.GITHUB.value
-    with (session_factory or finalizer.create_session_factory())() as session:
-        provider = session.scalar(
-            select(RepositoryConnection.provider)
-            .where(
-                RepositoryConnection.workspace_id == workspace_id,
-                RepositoryConnection.is_active.is_(True),
-                (RepositoryConnection.repo_id == repo) | (RepositoryConnection.name == repo),
-            )
-            .limit(1)
-        )
-    return RepoProvider(provider or RepoProvider.GITHUB).value
+    row = _connection(session_factory, workspace_id, repo)
+    return RepoProvider(row.provider if row else RepoProvider.GITHUB).value
 
 
 def run_code_host(

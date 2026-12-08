@@ -693,8 +693,14 @@ def test_docker_and_kubernetes_fail_every_run_until_they_are_built(
 @pytest.mark.parametrize(
     ("env", "message"),
     [
-        ({RUN_EXECUTOR_ENV: "docker"}, "FORGE_SANDBOX_KIND is worktree"),  # the default tier
+        ({RUN_EXECUTOR_ENV: "docker", "FORGE_SANDBOX_KIND": "worktree"}, "FORGE_SANDBOX_KIND is"),
         ({RUN_EXECUTOR_ENV: "kubernetes", "FORGE_SANDBOX_KIND": "worktree"}, "worktree"),
+        # #184: an unknown tier, or worktree outside development, stops any executor.
+        ({"FORGE_SANDBOX_KIND": "bogus"}, "bogus"),
+        (
+            {"FORGE_SANDBOX_KIND": "worktree", "FORGE_ENVIRONMENT": "production"},
+            "FORGE_SANDBOX_KIND=worktree is development-only",
+        ),
         ({RUN_EXECUTOR_ENV: "kubernetes", "FORGE_SANDBOX_KIND": "container"}, "different"),
         (
             {
@@ -709,7 +715,7 @@ def test_docker_and_kubernetes_fail_every_run_until_they_are_built(
 def test_the_worker_refuses_an_executor_its_sandbox_cannot_serve(
     env: dict[str, str], message: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in (RUN_EXECUTOR_ENV, "FORGE_SANDBOX_KIND", SANDBOX_BACKEND_ENV):
+    for name in (RUN_EXECUTOR_ENV, "FORGE_SANDBOX_KIND", SANDBOX_BACKEND_ENV, "FORGE_ENVIRONMENT"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -723,6 +729,7 @@ def test_the_worker_refuses_an_executor_its_sandbox_cannot_serve(
     [
         {},
         {RUN_EXECUTOR_ENV: "inline", "FORGE_SANDBOX_KIND": "worktree"},
+        {RUN_EXECUTOR_ENV: "docker", RUN_API_URL_ENV: API_URL},  # container, the default tier
         {RUN_EXECUTOR_ENV: "docker", "FORGE_SANDBOX_KIND": "container", RUN_API_URL_ENV: API_URL},
         {
             RUN_EXECUTOR_ENV: "docker",

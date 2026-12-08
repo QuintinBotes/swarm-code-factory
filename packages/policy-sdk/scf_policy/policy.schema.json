@@ -680,6 +680,11 @@
   },
   "description": "Parsed ``.forge/policy.yaml`` (spec: policy.yaml Schema).\n\nF29 adds the optional, schema-versioned ``rules`` block of conditional rules.\nA ``schema_version: 1`` policy (no ``rules``) evaluates byte-for-byte like F04.",
   "properties": {
+    "allow_flaky_pass": {
+      "default": false,
+      "title": "Allow Flaky Pass",
+      "type": "boolean"
+    },
     "allowed_actions": {
       "items": {
         "type": "string"
@@ -717,6 +722,13 @@
       },
       "title": "Entrypoints",
       "type": "array"
+    },
+    "flaky_reruns": {
+      "default": 1,
+      "maximum": 3,
+      "minimum": 0,
+      "title": "Flaky Reruns",
+      "type": "integer"
     },
     "knowledge_rules": {
       "$ref": "#/$defs/KnowledgeRules"

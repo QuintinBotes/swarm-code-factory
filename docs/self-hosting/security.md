@@ -153,8 +153,8 @@ lists the entry as `github-app`, without its value.
   with the worker's privileges: they inherit the worker's environment, including
   `FORGE_SECRET_KEY` and `FORGE_DATABASE_URL`, which together open every
   workspace's stored `github-app` entry, and they can read the worker's own
-  process environment. A production install that serves more than one workspace
-  must run a container tier (#184 makes one the default). The `worktree` tier
+  process environment. A production install runs a container tier: it is the
+  default, and a worker outside development refuses `worktree` (#184). The `worktree` tier
   drops the `FORGE_GITHUB_*` variables from a command's environment; that is
   defence in depth, not isolation.
 
@@ -422,13 +422,19 @@ than weaken them:
 
 ## Container sandboxing (F19)
 
-By default SCF executes a task's verification/build commands as host
-subprocesses inside a git **worktree** (`FORGE_SANDBOX_KIND=worktree`). Worktrees
-are an isolation convenience, **not** a security boundary: untrusted repo code
-(tests, build scripts, transitive deps) runs with the worker's privileges. For
-multi-tenant deployments, opt in to **container** isolation
-(`FORGE_SANDBOX_KIND=container`) to run those commands inside a per-task,
-locked-down Docker container.
+By default SCF runs a task's verification/build commands inside a per-task,
+locked-down Docker container (`FORGE_SANDBOX_KIND=container`, the default when
+the variable is unset).
+
+The `worktree` tier (`FORGE_SANDBOX_KIND=worktree`) runs those commands as host
+subprocesses of the worker inside a git worktree. A worktree is an isolation
+convenience, **not** a security boundary: untrusted repo code (tests, build
+scripts, transitive deps) runs with the worker's privileges. It is for local
+development only. It must be set explicitly, and a worker whose
+`FORGE_ENVIRONMENT` is not a development name (unset, `development`, `dev`,
+`local`, `test`, `testing`) refuses to start with it. Building its settings or
+provider raises `SandboxTierNotAllowed`. Each run records the tier its commands
+ran in as `agent_run.sandbox_kind`.
 
 - **No raw Docker socket in the worker.** The worker reaches the daemon **only**
   through a `tecnativa/docker-socket-proxy` (`DOCKER_HOST=tcp://docker-proxy:2375`)
@@ -487,8 +493,8 @@ adds two **kernel-boundary** tiers behind the same `SandboxProvider` seam:
 
 | `FORGE_SANDBOX_KIND` | Runtime | Isolation class | Boundary |
 |---|---|---|---|
-| `worktree` | — | `host_process` | none (V1 default) |
-| `container` | `runc` | `namespace` | shared host kernel |
+| `worktree` | — | `host_process` | none (development only, set explicitly) |
+| `container` | `runc` | `namespace` | shared host kernel (default) |
 | `gvisor` | `runsc` | `userspace_kernel` | gVisor application kernel services the guest's syscalls in userspace |
 | `microvm` | `kata-fc` | `microvm` | Firecracker microVM with its **own guest kernel** (Kata Containers) |
 
@@ -546,17 +552,21 @@ it sets the same session cookie an SSO sign-in sets (12 hours) and redirects to
 the app.
 
 The link is built from `FORGE_PUBLIC_URL`: the address at which the browser
-reaches the API. The Docker Compose stacks do not set it for the API, so pass it
-to the command, or it prints a `http://localhost:8000` link that does not work.
-Behind the edge proxy the value must include the `/api` prefix the proxy serves:
+reaches the API. The Docker Compose stacks set it for the API. The full stack
+requires it, and behind the edge proxy it ends in the `/api` prefix the proxy
+serves (`https://<DOMAIN>/api`, see
+[docker-compose.md](docker-compose.md#configuration)). The single-user profile
+defaults it to `http://127.0.0.1:<SCF_API_PORT>` (port `8100` unless you changed
+it), with no `/api`, because it has no edge proxy. Run the command in the `api`
+container:
 
 ```bash
-# Full stack: the edge proxy serves the API under /api, so the value ends in /api.
-docker compose -f deploy/docker-compose.yml exec -e FORGE_PUBLIC_URL=https://<host>/api \
+# Full stack
+docker compose -f deploy/docker-compose.yml exec \
   api scf-cli admin sign-in-link --workspace <slug> --email <address>
 
-# Single-user profile: no edge proxy, the API is at http://127.0.0.1:8100 (no /api).
-docker compose -f deploy/docker-compose.single-user.yml exec -e FORGE_PUBLIC_URL=http://127.0.0.1:8100 \
+# Single-user profile
+docker compose -p scf-single-user exec \
   api scf-cli admin sign-in-link --workspace <slug> --email <address>
 ```
 

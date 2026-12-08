@@ -59,6 +59,9 @@ x-python-env: &python-env
   FORGE_ENV: development
   FORGE_ENVIRONMENT: development
   FORGE_DEBUG: "true"
+  # This stack has no Docker socket proxy, so agent commands run as worker
+  # subprocesses: the worktree tier, set explicitly and allowed only in development (#184).
+  FORGE_SANDBOX_KIND: worktree
   FORGE_SECRET_KEY: ${FORGE_SECRET_KEY:-dev-only-insecure-secret-change-me-0123456789abcdef}
   FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
   FORGE_REDIS_URL: redis://redis:6379/0
