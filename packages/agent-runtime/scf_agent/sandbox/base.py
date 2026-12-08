@@ -42,6 +42,10 @@ class SandboxRuntimeUnavailable(SandboxStartupError):
     ``create()``; NEVER downgraded to a weaker runtime (F34)."""
 
 
+class SandboxTierNotAllowed(SandboxError):
+    """The ``worktree`` tier was asked for outside a development environment (#184)."""
+
+
 class SandboxImageNotAllowed(SandboxError):
     """The requested image is not on ``FORGE_SANDBOX_ALLOWED_IMAGES``."""
 

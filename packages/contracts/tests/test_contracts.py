@@ -446,6 +446,19 @@ def test_policy_round_trip_matches_schema() -> None:
     assert again.skill_profiles.default == "backend-tdd"
 
 
+def test_policy_flaky_settings_default_to_one_rerun_and_no_flaky_pass() -> None:
+    """#402 criterion 1: flaky_reruns is 0 to 3, default 1; allow_flaky_pass is off."""
+    from pydantic import ValidationError
+
+    policy = fc.Policy(repo_id="r")
+    assert (policy.flaky_reruns, policy.allow_flaky_pass) == (1, False)
+    assert fc.Policy(repo_id="r", flaky_reruns=0, allow_flaky_pass=True).allow_flaky_pass
+    assert fc.Policy(repo_id="r", flaky_reruns=3).flaky_reruns == 3
+    for out_of_range in (-1, 4):
+        with pytest.raises(ValidationError):
+            fc.Policy(repo_id="r", flaky_reruns=out_of_range)
+
+
 def test_skill_profile_covers_all_spec_fields() -> None:
     profile = fc.SkillProfile(
         name="incident-response",

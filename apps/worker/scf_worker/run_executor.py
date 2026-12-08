@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, NoReturn, Protocol
 
+from scf_agent.sandbox import SandboxError, SandboxSettings
 from scf_contracts import SandboxKind
 
 __all__ = [
@@ -159,11 +160,14 @@ def check_run_executor(env: Mapping[str, str] | None = None) -> str:
     """The configured executor, or ``ValueError`` for a setting the worker refuses (FR-022)."""
     source = os.environ if env is None else env
     run_deadline_seconds(source)
+    try:  # an unknown tier, or worktree outside development, refuses startup (#184)
+        kind = SandboxSettings.from_env(source).kind
+    except SandboxError as exc:
+        raise ValueError(str(exc)) from exc
     name = configured_executor(source)
     if name == INLINE:
         return name
-    kind = source.get("FORGE_SANDBOX_KIND", SandboxKind.WORKTREE.value)
-    if kind == SandboxKind.WORKTREE.value:
+    if kind is SandboxKind.WORKTREE:
         raise ValueError(
             f"{RUN_EXECUTOR_ENV}={name} needs a container-backed sandbox tier, "
             "and FORGE_SANDBOX_KIND is worktree"

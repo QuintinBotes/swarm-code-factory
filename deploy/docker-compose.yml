@@ -149,7 +149,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: swarm-code-factory/api:${FORGE_VERSION:-0.1.0}
+    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/api:${FORGE_VERSION:-0.1.0}
     restart: unless-stopped
     user: "1000:1000"
     # HARD-11: give the API time to drain in-flight requests on SIGTERM before
@@ -182,6 +182,10 @@ services:
       # mounted Docker secret below (FORGE_SECRET_KEY_FILE) over an inline value.
       FORGE_SECRET_KEY: ${FORGE_SECRET_KEY:?set a stable FORGE_SECRET_KEY (see deploy/.env.production.example)}
       FORGE_SECRET_KEY_FILE: /run/secrets/forge_secret_key
+      # #304: the address browsers reach the API at, including the /api prefix Caddy
+      # strips. SSO, SAML and SCIM addresses, the CLI sign-in link, the cookie-write
+      # origin check and the cookie's Secure flag are built from it.
+      FORGE_PUBLIC_URL: ${FORGE_PUBLIC_URL:?set FORGE_PUBLIC_URL to the API address browsers use, e.g. https://<DOMAIN>/api (see docs/self-hosting/docker-compose.md)}
       # Two-tier envelope encryption for BYOK secrets (rotatable, versioned KEK).
       FORGE_ENVELOPE_ENCRYPTION: ${FORGE_ENVELOPE_ENCRYPTION:-true}
       # HARD-02 BYOK model provider. The API resolves a per-workspace model client
@@ -274,7 +278,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: swarm-code-factory/worker:${FORGE_VERSION:-0.1.0}
+    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/worker:${FORGE_VERSION:-0.1.0}
     restart: unless-stopped
     user: "1000:1000"
     # HARD-11: warm (graceful) shutdown. Celery traps SIGTERM, stops prefetching,
@@ -355,14 +359,15 @@ services:
       FORGE_GITHUB_API_URL: ${FORGE_GITHUB_API_URL:-https://api.github.com}
       # F19 container sandboxing — the worker reaches the daemon ONLY via the
       # socket-proxy (never the raw socket); a per-task container mounts only the
-      # run's subpath of the worktree volume.
-      FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-worktree}
+      # run's subpath of the worktree volume. `worktree` (host processes, no
+      # boundary) is development-only: this production worker refuses it (#184).
+      FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-container}
       DOCKER_HOST: tcp://docker-proxy:2375
       FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
       FORGE_SANDBOX_WORKTREE_VOLUME: ${FORGE_WORKTREE_VOLUME:-forge_repos}
-      FORGE_SANDBOX_IMAGE_PYTHON: ${FORGE_SANDBOX_IMAGE_PYTHON:-ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0}
-      FORGE_SANDBOX_IMAGE_NODE: ${FORGE_SANDBOX_IMAGE_NODE:-ghcr.io/quintinbotes/swarm-code-factory/sandbox-node:0.1.0}
-      FORGE_SANDBOX_IMAGE_GO: ${FORGE_SANDBOX_IMAGE_GO:-ghcr.io/quintinbotes/swarm-code-factory/sandbox-go:0.1.0}
+      FORGE_SANDBOX_IMAGE_PYTHON: ${FORGE_SANDBOX_IMAGE_PYTHON:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-python:${FORGE_VERSION:-0.1.0}}
+      FORGE_SANDBOX_IMAGE_NODE: ${FORGE_SANDBOX_IMAGE_NODE:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-node:${FORGE_VERSION:-0.1.0}}
+      FORGE_SANDBOX_IMAGE_GO: ${FORGE_SANDBOX_IMAGE_GO:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-go:${FORGE_VERSION:-0.1.0}}
       FORGE_SANDBOX_ALLOWED_IMAGES: ${FORGE_SANDBOX_ALLOWED_IMAGES:-}
       FORGE_SANDBOX_NETWORK: ${FORGE_SANDBOX_NETWORK:-none}
       FORGE_SANDBOX_EGRESS_NETWORK: forge_sandbox_egress
@@ -423,7 +428,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/mcp-gateway.Dockerfile
-    image: swarm-code-factory/mcp-gateway:${FORGE_VERSION:-0.1.0}
+    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/mcp-gateway:${FORGE_VERSION:-0.1.0}
     restart: unless-stopped
     user: "1000:1000"
     environment:
@@ -484,7 +489,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/web.Dockerfile
-    image: swarm-code-factory/web:${FORGE_VERSION:-0.1.0}
+    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/web:${FORGE_VERSION:-0.1.0}
     restart: unless-stopped
     user: "1000:1000"
     environment:
@@ -815,7 +820,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: swarm-code-factory/worker:${FORGE_VERSION:-0.1.0}
+    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/worker:${FORGE_VERSION:-0.1.0}
     restart: unless-stopped
     user: "1000:1000"
     command: ["python", "-m", "scf_worker.temporal_main"]
@@ -831,6 +836,10 @@ services:
       TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
       TEMPORAL_CODEC_KEY: ${TEMPORAL_CODEC_KEY:-}
       AGENT_ACTIVITY_TIMEOUT: ${AGENT_ACTIVITY_TIMEOUT:-7200}
+      # Its agent runs and checks use the same sandbox tier as the worker (#184).
+      FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-container}
+      DOCKER_HOST: tcp://docker-proxy:2375
+      FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
       FORGE_SANDBOX_WORKTREE_VOLUME: ${FORGE_WORKTREE_VOLUME:-forge_repos}
       # #175: the worker signs each pull request's attestation with the stored key,
       # which is encrypted under the same master KEK as the API's; fail-closed if unset.
@@ -842,10 +851,13 @@ services:
         condition: service_healthy
       temporal-namespace:
         condition: service_completed_successfully
+      docker-proxy:
+        condition: service_started
     networks:
       - backend
       - data
       - mcp
+      - sandbox_ctl
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import scf_worker.temporal_main' || exit 1"]
       interval: 30s
