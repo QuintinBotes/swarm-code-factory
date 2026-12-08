@@ -1,0 +1,12 @@
+{
+  "verdict": "pending",
+  "decided_at": "2026-11-21T00:00:00Z",
+  "window_days": 7,
+  "evidence": [
+    {
+      "signal": "window_open",
+      "at": null,
+      "ref": null
+    }
+  ]
+}
