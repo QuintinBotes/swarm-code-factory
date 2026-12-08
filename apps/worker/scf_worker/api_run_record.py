@@ -150,6 +150,19 @@ class ApiRunRecord:
             return False
         return True
 
+    def spend_cap(self) -> str | None:
+        """Why a hard cap stops the run (#472); ``None`` (logged, never raised) when unread.
+
+        The run was admitted under its caps, so caps it cannot read now stop nothing,
+        as a budget store the in-process check cannot read shows no cap (#230).
+        """
+        try:
+            reason = self._expect(200, "GET", "/spend-cap").json().get("reason")
+        except (RunRecordError, ValueError, AttributeError) as exc:
+            logger.warning("could not read the spend caps of run %s: %s", self._run_id, exc)
+            return None
+        return str(reason) if reason else None
+
 
 def _seconds(value: str | None, default: float) -> float:
     """A ``Retry-After`` in seconds; ``default`` for a date or anything unreadable."""

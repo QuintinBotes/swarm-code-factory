@@ -122,6 +122,31 @@ def test_agents_md_enters_model_context(tmp_path: Path) -> None:
     assert result.artifacts.get("agents_md_loaded") is True
 
 
+def test_agents_md_scoped_to_the_run_paths_and_capped(tmp_path: Path) -> None:
+    """#516: a monorepo's nested AGENTS.md files outside the run's paths stay out."""
+    (tmp_path / "AGENTS.md").write_text("ROOT-RULES")
+    for n in range(10):
+        pkg = tmp_path / "packages" / f"p{n}"
+        pkg.mkdir(parents=True)
+        (pkg / "AGENTS.md").write_text(f"P{n}-RULES " + "x" * 16_000)
+
+    model = ScriptedModelClient([finish_response("done", confidence=0.9)])
+    runner = AgentRunner(model=model, repo_root=tmp_path)
+    result = runner.run(
+        AgentObjective(objective="do work", context={"paths": ["packages/p3/src/a.py"]})
+    )
+
+    assert result.status is RunStatus.SUCCEEDED
+    system = model.requests[0].system or ""
+    assert "ROOT-RULES" in system and "P3-RULES" in system
+    assert "P4-RULES" not in system
+
+    model = ScriptedModelClient([finish_response("done", confidence=0.9)])
+    AgentRunner(model=model, repo_root=tmp_path).run(AgentObjective(objective="do work"))
+    system = model.requests[0].system or ""
+    assert "ROOT-RULES" in system and "RULES " not in system.replace("ROOT-RULES", "")
+
+
 def test_low_confidence_triggers_handoff() -> None:
     model = ScriptedModelClient([finish_response("unsure result", confidence=0.4)])
     runner = AgentRunner(model=model)

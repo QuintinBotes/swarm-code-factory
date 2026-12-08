@@ -83,8 +83,9 @@ refuses: its overrun shows on `/observability/analytics/budgets`. A run can carr
 its own US-dollar cap in `context.cost_cap_usd`. Unpriced usage (local CLIs)
 counts toward no currency cap; the token budget (`FORGE_AGENT_RUN_TOKEN_BUDGET`)
 still bounds it. A run in its own process (`FORGE_RUN_EXECUTOR`) holds no
-database credential, so it honours its own cap and the token budget but not the
-workspace and project caps while it runs; those are checked when it is admitted.
+database credential, so it reads the workspace and project caps through its run
+token (`GET /agent/runs/{run_id}/record/spend-cap`) and stops the same way; a
+supervised multi-agent run checks them before each role's model calls.
 
 ## Environment
 
