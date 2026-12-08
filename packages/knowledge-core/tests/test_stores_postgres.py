@@ -14,8 +14,9 @@ never faked. This is the Phase-2 / CI verification of the live retrieval path.
 
 from __future__ import annotations
 
+import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 from sqlalchemy import create_engine, inspect, select, text
@@ -158,6 +159,74 @@ def test_bm25_candidate_cut_breaks_ties_on_a_stable_key(
     assert len({h.score for h in first}) == 1  # truly tied
     assert [h.path for h in first] == [h.path for h in second]
     assert [h.path for h in first] == [f"p{i:03d}.md" for i in range(10)]
+
+
+def _two_sources(factory: sessionmaker[Session], chunk: Callable[[int], Chunk]) -> uuid.UUID:
+    """350 chunks in one workspace: 0-99 in a source whose id sorts last, 100-349 first.
+
+    Source ids are random per ingest, so a fresh index of the same corpus can
+    order its sources either way; a cut ordered by source id here keeps the
+    chunks numbered from 100 and loses 0-99.
+    """
+    workspace_id, _ = _seed(factory)
+    late, early = uuid.UUID(int=1), uuid.UUID(int=2**128 - 1)
+    with factory() as session:
+        for source_id, name in ((early, "early"), (late, "late")):
+            session.add(
+                KnowledgeSource(
+                    id=source_id, workspace_id=workspace_id, kind="repo", name=name, uri=name
+                )
+            )
+        session.commit()
+    store = PgVectorStore(factory, None)
+    for source_id, numbers in ((early, range(100)), (late, range(100, 350))):
+        store.index(source_id=str(source_id), chunks=[chunk(i) for i in numbers])
+    return workspace_id
+
+
+def test_bm25_candidate_cut_never_breaks_ties_on_a_random_source_id(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    workspace_id = _two_sources(
+        pg_session_factory,
+        lambda i: Chunk(content="tiebreak" + " " * (i + 1) + "token", path=f"p{i:03d}.md"),
+    )
+    scope = KnowledgeScope(workspace_id=workspace_id)
+    hits = Bm25Store(pg_session_factory).search("tiebreak token", scope, k=10)
+    assert len({h.score for h in hits}) == 1  # truly tied
+    assert [h.path for h in hits] == [f"p{i:03d}.md" for i in range(10)]
+
+
+def test_bm25_symbol_cut_never_breaks_ties_on_a_random_source_id(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    # #267's second cut: 350 tied definitions of LedgerStore, all below the
+    # 205 users that fill the ts_rank_cd cut, so only the symbol cut adds them.
+    workspace_id = _two_sources(
+        pg_session_factory,
+        lambda i: Chunk(
+            content="class LedgerStore:" + " " * (i + 1) + "pass",
+            path=f"d{i:03d}.py",
+            symbol="LedgerStore",
+        ),
+    )
+    with pg_session_factory() as session:
+        source_id = session.scalar(
+            select(KnowledgeSource.id).where(
+                KnowledgeSource.workspace_id == workspace_id, KnowledgeSource.name == "api"
+            )
+        )
+    PgVectorStore(pg_session_factory, None).index(
+        source_id=str(source_id),
+        chunks=[
+            Chunk(content=f"store = LedgerStore() and LedgerStore {i}", path=f"use{i}.py")
+            for i in range(205)
+        ],
+    )
+    scope = KnowledgeScope(workspace_id=workspace_id)
+    hits = Bm25Store(pg_session_factory).search("LedgerStore", scope, k=10)
+    assert len({h.score for h in hits}) == 1  # truly tied definitions
+    assert [h.path for h in hits] == [f"d{i:03d}.py" for i in range(10)]
 
 
 _PARITY_CORPUS = [
@@ -345,7 +414,7 @@ def test_bm25_uses_workspace_wide_maintained_statistics_postgres(
     # Item 11, Postgres half: scores come from the maintained workspace-wide
     # statistics even when the scope narrows to one of two sources.
     from scf_knowledge.stores import bm25_score
-    from scf_knowledge.text import tokenize
+    from scf_knowledge.text import chunk_tokens
 
     workspace_id, source_a = _seed(pg_session_factory)
     with pg_session_factory() as session:
@@ -372,10 +441,12 @@ def test_bm25_uses_workspace_wide_maintained_statistics_postgres(
         chunks=[Chunk(content=c, path=f"b{i}.py") for i, c in enumerate(contents_b)],
     )
 
-    all_contents = contents_a + contents_b
-    df_ws = {"retry": sum(1 for c in all_contents if "retry" in set(tokenize(c)))}
-    n_ws = len(all_contents)
-    avg_ws = sum(len(tokenize(c)) for c in all_contents) / n_ws
+    all_docs = [chunk_tokens(c, f"a{i}.py") for i, c in enumerate(contents_a)] + [
+        chunk_tokens(c, f"b{i}.py") for i, c in enumerate(contents_b)
+    ]
+    df_ws = {"retry": sum(1 for d in all_docs if "retry" in set(d))}
+    n_ws = len(all_docs)
+    avg_ws = sum(len(d) for d in all_docs) / n_ws
 
     hits = Bm25Store(pg_session_factory).search(
         "retry",
@@ -385,7 +456,8 @@ def test_bm25_uses_workspace_wide_maintained_statistics_postgres(
     assert {h.path for h in hits} == {"a0.py", "a1.py"}
     by_path = {f"a{i}.py": c for i, c in enumerate(contents_a)}
     for hit in hits:
-        expected = bm25_score(["retry"], tokenize(by_path[hit.path or ""]), df_ws, n_ws, avg_ws)
+        doc = chunk_tokens(by_path[hit.path or ""], hit.path)
+        expected = bm25_score(["retry"], doc, df_ws, n_ws, avg_ws)
         assert hit.score == pytest.approx(expected)
 
 
@@ -450,7 +522,8 @@ def test_concurrent_indexers_do_not_lose_statistic_updates(
         )
         assert totals is not None
         assert totals.chunk_count == 3
-        assert totals.total_tokens == 9
+        # Three words of content plus the path's two segments (a1, py) each.
+        assert totals.total_tokens == 15
         retry_df = session.scalar(
             select(RetrievalTermStat.df).where(
                 RetrievalTermStat.workspace_id == workspace_id,
@@ -477,7 +550,10 @@ def test_migration_backfills_bm25_stats_for_existing_chunks(
     from alembic import command
 
     from scf_db.migration_utils import build_alembic_config
-    from scf_knowledge.text import tokenize
+
+    def tokenize(content: str) -> list[str]:
+        # 0042's frozen copy: content only, identifiers whole (#525 came later).
+        return re.findall(r"[a-z0-9_]+", content.lower())
 
     base_url = make_url(postgres_url)
     scratch_name = f"forge_bm25_{uuid.uuid4().hex[:12]}"

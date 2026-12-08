@@ -91,6 +91,7 @@ from scf_db.models.factory_metrics import ChangeOutcome, RunIntervention
 from scf_db.models.feature_flag import FeatureFlag
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
+from scf_db.models.inbox import InboxItemState
 from scf_db.models.incidents import (
     IncidentAlert,
     IncidentEvent,
@@ -156,6 +157,7 @@ from scf_db.models.red_team import RedTeamRecord
 from scf_db.models.risk import RiskClassification, RiskGateObservation
 from scf_db.models.role_config import AgentRoleConfig
 from scf_db.models.role_grant import RoleGrant
+from scf_db.models.routing import BoardRoute, BoardRouteTarget
 from scf_db.models.run_recording import RunRecording
 from scf_db.models.runs import (
     AgentRun,
@@ -241,6 +243,8 @@ __all__ = [
     "AutomationTriggerType",
     "BenchmarkSubmission",
     "BenchmarkSuite",
+    "BoardRoute",
+    "BoardRouteTarget",
     "Budget",
     "BudgetPeriod",
     "BudgetScope",
@@ -276,6 +280,7 @@ __all__ = [
     "HeldAutomationAction",
     "HeldOutScenario",
     "IdempotencyKey",
+    "InboxItemState",
     "Incident",
     "IncidentAlert",
     "IncidentEvent",

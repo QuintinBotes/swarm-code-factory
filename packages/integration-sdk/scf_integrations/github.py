@@ -935,6 +935,108 @@ class GitHubClient:
             raise GitHubRefusedError(message or "refused", status_code=resp.status_code)
         cls._raise_for_status(resp)
 
+    def native_queue_enabled(self, repo: str, branch: str) -> bool:
+        """Whether ``branch``'s active rules require GitHub's merge queue (#259)."""
+        r = self.owner_repo(repo)
+        return any(
+            rule.get("type") == "merge_queue"
+            for rule in self._paginate(
+                "GET",
+                f"/repos/{r}/rules/branches/{branch}",
+                params={"per_page": 100},
+                action="native_queue_enabled",
+                repo=r,
+                max_pages=10,
+            )
+        )
+
+    def enqueue_pr(self, pull_request_id: str, *, expected_head: str, repo: str) -> None:
+        """Add a pull request (by node id) to its base branch's merge queue (#259).
+
+        GitHub queues it only while its head is still ``expected_head``; a refusal
+        raises :class:`GitHubRefusedError`.
+        """
+        self._graphql(
+            "mutation($id: ID!, $head: GitObjectID) {"
+            " enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head})"
+            " { mergeQueueEntry { id } } }",
+            {"id": pull_request_id, "head": expected_head},
+            action="enqueue_pr",
+            repo=repo,
+        )
+
+    def dequeue_pr(self, pull_request_id: str, *, repo: str) -> None:
+        """Remove a pull request (by node id) from its merge queue (#259)."""
+        self._graphql(
+            "mutation($id: ID!) {"
+            " dequeuePullRequest(input: {id: $id}) { mergeQueueEntry { id } } }",
+            {"id": pull_request_id},
+            action="dequeue_pr",
+            repo=repo,
+        )
+
+    def merge_queue_state(self, repo: str, number: int) -> dict[str, Any]:
+        """Where pull request ``number`` stands in its base branch's merge queue (#259).
+
+        ``state`` is ``queued`` while it has a queue entry, ``integrated`` (with
+        ``commit``) once merged, and ``removed`` otherwise: never queued, or taken
+        out, with the host's ``reason`` from its latest removal. ``id`` is the node
+        id the queue mutations take; ``head`` the current head; ``open`` whether
+        the pull request is open.
+        """
+        owner, name = self.owner_repo(repo).split("/", 1)
+        data = self._graphql(
+            "query($owner: String!, $name: String!, $number: Int!) {"
+            " repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
+            " id state merged headRefOid mergeCommit { oid } mergeQueueEntry { state }"
+            " timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT])"
+            " { nodes { ... on RemovedFromMergeQueueEvent { reason } } } } } }",
+            {"owner": owner, "name": name, "number": number},
+            action="merge_queue_state",
+            repo=repo,
+        )
+        pr = (data.get("repository") or {}).get("pullRequest")
+        if not pr:
+            raise GitHubError(f"{repo}#{number}: no such pull request")
+        removals = (pr.get("timelineItems") or {}).get("nodes") or []
+        if pr.get("merged"):
+            state = "integrated"
+        elif pr.get("mergeQueueEntry"):
+            state = "queued"
+        else:
+            state = "removed"
+        return {
+            "id": pr["id"],
+            "head": pr.get("headRefOid"),
+            "open": pr.get("state") == "OPEN",
+            "state": state,
+            "commit": (pr.get("mergeCommit") or {}).get("oid"),
+            "reason": (removals[-1] or {}).get("reason") if removals else None,
+        }
+
+    def _graphql(
+        self, query: str, variables: dict[str, Any], *, action: str, repo: str
+    ) -> dict[str, Any]:
+        """One GraphQL request through ``_request`` (same token, retry and audit)."""
+        base = str(self._client.base_url).rstrip("/")
+        # GitHub Enterprise serves REST at ``/api/v3`` and GraphQL at ``/api/graphql``.
+        url = base[: -len("/v3")] + "/graphql" if base.endswith("/api/v3") else base + "/graphql"
+        resp = self._request(
+            "POST",
+            url,
+            json={"query": query, "variables": variables},
+            action=action,
+            repo=self.owner_repo(repo),
+        )
+        self._raise_for_status(resp)
+        body = resp.json()
+        if body.get("errors"):
+            # GraphQL answers a refused mutation (a moved head, no queue) with 200 and errors.
+            message = "; ".join(str(e.get("message", "")) for e in body["errors"])
+            raise GitHubRefusedError(message or "refused", status_code=resp.status_code)
+        data = body.get("data")
+        return data if isinstance(data, dict) else {}
+
     def merge_rules(self, repo: str, branch: str) -> tuple[list[str], int]:
         """The checks and approval count merging into ``branch`` requires (#388).
 
@@ -968,6 +1070,35 @@ class GitHubClient:
             reviews = classic.get("required_pull_request_reviews") or {}
             approvals.append(int(reviews.get("required_approving_review_count") or 0))
         return sorted({c for c in checks if isinstance(c, str)}), max(approvals, default=0)
+
+    def get_pr(self, repo: str, number: int) -> PullRequest:
+        """One pull request (``GET .../pulls/{n}``)."""
+        return self._parse_pr(repo, self.get_pull_request(repo, number))
+
+    def mark_pr_ready(self, repo: str, number: int) -> None:
+        """Mark a draft pull request ready for review; one already ready is left alone.
+
+        GitHub offers this through GraphQL only, at ``/graphql`` beside the REST root
+        (``/api/graphql`` on Enterprise Server, whose REST root is ``/api/v3``).
+        """
+        data = self.get_pull_request(repo, number)
+        if not data.get("draft"):
+            return
+        root = str(self._client.base_url).rstrip("/").removesuffix("/v3")
+        resp = self._request(
+            "POST",
+            f"{root}/graphql",
+            json={
+                "query": "mutation($id: ID!) { markPullRequestReadyForReview("
+                "input: {pullRequestId: $id}) { pullRequest { isDraft } } }",
+                "variables": {"id": data["node_id"]},
+            },
+            action="mark_pr_ready",
+            repo=self.owner_repo(repo),
+        )
+        self._raise_for_status(resp)
+        if errors := resp.json().get("errors"):
+            raise GitHubError(str(errors[0].get("message") or errors)[:500])
 
     def close_pr(self, pr: PullRequest) -> PullRequest:
         """Close a PR (``PATCH .../pulls/{n}`` with ``state=closed``)."""

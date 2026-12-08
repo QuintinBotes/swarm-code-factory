@@ -39,7 +39,7 @@ from scf_agent import AgentRunner
 from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
-from scf_contracts import RepositoryConnection, UserRole
+from scf_contracts import UserRole
 
 # Deterministic identities (the tests dir is not an importable package, so these
 # mirror conftest rather than importing it).
@@ -252,13 +252,11 @@ def test_spec_is_workspace_scoped(tmp_path) -> None:
 
 
 @pytest.fixture
-def sync_app() -> Iterator[tuple[FastAPI, list[str]]]:
+def sync_app(agent_session: Session) -> Iterator[tuple[FastAPI, list[str]]]:
     """App wired with a mock GitHub client recording the repos it is asked to sync."""
-    from scf_api.routers.integration import (
-        RepoConnectionStore,
-        get_github_client,
-        get_repo_connection_store,
-    )
+    from scf_api.db import get_db
+    from scf_api.routers.integration import get_github_client
+    from scf_db.models.connections import RepositoryConnection
     from scf_integrations import GitHubClient
 
     synced: list[str] = []
@@ -273,22 +271,23 @@ def sync_app() -> Iterator[tuple[FastAPI, list[str]]]:
 
     gh = GitHubClient(token="server-byok", transport=httpx.MockTransport(handler))
 
-    store = RepoConnectionStore()
     # ``last_synced_sha`` matching the mocked head short-circuits the sync after
     # the (server-resolved) head lookup, keeping the test focused on *which* repo
     # the server contacts rather than the full tree-walk.
-    store.register(
-        TEST_WORKSPACE_ID,
+    agent_session.add(
         RepositoryConnection(
             id=CONNECTION_ID,
-            full_name="org/legit-repo",
-            metadata={"last_synced_sha": "headsha"},
-        ),
+            workspace_id=TEST_WORKSPACE_ID,
+            repo_id="1",
+            name="org/legit-repo",
+            config={"last_synced_sha": "headsha"},
+        )
     )
+    agent_session.commit()
 
     app = create_app()
     app.dependency_overrides[get_github_client] = lambda: gh
-    app.dependency_overrides[get_repo_connection_store] = lambda: store
+    app.dependency_overrides[get_db] = lambda: agent_session
     yield app, synced
 
 
@@ -320,6 +319,23 @@ def test_sync_foreign_connection_is_404(
     with TestClient(app) as client:
         resp = client.post(f"/integration/github/repos/{CONNECTION_ID}/sync", json={})
     assert resp.status_code == 404, resp.text
+    assert synced == []
+
+
+def test_sync_unknown_or_removed_connection_is_404(
+    sync_app: tuple[FastAPI, list[str]], agent_session: Session
+) -> None:
+    from scf_db.models.connections import RepositoryConnection as RepositoryConnectionRow
+
+    app, synced = sync_app
+    _as(app, make_test_principal(role=UserRole.MEMBER, workspace_id=TEST_WORKSPACE_ID))
+    with TestClient(app) as client:
+        assert client.post(f"/integration/github/repos/{uuid.uuid4()}/sync").status_code == 404
+        row = agent_session.get(RepositoryConnectionRow, CONNECTION_ID)
+        assert row is not None
+        row.is_active = False
+        agent_session.commit()
+        assert client.post(f"/integration/github/repos/{CONNECTION_ID}/sync").status_code == 404
     assert synced == []
 
 

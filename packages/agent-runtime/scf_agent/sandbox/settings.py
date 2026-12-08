@@ -4,7 +4,8 @@ A plain (dependency-free) settings model with a :meth:`from_env` constructor so
 the worker can build it from ``os.environ`` without adding ``pydantic-settings``.
 Defaults mirror the slice's ``FORGE_SANDBOX_*`` env table. ``FORGE_SANDBOX_KIND``
 is the workspace **minimum** isolation; a repo policy may strengthen but never
-weaken it.
+weaken it. The default is ``container``; ``worktree`` (host processes, no
+boundary) must be set explicitly, and only in a development environment (#184).
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from collections.abc import Mapping
 
 from pydantic import BaseModel, ConfigDict
 
+from scf_agent.sandbox.base import SandboxTierNotAllowed
 from scf_contracts import SandboxKind, SandboxNetwork
 
 # Default per-language image pins. Production overrides these with @sha256 digest
@@ -23,6 +25,28 @@ DEFAULT_IMAGE_NODE = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-node:0.1.0
 DEFAULT_IMAGE_GO = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-go:0.1.0"
 
 DEFAULT_EGRESS_ALLOWLIST = ("pypi.org", "files.pythonhosted.org", "registry.npmjs.org")
+
+#: ``FORGE_ENVIRONMENT`` values that are development. The same set as the API's
+#: ``scf_api.auth.service._DEV_ENVIRONMENTS``; a test keeps the two identical.
+DEV_ENVIRONMENTS = frozenset({"development", "dev", "local", "test", "testing"})
+
+
+def check_tier_allowed(kind: SandboxKind, env: Mapping[str, str] | None = None) -> None:
+    """Refuse the ``worktree`` tier outside a development environment (#184).
+
+    The environment resolves as the API's does: ``FORGE_ENVIRONMENT``, then the
+    deprecated ``FORGE_ENV``; unset is development.
+    """
+    if kind is not SandboxKind.WORKTREE:
+        return
+    e = os.environ if env is None else env
+    environment = (e.get("FORGE_ENVIRONMENT") or e.get("FORGE_ENV") or "development").strip()
+    if environment.lower() not in DEV_ENVIRONMENTS:
+        raise SandboxTierNotAllowed(
+            f"FORGE_SANDBOX_KIND=worktree is development-only, and FORGE_ENVIRONMENT is "
+            f"{environment!r}: the worktree tier runs commands as host processes of the "
+            "worker, with no isolation boundary. Use container (the default), gvisor or microvm."
+        )
 
 
 def _env_bool(value: str | None, default: bool) -> bool:
@@ -42,13 +66,16 @@ class SandboxSettings(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    kind: SandboxKind = SandboxKind.WORKTREE
+    kind: SandboxKind = SandboxKind.CONTAINER
     docker_host: str = "tcp://docker-proxy:2375"
     image_python: str = DEFAULT_IMAGE_PYTHON
     image_node: str = DEFAULT_IMAGE_NODE
     image_go: str = DEFAULT_IMAGE_GO
     allowed_images: tuple[str, ...] = ()
     worktree_volume: str = "forge_repos"
+    #: Where the worker mounts ``worktree_volume``; run checkouts are made under it so a
+    #: container sandbox can mount one run's directory. Empty: the system temp directory.
+    worktree_root: str = ""
     cpus: float = 2.0
     memory_mb: int = 4096
     pids_limit: int = 512
@@ -84,14 +111,20 @@ class SandboxSettings(BaseModel):
             return self.image_node
         if lang in {"go", "golang"}:
             return self.image_go
+        # No .NET image ships (deploy/sandbox has python, node and go recipes): a
+        # dotnet repository gets the python image, and the worker's toolchain
+        # preflight fails its dotnet commands as ``toolchain_missing: dotnet`` (#528).
         return self.image_python
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> SandboxSettings:
-        """Build settings from ``FORGE_SANDBOX_*`` env (defaults when unset)."""
+        """Build settings from ``FORGE_SANDBOX_*`` env (defaults when unset).
+
+        Raises :class:`SandboxTierNotAllowed` for ``worktree`` outside development.
+        """
         e = os.environ if env is None else env
         defaults = cls()
-        return cls(
+        settings = cls(
             kind=SandboxKind(e.get("FORGE_SANDBOX_KIND", defaults.kind.value)),
             docker_host=e.get("FORGE_SANDBOX_DOCKER_HOST", defaults.docker_host),
             image_python=e.get("FORGE_SANDBOX_IMAGE_PYTHON", defaults.image_python),
@@ -99,6 +132,7 @@ class SandboxSettings(BaseModel):
             image_go=e.get("FORGE_SANDBOX_IMAGE_GO", defaults.image_go),
             allowed_images=tuple(_split_csv(e.get("FORGE_SANDBOX_ALLOWED_IMAGES"))),
             worktree_volume=e.get("FORGE_SANDBOX_WORKTREE_VOLUME", defaults.worktree_volume),
+            worktree_root=e.get("FORGE_SANDBOX_WORKTREE_ROOT", defaults.worktree_root),
             cpus=float(e.get("FORGE_SANDBOX_CPUS", defaults.cpus)),
             memory_mb=int(e.get("FORGE_SANDBOX_MEMORY_MB", defaults.memory_mb)),
             pids_limit=int(e.get("FORGE_SANDBOX_PIDS_LIMIT", defaults.pids_limit)),
@@ -134,6 +168,8 @@ class SandboxSettings(BaseModel):
             require_kvm=_env_bool(e.get("FORGE_SANDBOX_REQUIRE_KVM"), defaults.require_kvm),
             jailer_root=e.get("FORGE_SANDBOX_JAILER_ROOT", defaults.jailer_root),
         )
+        check_tier_allowed(settings.kind, e)
+        return settings
 
     def to_limits(self) -> dict[str, float | int]:
         """Resource-limit snapshot for ``SandboxResourceLimits``/audit."""
@@ -145,4 +181,4 @@ class SandboxSettings(BaseModel):
         }
 
 
-__all__ = ["SandboxSettings"]
+__all__ = ["DEV_ENVIRONMENTS", "SandboxSettings", "check_tier_allowed"]
