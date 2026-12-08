@@ -701,6 +701,7 @@ PORT_ROUTES = {
     "emit": "POST /agent/runs/{run_id}/record/events",
     "on_step": "POST /agent/runs/{run_id}/record/events",
     "record_handoff": "POST /agent/runs/{run_id}/record/handoff",
+    "record_usage": "POST /agent/runs/{run_id}/record/usage",
 }
 
 

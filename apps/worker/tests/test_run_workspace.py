@@ -337,3 +337,41 @@ def test_remove_run_worktrees_removes_only_that_runs_worktree_once(repo: Path) -
     assert remove_run_worktrees([repo], []) == []
     remove_run_worktrees([repo], [kept])
     assert not other.parent.exists()  # the temp holder goes with the worktree
+
+
+def test_a_tracker_run_branch_names_the_issue_key(repo: Path) -> None:
+    """#379 AC5: the tracker links a branch that names its key; only tracker runs do."""
+    from scf_worker.run_workspace import branch_safe_key, remove_run_worktrees, run_branch
+
+    run_id = uuid.uuid4()
+    from_issue = _objective(repo, key="ENG-7").model_copy(
+        update={"context": {"repo_path": str(repo), "source": "jira:ENG-7"}}
+    )
+    with prepared_workspace(
+        from_issue,
+        run_id=run_id,
+        workspace_id=uuid.uuid4(),
+        settings=SandboxSettings(kind=SandboxKind.WORKTREE),
+    ) as workspace:
+        assert workspace is not None
+        assert workspace.branch == f"forge/ENG-7/run-{run_id.hex[:12]}"
+        # The cleanup still finds the run's worktree by its run suffix.
+        assert remove_run_worktrees([repo], [run_id]) != []
+
+    native = uuid.uuid4()
+    with prepared_workspace(
+        _objective(repo, key="CORE-12"),
+        run_id=native,
+        workspace_id=uuid.uuid4(),
+        settings=SandboxSettings(kind=SandboxKind.WORKTREE),
+    ) as workspace:
+        assert workspace is not None
+        assert workspace.branch == f"forge/run-{native.hex[:12]}"
+
+    # Keys are sanitised to what git and the code hosts accept in a branch name.
+    assert branch_safe_key("acme/widgets#42") == "acme-widgets-42"
+    assert branch_safe_key(" ENG..7~^:?*[\\ x.lock ") == "ENG-7-x-lock"
+    assert branch_safe_key("#23") == "23"
+    assert branch_safe_key("::") == ""
+    branch = run_branch("forge", run_id, " ENG..7~^:?*[\\ x.lock ")
+    _git(repo, "check-ref-format", "--branch", branch)

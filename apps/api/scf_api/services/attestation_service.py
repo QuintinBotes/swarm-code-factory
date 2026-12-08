@@ -115,6 +115,19 @@ def _signed_verification(row: Attestation) -> Mapping[str, Any]:
     return statement.predicate.get("verification") or {}
 
 
+def attestation_for(
+    session: Session,
+    workspace_id: uuid.UUID,
+    workflow_run_id: uuid.UUID,
+    *,
+    repository: str,
+    head_commit: str,
+) -> Attestation | None:
+    """The run's stored attestation naming ``head_commit`` of ``repository``, if any (#195)."""
+    rows = AttestationRepository(session).list(workspace_id, workflow_run_id=workflow_run_id)
+    return next((r for r in rows if _names_commit(r, repository, head_commit)), None)
+
+
 def _artifacts(run: AgentRun) -> Mapping[str, Any]:
     return (run.output or {}).get("artifacts") or {}
 
@@ -130,6 +143,7 @@ __all__ = [
     "ATTESTED_ACTION",
     "AttestationService",
     "PrAttestationResolutionHook",
+    "attestation_for",
     "compute_policy_version_hash",
     "spec_and_prs",
 ]

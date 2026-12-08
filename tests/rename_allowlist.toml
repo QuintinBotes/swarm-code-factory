@@ -33,6 +33,11 @@ category = "historical"
 reason = "Dated design specs and plans; the roadmap carries one line noting the rename."
 
 [[paths]]
+path = "apps/worker/tests/fixtures/triage_issues.json"
+category = "historical"
+reason = "Verbatim texts of past issues, the corpus the triage threshold was tuned on (#398); editing them changes the measured scores."
+
+[[paths]]
 path = "packages/db/migrations/versions/"
 category = "historical"
 reason = "Existing migrations: only the first-party import lines changed."

@@ -152,6 +152,17 @@ async def test_comment(github_issues_adapter, github_issues_requests):
     assert json.loads(request.content) == {"body": "Run completed"}
 
 
+async def test_add_label_adds_one_label_and_touches_nothing_else(
+    github_issues_adapter, github_issues_requests
+):
+    """#398: triage only adds its label; it never sends the label set or the state."""
+    await github_issues_adapter.add_label_external("42", "scf:possible-duplicate")
+    assert [(r.method, r.url.path) for r in github_issues_requests] == [
+        ("POST", "/repos/acme/widgets/issues/42/labels")
+    ]
+    assert json.loads(github_issues_requests[0].content) == {"labels": ["scf:possible-duplicate"]}
+
+
 async def test_list_skips_prs_even_with_null_pull_request_and_preserves_cursor(github_issues_ctx):
     issue = load_json("github_issues/issue.json")
     pull = {**load_json("github_issues/pull_request.json"), "pull_request": None}
@@ -216,9 +227,16 @@ def test_issue_webhooks_and_label_hint(action, github_issues_adapter):
         "event": "issues",
         "label": "forge:run",
         "sender_login": "octocat",
+        "sender_type": None,  # the fixture's sender carries no type
         "repository_full_name": "acme/widgets",
         "is_pull_request": False,
         "forge_run_marker": None,
+        # #378: only a label added is a trigger hint.
+        "trigger": (
+            {"labels_added": ["forge:run"], "sender_id": "octocat", "external_id": "42"}
+            if action == "labeled"
+            else None
+        ),
     }
 
 

@@ -473,6 +473,58 @@ the builder's objective.
 
 ---
 
+## Automatic integration (#195)
+
+An automation rule's `auto_merge` action integrates a low-risk agent change
+into its target branch without a person, through a real call to the
+repository host. It is off unless the rule sets `enabled: true`, and the task
+repository's own policy must allow merging
+(`review_rules.approval_required_for_merge: false`, `merge` in
+`allowed_actions`); without a readable policy the secure default refuses it.
+
+- **Which change.** The board task resolves to exactly one open pull request
+  that an agent run opened for it. None, or more than one, is an error and
+  nothing is integrated.
+- **Eligibility.** All must hold, and a refusal names each one that does not:
+  `risk_rules` are `enforcing`; a stored classification exists for the pull
+  request's head commit, did not use the fallback, and its final class is at or
+  below `risk_rules.automatic_threshold` (default `low`; a policy setting it
+  above `low` does not load, and `high` or `critical` is never eligible); every
+  check run on that head passed; the latest independent review approved; and
+  the run's attestation names that head.
+- **Standing authorisation.** A repository is opted in by an approved
+  `automation_action` request with `subject_type: auto_integration` and
+  `gate_payload: {"repository": "<owner>/<name>"}` (`POST /approvals`), decided
+  by a person; a reason is recorded when given. The newest such request a
+  person decided stands: a later one they reject revokes it. While one stands,
+  an eligible integration is not held; without one it is held for a person as
+  every irreversible automatic action is (#191). The audit entry of each
+  integration names the classification id and the authorisation id.
+- **The queue.** Every repository uses SCF's own queue today (`queue_for` in
+  `scf_worker.tasks.integration_queue`); using a host's native queue is a
+  follow-up. An eligible change becomes an `integration_queue_entry` keyed by
+  repository and target branch, and the action reports `queued`. The worker
+  takes the oldest active entry of a key under a row lock, so one entry per
+  key is processed at a time, in arrival order. It brings the branch up to the
+  target's head, classifies an updated head again, confirms its checks, and
+  integrates it at exactly that head; the action's result is `ok` only with the
+  commit the host returned. An entry whose checks fail, whose branch conflicts
+  or whose class changes leaves the queue with the reason, and the next one
+  proceeds. A pull request already merged, by a person or by an attempt that
+  did not record it, is done and is never merged twice. A beat entry resumes
+  every key with an active entry every five minutes.
+- **Tokens.** Checking a change reads with `contents`, `pull_requests` and
+  `checks` read; a queue step adds `contents` and `pull_requests` write. Each is
+  minted for the one repository from the workspace's own credentials (#186).
+
+Limits: an entry waits without a deadline for checks to start on an updated
+branch; a held `auto_merge` that a person approves runs in the API process,
+which has no repository policy, so it is refused there as before (the person
+merges through the `pr` gate); a pull request opened by a direct agent run has
+no independent review or attestation, so it is never eligible.
+
+---
+
 ## Attested Changesets
 
 ### What it is
