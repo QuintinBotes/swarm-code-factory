@@ -593,15 +593,16 @@ def test_sync_of_a_repo_source_indexes_commits_only_when_its_config_enables_them
 
 
 def test_a_sync_git_cannot_run_returns_an_error_naming_the_cause(
-    client: TestClient, source_id: uuid.UUID, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, source_id: uuid.UUID, sync_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#520: a git failure, or no git at all, is a clear error body, never a bare 500."""
-    body = {"source_id": str(source_id), "mode": "incremental", "root": str(tmp_path)}
+    (sync_dir / "plain").mkdir()  # inside the workspace's sync directory, but no repository
+    body = {"source_id": str(source_id), "mode": "incremental", "root": "plain"}
     not_a_repo = client.post("/knowledge/sync", json={**body, "base_ref": "main"})
     assert not_a_repo.status_code == 422, not_a_repo.text
     assert "not a git repository" in not_a_repo.json()["detail"].lower()
 
-    monkeypatch.setenv("PATH", str(tmp_path))  # no git executable on it
+    monkeypatch.setenv("PATH", str(sync_dir / "plain"))  # no git executable on it
     no_git = client.post("/knowledge/sync", json={**body, "base_ref": "main"})
     assert no_git.status_code == 500, no_git.text
     assert "'git'" in no_git.json()["detail"]
