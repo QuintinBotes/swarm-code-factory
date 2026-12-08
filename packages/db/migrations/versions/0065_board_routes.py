@@ -8,8 +8,8 @@ route.
 Idempotent like 0054: the baseline is metadata-driven, so on a fresh chain the
 tables already exist and ``upgrade`` changes nothing.
 
-Revision ID: 0061_board_routes
-Revises: 0058_repository_connection_host
+Revision ID: 0065_board_routes
+Revises: 0064_repository_connection_host
 Create Date: 2026-12-02
 """
 
@@ -24,8 +24,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0061_board_routes"
-down_revision: str | None = "0058_repository_connection_host"
+revision: str = "0065_board_routes"
+down_revision: str | None = "0064_repository_connection_host"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
