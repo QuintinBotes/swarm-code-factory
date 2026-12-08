@@ -396,6 +396,20 @@ def test_iter_source_files_skips_excluded(tmp_path: Path) -> None:
     assert found["src/app.py"] == "print('hi')\n"
 
 
+def test_iter_source_files_never_follows_a_link_out_of_the_root(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    (outside / "dir").mkdir(parents=True)
+    (outside / "secret.txt").write_text("secret\n", encoding="utf-8")
+    (outside / "dir" / "inner.py").write_text("inner = 1\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (repo / "secret.txt").symlink_to(outside / "secret.txt")
+    (repo / "linked").symlink_to(outside / "dir", target_is_directory=True)
+
+    assert dict(iter_source_files(repo)) == {"a.py": "a = 1\n"}
+
+
 def test_read_repo_files_round_trips(tmp_path: Path) -> None:
     (tmp_path / "a.py").write_text("a = 1\n", encoding="utf-8")
     (tmp_path / "b.md").write_text("# b\n", encoding="utf-8")
