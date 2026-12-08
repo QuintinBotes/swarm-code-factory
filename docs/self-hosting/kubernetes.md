@@ -96,6 +96,51 @@ re-templating.
 > (`deploy/helm/swarm-code-factory/tests/e2e/`) runs the **external** path against in-cluster
 > official `pgvector`/`redis` images for exactly this reason.
 
+## Install from the registry
+
+Each release publishes the chart as an OCI artifact and the images for
+`linux/amd64` and `linux/arm64` to GitHub Container Registry, so nothing needs to
+be built or cloned. The packaged chart pulls the release's images by digest:
+
+```bash
+helm install forge oci://ghcr.io/quintinbotes/charts/swarm-code-factory \
+  --version 0.2.0 -n forge --create-namespace -f values-production.yaml
+```
+
+The repository's `values-production.yaml` carries placeholder digests
+(`sha256:1111…`) under `api`, `worker`, `web` and `mcpGateway`. Delete those
+`image.digest` lines in your copy so the digests the release packaged apply, or
+copy them from the release's `build-manifest.json`.
+
+### Verify signatures
+
+The images and the chart are signed with keyless cosign by the release workflow:
+
+```bash
+cosign verify ghcr.io/quintinbotes/swarm-code-factory/api:0.2.0 \
+  --certificate-identity-regexp '^https://github.com/QuintinBotes/swarm-code-factory/\.github/workflows/release\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/quintinbotes/charts/swarm-code-factory:0.2.0 \
+  --certificate-identity-regexp '^https://github.com/QuintinBotes/swarm-code-factory/\.github/workflows/release\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/quintinbotes/swarm-code-factory/api:0.2.0 \
+  -R QuintinBotes/swarm-code-factory
+```
+
+### Mirror for an air-gapped cluster
+
+Every release attaches `images.txt`, one reference per line with its digest, for
+every image the chart (with its optional parts) and the compose stacks can pull.
+Copy them into your registry (for example with `crane copy`), download the chart
+with `helm pull oci://ghcr.io/quintinbotes/charts/swarm-code-factory --version 0.2.0`,
+and install the `.tgz` with `--set global.imageRegistry=registry.internal`. With
+that set, the chart pulls the first-party images as `registry.internal/api` (and
+`worker`, `web`, `mcp-gateway`) and the reranker and bundled subchart images as
+`registry.internal/<repository>`, so copy them to those paths. `image.registry`
+moves only the four first-party images. The Temporal dev server takes its own
+`temporal.dev.image.repository`; the `helm test` pod always pulls
+`curlimages/curl`.
+
 ## Production install (managed datastores)
 
 Provision managed Postgres (with `vector`), Redis and an S3 bucket, store every

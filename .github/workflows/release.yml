@@ -1,18 +1,19 @@
 name: release
 
-# Tag-triggered release pipeline (HARD-12). Cuts a version, re-runs the full
-# green gate, enforces the automated PRODUCTION readiness gate, builds + pins the
-# 4 images, generates a source-tree SBOM + aggregates HARD-07's per-image SBOMs,
-# produces SLSA build-provenance attestations, signs images and the SBOM with
-# cosign (keyless, GitHub OIDC — NO key material stored anywhere), and publishes
-# a GitHub Release whose notes are the new CHANGELOG section.
+# Tag-triggered release pipeline (HARD-12, #370). Re-runs the full green gate and
+# the automated PRODUCTION readiness gate, then publishes to GHCR:
+#   * the api, worker, web and mcp-gateway images and the sandbox images for
+#     linux/amd64 + linux/arm64, each digest with build provenance in the
+#     registry and a keyless cosign signature (GitHub OIDC, no key material);
+#   * the Helm chart as an OCI artifact (version = appVersion = the release,
+#     values pinned to the image digests), signed the same way;
+# and attaches the build manifest, per-image SBOMs, the signed source SBOM,
+# images.txt (every image an install can pull, by digest), the chart and the
+# wheels to a GitHub Release whose notes are the new CHANGELOG section.
 #
-# This CANNOT run in the no-network sandbox and needs NO user-supplied secrets:
-# it uses only GitHub-native OIDC + the built-in GITHUB_TOKEN.
-#
-# PyPI / container-registry PUBLISH is feature-flagged off by default (see §12 of
-# the slice doc); this workflow builds, signs, attests, and attaches artifacts to
-# a GitHub Release only.
+# Needs NO user-supplied secrets: only GitHub OIDC + the built-in GITHUB_TOKEN.
+# A manual run with `version` set (e.g. 0.2.0-rc.1) publishes that pre-release
+# version to GHCR without creating a GitHub Release. PyPI publish stays off.
 
 on:
   push:
@@ -23,13 +24,17 @@ on:
         description: "Create the GitHub Release as a draft"
         type: boolean
         default: true
+      version:
+        description: "Version to publish (e.g. 0.2.0-rc.1); empty = the cz version"
+        type: string
+        default: ""
 
 # Least privilege: only this tag-triggered workflow is granted write + OIDC.
 permissions:
   contents: write        # create the GitHub Release + upload assets
   id-token: write        # keyless cosign signing + provenance via GitHub OIDC
   attestations: write    # actions/attest-build-provenance
-  packages: write        # (reserved) registry push when publish is enabled
+  packages: write        # push images + chart to GHCR
 
 concurrency:
   group: release-${{ github.ref }}
@@ -38,11 +43,16 @@ concurrency:
 env:
   PYTHON_VERSION: "3.14"
   COSIGN_EXPERIMENTAL: "1"   # keyless OIDC signing (no private key material)
+  REGISTRY: ghcr.io/quintinbotes/swarm-code-factory
+  CHART_REGISTRY: ghcr.io/quintinbotes/charts
+  CHART: deploy/helm/swarm-code-factory
 
 jobs:
   release:
-    name: release (gate + build + sbom + provenance + sign + publish)
+    name: release (gate)
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -74,6 +84,12 @@ jobs:
 
       - name: Sync workspace (frozen)
         run: uv sync --all-packages --frozen
+
+      - name: Release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: echo "version=${INPUT_VERSION:-$(uv run cz version -p)}" >> "$GITHUB_OUTPUT"
 
       # --- Assert the pushed tag matches the single-source-of-truth version --- #
       - name: Assert tag == cz version
@@ -122,60 +138,220 @@ jobs:
       - name: Release readiness (production, blocking)
         run: uv run scf-release-readiness --bar production --check --out RELEASE_READINESS.md
 
-      # --- Build + digest-pin the 4 first-party images (HARD-07) --- #
+      - name: Keep the gate evidence for the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-evidence
+          path: |
+            release/sbom/forge-source.cdx.json
+            RELEASE_READINESS.md
+
+  # ------------------------------------------------------------------- #
+  # The four first-party images: linux/amd64 + linux/arm64, pushed to    #
+  # GHCR, each digest with registry-pushed build provenance and a        #
+  # keyless cosign signature. A failed push, attestation or signature    #
+  # fails the release.                                                   #
+  # ------------------------------------------------------------------- #
+  images:
+    name: images (${{ matrix.image }})
+    needs: release
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: [api, worker, web, mcp-gateway]
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up QEMU (arm64 emulation)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
-      - name: Build images + pin digests + per-image SBOMs
-        env:
-          DOCKER_BUILDKIT: "1"
-        run: |
-          make build-images
-          make pin-digests
-          make sbom
-
-      # --- SLSA build provenance for the images (keyless, GitHub OIDC) --- #
-      - name: Read image digests from the build manifest
-        id: digests
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          m = json.load(open("deploy/build-manifest.json"))
-          for ref, meta in m["images"].items():
-              if meta.get("kind") == "built" and ref.split("/")[-1].startswith("api"):
-                  print(f"api={meta['digest']}")
-                  break
-          PY
-      - name: Attest build provenance (api image)
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push (amd64 + arm64)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/${{ matrix.image }}.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ matrix.image }}:${{ env.VERSION }}
+      - name: Attest build provenance (pushed to the registry)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: swarm-code-factory/api
-          subject-digest: ${{ steps.digests.outputs.api }}
-          push-to-registry: false
-        continue-on-error: true
-
-      # --- Sign images + SBOM with cosign (keyless — NO stored key) --- #
+          subject-name: ${{ env.REGISTRY }}/${{ matrix.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: cosign sign images (keyless OIDC)
+      - name: cosign sign (keyless OIDC)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          cosign sign --yes "${REGISTRY}/${{ matrix.image }}@${DIGEST}"
+          mkdir -p digests && echo "$DIGEST" > "digests/${{ matrix.image }}"
+      - name: Hand the digest to the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.image }}
+          path: digests/${{ matrix.image }}
+
+  # The sandbox images the worker starts (FORGE_SANDBOX_IMAGE_*), base first.
+  sandbox-images:
+    name: images (sandbox)
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up QEMU (arm64 emulation)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Build, push and sign (amd64 + arm64, BuildKit provenance)
         run: |
           set -euo pipefail
-          # Sign each built image by its immutable digest from build-manifest.json.
-          python3 - <<'PY' > /tmp/digests.txt
-          import json
-          m = json.load(open("deploy/build-manifest.json"))
-          for ref, meta in m["images"].items():
-              if meta.get("kind") == "built":
-                  print(f'{ref}@{meta["digest"]}')
-          PY
-          while read -r ref; do
-            echo "signing $ref"
-            cosign sign --yes "$ref" || echo "::warning::cosign sign requires a registry-pushed digest"
-          done < /tmp/digests.txt
-      - name: cosign attest source SBOM
+          for img in base python node go; do
+            ref="${REGISTRY}/sandbox-${img}"
+            docker buildx build --platform linux/amd64,linux/arm64 --push \
+              --provenance=mode=max \
+              --build-arg "FORGE_SANDBOX_BASE=${REGISTRY}/sandbox-base:${VERSION}" \
+              --metadata-file "/tmp/sandbox-${img}.json" \
+              -t "${ref}:${VERSION}" -f "deploy/sandbox/${img}.Dockerfile" deploy/sandbox
+            digest="$(jq -r '."containerimage.digest"' "/tmp/sandbox-${img}.json")"
+            cosign sign --yes "${ref}@${digest}"
+          done
+
+  # ------------------------------------------------------------------- #
+  # Chart, image list, SBOMs, wheels and the GitHub Release.             #
+  # ------------------------------------------------------------------- #
+  publish:
+    name: publish (chart + images.txt + release)
+    needs: [release, images, sandbox-images]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # full history for the changelog
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+      - name: Set up Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.17.3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Install syft
         run: |
-          cosign attest --yes --predicate release/sbom/forge-source.cdx.json \
-            --type cyclonedx release/sbom/forge-source.cdx.json \
-            || echo "::warning::cosign attest of the source SBOM is best-effort here"
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh \
+            | sudo sh -s -- -b /usr/local/bin
+
+      - name: Fetch the image digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - name: Fetch the gate evidence (source SBOM + readiness report)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-evidence
+
+      - name: Record the multi-arch digests in the build manifest
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          registry, version = os.environ["REGISTRY"], os.environ["VERSION"]
+          path = pathlib.Path("deploy/build-manifest.json")
+          manifest = json.loads(path.read_text())
+          images = {k: v for k, v in manifest["images"].items() if v.get("kind") != "built"}
+          for svc in ("api", "worker", "web", "mcp-gateway"):
+              images[f"{registry}/{svc}:{version}"] = {
+                  "digest": pathlib.Path("digests", svc).read_text().strip(),
+                  "kind": "built",
+                  "sbom": f"deploy/sbom/{svc}.cdx.json",
+              }
+          manifest.update(forge_version=version, images=dict(sorted(images.items())))
+          path.write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+
+      - name: Per-image SBOMs (from the pushed images)
+        run: |
+          set -euo pipefail
+          for svc in api worker web mcp-gateway; do
+            syft "registry:${REGISTRY}/${svc}@$(cat "digests/${svc}")" \
+              -o "cyclonedx-json=deploy/sbom/${svc}.cdx.json" -q
+          done
+
+      - name: Package, push and sign the chart
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # The packaged values pull this release's images by digest.
+          python3 - <<'PY'
+          import os, pathlib, re
+          path = pathlib.Path(os.environ["CHART"], "values.yaml")
+          text = path.read_text()
+          for svc in ("api", "worker", "web", "mcp-gateway"):
+              digest = pathlib.Path("digests", svc).read_text().strip()
+              text, n = re.subn(
+                  rf'(repository: {svc}\n\s+tag: )"[^"]*"(\n\s+digest: )""',
+                  rf'\g<1>"{os.environ["VERSION"]}"\g<2>"{digest}"',
+                  text,
+              )
+              assert n == 1, f"values.yaml has no single {svc} image block"
+          path.write_text(text)
+          PY
+          helm repo add bitnami https://charts.bitnami.com/bitnami
+          helm dependency build "$CHART"
+          helm package "$CHART" --version "$VERSION" --app-version "$VERSION" -d dist-chart
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push "dist-chart/swarm-code-factory-${VERSION}.tgz" "oci://${CHART_REGISTRY}" 2>&1 | tee helm-push.txt
+          digest="$(awk '/^Digest:/ {print $2}' helm-push.txt)"
+          cosign sign --yes "${CHART_REGISTRY}/swarm-code-factory@${digest}"
+
+      - name: images.txt (every image an install can pull, by digest)
+        run: |
+          uv run --no-project --with pyyaml python deploy/scripts/images_txt.py \
+            --version "$VERSION" --resolve > images.txt
+          cat images.txt
+
+      - name: Sign the source SBOM (keyless, Sigstore bundle)
+        run: |
+          cosign sign-blob --yes \
+            --bundle release/sbom/forge-source.cdx.json.sigstore.json \
+            release/sbom/forge-source.cdx.json
 
       # --- Wheels + checksums --- #
       - name: Build wheels + sha256sums
@@ -185,7 +361,7 @@ jobs:
 
       # --- Extract this version's CHANGELOG section for the release notes --- #
       - name: Extract changelog section
-        run: uv run cz changelog --dry-run "$(uv run cz version -p)" > RELEASE_NOTES.md || \
+        run: uv run cz changelog --dry-run "$VERSION" > RELEASE_NOTES.md || \
              cp CHANGELOG.md RELEASE_NOTES.md
 
       # --- Publish the GitHub Release (gh CLI, GITHUB_TOKEN) --- #
@@ -208,7 +384,10 @@ jobs:
             --notes-file RELEASE_NOTES.md \
             $DRAFT_FLAG \
             release/sbom/forge-source.cdx.json \
+            release/sbom/forge-source.cdx.json.sigstore.json \
             deploy/sbom/*.cdx.json \
             deploy/build-manifest.json \
             RELEASE_READINESS.md \
+            images.txt \
+            "dist-chart/swarm-code-factory-${VERSION}.tgz" \
             dist/*
