@@ -181,6 +181,49 @@ webhooks and repository sync still reads the API container's variables.
 A worker upgraded before a workspace has stored its credentials refuses the
 environment's App, and that workspace's deliveries fail without a retry.
 
+## Alert webhook secrets per workspace
+
+An alert delivered to `POST /integrations/alerts/{provider}/webhook` (PagerDuty,
+Datadog, Sentry, Grafana) names its workspace in the `workspace_id` query. The
+provider's signature covers only the body, so the API verifies each delivery
+with the **named workspace's own secret** for that provider, stored encrypted in
+its vault. A delivery signed with another workspace's secret, or replayed with
+another `workspace_id`, is refused with 401 and creates nothing. A workspace
+with no secret refuses every delivery the same way.
+
+**Set it** (a workspace administrator; the route needs the `manage_keys`
+permission). Use a random value of at least 16 characters, and give the
+provider the same value as that webhook's signing secret:
+
+```bash
+curl -X PUT "$SCF_API/integrations/alerts/datadog/webhook-secret" \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  --data "{\"secret\": \"$(openssl rand -hex 32)\"}"
+```
+
+The answer is `204` with no body: the secret is never returned. Setting it again
+replaces it; `DELETE` on the same path clears it. `GET /auth/secrets` lists the
+entry as `alert-webhook-<provider>`, without its value.
+
+**The environment variables are a development fallback only.**
+`FORGE_PAGERDUTY_WEBHOOK_SECRET`, `FORGE_DATADOG_WEBHOOK_SECRET`,
+`FORGE_SENTRY_WEBHOOK_SECRET` and `FORGE_GRAFANA_WEBHOOK_SECRET` on the API are
+used only when the API runs as development (`FORGE_ENVIRONMENT=development`, or
+unset) and the named workspace stored no secret of its own. In any other
+environment they are ignored.
+
+**Upgrade in this order:**
+
+1. Upgrade the API. From now on, outside development, a workspace without a
+   stored secret refuses its deliveries until step 2.
+2. For each workspace that receives alerts, `PUT` the deployment-wide secret
+   it uses today. Its deliveries are accepted again.
+3. Give each workspace a secret of its own: set a new signing secret at the
+   provider for that workspace's webhook, and `PUT` the same value straight
+   after. Until each workspace has a different secret, one workspace's
+   deliveries can still be replayed to another that shares the secret.
+4. Remove the `FORGE_*_WEBHOOK_SECRET` variables from the API.
+
 ## Credential rotation
 
 Rotate on a schedule and immediately after any suspected exposure or staff
@@ -194,6 +237,7 @@ departure.
 | `SECRET_KEY` | Rotate, then re-encrypt the BYOK vault with the new key; recreate `api`/`worker`. |
 | Provider / BYOK keys | Replace in the per-workspace vault through the UI/API; old key stops being used immediately. |
 | GitHub App key (agent runs) | Generate a new key at GitHub, `PUT /integration/github/app-credentials` for each workspace that uses the App, then revoke the old key at GitHub. |
+| Alert webhook secret (PagerDuty, Datadog, Sentry, Grafana) | Set a new signing secret at the provider and `PUT /integrations/alerts/{provider}/webhook-secret` with the same value for that workspace. |
 | GitHub App (API webhooks and sync) / Slack secrets | Rotate at the provider, update `.env`, recreate dependent services. |
 
 After any rotation, recreate the affected services so they pick up the new
@@ -291,7 +335,11 @@ visitor enters a work email; the app asks the API which identity provider owns
 that address (`POST /auth/saml/discover`) and sends the browser to its login
 address. When sign-in completes, the API sets the HTTP-only `forge_session`
 cookie, which page scripts cannot read, and every request and WebSocket carries
-it by itself. Any `401` returns the visitor to the sign-in screen, and after
+it by itself. A sign-in through OIDC that fails sends the browser
+back to the sign-in screen with one of a fixed set of codes (`expired`,
+`idp_error`, `invalid_response`, `not_allowed`, `unavailable`), never the
+identity provider's own text; a client that sends `Accept: application/json`
+gets the `400` JSON error instead. Any `401` returns the visitor to the sign-in screen, and after
 signing in they land on the page they asked for. Until an identity provider is
 set up, the first administrator signs in with
 [a sign-in link from the CLI](#first-administrator-a-sign-in-link-from-the-cli).
@@ -689,6 +737,7 @@ Kubernetes pod is still open (FR-013).
 | `GET /agent/runs/{run_id}/record/inputs` | The run's stored objective. |
 | `POST /agent/runs/{run_id}/record/events` | Appends one event (`type`, `summary`, `payload`). SCF numbers it, redacts and truncates its text as the worker does, and sets its provenance (`enforcement`, `observed_by`, `enforceable`); the caller's claims are ignored. A type outside the event vocabulary gets `422`. A retry with the same `Idempotency-Key` stores one event. |
 | `POST /agent/runs/{run_id}/record/handoff` | Records the run's result for close-out, once: a second attempt gets `409` and the first is kept. |
+| `POST /agent/runs/{run_id}/record/usage` | Records one model call (`request_id`, `provider`, `model`, `kind`, `prompt_tokens`, `completion_tokens`) in the cost ledger, priced. SCF sets the workspace, run, task, project and time; the caller's claims are ignored. A retry with the same `request_id` stores one row; a ledger failure gets `503`. |
 
 - **Its own run, nothing else.** These routes accept only the live run token of
   the run in the path, read from `Authorization: Bearer`. Every other

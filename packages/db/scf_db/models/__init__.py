@@ -97,6 +97,7 @@ from scf_db.models.incidents import (
     PostmortemActionItem,
     RemediationPlan,
 )
+from scf_db.models.integration_queue import IntegrationQueueEntry
 from scf_db.models.knowledge import (
     CHUNK_TYPE_WEIGHTS,
     EMBEDDING_DIM,
@@ -133,7 +134,13 @@ from scf_db.models.planning import (
     TaskDependency,
 )
 from scf_db.models.platform_api_key import PlatformAPIKey
-from scf_db.models.pm import PMConnection, PMTaskLink, PMWebhookDelivery
+from scf_db.models.pm import (
+    PMConnection,
+    PMDispatchPause,
+    PMDispatchQueueEntry,
+    PMTaskLink,
+    PMWebhookDelivery,
+)
 from scf_db.models.pm_depth import (
     EstimationScale,
     SprintMemberCapacity,
@@ -272,6 +279,7 @@ __all__ = [
     "IncidentEvent",
     "IncidentSeverity",
     "IncidentState",
+    "IntegrationQueueEntry",
     "KnowledgeSource",
     "KnowledgeSourceKind",
     "KnowledgeSyncRun",
@@ -297,6 +305,8 @@ __all__ = [
     "PMConnection",
     "PMConnectionStatus",
     "PMDeliveryStatus",
+    "PMDispatchPause",
+    "PMDispatchQueueEntry",
     "PMProvider",
     "PMSyncDirection",
     "PMSyncState",

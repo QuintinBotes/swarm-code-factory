@@ -168,6 +168,32 @@ def test_the_committed_schema_describes_risk_rules() -> None:
         "fallback",
         "derive",
         "classes",
+        "automatic_threshold",
     }
     assert set(defs["RiskClass"]["enum"]) == {"minimal", "low", "high", "critical"}
     assert set(defs["RiskRule"]["properties"]) == {"id", "paths", "class"}
+
+
+# --------------------------------------------------------------------------- #
+# #195 — the automatic integration threshold                                    #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_automatic_threshold_defaults_to_low(tmp_path: Path) -> None:
+    rules = load_policy(_write(tmp_path, RISK_BLOCK)).risk_rules
+    assert rules is not None
+    assert rules.automatic_threshold is RiskClass.LOW
+
+
+def test_a_threshold_of_minimal_loads(tmp_path: Path) -> None:
+    policy = load_policy(_write(tmp_path, RISK_BLOCK + "  automatic_threshold: minimal\n"))
+    assert policy.risk_rules is not None
+    assert policy.risk_rules.automatic_threshold is RiskClass.MINIMAL
+
+
+@pytest.mark.parametrize("threshold", ["high", "critical"])
+def test_a_threshold_above_low_is_rejected_when_the_policy_loads(
+    tmp_path: Path, threshold: str
+) -> None:
+    with pytest.raises(pydantic.ValidationError, match="automatic_threshold"):
+        load_policy(_write(tmp_path, RISK_BLOCK + f"  automatic_threshold: {threshold}\n"))

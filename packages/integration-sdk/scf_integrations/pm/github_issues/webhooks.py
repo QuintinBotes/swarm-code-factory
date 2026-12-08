@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from scf_contracts.pm import PMProvider, WebhookEvent
+from scf_contracts.pm import PMProvider, TriggerHint, WebhookEvent
 from scf_integrations.pm.errors import ProviderError
 from scf_integrations.pm.sync_engine import extract_run_marker
 from scf_integrations.webhooks import verify_github_signature
@@ -49,7 +49,17 @@ def parse_github_issues(body: bytes, headers: dict[str, str], *, repo: str) -> W
         and not isinstance(number, bool)
         and number > 0
     )
-    sender_login = sender.get("login")
+    sender_login = sender.get("login") if isinstance(sender.get("login"), str) else None
+    label_name = label.get("name")
+    trigger = (
+        TriggerHint(
+            labels_added=[label_name],
+            sender_id=sender_login,
+            external_id=str(number) if actionable else None,
+        ).model_dump()
+        if kind == "issues" and action == "labeled" and isinstance(label_name, str)
+        else None
+    )
     return WebhookEvent(
         provider=PMProvider.github_issues,
         delivery_id=lowered.get("x-github-delivery") or hashlib.sha256(body).hexdigest(),
@@ -65,9 +75,13 @@ def parse_github_issues(body: bytes, headers: dict[str, str], *, repo: str) -> W
             # Spec M M3 dispatch hints: who labelled, on which repository, and
             # whether the "issue" is really a pull request. The objective is
             # never built from these — state is re-fetched through the adapter.
-            "sender_login": sender_login if isinstance(sender_login, str) else None,
+            "sender_login": sender_login,
+            # A GitHub App acts as a ``Bot`` account: triage skips what it opened (#398).
+            "sender_type": sender.get("type") if isinstance(sender.get("type"), str) else None,
             "repository_full_name": repository_name if isinstance(repository_name, str) else None,
             "is_pull_request": "pull_request" in issue,
+            # #378: the provider-neutral trigger dispatch reads.
+            "trigger": trigger,
             # Spec M M2: SCF's own run-state comments carry a hidden marker;
             # only the marker's run id is surfaced, never the comment text.
             "forge_run_marker": extract_run_marker(comment.get("body"))

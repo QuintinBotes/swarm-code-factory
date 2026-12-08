@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 
 from scf_contracts import AgentRunResult, RunEventDraft, Step, events_for_step
+from scf_obs.cost.models import ModelUsage
 
 __all__ = ["ATTEMPTS", "ApiRunRecord", "RunRecordError"]
 
@@ -125,6 +126,29 @@ class ApiRunRecord:
         if response.status_code == 204 or (in_doubt and response.status_code == 409):
             return True
         raise RunRecordError(f"POST /handoff was refused: HTTP {response.status_code}")
+
+    def record_usage(self, usage: ModelUsage) -> bool:
+        """One model call (#472); ``False`` (logged, never raised): metering never fails the run.
+
+        A retry carries the same ``request_id``, so the API stores the call once.
+        """
+        body = usage.model_dump(
+            mode="json",
+            include={
+                "request_id",
+                "provider",
+                "model",
+                "kind",
+                "prompt_tokens",
+                "completion_tokens",
+            },
+        )
+        try:
+            self._expect(204, "POST", "/usage", json=body)
+        except RunRecordError as exc:
+            logger.warning("could not record a model call of run %s: %s", self._run_id, exc)
+            return False
+        return True
 
 
 def _seconds(value: str | None, default: float) -> float:

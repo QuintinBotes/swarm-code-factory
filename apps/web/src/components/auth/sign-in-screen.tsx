@@ -14,16 +14,35 @@ export interface SignInScreenProps {
   navigate?: (url: string) => void;
 }
 
-/** The path to come back to after sign-in: where the visitor was going. */
+/** The path to come back to after sign-in: where the visitor was going, less any old callback error. */
 function currentPath(): string {
-  return `${window.location.pathname}${window.location.search}`;
+  const params = new URLSearchParams(window.location.search);
+  params.delete("error");
+  const query = params.toString();
+  return `${window.location.pathname}${query ? `?${query}` : ""}`;
 }
 
-/** The `error` the sign-in callback left on the address, if any. */
+/**
+ * What each `?error=` code the API's sign-in callback sends back means. The API
+ * sends only these codes, never the identity provider's own text.
+ */
+export const CALLBACK_ERROR_MESSAGES: Record<string, string> = {
+  expired: "That sign-in expired or was already used. Start again.",
+  idp_error: "Your identity provider did not complete the sign-in. Try again, or ask your administrator.",
+  invalid_response:
+    "The identity provider's answer could not be verified. Try again, or ask your administrator.",
+  not_allowed: "Your account is not allowed into this workspace. Ask your administrator to add you.",
+  unavailable: "Sign-in through your identity provider is not available right now. Ask your administrator.",
+};
+
+/** The message for the `error` the sign-in callback left on the address, if any. */
 function callbackError(): string | null {
-  return typeof window === "undefined"
-    ? null
-    : new URLSearchParams(window.location.search).get("error");
+  if (typeof window === "undefined") return null;
+  const code = new URLSearchParams(window.location.search).get("error");
+  if (code === null) return null;
+  return Object.hasOwn(CALLBACK_ERROR_MESSAGES, code)
+    ? CALLBACK_ERROR_MESSAGES[code]!
+    : "Sign-in did not complete. Try again, or ask your administrator.";
 }
 
 /**
@@ -41,9 +60,7 @@ export function SignInScreen({
   const [email, setEmail] = useState("");
   const [checking, setChecking] = useState(false);
   const [noProvider, setNoProvider] = useState(false);
-  const [error, setError] = useState<string | null>(() =>
-    callbackError() ? "Sign-in did not complete. Try again, or ask your administrator." : null,
-  );
+  const [error, setError] = useState<string | null>(callbackError);
   const fieldId = useId();
 
   async function submit(event: FormEvent) {

@@ -16,8 +16,11 @@ from scf_obs.cost.models import (
     ModelPrice,
     ModelUsage,
 )
+from scf_obs.cost.per_change import ChangeCost, ChangeCostReport
 
 __all__ = [
+    "ChangeCost",
+    "ChangeCostReport",
     "CostBucket",
     "CostRecord",
     "CostSummary",

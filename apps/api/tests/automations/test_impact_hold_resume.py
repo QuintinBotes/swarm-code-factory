@@ -61,6 +61,7 @@ from scf_board.automation import (
     ActionSpec,
     EntitySnapshot,
     ExternalActionExecutor,
+    MergeCheck,
     TriggerDeployAction,
     WebhookPostAction,
 )
@@ -106,8 +107,11 @@ class Ports:
         self.calls.append(("deploy", (environment, ref)))
         return "deploy-1"
 
-    def merge(self, *, ref: str, method: str, ctx: ActionContext) -> str:
-        self.calls.append(("merge", (ref, method)))
+    def check(self, *, ref: str, ctx: ActionContext) -> MergeCheck:
+        return MergeCheck(change={"ref": ref})  # eligible, no standing authorisation (#195)
+
+    def merge(self, *, check: MergeCheck, method: str, ctx: ActionContext) -> str:
+        self.calls.append(("merge", (check.change["ref"], method)))
         return "merge-1"
 
 
