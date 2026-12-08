@@ -69,8 +69,12 @@ def test_an_explicit_worktree_tier_is_the_workspace_tier(repo: Path) -> None:
     assert _tier(repo, SandboxSettings(kind=SandboxKind.WORKTREE)) is SandboxKind.WORKTREE
 
 
-def test_the_default_tier_is_container(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_default_tier_is_container(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("FORGE_SANDBOX_KIND", raising=False)
+    # the container tier mounts the checkout from the worktree volume (#237)
+    monkeypatch.setenv("FORGE_SANDBOX_WORKTREE_ROOT", str(tmp_path))
     built: list[SandboxKind] = []
 
     def provider(settings: SandboxSettings) -> LocalSandboxProvider:

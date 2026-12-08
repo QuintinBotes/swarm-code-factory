@@ -88,7 +88,7 @@ from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
-from scf_worker.run_workspace import prepared_workspace, run_declared_checks
+from scf_worker.run_workspace import ToolchainMissing, prepared_workspace, run_declared_checks
 
 if TYPE_CHECKING:
     from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -108,6 +108,10 @@ __all__ = [
 ]
 
 logger = logging.getLogger("forge.agent_runner")
+
+#: Tries at the outcome write, with a linear backoff between them (#514).
+OUTCOME_WRITE_ATTEMPTS = 3
+OUTCOME_RETRY_DELAY_S = 1.0
 
 #: The most characters of an exception message a run's error keeps (#529).
 _ERROR_TEXT_CAP = 500
@@ -922,7 +926,7 @@ def failure_result(
             error="soft_time_limit_exceeded",
         )
     error = (
-        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else _error_text(exc)
+        exc.reason if isinstance(exc, ModelCreditExhausted | ToolchainMissing) else _error_text(exc)
     )
     return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
 
@@ -1023,36 +1027,54 @@ def _record_run_outcome(
     """Write a run's terminal state onto the ``agent_run`` row the API created.
 
     Scoped to the row's own workspace, so a forged id from another tenant is a no-op.
-    A failure is logged, not raised: the result is still returned to the broker.
+    The write is retried (#514); a final failure is logged, not raised: the result is
+    still returned to the broker, and the stale-run sweeper fails the run later.
     """
-    try:
-        factory = session_factory or create_session_factory()
-        with factory() as session:
-            row = session.get(AgentRun, run_id, with_for_update=True)
-            if row is None or row.workspace_id != workspace_id:
+    for attempt in range(1, OUTCOME_WRITE_ATTEMPTS + 1):
+        try:
+            _write_run_outcome(run_id, workspace_id, result, session_factory)
+            return
+        except Exception:
+            if attempt == OUTCOME_WRITE_ATTEMPTS:
+                logger.exception(
+                    "failed to record the outcome of agent run %s after %d attempts",
+                    run_id,
+                    attempt,
+                )
                 return
-            if row.context_refs:
-                # The bundle's refs travel with the recorded outcome (spec J §2.5).
-                result.artifacts["context_refs"] = list(row.context_refs)
-            row.status = DbRunStatus(result.status.value)
-            row.steps = [step.model_dump(mode="json") for step in result.steps]
-            # Preserve the write-back and executor claims: replacing output wholesale
-            # would erase their at-most-once guards on a redelivery.
-            previous = row.output or {}
-            row.output = result.model_dump(mode="json") | {
-                key: previous[key]
-                for key in ("tracker_writeback", EXECUTOR_KEY)
-                if previous.get(key)
-            }
-            row.confidence = result.confidence
-            # The tier the run's commands ran in (#184); an unknown value never fails the record.
-            sandbox_kind = result.artifacts.get("sandbox_kind")
-            if isinstance(sandbox_kind, str) and sandbox_kind in DbSandboxKind.__members__.values():
-                row.sandbox_kind = DbSandboxKind(sandbox_kind)
-            row.completed_at = datetime.now(UTC)
-            session.commit()
-    except Exception:
-        logger.exception("failed to record the outcome of agent run %s", run_id)
+            logger.warning("retrying the outcome write of agent run %s", run_id, exc_info=True)
+            time.sleep(OUTCOME_RETRY_DELAY_S * attempt)
+
+
+def _write_run_outcome(
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    result: AgentRunResult,
+    session_factory: Callable[[], Session] | None,
+) -> None:
+    factory = session_factory or create_session_factory()
+    with factory() as session:
+        row = session.get(AgentRun, run_id, with_for_update=True)
+        if row is None or row.workspace_id != workspace_id:
+            return
+        if row.context_refs:
+            # The bundle's refs travel with the recorded outcome (spec J §2.5).
+            result.artifacts["context_refs"] = list(row.context_refs)
+        row.status = DbRunStatus(result.status.value)
+        row.steps = [step.model_dump(mode="json") for step in result.steps]
+        # Preserve the write-back and executor claims: replacing output wholesale
+        # would erase their at-most-once guards on a redelivery.
+        previous = row.output or {}
+        row.output = result.model_dump(mode="json") | {
+            key: previous[key] for key in ("tracker_writeback", EXECUTOR_KEY) if previous.get(key)
+        }
+        row.confidence = result.confidence
+        # The tier the run's commands ran in (#184); an unknown value never fails the record.
+        sandbox_kind = result.artifacts.get("sandbox_kind")
+        if isinstance(sandbox_kind, str) and sandbox_kind in DbSandboxKind.__members__.values():
+            row.sandbox_kind = DbSandboxKind(sandbox_kind)
+        row.completed_at = datetime.now(UTC)
+        session.commit()
 
 
 def _maybe_tracker_writeback(

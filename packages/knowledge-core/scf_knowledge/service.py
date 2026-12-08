@@ -47,6 +47,10 @@ DEFAULT_CANDIDATE_K: int = 50
 #: How many fused candidates are sent to the (more expensive) reranker.
 DEFAULT_RERANK_CANDIDATES: int = 50
 
+#: Most passages one file contributes to a search's results (#525): one large
+#: file must not fill every top slot.
+MAX_RESULTS_PER_FILE: int = 2
+
 #: Default per-call reranker latency budget (ms) — matches
 #: :data:`scf_knowledge.reranker.DEFAULT_RERANK_TIMEOUT_MS`.
 DEFAULT_RERANK_BUDGET_MS: int = 800
@@ -201,5 +205,14 @@ class KnowledgeService:
             # "fused" ablation (corpus_eval) fuses [semantic, keyword].
             rankings.insert(0, self._retriever.semantic(query, scope, self._candidate_k))
         fused = self._retriever.fuse(rankings)
-        candidates = fused[: self._rerank_candidates]
+        per_file: dict[object, int] = {}
+        diverse = []
+        for item in fused:
+            # A chunk without a path is its own "file".
+            chunk = item.chunk
+            key = (chunk.source_id, chunk.path) if chunk and chunk.path else item.chunk_id
+            per_file[key] = per_file.get(key, 0) + 1
+            if per_file[key] <= MAX_RESULTS_PER_FILE:
+                diverse.append(item)
+        candidates = diverse[: self._rerank_candidates]
         return self._retriever.rerank(query, candidates, k)

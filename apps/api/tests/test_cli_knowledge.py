@@ -76,7 +76,7 @@ def test_knowledge_rebuild_bm25_stats_cli(
         totals = session.scalar(select(RetrievalWorkspaceStat))
         assert totals is not None
         assert totals.chunk_count == 2
-        assert totals.total_tokens == 6
+        assert totals.total_tokens == 10  # six words + each path's two segments
         retry_df = session.scalar(
             select(RetrievalTermStat.df).where(RetrievalTermStat.term == "retry")
         )

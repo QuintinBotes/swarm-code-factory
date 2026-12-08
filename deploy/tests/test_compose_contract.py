@@ -119,6 +119,24 @@ def test_worktree_volume_declared_and_mounted() -> None:
     assert any("forge_repos" in m for m in _volume_mounts(_service("worker")))
 
 
+def test_worktree_volume_has_the_name_the_workers_pass_to_the_daemon() -> None:
+    """A sandbox mounts the volume by name; Compose would otherwise prefix the project."""
+    name = _compose()["volumes"]["forge_repos"]["name"]
+    for service in ("worker", "temporal-worker"):
+        assert _service(service)["environment"]["FORGE_SANDBOX_WORKTREE_VOLUME"] == name, service
+
+
+def test_run_checkouts_and_mirrors_live_on_the_worktree_volume() -> None:
+    """#237: a container sandbox can mount a run's checkout only from that volume."""
+    for name in ("worker", "temporal-worker"):
+        service = _service(name)
+        [mount] = [v for v in service["volumes"] if v.startswith("forge_repos:")]
+        target = mount.split(":")[1]
+        env = service["environment"]
+        assert env["FORGE_SANDBOX_WORKTREE_ROOT"] == target
+        assert env["FORGE_REPO_MIRRORS_DIR"].startswith(f"{target}/")
+
+
 def test_preflight_engine_version_gate() -> None:
     """AC17 — preflight.sh enforces Docker Engine >= 26.1."""
     text = PREFLIGHT.read_text(encoding="utf-8")
