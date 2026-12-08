@@ -6,8 +6,8 @@ The inbox's items are read from the existing tables; only this mark is stored.
 Idempotent like 0054: the baseline is metadata-driven, so on a fresh chain the
 table already exists and ``upgrade`` changes nothing.
 
-Revision ID: 0059_inbox_item_state
-Revises: 0058_pm_provider_boards
+Revision ID: 0068_inbox_item_state
+Revises: 0067_integration_queue_native
 Create Date: 2026-12-03
 """
 
@@ -22,8 +22,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0059_inbox_item_state"
-down_revision: str | None = "0058_pm_provider_boards"
+revision: str = "0068_inbox_item_state"
+down_revision: str | None = "0067_integration_queue_native"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
