@@ -37,6 +37,7 @@ import hashlib
 import logging
 import os
 import re
+import stat
 import subprocess
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -268,6 +269,11 @@ def _decode(data: bytes) -> tuple[str | None, str | None]:
     return text.replace("\r\n", "\n").replace("\r", "\n"), None
 
 
+def _open_no_follow(path: str, flags: int) -> int:
+    """``os.open`` that fails on a link, even one swapped in after the ``lstat``."""
+    return os.open(path, flags | os.O_NOFOLLOW)
+
+
 def iter_source_files(
     root: str | Path,
     *,
@@ -279,13 +285,13 @@ def iter_source_files(
 ) -> Iterator[tuple[str, str]]:
     """Yield ``(relative_posix_path, text)`` for each indexable file.
 
-    Directories in ``exclude_dirs``, files with an excluded suffix or a name
-    matching :data:`DEFAULT_EXCLUDE_GLOBS`, and in a git checkout's top every
-    file ``.gitignore`` ignores are left out. With ``rules``, only files
-    matching ``rules.index_paths`` (when given) and none of
-    ``rules.exclude_paths`` are kept. Files over ``max_bytes`` (``too_large``), binary files
-    (``not_text``), text in another encoding (``encoding``) and text holding
-    a NUL (``nul``) are skipped and, given ``skipped``, recorded there by
+    Directories in ``exclude_dirs``, files with an excluded suffix or a name matching
+    :data:`DEFAULT_EXCLUDE_GLOBS`, and in a git checkout's top every file ``.gitignore``
+    ignores are left out. With ``rules``, only files matching ``rules.index_paths`` (when
+    given) and none of ``rules.exclude_paths`` are kept. Links (to files or directories) and
+    special files are skipped, so nothing outside ``root`` is read. Files over ``max_bytes``
+    (``too_large``), binary files (``not_text``), text in another encoding (``encoding``)
+    and text holding a NUL (``nul``) are skipped and, given ``skipped``, recorded there by
     reason. Output is deterministic (sorted) so repeated syncs are stable.
     """
     root_path = Path(root)
@@ -311,8 +317,16 @@ def iter_source_files(
             ):
                 continue
             try:
-                too_large = abs_path.stat().st_size > max_bytes
-                text, reason = (None, "too_large") if too_large else _decode(abs_path.read_bytes())
+                info = abs_path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                text: str | None
+                reason: str | None
+                if info.st_size > max_bytes:
+                    text, reason = None, "too_large"
+                else:
+                    with open(abs_path, "rb", opener=_open_no_follow) as fh:
+                        text, reason = _decode(fh.read())
             except OSError:
                 continue
             if text is not None:
