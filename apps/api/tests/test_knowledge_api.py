@@ -279,8 +279,10 @@ def test_sync_refuses_a_root_outside_the_workspace_sync_directory(
 ) -> None:
     other = sync_dir.parent / "00000000-0000-0000-0000-0000000000b2"
     other.mkdir()
+    sibling = sync_dir.parent / f"{sync_dir.name}0"  # shares the workspace dir's prefix
+    sibling.mkdir()
     (sync_dir / "escape").symlink_to(other, target_is_directory=True)
-    for root in ("/etc", "..", f"../{other.name}", str(other), "escape"):
+    for root in ("/etc", "..", f"../{other.name}", str(other), "escape", str(sibling)):
         resp = client.post(
             "/knowledge/sync",
             json={"source_id": str(source_id), "mode": mode, "root": root, "base_ref": "HEAD"},
