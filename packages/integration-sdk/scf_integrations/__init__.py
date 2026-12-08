@@ -12,7 +12,7 @@ tests) and make no live external calls. Public surface:
 from __future__ import annotations
 
 from .audit import AuditSink, GitHubAuditEvent
-from .errors import GitHubError, IntegrationError, SlackError
+from .errors import GitHubError, GitHubRefusedError, IntegrationError, SlackError
 from .github import GitHubClient, RetryPolicy, Review, ReviewComment
 from .github_auth import (
     InstallationTokenProvider,
@@ -39,6 +39,7 @@ __all__ = [
     "GitHubAuditEvent",
     "GitHubClient",
     "GitHubError",
+    "GitHubRefusedError",
     "InstallationTokenProvider",
     "IntegrationError",
     "RetryPolicy",
