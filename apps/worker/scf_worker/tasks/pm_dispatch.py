@@ -2,8 +2,8 @@
 
 Two halves, both driven from data SCF already persists:
 
-* :func:`maybe_dispatch` — given one verified, deduped GitHub Issues webhook
-  delivery plus the adapter's parsed hint subset (label / sender / repository),
+* :func:`maybe_dispatch` — given one verified, deduped tracker webhook
+  delivery plus the adapter's parsed hint subset (labels added / sender),
   decide *fail-closed* (ADR-0007) whether a label event may start an agent
   run, and if so create + enqueue it through the same code path as
   ``POST /agent/runs`` (:func:`scf_api.services.agent_dispatch.create_and_enqueue_run`).
@@ -29,8 +29,9 @@ Two halves, both driven from data SCF already persists:
   recorded on the run row, never raised into the run's outcome. A governed run
   writes back from its workflow states instead (:func:`post_workflow_writeback`).
 
-Triggers beyond ``issues.labeled`` (status transitions, Linear/Jira) are out
-of scope for M3 — see spec M §4 "Next".
+A label added on a Jira, Linear or GitLab issue triggers the same way (#378):
+each parser hands over a typed :class:`~scf_contracts.pm.TriggerHint`. Status
+transition, assignment and mention triggers are out of scope.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ from sqlalchemy.exc import IntegrityError
 
 from scf_agent.providers.base import ModelCreditExhausted
 from scf_api.observability.audit import AuditCategory, AuditLog
-from scf_api.schemas.pm import PMDispatchConfig
+from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig
 from scf_api.services.agent_dispatch import (
     AgentEnqueueFailed,
     RepoNotConnected,
@@ -62,8 +63,8 @@ from scf_api.services.agent_dispatch import (
 )
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus, WorkflowRun
-from scf_contracts.pm import ExternalTask, StatusCategory
-from scf_contracts.run_context import PULL_REQUEST_KEY
+from scf_contracts.pm import ExternalTask, StatusCategory, TriggerHint
+from scf_contracts.run_context import PULL_REQUEST_KEY, PULL_REQUESTS_KEY
 from scf_db.models import AgentRun
 from scf_db.models.enums import PMConnectionStatus, PMProvider, PMSyncDirection
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -78,7 +79,8 @@ from scf_db.models.pm import (
 from scf_db.models.runs import WorkflowRun as DbWorkflowRun
 from scf_integrations.github import GitHubClient
 from scf_integrations.pm import PMError
-from scf_integrations.pm.sync_engine import run_comment_marker
+from scf_integrations.pm.errors import NoTransition
+from scf_integrations.pm.sync_engine import render_run_comment
 from scf_worker.celery_app import celery_app
 from scf_worker.reliability import ScfTask as ScfReliableTask
 from scf_worker.run_record import EXECUTOR_KEY
@@ -92,6 +94,8 @@ logger = logging.getLogger(__name__)
 #: when this module is imported — which ``scf_worker.tasks.pm_sync`` (in the
 #: Celery ``include`` list) does — mirroring ``register_pm_sync_tasks``.
 PM_DISPATCH_TASK = "forge.pm.dispatch_issue"
+#: Duplicate and already-fixed checks on a newly opened issue (#398, ``tasks.triage``).
+TRIAGE_TASK = "forge.pm.triage_issue"
 #: Starts a workspace's queued issues once a person resumes dispatch (#393).
 PM_RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
 
@@ -113,6 +117,28 @@ def _default_run_enqueue(objective: AgentObjective) -> None:  # pragma: no cover
     from scf_api.routers.agent import enqueue_agent_run
 
     enqueue_agent_run(objective)
+
+
+def _trigger_hint(provider: PMProvider, payload: dict | None) -> TriggerHint | None:
+    """The parser's typed label-added hint, else ``None``.
+
+    A GitHub Issues delivery queued before the hint existed carries only the
+    older ``label`` / ``sender_login`` keys; it is read from those.
+    """
+    if not payload:
+        return None
+    raw = payload.get("trigger")
+    if (
+        raw is None
+        and provider == PMProvider.GITHUB_ISSUES
+        and payload.get("event") == "issues"
+        and payload.get("action") == "labeled"
+    ):
+        raw = {"labels_added": [payload.get("label")], "sender_id": payload.get("sender_login")}
+    try:
+        return TriggerHint.model_validate(raw) if raw is not None else None
+    except ValidationError:
+        return None
 
 
 def _parse_dispatch_config(connection: PMConnection) -> PMDispatchConfig | None:
@@ -228,13 +254,14 @@ def maybe_dispatch(
     """Evaluate one delivery as a dispatch trigger; create the run if allowed.
 
     Fail-closed: anything but an enabled, fully-configured, allow-listed
-    ``issues.labeled`` event on the connection's own repository is a skip with
+    label-added update (on the connection's own repository, for GitHub Issues) is a skip with
     a reason. Adapter fetch failures propagate (the caller's retry/terminal
     semantics apply); every other refusal is data, not an exception.
     """
-    if connection.provider != PMProvider.GITHUB_ISSUES:
+    if connection.provider not in LABEL_TRIGGER_PROVIDERS:
         return DispatchOutcome("not_applicable")
-    if not payload or payload.get("event") != "issues" or payload.get("action") != "labeled":
+    hint = _trigger_hint(connection.provider, payload)
+    if hint is None:
         return DispatchOutcome("not_applicable")
 
     def skipped(reason: str) -> DispatchOutcome:
@@ -254,22 +281,25 @@ def maybe_dispatch(
         return skipped("invalid_dispatch_config")
     if not config.enabled:
         return skipped("dispatch_disabled")
-    if payload.get("is_pull_request"):
-        return skipped("pull_request")
-    payload_repo = payload.get("repository_full_name")
-    if (
-        not isinstance(payload_repo, str)
-        or payload_repo.lower() != GitHubClient.owner_repo(connection.external_project_key).lower()
-    ):
-        return skipped("repository_mismatch")
-    if payload.get("label") != config.label:
+    assert payload is not None  # a hint came from it
+    if connection.provider == PMProvider.GITHUB_ISSUES:
+        if payload.get("is_pull_request"):
+            return skipped("pull_request")
+        payload_repo = payload.get("repository_full_name")
+        if (
+            not isinstance(payload_repo, str)
+            or payload_repo.lower()
+            != GitHubClient.owner_repo(connection.external_project_key).lower()
+        ):
+            return skipped("repository_mismatch")
+    if config.label not in hint.labels_added:
         return skipped("label_mismatch")
     if not config.repository:
         return skipped("repository_not_configured")
     if delivery.external_id is None:
         return skipped("missing_external_id")
-    sender_login = payload.get("sender_login")
-    if not config.sender_allowed(sender_login if isinstance(sender_login, str) else None):
+    sender_login = hint.sender_id
+    if not config.sender_allowed(sender_login):
         return skipped("sender_not_allowed")
 
     with session_factory() as session:
@@ -322,7 +352,7 @@ def maybe_dispatch(
         connection_id=connection.id,
         repository=config.repository,
         actor=f"pm:{connection.id}",
-        sender_login=sender_login if isinstance(sender_login, str) else None,
+        sender_login=sender_login,
         delivery_id=delivery.delivery_id,
         payload_hash=delivery.payload_hash,
         task_id=task_id,
@@ -337,7 +367,7 @@ def maybe_dispatch(
             objective=objective,
             server_context=server_context,
             task_id=task_id,
-            sender_login=sender_login if isinstance(sender_login, str) else None,
+            sender_login=sender_login,
             config=config,
             payload=payload,
             skipped=skipped,
@@ -426,6 +456,55 @@ def maybe_dispatch(
             metadata={"run_id": str(result.run_id), "external_id": delivery.external_id},
         )
     return DispatchOutcome("dispatched", run_id=str(result.run_id))
+
+
+def _default_triage_enqueue(connection_id: str, external_id: str) -> None:
+    celery_app.send_task(TRIAGE_TASK, args=[connection_id, external_id])
+
+
+def maybe_queue_triage(
+    session_factory: sessionmaker[Session],
+    *,
+    connection: PMConnection,
+    delivery: PMWebhookDelivery,
+    payload: dict | None,
+    enqueue: Callable[[str, str], None] | None = None,
+) -> DispatchOutcome:
+    """Queue one triage task for an ``issues.opened`` delivery with triage enabled (#398).
+
+    Only the earliest ``issue.created`` delivery of an issue queues: a redelivery
+    under another id finds it and queues nothing. Pull requests and issues a
+    GitHub App (a ``Bot`` account) opened are left alone.
+    """
+    if connection.provider != PMProvider.GITHUB_ISSUES:
+        return DispatchOutcome("not_applicable")
+    if not payload or payload.get("event") != "issues" or payload.get("action") != "opened":
+        return DispatchOutcome("not_applicable")
+    config = _parse_dispatch_config(connection)
+    if config is None or not config.triage.enabled:
+        return DispatchOutcome("skipped", reason="triage_disabled")
+    if payload.get("is_pull_request"):
+        return DispatchOutcome("skipped", reason="pull_request")
+    if payload.get("sender_type") == "Bot":
+        return DispatchOutcome("skipped", reason="opened_by_app")
+    if delivery.external_id is None:
+        return DispatchOutcome("skipped", reason="missing_external_id")
+    with session_factory() as session:
+        earlier = session.scalar(
+            select(PMWebhookDelivery.id)
+            .where(
+                PMWebhookDelivery.connection_id == connection.id,
+                PMWebhookDelivery.external_id == delivery.external_id,
+                PMWebhookDelivery.event_type == "issue.created",
+                PMWebhookDelivery.id != delivery.id,
+                PMWebhookDelivery.received_at <= delivery.received_at,
+            )
+            .limit(1)
+        )
+    if earlier is not None:
+        return DispatchOutcome("skipped", reason="already_triaged")
+    (enqueue or _default_triage_enqueue)(str(connection.id), delivery.external_id)
+    return DispatchOutcome("queued")
 
 
 def _durable_engine_selected() -> bool:
@@ -532,7 +611,8 @@ def _dispatch_governed(
     mismatch = _give_task_the_repository(session_factory, task_id, objective)
     if mismatch is not None:
         return skipped(mismatch)
-    starter = f"github:{sender_login}" if sender_login else f"pm:{connection.id}"
+    prefix = "github" if connection.provider == PMProvider.GITHUB_ISSUES else connection.provider
+    starter = f"{prefix}:{sender_login}" if sender_login else f"pm:{connection.id}"
     trigger: dict[str, object] = {
         "source": "issue",
         "started_by": starter,
@@ -870,8 +950,8 @@ def post_run_writeback(
     ``status_on_pr_opened`` is applied only when the run actually opened a
     pull request.
     """
-    pr = (result.artifacts or {}).get("pull_request") or {}
-    pr_url = pr["url"] if pr.get("status") == "opened" and pr.get("url") else None
+    artifacts = result.artifacts or {}
+    pr_urls = _opened_urls(artifacts.get("pull_request"), artifacts.get(PULL_REQUESTS_KEY))
     return _post_writeback(
         claim=lambda: _claim_writeback(session_factory, run_id),
         record=lambda record: _record_writeback(session_factory, run_id, record),
@@ -883,12 +963,25 @@ def post_run_writeback(
             if result.error == ModelCreditExhausted.reason
             else f"SCF run `{run_id}` finished with state **{result.status.value}**."
         ),
-        pr_url=pr_url,
-        pr_opened=pr_url is not None,
+        pr_urls=pr_urls,
+        pr_opened=bool(pr_urls),
         workspace_id=workspace_id,
         tracker=tracker,
         connections=connections,
     )
+
+
+def _opened_urls(*records: object) -> list[str]:
+    """The URL of every opened pull request in ``records`` (each one or a list), once each."""
+    urls: list[str] = []
+    for record in records:
+        for pr in record if isinstance(record, list) else [record]:
+            if not isinstance(pr, dict) or pr.get("status", "opened") != "opened":
+                continue
+            url = pr.get("url")
+            if isinstance(url, str) and url and url not in urls:
+                urls.append(url)
+    return urls
 
 
 #: The workflow states a governed run reports to its issue (#278): where it waits
@@ -949,16 +1042,26 @@ def post_workflow_writeback(
     run_id = run.id
     try:
         with session_factory() as session:
-            workspace_id = session.scalar(
-                select(DbWorkflowRun.workspace_id).where(DbWorkflowRun.id == run_id)
-            )
+            row = session.execute(
+                select(DbWorkflowRun.workspace_id, DbWorkflowRun.context).where(
+                    DbWorkflowRun.id == run_id
+                )
+            ).one_or_none()
+        workspace_id, stored = (row[0], row[1] or {}) if row is not None else (None, {})
         service = connections or _connection_service(session_factory)
     except Exception:
         logger.exception("tracker write-back seam failed for workflow run %s (non-fatal)", run_id)
         return "failed"
     if workspace_id is None:  # pragma: no cover - row deleted mid-flight
         return "not_applicable"
-    pr_url = (run.context.get(PULL_REQUEST_KEY) or {}).get("url")
+    pr_urls = _opened_urls(run.context.get(PULL_REQUEST_KEY), run.context.get(PULL_REQUESTS_KEY))
+    # Each pull request is linked once per run, whichever state linked it (#379).
+    linked = frozenset(
+        url
+        for record in (stored.get("tracker_writeback") or {}).values()
+        if isinstance(record, dict)
+        for url in record.get("linked") or []
+    )
     outcome = _post_writeback(
         claim=lambda: _set_state_writeback(
             session_factory, run_id, state, {"status": "posting"}, claim=True
@@ -966,8 +1069,9 @@ def post_workflow_writeback(
         record=lambda record: _set_state_writeback(session_factory, run_id, state, record),
         run_id=run_id,
         headline=f"SCF workflow run `{run_id}` reached state **{state}**.",
-        pr_url=pr_url,
-        pr_opened=pr_url is not None and state == "awaiting_review",
+        pr_urls=pr_urls,
+        pr_opened=bool(pr_urls) and state == "awaiting_review",
+        already_linked=linked,
         workspace_id=workspace_id,
         tracker=tracker,
         connections=service,
@@ -1005,13 +1109,19 @@ def _post_writeback(
     record: Callable[[dict], object],
     run_id: uuid.UUID,
     headline: str,
-    pr_url: str | None,
+    pr_urls: list[str],
     pr_opened: bool,
     workspace_id: uuid.UUID,
     tracker: dict,
     connections: PMConnectionService,
+    already_linked: frozenset[str] = frozenset(),
 ) -> str:
-    """Claim, post the comment (and on ``pr_opened`` the mapped transition), record."""
+    """Claim, post the comment (and on ``pr_opened`` the mapped transition), record.
+
+    The comment lists every pull request; each one not ``already_linked`` is also
+    linked from the issue where the tracker can (#379). A transition or link failure
+    is recorded beside the posted comment, never raised.
+    """
     try:
         if not claim():
             return "already_recorded"
@@ -1032,37 +1142,56 @@ def _post_writeback(
             record({"status": "unsupported"})
             return "unsupported"
 
-        lines = [headline]
-        if pr_url:
-            lines.append(f"Pull request: {pr_url}")
-        lines.append(run_comment_marker(run_id))
-        body = "\n\n".join(lines)
+        lines = [headline, *(f"Pull request: {url}" for url in pr_urls)]
+        body = render_run_comment(adapter, "\n\n".join(lines), run_id)
         config = _parse_dispatch_config(connection) if pr_opened else None
         category = config.status_on_pr_opened if config is not None else None
 
-        # One event loop for comment + transition: the production adapter's
+        # One event loop for comment, transition and links: the production adapter's
         # HTTP client is bound to the loop that first used it, so a second
         # asyncio.run would fail with "Event loop is closed".
-        async def _post_and_transition() -> tuple[Any, str | None]:
-            comment_id = await comment(external_id, body)
+        async def _transition() -> str | None:
             if category is None:
-                return comment_id, None
+                return None
             transition = getattr(adapter, "transition_external", None)
             if transition is None:
-                return comment_id, "unsupported"
+                return "unsupported"
             try:
                 await transition(external_id, category)
+            except NoTransition:
+                return "no_transition"  # nothing changed on the issue
             except Exception as exc:
                 logger.exception("tracker status transition failed for %s (non-fatal)", external_id)
-                return comment_id, f"failed: {exc}"[:200]
-            return comment_id, "applied"
+                return f"failed: {exc}"[:200]
+            return "applied"
 
-        comment_id, transition_record = asyncio.run(_post_and_transition())
+        async def _link(posted: dict[str, Any]) -> None:
+            link = getattr(adapter, "link_pull_request", None)
+            if link is None:
+                return
+            for url in pr_urls:
+                if url in already_linked:
+                    continue
+                try:
+                    await link(external_id, url, run_id)
+                except Exception as exc:
+                    logger.exception("tracker link to %s failed (non-fatal)", url)
+                    posted.setdefault("link_errors", []).append(f"{url}: {exc}"[:200])
+                else:
+                    posted.setdefault("linked", []).append(url)
 
-        posted: dict[str, Any] = {"status": "posted", "comment_id": str(comment_id)}
-        if transition_record is not None:
-            posted["transition"] = transition_record
-        record(posted)
+        async def _post_transition_and_link() -> dict[str, Any]:
+            posted: dict[str, Any] = {
+                "status": "posted",
+                "comment_id": str(await comment(external_id, body)),
+            }
+            transition_record = await _transition()
+            if transition_record is not None:
+                posted["transition"] = transition_record
+            await _link(posted)
+            return posted
+
+        record(asyncio.run(_post_transition_and_link()))
         return "posted"
     except Exception as exc:
         logger.exception("tracker write-back failed for run %s (non-fatal)", run_id)
@@ -1141,10 +1270,12 @@ register_pm_dispatch_tasks()
 __all__ = [
     "PM_DISPATCH_TASK",
     "PM_RESUME_DISPATCH_TASK",
+    "TRIAGE_TASK",
     "DispatchOutcome",
     "dispatch_issue_task",
     "free_slot",
     "maybe_dispatch",
+    "maybe_queue_triage",
     "pause_dispatch",
     "post_run_writeback",
     "post_workflow_writeback",

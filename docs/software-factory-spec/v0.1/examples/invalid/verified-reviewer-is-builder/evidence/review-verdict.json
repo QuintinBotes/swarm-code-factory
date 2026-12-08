@@ -1,0 +1,9 @@
+{
+  "revision": "9f2c1e7a5d3b8c0e6f4a2d1b9c8e7f6a5b4c3d2e",
+  "reviewer": {
+    "identity": "example-agent:example-model-1",
+    "model": "example-model-1",
+    "kind": "agent"
+  },
+  "verdict": "approve"
+}

@@ -1,82 +1,62 @@
 "use client";
 
 /**
- * React binding over the stored API token ({@link readApiToken} & friends).
+ * The browser's session, read from `GET /auth/me`.
  *
- * Holds the current token in state so components re-render when it changes,
- * mirrors every change into browser storage, and clears the TanStack Query
- * cache on each transition — a cache populated under one principal must never
- * be shown to the next one.
+ * The browser holds no credential: the API sets an HTTP-only session cookie when
+ * sign-in (an identity provider, or the first administrator's sign-in link)
+ * completes, and every same-origin request carries it. Any 401 ends the session
+ * here ({@link SIGNED_OUT_EVENT}), and signing out clears the TanStack Query
+ * cache, because a cache filled under one person must never be shown to the next.
  */
 
 import { QueryClientContext } from "@tanstack/react-query";
 import { useCallback, useContext, useEffect, useState } from "react";
 
-import {
-  API_TOKEN_CHANGED_EVENT,
-  clearApiToken,
-  isApiTokenRemembered,
-  readApiToken,
-  writeApiToken,
-  type TokenPersistence,
-} from "./session";
+import { ApiError, apiClient, SIGNED_OUT_EVENT, type ScfApiClient } from "./client";
+import { useCurrentUser } from "./hooks";
+import type { Principal } from "./types";
+
+export type SessionStatus = "loading" | "signed-in" | "signed-out" | "unreachable";
 
 export interface ApiSession {
-  /** The active token, or `undefined` when this browser has none. */
-  token: string | undefined;
-  /** True once the first post-mount storage read has happened. */
-  ready: boolean;
-  /** True when the token outlives this tab (`localStorage`). */
-  remembered: boolean;
-  signIn: (token: string, persistence?: TokenPersistence) => void;
-  signOut: () => void;
+  status: SessionStatus;
+  principal: Principal | undefined;
+  signOut: () => Promise<void>;
 }
 
-export function useApiSession(): ApiSession {
-  // Always start empty so the server render and the first client render agree;
-  // storage is unreachable during SSR, and disagreeing here is a hydration
-  // mismatch. The effect below fills it in immediately after mount.
-  const [token, setToken] = useState<string | undefined>(undefined);
-  const [remembered, setRemembered] = useState(false);
-  const [ready, setReady] = useState(false);
-  // Read the context directly rather than via `useQueryClient`, which throws
-  // when no provider is mounted. The session control lives in the app shell,
-  // and the shell is rendered bare in component tests; losing the whole chrome
-  // to a missing provider would be a poor trade for a cache eviction.
+export function useApiSession(client: ScfApiClient = apiClient): ApiSession {
+  const me = useCurrentUser(client);
+  const [ended, setEnded] = useState(false);
+  // Read the context directly rather than via `useQueryClient`, which throws when
+  // no provider is mounted; a missing provider should cost a cache eviction, not
+  // the whole chrome.
   const queryClient = useContext(QueryClientContext);
 
   useEffect(() => {
-    const sync = () => {
-      setToken(readApiToken());
-      setRemembered(isApiTokenRemembered());
-      setReady(true);
-    };
-    sync();
-    // `storage` catches a sign-in performed in another tab; the custom event
-    // catches one performed in this tab (browsers do not fire `storage` at the
-    // window that wrote the value).
-    window.addEventListener(API_TOKEN_CHANGED_EVENT, sync);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener(API_TOKEN_CHANGED_EVENT, sync);
-      window.removeEventListener("storage", sync);
-    };
+    const end = () => setEnded(true);
+    window.addEventListener(SIGNED_OUT_EVENT, end);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, end);
   }, []);
 
-  const signIn = useCallback(
-    (next: string, persistence: TokenPersistence = "session") => {
-      writeApiToken(next.trim(), persistence);
-      // Drop everything fetched anonymously (or as someone else) so no stale
-      // 401-shaped cache entry survives the transition.
+  const signOut = useCallback(async () => {
+    try {
+      await client.logout();
+    } finally {
       queryClient?.clear();
-    },
-    [queryClient],
-  );
+      window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+    }
+  }, [client, queryClient]);
 
-  const signOut = useCallback(() => {
-    clearApiToken();
-    queryClient?.clear();
-  }, [queryClient]);
-
-  return { token, ready, remembered, signIn, signOut };
+  const rejected =
+    me.error instanceof ApiError && (me.error.status === 401 || me.error.status === 403);
+  const status: SessionStatus =
+    ended || rejected
+      ? "signed-out"
+      : me.data
+        ? "signed-in"
+        : me.isError
+          ? "unreachable"
+          : "loading";
+  return { status, principal: ended ? undefined : me.data, signOut };
 }

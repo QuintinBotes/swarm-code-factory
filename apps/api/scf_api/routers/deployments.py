@@ -25,6 +25,7 @@ from scf_api.db import get_session_factory
 from scf_api.deps import Principal, get_current_principal
 from scf_api.observability.audit import AuditLog
 from scf_api.routers._rbac import require_permission
+from scf_api.routers.integration import get_github_client_optional
 from scf_api.schemas.deployments import (
     DecisionRequest,
     DeploymentDetail,
@@ -61,7 +62,12 @@ AdminDep = Annotated[Principal, Depends(require_permission(Permission.ADMIN))]
 
 @lru_cache(maxsize=1)
 def _service_singleton() -> DeploymentService:
-    return DeploymentService(session_factory=get_session_factory(), audit=AuditLog())
+    return DeploymentService(
+        session_factory=get_session_factory(),
+        audit=AuditLog(),
+        # A deploy naming a branch or abbreviated hash is pinned to its commit (#335).
+        commit_resolver=get_github_client_optional(),
+    )
 
 
 def get_deployment_service() -> DeploymentService:

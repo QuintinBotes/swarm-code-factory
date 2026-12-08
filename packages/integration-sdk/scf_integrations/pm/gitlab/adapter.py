@@ -37,6 +37,7 @@ from scf_integrations.pm.gitlab.webhooks import (
     synthesize_delivery_id,
     verify_gitlab,
 )
+from scf_integrations.pm.sync_engine import render_run_comment
 
 
 def _parse_dt(value: Any) -> datetime:
@@ -180,6 +181,40 @@ class GitLabAdapter(BaseAdapter):
             },
         )
         return self._issue_to_external(updated)
+
+    # ------------------------------------------------------------------ #
+    # run write-back (#379)                                              #
+    # ------------------------------------------------------------------ #
+
+    async def comment_external(self, external_id: str, body: str) -> str:
+        note = await self.client.create_note(self.ctx.external_project_id, external_id, body)
+        return str(note.get("id") or "")
+
+    async def transition_external(self, external_id: str, category: StatusCategory) -> ExternalTask:
+        """Swap the status label and open or close the issue; other labels stay."""
+        current = await self.client.get_issue(self.ctx.external_project_id, external_id)
+        status_pool = self._status_label_pool()
+        labels = [
+            str(label)
+            for label in current.get("labels") or []
+            if str(label).strip().lower() not in status_pool
+        ]
+        closed = category in (StatusCategory.completed, StatusCategory.canceled)
+        updated = await self.client.update_issue(
+            self.ctx.external_project_id,
+            external_id,
+            {
+                "labels": ",".join([*labels, self.map_status(category.value, Direction.OUT)]),
+                "state_event": "close" if closed else "reopen",
+            },
+        )
+        return self._issue_to_external(updated)
+
+    async def link_pull_request(self, external_id: str, url: str, run_id: object) -> None:
+        """GitLab issues link only to issues: the link is a note SCF's echo check knows."""
+        await self.comment_external(
+            external_id, render_run_comment(self, f"Pull request: {url}", str(run_id))
+        )
 
     async def list_external(
         self, *, cursor: str | None = None, limit: int = 50

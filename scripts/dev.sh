@@ -112,7 +112,8 @@ EOF
     cat <<EOF
 
 Admin API key (dev only — shown once by the seed, full admin on the demo
-workspace). Paste it into the UI's Connect dialog on first load:
+workspace), for curl and scripts. The web app signs in by sign-in link or SSO:
+  docker compose -f deploy/docker-compose.dev.yml exec api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
 
   ${key}
 

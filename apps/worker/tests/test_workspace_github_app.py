@@ -202,7 +202,7 @@ def mirrors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, 
     monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
     fetched: list[tuple[str, str]] = []
 
-    def ensure(full_name: str, *, root: Path, remote_url: str, token: str | None) -> Path:
+    def ensure(full_name: str, *, root: Path, remote_url: str, token: str | None, **_: Any) -> Path:
         fetched.append((remote_url, str(token)))
         return root / full_name
 
@@ -442,20 +442,16 @@ def test_the_merge_guard_reads_ci_with_the_workspaces_own_read_token(
     two_workspaces: None,
     factory: sessionmaker[Session],
 ) -> None:
-    from scf_integrations.github import GitHubClient
     from scf_worker import temporal_services
 
     transport = httpx.MockTransport(github.handler)
-    monkeypatch.setattr(
-        temporal_services, "GitHubClient", functools.partial(GitHubClient, transport=transport)
-    )
     run = uuid.uuid4()
 
-    runs = temporal_services.github_check_runs(
-        REPO, "a1" * 20, workspace_id=WS_A, run_id=run, session_factory=factory
+    verdict = temporal_services.commit_ci(
+        REPO, "a1" * 20, workspace_id=WS_A, run_id=run, session_factory=factory, transport=transport
     )
 
-    assert [r["name"] for r in runs] == ["tests"]
+    assert verdict[:2] == (True, "ci_green")
     [mint] = github.mints
     assert (mint.app_id, mint.installation) == ("11", "222")
     assert mint.body == {"repositories": ["app"], "permissions": {"checks": "read"}}
