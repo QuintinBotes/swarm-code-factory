@@ -23,9 +23,28 @@ def get_database_url() -> str:
     return os.environ.get("FORGE_DATABASE_URL", DEFAULT_DATABASE_URL)
 
 
+# One engine (and so one pool) per (process id, URL); see create_db_engine.
+_ENGINES: dict[tuple[int, str], Engine] = {}
+
+
 def create_db_engine(url: str | None = None, **kwargs: Any) -> Engine:
-    """Create a SQLAlchemy :class:`Engine` for ``url`` (or the configured URL)."""
-    return create_engine(url or get_database_url(), **kwargs)
+    """Return a SQLAlchemy :class:`Engine` for ``url`` (or the configured URL).
+
+    Without ``kwargs`` the engine is shared per process and URL: each engine owns
+    a connection pool, so building one per call leaked connections until
+    Postgres refused clients (#513). The process id is part of the key so a
+    forked Celery child never reuses its parent's pool. A call with ``kwargs``
+    gets a new engine whose lifetime the caller owns.
+    """
+    resolved = url or get_database_url()
+    if kwargs:
+        return create_engine(resolved, **kwargs)
+    key = (os.getpid(), resolved)
+    engine = _ENGINES.get(key)
+    if engine is None:
+        # pre-ping: a long-lived pool must survive a database restart.
+        engine = _ENGINES[key] = create_engine(resolved, pool_pre_ping=True)
+    return engine
 
 
 def create_session_factory(
