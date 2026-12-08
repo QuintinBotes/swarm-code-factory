@@ -19,12 +19,14 @@ import {
 
 import { apiClient, type ScfApiClient } from "./client";
 import type {
+  AgentRunSummary,
   BulkUpdate,
   EpicDTO,
   IncidentDTO,
   MilestoneDTO,
   Principal,
   SprintDTO,
+  StartRunResult,
   TaskDTO,
   TaskStatus,
 } from "./types";
@@ -45,6 +47,7 @@ export const queryKeys = {
   milestones: () => ["milestones"] as const,
   incidents: () => ["incidents"] as const,
   currentUser: () => ["me"] as const,
+  agentRuns: () => ["agent-runs"] as const,
 } as const;
 
 export function useTasks(
@@ -134,6 +137,28 @@ export function useCurrentUser(
     queryFn: () => client.me(),
     retry: false,
     staleTime: 5 * 60_000,
+  });
+}
+
+export function useAgentRuns(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<AgentRunSummary[]> {
+  return useQuery({
+    queryKey: queryKeys.agentRuns(),
+    queryFn: () => client.listAgentRuns(),
+  });
+}
+
+/** Start a run from a tracker reference; the list refreshes only on success. */
+export function useStartRun(
+  client: ScfApiClient = apiClient,
+): UseMutationResult<StartRunResult, Error, string> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (trackerRef: string) => client.startRunFromTracker(trackerRef),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentRuns() });
+    },
   });
 }
 

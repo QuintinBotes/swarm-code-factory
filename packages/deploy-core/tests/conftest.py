@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_contracts import RiskRules
 from scf_contracts.dtos import DeployRules
 from scf_db.base import Base
 from scf_db.models import Project, User, Workspace
@@ -218,15 +219,19 @@ class FakeGitHub:
 
 
 class FakePolicyReader:
-    def __init__(self, rules: DeployRules | None = None) -> None:
+    def __init__(self, rules: DeployRules | None = None, risk: RiskRules | None = None) -> None:
         self.rules = rules or DeployRules(
             allow_agent_deploy=False,
             environments=["dev"],
             restricted_environments=["staging", "production"],
         )
+        self.risk = risk
 
     def deploy_rules(self, repo_id: str) -> DeployRules:
         return self.rules
+
+    def risk_rules(self, repo_id: str) -> RiskRules | None:
+        return self.risk
 
 
 class FakeValidationReader:
