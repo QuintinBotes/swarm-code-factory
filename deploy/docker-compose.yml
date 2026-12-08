@@ -355,8 +355,9 @@ services:
       FORGE_GITHUB_API_URL: ${FORGE_GITHUB_API_URL:-https://api.github.com}
       # F19 container sandboxing — the worker reaches the daemon ONLY via the
       # socket-proxy (never the raw socket); a per-task container mounts only the
-      # run's subpath of the worktree volume.
-      FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-worktree}
+      # run's subpath of the worktree volume. `worktree` (host processes, no
+      # boundary) is development-only: this production worker refuses it (#184).
+      FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-container}
       DOCKER_HOST: tcp://docker-proxy:2375
       FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
       FORGE_SANDBOX_WORKTREE_VOLUME: ${FORGE_WORKTREE_VOLUME:-forge_repos}
@@ -831,6 +832,10 @@ services:
       TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
       TEMPORAL_CODEC_KEY: ${TEMPORAL_CODEC_KEY:-}
       AGENT_ACTIVITY_TIMEOUT: ${AGENT_ACTIVITY_TIMEOUT:-7200}
+      # Its agent runs and checks use the same sandbox tier as the worker (#184).
+      FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-container}
+      DOCKER_HOST: tcp://docker-proxy:2375
+      FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
       FORGE_SANDBOX_WORKTREE_VOLUME: ${FORGE_WORKTREE_VOLUME:-forge_repos}
       # #175: the worker signs each pull request's attestation with the stored key,
       # which is encrypted under the same master KEK as the API's; fail-closed if unset.
@@ -842,10 +847,13 @@ services:
         condition: service_healthy
       temporal-namespace:
         condition: service_completed_successfully
+      docker-proxy:
+        condition: service_started
     networks:
       - backend
       - data
       - mcp
+      - sandbox_ctl
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import scf_worker.temporal_main' || exit 1"]
       interval: 30s

@@ -19,6 +19,7 @@ full stack or the development stack without sharing containers, volumes or ports
 | `migrate` | One-shot `alembic upgrade head`. The API and the worker start only after it exits successfully |
 | `api` | The API, published on `127.0.0.1` only |
 | `worker` | The Celery worker, which also runs the one beat scheduler for the periodic jobs ([docker-compose.md](docker-compose.md#periodic-jobs-celery-beat)). Do not scale it |
+| `docker-proxy` | The Docker socket proxy the worker's container sandbox tier goes through ([Sandbox tier](#sandbox-tier)) |
 
 Every long-running service has a healthcheck. The API's healthcheck probes
 `/health/ready`, which returns 503 until the database answers.
@@ -51,6 +52,7 @@ Optional variables, read from the same file:
 | `FORGE_EMBEDDING_PROVIDER`, `FORGE_EMBEDDING_MODEL`, `FORGE_EMBEDDING_BASE_URL`, `FORGE_EMBEDDING_DIMENSION`, `FORGE_EMBEDDING_API_KEY` | unset | The embedder. Unset, knowledge search is keyword (BM25) only |
 | `POSTGRES_USER`, `POSTGRES_DB` | `forge` | Database user and name |
 | `FORGE_VERSION` | `0.1.0` | Tag of the locally built `api` and `worker` images |
+| `FORGE_SANDBOX_KIND` | `container` | The sandbox tier agent commands run in: `container`, `gvisor` or `microvm` ([Sandbox tier](#sandbox-tier)) |
 
 ## Start and stop
 
@@ -70,7 +72,7 @@ Stop (containers removed, data kept in the named volumes):
 docker compose -p scf-single-user down
 ```
 
-Add `-v` to delete the database, the broker and the spec volumes as well.
+Add `-v` to delete the database, the broker, the spec and the worktree volumes as well.
 
 Check the API:
 
@@ -123,7 +125,7 @@ Compared with the full stack (`deploy/docker-compose.yml`):
 | Workflow server (`temporal`, `temporal-worker`) | No durable engine, so **this stack cannot change repositories**. A repository-changing agent run is refused with `ungoverned_run_refused` (#277), and the API logs a warning saying so at startup. Runs that change no repository, the board, specs, approvals and knowledge work. For repository runs, use the full stack (`deploy/docker-compose.yml`), which runs the durable engine by default |
 | Observability (the `observability` profile) | No collector, metrics, logs or traces stack |
 | `autoheal` | Compose restarts a container that exits (`restart: unless-stopped`), but nothing restarts one that only turns unhealthy |
-| Sandbox proxies (`docker-proxy`, `sandbox-proxy`) | No access to a Docker daemon. See the next section |
+| Sandbox egress proxy (`sandbox-proxy`) | A sandbox gets no network. See the next section |
 
 The profile fails closed like the production file (FR-023, ADR-0007): it runs
 with `FORGE_ENVIRONMENT=production`, sets none of the development-only flags
@@ -133,12 +135,21 @@ docs pages (`/docs`) are off, as in production.
 
 ## Sandbox tier
 
-The worker runs with `FORGE_SANDBOX_KIND=worktree`: build and test commands run
-as subprocesses of the worker, in a git worktree inside the worker container. A
-worktree is not a security boundary. Code from the repository runs with the
-worker's privileges, contained only by the worker container itself. The profile
-gives the worker no Docker daemon: there is no socket proxy, and the host's
-Docker socket is never mounted. A repository policy that asks for a stronger
-tier (`container`, `gvisor`, `microvm`) therefore fails the run loudly rather
-than downgrading it. For those tiers, use the full stack
-([security.md](security.md#container-sandboxing-f19)).
+The worker runs agent commands in the `container` sandbox tier
+(`FORGE_SANDBOX_KIND=container`, the default), as the full stack does: each run's
+commands execute in a locked-down container that mounts only that run's part of
+the `scf-single-user_repos` volume. The worker reaches the Docker daemon only
+through `docker-proxy`, which holds the host's Docker socket read-only, allows
+the same few API verbs as in the full stack, and sits on an internal network that
+only the worker joins. The worker never mounts the socket. So the host needs a
+Docker Engine (26.1 or newer, for volume subpath mounts) and the curated sandbox
+images ([security.md](security.md#container-sandboxing-f19)).
+
+There is no egress proxy here, so a repository policy that asks for
+`network: egress` fails the run. `gvisor` and `microvm` work when the host
+daemon has those runtimes registered. Set `FORGE_SANDBOX_KIND` in
+`deploy/.env.single-user` to choose one.
+
+The `worktree` tier (host subprocesses of the worker, no isolation boundary) is
+for development only. This profile runs with `FORGE_ENVIRONMENT=production`, so
+a worker set to `worktree` refuses to start.
