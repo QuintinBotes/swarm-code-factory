@@ -461,6 +461,7 @@ jobs:
         # throwaway value so `config` can validate (never a real secret).
         env:
           FORGE_SECRET_KEY: ci-compose-validation-dummy-not-a-secret
+          FORGE_PUBLIC_URL: https://ci.example/api
         run: docker compose -f deploy/docker-compose.yml config --quiet
 
       - name: Validate dev compose
@@ -479,6 +480,7 @@ jobs:
     # parse it, so provide a throwaway value (never a real secret).
     env:
       FORGE_SECRET_KEY: ci-build-validation-dummy-not-a-secret
+      FORGE_PUBLIC_URL: https://ci.example/api
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
