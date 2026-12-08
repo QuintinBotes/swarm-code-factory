@@ -384,8 +384,7 @@ def test_iter_source_files_skips_excluded(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
     (tmp_path / "docs.md").write_text("# Docs\n", encoding="utf-8")
-    (tmp_path / ".git").mkdir()
-    (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q")  # a real .git: its metadata is never indexed
     (tmp_path / "__pycache__").mkdir()
     (tmp_path / "__pycache__" / "x.pyc").write_bytes(b"\x00\x01")
     (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n")
@@ -1121,3 +1120,96 @@ def test_a_refused_write_batch_keeps_the_others_and_deletes_nothing(
     assert 0 < result.indexed < 300
     assert "old.md" in rows  # a sync that could not write everything prunes nothing
     assert "f299.md" in rows and "f000.md" not in rows
+
+
+# --------------------------------------------------------------------------- #
+# What a sync leaves out: default excludes, .gitignore, knowledge_rules (#521) #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/bin/Debug/App.cs",
+        "src/obj/project.assets.cs",
+        "api/generated/client.ts",
+        "web/vendor.min.js",
+        "src/Model.g.cs",
+        "src/Form1.Designer.cs",
+        "package-lock.json",
+        "web/pnpm-lock.yaml",
+    ],
+)
+def test_build_and_generated_output_is_not_indexed(tmp_path: Path, path: str) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "App.cs").write_text("class App {}\n", encoding="utf-8")
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text("generated = 1\n", encoding="utf-8")
+
+    assert set(read_repo_files(tmp_path)) == {"src/App.cs"}
+
+
+def test_a_checkouts_gitignore_is_honoured(git_repo: Path) -> None:
+    (git_repo / ".gitignore").write_text("secrets.env\nout/\n", encoding="utf-8")
+    (git_repo / "app.py").write_text("app = 1\n", encoding="utf-8")
+    (git_repo / "secrets.env").write_text("TOKEN=x\n", encoding="utf-8")
+    (git_repo / "out").mkdir()
+    (git_repo / "out" / "bundle.js").write_text("bundle()\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "baseline")
+    (git_repo / "new.py").write_text("new = 1\n", encoding="utf-8")  # untracked, not ignored
+
+    assert set(read_repo_files(git_repo)) == {".gitignore", "app.py", "new.py"}
+
+
+def _write_policy(root: Path, knowledge_rules: str) -> None:
+    from scf_policy.loader import POLICY_RELATIVE_PATH
+
+    policy = root / POLICY_RELATIVE_PATH
+    policy.parent.mkdir(parents=True)
+    policy.write_text(f"repo_id: app\nknowledge_rules:\n{knowledge_rules}", encoding="utf-8")
+
+
+def _tree(root: Path) -> None:
+    for path in ("src/app.py", "src/legacy/old.py", "docs/guide.md", "scripts/run.sh"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(f"# {path}\n", encoding="utf-8")
+
+
+def test_sync_indexes_only_the_policys_index_paths(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    _tree(tmp_path)
+    _write_policy(tmp_path, "  index_paths: ['src/*', 'docs/*']\n")
+
+    sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)
+
+    paths = set(_rows_by_path(session_factory, source_id))
+    assert paths == {"src/app.py", "src/legacy/old.py", "docs/guide.md"}
+
+
+def test_sync_leaves_out_the_policys_exclude_paths(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    _tree(tmp_path)
+    _write_policy(tmp_path, "  index_paths: ['src/*']\n  exclude_paths: ['src/legacy/*']\n")
+
+    sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)
+
+    assert set(_rows_by_path(session_factory, source_id)) == {"src/app.py"}
+
+
+def test_an_invalid_policy_refuses_the_sync(
+    store: PgVectorStore, source_id: uuid.UUID, tmp_path: Path
+) -> None:
+    _tree(tmp_path)
+    _write_policy(tmp_path, "  exclude_paths: 7\n")
+
+    with pytest.raises(ValueError):
+        sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)

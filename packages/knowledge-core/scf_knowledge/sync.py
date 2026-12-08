@@ -32,6 +32,7 @@ identically against the SQLite unit-test backend and Postgres in production.
 from __future__ import annotations
 
 import codecs
+import fnmatch
 import hashlib
 import logging
 import os
@@ -44,15 +45,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from scf_contracts.dtos import Chunk, IndexResult
+from scf_contracts.conditions import matches_glob
+from scf_contracts.dtos import Chunk, IndexResult, KnowledgeRules
 from scf_contracts.enums import KnowledgeSourceKind, SyncMode
 from scf_db.models import KnowledgeSource
 from scf_knowledge.chunking import DEFAULT_MAX_CHARS, chunk_file
 from scf_knowledge.symbols import symbol_chunks
 from scf_knowledge.tracker import CommitRecord, commit_chunks, issue_chunks, pull_chunks
+from scf_policy.loader import load_policy
 
 __all__ = [
     "DEFAULT_EXCLUDE_DIRS",
+    "DEFAULT_EXCLUDE_GLOBS",
     "DEFAULT_EXCLUDE_SUFFIXES",
     "DEFAULT_MAX_COMMITS",
     "DEFAULT_MAX_FILE_BYTES",
@@ -70,6 +74,7 @@ __all__ = [
     "is_stale",
     "is_tracker_source",
     "iter_source_files",
+    "knowledge_rules",
     "read_repo_files",
     "sync_source",
     "sync_tracker",
@@ -100,6 +105,9 @@ DEFAULT_EXCLUDE_DIRS: frozenset[str] = frozenset(
         ".next",
         ".turbo",
         "target",
+        "bin",
+        "obj",
+        "generated",
     }
 )
 
@@ -141,6 +149,15 @@ DEFAULT_EXCLUDE_SUFFIXES: frozenset[str] = frozenset(
         ".wasm",
         ".lock",
     }
+)
+
+# Generated or vendored files a suffix cannot name (file names, case ignored).
+DEFAULT_EXCLUDE_GLOBS: tuple[str, ...] = (
+    "*.min.js",
+    "*.g.cs",
+    "*.designer.cs",
+    "package-lock.json",
+    "pnpm-lock.yaml",
 )
 
 # Skip blobs larger than this (bytes): minified bundles, vendored data, etc.
@@ -258,11 +275,15 @@ def iter_source_files(
     exclude_suffixes: Iterable[str] = DEFAULT_EXCLUDE_SUFFIXES,
     max_bytes: int = DEFAULT_MAX_FILE_BYTES,
     skipped: dict[str, list[str]] | None = None,
+    rules: KnowledgeRules | None = None,
 ) -> Iterator[tuple[str, str]]:
     """Yield ``(relative_posix_path, text)`` for each indexable file.
 
-    Directories in ``exclude_dirs`` and files with an excluded suffix are left
-    out. Files over ``max_bytes`` (``too_large``), binary files
+    Directories in ``exclude_dirs``, files with an excluded suffix or a name
+    matching :data:`DEFAULT_EXCLUDE_GLOBS`, and in a git checkout's top every
+    file ``.gitignore`` ignores are left out. With ``rules``, only files
+    matching ``rules.index_paths`` (when given) and none of
+    ``rules.exclude_paths`` are kept. Files over ``max_bytes`` (``too_large``), binary files
     (``not_text``), text in another encoding (``encoding``) and text holding
     a NUL (``nul``) are skipped and, given ``skipped``, recorded there by
     reason. Output is deterministic (sorted) so repeated syncs are stable.
@@ -270,14 +291,25 @@ def iter_source_files(
     root_path = Path(root)
     exclude_dir_set = frozenset(exclude_dirs)
     exclude_suffix_set = frozenset(s.lower() for s in exclude_suffixes)
+    index_paths = rules.index_paths if rules else []
+    exclude_paths = rules.exclude_paths if rules else []
+    listed = _git_files(root_path)
 
     for dirpath, dirnames, filenames in os.walk(root_path):
         dirnames[:] = sorted(d for d in dirnames if d not in exclude_dir_set)
         for filename in sorted(filenames):
-            if Path(filename).suffix.lower() in exclude_suffix_set:
+            if Path(filename).suffix.lower() in exclude_suffix_set or any(
+                fnmatch.fnmatch(filename.lower(), glob) for glob in DEFAULT_EXCLUDE_GLOBS
+            ):
                 continue
             abs_path = Path(dirpath) / filename
             rel_path = abs_path.relative_to(root_path).as_posix()
+            if (
+                (listed is not None and rel_path not in listed)
+                or (index_paths and not matches_glob(rel_path, index_paths))
+                or matches_glob(rel_path, exclude_paths)
+            ):
+                continue
             try:
                 too_large = abs_path.stat().st_size > max_bytes
                 text, reason = (None, "too_large") if too_large else _decode(abs_path.read_bytes())
@@ -296,6 +328,7 @@ def read_repo_files(
     exclude_suffixes: Iterable[str] = DEFAULT_EXCLUDE_SUFFIXES,
     max_bytes: int = DEFAULT_MAX_FILE_BYTES,
     skipped: dict[str, list[str]] | None = None,
+    rules: KnowledgeRules | None = None,
 ) -> dict[str, str]:
     """Read an entire source tree into a ``{relative_path: text}`` mapping."""
     return dict(
@@ -305,8 +338,30 @@ def read_repo_files(
             exclude_suffixes=exclude_suffixes,
             max_bytes=max_bytes,
             skipped=skipped,
+            rules=rules,
         )
     )
+
+
+def _git_files(root: Path) -> set[str] | None:
+    """Files git tracks at a checkout's top, plus untracked ones ``.gitignore`` keeps.
+
+    ``None`` when ``root`` is not a checkout's top (nothing is filtered then).
+    A failing git raises, so ignored files (``.env`` and the like) are never
+    indexed because git could not be asked.
+    """
+    if not (root / ".git").exists():
+        return None
+    output = _run_git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+    return {path for path in output.split("\0") if path}
+
+
+def knowledge_rules(root: Path) -> KnowledgeRules | None:
+    """The ``knowledge_rules`` of the policy file in ``root``, ``None`` without one."""
+    try:
+        return load_policy(root).knowledge_rules
+    except FileNotFoundError:
+        return None
 
 
 #: Most skipped files a sync result lists by path.
@@ -638,9 +693,10 @@ def sync_source(
     _check_ref(head_ref)
     root = Path(root)
     skipped: dict[str, list[str]] = {}
+    rules = knowledge_rules(root)
     if mode in (SyncMode.FULL, SyncMode.SYNC_AND_INDEX):
         history = _history(root, "HEAD", max_commits)
-        files = read_repo_files(root, skipped=skipped)
+        files = read_repo_files(root, skipped=skipped, rules=rules)
         result = full_sync(store, source_id, files, prune=prune, extra=history)
         return _with_skipped(result, skipped)
 
@@ -649,7 +705,7 @@ def sync_source(
             raise ValueError("incremental sync requires a base_ref (the git ref to diff from)")
         changes = git_changed_files(root, base_ref, head_ref)
         history = _history(root, f"{base_ref}..{head_ref or 'HEAD'}", max_commits)
-        files = read_repo_files(root, skipped=skipped)
+        files = read_repo_files(root, skipped=skipped, rules=rules)
         result = incremental_sync(store, source_id, files, changes, extra=history)
         return _with_skipped(result, skipped, changes.changed_paths)
 
