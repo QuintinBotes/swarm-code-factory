@@ -237,6 +237,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("RepositoryConnection", "RepositoryConnection", {"repo_id": "a/repo", "name": "a-repo"}),
+    ("PolicyProfile", "PolicyProfile", {"name": "a-policy"}),
     (
         "Attestation",
         "Attestation",
@@ -498,7 +499,15 @@ ROUTES: dict[str, tuple[str, ...]] = {
         # A version names a release of the suite the slug names, not a resource.
         ("SuiteSlug", "=1.0"),
     ),
-    "POST /integration/github/repos/{connection_id}/sync": ("RepositoryConnection",),
+    **dict.fromkeys(
+        [
+            "POST /integration/github/repos/{connection_id}/sync",
+            "GET /integration/repositories/{connection_id}",
+            "PATCH /integration/repositories/{connection_id}",
+            "DELETE /integration/repositories/{connection_id}",
+        ],
+        ("RepositoryConnection",),
+    ),
     **dict.fromkeys(
         [
             "POST /integration/slack/approvals/{approval_id}/notify",
@@ -704,6 +713,7 @@ NAMED: dict[str, str] = {
     "PATCH /board/tasks/{task_id} milestone_id": "Milestone",
     "PATCH /board/tasks/{task_id} project_id": "Project",
     "PATCH /board/tasks/{task_id} sprint_id": "Sprint",
+    "PATCH /integration/repositories/{connection_id} policy_profile_id": "PolicyProfile",
     "PATCH /board/epics/{epic_id} project_id": "Project",
     "PATCH /board/sprints/{sprint_id} project_id": "Project",
     "PATCH /board/sprints/{sprint_id} task_ids": "Task",
@@ -776,6 +786,7 @@ NAMED: dict[str, str] = {
 #: Routes listing the caller's resources, and the types whose instances they list.
 LISTS: dict[str, tuple[str, ...]] = {
     "GET /auth/api-keys": ("PlatformAPIKey",),
+    "GET /integration/repositories": ("RepositoryConnection",),
     "GET /auth/secrets": ("Secret",),
     "GET /board/tasks": ("Task",),
     "GET /board/epics": ("Epic",),
@@ -934,6 +945,7 @@ B_SEEDS = {
     "RunRecording",
     "WorkflowRun",
     "Pipeline",
+    "RepositoryConnection",
 }
 
 #: Models the API serves only under a parent's identifier (swept in :data:`ROUTES`) or for
@@ -1003,7 +1015,7 @@ NO_API_SURFACE: dict[str, str] = {
         "(IncidentServiceRegistry), swept as DeclaredIncident; no API code reads this table",
     ),
     **dict.fromkeys(
-        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument", "PolicyProfile"],
+        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument"],
         "No code outside its model and migrations reads or writes this table",
     ),
     "APIKey": "No code reads or writes this table; the API keeps its keys in platform_api_key",
@@ -1376,10 +1388,8 @@ def tenants() -> Iterator[Tenants]:
     from scf_api.routers.agent import get_agent_enqueue
     from scf_api.routers.integration import (
         ApprovalStore,
-        RepoConnectionStore,
         get_approval_store,
         get_github_client,
-        get_repo_connection_store,
         get_slack_notifier,
     )
     from scf_api.routers.mcp import get_mcp_manager
@@ -1445,11 +1455,8 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
-                    # The Slack and repository-sync routes resolve ids in these stores.
-                    world.stores = {"repos": RepoConnectionStore(), "approvals": ApprovalStore()}
-                    app.dependency_overrides[get_repo_connection_store] = lambda: world.stores[
-                        "repos"
-                    ]
+                    # The Slack approval routes resolve ids in this store.
+                    world.stores = {"approvals": ApprovalStore()}
                     app.dependency_overrides[get_approval_store] = lambda: world.stores["approvals"]
                     notifier = mock.Mock()
                     notifier.notify_approval.return_value = SlackDeliveryResult(ok=False)
@@ -1584,12 +1591,10 @@ def seed(world: Tenants, workspace: uuid.UUID, names: set[str] | None = None) ->
 
 
 def seed_stores(world: Tenants, workspace: uuid.UUID) -> None:
-    """Put ``workspace``'s repository connection and gate in the routes' in-memory stores."""
-    from scf_contracts import ApprovalGate, ApprovalRequest, RepositoryConnection
+    """Put ``workspace``'s gate in the approval routes' in-memory store."""
+    from scf_contracts import ApprovalGate, ApprovalRequest
 
     ids = world.ids[workspace]
-    connection = RepositoryConnection(id=ids["RepositoryConnection"], full_name="a/repo")
-    world.stores["repos"].register(workspace, connection)
     gate = ApprovalRequest(id=ids["ApprovalRequest"], gate=ApprovalGate.SPEC)
     world.stores["approvals"].create(gate, workspace_id=workspace)
 
