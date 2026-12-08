@@ -3,8 +3,10 @@
 Two derived tables power the project-scoped Spec Validation Dashboard's
 sub-100ms reads. Both are **derived state**: they can be dropped and fully
 rebuilt from F02 (+ F08, when present) source rows by the
-``TraceabilityProjector`` (``scf_spec.projection``). Nothing reads them as a
-source of truth; gate decisions (F02/F08) never consult them.
+``TraceabilityProjector`` (``scf_spec.projection``). The worker rebuilds a spec's
+rows each time a run records its criterion proof (#384, #392), and the merge
+guard reads them: ``spec_validated`` is true only when every criterion of the
+spec is ``validated`` by a proof on the commit being merged.
 
 * :class:`TraceabilityCriterionLink` — one row per acceptance criterion per
   spec; rebuilt wholesale per spec on every refresh.
