@@ -74,7 +74,6 @@ def test_create_github_issues_connection_defaults_tracker_wins(client, project_i
     assert conn["dispatch"] == {
         "enabled": False,
         "label": "forge:run",
-        "repository": None,
         "allowed_senders": [],
         "max_active_runs": 2,
         "priority_label_prefix": "priority:",
@@ -158,7 +157,6 @@ def test_patch_dispatch_config_round_trips(client, project_id) -> None:
         json={
             "dispatch": {
                 "enabled": True,
-                "repository": "acme/widgets",
                 "allowed_senders": ["octocat"],
                 "status_on_pr_opened": "started",
             }
@@ -168,7 +166,7 @@ def test_patch_dispatch_config_round_trips(client, project_id) -> None:
     dispatch = resp.json()["dispatch"]
     assert dispatch["enabled"] is True
     assert dispatch["label"] == "forge:run"
-    assert dispatch["repository"] == "acme/widgets"
+    assert "repository" not in dispatch  # board routes choose it (#374)
     assert dispatch["allowed_senders"] == ["octocat"]
     assert dispatch["status_on_pr_opened"] == "started"
 
@@ -182,7 +180,6 @@ def test_patch_dispatch_config_rejects_invalid(client, project_id) -> None:
     for bad in (
         {"dispatch": {"max_active_runs": 0}},
         {"dispatch": {"max_active_runs": 11}},
-        {"dispatch": {"repository": "noslash"}},
         {"dispatch": {"bogus_key": True}},
         {"dispatch": {"status_on_pr_opened": "doing"}},
     ):
@@ -208,3 +205,14 @@ def test_create_with_invalid_dispatch_is_422(
         },
     )
     assert resp.status_code == 422
+
+
+def test_a_dispatch_repository_is_refused_and_points_to_routes(client, project_id) -> None:
+    """#374: the board's routes choose the repository; the old field is gone."""
+    conn = _create_github(client, project_id)
+    resp = client.patch(
+        f"/integrations/pm/connections/{conn['id']}",
+        json={"dispatch": {"enabled": True, "repository": "acme/widgets"}},
+    )
+    assert resp.status_code == 422
+    assert "POST /integration/routes" in resp.text
