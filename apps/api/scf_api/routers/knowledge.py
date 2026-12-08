@@ -240,14 +240,14 @@ def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> s
     if not settings.knowledge_sync_root:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="syncing a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
+            detail="reading a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
         )
     base = Path(settings.knowledge_sync_root, str(workspace_id)).resolve()
     path = (base / root).resolve()
     if not path.is_relative_to(base):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="root is outside the workspace's sync directory",
+            detail="path is outside the workspace's sync directory",
         )
     return str(path)
 
