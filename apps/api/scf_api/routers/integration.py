@@ -133,7 +133,6 @@ def get_repository_host_transport() -> httpx.BaseTransport | None:
 
 
 SessionDep = Annotated[Session, Depends(get_db)]
-ReaderDep = Annotated[Principal, ReadGate]
 HostTransportDep = Annotated[httpx.BaseTransport | None, Depends(get_repository_host_transport)]
 
 
