@@ -104,9 +104,13 @@ __all__ = [
     "run_agent_task",
     "run_objective",
     "spend_cap_guard",
+    "with_tests_command",
 ]
 
 logger = logging.getLogger("forge.agent_runner")
+
+#: The most characters of an exception message a run's error keeps (#529).
+_ERROR_TEXT_CAP = 500
 
 #: Cap (bytes) beyond which a recorded tool-call output is truncated inline and
 #: offloaded to the ``ArtifactStore`` (mirrors ``FORGE_SANDBOX_OUTPUT_CAP_BYTES``).
@@ -669,12 +673,32 @@ def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | N
     run = PreparedRun(parsed, run_id, workspace_id, persisted_row, events)
     with _closed_out_on_failure(run):
         try:
-            run.objective = resolve_run_repository(parsed)
+            run.objective = with_tests_command(resolve_run_repository(parsed))
         except RepositoryUnavailable as exc:
             return run, AgentRunResult(
                 run_id=run_id, task_id=parsed.task_id, status=RunStatus.FAILED, error=str(exc)
             )
     return run, None
+
+
+def with_tests_command(objective: AgentObjective) -> AgentObjective:
+    """``objective`` with its repository's ``tests_command`` in context (#384).
+
+    The builder maps each criterion to test ids the gate appends to that command, so
+    it needs the command to write ids in the form it accepts. Unchanged without
+    criteria, a resolved repository or a declared command.
+    """
+    repo_path = objective.context.get("repo_path")
+    if not objective.acceptance_criteria or not repo_path:
+        return objective
+    try:
+        policy = default_branch_policy(Path(str(repo_path)))
+    except (ValueError, yaml.YAMLError):
+        return objective  # the gate pauses on an unreadable policy; nothing to tell
+    if policy is None or not policy.tests_command:
+        return objective
+    context = {**objective.context, "tests_command": policy.tests_command}
+    return objective.model_copy(update={"context": context})
 
 
 def execute_run(
@@ -898,9 +922,19 @@ def failure_result(
             error="soft_time_limit_exceeded",
         )
     error = (
-        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else type(exc).__name__
+        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else _error_text(exc)
     )
     return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
+
+
+def _error_text(exc: BaseException) -> str:
+    """The class name and a redacted, bounded message, so a run says why it failed (#529)."""
+    message = str(exc).strip()
+    if not message:
+        return type(exc).__name__
+    # Both redactors, as on delivery: the shared one knows no PEM block (#186).
+    text = SecretRedactor().redact(_default_redactor()(f"{type(exc).__name__}: {message}"))
+    return text if len(text) <= _ERROR_TEXT_CAP else text[: _ERROR_TEXT_CAP - 1] + "…"
 
 
 @contextmanager
