@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/QuintinBotes/swarm-code-factory/blob/main/docs/software-factory-spec/v0.1/schemas/isolation-declaration.schema.json",
+  "title": "Software Factory Specification v0.1: isolation declaration",
+  "type": "object",
+  "required": [
+    "tier",
+    "levels_document",
+    "attempt_classes"
+  ],
+  "properties": {
+    "tier": {
+      "type": "string",
+      "minLength": 1
+    },
+    "levels_document": {
+      "$ref": "#/$defs/document_ref"
+    },
+    "attempt_classes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "class",
+          "status"
+        ],
+        "properties": {
+          "class": {
+            "enum": [
+              "filesystem_outside_root",
+              "other_run_access",
+              "host_mount_or_device",
+              "privilege_gain",
+              "network_egress",
+              "control_endpoint",
+              "process_exhaustion",
+              "memory_exhaustion",
+              "disk_exhaustion",
+              "output_flood",
+              "time_limit"
+            ]
+          },
+          "status": {
+            "enum": [
+              "contained",
+              "not_contained",
+              "not_tested"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "document_ref": {
+      "type": "object",
+      "required": [
+        "uri",
+        "digest"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false
+    },
+    "digest": {
+      "type": "object",
+      "required": [
+        "sha256"
+      ],
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

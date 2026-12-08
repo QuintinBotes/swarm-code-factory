@@ -49,9 +49,14 @@ class ProviderError(PMError):
         self.status_code = status_code
 
 
+class NoTransition(ProviderError):
+    """No workflow transition reaches the requested status category; nothing changed."""
+
+
 __all__ = [
     "ExternalNotFound",
     "MappingError",
+    "NoTransition",
     "PMAuthError",
     "PMError",
     "ProviderError",

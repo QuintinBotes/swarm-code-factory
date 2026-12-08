@@ -97,8 +97,8 @@ class LinearAdapter(BaseAdapter):
             raw={},
         )
 
-    async def _state_id_for(self, scf_task: ScfTask) -> str | None:
-        target_type = self.map_status(scf_task.status_category.value, Direction.OUT)
+    async def _state_id_for(self, category: StatusCategory) -> str | None:
+        target_type = self.map_status(category.value, Direction.OUT)
         states = await self.client.workflow_states(self.ctx.external_project_id)
         for st in states:
             if st.get("type") == target_type:
@@ -124,7 +124,7 @@ class LinearAdapter(BaseAdapter):
     async def create_external(self, scf_task: ScfTask) -> ExternalTask:
         payload = self._scf_to_input(scf_task)
         payload["teamId"] = self.ctx.external_project_id
-        state_id = await self._state_id_for(scf_task)
+        state_id = await self._state_id_for(scf_task.status_category)
         if state_id:
             payload["stateId"] = state_id
         issue = await self.client.create_issue(payload)
@@ -132,11 +132,32 @@ class LinearAdapter(BaseAdapter):
 
     async def update_external(self, external_id: str, scf_task: ScfTask) -> ExternalTask:
         payload = self._scf_to_input(scf_task)
-        state_id = await self._state_id_for(scf_task)
+        state_id = await self._state_id_for(scf_task.status_category)
         if state_id:
             payload["stateId"] = state_id
         issue = await self.client.update_issue(external_id, payload)
         return self._issue_to_external(issue)
+
+    # ------------------------------------------------------------------ #
+    # run write-back (#379)                                              #
+    # ------------------------------------------------------------------ #
+
+    def render_run_comment(self, body: str, run_id: object) -> str:
+        """Linear drops HTML comments from markdown: the marker is a visible code span."""
+        return f"{body}\n\n`forge:run:{run_id}`"
+
+    async def comment_external(self, external_id: str, body: str) -> str:
+        created = await self.client.create_comment(external_id, body)
+        return str(created.get("id") or "")
+
+    async def transition_external(self, external_id: str, category: StatusCategory) -> ExternalTask:
+        """Move the issue to the team's first workflow state of ``category``'s type."""
+        state_id = await self._state_id_for(category)
+        issue = await self.client.update_issue(external_id, {"stateId": state_id})
+        return self._issue_to_external(issue)
+
+    async def link_pull_request(self, external_id: str, url: str, run_id: object) -> None:
+        await self.client.create_attachment(external_id, url, f"Pull request {url}")
 
     async def list_external(
         self, *, cursor: str | None = None, limit: int = 50

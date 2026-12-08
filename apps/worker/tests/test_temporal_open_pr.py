@@ -452,6 +452,26 @@ async def test_the_pull_request_names_its_signed_attestation(
     assert verification["red_team"] == {"verdict": "not_run", "model": None}
 
 
+async def test_a_run_from_an_issue_titles_its_pull_request_with_the_issue_key(
+    factory: sessionmaker[Session], remotes: Path, pem: str
+) -> None:
+    """#379 AC5: Jira and Linear link a pull request whose title names the issue key."""
+    run_id = _seed(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        tracker = {"provider": "jira", "external_key": "ENG-7", "external_id": "10001"}
+        run.context = {**run.context, "trigger": {"source": "issue", "tracker": tracker}}
+        s.commit()
+    github = FakeGitHub()
+
+    await ActivityEnvironment().run(
+        _activities(factory, remotes, pem, github).open_pr_with_spec_traceability, _input(run_id)
+    )
+
+    assert str(github.created[0]["title"]).startswith("ENG-7: Add a health endpoint")
+
+
 async def test_a_provider_with_no_code_host_fails_closed_and_names_it(
     factory: sessionmaker[Session], remotes: Path, vault: Any
 ) -> None:
