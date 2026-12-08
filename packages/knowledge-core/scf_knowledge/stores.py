@@ -76,6 +76,7 @@ from scf_db.models import (
 )
 from scf_knowledge.text import (
     identifier_terms,
+    is_instruction_path,
     strip_uri_credentials,
     tokenize,
     tsquery_literal,
@@ -528,6 +529,7 @@ class PgVectorStore:
                     chunk_metadata=metadata,
                     embedding=vector,
                     token_count=len(tokens),
+                    is_instruction=is_instruction_path(chunk.path),
                 )
                 if is_postgres:
                     # The tokens themselves as lexemes, written without any

@@ -248,6 +248,20 @@ def tsquery_literal(terms: list[str]) -> str:
     return " | ".join(f"'{lexeme}'" for lexeme in dict.fromkeys(pg_lexeme(t) for t in terms))
 
 
+# -- Repository instruction files ------------------------------------------ #
+
+
+def is_instruction_path(path: str | None) -> bool:
+    """True for repo instruction files: AGENTS.md, CLAUDE.md, .cursor/rules/*."""
+    if not path:
+        return False
+    normalised = path.replace("\\", "/")
+    basename = normalised.rsplit("/", 1)[-1]
+    if basename in {"AGENTS.md", "CLAUDE.md"}:
+        return True
+    return "/.cursor/rules/" in f"/{normalised}"
+
+
 # -- Source uris shown to callers ------------------------------------------ #
 
 #: An optional ``scheme://`` then everything up to the last ``@`` before the
@@ -269,6 +283,7 @@ __all__ = [
     "ENGLISH_STOPWORDS",
     "MAX_QUERY_TERMS",
     "identifier_terms",
+    "is_instruction_path",
     "pg_lexeme",
     "query_terms",
     "strip_uri_credentials",
