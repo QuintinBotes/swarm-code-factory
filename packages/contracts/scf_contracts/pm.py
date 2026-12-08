@@ -26,6 +26,7 @@ from scf_contracts.enums import Direction
 
 __all__ = [
     "AdapterContext",
+    "BoardRoute",
     "ConflictPolicy",
     "Direction",
     "ExternalTask",
@@ -43,6 +44,13 @@ __all__ = [
     "PMProvider",
     "PMSyncState",
     "PMTransport",
+    "ProjectFieldMatch",
+    "RouteDecision",
+    "RouteMatch",
+    "RouteRole",
+    "RouteSpec",
+    "RouteTarget",
+    "RoutingFacts",
     "ScfPriority",
     "ScfTask",
     "StatusCategory",
@@ -50,6 +58,7 @@ __all__ = [
     "SyncOutcome",
     "TriggerHint",
     "WebhookEvent",
+    "check_targets",
 ]
 
 
@@ -155,6 +164,21 @@ class _PMModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
 
+class RoutingFacts(_PMModel):
+    """What a board's routes may test about an item (#373).
+
+    Only board data an adapter already fetches: never the item's title or
+    description, which anyone who can file an issue writes (ADR 0014).
+    """
+
+    labels: list[str] = Field(default_factory=list)
+    jira_components: list[str] = Field(default_factory=list)
+    linear_team: str | None = None  # the team's key, e.g. ENG
+    linear_project: str | None = None  # the project's name
+    #: GitHub Projects single-select fields, field name -> chosen option.
+    project_fields: dict[str, str] = Field(default_factory=dict)
+
+
 class ExternalTask(_PMModel):
     """A task in an external PM system, normalized to the F18 sync grain."""
 
@@ -172,6 +196,7 @@ class ExternalTask(_PMModel):
     labels: list[str] = Field(default_factory=list)
     external_updated_at: datetime
     raw: dict = Field(default_factory=dict)  # redacted provider extras for field_map
+    routing: RoutingFacts = Field(default_factory=RoutingFacts)
 
 
 class ScfTask(_PMModel):
@@ -274,6 +299,86 @@ class PMConnectionConfig(_PMModel):
     # ``PMConnection.config["dispatch"]`` after validation by the API schema
     # model (``scf_api.schemas.pm.PMDispatchConfig``).
     dispatch: dict = Field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------- #
+# Board routes (#373)                                                          #
+# --------------------------------------------------------------------------- #
+
+
+class _RouteModel(BaseModel):
+    """Route bodies refuse keys they do not know, so a typo is a 422, not a wider match."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class RouteRole(StrEnum):
+    primary = "primary"
+    secondary = "secondary"
+
+
+class ProjectFieldMatch(_RouteModel):
+    """A GitHub Projects single-select field and the option it must hold."""
+
+    field: str = Field(min_length=1, max_length=255)
+    value: str = Field(min_length=1, max_length=255)
+
+
+class RouteMatch(_RouteModel):
+    """What an item must have for a route to take it; every key set must hold.
+
+    No key set is the board's default route. Values compare case-insensitively.
+    """
+
+    labels: list[str] = Field(default_factory=list)  # any one of them
+    jira_component: str | None = Field(default=None, min_length=1)
+    linear_team: str | None = Field(default=None, min_length=1)  # team key
+    linear_project: str | None = Field(default=None, min_length=1)  # project name
+    project_field: ProjectFieldMatch | None = None
+
+
+class RouteTarget(_RouteModel):
+    """A repository connection a route sends items to."""
+
+    repository_connection_id: UUID
+    role: RouteRole = RouteRole.primary
+    base_branch: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+def check_targets(targets: list[RouteTarget]) -> list[RouteTarget]:
+    """At least one target, exactly one primary, no repository twice."""
+    if sum(t.role is RouteRole.primary for t in targets) != 1:
+        raise ValueError("a route has exactly one primary target")
+    if len({t.repository_connection_id for t in targets}) != len(targets):
+        raise ValueError("a route names each repository once")
+    return targets
+
+
+class RouteSpec(_RouteModel):
+    """A route's rule: lower ``priority`` is tried first."""
+
+    priority: int = Field(ge=0, le=1_000_000)
+    match: RouteMatch = Field(default_factory=RouteMatch)
+    targets: list[RouteTarget] = Field(min_length=1)
+
+    _targets = field_validator("targets")(check_targets)
+
+
+class BoardRoute(RouteSpec):
+    """A stored route, as the resolver reads it."""
+
+    id: UUID
+
+
+class RouteDecision(BaseModel):
+    """Where the resolver sends an item: ``routed`` names the route and its targets."""
+
+    outcome: Literal["routed", "unroutable", "ambiguous"]
+    route_id: UUID | None = None
+    targets: list[RouteTarget] = Field(default_factory=list)
+    #: Every route that matched at the deciding priority (two or more when ambiguous).
+    route_ids: list[UUID] = Field(default_factory=list)
+    reason: str | None = None
 
 
 # --------------------------------------------------------------------------- #
