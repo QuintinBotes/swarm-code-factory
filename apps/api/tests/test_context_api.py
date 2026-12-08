@@ -32,7 +32,7 @@ from scf_api.routers.integration import (
     get_feedback_session_factory,
     get_github_webhook_secret,
 )
-from scf_api.routers.knowledge import get_knowledge_service
+from scf_api.routers.knowledge import get_knowledge_service, get_knowledge_session_factory
 from scf_api.routers.mcp_server import get_mcp_server_audit_log
 from scf_api.routers.spec import get_spec_engine
 from scf_api.services.context_service import _spec_candidates
@@ -971,6 +971,32 @@ def test_knowledge_document_matches_rest_caps_tokens_and_is_workspace_scoped(
     assert "not found" in refused["structuredContent"]["error"]
     over = _tool(member, "knowledge_document", {**params, "max_tokens": 64_001})
     assert over["error"]["code"] == -32602
+
+
+def test_knowledge_document_takes_the_source_name_the_sources_list_shows(
+    factory, clock, knowledge, engine
+):
+    """#532: the name GET /knowledge/sources lists is accepted, never another tenant's."""
+    member = _client(factory, clock, knowledge, engine, _principal())
+    member.app.dependency_overrides[get_knowledge_session_factory] = lambda: factory  # type: ignore[attr-defined]
+    _seed_guide(knowledge)
+    [listed] = [s["name"] for s in member.get("/knowledge/sources").json()]
+    params = {"source": listed, "path": "docs/guide.md"}
+
+    rest = member.get("/knowledge/document", params=params)
+    assert rest.status_code == 200, rest.text
+    assert rest.json()["source_id"] == str(_source_id(WS))
+    mcp = _tool(member, "knowledge_document", params)["result"]
+    assert mcp["isError"] is False
+    assert mcp["structuredContent"]["passages"] == rest.json()["passages"]
+
+    # WS2's source is named "secret": its name finds nothing for WS.
+    foreign = _tool(member, "knowledge_document", {**params, "source": "secret"})["result"]
+    assert foreign["isError"] is True
+    with factory() as session:
+        session.add(KnowledgeSource(workspace_id=WS, kind="document", name=listed, uri="b.md"))
+        session.commit()
+    assert member.get("/knowledge/document", params=params).status_code == 409
 
 
 # --- ADR-0014 labels: "{source kind}:{source uri}:{path}" (spec J §2.3) ---------- #

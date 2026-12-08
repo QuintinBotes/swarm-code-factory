@@ -61,6 +61,7 @@ from .github_auth import (
 from .webhooks import parse_github_webhook
 
 __all__ = [
+    "REPOSITORY_PERMISSIONS",
     "GitHubClient",
     "RetryPolicy",
     "Review",
@@ -84,6 +85,9 @@ class RetryPolicy:
     jitter: bool = True
     retry_statuses: frozenset[int] = field(default_factory=lambda: frozenset({500, 502, 503, 504}))
 
+
+#: A user's role on a repository as GitHub names it, lowest first (#391).
+REPOSITORY_PERMISSIONS = ("none", "read", "triage", "write", "maintain", "admin")
 
 #: Legacy/static-token clients do not retry (behaviour identical to pre-HARD-01).
 _NO_RETRY = RetryPolicy(max_attempts=1)
@@ -787,10 +791,11 @@ class GitHubClient:
         ]
 
     def collaborator_permission(self, repo: str, user: str) -> str:
-        """``user``'s permission on ``repo``: ``admin``, ``write``, ``read`` or ``none``.
+        """``user``'s role on ``repo``, one of :data:`REPOSITORY_PERMISSIONS`.
 
-        ``GET .../collaborators/{user}/permission`` (#387; #391 can share it). A user
-        GitHub does not know reads as ``none``.
+        ``GET .../collaborators/{user}/permission`` (#387, #391). ``role_name`` names
+        ``maintain`` and ``triage``; a custom role reads as its base (the legacy
+        ``permission``). A 404, a non-collaborator or any other answer is ``none``.
         """
         r = self.owner_repo(repo)
         resp = self._request(
@@ -802,7 +807,13 @@ class GitHubClient:
         if resp.status_code == 404:
             return "none"
         self._raise_for_status(resp)
-        return str(resp.json().get("permission") or "none")
+        data = resp.json()
+        if not isinstance(data, dict):
+            return "none"
+        role = data.get("role_name")
+        if role not in REPOSITORY_PERMISSIONS:
+            role = data.get("permission")
+        return str(role) if role in REPOSITORY_PERMISSIONS else "none"
 
     def create_issue_comment(self, repo: str, number: int, body: str) -> None:
         """Comment on issue or pull request ``number`` (``POST .../issues/{n}/comments``)."""

@@ -243,9 +243,10 @@ class Settings(BaseSettings):
     # Filesystem root for the spec engine's SDD artifacts (manifests, plans).
     spec_root: str = "specs"
 
-    # Base directory of the checkouts ``POST /knowledge/sync`` may read: a
-    # request's ``root`` must resolve inside ``<this>/<workspace_id>``. Unset,
-    # syncing a server path is refused. Read via ``FORGE_KNOWLEDGE_SYNC_ROOT``.
+    # Base directory of the checkouts ``POST /knowledge/sync`` and the ``/policy``
+    # routes may read: a request's ``root`` / ``repo_root`` must resolve inside
+    # ``<this>/<workspace_id>``. Unset, reading a server path is refused. Read
+    # via ``FORGE_KNOWLEDGE_SYNC_ROOT``.
     knowledge_sync_root: str | None = None
 
     # Integration credentials (BYOK). Unset by default so the overnight build
