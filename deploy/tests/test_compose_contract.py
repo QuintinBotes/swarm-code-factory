@@ -46,9 +46,20 @@ def test_worker_has_no_docker_socket() -> None:
 
 def test_worker_uses_socket_proxy() -> None:
     """AC15 — worker reaches the daemon via the proxy on the control network."""
-    worker = _service("worker")
-    assert worker["environment"]["DOCKER_HOST"] == "tcp://docker-proxy:2375"
-    assert "sandbox_ctl" in worker["networks"]
+    for name in ("worker", "temporal-worker"):
+        worker = _service(name)
+        assert worker["environment"]["DOCKER_HOST"] == "tcp://docker-proxy:2375", name
+        assert worker["environment"]["FORGE_SANDBOX_DOCKER_HOST"] == "tcp://docker-proxy:2375"
+        assert "sandbox_ctl" in worker["networks"], name
+        assert "docker-proxy" in worker["depends_on"], name
+
+
+def test_workers_default_to_the_container_tier() -> None:
+    """#184 — with shipped defaults every agent command runs in the container tier."""
+    for name in ("worker", "temporal-worker"):
+        env = _service(name)["environment"]
+        assert env["FORGE_ENVIRONMENT"] == "production", name
+        assert env["FORGE_SANDBOX_KIND"] == "${FORGE_SANDBOX_KIND:-container}", name
 
 
 def test_docker_proxy_is_sole_socket_holder_and_readonly() -> None:
