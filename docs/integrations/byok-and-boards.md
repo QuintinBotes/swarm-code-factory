@@ -91,6 +91,29 @@ up a tool that doesn't have a dedicated adapter without writing code.
    hashing to detect changes and a deterministic conflict policy so a two-sided
    edit never silently clobbers one side.
 
+### Who may start a run with a label
+
+A connection's `dispatch` settings let a label (`forge:run` by default) on a
+tracker issue start a run. Each label event is checked against the person who
+added it:
+
+- **GitHub Issues.** SCF asks GitHub what permission that person has on the
+  repository the board's routes chose for the issue
+  (`GET /repos/{owner}/{repo}/collaborators/{login}/permission`, with an
+  installation token for that repository only) and starts the run only when it
+  is at least `min_sender_permission`: `write` (the default), `maintain` or
+  `admin`. A non-empty `allowed_senders` is an extra restriction: the person must
+  be on it *and* hold the permission. An empty `allowed_senders` lets the
+  permission alone decide. GitHub's answer is reused for up to five minutes. When
+  GitHub cannot answer, no run starts and the delivery is retried. The check
+  needs only the App's **Metadata: Read-only** permission, which every App has.
+- **Jira, Linear, GitLab.** `allowed_senders` alone decides, by the tracker's
+  stable user id; an empty list allows nobody.
+
+Each decision is written to the audit log with its reason (for example
+`sender_permission_insufficient` or `sender_permission_unknown`) and, on GitHub
+Issues, the permission GitHub reported.
+
 ### Adding a provider SCF doesn't ship
 
 Because adapters are a registered seam, adding a new one is: implement a

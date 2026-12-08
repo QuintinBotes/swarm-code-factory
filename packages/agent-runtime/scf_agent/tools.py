@@ -345,6 +345,10 @@ def agent_tool_belt(
             rel = path.relative_to(base)
             if not path.is_file() or set(rel.parts) & _SEARCH_SKIP_DIRS:
                 continue
+            try:
+                _resolve(base, rel)  # a link inside the tree may point anywhere
+            except ValueError:
+                continue
             if path.stat().st_size > _SEARCH_MAX_FILE_BYTES:
                 continue
             try:

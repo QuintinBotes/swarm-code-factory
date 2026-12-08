@@ -275,3 +275,23 @@ def test_chunk_file_falls_back_to_text_without_treesitter(monkeypatch) -> None:
     # CODE type for a .js extension.
     assert all(c.language == "markdown" for c in chunks)
     assert all(c.chunk_type is ChunkType.CODE for c in chunks)
+
+
+def test_chunking_from_many_threads_at_once_never_shares_a_parser() -> None:
+    # One process-wide parser made concurrent syncs fail with
+    # "the parser is already in use" (#519).
+    from concurrent.futures import ThreadPoolExecutor
+
+    big = "\n".join(
+        f"export function f{i}(a: number): number {{ return a + {i}; }}" for i in range(400)
+    )
+    expected = chunk_with_treesitter("big.ts", big, "typescript")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(
+            pool.map(
+                lambda _: chunk_with_treesitter("big.ts", big, "typescript"),
+                range(32),
+            )
+        )
+    assert expected is not None and len(expected) > 1
+    assert all(result == expected for result in results)

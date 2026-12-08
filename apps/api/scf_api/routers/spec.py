@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Annotated, Any, Protocol, runtime_checkable
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, ValidationError
@@ -394,6 +394,17 @@ def spec_create(
         )
     _record_version(engine, db, principal, manifest)
     return manifest
+
+
+@router.get("/specs", response_model=list[SpecManifest], dependencies=[ReadGate])
+def list_specs(
+    engine: EngineDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[SpecManifest]:
+    """One page of the caller's workspace's specs, in spec-directory order."""
+    with _spec_errors():
+        return engine.list_specs()[offset : offset + limit]
 
 
 @router.get("/specs/{spec_id}", response_model=SpecManifest, dependencies=[ReadGate])
