@@ -114,6 +114,9 @@ def test_the_worker_runs_the_container_tier_through_the_socket_proxy() -> None:
     volume = _compose()["volumes"]["repos"]["name"]
     assert worker["FORGE_SANDBOX_WORKTREE_VOLUME"] == volume
     assert "repos:/srv/forge/worktrees" in services["worker"]["volumes"]
+    # Run checkouts and mirrors are made on it, so a sandbox can mount one (#237).
+    assert worker["FORGE_SANDBOX_WORKTREE_ROOT"] == "/srv/forge/worktrees"
+    assert worker["FORGE_REPO_MIRRORS_DIR"] == "/srv/forge/worktrees/mirrors"
 
 
 # --- criterion 2: healthchecks and start order ------------------------------ #

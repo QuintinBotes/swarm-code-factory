@@ -50,6 +50,8 @@ SLACK_DIGEST_TASK = "slack.post_daily_digests"
 # #380: re-enqueue stuck tracker deliveries; poll boards whose webhooks go quiet.
 PM_REPROCESS_TASK = "forge.pm.reprocess_stuck_deliveries"
 PM_POLL_TASK = "forge.pm.poll_connections"
+# #514: fail inline runs left open past a staleness timeout (every 5m).
+STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 # #195: resume every automatic integration queue with an active entry (default 5m).
 INTEGRATION_SWEEP_TASK = "forge.integration.sweep_queues"
 
@@ -213,6 +215,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": PM_POLL_TASK,
             "schedule": pm_poll_seconds(),
         },
+        "agent-sweep-stale-inline-runs": {
+            "task": STALE_INLINE_SWEEP_TASK,
+            "schedule": 300.0,
+        },
         "integration-sweep-queues": {
             "task": INTEGRATION_SWEEP_TASK,
             "schedule": 300.0,
@@ -247,6 +253,7 @@ __all__ = [
     "SPRINT_SNAPSHOT_TASK",
     "SSO_METADATA_REFRESH_TASK",
     "SSO_REPLAY_CLEANUP_TASK",
+    "STALE_INLINE_SWEEP_TASK",
     "approval_expire_seconds",
     "audit_verify_seconds",
     "auth_purge_keys_seconds",

@@ -151,6 +151,9 @@ services:
       DOCKER_HOST: tcp://docker-proxy:2375
       FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
       FORGE_SANDBOX_WORKTREE_VOLUME: scf-single-user_repos
+      # Run checkouts and repository mirrors live on that volume (mounted below, #237).
+      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
     volumes:
       - specs:/srv/forge/specs
       - repos:/srv/forge/worktrees

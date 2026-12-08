@@ -1,10 +1,16 @@
-"""Tests for ``scf_knowledge.text``: no token leaves in a uri; identifier queries."""
+"""Tests for ``scf_knowledge.text``: no token leaves in a uri; identifier queries and tokens."""
 
 from __future__ import annotations
 
 import pytest
 
-from scf_knowledge.text import identifier_terms, strip_uri_credentials
+from scf_knowledge.text import (
+    chunk_tokens,
+    identifier_terms,
+    query_terms,
+    strip_uri_credentials,
+    tokenize,
+)
 
 
 def test_identifier_terms_are_the_words_written_as_code() -> None:
@@ -46,3 +52,50 @@ def test_identifier_terms_are_the_words_written_as_code() -> None:
 )
 def test_strip_uri_credentials(uri: str, shown: str) -> None:
     assert strip_uri_credentials(uri) == shown
+
+
+def test_identifiers_yield_their_words_beside_the_whole_token() -> None:
+    assert tokenize("class ListActiveWidgetsQueryHandler") == [
+        "class",
+        "listactivewidgetsqueryhandler",
+        "list",
+        "active",
+        "widget",
+        "query",
+        "handler",
+    ]
+    assert tokenize("compute_rrf_score MCPClient getUser") == [
+        "compute_rrf_score",
+        "compute",
+        "rrf",
+        "score",
+        "mcpclient",
+        "mcp",
+        "client",
+        "getuser",
+        "get",
+        "user",
+    ]
+
+
+def test_plain_words_get_a_light_plural_stem() -> None:
+    assert tokenize("widgets queries classes status this") == [
+        "widgets",
+        "widget",
+        "queries",
+        "query",
+        "classes",
+        "class",
+        "status",
+        "this",
+    ]
+    # Stopwords are never stemmed, so the query filter still drops them.
+    assert query_terms("this is the widgets") == ["widgets", "widget"]
+
+
+def test_chunk_tokens_include_the_file_name() -> None:
+    assert chunk_tokens("x = 1", "src/widgets/ListActive.py") == [
+        *tokenize("x = 1"),
+        *["listactive", "list", "active", "py"],
+    ]
+    assert chunk_tokens("x", "src\\win\\Name.cs") == ["x", "name", "cs"]

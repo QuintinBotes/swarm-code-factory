@@ -153,6 +153,9 @@ def test_edit_via_manifest_yaml_updates_spec_md(engine) -> None:
 
 def test_lifecycle_keeps_both_formats_in_sync(engine) -> None:
     manifest = engine.spec_create(uuid.uuid4(), "Sync me", _manifest().requirements)
+    manifest.repos = ["acme/api"]
+    manifest.acceptance_criteria = _manifest().acceptance_criteria
+    engine.write_manifest(manifest)
     spec_id = spec_id_for_key(manifest.id)
 
     _both_files_agree(engine, spec_id)
