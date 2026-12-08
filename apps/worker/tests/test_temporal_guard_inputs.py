@@ -6,15 +6,22 @@ is none and the default policy applies; a skill profile and a knowledge sync are
 required only when the workspace has configured them, and the run records which of
 the two were not in use. Every test goes through ``build_activities`` with
 ``FORGE_ALLOW_FAKE_ACTIVITIES`` unset.
+
+Owner decision (2026-12-08, #272): a default branch that declares no check command
+does not count as a loaded policy, and the run records ``no_checks_declared``, so the
+run waits at the guard and runs no agent.
 """
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import subprocess
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import StaticPool, create_engine
@@ -34,12 +41,20 @@ from scf_db.models import (
 )
 from scf_db.models.enums import KnowledgeSourceKind
 from scf_worker.temporal_main import build_activities
-from scf_workflow.temporal.payloads import GuardInputs, GuardInputsRequest
+from scf_worker.temporal_services import guard_inputs_service
+from scf_workflow.store import InMemoryWorkflowStore
+from scf_workflow.temporal.activities import WorkflowActivities
+from scf_workflow.temporal.engine import TemporalWorkflowEngine
+from scf_workflow.temporal.payloads import AgentRunResultDTO, GuardInputs, GuardInputsRequest
+from scf_workflow.temporal.worker import build_temporal_worker
+from scf_workflow.temporal.workflows import FeatureWorkflow
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000a5")
 REPO = "acme/app"
 TARGETS = [{"repo": REPO, "base_branch": "main"}]
-VALID_POLICY = "repo_id: app\nreview_rules:\n  min_approvals: 1\n"
+VALID_POLICY = 'repo_id: app\ncommands:\n  tests: "true"\nreview_rules:\n  min_approvals: 1\n'
+#: A policy that parses but declares no check command (#272).
+NO_CHECKS_POLICY = "repo_id: app\nreview_rules:\n  min_approvals: 1\n"
 ALL_MET = {
     "repo_target_set": True,
     "policy_loaded": True,
@@ -135,11 +150,19 @@ async def _load(
     return result
 
 
-def _not_in_use(factory: sessionmaker[Session], run_id: uuid.UUID) -> object:
+def _context(factory: sessionmaker[Session], run_id: uuid.UUID, key: str) -> object:
     with factory() as s:
         run = s.get(WorkflowRun, run_id)
         assert run is not None
-        return run.context.get("preconditions_not_in_use")
+        return run.context.get(key)
+
+
+def _not_in_use(factory: sessionmaker[Session], run_id: uuid.UUID) -> object:
+    return _context(factory, run_id, "preconditions_not_in_use")
+
+
+def _policy_held(factory: sessionmaker[Session], run_id: uuid.UUID) -> object:
+    return _context(factory, run_id, "policy_not_loaded")
 
 
 async def test_a_parsing_policy_and_nothing_optional_configured_meets_every_precondition(
@@ -152,15 +175,21 @@ async def test_a_parsing_policy_and_nothing_optional_configured_meets_every_prec
 
     assert guard.preconditions == ALL_MET
     assert _not_in_use(factory, run_id) == ["skill_profile_set", "knowledge_synced"]
+    assert _policy_held(factory, run_id) is None
 
 
-async def test_without_a_policy_file_the_default_policy_counts_as_loaded(
-    factory: sessionmaker[Session], mirrors: Path, tmp_path: Path
+@pytest.mark.parametrize("policy", [None, NO_CHECKS_POLICY], ids=["no_file", "no_commands"])
+async def test_a_default_branch_declaring_no_check_command_holds_the_run(
+    factory: sessionmaker[Session], mirrors: Path, tmp_path: Path, policy: str | None
 ) -> None:
-    _mirror(mirrors, tmp_path, None)
+    """#272: the default policy, or a file, with no command is not loaded, and says why."""
+    _mirror(mirrors, tmp_path, policy)
     run_id = _seed(factory)
 
-    assert (await _load(factory, run_id)).preconditions["policy_loaded"] is True
+    guard = await _load(factory, run_id)
+
+    assert guard.preconditions == ALL_MET | {"policy_loaded": False}
+    assert _policy_held(factory, run_id) == "no_checks_declared"
 
 
 async def test_a_policy_file_that_does_not_parse_is_not_loaded(
@@ -172,6 +201,7 @@ async def test_a_policy_file_that_does_not_parse_is_not_loaded(
     guard = await _load(factory, run_id)
 
     assert guard.preconditions == ALL_MET | {"policy_loaded": False}
+    assert _policy_held(factory, run_id) == "policy_invalid"
 
 
 async def test_a_task_without_a_repository_target_meets_neither_repo_precondition(
@@ -191,7 +221,7 @@ async def test_a_repository_the_workspace_has_not_connected_is_not_a_target_and_
 
     fetched: list[str] = []
     monkeypatch.setattr(
-        services, "_policy_loads", lambda _ws, repo, _run: fetched.append(repo) or True
+        services, "_policy_held", lambda _ws, repo, _run: fetched.append(repo) or None
     )
     run_id = _seed(factory, connected=False)
 
@@ -275,3 +305,86 @@ async def test_a_run_outside_the_workspace_is_refused(
 
     assert caught.value.type == "WorkflowRunNotFound"
     assert caught.value.non_retryable is True
+
+
+@pytest.fixture
+async def time_skip_env() -> AsyncIterator[Any]:
+    """As ``packages/workflow-engine/tests/temporal/conftest.py``."""
+    from temporalio.contrib.pydantic import pydantic_data_converter
+    from temporalio.testing import WorkflowEnvironment
+
+    from scf_workflow.temporal.testing import TEST_SERVER_VERSION
+
+    try:
+        env = await WorkflowEnvironment.start_time_skipping(
+            data_converter=pydantic_data_converter,
+            test_server_download_version=TEST_SERVER_VERSION,
+        )
+    except Exception as exc:  # pragma: no cover - offline sandbox
+        pytest.skip(f"PARKED: Temporal test server unavailable: {exc}")
+    try:
+        yield env
+    finally:
+        await env.shutdown()
+
+
+async def _wait_awaiting(handle: Any, event: str) -> None:
+    last: list[str] = []
+    for _ in range(300):
+        last = await handle.query(FeatureWorkflow.awaiting)
+        if event in last:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"workflow never awaited {event!r}; last={last}")
+
+
+async def test_a_run_with_no_check_command_declared_waits_at_the_guard_and_runs_no_agent(
+    factory: sessionmaker[Session], mirrors: Path, tmp_path: Path, time_skip_env: Any
+) -> None:
+    """#272 criteria 1 and 2: the durable run, guarded by this service, re-polls the
+    guard past its approvals and runs zero agent runs; the reason is recorded."""
+    _mirror(mirrors, tmp_path, NO_CHECKS_POLICY)
+    run_id = _seed(factory)
+    guard = guard_inputs_service(factory)
+    executes: list[GuardInputs] = []
+    agent_calls: list[Any] = []
+
+    def load(req: GuardInputsRequest) -> GuardInputs:
+        # The engine's run lives in its own store; the guard reads the seeded run.
+        inputs = guard(dataclasses.replace(req, workflow_run_id=run_id))
+        if req.phase == "execute":
+            executes.append(inputs)
+        return inputs
+
+    def agent(inp: Any) -> AgentRunResultDTO:
+        agent_calls.append(inp)
+        return AgentRunResultDTO(agent_run_id=uuid.uuid4(), status="succeeded")
+
+    store = InMemoryWorkflowStore()
+    activities = WorkflowActivities(
+        store=store, guard_inputs_fn=load, run_agent_fn=agent, allow_fakes=True
+    )
+    queue = "scf-272-guard"
+    engine = TemporalWorkflowEngine(
+        workspace_id=WS, store=store, client=time_skip_env.client, task_queue=queue
+    )
+    async with build_temporal_worker(time_skip_env.client, activities, task_queue=queue):
+        run = await engine.astart(uuid.uuid4())
+        assert run.id is not None
+        handle: Any = engine.workflow_handle(run.id)
+        await _wait_awaiting(handle, "spec_approved_by_human")
+        await engine.atransition(run.id, "spec_approved_by_human")
+        await _wait_awaiting(handle, "plan_approved_by_human")
+        await engine.atransition(run.id, "plan_approved_by_human")
+        await time_skip_env.sleep(3600)  # an hour of durable re-polls at the guard
+        for _ in range(300):
+            if len(executes) >= 2:
+                break
+            await asyncio.sleep(0.02)
+
+        assert len(executes) >= 2, "the run re-polls the guard rather than going on"
+        assert all(not g.preconditions["policy_loaded"] for g in executes)
+        assert agent_calls == [], "no agent runs while no check command is declared"
+        assert engine.get_run(run.id).current_state == "task_ready"
+        assert _policy_held(factory, run_id) == "no_checks_declared"
+        await handle.signal("cancel_run", "test over")

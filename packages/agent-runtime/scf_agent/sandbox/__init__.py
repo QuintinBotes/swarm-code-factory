@@ -39,6 +39,7 @@ from scf_agent.sandbox.base import (
     SandboxSession,
     SandboxSpec,
     SandboxStartupError,
+    SandboxTierNotAllowed,
 )
 from scf_agent.sandbox.container import (
     ContainerSandboxProvider,
@@ -62,7 +63,7 @@ from scf_agent.sandbox.selection import (
     resolve_sandbox_kind,
     resolve_sandbox_settings,
 )
-from scf_agent.sandbox.settings import SandboxSettings
+from scf_agent.sandbox.settings import SandboxSettings, check_tier_allowed
 from scf_agent.sandbox.worktree import (
     WorktreeSandbox,
     _git,
@@ -94,9 +95,11 @@ __all__ = [
     "SandboxSettings",
     "SandboxSpec",
     "SandboxStartupError",
+    "SandboxTierNotAllowed",
     "WorktreeSandbox",
     "_git",
     "build_sandbox_provider",
+    "check_tier_allowed",
     "detect_registered_runtimes",
     "discover_agents_md",
     "isolation_class_for",

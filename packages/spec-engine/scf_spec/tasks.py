@@ -1,14 +1,16 @@
-"""Deterministic task generation from an approved spec manifest.
+"""Task generation from an approved spec manifest.
 
-``spec_tasks`` turns an approved spec into phased implementation units. Generation
-is *deterministic* given the manifest: one task per requirement, carrying the
-acceptance criteria that reference that requirement (with a ``spec_ref`` back to
-the spec). Determinism means a re-instantiated engine reproduces identical task
-ids from disk, which is what lets :func:`scf_spec.engine.FileSpecEngine.validate`
-locate a task by uuid without a sidecar index.
+``spec_tasks`` turns an approved spec into phased implementation units: one task
+per requirement, carrying the acceptance criteria that reference that requirement
+(with a ``spec_ref`` back to the spec). Everything but the ids is deterministic
+given the manifest. A task keeps the id it was first generated with, which the
+engine passes in; a new task gets a random one (#452).
 """
 
 from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
 
 from scf_contracts import (
     AcceptanceCriterion,
@@ -19,7 +21,7 @@ from scf_contracts import (
     TaskKind,
     TaskStatus,
 )
-from scf_spec.ids import slugify, spec_id_for_key, task_id_for, task_key
+from scf_spec.ids import slugify, spec_id_for_key, task_key
 
 
 def _acceptance_for(manifest: SpecManifest, requirement_id: str) -> list[AcceptanceCriterion]:
@@ -55,8 +57,13 @@ def _task_title(requirement: Requirement) -> str:
     return f"{clipped}…"
 
 
-def generate_tasks(manifest: SpecManifest) -> list[TaskDTO]:
-    """Return the deterministic task list for an (approved) ``manifest``.
+def generate_tasks(
+    manifest: SpecManifest, ids: Mapping[str, uuid.UUID] | None = None
+) -> list[TaskDTO]:
+    """Return the task list for an (approved) ``manifest``.
+
+    ``ids`` maps a task key to the id it was generated with; any other task gets a
+    random id.
 
     Iterates ``requirements`` only. ``non_goals`` are deliberately excluded: a
     scope exclusion is not work, and when one was written as a requirement it
@@ -78,7 +85,7 @@ def generate_tasks(manifest: SpecManifest) -> list[TaskDTO]:
         ]
         tasks.append(
             TaskDTO(
-                id=task_id_for(manifest.id, key),
+                id=(ids or {}).get(key) or uuid.uuid4(),
                 key=key,
                 spec_id=spec_uuid,
                 # Link the task back to the board the spec came from. Without

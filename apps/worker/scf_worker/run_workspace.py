@@ -42,6 +42,7 @@ from scf_contracts import (
     AgentObjective,
     CommandOutput,
     Policy,
+    SandboxKind,
     SandboxNetwork,
     SandboxProvider,
     SandboxSession,
@@ -57,6 +58,8 @@ class RunWorkspace:
     tools: ToolRegistry
     #: The commit the run branch started from: a head equal to it means no commit (#214).
     base_commit: str = ""
+    #: The tier the run's commands execute in, recorded on its ``agent_run`` row (#184).
+    sandbox_kind: SandboxKind | None = None
 
 
 #: Server-owned objective context: the pull request branch and pushed head a revision
@@ -229,7 +232,7 @@ def prepared_workspace(
         policy = _repo_policy(worktree)
         with _sandbox_commands(
             worktree, policy, run_id=run_id, workspace_id=workspace_id, settings=settings
-        ) as run_command:
+        ) as (sandbox_kind, run_command):
             check_toolchains(policy, run_command)  # before any model call (#528)
             tools = agent_tool_belt(
                 worktree,
@@ -240,7 +243,11 @@ def prepared_workspace(
             )
             assert worktree_sandbox.branch is not None  # set by create()
             yield RunWorkspace(
-                path=worktree, branch=worktree_sandbox.branch, tools=tools, base_commit=base_commit
+                path=worktree,
+                branch=worktree_sandbox.branch,
+                tools=tools,
+                base_commit=base_commit,
+                sandbox_kind=sandbox_kind,
             )
     finally:
         worktree_sandbox.cleanup()
@@ -284,8 +291,8 @@ def _sandbox_commands(
     settings: SandboxSettings | None,
     network: SandboxNetwork | None = None,
     timeout_s: int | None = None,
-) -> Iterator[Callable[[str], CommandOutput]]:
-    """One sandbox session over ``worktree`` for the whole block, as a command runner.
+) -> Iterator[tuple[SandboxKind, Callable[[str], CommandOutput]]]:
+    """One sandbox session over ``worktree`` for the whole block: its tier and a command runner.
 
     The sandbox is the workspace settings strengthened by ``policy`` (never weakened).
     ``timeout_s`` lowers the per-command limit further, never raises it.
@@ -311,7 +318,7 @@ def _sandbox_commands(
                 live_session.run(command, cwd=live_session.workspace_dir, timeout_s=exec_timeout)
             )
 
-        yield run_command
+        yield spec.kind, run_command
     finally:
         if session is not None:
             with suppress(SandboxError):
@@ -422,7 +429,7 @@ def run_declared_checks(
             workspace_id=workspace_id,
             settings=_check_settings(settings),
             network=SandboxNetwork.NONE,
-        ) as run_command,
+        ) as (_, run_command),
     ):
         assert policy is not None  # it declared the commands
 
@@ -515,7 +522,7 @@ def run_e2e_check(
             settings=_check_settings(settings),
             network=SandboxNetwork.NONE,
             timeout_s=policy.e2e.timeout_seconds,
-        ) as run_command,
+        ) as (_, run_command),
     ):
         return _check_run(run_command, E2E_CHECK, policy.e2e.command)
 

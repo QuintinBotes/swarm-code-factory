@@ -51,18 +51,6 @@ class NoProjectError(BoardError):
         )
 
 
-class TaskIdTakenError(BoardError):
-    """Raised when a task is put on the board under an id another workspace holds.
-
-    Spec-generated task ids are derived from the spec and task keys alone, so two
-    workspaces using the same spec key derive the same id (#449).
-    """
-
-    def __init__(self, task_id: object) -> None:
-        self.task_id = task_id
-        super().__init__(f"task id {task_id} is already used outside this workspace")
-
-
 class SprintStateError(BoardError):
     """Raised when a sprint lifecycle transition is illegal (F26)."""
 
@@ -88,5 +76,4 @@ __all__ = [
     "InvalidStatusTransitionError",
     "NoProjectError",
     "SprintStateError",
-    "TaskIdTakenError",
 ]
