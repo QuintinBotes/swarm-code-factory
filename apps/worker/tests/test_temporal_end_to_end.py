@@ -77,6 +77,7 @@ from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.pm import PMConnection, PMWebhookDelivery
 from scf_db.models.role_config import AgentRoleConfig
+from scf_db.models.routing import BoardRoute, BoardRouteTarget
 from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_worker.finalizer import GitHubAppCredentials
 from scf_worker.tasks import pm_dispatch
@@ -865,7 +866,6 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
                 "dispatch": {
                     "enabled": True,
                     "label": "forge:run",
-                    "repository": REPO,
                     "allowed_senders": ["octocat"],
                     "status_on_pr_opened": "started",
                 }
@@ -874,6 +874,20 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
         )
         s.add(connection)
         s.flush()
+        repo = s.scalars(
+            select(RepositoryConnection).where(RepositoryConnection.name == REPO)
+        ).one()
+        s.add(  # the board's default route sends every issue to REPO (#374)
+            BoardRoute(
+                workspace_id=WS,
+                pm_connection_id=connection.id,
+                priority=1000,
+                match={},
+                targets=[
+                    BoardRouteTarget(repository_connection_id=repo.id, role="primary", position=0)
+                ],
+            )
+        )
         delivery = PMWebhookDelivery(
             provider=DbPMProvider.GITHUB_ISSUES,
             connection_id=connection.id,

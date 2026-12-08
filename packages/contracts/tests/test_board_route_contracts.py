@@ -55,6 +55,7 @@ def test_a_route_names_a_repository_once() -> None:
         {"linear_team": "ENG"},
         {"linear_project": "Platform"},
         {"project_field": {"field": "Repo", "value": "api"}},
+        {"repository": "acme/api"},
         {},
     ],
 )
@@ -66,7 +67,7 @@ def test_a_match_tests_one_of_the_known_keys_or_nothing(match: dict[str, object]
     "match",
     [
         {"title": "api"},
-        {"repository": "acme/api"},
+        {"repo": "acme/api"},
         {"project_field": {"field": "Repo", "value": "api", "regex": ".*"}},
     ],
 )
