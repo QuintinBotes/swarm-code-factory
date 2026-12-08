@@ -663,6 +663,20 @@ def test_ingest_with_fake_model(factory, clock) -> None:
     assert moved[0]["evidence"][0]["quote"] == "Acme moved to Berlin in 2020"
 
 
+def test_ingest_refuses_an_oversized_document_before_any_model_call(factory, clock) -> None:
+    from scf_world.service import MAX_INGEST_CHARS
+
+    fake = FakeModelClient([])
+    client = _client(factory, clock, _principal(), model_client=fake)
+    resp = client.post(
+        "/world/ingest",
+        json={"source_ref": "big.md", "title": "Big", "text": "a" * (MAX_INGEST_CHARS + 1)},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "text"]
+    assert fake.requests == []
+
+
 # --- fact feedback (GET /world/facts/{id}/feedback) -------------------------- #
 
 
