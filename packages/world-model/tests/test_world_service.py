@@ -1303,11 +1303,45 @@ def test_ingest_chunk_failure_is_counted_and_others_continue(
         "qualifiers": {},
     }
     svc, _ = _ingest_service(session, clock, [RuntimeError("provider exploded"), _reply([good])])
-    result = svc.ingest(WS, source_ref="doc.md", title="Doc", text=text, actor="u1")
+    result = svc.ingest(WS, source_ref="doc.md", title="Doc", text=text, actor="u1", batch_chars=1)
     session.commit()
     assert result.chunks == 2
     assert result.drops_by_reason == {"chunk_unextracted": 1}
     assert result.facts_created >= 1
+
+
+def test_ingest_batches_paragraphs_into_few_model_calls(session: Session, clock: FakeClock) -> None:
+    # Sixteen short paragraphs are one call, not sixteen (#526).
+    paragraphs = [f"Paragraph {n} says nothing in particular." for n in range(15)]
+    text = "\n\n".join([*paragraphs, "Acme moved to Berlin in 2020."])
+    good = {
+        "quote": "Acme moved to Berlin in 2020",
+        "subject": "Acme",
+        "subject_kind": "named",
+        "phrase": "moved to",
+        "object": None,
+        "value": "Berlin",
+        "object_kind": "value",
+        "time": {"from": "2020", "to": None, "words": "in 2020"},
+        "mood": None,
+        "qualifiers": {},
+    }
+    svc, client = _ingest_service(session, clock, [_reply([good])])
+    result = svc.ingest(WS, source_ref="doc.md", title="Doc", text=text, actor="u1")
+    session.commit()
+
+    assert len(client.requests) == 1 and result.chunks == 1
+    assert result.facts_created == 1
+    # Offsets index into the batch the model saw.
+    [item] = [i for items in svc.evidence_for(WS, list(result.fact_ids)).values() for i in items]
+    assert text[item.start_offset : item.end_offset] == item.quote
+
+    # A smaller batch size splits the same document into more calls.
+    svc, client = _ingest_service(session, clock, [_reply([])] * 16)
+    result = svc.ingest(
+        WS, source_ref="doc2.md", title="Doc", text=text, actor="u1", batch_chars=200
+    )
+    assert 1 < len(client.requests) == result.chunks < 16
 
 
 def test_ingest_described_entities_are_never_recalled(session: Session, clock: FakeClock) -> None:

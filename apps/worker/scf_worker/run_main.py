@@ -8,8 +8,9 @@ FR-011, FR-012). The loop's result is recorded as a handoff on the run, leaving 
 run's status and ``completed_at`` to close-out.
 
 The process reads the run's stored inputs, appends its events, records each model
-call in the cost ledger (#472) and records its handoff only through a
-:class:`~scf_worker.run_record.RunRecord`; it opens no database session itself.
+call in the cost ledger, checks its hard spend caps (#472) and records its handoff
+only through a :class:`~scf_worker.run_record.RunRecord`; it opens no database
+session itself.
 Per the owner decision of 2026-11-15 a run process reaches its record with a
 short-lived token scoped to its own run, against SCF's API, and never holds the
 database credential: with ``FORGE_RUN_TOKEN`` and ``FORGE_RUN_API_URL``, which the
@@ -36,7 +37,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, RunStatus
 from scf_coordinator import InMemorySubAgentRunSink
-from scf_worker.agent_runner import PreparedRun, execute_run, failure_result
+from scf_worker.agent_runner import PreparedRun, cached_spend_cap, execute_run, failure_result
 from scf_worker.api_run_record import ApiRunRecord, RunRecordError
 from scf_worker.dispatch import RepositoryUnavailable, split_repo_name, workspace_mirrors
 from scf_worker.multi_agent import run_supervised_objective
@@ -251,6 +252,8 @@ def execute(
         cost_scope = RunCostScope(
             RecordUsageSink(record), workspace_id=workspace_id, agent_run_id=run_id
         )
+        # And the run's hard spend caps are checked through it before model calls (#472).
+        spend_cap = cached_spend_cap(record.spend_cap)
         with _wall_clock(time_limit):
             if objective.execution_mode is ExecutionMode.SUPERVISED_MULTI_AGENT:
                 # Specialist rows stay in memory: the record port does not carry them.
@@ -259,10 +262,13 @@ def execute(
                     sub_agent_sink=InMemorySubAgentRunSink(),
                     resolve_repository=existing_mirror,
                     cost_scope=cost_scope,
+                    spend_cap=spend_cap,
                 )
             run = PreparedRun(existing_mirror(objective), run_id, workspace_id, True, record)
             # Recordings are stored through the database, which this process never reaches.
-            return execute_run(run, persist_recording=False, cost_scope=cost_scope)
+            return execute_run(
+                run, persist_recording=False, spend_cap=spend_cap, cost_scope=cost_scope
+            )
     except RunTimeLimitExceeded:  # the same marker as the Celery path's soft time limit
         return failure_result(run_id, task_id, SoftTimeLimitExceeded())
     except RepositoryUnavailable as exc:
