@@ -26,6 +26,7 @@ from scf_board.automation import (
     DeclareIncidentAction,
     EntitySnapshot,
     ExternalActionExecutor,
+    MergeCheck,
     SendNotificationAction,
     SetPriorityAction,
     StartSprintAction,
@@ -71,8 +72,11 @@ class _Ports:
         self.calls.append(("deploy", (environment, ref)))
         return "deploy-1"
 
-    def merge(self, *, ref: str, method: str, ctx: ActionContext) -> str:
-        self.calls.append(("merge", (ref, method)))
+    def check(self, *, ref: str, ctx: ActionContext) -> MergeCheck:
+        return MergeCheck(change={"ref": ref})  # eligible, no standing authorisation (#195)
+
+    def merge(self, *, check: MergeCheck, method: str, ctx: ActionContext) -> str:
+        self.calls.append(("merge", (check.change["ref"], method)))
         return "merge-1"
 
     def create_issue(self, provider: str, *, title: str, ctx: ActionContext) -> str:
@@ -353,3 +357,90 @@ def test_a_rule_whose_actions_are_only_held_has_not_run(
     [result] = AutomationEngine().evaluate(ctx.envelope, [rule], executor, ctx.snapshot)
 
     assert result.status is expected
+
+
+# --------------------------------------------------------------------------- #
+# #195: a standing authorisation lets an eligible integration through          #
+# --------------------------------------------------------------------------- #
+
+
+class _Integrations:
+    """A merge dispatcher whose check and outcome the test sets."""
+
+    def __init__(self, check: MergeCheck | Exception, commit: str | None = None) -> None:
+        self._check = check
+        self._commit = commit
+        self.merged: list[MergeCheck] = []
+
+    def check(self, *, ref: str, ctx: ActionContext) -> MergeCheck:
+        if isinstance(self._check, Exception):
+            raise self._check
+        return self._check
+
+    def merge(self, *, check: MergeCheck, method: str, ctx: ActionContext) -> str | None:
+        self.merged.append(check)
+        return self._commit
+
+
+AUTHORISATION = uuid.uuid4()
+CLASSIFIED = {"classification_id": str(uuid.uuid4()), "pull_request": 7}
+
+
+def _integrate(dispatcher: _Integrations) -> tuple[ActionResult, _Holder, _Audit]:
+    holder, audit = _Holder(), _Audit()
+    executor = ExternalActionExecutor(
+        policy=ALLOW_MERGE, merges=dispatcher, holds=holder, audit=audit
+    )
+    return executor.execute(AutoMergeAction(enabled=True), _ctx()), holder, audit
+
+
+def test_an_eligible_integration_under_a_standing_authorisation_is_queued_not_held() -> None:
+    dispatcher = _Integrations(MergeCheck(authorisation_id=AUTHORISATION, change=CLASSIFIED))
+
+    result, holder, audit = _integrate(dispatcher)
+
+    assert result.status == "queued"
+    assert holder.holds == []
+    assert len(dispatcher.merged) == 1
+    # The audit names the classification and the authorisation it relied on.
+    assert audit.records[0]["detail"]["classification_id"] == CLASSIFIED["classification_id"]
+    assert audit.records[0]["detail"]["authorisation_id"] == str(AUTHORISATION)
+
+
+def test_without_a_standing_authorisation_an_eligible_integration_is_held() -> None:
+    dispatcher = _Integrations(MergeCheck(authorisation_id=None, change=CLASSIFIED))
+
+    result, holder, _ = _integrate(dispatcher)
+
+    assert result.status == "held"
+    assert len(holder.holds) == 1
+    assert dispatcher.merged == []
+
+
+def test_an_ineligible_change_is_refused_naming_what_is_missing() -> None:
+    check = MergeCheck(missing=("required_checks_green",), authorisation_id=AUTHORISATION)
+
+    result, holder, _ = _integrate(_Integrations(check))
+
+    assert result.status == "forbidden"
+    assert result.detail["missing"] == ["required_checks_green"]
+    assert holder.holds == []
+
+
+def test_a_change_that_resolves_to_no_pull_request_is_an_error() -> None:
+    dispatcher = _Integrations(LookupError("task has 0 open pull requests from its runs"))
+
+    result, holder, _ = _integrate(dispatcher)
+
+    assert result.status == "error"
+    assert "0 open pull requests" in result.detail["error"]
+    assert dispatcher.merged == [] and holder.holds == []
+
+
+def test_ok_only_with_the_commit_the_host_confirmed() -> None:
+    check = MergeCheck(authorisation_id=AUTHORISATION, change=CLASSIFIED)
+
+    result, _, _ = _integrate(_Integrations(check, commit="c" * 40))
+
+    assert result.status == "ok"
+    assert result.detail["commit"] == "c" * 40

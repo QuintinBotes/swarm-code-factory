@@ -45,6 +45,8 @@ RUN_RECONCILE_TASK = "agent.reconcile_launched_runs"
 # #380: re-enqueue stuck tracker deliveries; poll boards whose webhooks go quiet.
 PM_REPROCESS_TASK = "forge.pm.reprocess_stuck_deliveries"
 PM_POLL_TASK = "forge.pm.poll_connections"
+# #195: resume every automatic integration queue with an active entry (default 5m).
+INTEGRATION_SWEEP_TASK = "forge.integration.sweep_queues"
 
 
 def reap_interval_seconds() -> float:
@@ -188,6 +190,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": PM_POLL_TASK,
             "schedule": pm_poll_seconds(),
         },
+        "integration-sweep-queues": {
+            "task": INTEGRATION_SWEEP_TASK,
+            "schedule": 300.0,
+        },
     }
     existing = dict(getattr(app.conf, "beat_schedule", {}) or {})  # type: ignore[attr-defined]
     existing.update(schedule)
@@ -204,6 +210,7 @@ __all__ = [
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
     "BEAT_SCHEDULE",
+    "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
     "MARKETPLACE_SYNC_TASK",
     "MCP_REFRESH_TASK",

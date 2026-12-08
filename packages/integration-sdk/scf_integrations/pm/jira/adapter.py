@@ -17,7 +17,7 @@ from scf_contracts.pm import (
     WebhookEvent,
 )
 from scf_integrations.pm.base import BaseAdapter
-from scf_integrations.pm.errors import MappingError, PMAuthError, ProviderError
+from scf_integrations.pm.errors import MappingError, NoTransition, PMAuthError, ProviderError
 from scf_integrations.pm.jira import mapping
 from scf_integrations.pm.jira.client import JiraClient
 from scf_integrations.pm.jira.webhooks import (
@@ -128,11 +128,11 @@ class JiraAdapter(BaseAdapter):
 
     async def update_external(self, external_id: str, scf_task: ScfTask) -> ExternalTask:
         await self.client.update_issue(external_id, self._scf_to_fields(scf_task))
-        await self._apply_transition(external_id, scf_task)
+        await self._apply_transition(external_id, scf_task.status_category)
         return await self.fetch_external(external_id)
 
-    async def _apply_transition(self, external_id: str, scf_task: ScfTask) -> None:
-        target_category = self.map_status(scf_task.status_category.value, Direction.OUT)
+    async def _apply_transition(self, external_id: str, category: StatusCategory) -> None:
+        target_category = self.map_status(category.value, Direction.OUT)
         transitions = await self.client.get_transitions(external_id)
         for tr in transitions:
             to = tr.get("to") or {}
@@ -141,7 +141,31 @@ class JiraAdapter(BaseAdapter):
                 await self.client.do_transition(external_id, str(tr.get("id")))
                 return
         # No matching transition: surfaced as an error by the engine (no silent drop).
-        raise ProviderError(f"no jira transition to category {target_category!r} for {external_id}")
+        raise NoTransition(f"no jira transition to category {target_category!r} for {external_id}")
+
+    # ------------------------------------------------------------------ #
+    # run write-back (#379)                                              #
+    # ------------------------------------------------------------------ #
+
+    def render_run_comment(self, body: str, run_id: object) -> str:
+        """Jira keeps comments as document text: the marker is a visible last line."""
+        return "\n\n".join((body, f"forge:run:{run_id}"))
+
+    async def comment_external(self, external_id: str, body: str) -> str:
+        created = await self.client.add_comment(external_id, mapping.markdown_to_adf(body))
+        return str(created.get("id") or "")
+
+    async def transition_external(self, external_id: str, category: StatusCategory) -> ExternalTask:
+        """Take the issue's own transition into ``category``; :class:`NoTransition` if none."""
+        await self._apply_transition(external_id, category)
+        return await self.fetch_external(external_id)
+
+    async def link_pull_request(self, external_id: str, url: str, run_id: object) -> None:
+        """A remote link keyed on the pull request URL: a repeat updates, never duplicates."""
+        await self.client.add_remote_link(
+            external_id,
+            {"globalId": url, "object": {"url": url, "title": f"Pull request {url}"}},
+        )
 
     async def list_external(
         self,

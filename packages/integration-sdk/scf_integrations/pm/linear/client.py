@@ -94,6 +94,24 @@ class LinearClient:
         result = data.get("issueUpdate") or {}
         return dict(result.get("issue") or {})
 
+    async def create_comment(self, issue_id: str, body: str) -> dict[str, Any]:
+        mutation = """
+        mutation CommentCreate($input: CommentCreateInput!) {
+          commentCreate(input: $input) { success comment { id } }
+        }
+        """
+        data = await self._gql(mutation, {"input": {"issueId": issue_id, "body": body}})
+        return dict((data.get("commentCreate") or {}).get("comment") or {})
+
+    async def create_attachment(self, issue_id: str, url: str, title: str) -> None:
+        """Attach ``url`` to the issue; Linear updates the one attachment per issue and URL."""
+        mutation = """
+        mutation AttachmentCreate($input: AttachmentCreateInput!) {
+          attachmentCreate(input: $input) { success attachment { id } }
+        }
+        """
+        await self._gql(mutation, {"input": {"issueId": issue_id, "url": url, "title": title}})
+
     async def list_team_issues(
         self,
         team_id: str,

@@ -45,7 +45,13 @@ def test_a_delivery_whose_enqueue_failed_keeps_its_hint_and_stable_id(
     with session_factory() as session:
         row = session.query(PMWebhookDelivery).one()
     assert row.status == PMDeliveryStatus.RECEIVED  # left for the reprocess sweep
-    assert row.hint == {"action": "update", "type": "Issue", "identifier": "ENG-1", "trigger": None}
+    assert row.hint == {
+        "action": "update",
+        "type": "Issue",
+        "identifier": "ENG-1",
+        "trigger": None,
+        "forge_run_marker": None,
+    }
     assert row.delivery_id == "linear:delivery-42"
 
 

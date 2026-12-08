@@ -95,6 +95,13 @@ class GitLabClient:
         next_page = resp.headers.get("x-next-page") or None
         return issues, next_page or None
 
+    async def create_note(self, project_id: str, issue_iid: str, body: str) -> dict[str, Any]:
+        resp = await self._request(
+            "POST", f"/projects/{project_id}/issues/{issue_iid}/notes", json={"body": body}
+        )
+        body_json = resp.json_body or {}
+        return dict(body_json) if isinstance(body_json, dict) else {}
+
     async def me(self) -> dict[str, Any]:
         resp = await self._request("GET", "/user")
         body = resp.json_body or {}

@@ -89,6 +89,9 @@ DEFERRED_TABLES = frozenset(
         "world_fact_feedback",
         # Spec K station visits — created by 0045_workflow_lines.
         "workflow_station_visit",
+        # #195 integration queue (FK -> risk_classification, which 0053 drops on
+        # downgrade) — created by 0062_integration_queue.
+        "integration_queue_entry",
     }
 )
 

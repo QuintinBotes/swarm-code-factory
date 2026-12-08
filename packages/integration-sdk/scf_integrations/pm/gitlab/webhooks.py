@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from scf_contracts.pm import PMProvider, TriggerHint, WebhookEvent
+from scf_integrations.pm.sync_engine import extract_run_marker
 
 SECRET_HEADER = "x-gitlab-token"
 DELIVERY_ID_HEADER = "x-gitlab-event-uuid"
@@ -94,6 +95,10 @@ def parse_gitlab(body: dict[str, Any], *, delivery_id: str, signature_valid: boo
             "action": action,
             "object_kind": body.get("object_kind"),
             "trigger": hint.model_dump() if (hint := label_added_hint(body)) else None,
+            # #379: SCF's own note coming back (only the run id surfaces).
+            "forge_run_marker": extract_run_marker(attrs.get("note"))
+            if body.get("object_kind") == "note"
+            else None,
         },
     )
 

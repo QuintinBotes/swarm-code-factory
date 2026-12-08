@@ -83,6 +83,7 @@ from scf_worker.tasks.pm_dispatch import (
     _hard_time_limit_s,
     _parse_dispatch_config,
     maybe_dispatch,
+    maybe_queue_triage,
 )
 
 if TYPE_CHECKING:
@@ -437,6 +438,7 @@ def process_webhook(
                 enqueue_run=enqueue_run,
                 audit=audit,
             )
+            _queue_triage(session_factory, connection, row, payload)
     except Exception as exc:
         _mark(session_factory, delivery_row_id, PMDeliveryStatus.ERROR, error=str(exc)[:2000])
         logger.exception(
@@ -479,6 +481,19 @@ def process_webhook(
         dispatch_reason=dispatch.reason if dispatch else None,
         run_id=dispatch.run_id if dispatch else None,
     )
+
+
+def _queue_triage(
+    session_factory: sessionmaker[Session],
+    connection: PMConnection,
+    row: PMWebhookDelivery,
+    payload: dict,
+) -> None:
+    """Queue triage for an opened issue (#398); a failure never fails the delivery."""
+    try:
+        maybe_queue_triage(session_factory, connection=connection, delivery=row, payload=payload)
+    except Exception:
+        logger.exception("pm_sync: triage was not queued for delivery %s", row.delivery_id)
 
 
 def _sync_delivery(
