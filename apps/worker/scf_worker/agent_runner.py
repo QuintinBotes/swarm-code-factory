@@ -104,6 +104,9 @@ __all__ = [
 
 logger = logging.getLogger("forge.agent_runner")
 
+#: The most characters of an exception message a run's error keeps (#529).
+_ERROR_TEXT_CAP = 500
+
 #: Cap (bytes) beyond which a recorded tool-call output is truncated inline and
 #: offloaded to the ``ArtifactStore`` (mirrors ``FORGE_SANDBOX_OUTPUT_CAP_BYTES``).
 _RECORDING_OUTPUT_CAP_BYTES = 262144
@@ -814,9 +817,19 @@ def failure_result(
             error="soft_time_limit_exceeded",
         )
     error = (
-        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else type(exc).__name__
+        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else _error_text(exc)
     )
     return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
+
+
+def _error_text(exc: BaseException) -> str:
+    """The class name and a redacted, bounded message, so a run says why it failed (#529)."""
+    message = str(exc).strip()
+    if not message:
+        return type(exc).__name__
+    # Both redactors, as on delivery: the shared one knows no PEM block (#186).
+    text = SecretRedactor().redact(_default_redactor()(f"{type(exc).__name__}: {message}"))
+    return text if len(text) <= _ERROR_TEXT_CAP else text[: _ERROR_TEXT_CAP - 1] + "…"
 
 
 @contextmanager
