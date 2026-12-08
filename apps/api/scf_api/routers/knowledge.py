@@ -28,7 +28,7 @@ swap in deterministic clients behind the same dependency via
 from __future__ import annotations
 
 import os
-import subprocess
+import subprocess  # nosec B404  # only to catch git's CalledProcessError; nothing runs here
 import uuid
 from datetime import UTC, datetime
 from functools import lru_cache, partial
