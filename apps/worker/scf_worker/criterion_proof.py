@@ -17,7 +17,7 @@ from __future__ import annotations
 import functools
 import os
 import shlex
-import subprocess
+import subprocess  # nosec B404  # runs the declared test command, never a shell string
 import time
 import uuid
 from collections.abc import Iterable
