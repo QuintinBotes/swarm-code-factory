@@ -1,0 +1,21 @@
+{
+  "run_id": "run-0042",
+  "work_item": {
+    "source": "https://tracker.example.com/acme",
+    "id": "WID-42",
+    "revision": "3"
+  },
+  "change": {
+    "repository": "https://git.example.com/acme/widgets",
+    "base_revision": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "head_revision": "9f2c1e7a5d3b8c0e6f4a2d1b9c8e7f6a5b4c3d2e"
+  },
+  "criteria": [
+    "AC-1",
+    "AC-2",
+    "AC-3",
+    "AC-4"
+  ],
+  "started_at": "2026-11-20T09:00:00Z",
+  "finished_at": "2026-11-20T09:42:00Z"
+}
