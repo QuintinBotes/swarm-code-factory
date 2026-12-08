@@ -211,6 +211,8 @@ EXPECTED_MODELS = [
     "BoardRouteTarget",
     # #389: a member's done or dismissed mark on an inbox item.
     "InboxItemState",
+    # #403: delivered changes sampled for a person's audit, and their verdicts.
+    "ChangeAudit",
     # J retrieval (ADR-0017): incrementally maintained BM25 corpus statistics —
     # per-workspace document frequencies + per-workspace corpus totals.
     "RetrievalTermStat",

@@ -29,6 +29,7 @@ from scf_api.observability.redaction import redact_text
 from scf_api.realtime.approval_events import create_published, decided, publish_sync, relay_url
 from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repo_connected
 from scf_api.services.attestation_service import AttestationService
+from scf_api.services.change_audit import select_for_audit
 from scf_api.services.held_out import record_result, scenarios_for_run
 from scf_api.services.projection_service import SqlAlchemySpecSource, refresh_spec_projection
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
@@ -232,13 +233,20 @@ def red_team_service(factory: sessionmaker[Session]) -> RedTeamFn:
 def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
     """Open the gate's approval request, refusing a run outside the caller's workspace.
 
-    The request itself is opened by ``approval_activity.make_create_approval_fn``.
+    The request itself is opened by ``approval_activity.make_create_approval_fn``. The
+    ``pr`` gate marks the run ready for a person: it may be selected for audit then,
+    before any later outcome (#403).
     """
     create = make_create_approval_fn(factory)
 
     async def create_for_owned_run(inp: ApprovalInput) -> uuid.UUID:
         with factory() as session:
-            _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            if inp.gate == "pr":
+                builder = _latest_agent_run(session, inp.workflow_run_id, inp.workspace_id)
+                criteria = (builder.inputs or {}).get("acceptance_criteria") if builder else None
+                select_for_audit(session, run, [str(c.get("id")) for c in criteria or []])
+                session.commit()
         return await create(inp)
 
     return create_for_owned_run
