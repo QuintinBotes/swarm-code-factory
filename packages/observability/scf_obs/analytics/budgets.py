@@ -24,7 +24,14 @@ if TYPE_CHECKING:
 
     from scf_db.models.obs_analytics import Budget as BudgetRow
 
-__all__ = ["Budget", "BudgetStatus", "SqlBudgetReader", "evaluate_budget"]
+__all__ = [
+    "Budget",
+    "BudgetStatus",
+    "CapRefusal",
+    "SqlBudgetReader",
+    "evaluate_budget",
+    "hard_cap_reason",
+]
 
 
 class Budget(BaseModel):
@@ -96,6 +103,42 @@ def evaluate_budget(
         hard_cap=budget.hard_cap,
         alert=budget.hard_cap and over_budget,
     )
+
+
+class CapRefusal(BaseModel):
+    """Why a hard cap stops spending under it (#230): the cap, its spend and its limit."""
+
+    reason: str
+    budget: Budget | None = None
+    status: BudgetStatus | None = None
+
+
+#: Appended when a scope's or run's usage is entirely unpriced (#230): a currency
+#: cap cannot bound it, and only the token budget does.
+UNPRICED_NOTE = "the cap could not be applied: its usage is unpriced"
+
+
+def hard_cap_reason(
+    budget: Budget, status: BudgetStatus, *, unpriced_only: bool = False
+) -> str | None:
+    """Why ``budget`` refuses spending now, or ``None`` while it has headroom.
+
+    Only a hard cap refuses. A cap is spent once spend reaches its amount; a cap
+    with no exchange rate for its currency cannot be evaluated, which refuses too
+    (ADR-0007). Unpriced usage counts as nothing toward the spend.
+    """
+    if not budget.hard_cap:
+        return None
+    cap = f"budget {budget.name!r} ({budget.id})"
+    note = f"; {UNPRICED_NOTE}" if unpriced_only else ""
+    if status.fx_unavailable or status.spend_in_budget_currency is None:
+        return f"spend_cap_unavailable: {cap} has no exchange rate for {budget.currency}{note}"
+    if status.spend_in_budget_currency >= budget.amount:
+        return (
+            f"spend_cap_reached: {cap} spent {status.spend_in_budget_currency:.2f} of "
+            f"{budget.amount:.2f} {budget.currency} this {budget.period} period{note}"
+        )
+    return None
 
 
 class SqlBudgetReader:

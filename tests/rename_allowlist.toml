@@ -322,7 +322,7 @@ category = "compatibility"
 reason = "forge as a configuration value or key: the database name, user and default password, the Kubernetes namespace, Helm release name and name override (which keeps object names and selector labels stable), the part-of label, bucket and Redis list names, and the top-level `forge:` key of the Helm values."
 
 [[spans]]
-pattern = '(-[Udngm]|USER|ROLE|DATABASE|OWNER|\\c|namespace|nologin|\d{4,5}|helm (install|template|upgrade|rollback|test)) forge\b'
+pattern = '(-[Udngm]|USER|ROLE|DATABASE|OWNER|\\c|namespace|nologin|\d{4,5}|helm (install|template|upgrade|rollback|test|status)) forge\b'
 category = "compatibility"
 reason = "forge as an operand on a command line: the database user and name (psql -U forge -d forge, CREATE DATABASE forge OWNER forge, \\c forge), the Kubernetes namespace and Helm release (helm install forge ... -n forge), the unix user inside the images."
 

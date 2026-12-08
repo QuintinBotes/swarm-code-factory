@@ -27,6 +27,7 @@ Reuse an existing cluster (skip create/delete):
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import subprocess
@@ -102,8 +103,26 @@ def _helm(ctx: str, *args: str) -> subprocess.CompletedProcess[str]:
     return _run([HELM, *args, "-n", NAMESPACE, "--kube-context", ctx])
 
 
+def _load_image(cluster_name: str, image: str, tmp: Path) -> None:
+    """Load one image into kind as a single-platform archive.
+
+    ``kind load docker-image`` exports the whole multi-platform index, but Docker's
+    containerd image store holds only the host platform's layers, so the node's
+    import fails with ``content digest ... not found`` (kubernetes-sigs/kind#3795).
+    """
+    platform = _run(
+        [DOCKER, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image]
+    ).stdout.strip()
+    archive = tmp / "image.tar"
+    save = _run([DOCKER, "save", "--platform", platform, "-o", str(archive), image])
+    assert save.returncode == 0, save.stderr
+    load = _run([KIND, "load", "image-archive", "--name", cluster_name, str(archive)])
+    assert load.returncode == 0, load.stderr
+    archive.unlink()
+
+
 @pytest.fixture(scope="module")
-def cluster() -> Iterator[str]:
+def cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """Provide a ready kind context: cluster + loaded images + external datastores."""
     reuse = os.environ.get("FORGE_KIND_CLUSTER")
     name = reuse or f"forge-e2e-{uuid.uuid4().hex[:8]}"
@@ -117,9 +136,9 @@ def cluster() -> Iterator[str]:
         for img in DATASTORE_IMAGES:
             if not _image_present(img):
                 _run([DOCKER, "pull", img])
+        tmp = tmp_path_factory.mktemp("images")
         for img in SCF_IMAGES + DATASTORE_IMAGES:
-            load = _run([KIND, "load", "docker-image", "--name", name, img])
-            assert load.returncode == 0, load.stderr
+            _load_image(name, img, tmp)
         _kubectl(ctx, "create", "namespace", NAMESPACE)  # ignore "already exists"
         apply = _run([KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", str(DATASTORES)])
         assert apply.returncode == 0, apply.stderr
@@ -201,6 +220,32 @@ def test_bundled_install_reaches_ready(cluster: str) -> None:
     # (hook-succeeded only deletes on success) for inspection.
     test = _helm(ctx, "test", RELEASE)
     assert test.returncode == 0, test.stdout + test.stderr
+
+
+@requires_kind
+def test_state_survives_api_restart(cluster: str, tmp_path: Path) -> None:
+    """#367: board items, an API key and a spec written through the API read back after
+    the API pod is replaced, and the spec is on the store the worker pod mounts. The
+    helpers it uses are defined with the upgrade test below."""
+    ctx = cluster
+    token = _admin_token(ctx)
+    state = tmp_path / "seed.json"
+    with _api_url(ctx) as base:
+        _seed("seed", base, token, state)
+
+    deleted = _kubectl(ctx, "delete", "pod", "-l", "app.kubernetes.io/component=api", "--wait")
+    assert deleted.returncode == 0, deleted.stderr
+    rolled = _kubectl(ctx, "rollout", "status", f"deploy/{RELEASE}-api", "--timeout=180s")
+    assert rolled.returncode == 0, rolled.stderr
+
+    with _api_url(ctx) as base:
+        _seed("verify", base, token, state)
+
+    spec_name = json.loads(state.read_text())["spec"]["name"]
+    found = _kubectl(
+        ctx, "exec", f"deploy/{RELEASE}-worker", "--", "grep", "-rlF", spec_name, "/srv/forge/specs"
+    )
+    assert found.returncode == 0 and found.stdout.strip(), found.stdout + found.stderr
 
 
 @requires_kind
@@ -289,6 +334,17 @@ def _seed(command: str, base: str, token: str, state: Path) -> None:
     assert out.returncode == 0, out.stdout + out.stderr
 
 
+def _admin_token(ctx: str) -> str:
+    """Mint an admin API key inside the API pod and return it."""
+    minted = _kubectl(
+        ctx, "exec", f"deploy/{RELEASE}-api", "--",
+        "env", "FORGE_SEED_ADMIN_KEY=1", "python", "-m", "scf_api.scripts.seed",
+    )  # fmt: skip
+    assert minted.returncode == 0, minted.stdout + minted.stderr
+    lines = minted.stdout.splitlines()
+    return next(lines[i + 2].strip() for i, line in enumerate(lines) if "Admin API key" in line)
+
+
 def _revisions(ctx: str, which: str) -> list[str]:
     out = _kubectl(
         ctx,
@@ -348,12 +404,7 @@ def test_upgrade_from_previous_release_keeps_data(cluster: str, tmp_path: Path) 
     )  # fmt: skip
     assert install.returncode == 0, install.stdout + install.stderr
 
-    minted = _kubectl(
-        ctx, "exec", f"deploy/{RELEASE}-api", "--",
-        "env", "FORGE_SEED_ADMIN_KEY=1", "python", "-m", "scf_api.scripts.seed",
-    )  # fmt: skip
-    lines = minted.stdout.splitlines()
-    token = next(lines[i + 2].strip() for i, line in enumerate(lines) if "Admin API key" in line)
+    token = _admin_token(ctx)
     state = tmp_path / "seed.json"
     with _api_url(ctx) as base:
         _seed("seed", base, token, state)
