@@ -159,6 +159,19 @@ def test_cleanup_is_idempotent(tmp_path: Path) -> None:
     assert not worktree.exists()
 
 
+def test_a_failed_create_removes_its_holder(tmp_path: Path) -> None:
+    """#533: a worktree git refuses leaves no empty holder behind."""
+    repo, root = tmp_path / "repo", tmp_path / "root"
+    repo.mkdir()
+    root.mkdir()
+    _init_repo(repo)
+
+    sandbox = WorktreeSandbox(repo, base_branch="no-such-branch", root=root)
+    with pytest.raises(SandboxError, match="failed"):
+        sandbox.create("forge/refused")
+    assert list(root.iterdir()) == []
+
+
 def test_git_missing_binary_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     def _raise(*_args: object, **_kwargs: object) -> object:
         raise FileNotFoundError("git")

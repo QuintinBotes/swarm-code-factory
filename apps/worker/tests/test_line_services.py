@@ -14,6 +14,7 @@ import functools
 import json
 import re
 import subprocess
+import tempfile
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
@@ -28,6 +29,7 @@ from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 
+import scf_worker.line_services as line_services_module
 import scf_worker.temporal_main as tm
 from scf_contracts.lines import (
     AGENT_FORBIDDEN_TOOLS,
@@ -331,6 +333,32 @@ def test_prepare_makes_one_worktree_per_run_on_the_run_branch(
     assert _prepared(services, run_id, mirror) == worktree
     other = services["forge.prepare_worktree"](_inp("forge.prepare_worktree", run_id, repo="x/y"))
     assert (other.outcome, other.error_code) == ("failed", "repo_mismatch")
+
+
+def test_a_refused_worktree_leaves_no_empty_holder(
+    factory: sessionmaker[Session],
+    make_repo: Callable[..., Path],
+    bind: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#533: when git refuses the worktree, its temp holder is removed too."""
+    mirror, run_id, services = make_repo(), _seed(factory), bind()
+    real = line_services_module._git_out
+
+    def refuse(repo: Path, *args: str, **kw: Any) -> str:
+        if args[:2] == ("worktree", "add"):
+            raise subprocess.CalledProcessError(128, ["git", *args], stderr="refused")
+        return real(repo, *args, **kw)
+
+    monkeypatch.setattr(line_services_module, "_git_out", refuse)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    with pytest.raises(subprocess.CalledProcessError):
+        services["forge.prepare_worktree"](_inp("forge.prepare_worktree", run_id, repo=REPO))
+    assert list(temp.iterdir()) == []
+    assert run_worktree(mirror, run_branch("forge", run_id)) is None
 
 
 @pytest.mark.parametrize("active", [None, False], ids=["never_connected", "deactivated"])

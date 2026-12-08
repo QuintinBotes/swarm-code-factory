@@ -264,12 +264,42 @@ def test_execute_runs_the_loop_and_leaves_the_run_open(factory, mirror, scripted
     assert result.status is RunStatus.SUCCEEDED
     assert result.artifacts["branch"] == run_branch("scf", run_id)
     assert result.artifacts["head_commit"] == result.artifacts["base_commit"]
+    assert result.repo_change_sets == []  # no commit, no change set
     types = _types(factory, run_id)
     assert types[0] == "thread.started"
     assert "tool.completed" in types
     assert not {"thread.completed", "thread.failed"} & set(types)
     row = _row(factory, run_id)
     assert row.status is DbRunStatus.PENDING and row.completed_at is None
+
+
+def test_a_run_that_commits_records_its_change_set(
+    factory, mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#533: the commit a run made is on its result, not only in its artifacts."""
+    monkeypatch.setattr(
+        agent_runner_module,
+        "_scripted_client",
+        lambda: ScriptedModelClient(
+            responses=[
+                tool_response("write_file", {"path": "health.py", "content": "ok = True\n"}),
+                tool_response("git_commit", {"message": "Add health.py"}),
+                finish_response("Added health.py", confidence=0.8),
+            ],
+            default=finish_response("Done", confidence=0.8),
+        ),
+    )
+    run_id, inputs = _seed(factory)
+    run, _ = prepare_run(AgentObjective.model_validate(inputs))
+
+    result = execute_run(run)
+
+    [change] = result.repo_change_sets
+    assert change.repo == REPO and change.branch_name == run_branch("scf", run_id)
+    assert change.base_commit_sha == result.artifacts["base_commit"]
+    assert change.head_commit_sha == result.artifacts["head_commit"] != change.base_commit_sha
+    assert change.changed_files == ["health.py"] and change.has_changes
+    assert change.diff_stat == {"insertions": 1, "deletions": 0}
 
 
 def test_close_out_delivers_then_records_the_outcome_then_writes_back(

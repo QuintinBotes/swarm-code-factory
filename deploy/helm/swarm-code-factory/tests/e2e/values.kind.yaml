@@ -26,7 +26,6 @@ api:
 worker:
   image: { repository: worker, tag: "0.1.0" }
   autoscaling: { enabled: false }
-  concurrency: 2  # one process per host CPU overruns the 2Gi limit on a laptop
 web:
   image: { repository: web, tag: "0.1.0" }
   autoscaling: { enabled: false }

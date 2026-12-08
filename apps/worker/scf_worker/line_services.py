@@ -11,6 +11,7 @@ request, wait for its CI and mark the pull request ready for a person.
 
 from __future__ import annotations
 
+import shutil
 import subprocess  # nosec B404  # runs git with an argv list, never a shell string
 import tempfile
 import time
@@ -234,13 +235,18 @@ def line_services(
         if run_worktree(run.mirror, run.branch) is None:
             # Removed when the run finishes or is cancelled; the holder's prefix is what
             # that cleanup removes.
-            tree = str(Path(tempfile.mkdtemp(prefix="forge-wt-")) / "tree")
+            holder = Path(tempfile.mkdtemp(prefix="forge-wt-"))
+            tree = str(holder / "tree")
             exists = not subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
                 ["git", "-C", str(run.mirror), "rev-parse", "-q", "--verify", run.branch],
                 capture_output=True,
             ).returncode
             args = [tree, run.branch] if exists else ["-b", run.branch, tree, run.base]
-            _git_out(run.mirror, "worktree", "add", *args)
+            try:
+                _git_out(run.mirror, "worktree", "add", *args)
+            except subprocess.CalledProcessError:
+                shutil.rmtree(holder, ignore_errors=True)  # no empty holder left behind (#533)
+                raise
         return ServiceStationResult()
 
     def checks(inp: ServiceStationInput, run: _Run, commit: str, policy: Any) -> list[CheckRun]:

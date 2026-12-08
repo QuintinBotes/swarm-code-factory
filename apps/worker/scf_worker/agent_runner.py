@@ -44,6 +44,7 @@ from sqlalchemy.orm import Session
 
 from scf_agent import AgentRunner
 from scf_agent.budget import DEFAULT_RUN_TOKEN_BUDGET, BudgetedModelClient
+from scf_agent.multi_repo import _diff_stat
 from scf_agent.providers import (
     LocalCliBridgeClient,
     LocalCliModelClient,
@@ -66,6 +67,7 @@ from scf_contracts import (
     AgentRunResult,
     ExecutionMode,
     ModelClient,
+    RepoChangeSet,
     RunEventDraft,
     RunEventType,
     RunStatus,
@@ -762,6 +764,21 @@ def execute_run(
             head = _git(workspace.path, "rev-parse", "HEAD").stdout.strip()
             result.artifacts["head_commit"] = head
             result.artifacts["base_commit"] = workspace.base_commit
+            if head != workspace.base_commit:  # the run committed: record what (#533)
+                diff = f"{workspace.base_commit}..{head}"
+                result.repo_change_sets = [
+                    RepoChangeSet(
+                        repo=str(parsed.context.get("repo_full_name") or ""),
+                        branch_name=workspace.branch,
+                        base_commit_sha=workspace.base_commit,
+                        head_commit_sha=head,
+                        changed_files=_git(
+                            workspace.path, "diff", "--name-only", diff
+                        ).stdout.splitlines(),
+                        diff_stat=_diff_stat(workspace.path, workspace.base_commit),
+                        has_changes=True,
+                    )
+                ]
             if workspace.sandbox_kind is not None:  # recorded on the run's row (#184)
                 result.artifacts["sandbox_kind"] = workspace.sandbox_kind.value
     if persist_recording:

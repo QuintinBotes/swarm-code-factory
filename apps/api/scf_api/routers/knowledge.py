@@ -28,6 +28,7 @@ swap in deterministic clients behind the same dependency via
 from __future__ import annotations
 
 import os
+import subprocess
 import uuid
 from datetime import UTC, datetime
 from functools import lru_cache, partial
@@ -378,6 +379,18 @@ def sync(
     except ValueError as exc:  # bad ref / unsupported mode surfaced as 422
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    except subprocess.CalledProcessError as exc:  # git refused the root or a ref (#520)
+        # The first line names the cause; git may follow it with its usage text.
+        cause = (exc.stderr or "").strip().splitlines()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"git failed: {cause[0] if cause else f'exit {exc.returncode}'}",
+        ) from exc
+    except OSError as exc:  # e.g. no git executable on this host (#520)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"knowledge sync could not run: {exc}",
         ) from exc
     if not result.errors:  # a sync that reported errors is not fresh
         _record_sync(factory, source.id)
