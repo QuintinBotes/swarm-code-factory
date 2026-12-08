@@ -30,6 +30,7 @@ from scf_contracts.pm import (
     ExternalTask,
     HealthResult,
     PMProvider,
+    RoutingFacts,
     ScfTask,
     StatusCategory,
     WebhookEvent,
@@ -121,6 +122,7 @@ class GitHubProjectsAdapter(BaseAdapter):
             labels=[],
             external_updated_at=_parse_dt(item.get("updatedAt")),
             raw={"content_id": content.get("id")},
+            routing=RoutingFacts(project_fields=values),
         )
 
     async def _set_field(
