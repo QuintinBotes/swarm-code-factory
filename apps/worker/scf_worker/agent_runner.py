@@ -88,7 +88,7 @@ from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
-from scf_worker.run_workspace import prepared_workspace, run_declared_checks
+from scf_worker.run_workspace import ToolchainMissing, prepared_workspace, run_declared_checks
 
 if TYPE_CHECKING:
     from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -916,7 +916,7 @@ def failure_result(
             error="soft_time_limit_exceeded",
         )
     error = (
-        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else _error_text(exc)
+        exc.reason if isinstance(exc, ModelCreditExhausted | ToolchainMissing) else _error_text(exc)
     )
     return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
 
