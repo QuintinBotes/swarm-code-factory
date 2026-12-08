@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SessionGate, SessionMenu } from "./session-gate";
+import { CALLBACK_ERROR_MESSAGES } from "./sign-in-screen";
 import { ScfApiClient } from "@/lib/api/client";
 
 type Route = { status: number; body?: unknown };
@@ -123,7 +124,57 @@ describe("SessionGate", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("shows a distinct message when the sign-in callback returned an error", async () => {
+  it.each(Object.entries(CALLBACK_ERROR_MESSAGES))(
+    "explains the callback error code %s",
+    async (code, message) => {
+      window.history.replaceState(null, "", `/board?view=mine&error=${code}`);
+      const { client } = stubClient(SIGNED_OUT);
+      wrap(
+        <SessionGate client={client}>
+          <p>board contents</p>
+        </SessionGate>,
+      );
+
+      expect(await screen.findByTestId("sign-in-error")).toHaveTextContent(message);
+    },
+  );
+
+  it("covers exactly the codes the API's callback sends", () => {
+    expect(Object.keys(CALLBACK_ERROR_MESSAGES).sort()).toEqual([
+      "expired",
+      "idp_error",
+      "invalid_response",
+      "not_allowed",
+      "unavailable",
+    ]);
+  });
+
+  it("does not carry an old callback error into the next sign-in's return path", async () => {
+    window.history.replaceState(null, "", "/board?view=mine&error=expired");
+    const user = userEvent.setup();
+    const { client } = stubClient({
+      ...SIGNED_OUT,
+      "/api/auth/saml/discover": {
+        status: 200,
+        body: { sso: true, redirect: "/auth/oidc/acme/login" },
+      },
+    });
+    const navigate = vi.fn();
+    wrap(
+      <SessionGate client={client} navigate={navigate}>
+        <p>board contents</p>
+      </SessionGate>,
+    );
+
+    await user.type(await screen.findByLabelText("Work email"), "ada@acme.com");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+    const target = new URL(navigate.mock.calls[0]![0] as string);
+    expect(target.searchParams.get("next")).toBe("/board?view=mine");
+  });
+
+  it("shows a general message for a callback error code it does not know", async () => {
     window.history.replaceState(null, "", "/board?error=access_denied");
     const { client } = stubClient(SIGNED_OUT);
     wrap(

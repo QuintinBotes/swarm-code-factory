@@ -12,6 +12,7 @@ import { resolveApiBaseUrl, toAbsoluteApiBase } from "./api-url";
 import { deriveOnboardingProgress } from "./onboarding-progress";
 import type {
   AgentRole,
+  AgentRunSummary,
   AoSettingsOut,
   AoSettingsUpdateRequest,
   ApprovalContext,
@@ -101,6 +102,7 @@ import type {
   RoutingPreviewRequest,
   RoutingPreviewResponse,
   RunTrace,
+  StartRunResult,
   SelfEvalRunAccepted,
   SelfEvalStatusOut,
   ServiceInfo,
@@ -804,6 +806,26 @@ export class ScfApiClient {
       `/agent/runs/${encodeURIComponent(runId)}/replay`,
       { method: "POST", body: { objective } },
     );
+  }
+
+  // --- Agent runs ---------------------------------------------------------- //
+
+  /** The workspace's runs, newest first. */
+  listAgentRuns(query?: { limit?: number; offset?: number }): Promise<AgentRunSummary[]> {
+    return this.request<AgentRunSummary[]>("/agent/runs", { query });
+  }
+
+  /** Start a run from a tracker issue; the server re-fetches the issue itself. */
+  startRunFromTracker(trackerRef: string): Promise<StartRunResult> {
+    return this.request<StartRunResult>("/agent/runs", {
+      method: "POST",
+      body: { tracker_ref: trackerRef },
+    });
+  }
+
+  /** The run's server-sent event stream; the session cookie authenticates it. */
+  runEventsUrl(runId: string): string {
+    return buildUrl(this.baseUrl, `/agent/runs/${encodeURIComponent(runId)}/events`);
   }
 
   // --- Cost & observability metrics (F38) --------------------------------- //
