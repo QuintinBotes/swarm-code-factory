@@ -7,8 +7,8 @@ branch up to date with its base branch).
 Idempotent like 0056: the baseline is metadata-driven, so on a fresh chain the
 tables already exist and ``upgrade`` changes nothing.
 
-Revision ID: 0059_line_claims
-Revises: 0058_pm_provider_boards
+Revision ID: 0077_line_claims
+Revises: 0076_deployment_rollout
 Create Date: 2026-12-03
 """
 
@@ -23,8 +23,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0059_line_claims"
-down_revision: str | None = "0058_pm_provider_boards"
+revision: str = "0077_line_claims"
+down_revision: str | None = "0076_deployment_rollout"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

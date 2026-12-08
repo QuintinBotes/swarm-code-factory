@@ -87,7 +87,7 @@ so upgrade the workers first here too. The line's agent stations still read
 `not_configured` until station agents are bound (#327). Its service bodies need the
 workspace's GitHub App credentials (#186) and a mirror on the worker.
 
-Since #183 (migration `0059_line_claims`) version 2 of `implementation_loop` adds two
+Since #183 (migration `0077_line_claims`) version 2 of `implementation_loop` adds two
 stations for runs that share a repository. After local checks, `claim` records the paths
 the run branch changed, and a run whose paths overlap another live run's claim goes back
 to its implementer. Before the push, `update` waits for the repository's one integration
