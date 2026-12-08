@@ -289,6 +289,8 @@ def iter_source_files(
                 info = abs_path.lstat()
                 if not stat.S_ISREG(info.st_mode):
                     continue
+                text: str | None
+                reason: str | None
                 if info.st_size > max_bytes:
                     text, reason = None, "too_large"
                 else:
