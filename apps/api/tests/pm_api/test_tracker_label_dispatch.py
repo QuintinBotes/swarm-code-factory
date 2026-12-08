@@ -15,6 +15,8 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
+from scf_db.models.enums import PMDeliveryStatus
+from scf_db.models.pm import PMWebhookDelivery
 from scf_integrations.pm.linear.webhooks import sign_linear
 
 from .conftest import SDK_FIXTURES, WORKSPACE_ID
@@ -117,3 +119,47 @@ def test_github_issues_senders_stay_logins(client: TestClient, project_id) -> No
         dispatch={"allowed_senders": ["octocat"]},
     )
     assert created.status_code == 201, created.text
+
+
+# --- #379: SCF's own comment coming back is suppressed at intake ------------- #
+
+RUN_ID = "12345678-1234-1234-1234-1234567890ab"
+
+
+@pytest.mark.parametrize("provider", ["jira", "linear", "gitlab"])
+def test_scf_own_comment_echo_is_suppressed_at_intake(
+    client: TestClient, project_id, pm_service, vault, session_factory, enqueued, provider: str
+) -> None:
+    conn = _create(client, project_id, provider).json()
+    secret = _secret(pm_service, vault, conn["id"])
+    adf = {"type": "doc", "content": [{"type": "text", "text": f"forge:run:{RUN_ID}"}]}
+    data = {
+        "jira": {"webhookEvent": "comment_created", "comment": {"id": "1", "body": adf}},
+        "linear": {
+            "action": "create",
+            "type": "Comment",
+            "webhookTimestamp": int(time.time() * 1000),
+            "data": {"id": "c-1", "body": f"Done.\n\n`forge:run:{RUN_ID}`"},
+        },
+        "gitlab": {
+            "object_kind": "note",
+            "object_attributes": {"id": 1, "note": f"Done.\n\n<!-- forge:run:{RUN_ID} -->"},
+        },
+    }[provider]
+    body = json.dumps(data).encode()
+    headers = {
+        "jira": {"X-Forge-PM-Secret": secret},
+        "linear": {"Linear-Signature": sign_linear(secret, body)},
+        "gitlab": {"X-Gitlab-Token": secret},
+    }[provider]
+
+    resp = client.post(
+        f"/integrations/pm/webhooks/{provider}/{conn['id']}",
+        content=body,
+        headers={**headers, "Content-Type": "application/json"},
+    )
+
+    assert resp.status_code == 202, resp.text
+    with session_factory() as session:
+        assert session.query(PMWebhookDelivery).one().status == PMDeliveryStatus.ECHO_SUPPRESSED
+    assert enqueued == []

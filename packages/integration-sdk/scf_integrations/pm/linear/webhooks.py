@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from scf_contracts.pm import PMProvider, TriggerHint, WebhookEvent
+from scf_integrations.pm.sync_engine import extract_run_marker
 
 # Linear webhook action -> normalized F18 event_type.
 _ACTION_MAP: dict[str, str] = {
@@ -115,6 +116,10 @@ def parse_linear(body: dict[str, Any], *, delivery_id: str, signature_valid: boo
             "type": body.get("type"),
             "identifier": external_key,
             "trigger": hint.model_dump() if (hint := label_added_hint(body)) else None,
+            # #379: SCF's own run comment coming back (only the run id surfaces).
+            "forge_run_marker": extract_run_marker(data.get("body"))
+            if body.get("type") == "Comment"
+            else None,
         },
     )
 
