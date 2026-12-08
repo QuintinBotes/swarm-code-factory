@@ -60,6 +60,7 @@ from sqlalchemy import cast as cast_
 from sqlalchemy.dialects.postgresql import TSQUERY, TSVECTOR
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 if TYPE_CHECKING:
@@ -234,7 +235,17 @@ def _scope_filter(stmt: Select, scope: KnowledgeScope | None) -> Select:
     if scope.source_types:
         stmt = stmt.where(KnowledgeSource.kind.in_(list(scope.source_types)))
     if scope.repos:
-        repo_match = [KnowledgeSource.uri.contains(repo) for repo in scope.repos]
+        # The whole repository, never a prefix: ``org/api`` matches a uri equal
+        # to it or ending in ``/org/api`` (``.git`` optional), not ``org/api-v2``.
+        repo_match = [
+            match
+            for repo in scope.repos
+            for name in (repo, f"{repo}.git")
+            for match in (
+                KnowledgeSource.uri == name,
+                KnowledgeSource.uri.endswith(f"/{name}", autoescape=True),
+            )
+        ]
         repo_match.append(KnowledgeSource.name.in_(list(scope.repos)))
         stmt = stmt.where(or_(*repo_match))
     if scope.namespaces:
@@ -467,53 +478,101 @@ class PgVectorStore:
     def index(
         self, source_id: str, chunks: list[Chunk], *, defer_embedding: bool = False
     ) -> IndexResult:
-        """Embed and persist ``chunks`` for ``source_id`` (idempotent by hash).
+        """Embed and persist ``chunks`` for ``source_id`` (idempotent by path and hash).
 
-        ``defer_embedding`` writes the rows without calling the provider; the
-        embedding backlog (:meth:`embed_missing`) fills them in.
+        A chunk already stored at its path with the same content hash is
+        skipped; identical content at another path is stored again (every
+        file stays retrievable by its path) with the stored vector, not a new
+        provider call. ``defer_embedding`` writes the rows without calling
+        the provider; the embedding backlog (:meth:`embed_missing`) fills
+        them in. Rows commit in batches of :data:`_EMBED_BATCH`: a batch the
+        database refuses is rolled back and reported in ``errors``, and the
+        other batches are kept; when it refuses every batch, the error is raised.
         """
         source_uuid = uuid.UUID(str(source_id))
         with self._session_factory() as session:
             source = session.get(KnowledgeSource, source_uuid)
             if source is None:
                 raise KnowledgeSourceNotFoundError(source_id)
+            workspace_id = source.workspace_id
+            is_postgres = session.get_bind().dialect.name == "postgresql"
 
-            existing = set(
-                session.scalars(
-                    select(RetrievalChunk.content_hash).where(
+            existing = {
+                (path, content_hash)
+                for path, content_hash in session.execute(
+                    select(RetrievalChunk.path, RetrievalChunk.content_hash).where(
                         RetrievalChunk.knowledge_source_id == source_uuid
                     )
                 )
-            )
+            }
 
             pending: list[tuple[Chunk, str]] = []
-            seen: set[str] = set()
+            seen: set[tuple[str | None, str]] = set()
             skipped = 0
             for chunk in chunks:
-                content_hash = chunk.content_hash or _hash(chunk.content)
-                if content_hash in existing or content_hash in seen:
+                key = (chunk.path, chunk.content_hash or _hash(chunk.content))
+                if key in existing or key in seen:
                     skipped += 1
                     continue
-                seen.add(content_hash)
-                pending.append((chunk, content_hash))
+                seen.add(key)
+                pending.append((chunk, key[1]))
 
+            # Vectors already stored for this content (a copy or a rename).
+            stored_hashes = sorted({h for _, h in existing} & {h for _, h in pending})
+            known: dict[str, list[float]] = {}
+            for page in _pages(stored_hashes, _IN_PAGE):
+                for content_hash, vector in session.execute(
+                    select(RetrievalChunk.content_hash, RetrievalChunk.embedding)
+                    .where(RetrievalChunk.knowledge_source_id == source_uuid)
+                    .where(RetrievalChunk.content_hash.in_(list(page)))
+                    .where(RetrievalChunk.embedding.isnot(None))
+                ):
+                    known.setdefault(content_hash, list(cast("list[float]", vector)))
+
+        indexed = 0
+        errors: list[str] = []
+        refused: SQLAlchemyError | None = None
+        for batch in _pages(pending, _EMBED_BATCH):
             # No embedder configured (ADR-0018): chunks are stored without
             # embeddings so BM25-only search still works — never faked vectors.
-            # Embedded before any statistics row is locked, in bounded batches.
-            vectors: list[list[float] | None]
-            if self._embedding is not None and not defer_embedding:
-                vectors = []
-                for batch in _pages(pending, _EMBED_BATCH):
-                    vectors.extend(
-                        list(v) for v in self._embedding.embed([c.content for c, _ in batch])
-                    )
-            else:
-                vectors = [None] * len(pending)
+            # Embedded before any statistics row is locked.
+            vectors: dict[str, list[float] | None] = {h: known.get(h) for _, h in batch}
+            missing = {h: c.content for c, h in batch if vectors[h] is None}
+            if self._embedding is not None and not defer_embedding and missing:
+                embedded = self._embedding.embed(list(missing.values()))
+                for content_hash, vector in zip(missing, embedded, strict=True):
+                    vectors[content_hash] = list(vector)
+            try:
+                self._write_batch(source_uuid, workspace_id, batch, vectors, is_postgres)
+            except SQLAlchemyError as exc:
+                refused = exc
+                paths = sorted({c.path or "" for c, _ in batch})
+                shown = ", ".join(paths[:5]) + (", ..." if len(paths) > 5 else "")
+                errors.append(
+                    f"write of {len(batch)} chunks failed ({shown}): {type(exc).__name__}"
+                )
+                continue
+            indexed += len(batch)
+        if refused is not None and indexed == 0:
+            raise refused  # every batch refused: the store is misconfigured, not one bad row
 
-            is_postgres = session.get_bind().dialect.name == "postgresql"
+        return IndexResult(
+            source_id=str(source_id), indexed=indexed, skipped=skipped, errors=errors
+        )
+
+    def _write_batch(
+        self,
+        source_uuid: uuid.UUID,
+        workspace_id: uuid.UUID,
+        batch: Sequence[tuple[Chunk, str]],
+        vectors: Mapping[str, list[float] | None],
+        is_postgres: bool,
+    ) -> None:
+        """Insert one batch of rows and move the BM25 statistics with them, in one transaction."""
+        with self._session_factory() as session:
             df_delta: Counter[str] = Counter()
             tokens_total = 0
-            for (chunk, content_hash), vector in zip(pending, vectors, strict=True):
+            for chunk, content_hash in batch:
                 tokens = chunk_tokens(chunk.content, chunk.path)
                 tokens_total += len(tokens)
                 df_delta.update(set(tokens))
@@ -522,7 +581,7 @@ class PgVectorStore:
                     # The tree-sitter symbol, else lost at the store (D-c).
                     metadata.setdefault("symbol", chunk.symbol)
                 row = RetrievalChunk(
-                    workspace_id=source.workspace_id,
+                    workspace_id=workspace_id,
                     knowledge_source_id=source_uuid,
                     chunk_type=chunk.chunk_type.value,
                     weight=chunk.weight,
@@ -533,7 +592,7 @@ class PgVectorStore:
                     language=chunk.language,
                     content_hash=content_hash,
                     chunk_metadata=metadata,
-                    embedding=vector,
+                    embedding=vectors[content_hash],
                     token_count=len(tokens),
                 )
                 if is_postgres:
@@ -544,17 +603,11 @@ class PgVectorStore:
                 session.add(row)
 
             # BM25 statistics move in the same transaction as the chunk writes.
-            _bump_term_stats(session, source.workspace_id, df_delta, sign=+1)
+            _bump_term_stats(session, workspace_id, df_delta, sign=+1)
             _bump_workspace_stat(
-                session,
-                source.workspace_id,
-                chunks_delta=len(pending),
-                tokens_delta=tokens_total,
+                session, workspace_id, chunks_delta=len(batch), tokens_delta=tokens_total
             )
-
             session.commit()
-
-        return IndexResult(source_id=str(source_id), indexed=len(pending), skipped=skipped)
 
     def embed_missing(self, source_id: str) -> tuple[int, list[str]]:
         """Embed this source's ``embedding IS NULL`` rows; ``(embedded, errors)``.

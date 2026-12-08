@@ -31,6 +31,7 @@ identically against the SQLite unit-test backend and Postgres in production.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import logging
 import os
@@ -58,6 +59,7 @@ __all__ = [
     "DEFAULT_MAX_FILE_BYTES",
     "DEFAULT_MCP_FRESHNESS_SLA_MINUTES",
     "MAX_COMMITS",
+    "SKIPPED_SAMPLE",
     "ChangeSet",
     "SyncStore",
     "commit_limit",
@@ -231,6 +233,25 @@ class ChangeSet:
 # --------------------------------------------------------------------------- #
 
 
+def _decode(data: bytes) -> tuple[str | None, str | None]:
+    """``(text, None)`` for an indexable file's bytes, else ``(None, skip reason)``.
+
+    UTF-8, or UTF-16 with a byte-order mark. Line endings are normalised as
+    text-mode reading does. Text holding a NUL is refused: Postgres cannot
+    store it in a text column.
+    """
+    try:
+        if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            text = data.decode("utf-16")  # the BOM picks the byte order and is dropped
+        else:
+            text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "not_text" if b"\0" in data else "encoding"
+    if "\0" in text:
+        return None, "nul"
+    return text.replace("\r\n", "\n").replace("\r", "\n"), None
+
+
 def _open_no_follow(path: str, flags: int) -> int:
     """``os.open`` that fails on a link, even one swapped in after the ``lstat``."""
     return os.open(path, flags | os.O_NOFOLLOW)
@@ -242,13 +263,16 @@ def iter_source_files(
     exclude_dirs: Iterable[str] = DEFAULT_EXCLUDE_DIRS,
     exclude_suffixes: Iterable[str] = DEFAULT_EXCLUDE_SUFFIXES,
     max_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    skipped: dict[str, list[str]] | None = None,
 ) -> Iterator[tuple[str, str]]:
-    """Yield ``(relative_posix_path, utf-8 text)`` for each indexable file.
+    """Yield ``(relative_posix_path, text)`` for each indexable file.
 
-    Directories in ``exclude_dirs``, files with an excluded suffix, files over
-    ``max_bytes``, and anything not decodable as UTF-8 are skipped. Links (to
-    files or directories) and special files are skipped too, so nothing outside
-    ``root`` is read. Output is deterministic (sorted) so repeated syncs are stable.
+    Directories in ``exclude_dirs`` and files with an excluded suffix are left
+    out, as are links (to files or directories) and special files, so nothing
+    outside ``root`` is read. Files over ``max_bytes`` (``too_large``), binary files
+    (``not_text``), text in another encoding (``encoding``) and text holding
+    a NUL (``nul``) are skipped and, given ``skipped``, recorded there by
+    reason. Output is deterministic (sorted) so repeated syncs are stable.
     """
     root_path = Path(root)
     exclude_dir_set = frozenset(exclude_dirs)
@@ -260,15 +284,24 @@ def iter_source_files(
             if Path(filename).suffix.lower() in exclude_suffix_set:
                 continue
             abs_path = Path(dirpath) / filename
+            rel_path = abs_path.relative_to(root_path).as_posix()
             try:
                 info = abs_path.lstat()
-                if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+                if not stat.S_ISREG(info.st_mode):
                     continue
-                with open(abs_path, encoding="utf-8", opener=_open_no_follow) as fh:
-                    text = fh.read()
-            except (OSError, UnicodeDecodeError):
+                text: str | None
+                reason: str | None
+                if info.st_size > max_bytes:
+                    text, reason = None, "too_large"
+                else:
+                    with open(abs_path, "rb", opener=_open_no_follow) as fh:
+                        text, reason = _decode(fh.read())
+            except OSError:
                 continue
-            yield abs_path.relative_to(root_path).as_posix(), text
+            if text is not None:
+                yield rel_path, text
+            elif skipped is not None and reason is not None:
+                skipped.setdefault(reason, []).append(rel_path)
 
 
 def read_repo_files(
@@ -277,6 +310,7 @@ def read_repo_files(
     exclude_dirs: Iterable[str] = DEFAULT_EXCLUDE_DIRS,
     exclude_suffixes: Iterable[str] = DEFAULT_EXCLUDE_SUFFIXES,
     max_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    skipped: dict[str, list[str]] | None = None,
 ) -> dict[str, str]:
     """Read an entire source tree into a ``{relative_path: text}`` mapping."""
     return dict(
@@ -285,7 +319,29 @@ def read_repo_files(
             exclude_dirs=exclude_dirs,
             exclude_suffixes=exclude_suffixes,
             max_bytes=max_bytes,
+            skipped=skipped,
         )
+    )
+
+
+#: Most skipped files a sync result lists by path.
+SKIPPED_SAMPLE = 20
+
+
+def _with_skipped(
+    result: IndexResult, skipped: Mapping[str, list[str]], paths: Collection[str] | None = None
+) -> IndexResult:
+    """``result`` reporting the ``skipped`` files (only those in ``paths``, when given)."""
+    by_reason = {
+        reason: [p for p in found if paths is None or p in paths]
+        for reason, found in sorted(skipped.items())
+    }
+    sample = [f"{p} ({reason})" for reason, found in by_reason.items() for p in found]
+    return result.model_copy(
+        update={
+            "files_skipped": {reason: len(found) for reason, found in by_reason.items() if found},
+            "files_skipped_sample": sample[:SKIPPED_SAMPLE],
+        }
     )
 
 
@@ -488,7 +544,7 @@ def full_sync(
     New chunks are written before any old chunk of a file is deleted, so a
     re-chunk (a changed file, or every file after a chunker change) never
     leaves the source without chunks. Idempotent: unchanged chunks are
-    skipped (content-hash dedup in the store), so re-running with no file
+    skipped (path and content-hash dedup in the store), so re-running with no file
     changes indexes and deletes nothing. ``extra`` chunks (commit history)
     are reconciled with the files' own, path by path.
     """
@@ -512,6 +568,10 @@ def _reconcile(
     ``replaced_as_updated``); chunks of removed and orphaned paths as ``deleted``.
     """
     indexed = store.index(source_id, chunks)
+    if indexed.errors:
+        # Some new chunks were not written: deleting the old ones now could
+        # leave a file with none. The next sync retries the rest.
+        return indexed
 
     current: dict[str, set[str]] = {path: set() for path in paths}
     for chunk in chunks:
@@ -524,28 +584,17 @@ def _reconcile(
         orphans = store.source_paths(source_id) - set(current)
         if orphans:
             deleted += store.delete_source_paths(source_id, orphans)
-    rewritten = 0
-    errors = list(indexed.errors)
-    if replaced or deleted:
-        # Dedup is by hash across the source: a chunk that moved between files
-        # was skipped against a row just deleted, so write it back. No provider
-        # call between that delete and this write (the backlog below embeds),
-        # so a provider outage cannot leave a renamed file without chunks.
-        again = store.index(source_id, chunks, defer_embedding=True)
-        rewritten = again.indexed
-        errors.extend(again.errors)
-
     # After pruning, so a vanished file's text is never sent to the provider.
     embedded, backlog_errors = embed_backlog(store, source_id)
     if not replaced_as_updated:
         deleted, replaced = deleted + replaced, 0
     return IndexResult(
         source_id=str(source_id),
-        indexed=indexed.indexed + rewritten,
+        indexed=indexed.indexed,
         updated=indexed.updated + embedded + replaced,
         deleted=deleted,
-        skipped=indexed.skipped - rewritten,
-        errors=[*errors, *backlog_errors],
+        skipped=indexed.skipped,
+        errors=backlog_errors,
     )
 
 
@@ -603,16 +652,21 @@ def sync_source(
     _check_ref(base_ref)
     _check_ref(head_ref)
     root = Path(root)
+    skipped: dict[str, list[str]] = {}
     if mode in (SyncMode.FULL, SyncMode.SYNC_AND_INDEX):
         history = _history(root, "HEAD", max_commits)
-        return full_sync(store, source_id, read_repo_files(root), prune=prune, extra=history)
+        files = read_repo_files(root, skipped=skipped)
+        result = full_sync(store, source_id, files, prune=prune, extra=history)
+        return _with_skipped(result, skipped)
 
     if mode == SyncMode.INCREMENTAL:
         if not base_ref:
             raise ValueError("incremental sync requires a base_ref (the git ref to diff from)")
         changes = git_changed_files(root, base_ref, head_ref)
         history = _history(root, f"{base_ref}..{head_ref or 'HEAD'}", max_commits)
-        return incremental_sync(store, source_id, read_repo_files(root), changes, extra=history)
+        files = read_repo_files(root, skipped=skipped)
+        result = incremental_sync(store, source_id, files, changes, extra=history)
+        return _with_skipped(result, skipped, changes.changed_paths)
 
     raise ValueError(f"unsupported sync mode for filesystem source: {mode}")
 
