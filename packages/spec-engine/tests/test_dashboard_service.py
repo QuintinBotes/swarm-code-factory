@@ -15,13 +15,9 @@ from scf_contracts import (
     SpecManifest,
     ValidationReport,
 )
-from scf_spec.dashboard_schemas import SpecHeader
+from scf_spec.dashboard_schemas import CriterionProof, EvidenceIndex, SpecHeader
 from scf_spec.dashboard_service import CSV_COLUMNS, DashboardService
-from scf_spec.projection import (
-    InMemoryProjectionRepository,
-    NoOpEvidencePort,
-    TraceabilityProjector,
-)
+from scf_spec.projection import InMemoryProjectionRepository, TraceabilityProjector
 
 
 @dataclass
@@ -46,6 +42,14 @@ class FakeSpecSource:
 
     def project_spec_ids(self, project_id: str) -> list[str]:
         return self.project_map.get(project_id, [])
+
+    def evidence_for_spec(self, spec_id: str) -> EvidenceIndex:
+        """The gate proved each criterion as the report says, at its version (#392)."""
+        report, version = self.reports.get(spec_id, (None, None))
+        if report is None or version is None:
+            return EvidenceIndex()
+        proof = CriterionProof(proven=report.passed, spec_version=version, commit="c1")
+        return EvidenceIndex(proofs=dict.fromkeys(["A1", "A2"], proof))
 
 
 def _register(
@@ -124,7 +128,7 @@ def _seed() -> tuple[DashboardService, InMemoryProjectionRepository]:
         source, spec_id="c", spec_key="SPEC-3", current_version=3, report_version=2, satisfied=True
     )
     repo = InMemoryProjectionRepository()
-    projector = TraceabilityProjector(source, NoOpEvidencePort(), repo)
+    projector = TraceabilityProjector(source, source, repo)
     projector.reconcile_project("proj-1")
     return DashboardService(repo, source), repo
 
