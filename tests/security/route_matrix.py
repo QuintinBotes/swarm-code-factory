@@ -348,6 +348,7 @@ DECLARED: dict[str, Permission] = {
             "GET /workflow/editor/definitions/{name}/revisions/{revision}",
             "GET /workflow/editor/definitions/{name}/diff",
             "GET /workflow/editor/definitions/{name}/export",
+            "GET /agent/runs",
             "GET /agent/runs/{run_id}",
             "POST /agent/runs/{run_id}/replay",
             "GET /agent/runs/{run_id}/events",

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/QuintinBotes/swarm-code-factory/blob/main/docs/software-factory-spec/v0.1/schemas/outcome-verdict.schema.json",
+  "title": "Software Factory Specification v0.1: outcome verdict (informative)",
+  "type": "object",
+  "required": [
+    "verdict",
+    "decided_at",
+    "window_days",
+    "evidence"
+  ],
+  "properties": {
+    "verdict": {
+      "enum": [
+        "worked",
+        "failed",
+        "pending",
+        "unmeasured"
+      ]
+    },
+    "decided_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "window_days": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "signal"
+        ],
+        "properties": {
+          "signal": {
+            "type": "string",
+            "minLength": 1
+          },
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "verdict": {
+        "const": "worked"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "evidence": {
+        "allOf": [
+          {
+            "contains": {
+              "properties": {
+                "signal": {
+                  "const": "window_closed"
+                }
+              }
+            }
+          },
+          {
+            "contains": {
+              "properties": {
+                "signal": {
+                  "const": "health_passed"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
