@@ -1,0 +1,14 @@
+{
+  "object_kind": "issue",
+  "event_type": "issue",
+  "user": {"id": 4242, "name": "Mia Krystof", "username": "mia"},
+  "project": {"id": 7, "path_with_namespace": "acme/widgets"},
+  "object_attributes": {"id": 301, "iid": 23, "title": "Make widgets accessible", "action": "update", "state": "opened"},
+  "labels": [{"id": 206, "title": "bug"}],
+  "changes": {
+    "labels": {
+      "previous": [{"id": 206, "title": "bug"}, {"id": 207, "title": "forge:run"}],
+      "current": [{"id": 206, "title": "bug"}]
+    }
+  }
+}

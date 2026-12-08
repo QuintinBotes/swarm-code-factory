@@ -22,7 +22,14 @@ from scf_contracts.deployment import (
 )
 from scf_db.risk_repository import DbRiskReader
 from scf_deploy.errors import DeploymentConflictError
-from scf_deploy.gate import CIReader, PolicyReader, SecurityReader, ValidationReader
+from scf_deploy.gate import (
+    CIReader,
+    CommitResolver,
+    PolicyReader,
+    SecurityReader,
+    ValidationReader,
+    resolve_commit,
+)
 from scf_deploy.health import HealthChecker, NullHealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
 from scf_deploy.providers import DeployProvider, NullDeployProvider
@@ -76,6 +83,7 @@ def request_deployment_sync(
     ci: CIReader | None = None,
     validation: ValidationReader | None = None,
     security: SecurityReader | None = None,
+    commits: CommitResolver | None = None,
     provider_resolver: ProviderResolver | None = None,
     health_resolver: HealthResolver | None = None,
 ) -> DeploymentDTO | None:
@@ -83,7 +91,8 @@ def request_deployment_sync(
 
     Returns ``None`` when no pipeline/environment matches the request; raises
     :class:`DeploymentConflictError` if the environment already has an active
-    deployment.
+    deployment, and :class:`GateBlockedError` when the named commit cannot be
+    resolved and the repository enforces risk (#335).
     """
     with session_factory() as session:
         repo = DeploymentRepository(session, workspace_id=workspace_id)
@@ -100,13 +109,16 @@ def request_deployment_sync(
         if repo.active_for_environment(env.id) is not None:
             raise DeploymentConflictError(f"an active deployment already exists for {env.name!r}")
         pred = repo.predecessor(env)
+        commit_sha = resolve_commit(
+            pipeline.repo_id, request.commit_sha, commits=commits, policy=policy
+        )
         dep = repo.create_deployment(
             project_id=project_id,
             pipeline_id=pipeline.id,
             environment_id=env.id,
             environment_name=env.name,
             repo_id=pipeline.repo_id,
-            commit_sha=request.commit_sha,
+            commit_sha=commit_sha,
             artifact_ref=request.artifact_ref,
             from_environment_name=pred.name if pred else None,
             kind=request.kind,

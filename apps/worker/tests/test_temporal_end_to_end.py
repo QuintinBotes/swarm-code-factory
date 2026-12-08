@@ -15,7 +15,7 @@ import functools
 import json
 import subprocess
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,6 +51,7 @@ from scf_approval.models import (
     Role,
 )
 from scf_approval.providers import InMemoryGrantStore
+from scf_contracts import PullRequest, PullRequestRequest
 from scf_contracts.attestation import decode_statement
 from scf_contracts.enums import Direction
 from scf_contracts.orchestration_config import AgentRole, Effort
@@ -76,6 +77,7 @@ from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.pm import PMConnection, PMWebhookDelivery
 from scf_db.models.role_config import AgentRoleConfig
+from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_worker.finalizer import GitHubAppCredentials
 from scf_worker.tasks import pm_dispatch
 from scf_worker.tasks.pm_sync import process_webhook
@@ -404,11 +406,11 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
     check_runs: list[dict[str, Any]] = [{"name": "tests", "status": "in_progress"}]
     ci_reads: list[str] = []
 
-    def read_check_runs(_repo: str, ref: str, **_: Any) -> list[dict[str, Any]]:
+    def read_check_runs(_repo: str, ref: str, **_: Any) -> tuple[bool, str, list[Any]]:
         ci_reads.append(ref)
-        return check_runs
+        return check_runs_verdict(check_runs)
 
-    monkeypatch.setattr(services, "github_check_runs", read_check_runs)
+    monkeypatch.setattr(services, "commit_ci", read_check_runs)
     task_id = _seed(factory)
     activities = tm.build_activities(factory)
     approver = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
@@ -496,6 +498,114 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
 
     assert result.final_state.value == "closed"
     assert _git(remotes / "acme" / "app.git", "ls-tree", "--name-only", github.created[0]["head"])
+
+
+class FakeCodeHost:
+    """A code host with no network: git reaches the local remote, pull requests a list."""
+
+    def __init__(self, remotes: Path) -> None:
+        self.remotes = remotes
+        self.created: list[PullRequest] = []
+        self.tokens: list[dict[str, str]] = []
+
+    def token(self, repo: str, permissions: Mapping[str, str]) -> str:
+        self.tokens.append(dict(permissions))
+        return "fake-token"
+
+    def git_remote(self, repo: str) -> str:
+        return f"{self.remotes.as_uri()}/{repo}.git"
+
+    def git_env(self, token: str) -> dict[str, str]:
+        return {}
+
+    def find_pr(self, repo: str, head: str, *, token: str) -> PullRequest | None:
+        return next((pr for pr in self.created if pr.head == head), None)
+
+    def open_pr(self, request: PullRequestRequest, *, token: str) -> PullRequest:
+        number = len(self.created) + 1
+        pr = PullRequest(repo=request.repo, number=number, url=f"fake://pr/{number}")
+        self.created.append(pr.model_copy(update={"head": request.head}))
+        return pr
+
+    def comment_pr(self, repo: str, number: int, body: str, *, token: str) -> None:
+        raise AssertionError("a first delivery posts no reply")
+
+    def ci_verdict(self, repo: str, ref: str, *, token: str) -> tuple[bool, str, list[Any]]:
+        return False, "ci_pending: fake", []
+
+    def close_pr(self, repo: str, number: int, *, token: str) -> None:
+        raise AssertionError("nothing closes the pull request")
+
+    def delete_branch(self, repo: str, branch: str, *, token: str) -> None:
+        raise AssertionError("nothing deletes the branch")
+
+
+async def test_a_fake_code_host_takes_a_governed_run_to_the_pr_gate_with_no_github_call(
+    time_skip_env: Any,
+    factory: sessionmaker[Session],
+    remotes: Path,
+    committing_agent: None,
+    independent_reviewer: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#375 criterion 5: the connection's provider picks a registered fake, which fetches
+    the mirror and opens the one pull request; GitHub is never reached."""
+    from scf_contracts.enums import APIKeyKind
+    from scf_db.models.enums import RepoProvider
+    from scf_integrations.github import GitHubClient
+    from scf_worker import code_hosts, finalizer
+
+    def no_github(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("GitHub was called")
+
+    monkeypatch.setattr(GitHubClient, "__init__", no_github)
+    monkeypatch.setattr(finalizer, "InstallationTokenProvider", no_github)
+    host = FakeCodeHost(remotes)
+    monkeypatch.setitem(code_hosts.CODE_HOSTS, RepoProvider.BITBUCKET.value, lambda *_a, **_k: host)
+    vault = SecretVault(cipher=HmacAeadCipher(b"f" * 32))
+    vault.put_secret(
+        workspace_id=WS, name="bitbucket-token", secret="t", kind=APIKeyKind.INTEGRATION_TOKEN
+    )
+    monkeypatch.setattr(finalizer, "_workspace_vault", lambda: vault)
+    monkeypatch.setattr(finalizer, "create_session_factory", lambda: factory)
+    task_id = _seed(factory)
+    with factory() as s:
+        s.scalars(select(RepositoryConnection)).one().provider = RepoProvider.BITBUCKET
+        s.commit()
+    activities = tm.build_activities(factory)
+    approver = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
+    approve = ApprovalDecisionRequest(decision=ApprovalAction.APPROVE)
+
+    with factory() as session:
+        engine = TemporalWorkflowEngine(
+            workspace_id=WS,
+            store=SqlAlchemyWorkflowStore(session, workspace_id=WS),
+            client=time_skip_env.client,
+            task_queue=TASK_QUEUE,
+        )
+        approvals = _approvals(factory, engine)
+        async with build_temporal_worker(time_skip_env.client, activities, task_queue=TASK_QUEUE):
+            run = await engine.astart(task_id)
+            session.commit()
+            assert run.id is not None
+            for event, gate in (
+                ("spec_approved_by_human", GateType.SPEC),
+                ("plan_approved_by_human", GateType.PLAN),
+            ):
+                await _wait_awaiting(engine.workflow_handle(run.id), event)
+                [pending] = await _pending(factory, gate)
+                await approvals.resolve(pending.id, approve, approver, workspace_id=WS)
+            await _wait_awaiting(engine.workflow_handle(run.id), "review_approved_by_human")
+
+            [pr] = await _pending(factory, GateType.PR)
+            assert pr.workflow_run_id == run.id
+            [opened] = host.created
+            assert opened.head is not None and opened.head.startswith("scf/")
+            assert _git(remotes / "acme" / "app.git", "ls-tree", "--name-only", opened.head)
+            assert {"contents": "write", "pull_requests": "write"} in host.tokens
+            with factory() as fresh:
+                waiting = SqlAlchemyWorkflowStore(fresh, workspace_id=WS).get(run.id)
+                assert waiting.current_state == "awaiting_review"
 
 
 #: Placed in the held-out scenario's files and command: it must reach nothing the builder sees.
@@ -971,7 +1081,7 @@ async def test_requested_changes_push_a_new_commit_to_the_same_pull_request_then
     import scf_worker.temporal_services as services
 
     green = [{"name": "tests", "status": "completed", "conclusion": "success"}]
-    monkeypatch.setattr(services, "github_check_runs", lambda *_a, **_k: green)
+    monkeypatch.setattr(services, "commit_ci", lambda *_a, **_k: check_runs_verdict(green))
     task_id = _seed(factory)
     activities = tm.build_activities(factory)
     remote = remotes / "acme" / "app.git"

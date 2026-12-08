@@ -34,6 +34,7 @@ celery_app = Celery(
         "scf_worker.tasks.sandbox",
         "scf_worker.tasks.knowledge_mcp",
         "scf_worker.tasks.automations",
+        "scf_worker.tasks.integration_queue",
         "scf_worker.tasks.sprint_tasks",
         "scf_worker.tasks.auth",
         "scf_worker.tasks.authz",
@@ -46,6 +47,7 @@ celery_app = Celery(
         "scf_worker.tasks.self_eval_run",
         "scf_worker.tasks.deployments",
         "scf_worker.tasks.pm_sync",
+        "scf_worker.tasks.triage",
         "scf_worker.beat",
     ],
 )
