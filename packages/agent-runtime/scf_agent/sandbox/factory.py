@@ -1,7 +1,8 @@
 """Sandbox provider factory (F19, extended by F34).
 
 ``build_sandbox_provider`` returns the provider matching the workspace minimum
-isolation: the host-subprocess :class:`LocalSandboxProvider` for ``worktree``,
+isolation: the host-subprocess :class:`LocalSandboxProvider` for ``worktree``
+(development only),
 the :class:`ContainerSandboxProvider` for ``container``, and the F34
 kernel-boundary providers for ``gvisor`` (:class:`GvisorSandboxProvider`,
 ``runsc``) and ``microvm`` (:class:`MicroVMSandboxProvider`, ``kata-fc``). The
@@ -23,7 +24,7 @@ from scf_agent.sandbox.container import ContainerSandboxProvider
 from scf_agent.sandbox.gvisor import GvisorSandboxProvider
 from scf_agent.sandbox.local import LocalSandboxProvider
 from scf_agent.sandbox.microvm import MicroVMSandboxProvider
-from scf_agent.sandbox.settings import SandboxSettings
+from scf_agent.sandbox.settings import SandboxSettings, check_tier_allowed
 from scf_contracts import SandboxKind
 
 #: Kinds whose provider preflight runs at worker boot (fail fast, never mid-run).
@@ -41,7 +42,8 @@ def build_sandbox_provider(
 
     For ``gvisor``/``microvm`` the provider preflight runs immediately (unless
     ``run_preflight=False``), raising ``SandboxRuntimeUnavailable`` when the OCI
-    runtime is unregistered or (microvm) ``/dev/kvm`` is absent.
+    runtime is unregistered or (microvm) ``/dev/kvm`` is absent. ``worktree``
+    raises ``SandboxTierNotAllowed`` outside a development ``FORGE_ENVIRONMENT``.
     """
     common: dict[str, Any] = {
         "docker_host": settings.docker_host,
@@ -70,6 +72,7 @@ def build_sandbox_provider(
     elif settings.kind is SandboxKind.CONTAINER:
         provider = ContainerSandboxProvider(**common)
     else:
+        check_tier_allowed(settings.kind)  # host processes: development only (#184)
         return LocalSandboxProvider(
             artifact_store=artifact_store,
             output_cap_bytes=settings.output_cap_bytes,
