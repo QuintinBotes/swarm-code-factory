@@ -260,6 +260,7 @@ DECLARED: dict[str, Permission] = {
             "POST /spec/import",
             "POST /knowledge/index",
             "POST /knowledge/sync",
+            "POST /knowledge/sources",
             "POST /world/facts",
             "POST /world/facts/{fact_id}/supersede",
             "POST /world/facts/{fact_id}/retract",
@@ -322,6 +323,7 @@ DECLARED: dict[str, Permission] = {
     ),
     **dict.fromkeys(
         [
+            "GET /spec/specs",
             "GET /spec/specs/{spec_id}",
             "GET /spec/specs/{spec_id}/markdown",
             "GET /spec/specs/{spec_id}/manifest",
