@@ -22,7 +22,7 @@ from scf_integrations.github import RetryPolicy
 
 DEFAULT_BASE_URL = "https://gitlab.com"
 #: The vault secret holding one connection's ``{"base_url", "token"}``.
-SECRET_PREFIX = "gitlab-code-host:"
+SECRET_PREFIX = "gitlab-code-host:"  # nosec B105  # a vault key prefix, not a password
 
 #: Pipeline statuses that fail CI; ``success`` passes and any other is still pending.
 _CI_FAILED = frozenset({"failed", "canceled", "skipped"})
