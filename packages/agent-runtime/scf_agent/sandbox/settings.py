@@ -84,6 +84,9 @@ class SandboxSettings(BaseModel):
             return self.image_node
         if lang in {"go", "golang"}:
             return self.image_go
+        # No .NET image ships (deploy/sandbox has python, node and go recipes): a
+        # dotnet repository gets the python image, and the worker's toolchain
+        # preflight fails its dotnet commands as ``toolchain_missing: dotnet`` (#528).
         return self.image_python
 
     @classmethod

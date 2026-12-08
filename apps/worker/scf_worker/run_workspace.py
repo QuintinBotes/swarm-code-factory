@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -61,6 +62,57 @@ class RunWorkspace:
 #: Server-owned objective context: the pull request branch and pushed head a revision
 #: continues from (#387).
 REVISION_BRANCH_KEY = "revision_branch"
+
+
+class ToolchainMissing(RuntimeError):
+    """A declared command's program is not in the run's sandbox (#528).
+
+    Found before any model call, so a run that could never run its own tests fails
+    with ``reason`` (``toolchain_missing: <program>``) instead of spending turns
+    on commands that exit 127.
+    """
+
+    def __init__(self, program: str) -> None:
+        self.reason = f"toolchain_missing: {program}"
+        super().__init__(self.reason)
+
+
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+
+
+def command_program(command: str) -> str | None:
+    """The program ``command`` starts: its first word after any ``NAME=value`` prefixes."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    return next((w for w in words if not _ASSIGNMENT.fullmatch(w)), None)
+
+
+def check_toolchains(policy: Policy | None, run_command: Callable[[str], CommandOutput]) -> None:
+    """Raise :class:`ToolchainMissing` for the first declared command whose program the
+    sandbox cannot find."""
+    for command in (policy.commands if policy else {}).values():
+        program = command_program(command)
+        if program and run_command(f"command -v {shlex.quote(program)}").exit_code != 0:
+            raise ToolchainMissing(program)
+
+
+#: Repository marker files and the sandbox language they select, first match wins.
+_LANGUAGE_MARKERS = (
+    ("package.json", "node"),
+    ("go.mod", "go"),
+    ("*.sln", "dotnet"),
+    ("*.csproj", "dotnet"),
+)
+
+
+def detect_language(worktree: Path) -> str:
+    """The sandbox language a repository's root files suggest; ``python`` otherwise."""
+    for pattern, language in _LANGUAGE_MARKERS:
+        if next(worktree.glob(pattern), None) is not None:
+            return language
+    return "python"
 
 
 def branch_safe_key(key: str | None) -> str:
@@ -178,6 +230,7 @@ def prepared_workspace(
         with _sandbox_commands(
             worktree, policy, run_id=run_id, workspace_id=workspace_id, settings=settings
         ) as run_command:
+            check_toolchains(policy, run_command)  # before any model call (#528)
             tools = agent_tool_belt(
                 worktree,
                 run_id=str(run_id),
@@ -207,7 +260,9 @@ def resolve_sandbox(
     spec = resolve_sandbox_settings(
         resolved_settings,
         policy.sandbox if policy else None,
-        language=(policy.languages[0] if policy and policy.languages else "python"),
+        language=(
+            policy.languages[0] if policy and policy.languages else detect_language(worktree)
+        ),
         agent_run_id=run_id,
         workspace_id=workspace_id,
         host_worktree_path=str(worktree),
@@ -474,7 +529,11 @@ __all__ = [
     "REVISION_BRANCH_KEY",
     "CheckRun",
     "RunWorkspace",
+    "ToolchainMissing",
+    "check_toolchains",
+    "command_program",
     "detached_worktree",
+    "detect_language",
     "e2e_not_run_reason",
     "file_at",
     "prepared_workspace",

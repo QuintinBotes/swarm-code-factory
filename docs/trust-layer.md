@@ -283,6 +283,16 @@ binds every activity except `forge.resume_agent`:
   `gates/pr/sync`.
 - **A repository with no declared checks spends the agent's retries** before it
   pauses (#272, an owner decision).
+- **No .NET sandbox image ships (#528).** `deploy/sandbox` has python, node and
+  go recipes. With no `languages` in the policy, the sandbox language is
+  detected from the repository root (`package.json` gives node, `go.mod` gives
+  go, `*.sln` or `*.csproj` gives dotnet, anything else python), and dotnet
+  falls back to the python image. Before any model call, the agent's run
+  checks that the program each declared command starts exists in its sandbox,
+  and fails with `toolchain_missing: <program>` (for example
+  `toolchain_missing: dotnet`) when it does not. To run .NET checks, build an
+  image with the SDK on `sandbox-base`, list it in
+  `FORGE_SANDBOX_ALLOWED_IMAGES` and name it in the policy's `sandbox.image`.
 - **Some builders cannot be reviewed.** A scripted builder records no model,
   and a local CLI other than Claude's (`local-cli:codex`, for example) names no
   family the reviewer can be shown to differ from, so their runs pause with
