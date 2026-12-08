@@ -809,6 +809,54 @@ export interface RunTrace {
   summary?: string | null;
 }
 
+// --- Agent runs (GET/POST /agent/runs, GET /agent/runs/{id}/events) ------- //
+
+/** One row of `GET /agent/runs` (`scf_api.routers.agent.AgentRunSummary`). */
+export interface AgentRunSummary {
+  id: string;
+  status: RunStatus;
+  /** `provider:key` of the tracker issue the run started from, if any. */
+  tracker_ref?: string | null;
+  created_at: string;
+  finished_at?: string | null;
+}
+
+/** `POST /agent/runs` answer: the agent run, and the workflow run it runs in. */
+export interface StartRunResult {
+  run_id: string;
+  status: RunStatus;
+  workflow_run_id?: string | null;
+}
+
+/** The named event types the run event stream sends (`scf_contracts.RunEventType`). */
+export const RUN_EVENT_TYPES = [
+  "thread.started",
+  "agent.message",
+  "tool.requested",
+  "permission.granted",
+  "permission.denied",
+  "permission.requested",
+  "tool.completed",
+  "git.changed",
+  "artifact.created",
+  "cost.updated",
+  "thread.completed",
+  "thread.failed",
+  "thread.state",
+] as const;
+export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
+
+/** One event of a run, as streamed (`scf_contracts.RunEvent`). */
+export interface RunEvent {
+  run_id: string;
+  seq: number;
+  type: RunEventType;
+  ts: string;
+  summary: string;
+  enforcement: "gated" | "observed";
+  payload: Record<string, unknown>;
+}
+
 // --- Time-Travel Runs: replay (POST /agent/runs/{run_id}/replay) --------- //
 // Mirrors scf_api.schemas.replay.* — a RunRecording cassette holds no
 // objective (see that module's docstring), so the caller supplies the same

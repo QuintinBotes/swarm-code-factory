@@ -7,6 +7,7 @@ secrets) are **never** included in any response — only redaction-safe booleans
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from typing import Literal
@@ -22,6 +23,46 @@ from scf_db.models.enums import (
     PMSyncDirection,
     PMSyncState,
 )
+
+#: Trackers whose label-added updates may start a run (#378).
+LABEL_TRIGGER_PROVIDERS = frozenset(
+    {PMProvider.GITHUB_ISSUES, PMProvider.JIRA, PMProvider.LINEAR, PMProvider.GITLAB}
+)
+
+#: The provider's stable user id an ``allowed_senders`` entry must be (#378):
+#: never a display name or an email. GitHub Issues keeps matching logins.
+_SENDER_ID_FORMATS = {
+    PMProvider.JIRA: re.compile(r"[A-Za-z0-9:_-]{1,128}"),  # Atlassian accountId
+    PMProvider.LINEAR: re.compile(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    ),
+    PMProvider.GITLAB: re.compile(r"[1-9][0-9]{0,18}"),  # numeric user id
+}
+
+
+def check_sender_ids(provider: PMProvider | str, dispatch: PMDispatchConfig) -> None:
+    """Raise ``ValueError`` when an allowed sender is not ``provider``'s user id format."""
+    pattern = _SENDER_ID_FORMATS.get(PMProvider(provider))
+    bad = [s for s in dispatch.allowed_senders if pattern and not pattern.fullmatch(s)]
+    if bad:
+        raise ValueError(
+            f"allowed_senders must be {PMProvider(provider).value} user ids, not {bad[0]!r}"
+        )
+
+
+class PMTriageConfig(BaseModel):
+    """Duplicate and already-fixed checks on newly opened issues (#398).
+
+    ``threshold`` is the cosine similarity a passage must reach in the
+    knowledge vector leg; the default is set by the evaluation in
+    ``apps/worker/tests/test_triage.py``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    label: str = Field(default="scf:possible-duplicate", min_length=1, max_length=100)
+    threshold: float = Field(default=0.65, gt=0, le=1)
 
 
 class PMDispatchConfig(BaseModel):
@@ -41,10 +82,14 @@ class PMDispatchConfig(BaseModel):
     repository: str | None = None
     allowed_senders: list[str] = Field(default_factory=list)
     max_active_runs: int = Field(default=2, ge=1, le=10)
+    #: An issue labelled ``<prefix><n>`` waits in the dispatch queue at priority
+    #: ``n`` (lower first); an issue without one waits behind every prioritised one.
+    priority_label_prefix: str = Field(default="priority:", min_length=1, max_length=50)
     # Spec M (M2): the one tracker status SCF may set on its own — the SCF
     # status *category* mapped through the connection's status map when a run
     # opens a pull request; ``None`` means SCF never transitions the issue.
     status_on_pr_opened: StatusCategory | None = None
+    triage: PMTriageConfig = Field(default_factory=PMTriageConfig)
 
     @field_validator("repository")
     @classmethod
@@ -122,6 +167,29 @@ class PMLinkResponse(BaseModel):
     sync_state: PMSyncState
     last_synced_at: datetime | None = None
     conflict_detail: dict | None = None
+
+
+class PMQueueEntryResponse(BaseModel):
+    """One labelled issue waiting for a dispatch slot, with why it waits."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    external_id: str
+    priority: int | None = None
+    labelled_at: datetime
+    delivery_id: str
+    reason: str
+
+
+class PMDispatchState(BaseModel):
+    """Whether issue dispatch runs for the workspace, and who or what paused it (#393)."""
+
+    paused: bool
+    reason: str | None = None
+    paused_by: str | None = None
+    paused_at: datetime | None = None
+    run_id: uuid.UUID | None = None
 
 
 class ResolveConflictRequest(BaseModel):

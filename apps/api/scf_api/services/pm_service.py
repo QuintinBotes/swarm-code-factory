@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.vault import SecretNotFoundError, SecretVault
 from scf_api.observability.audit import AuditCategory, AuditLog
-from scf_api.schemas.pm import PMDispatchConfig
+from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig, check_sender_ids
 from scf_contracts.enums import APIKeyKind
 from scf_contracts.pm import (
     AdapterContext,
@@ -59,7 +59,14 @@ from scf_db.models.enums import (
     PMSyncDirection,
     PMSyncState,
 )
-from scf_db.models.pm import PMConnection, PMTaskLink, PMWebhookDelivery
+from scf_db.models.pm import (
+    QUEUE_PICK_ORDER,
+    PMConnection,
+    PMDispatchPause,
+    PMDispatchQueueEntry,
+    PMTaskLink,
+    PMWebhookDelivery,
+)
 from scf_integrations.pm import PMError, build_adapter
 from scf_integrations.pm.jira import auth as jira_auth
 from scf_integrations.pm.linear import auth as linear_auth
@@ -77,6 +84,8 @@ logger = logging.getLogger(__name__)
 #: ``forge-worker`` (the dependency runs the other way); mirrors the
 #: ``FULL_SYNC_TASK`` pattern in ``mcp_index_service.py``.
 PROCESS_WEBHOOK_TASK = "forge.pm.process_webhook"
+#: The worker task that starts a workspace's queued issues after a resume (#393).
+RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
 
 
 @lru_cache(maxsize=1)
@@ -103,6 +112,10 @@ def enqueue_process_webhook(
     _celery_app().send_task(  # type: ignore[attr-defined]
         PROCESS_WEBHOOK_TASK, args=[str(delivery_row_id)], kwargs=kwargs
     )
+
+
+def enqueue_resume_dispatch(workspace_id: uuid.UUID) -> None:  # pragma: no cover - prod seam
+    _celery_app().send_task(RESUME_DISPATCH_TASK, args=[str(workspace_id)])  # type: ignore[attr-defined]
 
 
 class PMConnectionNotFound(LookupError):
@@ -146,12 +159,14 @@ class PMConnectionService:
         process_webhook_enqueue: Callable[[uuid.UUID, dict | None], None] = (
             enqueue_process_webhook
         ),
+        resume_dispatch_enqueue: Callable[[uuid.UUID], None] = enqueue_resume_dispatch,
     ) -> None:
         self._sf = session_factory
         self._vault = vault
         self._audit = audit
         self._transport_factory = transport_factory
         self._enqueue_process_webhook = process_webhook_enqueue
+        self._enqueue_resume_dispatch = resume_dispatch_enqueue
 
     # ------------------------------------------------------------------ #
     # connection CRUD                                                     #
@@ -159,6 +174,10 @@ class PMConnectionService:
 
     def create(self, workspace_id: uuid.UUID, cfg: PMConnectionConfig) -> PMConnection:
         provider = PMProvider(cfg.provider.value)
+        # Spec M M3: validated by the API schema model before anything is
+        # stored; a bad dispatch dict or sender id raises (the router maps 422).
+        dispatch = PMDispatchConfig.model_validate(cfg.dispatch or {})
+        check_sender_ids(provider, dispatch)
         with self._sf() as session:
             if in_workspace(session, Project, cfg.project_id, workspace_id) is None:
                 raise PMConnectionNotFound(f"no project {cfg.project_id}")
@@ -201,11 +220,7 @@ class PMConnectionService:
             if cfg.api_token_email:
                 config["api_token_email"] = cfg.api_token_email
             config["on_external_delete"] = cfg.on_external_delete
-            # Spec M M3: validated by the API schema model; a bad dispatch dict
-            # raises ValidationError here (the router maps it to 422).
-            config["dispatch"] = PMDispatchConfig.model_validate(cfg.dispatch or {}).model_dump(
-                mode="json"
-            )
+            config["dispatch"] = dispatch.model_dump(mode="json")
 
             default_status, default_priority = _default_maps(provider)
             connection = PMConnection(
@@ -329,6 +344,7 @@ class PMConnectionService:
             if conflict_policy is not None:
                 conn.conflict_policy = conflict_policy
             if dispatch is not None:
+                check_sender_ids(conn.provider, dispatch)
                 conn.config = {**(conn.config or {}), "dispatch": dispatch.model_dump(mode="json")}
             if enabled is not None:
                 conn.status = (
@@ -479,10 +495,10 @@ class PMConnectionService:
         )
         if status == PMDeliveryStatus.RECEIVED:
             try:
-                # Only GitHub Issues (spec M M3) needs the parsed hint subset
-                # downstream (label/sender/repository for dispatch); other
-                # providers' worker path re-derives everything from the row.
-                payload = event.payload if connection.provider == PMProvider.GITHUB_ISSUES else None
+                # Only the label-trigger trackers (spec M M3, #378) need the
+                # parsed hint subset downstream (labels added / sender for
+                # dispatch); other providers re-derive everything from the row.
+                payload = event.payload if connection.provider in LABEL_TRIGGER_PROVIDERS else None
                 self._enqueue_process_webhook(delivery_row_id, payload)
             except Exception:
                 logger.warning(
@@ -515,6 +531,59 @@ class PMConnectionService:
             for r in rows:
                 session.expunge(r)
             return list(rows)
+
+    def list_queue(
+        self, workspace_id: uuid.UUID, connection_id: uuid.UUID
+    ) -> builtins.list[PMDispatchQueueEntry]:
+        """The connection's waiting dispatch entries, in the order the worker picks them."""
+        with self._sf() as session:
+            self._load(session, workspace_id, connection_id)  # tenant check / 404
+            rows = session.scalars(
+                select(PMDispatchQueueEntry)
+                .where(
+                    PMDispatchQueueEntry.connection_id == connection_id,
+                    PMDispatchQueueEntry.dropped_at.is_(None),
+                )
+                .order_by(*QUEUE_PICK_ORDER)
+            ).all()
+            for r in rows:
+                session.expunge(r)
+            return list(rows)
+
+    def dispatch_pause(self, workspace_id: uuid.UUID) -> PMDispatchPause | None:
+        """The workspace's issue-dispatch pause (#393), or None when dispatch runs."""
+        with self._sf() as session:
+            pause = session.scalar(
+                select(PMDispatchPause).where(PMDispatchPause.workspace_id == workspace_id)
+            )
+            if pause is not None:
+                session.expunge(pause)
+            return pause
+
+    def resume_dispatch(self, workspace_id: uuid.UUID, *, actor: str) -> bool:
+        """Clear the pause, audit who did, and have the worker start queued issues.
+
+        Returns False when dispatch was not paused (nothing to resume).
+        """
+        with self._sf() as session:
+            pause = session.scalar(
+                select(PMDispatchPause).where(PMDispatchPause.workspace_id == workspace_id)
+            )
+            if pause is None:
+                return False
+            reason, run_id = pause.reason, pause.run_id
+            session.delete(pause)
+            session.commit()
+        self._audit.record(
+            category=AuditCategory.SYSTEM,
+            action="pm_dispatch_resumed",
+            actor=actor,
+            workspace_id=workspace_id,
+            status="resumed",
+            metadata={"paused_for": reason, "paused_by_run": str(run_id) if run_id else None},
+        )
+        self._enqueue_resume_dispatch(workspace_id)
+        return True
 
     # ------------------------------------------------------------------ #
     # internals                                                          #

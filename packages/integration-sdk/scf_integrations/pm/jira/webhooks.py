@@ -13,7 +13,8 @@ import hmac
 from datetime import UTC, datetime
 from typing import Any
 
-from scf_contracts.pm import PMProvider, WebhookEvent
+from scf_contracts.pm import PMProvider, TriggerHint, WebhookEvent
+from scf_integrations.pm.sync_engine import extract_run_marker
 
 # Jira webhookEvent -> normalized F18 event_type.
 _EVENT_MAP: dict[str, str] = {
@@ -40,6 +41,33 @@ def synthesize_delivery_id(body: bytes, *, received_at: datetime | None = None) 
     return f"{hashlib.sha256(body).hexdigest()}:{minute}"
 
 
+def label_added_hint(body: dict[str, Any]) -> TriggerHint | None:
+    """The labels an update added, from its changelog, and who made it (#378).
+
+    Jira lists a label change as a changelog item with ``field == "labels"`` and
+    space-separated ``fromString`` / ``toString``; other items in the same
+    update (a status change, say) are ignored. No label added: ``None``.
+    """
+    changelog = body.get("changelog") or {}
+    items = changelog.get("items") if isinstance(changelog, dict) else None
+    added: list[str] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or item.get("field") != "labels":
+            continue
+        before = set(str(item.get("fromString") or "").split())
+        added += [label for label in str(item.get("toString") or "").split() if label not in before]
+    issue = body.get("issue") or {}
+    if not added or not isinstance(issue, dict) or issue.get("id") is None:
+        return None
+    user = body.get("user") or {}
+    account_id = user.get("accountId") if isinstance(user, dict) else None
+    return TriggerHint(
+        labels_added=added,
+        sender_id=account_id if isinstance(account_id, str) else None,
+        external_id=str(issue["id"]),
+    )
+
+
 def parse_jira(body: dict[str, Any], *, delivery_id: str, signature_valid: bool) -> WebhookEvent:
     """Map a Jira webhook body onto the normalized :class:`WebhookEvent`."""
     raw_event = str(body.get("webhookEvent") or body.get("issue_event_type_name") or "")
@@ -61,8 +89,14 @@ def parse_jira(body: dict[str, Any], *, delivery_id: str, signature_valid: bool)
         external_key=external_key,
         signature_valid=signature_valid,
         received_at=received_at,
-        payload={"webhookEvent": raw_event, "issue_key": external_key},
+        payload={
+            "webhookEvent": raw_event,
+            "issue_key": external_key,
+            "trigger": hint.model_dump() if (hint := label_added_hint(body)) else None,
+            # #379: SCF's own run comment coming back (only the run id surfaces).
+            "forge_run_marker": extract_run_marker((body.get("comment") or {}).get("body")),
+        },
     )
 
 
-__all__ = ["parse_jira", "synthesize_delivery_id", "verify_jira"]
+__all__ = ["label_added_hint", "parse_jira", "synthesize_delivery_id", "verify_jira"]

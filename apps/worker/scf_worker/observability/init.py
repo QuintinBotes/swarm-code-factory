@@ -18,6 +18,8 @@ aborts a run.
 
 from __future__ import annotations
 
+from functools import cache
+
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_obs.cost.meter import UsageMeter
@@ -27,7 +29,7 @@ from scf_obs.metrics import ScfMetrics, get_metrics
 from scf_obs.settings import ObsSettings
 from scf_obs.telemetry import Telemetry, setup_telemetry
 
-__all__ = ["build_usage_meter", "setup_worker_telemetry"]
+__all__ = ["build_usage_meter", "process_usage_meter", "setup_worker_telemetry"]
 
 _SERVICE = "forge-worker"
 
@@ -75,3 +77,9 @@ def build_usage_meter(
         metrics=metrics or get_metrics(),
         strict=strict,
     )
+
+
+@cache
+def process_usage_meter() -> UsageMeter:
+    """The worker process's one ``UsageMeter`` over the default database (#467)."""
+    return build_usage_meter()

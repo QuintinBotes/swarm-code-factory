@@ -286,10 +286,10 @@ def test_concurrent_dispatch_same_delivery_and_issue_and_cap(
     assert sorted(outcome.action for outcome in outcomes) == [
         "dispatched",
         "dispatched",
-        "skipped",
+        "queued",
     ]
-    skipped = [outcome for outcome in outcomes if outcome.action == "skipped"]
-    assert skipped[0].reason == "max_active_runs_reached"
+    queued = [outcome for outcome in outcomes if outcome.action == "queued"]
+    assert queued[0].reason == "max_active_runs_reached"
     assert len(enqueued) == 2
     assert len(_active_runs(factory)) == 2
     assert all(
@@ -328,3 +328,97 @@ def test_concurrent_writeback_claims_admit_exactly_one(factory: sessionmaker[Ses
         for thread in threads:
             thread.join(timeout=10)
         assert sorted(won) == [False, True]
+
+
+def test_concurrent_slot_frees_never_start_one_entry_twice_or_pass_the_cap(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    fake_adapter: _SlowFakeAdapter,
+) -> None:
+    """#386 criterion 5: queued entries are locked ``SKIP LOCKED`` one at a time, and
+    each start re-checks the cap under the connection lock."""
+    from scf_db.models.pm import PMDispatchQueueEntry
+    from scf_worker.tasks.pm_dispatch import start_next_queued
+
+    _, connection_id = _seed(factory, max_active_runs=2)
+    connection = connections.get_connection_any_workspace(connection_id)
+    assert connection is not None
+    for n in range(1, 7):
+        delivery = _seed_delivery(
+            factory, connection_id, delivery_id=f"gh-q-{n}", external_id=str(n)
+        )
+        maybe_dispatch(
+            factory,
+            connection=connection,
+            delivery=delivery,
+            payload=_payload(),
+            connections=connections,
+            enqueue_run=lambda objective: None,
+        )
+    assert len(_active_runs(factory)) == 2
+
+    def queued() -> list[str]:
+        with factory() as session:
+            return list(
+                session.scalars(
+                    select(PMDispatchQueueEntry.external_id)
+                    .where(PMDispatchQueueEntry.dropped_at.is_(None))
+                    .order_by(PMDispatchQueueEntry.labelled_at)
+                )
+            )
+
+    assert queued() == ["3", "4", "5", "6"]
+
+    def free_slots_at_once(finished: int) -> list[DispatchOutcome]:
+        with factory() as session:
+            for run in session.scalars(
+                select(AgentRun)
+                .where(AgentRun.status.in_((DbRunStatus.PENDING, DbRunStatus.RUNNING)))
+                .limit(finished)
+            ):
+                run.status = DbRunStatus.SUCCEEDED
+            session.commit()
+        barrier = threading.Barrier(2)
+        lock = threading.Lock()
+        outcomes: list[DispatchOutcome] = []
+        errors: list[BaseException] = []
+
+        def worker() -> None:
+            try:
+                barrier.wait(timeout=30)
+                outcome = start_next_queued(
+                    factory,
+                    connection_id=connection_id,
+                    connections=connections,
+                    enqueue_run=lambda objective: None,
+                )
+                with lock:
+                    outcomes.append(outcome)
+            except BaseException as exc:  # surfaced in the main thread below
+                with lock:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+        assert not errors, errors
+        return outcomes
+
+    def started() -> list[str]:
+        return sorted(
+            (run.inputs or {})["context"]["tracker"]["external_id"] for run in _active_runs(factory)
+        )
+
+    # Two runs end at once: two different entries start, the cap holds.
+    outcomes = free_slots_at_once(2)
+    assert [o.action for o in outcomes] == ["dispatched", "dispatched"]
+    assert started() == ["3", "4"]
+    assert queued() == ["5", "6"]
+
+    # One run ends and two completions race for it: one start, the other is held at the cap.
+    outcomes = free_slots_at_once(1)
+    assert sorted(o.action for o in outcomes) == ["dispatched", "queued"]
+    assert len(_active_runs(factory)) == 2
+    assert len(queued()) == 1

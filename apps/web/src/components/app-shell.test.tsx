@@ -7,6 +7,8 @@ let mockPathname: string | null = "/board";
 vi.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
 }));
+// The session control reads `/auth/me`; it has its own tests in session-gate.test.tsx.
+vi.mock("@/components/auth/session-gate", () => ({ SessionMenu: () => null }));
 
 // The inbox badge's count query (#389), without a query client.
 vi.mock("@/lib/api/inbox", () => ({

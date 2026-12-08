@@ -127,11 +127,29 @@ class SprintStarter(Protocol):
     def start_sprint(self, *, ctx: ActionContext) -> str | None: ...
 
 
+@dataclass(frozen=True)
+class MergeCheck:
+    """What a merge dispatcher found for an automatic integration (#195)."""
+
+    #: The preconditions that do not hold; empty when the change is eligible.
+    missing: tuple[str, ...] = ()
+    #: The standing authorisation the integration relies on; ``None`` holds it for a person.
+    authorisation_id: uuid.UUID | None = None
+    #: The resolved change (repository, pull request, head, classification id).
+    change: dict[str, Any] = field(default_factory=dict)
+
+
 @runtime_checkable
 class MergeDispatcher(Protocol):
-    """Merges a pull request (``AUTO_MERGE``); returns an opaque merge id."""
+    """Integrates the pull request a board task refers to (``AUTO_MERGE``, #195)."""
 
-    def merge(self, *, ref: str, method: str, ctx: ActionContext) -> str: ...
+    def check(self, *, ref: str, ctx: ActionContext) -> MergeCheck:
+        """Resolve ``ref`` to its one change and check it; raises when it resolves to none."""
+        ...
+
+    def merge(self, *, check: MergeCheck, method: str, ctx: ActionContext) -> str | None:
+        """The commit the host confirmed, or ``None`` while the change waits in a queue."""
+        ...
 
 
 @runtime_checkable
@@ -202,10 +220,15 @@ class ExternalActionExecutor:
 
     def execute(self, action: ActionSpec, ctx: ActionContext) -> ActionResult:
         result = self._refusal(action)
-        if result is None and action_impact(action.type).needs_person:
+        check = None
+        if result is None and isinstance(action, AutoMergeAction):
+            result, check = self._merge_check(action, ctx)
+        # #195: an eligible integration under a standing authorisation is not held.
+        standing = check is not None and check.authorisation_id is not None
+        if result is None and action_impact(action.type).needs_person and not standing:
             result = self._hold(action, ctx)
         if result is None:
-            result = self._dispatch(action, ctx)
+            result = self._dispatch(action, ctx, check)
         if result is None:
             return self._fallback.execute(action, ctx)
         self._record(action, ctx, result)
@@ -213,7 +236,11 @@ class ExternalActionExecutor:
 
     def release(self, action: ActionSpec, ctx: ActionContext) -> ActionResult:
         """Run an action a person approved: the refusals still apply; it is never held again."""
-        result = self._refusal(action) or self._dispatch(action, ctx)
+        result = self._refusal(action)
+        check = None
+        if result is None and isinstance(action, AutoMergeAction):
+            result, check = self._merge_check(action, ctx)
+        result = result or self._dispatch(action, ctx, check)
         if result is None:
             result = ActionResult(
                 type=action.type, status="error", detail={"error": "action_not_releasable"}
@@ -280,7 +307,29 @@ class ExternalActionExecutor:
             type=action.type, status="held", detail={"approval_id": str(approval_id)}
         )
 
-    def _dispatch(self, action: ActionSpec, ctx: ActionContext) -> ActionResult | None:
+    def _merge_check(
+        self, action: AutoMergeAction, ctx: ActionContext
+    ) -> tuple[ActionResult | None, MergeCheck | None]:
+        """Resolve and check the change: an error, a refusal naming what is missing, or it."""
+        if self._merges is None:
+            return ActionResult(
+                type=action.type, status="error", detail={"error": "merge_dispatcher_unavailable"}
+            ), None
+        try:
+            check = self._merges.check(ref=str(ctx.snapshot.entity_id), ctx=ctx)
+        except Exception as exc:
+            return ActionResult(type=action.type, status="error", detail={"error": str(exc)}), None
+        if check.missing:
+            return ActionResult(
+                type=action.type,
+                status="forbidden",
+                detail={"reason": "not_eligible", "missing": list(check.missing), **check.change},
+            ), None
+        return None, check
+
+    def _dispatch(
+        self, action: ActionSpec, ctx: ActionContext, check: MergeCheck | None = None
+    ) -> ActionResult | None:
         """Run one of this executor's own actions; ``None`` for any other type."""
         if isinstance(action, WebhookPostAction):
             return self._webhook_post(action, ctx)
@@ -292,8 +341,8 @@ class ExternalActionExecutor:
             return self._declare_incident(action, ctx)
         if isinstance(action, StartSprintAction):
             return self._start_sprint(action, ctx)
-        if isinstance(action, AutoMergeAction):
-            return self._auto_merge(action, ctx)
+        if isinstance(action, AutoMergeAction) and check is not None:
+            return self._auto_merge(action, ctx, check)
         return None
 
     # ------------------------------------------------------------------ #
@@ -383,21 +432,26 @@ class ExternalActionExecutor:
             )
         return ActionResult(type=action.type, status="ok", detail={"sprint_id": sprint_id})
 
-    def _auto_merge(self, action: AutoMergeAction, ctx: ActionContext) -> ActionResult:
-        if self._merges is None:
-            return ActionResult(
-                type=action.type, status="error", detail={"error": "merge_dispatcher_unavailable"}
-            )
-        params = self.parameters(action, ctx)
+    def _auto_merge(
+        self, action: AutoMergeAction, ctx: ActionContext, check: MergeCheck
+    ) -> ActionResult:
+        assert self._merges is not None  # _merge_check produced ``check``
+        # The audit names the classification and the standing authorisation relied on.
+        detail = {
+            **check.change,
+            "method": action.merge_method,
+            "authorisation_id": str(check.authorisation_id) if check.authorisation_id else None,
+        }
         try:
-            merge_id = self._merges.merge(ref=params["ref"], method=params["method"], ctx=ctx)
+            commit = self._merges.merge(check=check, method=action.merge_method, ctx=ctx)
         except Exception as exc:
-            return ActionResult(type=action.type, status="error", detail={"error": str(exc)})
-        return ActionResult(
-            type=action.type,
-            status="ok",
-            detail={"merge_id": merge_id, "method": action.merge_method},
-        )
+            return ActionResult(
+                type=action.type, status="error", detail={**detail, "error": str(exc)}
+            )
+        if commit is None:
+            return ActionResult(type=action.type, status="queued", detail=detail)
+        # ``ok`` only with the commit the host confirmed (#195).
+        return ActionResult(type=action.type, status="ok", detail={**detail, "commit": commit})
 
     # ------------------------------------------------------------------ #
     # policy gate + audit                                                 #
@@ -456,6 +510,7 @@ __all__ = [
     "ExternalActionExecutor",
     "ExternalIssueCreator",
     "IncidentDeclarer",
+    "MergeCheck",
     "MergeDispatcher",
     "RecordingActionExecutor",
     "SprintStarter",

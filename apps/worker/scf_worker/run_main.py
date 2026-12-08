@@ -7,12 +7,13 @@ loop, and delivery, terminal recording and tracker write-back after it (spec 011
 FR-011, FR-012). The loop's result is recorded as a handoff on the run, leaving the
 run's status and ``completed_at`` to close-out.
 
-The process reads the run's stored inputs, appends its events and records its
-handoff only through a :class:`~scf_worker.run_record.RunRecord`; it opens no
-database session itself. Per the owner decision of 2026-11-15 a run process reaches
-its record with a short-lived token scoped to its own run, against SCF's API, and
-never holds the database credential: with ``FORGE_RUN_TOKEN`` and
-``FORGE_RUN_API_URL``, which the worker gives each unit it launches (#257), it uses
+The process reads the run's stored inputs, appends its events, records each model
+call in the cost ledger (#472) and records its handoff only through a
+:class:`~scf_worker.run_record.RunRecord`; it opens no database session itself.
+Per the owner decision of 2026-11-15 a run process reaches its record with a
+short-lived token scoped to its own run, against SCF's API, and never holds the
+database credential: with ``FORGE_RUN_TOKEN`` and ``FORGE_RUN_API_URL``, which the
+worker gives each unit it launches (#257), it uses
 :class:`~scf_worker.api_run_record.ApiRunRecord`. Without either it runs only with
 a record passed in (``main(..., record=...)``, in tests), and from the command line
 it exits non-zero with no handoff.
@@ -39,7 +40,8 @@ from scf_worker.agent_runner import PreparedRun, execute_run, failure_result
 from scf_worker.api_run_record import ApiRunRecord, RunRecordError
 from scf_worker.dispatch import RepositoryUnavailable, split_repo_name, workspace_mirrors
 from scf_worker.multi_agent import run_supervised_objective
-from scf_worker.run_record import RunRecord
+from scf_worker.observability.cost import RunCostScope
+from scf_worker.run_record import RecordUsageSink, RunRecord
 
 __all__ = [
     "RUN_API_URL_ENV",
@@ -245,6 +247,10 @@ def execute(
             "workspace_id": str(workspace_id),
         }
         objective = objective.model_copy(update={"context": context})
+        # Each model call goes to the ledger through the record, never the database (#472).
+        cost_scope = RunCostScope(
+            RecordUsageSink(record), workspace_id=workspace_id, agent_run_id=run_id
+        )
         with _wall_clock(time_limit):
             if objective.execution_mode is ExecutionMode.SUPERVISED_MULTI_AGENT:
                 # Specialist rows stay in memory: the record port does not carry them.
@@ -252,10 +258,11 @@ def execute(
                     objective,
                     sub_agent_sink=InMemorySubAgentRunSink(),
                     resolve_repository=existing_mirror,
+                    cost_scope=cost_scope,
                 )
             run = PreparedRun(existing_mirror(objective), run_id, workspace_id, True, record)
             # Recordings are stored through the database, which this process never reaches.
-            return execute_run(run, persist_recording=False)
+            return execute_run(run, persist_recording=False, cost_scope=cost_scope)
     except RunTimeLimitExceeded:  # the same marker as the Celery path's soft time limit
         return failure_result(run_id, task_id, SoftTimeLimitExceeded())
     except RepositoryUnavailable as exc:
