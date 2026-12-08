@@ -182,7 +182,9 @@ class LocalCliModelClient:
             prompt_path: str | None = None
             if self._backend.needs_prompt_file:
                 prompt_dir = tempfile.mkdtemp(prefix="forge-cli-")
-                prompt_path = _write_prompt_file(prompt_dir, f"{system}\n\n{user}")
+                prompt_path = _write_prompt_file(
+                    prompt_dir, self._backend.prompt_file_text(system=system, user=user)
+                )
             argv = self._backend.argv(
                 system=system,
                 user=user,
