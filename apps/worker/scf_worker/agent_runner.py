@@ -96,6 +96,7 @@ if TYPE_CHECKING:
 __all__ = [
     "PreparedRun",
     "build_agent_runner",
+    "cached_spend_cap",
     "close_out_run",
     "execute_run",
     "persist_run_recording",
@@ -194,10 +195,30 @@ def spend_cap_guard(
 ) -> Callable[[], str | None]:
     """A check of the hard caps over a run's workspace and project, cached for ``ttl``.
 
-    One ledger read per ``ttl`` at most, however fast the loop calls the model; a
-    spent cap stays spent for the rest of the run. A known hard cap whose ledger cannot
-    be read stops the run; a budget store that cannot be read shows no cap, so a
-    workspace with no hard cap never fails a run here (admission refused it already).
+    A known hard cap whose ledger cannot be read stops the run; a budget store that
+    cannot be read shows no cap, so a workspace with no hard cap never fails a run here
+    (admission refused it already).
+    """
+
+    def read() -> str | None:
+        refusal = caps.hard_cap_refusal(
+            workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+        )
+        return refusal.reason if refusal is not None else None
+
+    return cached_spend_cap(read, ttl=ttl, clock=clock)
+
+
+def cached_spend_cap(
+    read: Callable[[], str | None],
+    *,
+    ttl: float = SPEND_CAP_TTL_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> Callable[[], str | None]:
+    """``read`` (why a hard cap is spent, or ``None``) at most once per ``ttl``.
+
+    One read per ``ttl`` at most, however fast the loop calls the model; a spent cap
+    stays spent for the rest of the run.
     """
     read_at: float | None = None
     reason: str | None = None
@@ -207,10 +228,7 @@ def spend_cap_guard(
         now = clock()
         if reason is None and (read_at is None or now - read_at >= ttl):
             read_at = now
-            refusal = caps.hard_cap_refusal(
-                workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
-            )
-            reason = refusal.reason if refusal is not None else None
+            reason = read()
         return reason
 
     return check
@@ -670,7 +688,8 @@ def execute_run(
 
     ``spend_cap`` checks the hard caps over the run's scope before each model call
     (#230), and ``cost_scope`` records each model call in the cost ledger (#467); a
-    run process, which holds no database credential, passes neither.
+    run process, which holds no database credential, passes both over its run record
+    (#472).
 
     Needs model access, the run's event stream and the sandbox, never source-control
     application credentials. The agent works in a per-run worktree of the resolved
