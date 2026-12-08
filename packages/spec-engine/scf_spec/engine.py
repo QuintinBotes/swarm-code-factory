@@ -357,6 +357,10 @@ class FileSpecEngine:
             manifest=manifest, task=task, tasks=tasks, checks=checks, coverage=coverage
         )
 
+    def list_specs(self) -> list[SpecManifest]:
+        """Every spec under this root, in spec-directory order."""
+        return [self._load_dir_manifest(spec_dir) for spec_dir in self._iter_spec_dirs()]
+
     def read_manifest(self, spec_id: uuid.UUID) -> SpecManifest:
         """Read a spec manifest by its (deterministic) uuid."""
         _, manifest = self._resolve(spec_id)

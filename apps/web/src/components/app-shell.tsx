@@ -9,6 +9,7 @@ import {
   Compass,
   Cpu,
   Gauge,
+  GitBranch,
   Inbox,
   KanbanSquare,
   KeyRound,
@@ -100,6 +101,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Access", href: "/settings/rbac", icon: Users },
       { label: "SSO", href: "/settings/sso", icon: KeyRound },
       { label: "Integrations", href: "/settings/integrations", icon: Cable },
+      { label: "Repositories", href: "/settings/repositories", icon: GitBranch },
     ],
   },
 ];
