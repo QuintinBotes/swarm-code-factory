@@ -35,6 +35,7 @@ import hashlib
 import logging
 import os
 import re
+import stat
 import subprocess
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -230,6 +231,11 @@ class ChangeSet:
 # --------------------------------------------------------------------------- #
 
 
+def _open_no_follow(path: str, flags: int) -> int:
+    """``os.open`` that fails on a link, even one swapped in after the ``lstat``."""
+    return os.open(path, flags | os.O_NOFOLLOW)
+
+
 def iter_source_files(
     root: str | Path,
     *,
@@ -240,8 +246,9 @@ def iter_source_files(
     """Yield ``(relative_posix_path, utf-8 text)`` for each indexable file.
 
     Directories in ``exclude_dirs``, files with an excluded suffix, files over
-    ``max_bytes``, and anything not decodable as UTF-8 are skipped. Output is
-    deterministic (sorted) so repeated syncs are stable.
+    ``max_bytes``, and anything not decodable as UTF-8 are skipped. Links (to
+    files or directories) and special files are skipped too, so nothing outside
+    ``root`` is read. Output is deterministic (sorted) so repeated syncs are stable.
     """
     root_path = Path(root)
     exclude_dir_set = frozenset(exclude_dirs)
@@ -254,9 +261,11 @@ def iter_source_files(
                 continue
             abs_path = Path(dirpath) / filename
             try:
-                if abs_path.stat().st_size > max_bytes:
+                info = abs_path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
                     continue
-                text = abs_path.read_text(encoding="utf-8")
+                with open(abs_path, encoding="utf-8", opener=_open_no_follow) as fh:
+                    text = fh.read()
             except (OSError, UnicodeDecodeError):
                 continue
             yield abs_path.relative_to(root_path).as_posix(), text
