@@ -7,8 +7,8 @@ decided, its evidence, and the verdicts it replaced) and the nullable
 Idempotent like 0054 and 0060: the baseline is metadata-driven, so on a fresh chain
 the table and column already exist and ``upgrade`` changes nothing.
 
-Revision ID: 0063_change_verdict
-Revises: 0062_change_outcome_first_commit
+Revision ID: 0074_change_verdict
+Revises: 0073_change_outcome_first_commit
 Create Date: 2026-12-03
 """
 
@@ -23,8 +23,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0063_change_verdict"
-down_revision: str | None = "0062_change_outcome_first_commit"
+revision: str = "0074_change_verdict"
+down_revision: str | None = "0073_change_outcome_first_commit"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
