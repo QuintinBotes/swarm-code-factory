@@ -31,7 +31,6 @@ import os
 import uuid
 from datetime import UTC, datetime
 from functools import lru_cache, partial
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -242,14 +241,15 @@ def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> s
             status_code=status.HTTP_403_FORBIDDEN,
             detail="syncing a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
         )
-    base = Path(settings.knowledge_sync_root, str(workspace_id)).resolve()
-    path = (base / root).resolve()
-    if not path.is_relative_to(base):
+    base = os.path.realpath(os.path.join(settings.knowledge_sync_root, str(workspace_id)))
+    path = os.path.realpath(os.path.join(base, root))
+    # realpath + a prefix check on the separator: the guard code scanners recognise.
+    if path != base and not path.startswith(base + os.sep):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="root is outside the workspace's sync directory",
         )
-    return str(path)
+    return path
 
 
 # --------------------------------------------------------------------------- #
