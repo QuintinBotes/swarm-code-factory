@@ -52,7 +52,7 @@ from scf_knowledge.stores import (
     bm25_score,
     rebuild_bm25_stats,
 )
-from scf_knowledge.text import tokenize
+from scf_knowledge.text import chunk_tokens
 
 
 @pytest.fixture
@@ -468,7 +468,9 @@ def test_index_maintains_bm25_statistics(
         )
         assert totals is not None
         assert totals.chunk_count == 3
-        assert totals.total_tokens == sum(len(tokenize(c)) for c in contents)
+        assert totals.total_tokens == sum(
+            len(chunk_tokens(c, f"f{i}.py")) for i, c in enumerate(contents)
+        )
 
         df = {
             row.term: row.df
@@ -482,7 +484,9 @@ def test_index_maintains_bm25_statistics(
         token_counts = {
             row.path: row.token_count for row in session.scalars(select(RetrievalChunk))
         }
-        assert token_counts == {f"f{i}.py": len(tokenize(c)) for i, c in enumerate(contents)}
+        assert token_counts == {
+            f"f{i}.py": len(chunk_tokens(c, f"f{i}.py")) for i, c in enumerate(contents)
+        }
 
 
 def test_delete_source_paths_backs_out_bm25_statistics(
@@ -510,8 +514,8 @@ def test_delete_source_paths_backs_out_bm25_statistics(
         )
         assert totals is not None
         assert totals.chunk_count == 2
-        assert totals.total_tokens == len(tokenize("single retry mention")) + len(
-            tokenize("other words here")
+        assert totals.total_tokens == len(chunk_tokens("single retry mention", "misc.py")) + len(
+            chunk_tokens("other words here", "other.py")
         )
         df = {
             row.term: row.df
@@ -549,7 +553,7 @@ def test_index_without_embedder_stores_no_vectors_but_bm25_works(
     with session_factory() as session:
         row = session.scalars(select(RetrievalChunk)).one()
     assert row.embedding is None
-    assert row.token_count == len(tokenize("validate the jwt token here"))
+    assert row.token_count == len(chunk_tokens("validate the jwt token here", "auth.py"))
 
     hits = Bm25Store(session_factory).search(
         "jwt token", KnowledgeScope(workspace_id=workspace_id), k=5
@@ -686,10 +690,12 @@ def test_bm25_uses_workspace_wide_maintained_statistics_sqlite(
         chunks=[_chunk(c, f"b{i}.py") for i, c in enumerate(contents_b)],
     )
 
-    all_contents = contents_a + contents_b
-    df_ws = {term: sum(1 for c in all_contents if term in set(tokenize(c))) for term in ("retry",)}
-    n_ws = len(all_contents)
-    avg_ws = sum(len(tokenize(c)) for c in all_contents) / n_ws
+    all_docs = [chunk_tokens(c, f"a{i}.py") for i, c in enumerate(contents_a)] + [
+        chunk_tokens(c, f"b{i}.py") for i, c in enumerate(contents_b)
+    ]
+    df_ws = {term: sum(1 for d in all_docs if term in set(d)) for term in ("retry",)}
+    n_ws = len(all_docs)
+    avg_ws = sum(len(d) for d in all_docs) / n_ws
 
     hits = Bm25Store(session_factory).search(
         "retry",
@@ -699,7 +705,8 @@ def test_bm25_uses_workspace_wide_maintained_statistics_sqlite(
     assert {h.path for h in hits} == {"a0.py", "a1.py"}
     by_path = {f"a{i}.py": c for i, c in enumerate(contents_a)}
     for hit in hits:
-        expected = bm25_score(["retry"], tokenize(by_path[hit.path or ""]), df_ws, n_ws, avg_ws)
+        doc = chunk_tokens(by_path[hit.path or ""], hit.path)
+        expected = bm25_score(["retry"], doc, df_ws, n_ws, avg_ws)
         assert hit.score == pytest.approx(expected)
 
 
@@ -742,7 +749,9 @@ def test_index_many_distinct_terms_beyond_sqlite_variable_limit(
             .select_from(RetrievalTermStat)
             .where(RetrievalTermStat.workspace_id == workspace_id)
         )
-        assert term_rows == 40_001  # 40k big + extra_shared
+        # 40k big + extra_shared and its words (extra, shared) + the path's
+        # segments (big, overlap, py).
+        assert term_rows == 40_006
 
     removed = store.delete_source_paths(str(source_id), ["big.py"])
     assert removed == 1
@@ -766,7 +775,7 @@ def test_index_many_distinct_terms_beyond_sqlite_variable_limit(
             .select_from(RetrievalTermStat)
             .where(RetrievalTermStat.workspace_id == workspace_id)
         )
-        assert term_rows == 4  # only overlap.py's terms survive
+        assert term_rows == 8  # only overlap.py's terms (and path segments) survive
 
 
 def test_rebuild_bm25_stats_repairs_drift_idempotently(
@@ -812,10 +821,12 @@ def test_rebuild_bm25_stats_repairs_drift_idempotently(
 
     (chunk_count, total_tokens), df, token_counts = _snapshot()
     assert chunk_count == 3
-    assert total_tokens == sum(len(tokenize(c)) for c in contents)
+    assert total_tokens == sum(len(chunk_tokens(c, f"f{i}.py")) for i, c in enumerate(contents))
     assert df["retry"] == 2
     assert "phantomterm" not in df
-    assert token_counts == {f"f{i}.py": len(tokenize(c)) for i, c in enumerate(contents)}
+    assert token_counts == {
+        f"f{i}.py": len(chunk_tokens(c, f"f{i}.py")) for i, c in enumerate(contents)
+    }
 
     # Idempotent: a second rebuild derives exactly the same state.
     with session_factory() as session:

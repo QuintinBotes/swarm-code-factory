@@ -28,6 +28,7 @@ from typing import Any
 from scf_agent.sandbox.base import (
     ArtifactStore,
     SandboxExecError,
+    SandboxRuntimeUnavailable,
     SandboxStartupError,
 )
 from scf_agent.sandbox.output import cap_output
@@ -35,6 +36,8 @@ from scf_contracts import CommandOutput, SandboxKind, SandboxNetwork, SandboxSpe
 
 SANDBOX_LABEL = "forge.sandbox"
 _KILL_GRACE_SECONDS = 10
+#: Volume subpath mounts arrived in Docker Engine 26.1 (API 1.45).
+_MIN_API_VERSION = (1, 45)
 
 
 def _load_docker() -> Any:
@@ -52,6 +55,12 @@ def _container_name(agent_run_id: uuid.UUID) -> str:
 
 def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
     """The exact ``containers.create`` kwargs (hardening matrix)."""
+    if not spec.worktree_subpath:
+        # Without a subpath the sandbox would see every run's checkout on the volume.
+        raise SandboxStartupError(
+            "refusing to mount the whole worktree volume: the sandbox needs the run's "
+            "checkout under FORGE_SANDBOX_WORKTREE_ROOT"
+        )
     docker = _load_docker()
     # The docker SDK Mount does not yet expose ``subpath`` (Engine >= 26.1's
     # ``volume-subpath``); inject ``VolumeOptions.Subpath`` directly. Mount is a
@@ -62,8 +71,7 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         type="volume",
         read_only=False,
     )
-    if spec.worktree_subpath:
-        mount["VolumeOptions"] = {"Subpath": spec.worktree_subpath}
+    mount["VolumeOptions"] = {"Subpath": spec.worktree_subpath}
     environment = dict(spec.env)
     network_mode = "none" if spec.network is SandboxNetwork.NONE else None
     return {
@@ -147,7 +155,8 @@ class ContainerSandboxSession:
         timeout_s: int,
         env: Mapping[str, str] | None = None,
     ) -> CommandOutput:
-        quoted = shlex.quote(command)
+        # The worker, a different uid, edits, commits and removes what a command writes.
+        quoted = shlex.quote(f"umask 0000; {command}")
         wrapped = f"timeout --kill-after={_KILL_GRACE_SECONDS}s {timeout_s}s sh -lc {quoted}"
         exec_cmd = ["/bin/sh", "-lc", wrapped]
         started = time.monotonic()
@@ -279,6 +288,17 @@ class ContainerSandboxProvider:
     async def preflight(self) -> None:
         """Raise :class:`SandboxRuntimeUnavailable` if this provider is unusable."""
         self.preflight_check()
+        await asyncio.to_thread(self._check_engine_version)
+
+    def _check_engine_version(self) -> None:
+        """Refuse an engine that cannot mount one run's subpath of the worktree volume."""
+        reported = str(self._ensure_client().version().get("ApiVersion", ""))
+        match = re.match(r"(\d+)\.(\d+)", reported)
+        if match is None or (int(match[1]), int(match[2])) < _MIN_API_VERSION:
+            raise SandboxRuntimeUnavailable(
+                "Docker Engine 26.1 or newer (API 1.45) is required to mount one run's "
+                f"checkout; the daemon reports API {reported or 'unknown'}"
+            )
 
     def _create_kwargs(self, spec: SandboxSpec) -> dict[str, Any]:
         """The ``containers.create`` kwargs — the single hook F34 providers extend."""

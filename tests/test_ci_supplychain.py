@@ -49,6 +49,10 @@ def test_release_workflow_has_oidc_permissions_and_signing() -> None:
     # Keyless: no private key material must be referenced.
     assert "cosign.key" not in text
     assert "COSIGN_PRIVATE_KEY" not in text
+    # #370: a failed push, attestation or signature fails the release.
+    assert "continue-on-error" not in text
+    assert "|| echo" not in text
+    assert "push-to-registry: true" in text, "provenance must be pushed next to the image"
 
 
 def test_ci_workflow_lints_commits_and_runs_readiness() -> None:

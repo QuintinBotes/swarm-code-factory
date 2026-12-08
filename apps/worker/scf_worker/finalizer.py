@@ -221,13 +221,15 @@ def push_and_open_pr(
     push: Pusher | None = None,
     reuse_existing: bool = False,
     reply: str | None = None,
+    draft: bool = False,
 ) -> PullRequest:
     """Push the run branch and open a PR with a token scoped to this repository.
 
     The repository's code host does the work: ``host``, else GitHub with
     ``credentials``. ``reuse_existing`` first looks up a pull request for the branch
     and returns it instead of opening a second one, so a retried caller opens exactly
-    one. ``reply`` is then posted on the pull request as a comment (#387).
+    one. ``reply`` is then posted on the pull request as a comment (#387). ``draft``
+    opens it as a draft, which a line marks ready later (#181).
     """
     owner, _, name = repo_full_name.partition("/")
     if not owner or not name:
@@ -248,7 +250,7 @@ def push_and_open_pr(
     existing = host.find_pr(repo_full_name, branch, token=token) if reuse_existing else None
     pr = existing or host.open_pr(
         PullRequestRequest(
-            repo=repo_full_name, title=title, body=body, head=branch, base=base_branch
+            repo=repo_full_name, title=title, body=body, head=branch, base=base_branch, draft=draft
         ),
         token=token,
     )

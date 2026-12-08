@@ -59,6 +59,9 @@ x-python-env: &python-env
   FORGE_ENV: development
   FORGE_ENVIRONMENT: development
   FORGE_DEBUG: "true"
+  # This stack has no Docker socket proxy, so agent commands run as worker
+  # subprocesses: the worktree tier, set explicitly and allowed only in development (#184).
+  FORGE_SANDBOX_KIND: worktree
   FORGE_SECRET_KEY: ${FORGE_SECRET_KEY:-dev-only-insecure-secret-change-me-0123456789abcdef}
   FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
   FORGE_REDIS_URL: redis://redis:6379/0
@@ -226,9 +229,14 @@ services:
     image: swarm-code-factory/worker:dev
     # `-B` (#346): the one worker also runs the stack's one beat scheduler. Do not scale it.
     command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info"]
-    environment: *python-env
+    environment:
+      <<: *python-env
+      # Run checkouts and repository mirrors, on a volume the image makes writable.
+      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
     volumes:
       - forge-specs:/srv/forge/specs
+      - dev-worktrees:/srv/forge/worktrees
     depends_on:
       db:
         condition: service_healthy
@@ -330,6 +338,7 @@ services:
 
 volumes:
   forge-specs:
+  dev-worktrees:
   dev-db-data:
   dev-redis-data:
   dev-minio-data:

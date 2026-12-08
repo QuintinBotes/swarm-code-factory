@@ -197,7 +197,7 @@ manifests you can copy.
 
 Once a spec is `approved`, start a run against it. The **agent runtime** — a
 LangGraph plan → execute → verify loop — picks up the work inside a sandbox
-(git-worktree isolation by default; per-task Docker containers available), grounds itself in your codebase through
+(a per-task Docker container by default; git-worktree host processes in development only), grounds itself in your codebase through
 the hybrid knowledge pipeline, and opens a pull request for the change.
 
 Follow it live in the **[run-trace viewer](http://localhost:8080/runs)**: every

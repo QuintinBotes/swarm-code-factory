@@ -55,8 +55,8 @@ classes:
 
 | Isolation | What it is | Status |
 |-----------|------------|--------|
-| `worktree` | Git-worktree / host-subprocess isolation | Available (default) |
-| `container` | Per-task Docker container | Available |
+| `worktree` | Git-worktree / host subprocess, no isolation boundary | Development only; set explicitly |
+| `container` | Per-task Docker container | Available (default) |
 | `gvisor` | gVisor user-space kernel boundary | Modelled + mapped; gated behind a virtualization-enabled CI job |
 | `microvm` | Firecracker micro-VM | Modelled + mapped; gated behind a virtualization-enabled CI job |
 

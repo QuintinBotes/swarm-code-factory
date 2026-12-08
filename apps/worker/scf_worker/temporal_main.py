@@ -23,11 +23,13 @@ import os
 import time
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from scf_contracts import WorkflowRun
+from scf_agent.sandbox.settings import SandboxSettings
+from scf_contracts import RunStatus, WorkflowRun
 from scf_db import create_session_factory
 from scf_db.models import AgentRun
 from scf_db.models.runs import WorkflowRun as DbWorkflowRun
@@ -35,6 +37,7 @@ from scf_db.risk_repository import DbRiskReader
 from scf_worker.approval_activity import expire_open_gates
 from scf_worker.dispatch import workspace_mirrors
 from scf_worker.held_out_drafting import draft_scenarios_service
+from scf_worker.line_services import line_services
 from scf_worker.run_lessons import queue_run_lessons
 from scf_worker.run_workspace import remove_run_worktrees
 from scf_worker.tasks.pm_dispatch import post_workflow_writeback
@@ -91,12 +94,20 @@ class SessionPerCallStore:
 
     def update(self, run: WorkflowRun) -> WorkflowRun:
         with self._factory() as session:
-            result = self._store_for(session, run.id).update(run)
+            store = self._store_for(session, run.id)
+            result = store.update(run)
             session.commit()
         # The issue a governed run came from hears its state (#278); this never raises.
         post_workflow_writeback(self._factory, result)
         # After that write-back, a run that just ended may propose lessons (#400).
         queue_run_lessons(result.status.value, result.current_state, result.id)
+        line = result.context.get("dsl_version") == "2"
+        if line and result.id is not None and result.status in _FINISHED:
+            # A finished line run's worktree goes; its branch stays for the pull request.
+            try:
+                remove_run_worktrees(_mirrors(store.workspace_id), [result.id])
+            except Exception:  # never fail the transition over a cleanup
+                logger.exception("removing the worktree of line run %s failed", result.id)
         return result
 
     def save_station_visit(self, visit: StationVisitRecord) -> None:
@@ -113,6 +124,16 @@ class SessionPerCallStore:
 
     def list_by_task(self, task_id: uuid.UUID) -> list[WorkflowRun]:
         raise NotImplementedError("task lookups need a workspace; the worker has none")
+
+
+#: A line run in one of these has no further use for its worktree.
+_FINISHED = frozenset({RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED})
+
+
+def _mirrors(workspace_id: uuid.UUID) -> list[Path]:
+    """The workspace's bare mirrors on this worker."""
+    root = workspace_mirrors(workspace_id)
+    return [p for p in root.glob("*/*") if (p / "HEAD").is_file()] if root.is_dir() else []
 
 
 #: Below the workflow's 60 s start-to-close for ``forge.cleanup_worktree``: a slow
@@ -141,11 +162,9 @@ def make_cleanup_fn(factory: sessionmaker[Session]) -> Callable[[CleanupInput], 
                         AgentRun.workspace_id == inp.workspace_id,
                     )
                 ).all()
-            root = workspace_mirrors(inp.workspace_id)
-            mirrors = (
-                [p for p in root.glob("*/*") if (p / "HEAD").is_file()] if root.is_dir() else []
-            )
-            remove_run_worktrees(mirrors, agent_runs, deadline=deadline)
+            # A line run's own worktree is on its branch, named for the workflow run (#181).
+            run_ids = [*agent_runs, inp.workflow_run_id]
+            remove_run_worktrees(_mirrors(inp.workspace_id), run_ids, deadline=deadline)
         except Exception:
             logger.exception("cleanup_worktree for run %s failed", inp.workflow_run_id)
             cleaned = False
@@ -177,9 +196,8 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
     ``forge.load_guard_inputs``, ``forge.run_agent`` and ``forge.pause_and_notify``;
     #251 binds ``forge.run_checks`` and #252 the pull request (opened once).
     ``forge.resume_agent`` still refuses, and so does ``forge.run_agent`` for a line's
-    agent station. No line service body is bound yet (#181), so every service
-    station reads ``not_configured``. A human station's gate is opened and read
-    through the approval tables (#180).
+    agent station. #181 binds a body for every line service in the catalog. A human
+    station's gate is opened and read through the approval tables (#180).
     """
     factory = factory or create_session_factory()
     return WorkflowActivities(
@@ -189,6 +207,7 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
         notify_fn=notify_service(factory),
         run_checks_fn=run_checks_service(factory, risk=DbRiskReader(factory)),
         open_pr_fn=open_pr_service(factory),
+        service_bodies=line_services(factory),
         approval_fn=approval_service(factory),
         red_team_fn=red_team_service(factory),
         draft_scenarios_fn=draft_scenarios_service(factory),
@@ -208,6 +227,8 @@ async def run(settings: TemporalSettings | None = None) -> None:
 
 
 def main() -> None:
+    # Refuses to start on an unknown tier, or worktree outside development (#184).
+    SandboxSettings.from_env()
     asyncio.run(run())
 
 
