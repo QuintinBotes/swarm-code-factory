@@ -25,7 +25,8 @@ from jwt import algorithms
 from sqlalchemy import select
 
 from scf_api.auth.service import get_auth_service
-from scf_api.routers.oidc import get_oidc_client, get_oidc_state_store
+from scf_api.routers.oidc import CALLBACK_ERROR_CODES, get_oidc_client, get_oidc_state_store
+from scf_api.settings import get_settings
 from scf_api.sso.config_service import SsoConfigService
 from scf_api.sso.errors import DomainConflictError
 from scf_api.sso.oidc import InMemoryOidcStateStore, OidcClient
@@ -167,10 +168,20 @@ def install_oidc_config(
         return config
 
 
-def _prepare_client(client_factory: Callable[..., object], idp: FakeOidcIdp):
-    """Build an unauthenticated client with the OIDC deps bound to the fake IdP."""
+BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+
+def _prepare_client(
+    client_factory: Callable[..., object], idp: FakeOidcIdp, *, accept: str = "application/json"
+):
+    """Build an unauthenticated client with the OIDC deps bound to the fake IdP.
+
+    It asks for JSON by default, as an API client does; pass ``BROWSER_ACCEPT`` to
+    see what a browser gets.
+    """
     store = InMemoryOidcStateStore()
     client = client_factory(authenticated=False)
+    client.headers["accept"] = accept
     client.app.dependency_overrides[get_oidc_client] = lambda: OidcClient(transport=idp.transport())
     client.app.dependency_overrides[get_oidc_state_store] = lambda: store
     return client
@@ -314,6 +325,150 @@ class TestOidcCallback:
         replay = client.get(f"/auth/oidc/acme/callback?code=c&state={query['state'][0]}")
         assert replay.status_code == 400
         assert replay.json()["detail"]["reason"] == "invalid_state"
+
+
+def _sign_in_error(response) -> tuple[str, str]:
+    """The sign-in address a browser was sent to, and the error code on it."""
+    assert response.status_code == 303, response.text
+    location = urlparse(response.headers["location"])
+    (code,) = parse_qs(location.query)["error"]
+    assert code in CALLBACK_ERROR_CODES
+    return f"{location.scheme}://{location.netloc}{location.path}", code
+
+
+class TestOidcCallbackInABrowser:
+    """#476: a browser that fails sign-in lands on the web sign-in screen, not on JSON."""
+
+    def test_an_idp_error_redirects_with_a_fixed_code_and_never_the_idps_text(
+        self, client_factory, session_factory, idp
+    ):
+        install_oidc_config(session_factory, issuer=idp.issuer)
+        client = _prepare_client(client_factory, idp, accept=BROWSER_ACCEPT)
+        _login(client, idp)
+        response = client.get(
+            "/auth/oidc/acme/callback?error=access_denied&error_description=%3Cscript%3Ex"
+        )
+        assert _sign_in_error(response) == (f"{PUBLIC_URL}/", "idp_error")
+        assert "access_denied" not in response.headers["location"]
+        assert "script" not in response.headers["location"]
+
+    def test_an_unknown_or_replayed_state_says_the_sign_in_expired(
+        self, client_factory, session_factory, idp
+    ):
+        install_oidc_config(session_factory, issuer=idp.issuer)
+        client = _prepare_client(client_factory, idp, accept=BROWSER_ACCEPT)
+        _login(client, idp)
+        response = client.get("/auth/oidc/acme/callback?code=c&state=never-issued")
+        assert _sign_in_error(response) == (f"{PUBLIC_URL}/", "expired")
+        assert _sign_in_error(client.get("/auth/oidc/acme/callback?code=c"))[1] == "expired"
+
+    def test_a_token_that_fails_validation_returns_to_the_page_asked_for(
+        self, client_factory, session_factory, idp
+    ):
+        install_oidc_config(session_factory, issuer=idp.issuer)
+        client = _prepare_client(client_factory, idp, accept=BROWSER_ACCEPT)
+        query = _login(client, idp, next_path="/board%3Fview%3Dmine%26error%3Dold")
+        idp.next_id_token = idp.issue_id_token(nonce="a-different-nonce")
+        response = client.get(f"/auth/oidc/acme/callback?code=c&state={query['state'][0]}")
+        assert _sign_in_error(response) == (f"{PUBLIC_URL}/board", "invalid_response")
+        assert parse_qs(urlparse(response.headers["location"]).query) == {
+            "view": ["mine"],
+            "error": ["invalid_response"],
+        }
+
+    def test_a_missing_code_is_an_invalid_response(self, client_factory, session_factory, idp):
+        install_oidc_config(session_factory, issuer=idp.issuer)
+        client = _prepare_client(client_factory, idp, accept=BROWSER_ACCEPT)
+        query = _login(client, idp)
+        response = client.get(f"/auth/oidc/acme/callback?state={query['state'][0]}")
+        assert _sign_in_error(response) == (f"{PUBLIC_URL}/board", "invalid_response")
+
+    def test_an_unknown_user_with_jit_off_is_not_allowed(
+        self, client_factory, session_factory, idp
+    ):
+        install_oidc_config(session_factory, issuer=idp.issuer, jit_provisioning=False)
+        client = _prepare_client(client_factory, idp, accept=BROWSER_ACCEPT)
+        query = _login(client, idp)
+        idp.next_id_token = idp.issue_id_token(nonce=query["nonce"][0])
+        response = client.get(f"/auth/oidc/acme/callback?code=c&state={query['state'][0]}")
+        assert _sign_in_error(response) == (f"{PUBLIC_URL}/board", "not_allowed")
+
+    def test_an_unknown_or_disabled_realm_is_unavailable(
+        self, client_factory, session_factory, idp
+    ):
+        client = _prepare_client(client_factory, idp, accept=BROWSER_ACCEPT)
+        response = client.get("/auth/oidc/nope/callback?code=c&state=s")
+        assert _sign_in_error(response) == (f"{PUBLIC_URL}/", "unavailable")
+        install_oidc_config(session_factory, issuer=idp.issuer, enabled=False)
+        response = client.get("/auth/oidc/acme/callback?code=c&state=s")
+        assert _sign_in_error(response) == (f"{PUBLIC_URL}/", "unavailable")
+
+    def test_an_unreachable_idp_is_unavailable(self, client_factory, session_factory, idp):
+        install_oidc_config(session_factory, issuer=idp.issuer)
+        client = _prepare_client(client_factory, idp, accept=BROWSER_ACCEPT)
+        query = _login(client, idp)
+        OidcClient.clear_caches()  # so the callback's discovery reaches the failing IdP
+        client.app.dependency_overrides[get_oidc_client] = lambda: OidcClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(500))
+        )
+        response = client.get(f"/auth/oidc/acme/callback?code=c&state={query['state'][0]}")
+        assert _sign_in_error(response) == (f"{PUBLIC_URL}/board", "unavailable")
+
+    def test_an_unreachable_token_endpoint_is_an_invalid_response(
+        self, client_factory, session_factory, idp
+    ):
+        install_oidc_config(session_factory, issuer=idp.issuer)
+        client = _prepare_client(client_factory, idp, accept=BROWSER_ACCEPT)
+        query = _login(client, idp)
+        inner = idp.transport()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == idp.token_endpoint:
+                raise httpx.ConnectError("down", request=request)
+            return inner.handle_request(request)
+
+        client.app.dependency_overrides[get_oidc_client] = lambda: OidcClient(
+            transport=httpx.MockTransport(handler)
+        )
+        response = client.get(f"/auth/oidc/acme/callback?code=c&state={query['state'][0]}")
+        assert _sign_in_error(response) == (f"{PUBLIC_URL}/board", "invalid_response")
+
+    @pytest.mark.parametrize(
+        "next_path", ["//evil.example/x", "https://evil.example/x", "/%5Cevil"]
+    )
+    def test_an_off_origin_next_is_dropped(self, client_factory, session_factory, idp, next_path):
+        install_oidc_config(session_factory, issuer=idp.issuer)
+        client = _prepare_client(client_factory, idp, accept=BROWSER_ACCEPT)
+        query = _login(client, idp, next_path=next_path)
+        idp.next_id_token = idp.issue_id_token(nonce="a-different-nonce")
+        response = client.get(f"/auth/oidc/acme/callback?code=c&state={query['state'][0]}")
+        assert _sign_in_error(response) == (f"{PUBLIC_URL}/", "invalid_response")
+
+    def test_the_redirect_uses_the_configured_public_origin(
+        self, client_factory, session_factory, idp
+    ):
+        install_oidc_config(session_factory, issuer=idp.issuer)
+        client = _prepare_client(client_factory, idp, accept=BROWSER_ACCEPT)
+        settings = get_settings().model_copy(update={"public_url": "https://scf.example/api"})
+        client.app.dependency_overrides[get_settings] = lambda: settings
+        response = client.get(
+            "/auth/oidc/acme/callback?code=c&state=never-issued",
+            headers={"host": "attacker.example"},
+        )
+        assert _sign_in_error(response) == ("https://scf.example/", "expired")
+
+    def test_an_api_client_asking_for_json_still_gets_400_json(
+        self, client_factory, session_factory, idp
+    ):
+        install_oidc_config(session_factory, issuer=idp.issuer)
+        client = _prepare_client(client_factory, idp)
+        _login(client, idp)
+        response = client.get("/auth/oidc/acme/callback?error=access_denied")
+        assert response.status_code == 400
+        assert response.json()["detail"] == {
+            "error": "oidc_login_failed",
+            "reason": "idp_error:access_denied",
+        }
 
 
 class TestOidcGroupRoleMapping:

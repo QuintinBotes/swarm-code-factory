@@ -1,0 +1,55 @@
+{
+  "spec_version": "0.1",
+  "claimed_level": "verified",
+  "factory": {
+    "name": "Example Factory",
+    "version": "1.0.0"
+  },
+  "work_item": {
+    "source": "https://tracker.example.com/acme",
+    "id": "WID-42",
+    "revision": "3"
+  },
+  "change": {
+    "repository": "https://git.example.com/acme/widgets",
+    "base_revision": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "head_revision": "9f2c1e7a5d3b8c0e6f4a2d1b9c8e7f6a5b4c3d2e"
+  },
+  "evidence": [
+    {
+      "type": "run-record",
+      "path": "evidence/run-record.json",
+      "digest": {
+        "sha256": "aa2ad639133d83c03a9ba3161c81b4d3286392636eed2b01350d77ef2e0e581a"
+      }
+    },
+    {
+      "type": "attestation",
+      "path": "evidence/attestation.json",
+      "digest": {
+        "sha256": "6a3b480cf8cb05de041ae188b08605355b83e9d34000ce52c4196c62a00cdfb7"
+      }
+    },
+    {
+      "type": "check-results",
+      "path": "evidence/check-results.json",
+      "digest": {
+        "sha256": "127d1f9131956351031e2d817328a350a6ddcfcf870cd3912c6af1fdf8ca1289"
+      }
+    },
+    {
+      "type": "criterion-proof",
+      "path": "evidence/criterion-proof.json",
+      "digest": {
+        "sha256": "962fdde080335e2c4ef946d489dbaf84d28c0561fcd0ce4818e0d9394a8d8766"
+      }
+    },
+    {
+      "type": "review-verdict",
+      "path": "evidence/review-verdict.json",
+      "digest": {
+        "sha256": "dedafd4cf6e67bc57180d93f75e01dd2299bf428152462e0660ff4f21c29ae58"
+      }
+    }
+  ]
+}
