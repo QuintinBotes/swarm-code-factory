@@ -21,7 +21,11 @@ from __future__ import annotations
 from scf_contracts.constants import RRF_K
 from scf_contracts.dtos import Ranked, RetrievedChunk
 
-__all__ = ["fuse"]
+__all__ = ["DEFINES_QUERY_IDENTIFIER", "fuse"]
+
+# Chunk metadata flag the keyword leg sets on a chunk that defines a symbol (or
+# is the file) named exactly by a query identifier (#525).
+DEFINES_QUERY_IDENTIFIER = "defines_query_identifier"
 
 
 def fuse(rankings: list[list[Ranked]], k: int = RRF_K) -> list[Ranked]:
@@ -48,6 +52,14 @@ def fuse(rankings: list[list[Ranked]], k: int = RRF_K) -> list[Ranked]:
             # Keep the first non-null chunk payload we see for this id.
             if chunks.get(entry.chunk_id) is None and entry.chunk is not None:
                 chunks[entry.chunk_id] = entry.chunk
+
+    # An exact identifier's definition outranks every chunk that only mentions
+    # the name: one leg ranking it first must survive the other leg ranking
+    # its callers and tests (#525). The bonus is the most RRF can award.
+    pin = len(rankings) / (k + 1)
+    for chunk_id, chunk in chunks.items():
+        if chunk is not None and chunk.metadata.get(DEFINES_QUERY_IDENTIFIER) is True:
+            fused_scores[chunk_id] += pin
 
     ordered = sorted(fused_scores.items(), key=lambda item: item[1], reverse=True)
     return [
