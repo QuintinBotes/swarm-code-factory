@@ -501,3 +501,30 @@ def test_task_registered_in_celery_app() -> None:
     assert isinstance(task, ScfReliableTask)
     assert TransientError in task.autoretry_for
     assert task.acks_late is True
+
+
+def test_opened_issue_is_offered_to_triage_and_a_failure_never_fails_it(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    connection_id: uuid.UUID,
+    fake_adapter: FakeAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#398: a delivery with a payload goes past triage once; triage cannot fail it."""
+    fake_adapter.external = _external()
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    def _triage(_factory: object, *, connection: object, delivery: Any, payload: dict) -> None:
+        seen.append((delivery.delivery_id, payload))
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr(pm_sync_module, "maybe_queue_triage", _triage)
+    row_id = _seed_delivery(factory, connection_id, event_type="issue.created")
+    payload = {"event": "issues", "action": "opened"}
+
+    result = process_webhook(factory, row_id, connections=connections, payload=payload)
+
+    assert result["action"] == "created"
+    assert seen == [("wh-1", payload)]
+    assert _delivery(factory, row_id).status == PMDeliveryStatus.PROCESSED
+    assert "scf_worker.tasks.triage" in celery_app.conf.include

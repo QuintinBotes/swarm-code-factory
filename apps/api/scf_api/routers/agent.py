@@ -7,11 +7,12 @@ import dataclasses
 import logging
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from functools import lru_cache
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import ValidationError
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -539,6 +540,50 @@ def run(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="durable_engine_unavailable"
         ) from exc
+
+
+class AgentRunSummary(BaseModel):
+    """One row of ``GET /agent/runs``."""
+
+    id: uuid.UUID
+    status: str
+    #: ``provider:key`` of the tracker issue the run was started from, if any.
+    tracker_ref: str | None = None
+    created_at: datetime
+    finished_at: datetime | None = None
+
+
+def _tracker_ref(inputs: dict | None) -> str | None:
+    tracker = ((inputs or {}).get("context") or {}).get("tracker")
+    ref = tracker.get("ref") if isinstance(tracker, dict) else None
+    return ref if isinstance(ref, str) else None
+
+
+@router.get("/runs", response_model=list[AgentRunSummary])
+def list_runs(
+    session: SessionDep,
+    principal: ReaderDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[AgentRunSummary]:
+    """The caller's workspace runs, newest first (#222)."""
+    rows = session.scalars(
+        select(AgentRun)
+        .where(AgentRun.workspace_id == principal.workspace_id)
+        .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return [
+        AgentRunSummary(
+            id=row.id,
+            status=row.status.value,
+            tracker_ref=_tracker_ref(row.inputs),
+            created_at=row.created_at,
+            finished_at=row.completed_at,
+        )
+        for row in rows
+    ]
 
 
 @router.get("/runs/{run_id}", response_model=AgentRunResult)

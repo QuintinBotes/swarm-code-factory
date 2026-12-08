@@ -1725,3 +1725,163 @@ def test_a_spent_hard_cap_skips_the_issue_run_and_records_why(
     actions = {entry.action: entry for entry in audit.store.all()}
     assert actions["agent_run_refused"].metadata["budget_id"] == str(cap_id)
     assert actions["pm_dispatch_skipped"].status == reason
+
+
+# --------------------------------------------------------------------------- #
+# Write-back to Jira, Linear and GitLab (#379)                                #
+# --------------------------------------------------------------------------- #
+
+PR_8 = "https://github.com/acme/widgets/pull/8"
+
+
+def _with_links(
+    adapter: FakeGitHubAdapter, monkeypatch: pytest.MonkeyPatch, *, fail: bool = False
+) -> list[str]:
+    """Give the fake adapter a ``link_pull_request`` that records each link."""
+    links: list[str] = []
+
+    async def link_pull_request(external_id: str, url: str, run_id: object) -> None:
+        if fail:
+            raise RuntimeError("tracker down")
+        links.append(url)
+
+    monkeypatch.setattr(adapter, "link_pull_request", link_pull_request, raising=False)
+    return links
+
+
+def _writeback(factory: sessionmaker[Session], run_id: uuid.UUID) -> dict:
+    with factory() as session:
+        row = session.get(AgentRun, run_id)
+        assert row is not None
+        return dict(row.output["tracker_writeback"])
+
+
+def test_a_run_comment_lists_every_pull_request_and_links_each(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#379 AC4 + AC6: every pull request the run opened is listed and linked once."""
+    links = _with_links(fake_adapter, monkeypatch)
+    run_id, tracker = _dispatched_run(factory, connections, project_id)
+    opened = {"status": "opened", "number": 7, "url": PR_URL}
+    result = AgentRunResult(
+        run_id=run_id,
+        status=RunStatus.SUCCEEDED,
+        artifacts={
+            "pull_request": opened,
+            "pull_requests": [opened, {"status": "opened", "number": 8, "url": PR_8}],
+        },
+    )
+
+    status = post_run_writeback(
+        factory,
+        run_id=run_id,
+        workspace_id=WS_ID,
+        result=result,
+        tracker=tracker,
+        connections=connections,
+    )
+
+    assert status == "posted"
+    [(_, body)] = fake_adapter.comments
+    assert f"Pull request: {PR_URL}" in body and f"Pull request: {PR_8}" in body
+    assert links == [PR_URL, PR_8]
+    assert _writeback(factory, run_id)["linked"] == [PR_URL, PR_8]
+
+
+def test_a_tracker_without_a_matching_transition_records_no_transition(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#379 AC2: no transition into the category: the issue is unchanged, recorded as such."""
+    from scf_integrations.pm.errors import NoTransition
+
+    async def no_transition(external_id: str, category: StatusCategory) -> None:
+        raise NoTransition("no jira transition to category 'indeterminate'")
+
+    monkeypatch.setattr(fake_adapter, "transition_external", no_transition)
+    run_id, tracker = _dispatched_run(factory, connections, project_id)
+    result = AgentRunResult(
+        run_id=run_id,
+        status=RunStatus.SUCCEEDED,
+        artifacts={"pull_request": {"status": "opened", "number": 7, "url": PR_URL}},
+    )
+
+    post_run_writeback(
+        factory,
+        run_id=run_id,
+        workspace_id=WS_ID,
+        result=result,
+        tracker=tracker,
+        connections=connections,
+    )
+
+    record = _writeback(factory, run_id)
+    assert (record["status"], record["transition"]) == ("posted", "no_transition")
+
+
+def test_a_link_failure_is_recorded_and_never_changes_the_run(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#379 AC7: write-back is best-effort; a provider error is recorded on the run."""
+    _with_links(fake_adapter, monkeypatch, fail=True)
+    run_id, tracker = _dispatched_run(factory, connections, project_id)
+    with factory() as session:
+        row = session.get(AgentRun, run_id)
+        assert row is not None
+        row.status = DbRunStatus.SUCCEEDED
+        session.commit()
+    result = AgentRunResult(
+        run_id=run_id,
+        status=RunStatus.SUCCEEDED,
+        artifacts={"pull_request": {"status": "opened", "number": 7, "url": PR_URL}},
+    )
+
+    status = post_run_writeback(
+        factory,
+        run_id=run_id,
+        workspace_id=WS_ID,
+        result=result,
+        tracker=tracker,
+        connections=connections,
+    )
+
+    assert status == "posted"
+    record = _writeback(factory, run_id)
+    assert "linked" not in record
+    assert record["link_errors"] == [f"{PR_URL}: tracker down"]
+    with factory() as session:
+        row = session.get(AgentRun, run_id)
+        assert row is not None and row.status == DbRunStatus.SUCCEEDED
+
+
+def test_a_governed_run_links_its_pull_request_once_across_states(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    temporal: _FakeTemporalClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#379 AC6: a later state, or a retry, adds no second link to the issue."""
+    links = _with_links(fake_adapter, monkeypatch)
+    run_id = _governed_run(factory, connections, project_id, monkeypatch)
+    _record_pull_request(factory, run_id)
+
+    _reach(factory, run_id, "awaiting_review")
+    _reach(factory, run_id, "awaiting_review")
+    _reach(factory, run_id, "merged")
+    _reach(factory, run_id, "closed")
+
+    assert len(fake_adapter.comments) == 2  # one per reported state, each naming the PR
+    assert links == [PR_URL]

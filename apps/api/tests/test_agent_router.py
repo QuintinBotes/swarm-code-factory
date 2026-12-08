@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -288,3 +289,44 @@ def test_a_run_for_another_workspaces_task_is_refused(
     assert "slugify" not in resp.text
     assert enqueued == []
     assert agent_session.scalars(select(AgentRun)).all() == []
+
+
+def test_run_list_is_newest_first_with_tracker_ref_and_times(
+    client: TestClient, agent_session: Session
+) -> None:
+    """#222 criterion 1: the workspace's runs, newest first, with the issue they came from."""
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    older = AgentRun(
+        workspace_id=TEST_WORKSPACE_ID,
+        status=RunStatus.SUCCEEDED,
+        inputs={"context": {"tracker": {"ref": "github_issues:acme/widgets#7"}}},
+        created_at=base,
+        completed_at=base + timedelta(minutes=5),
+    )
+    newer = AgentRun(
+        workspace_id=TEST_WORKSPACE_ID,
+        status=RunStatus.RUNNING,
+        inputs={"objective": "free text"},
+        created_at=base + timedelta(hours=1),
+    )
+    other = uuid.uuid4()
+    agent_session.add(Workspace(id=other, name="Other", slug="other"))
+    agent_session.add_all([older, newer])
+    agent_session.commit()
+    agent_session.add(AgentRun(workspace_id=other, status=RunStatus.RUNNING, inputs={}))
+    agent_session.commit()
+
+    resp = client.get("/agent/runs")
+
+    assert resp.status_code == 200, resp.text
+    rows = resp.json()
+    assert [r["id"] for r in rows] == [str(newer.id), str(older.id)]
+    assert rows[0]["status"] == "running"
+    assert rows[0]["tracker_ref"] is None
+    assert rows[0]["finished_at"] is None
+    assert rows[1]["tracker_ref"] == "github_issues:acme/widgets#7"
+    assert rows[1]["created_at"].startswith("2026-01-01T00:00")
+    assert rows[1]["finished_at"].startswith("2026-01-01T00:05")
+
+    page = client.get("/agent/runs", params={"limit": 1, "offset": 1}).json()
+    assert [r["id"] for r in page] == [str(older.id)]
