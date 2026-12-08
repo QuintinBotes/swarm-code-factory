@@ -235,6 +235,7 @@ def test_a_run_commits_with_its_model_and_records_its_base_commit(
 
     assert isinstance(artifacts, dict)
     assert (artifacts["base_commit"], artifacts["head_commit"] != base) == (base, True)
+    assert artifacts["sandbox_kind"] == "worktree"  # recorded on the run's row (#184)
     assert _assisted_by(repo, artifacts["branch"]) == "scf-agent:claude-sonnet-5"
 
 
