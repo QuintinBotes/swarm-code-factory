@@ -110,6 +110,8 @@ class FakeDockerClient:
     pinged: bool = False
     # F34: scripted `docker info` Runtimes (runc always registered by default).
     registered_runtimes: tuple[str, ...] = ("runc",)
+    #: ``docker version`` ApiVersion (1.45 is Engine 26.1, the first with volume subpaths).
+    api_version: str = "1.47"
 
     def __post_init__(self) -> None:
         self.api = _ApiShim(self)
@@ -120,6 +122,9 @@ class FakeDockerClient:
     def ping(self) -> bool:
         self.pinged = True
         return True
+
+    def version(self) -> dict[str, Any]:
+        return {"ApiVersion": self.api_version}
 
     def info(self) -> dict[str, Any]:
         """Minimal ``docker info`` payload (F34 runtime detection)."""
