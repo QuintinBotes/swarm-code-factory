@@ -53,16 +53,16 @@ class CliResult:
     #: callers must key off this field, never off ``returncode == 127``.
     binary_missing: bool = False
     #: True only when ``execve`` itself failed with ``E2BIG`` (the combined
-    #: argv/envp exceeded the OS limit, e.g. a very large ``--append-system-prompt``
-    #: value). Distinct from ``binary_missing``: the binary is present, the
-    #: input was simply too large for this call to ever have been executed.
+    #: argv/envp exceeded the OS limit). Distinct from ``binary_missing``: the
+    #: binary is present, the input was simply too large for this call to ever
+    #: have been executed.
     input_too_large: bool = False
 
 
 class CliBackend(Protocol):
     needs_schema_file: bool
-    #: The CLI cannot read its prompt from stdin, so the client writes it to a
-    #: private temp file and passes ``prompt_path`` (the prompt stays out of argv).
+    #: The client writes :meth:`prompt_file_text` to a private temp file and
+    #: passes ``prompt_path``, keeping that text out of argv.
     needs_prompt_file: bool
 
     def argv(
@@ -77,6 +77,10 @@ class CliBackend(Protocol):
 
     def final_text(self, stdout: str) -> str:
         """The CLI's final answer extracted from its raw stdout."""
+        ...
+
+    def prompt_file_text(self, *, system: str, user: str) -> str:
+        """The text written to the prompt file when ``needs_prompt_file``."""
         ...
 
     def stdin_payload(self, *, system: str, user: str) -> str | None:
@@ -155,10 +159,14 @@ class ClaudeCliBackend:
     ``permission_denials: []``, confirming ``--print`` reads the prompt from
     stdin when no positional is given. See
     ``test_claude_prompt_never_appears_in_argv``.
+
+    The system prompt goes in a private file passed with
+    ``--append-system-prompt-file`` (#516): as one argv value it hit Linux's
+    128 KiB per-argument limit (``E2BIG``) once a repository's AGENTS.md grew.
     """
 
     needs_schema_file = False
-    needs_prompt_file = False
+    needs_prompt_file = True
 
     def argv(
         self,
@@ -169,6 +177,8 @@ class ClaudeCliBackend:
         model: str | None = None,
         prompt_path: str | None = None,
     ) -> list[str]:
+        if not prompt_path:
+            raise ValueError("claude needs a system prompt file")
         return [
             "claude",
             "--print",
@@ -183,12 +193,15 @@ class ClaudeCliBackend:
             "dontAsk",
             "--permission-prompts",
             "none",
-            "--append-system-prompt",
-            system,
+            "--append-system-prompt-file",
+            prompt_path,
         ]
 
     def stdin_payload(self, *, system: str, user: str) -> str | None:
         return user
+
+    def prompt_file_text(self, *, system: str, user: str) -> str:
+        return system
 
     def final_text(self, stdout: str) -> str:
         return stdout
@@ -232,6 +245,9 @@ class CodexCliBackend:
         return argv
 
     def stdin_payload(self, *, system: str, user: str) -> str | None:
+        return f"{system}\n\n{user}"
+
+    def prompt_file_text(self, *, system: str, user: str) -> str:
         return f"{system}\n\n{user}"
 
     def final_text(self, stdout: str) -> str:
@@ -291,6 +307,9 @@ class MuseCliBackend:
 
     def stdin_payload(self, *, system: str, user: str) -> str | None:
         return None
+
+    def prompt_file_text(self, *, system: str, user: str) -> str:
+        return f"{system}\n\n{user}"
 
     def final_text(self, stdout: str) -> str:
         """The ``text`` of the last ``run.terminal.completed`` event, or ``""``."""

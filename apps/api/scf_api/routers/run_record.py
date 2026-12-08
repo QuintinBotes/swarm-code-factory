@@ -2,10 +2,11 @@
 
 One route per method of the run-record port (``scf_worker.run_record.RunRecord``, #238):
 read the run's stored inputs, append an event (``emit``; ``on_step`` appends the events
-``events_for_step`` makes of a step), record the handoff, and record each model call in
-the cost ledger (#472), so a run in its own unit is metered without a database
-credential. Each accepts only the live run token of the run in its path
-(:func:`~scf_api.auth.run_token.require_run_token`) and refuses every other credential.
+``events_for_step`` makes of a step), record the handoff, record each model call in
+the cost ledger and read whether a hard spend cap stops the run (#472), so a run in its
+own unit is metered and capped without a database credential. Each accepts only the
+live run token of the run in its path (:func:`~scf_api.auth.run_token.require_run_token`)
+and refuses every other credential.
 Events, the handoff and model calls are stored by the same code the worker's in-process
 record uses (``scf_api.services.run_record``).
 """
@@ -24,7 +25,12 @@ from sqlalchemy.orm import Session
 from scf_api.auth.run_token import RunCaller, audit_run, require_run_token
 from scf_api.deps import DbSession
 from scf_api.observability.redaction import redact_text
-from scf_api.services.run_record import RunEventSink, record_handoff, record_usage
+from scf_api.services.run_record import (
+    RunEventSink,
+    record_handoff,
+    record_usage,
+    spend_cap_reason,
+)
 from scf_contracts import AgentRunResult, RunEventDraft, RunEventType
 from scf_db.models import AgentRun
 from scf_obs.cost.models import ModelUsage
@@ -181,6 +187,27 @@ def record_run_usage(usage: RunUsage, caller: RunCallerDep, session: DbSession) 
         ) from exc
     if not recorded:  # the token's run is gone
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="run not found")
+
+
+class SpendCap(BaseModel):
+    """Why a hard spend cap over the run's workspace or project stops it, or ``None``."""
+
+    reason: str | None = None
+
+
+@router.get(
+    "/spend-cap",
+    summary="Whether a hard spend cap stops the run before its next model call (run token only).",
+)
+def read_spend_cap(caller: RunCallerDep, session: DbSession) -> SpendCap:
+    """The in-flight check of #230 for a run in its own unit; the run asks before model calls."""
+    try:
+        reason = spend_cap_reason(_factory(session), caller.run_id, caller.workspace_id)
+    except Exception as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="the spend caps could not be read"
+        ) from exc
+    return SpendCap(reason=reason)
 
 
 __all__ = ["HANDOFF_PATH", "router"]

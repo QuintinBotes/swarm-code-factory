@@ -155,7 +155,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ),
     # A spec's id derives from its key, which each workspace numbers from SPEC-1.
     ("Spec", f"={spec_id_for_key('SPEC-1')}", {}),
-    # A spec's generated task: its id derives from the spec's key and the task's ordinal.
+    # A spec's generated task, under the key-derived id it had before #452 (still resolved).
     ("SpecTask", f"={task_id_for('SPEC-1', 'SPEC-1-T1')}", {}),
     ("Constitution", "POST /spec/constitution", {"project_id": "{Project}"}),
     ("AgentRunLive", "AgentRun", {"status": "running"}),
@@ -1091,6 +1091,7 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
             "POST /agent/runs/{run_id}/record/events",
             "POST /agent/runs/{run_id}/record/handoff",
             "POST /agent/runs/{run_id}/record/usage",
+            "GET /agent/runs/{run_id}/record/spend-cap",
         ],
         "Run token only (require_run_token): every credential but the live token of the run "
         "in the path gets the same 401, so B's admin is refused whatever it names; "
