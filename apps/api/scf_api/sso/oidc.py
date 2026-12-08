@@ -241,8 +241,12 @@ class OidcClient:
         with httpx.Client(
             transport=self._transport, timeout=self._timeout, follow_redirects=False
         ) as client:
-            response = client.get(url)
-            response.raise_for_status()
+            try:
+                response = client.get(url)
+                response.raise_for_status()
+            except httpx.HTTPError as exc:
+                # An unreachable or failing IdP is a configuration problem, not a 500.
+                raise SsoConfigError(f"{field} could not be fetched") from exc
             if len(response.content) > MAX_DOC_BYTES:
                 raise SsoConfigError(f"{field} document exceeds the size cap")
             data = response.json()
@@ -310,7 +314,12 @@ class OidcClient:
         with httpx.Client(
             transport=self._transport, timeout=self._timeout, follow_redirects=False
         ) as client:
-            response = client.post(discovery.token_endpoint, data=data)
+            try:
+                response = client.post(discovery.token_endpoint, data=data)
+            except httpx.HTTPError as exc:
+                raise OidcValidationError(
+                    "token_exchange_failed", "token endpoint unreachable"
+                ) from exc
         if response.status_code != httpx.codes.OK:
             raise OidcValidationError("token_exchange_failed", f"status={response.status_code}")
         try:

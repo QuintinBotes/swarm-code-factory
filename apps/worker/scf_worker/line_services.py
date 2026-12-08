@@ -34,6 +34,7 @@ from scf_contracts.lines import SERVICE_CATALOG, OpenPrParams
 from scf_db.line_claims import claim_paths, release_slot, take_slot
 from scf_db.models import Task
 from scf_db.models.pm import PMTaskLink
+from scf_integrations.code_hosts.github import _CI_PASSING
 from scf_integrations.github import GitHubClient
 from scf_worker.dispatch import (
     MIRROR_TOKEN_PERMISSIONS,
@@ -57,7 +58,7 @@ from scf_worker.tasks.pm_dispatch import (
     _post_writeback,
     _set_state_writeback,
 )
-from scf_worker.temporal_services import _CI_PASSING, _owned_run
+from scf_worker.temporal_services import _owned_run
 from scf_workflow.temporal.activities import ServiceFn, heartbeat_from_service, service_cancelled
 from scf_workflow.temporal.payloads import ServiceStationInput, ServiceStationResult
 
@@ -487,7 +488,7 @@ def line_services(
             record=lambda record: _set_state_writeback(factory, inp.workflow_run_id, key, record),
             run_id=inp.workflow_run_id,
             headline=str(inp.inputs.get("body", "")),
-            pr_url=None,
+            pr_urls=[],
             pr_opened=False,  # no status mapping applies: only the comment is posted
             workspace_id=inp.workspace_id,
             tracker=tracker,

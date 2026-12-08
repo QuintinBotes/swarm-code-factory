@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -51,7 +52,7 @@ from scf_contracts import (
 )
 
 from .audit import AuditSink, GitHubAuditEvent
-from .errors import GitHubError
+from .errors import GitHubError, GitHubRefusedError
 from .github_auth import (
     API_VERSION,
     DEFAULT_BASE_URL,
@@ -550,6 +551,17 @@ class GitHubClient:
             )
         )
 
+    def commit_sha(self, repo: str, ref: str) -> str:
+        """The full hash of the commit ``ref`` (a branch, tag or abbreviated hash) names (#335)."""
+        if not ref or ref.startswith(("/", "-")) or ".." in ref:  # not a git ref, so never a path
+            raise GitHubError(f"not a ref: {ref!r}")
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "GET", f"/repos/{r}/commits/{quote(ref, safe='/')}", action="commit_sha", repo=r
+        )
+        self._raise_for_status(resp)
+        return str(resp.json().get("sha") or "")
+
     def request_reviews(self, pr: PullRequest, reviewers: list[str]) -> None:
         repo = self.owner_repo(pr.repo)
         users, teams = self._split_reviewers(reviewers)
@@ -871,6 +883,57 @@ class GitHubClient:
         self._raise_for_status(resp)
         data = resp.json()
         return data if isinstance(data, dict) else {}
+
+    def merge_pr(self, repo: str, number: int, *, method: str, expected_head: str) -> str:
+        """Integrate pull request ``number`` with ``method``; the resulting commit (#195).
+
+        GitHub merges only while the head is still ``expected_head``. A refusal (the
+        head moved, a conflict, a branch rule) raises :class:`GitHubRefusedError`.
+        """
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "PUT",
+            f"/repos/{r}/pulls/{number}/merge",
+            json={"merge_method": method, "sha": expected_head},
+            action="merge_pr",
+            repo=r,
+        )
+        self._raise_refusal(resp)
+        return str(resp.json()["sha"])
+
+    def update_pr_branch(self, repo: str, number: int, *, expected_head: str) -> None:
+        """Bring pull request ``number``'s branch up to its base branch's head (#195).
+
+        GitHub does it asynchronously; a moved head or a conflict raises
+        :class:`GitHubRefusedError`.
+        """
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "PUT",
+            f"/repos/{r}/pulls/{number}/update-branch",
+            json={"expected_head_sha": expected_head},
+            action="update_pr_branch",
+            repo=r,
+        )
+        self._raise_refusal(resp)
+
+    def behind_by(self, repo: str, base: str, head: str) -> int:
+        """How many commits of ``base`` are missing from ``head``."""
+        r = self.owner_repo(repo)
+        resp = self._request("GET", f"/repos/{r}/compare/{base}...{head}", action="compare", repo=r)
+        self._raise_for_status(resp)
+        return int(resp.json().get("behind_by") or 0)
+
+    @classmethod
+    def _raise_refusal(cls, resp: httpx.Response) -> None:
+        # 405 not mergeable, 409 head moved, 422 conflict or stale expected head.
+        if resp.status_code in (405, 409, 422):
+            try:
+                message = str(resp.json().get("message", ""))
+            except (ValueError, AttributeError):
+                message = resp.text
+            raise GitHubRefusedError(message or "refused", status_code=resp.status_code)
+        cls._raise_for_status(resp)
 
     def merge_rules(self, repo: str, branch: str) -> tuple[list[str], int]:
         """The checks and approval count merging into ``branch`` requires (#388).

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from scf_contracts import WorkflowState
@@ -91,6 +92,8 @@ class StationParams:
     #: The task's ``key``, ``title``, ``description`` and (one target only) ``repo``.
     task: dict[str, str] = field(default_factory=dict)
     trigger: dict[str, Any] = field(default_factory=dict)
+    #: Set only by a continue-as-new during a human station's wait (#347).
+    carry: StationCarry | None = None
 
 
 @dataclass
@@ -111,6 +114,34 @@ class ServiceStationResult:
     outputs: dict[str, Any] = field(default_factory=dict)
     error_code: str | None = None
     error_message: str | None = None
+
+
+@dataclass
+class StationGateInput:
+    """Argument to ``forge.open_station_gate`` and ``forge.read_station_gate`` (spec K §4.2).
+
+    It names the visit; the activities find its gate by the visit, never by an id
+    a Signal carried.
+    """
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    state: str
+    visit: int
+    gate: str  # spec | plan | pr
+    expires_at: datetime
+    required_approvals: int = 1
+    summary: str = ""
+    #: ``read_station_gate`` only: the deadline passed, so a gate still pending expires.
+    expire: bool = False
+
+
+@dataclass
+class StationGateResult:
+    approval_request_id: uuid.UUID
+    status: str  # pending | approved | rejected | changes_requested | expired
+    #: ``user:<id>`` of whoever decided a decided gate.
+    actor: str | None = None
 
 
 @dataclass
@@ -180,6 +211,26 @@ class StationVisitRecord:
     #: ``None`` while running or when the model is unpriced.
     cost_usd: float | None = None
     priced: bool = False
+
+
+@dataclass
+class StationCarry:
+    """A line run's state carried into its next execution by continue-as-new (#347).
+
+    The run continues only while a human station waits, so it always carries that
+    visit and its open gate; the new execution resumes the wait without reopening it.
+    """
+
+    state: str
+    seq: int
+    tokens: int
+    waiting: StationVisitRecord
+    gate: StationGateInput
+    visits: dict[str, int] = field(default_factory=dict)
+    limits: dict[str, int] = field(default_factory=dict)
+    outputs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    flags: dict[str, bool] = field(default_factory=dict)
+    input: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -373,6 +424,9 @@ __all__ = [
     "RunChecksInput",
     "ServiceStationInput",
     "ServiceStationResult",
+    "StationCarry",
+    "StationGateInput",
+    "StationGateResult",
     "StationParams",
     "StationVisitRecord",
     "TransitionRecord",

@@ -14,7 +14,8 @@ import hmac
 from datetime import UTC, datetime
 from typing import Any
 
-from scf_contracts.pm import PMProvider, WebhookEvent
+from scf_contracts.pm import PMProvider, TriggerHint, WebhookEvent
+from scf_integrations.pm.sync_engine import extract_run_marker
 
 SECRET_HEADER = "x-gitlab-token"
 DELIVERY_ID_HEADER = "x-gitlab-event-uuid"
@@ -41,6 +42,39 @@ def synthesize_delivery_id(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()
 
 
+def label_added_hint(body: dict[str, Any]) -> TriggerHint | None:
+    """The labels an issue update added, and who made it (#378).
+
+    GitLab sends ``changes.labels.previous`` and ``current`` (label objects with
+    a ``title``) only when labels changed. No label added: ``None``.
+    """
+    attrs = body.get("object_attributes") or {}
+    changes = (body.get("changes") or {}).get("labels") or {}
+    if body.get("object_kind") != "issue" or not isinstance(changes, dict):
+        return None
+
+    def titles(key: str) -> list[str]:
+        return [
+            str(label["title"])
+            for label in changes.get(key) or []
+            if isinstance(label, dict) and label.get("title")
+        ]
+
+    before = set(titles("previous"))
+    added = [title for title in titles("current") if title not in before]
+    if not added or not isinstance(attrs, dict) or attrs.get("iid") is None:
+        return None
+    user = body.get("user") or {}
+    user_id = user.get("id") if isinstance(user, dict) else None
+    return TriggerHint(
+        labels_added=added,
+        sender_id=str(user_id)
+        if isinstance(user_id, int) and not isinstance(user_id, bool)
+        else None,
+        external_id=str(attrs["iid"]),
+    )
+
+
 def parse_gitlab(body: dict[str, Any], *, delivery_id: str, signature_valid: bool) -> WebhookEvent:
     """Map a GitLab ``issue`` hook body onto the normalized :class:`WebhookEvent`."""
     attrs = body.get("object_attributes") or {}
@@ -55,13 +89,22 @@ def parse_gitlab(body: dict[str, Any], *, delivery_id: str, signature_valid: boo
         external_key=str(external_id) if external_id is not None else None,
         signature_valid=signature_valid,
         received_at=datetime.now(UTC),
-        payload={"action": action, "object_kind": body.get("object_kind")},
+        payload={
+            "action": action,
+            "object_kind": body.get("object_kind"),
+            "trigger": hint.model_dump() if (hint := label_added_hint(body)) else None,
+            # #379: SCF's own note coming back (only the run id surfaces).
+            "forge_run_marker": extract_run_marker(attrs.get("note"))
+            if body.get("object_kind") == "note"
+            else None,
+        },
     )
 
 
 __all__ = [
     "DELIVERY_ID_HEADER",
     "SECRET_HEADER",
+    "label_added_hint",
     "parse_gitlab",
     "synthesize_delivery_id",
     "verify_gitlab",

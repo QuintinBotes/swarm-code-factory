@@ -120,7 +120,7 @@ Compared with the full stack (`deploy/docker-compose.yml`):
 | Reverse proxy (`caddy`) | No TLS and no edge. The API listens on loopback only |
 | Web app (`web`) | No browser UI. Use the API, `scf-cli` or a desktop client |
 | MCP gateway (`mcp-gateway`) | The standalone gateway service is not started. The API serves its own `/mcp` routes |
-| Workflow server (the `temporal` profile) | No durable engine. A repository-changing agent run is refused with `ungoverned_run_refused` (#277). Runs that change no repository, the board, specs, approvals and knowledge work. For repository runs, use the full stack with `--profile temporal` and `WORKFLOW_ENGINE_BACKEND=temporal` |
+| Workflow server (`temporal`, `temporal-worker`) | No durable engine, so **this stack cannot change repositories**. A repository-changing agent run is refused with `ungoverned_run_refused` (#277), and the API logs a warning saying so at startup. Runs that change no repository, the board, specs, approvals and knowledge work. For repository runs, use the full stack (`deploy/docker-compose.yml`), which runs the durable engine by default |
 | Observability (the `observability` profile) | No collector, metrics, logs or traces stack |
 | `autoheal` | Compose restarts a container that exits (`restart: unless-stopped`), but nothing restarts one that only turns unhealthy |
 | Sandbox proxies (`docker-proxy`, `sandbox-proxy`) | No access to a Docker daemon. See the next section |

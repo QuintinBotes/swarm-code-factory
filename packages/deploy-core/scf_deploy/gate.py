@@ -10,12 +10,15 @@ may gate a deploy too, when its repository enforces risk (#194); it never ungate
 
 from __future__ import annotations
 
+import logging
+import re
 import uuid
 from typing import Protocol, runtime_checkable
 
-from scf_contracts import GatedChange, RiskReader, gate_decision, tighten_deploy
+from scf_contracts import GatedChange, RiskReader, RiskRules, gate_decision, tighten_deploy
 from scf_contracts.dtos import DeployRules
 from scf_db.models.deployment import Environment
+from scf_deploy.errors import GateBlockedError
 from scf_deploy.freeze import Clock, SystemClock, is_frozen
 from scf_deploy.repository import DeploymentRepository
 from scf_deploy.schemas import (
@@ -30,10 +33,24 @@ from scf_deploy.states import (
     GateCheckStatus,
 )
 
+logger = logging.getLogger(__name__)
+
+#: A full commit hash, as git and the repository host write one.
+_FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
 
 @runtime_checkable
 class PolicyReader(Protocol):
     def deploy_rules(self, repo_id: str) -> DeployRules: ...
+
+    def risk_rules(self, repo_id: str) -> RiskRules | None: ...
+
+
+@runtime_checkable
+class CommitResolver(Protocol):
+    """The repository host's full hash of the commit a ref names (#335)."""
+
+    def commit_sha(self, repo: str, ref: str) -> str: ...
 
 
 @runtime_checkable
@@ -59,6 +76,9 @@ class _NullPolicyReader:
     def deploy_rules(self, repo_id: str) -> DeployRules:
         return DeployRules()
 
+    def risk_rules(self, repo_id: str) -> RiskRules | None:
+        return None
+
 
 class _NullCIReader:
     def get_combined_status(self, repo_id: str, commit_sha: str) -> str | None:
@@ -73,6 +93,35 @@ class _NullValidationReader:
 class _NullSecurityReader:
     def critical_findings(self, repo_id: str, commit_sha: str) -> int | None:
         return None
+
+
+def resolve_commit(
+    repo_id: str, ref: str, *, commits: CommitResolver | None, policy: PolicyReader | None
+) -> str:
+    """The full hash of the commit a deploy names, so its gate finds the change's risk (#335).
+
+    A full hash is kept; a branch name or an abbreviated hash is asked of the
+    repository host. One the host cannot resolve is kept as named, and the gate
+    decides as for an unclassified change, unless the repository enforces risk.
+
+    Raises:
+        GateBlockedError: the ref is unresolved and the repository enforces risk.
+    """
+    if _FULL_SHA.fullmatch(ref):
+        return ref
+    try:
+        sha = commits.commit_sha(repo_id, ref) if commits is not None else None
+    except Exception:
+        logger.warning("could not resolve %r in %s to a commit", ref, repo_id, exc_info=True)
+        sha = None
+    if sha and _FULL_SHA.fullmatch(sha):
+        return sha
+    rules = policy.risk_rules(repo_id) if policy is not None else None
+    if rules is not None and rules.enforcement == "enforcing":
+        raise GateBlockedError(
+            [f"commit {ref!r} could not be resolved to a full hash, so its risk is unknown"]
+        )
+    return ref
 
 
 class DeploymentGateEvaluator:

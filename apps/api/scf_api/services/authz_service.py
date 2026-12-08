@@ -294,6 +294,12 @@ class AuthzService:
         resource = self._scope_resource(workspace_id, scope)
         actor_eff = self.resolve(actor, resource)
         self._assert_can_grant(actor_eff, role)
+        # shortcut: only user principals have a record to check; api_key and service ids name
+        # no model yet, check them here once one does.
+        if principal.type is PrincipalType.USER and (
+            in_workspace(self.session, User, principal.id, workspace_id) is None
+        ):
+            raise ResourceNotFound("user not found")
 
         existing = self.session.scalar(
             select(RoleGrant).where(

@@ -26,9 +26,11 @@ Reuse an existing cluster (skip create/delete):
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
+import sys
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -235,3 +237,140 @@ def test_upgrade_runs_migration_and_rollback(cluster: str) -> None:
 
     rollback = _helm(ctx, "rollback", RELEASE, "1", "--wait", "--timeout", "5m")
     assert rollback.returncode == 0, rollback.stdout + rollback.stderr
+
+
+# --------------------------------------------------------------------------- #
+# #407: upgrade from the previous released chart, with data in it.            #
+# --------------------------------------------------------------------------- #
+REPO_ROOT = E2E_DIR.parents[3]
+SEED = REPO_ROOT / "deploy" / "e2e" / "seed.py"
+CHART_OCI = "oci://ghcr.io/quintinbotes/charts/swarm-code-factory"
+RELEASED_REGISTRY = "ghcr.io/quintinbotes/swarm-code-factory"
+
+
+def _previous_release() -> str | None:
+    """The newest v* tag before HEAD (CI needs the tags fetched)."""
+    found = _run(
+        ["git", "-C", str(REPO_ROOT), "describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD^"]
+    )
+    return found.stdout.strip() or None if found.returncode == 0 else None
+
+
+@contextlib.contextmanager
+def _api_url(ctx: str) -> Iterator[str]:
+    """Port-forward the API Service to a free local port for the seed helper."""
+    proc = subprocess.Popen(
+        [KUBECTL, "--context", ctx, "-n", NAMESPACE, "port-forward", f"svc/{RELEASE}-api", ":http"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        line = proc.stdout.readline() if proc.stdout else ""
+        port = line.split("127.0.0.1:")[1].split()[0]
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        proc.terminate()
+
+
+def _seed(command: str, base: str, token: str, state: Path) -> None:
+    out = _run(
+        [
+            sys.executable,
+            str(SEED),
+            command,
+            "--base-url",
+            base,
+            "--token",
+            token,
+            "--state",
+            str(state),
+        ]
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
+def _revisions(ctx: str, which: str) -> list[str]:
+    out = _kubectl(
+        ctx,
+        "exec",
+        f"deploy/{RELEASE}-api",
+        "--",
+        "alembic",
+        "-c",
+        "packages/db/alembic.ini",
+        which,
+    )
+    assert out.returncode == 0, out.stderr
+    return sorted(line.split()[0] for line in out.stdout.splitlines() if line.strip())
+
+
+@requires_kind
+@pytest.mark.upgrade_e2e
+def test_upgrade_from_previous_release_keeps_data(cluster: str, tmp_path: Path) -> None:
+    """#407 AC1-2: previous released chart + images, seeded through the API, upgraded
+    to the candidate: every item reads back, the old key and the vault still work."""
+    tag = _previous_release()
+    if tag is None:
+        pytest.skip("no previous release to upgrade from: no v* tag before HEAD")
+    version = tag.removeprefix("v")
+    if _run([HELM, "show", "chart", CHART_OCI, "--version", version]).returncode != 0:
+        pytest.skip(
+            f"previous release {tag} has no published chart at {CHART_OCI}:{version} (#370)"
+        )
+    ctx = cluster
+
+    # A fresh install on an empty database (the datastore pod keeps data in emptyDir).
+    _helm(ctx, "uninstall", RELEASE, "--wait")
+    assert _kubectl(ctx, "rollout", "restart", "deploy/forge-ext-postgres").returncode == 0
+    assert (
+        _kubectl(ctx, "rollout", "status", "deploy/forge-ext-postgres", "--timeout=180s").returncode
+        == 0
+    )
+
+    # The previous release's own kind overlay, pointed at its released images.
+    old_values = tmp_path / "values.previous.yaml"
+    show = _run(
+        ["git", "-C", str(REPO_ROOT), "show", f"{tag}:{VALUES_KIND.relative_to(REPO_ROOT)}"]
+    )
+    assert show.returncode == 0, show.stderr
+    old_values.write_text(show.stdout)
+    released = [
+        "--set",
+        f"image.registry={RELEASED_REGISTRY}",
+        "--set",
+        "image.pullPolicy=IfNotPresent",
+    ]
+    for wl in ("api", "worker", "web", "mcpGateway"):
+        released += ["--set", f"{wl}.image.tag={version}"]
+    install = _helm(
+        ctx, "install", RELEASE, CHART_OCI, "--version", version, "-f", str(old_values),
+        *released, "--wait", "--timeout", "15m",
+    )  # fmt: skip
+    assert install.returncode == 0, install.stdout + install.stderr
+
+    minted = _kubectl(
+        ctx, "exec", f"deploy/{RELEASE}-api", "--",
+        "env", "FORGE_SEED_ADMIN_KEY=1", "python", "-m", "scf_api.scripts.seed",
+    )  # fmt: skip
+    lines = minted.stdout.splitlines()
+    token = next(lines[i + 2].strip() for i, line in enumerate(lines) if "Admin API key" in line)
+    state = tmp_path / "seed.json"
+    with _api_url(ctx) as base:
+        _seed("seed", base, token, state)
+
+    upgrade = _helm(
+        ctx,
+        "upgrade",
+        RELEASE,
+        str(CHART_DIR),
+        "-f",
+        str(VALUES_KIND),
+        "--wait",
+        "--timeout",
+        "10m",
+    )
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+
+    assert _revisions(ctx, "current") == _revisions(ctx, "heads")
+    with _api_url(ctx) as base:
+        _seed("verify", base, token, state)
