@@ -1,0 +1,27 @@
+{
+  "spec_version": "0.1",
+  "claimed_level": "traceable",
+  "factory": {
+    "name": "Example Factory",
+    "version": "1.0.0"
+  },
+  "work_item": {
+    "source": "https://tracker.example.com/acme",
+    "id": "WID-42",
+    "revision": "3"
+  },
+  "change": {
+    "repository": "https://git.example.com/acme/widgets",
+    "base_revision": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "head_revision": "9f2c1e7a5d3b8c0e6f4a2d1b9c8e7f6a5b4c3d2e"
+  },
+  "evidence": [
+    {
+      "type": "run-record",
+      "path": "evidence/run-record.json",
+      "digest": {
+        "sha256": "aa2ad639133d83c03a9ba3161c81b4d3286392636eed2b01350d77ef2e0e581a"
+      }
+    }
+  ]
+}

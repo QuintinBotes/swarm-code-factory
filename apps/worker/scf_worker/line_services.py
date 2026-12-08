@@ -391,7 +391,7 @@ def line_services(
             record=lambda record: _set_state_writeback(factory, inp.workflow_run_id, key, record),
             run_id=inp.workflow_run_id,
             headline=str(inp.inputs.get("body", "")),
-            pr_url=None,
+            pr_urls=[],
             pr_opened=False,  # no status mapping applies: only the comment is posted
             workspace_id=inp.workspace_id,
             tracker=tracker,
