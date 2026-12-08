@@ -68,6 +68,34 @@ Clock = Callable[[], datetime]
 #: How far a merge chain is followed when resolving an id to its survivor.
 _MAX_MERGE_HOPS = 8
 
+#: Longest document one ingest accepts (#526). Ingest runs inside the request,
+#: so this bounds it to a handful of model calls.
+# shortcut: ingest is synchronous and reports no progress, because the API only
+# has fire-and-forget worker tasks (no job record to report progress through);
+# move it to a worker job with a progress row when longer documents are needed.
+MAX_INGEST_CHARS = 50_000
+#: Paragraphs are sent to the model in batches of up to this many characters,
+#: one call per batch rather than one per paragraph (#526).
+INGEST_BATCH_CHARS = 6_000
+
+
+def _batch_paragraphs(paragraphs: Sequence[str], max_chars: int) -> list[str]:
+    """Join consecutive paragraphs into batches of at most ``max_chars``.
+
+    A paragraph longer than ``max_chars`` is a batch on its own. Each batch is
+    what the model sees and what quotes and offsets are verified against.
+    """
+    batches: list[list[str]] = []
+    size = 0
+    for paragraph in paragraphs:
+        if batches and size + len(paragraph) + 2 <= max_chars:
+            batches[-1].append(paragraph)
+            size += len(paragraph) + 2
+        else:
+            batches.append([paragraph])
+            size = len(paragraph)
+    return ["\n\n".join(batch) for batch in batches]
+
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
@@ -1419,12 +1447,16 @@ class WorldModelService:
         text: str,
         doc_time: datetime | None = None,
         actor: str,
+        batch_chars: int = INGEST_BATCH_CHARS,
     ) -> IngestResult:
         """Extract facts from a document through the workspace model.
 
         Refuses (never fakes) when no model client is configured. Each
         chunk fails independently: a failed model call becomes a
         ``chunk_unextracted`` drop and the remaining chunks continue.
+
+        Paragraphs go to the model in batches of up to ``batch_chars``
+        characters; ``chunks`` in the result counts those batches (model calls).
         """
         if self._model_client is None:
             raise ModelNotConfiguredError(
@@ -1434,7 +1466,9 @@ class WorldModelService:
         client = self._model_client
         now = self._now()
         doc_time_utc = ensure_utc(doc_time) if doc_time is not None else None
-        chunks = chunk_paragraphs(source_ref, text)
+        chunks = _batch_paragraphs(
+            [chunk.content for chunk in chunk_paragraphs(source_ref, text)], batch_chars
+        )
         doc_head = text[:1500]
         relations = self._relations_map(workspace_id)
 
@@ -1494,7 +1528,7 @@ class WorldModelService:
                 title=title,
                 doc_head=doc_head,
                 known_names=known_names,
-                chunk_text=chunk.content,
+                chunk_text=chunk,
                 model=self._model,
             )
             try:
@@ -1520,9 +1554,7 @@ class WorldModelService:
             raw_items, parse_drops = parse_reply(response.content)
             for drop in parse_drops:
                 note_drop(index, drop.reason, drop.item)
-            accepted, verify_drops = verify(
-                chunk.content, doc_head, raw_items, known_names=known_names
-            )
+            accepted, verify_drops = verify(chunk, doc_head, raw_items, known_names=known_names)
             for drop in verify_drops:
                 note_drop(index, drop.reason, drop.item)
 
