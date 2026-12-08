@@ -73,14 +73,30 @@ class PMDispatchConfig(BaseModel):
     fails closed on anything invalid (ADR-0007). ``enabled`` alone is not
     enough to start a run: the board's routes must give the issue one connected
     repository (``/integration/routes``, #374), and the webhook sender must be
-    listed in ``allowed_senders``.
+    listed in ``allowed_senders``. On GitHub Issues the sender must also hold at
+    least ``min_sender_permission`` on that repository, as GitHub reports it at
+    dispatch time, and an empty ``allowed_senders`` lets that permission alone
+    decide (#391). For other trackers an empty list allows nobody.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
     label: str = Field(default="forge:run", min_length=1, max_length=100)
-    allowed_senders: list[str] = Field(default_factory=list)
+    allowed_senders: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Who may start a run with the label. On GitHub Issues an empty list lets "
+            "min_sender_permission alone decide; on other trackers it allows nobody."
+        ),
+    )
+    min_sender_permission: Literal["write", "maintain", "admin"] = Field(
+        default="write",
+        description=(
+            "GitHub Issues: the least the label's sender must hold on the run's "
+            "repository, as GitHub reports it when the label is added."
+        ),
+    )
     max_active_runs: int = Field(default=2, ge=1, le=10)
     #: An issue labelled ``<prefix><n>`` waits in the dispatch queue at priority
     #: ``n`` (lower first); an issue without one waits behind every prioritised one.
@@ -101,10 +117,13 @@ class PMDispatchConfig(BaseModel):
             )
         return data
 
-    def sender_allowed(self, sender_login: str | None) -> bool:
-        """Case-insensitive allow-list check; an empty list allows nobody."""
+    def sender_allowed(self, sender_login: str | None, *, empty_allows: bool = False) -> bool:
+        """Case-insensitive allow-list check; an empty list allows nobody unless
+        ``empty_allows`` (GitHub Issues, where repository permission decides)."""
         if not sender_login:
             return False
+        if not self.allowed_senders:
+            return empty_allows
         return sender_login.lower() in {s.lower() for s in self.allowed_senders}
 
 

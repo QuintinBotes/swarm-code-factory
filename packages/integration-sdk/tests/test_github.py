@@ -404,8 +404,16 @@ def test_list_comments_for_review_reads_one_reviews_inline_comments() -> None:
 @pytest.mark.parametrize(
     ("status", "body", "expected"),
     [
-        (200, {"permission": "write", "role_name": "maintain"}, "write"),
+        (200, {"permission": "write", "role_name": "maintain"}, "maintain"),
+        (200, {"permission": "read", "role_name": "triage"}, "triage"),
+        (200, {"permission": "admin", "role_name": "admin"}, "admin"),
+        (200, {"permission": "write", "role_name": "write"}, "write"),
         (200, {"permission": "read"}, "read"),
+        # A custom role reads as the base role GitHub reports for it.
+        (200, {"permission": "write", "role_name": "release-manager"}, "write"),
+        (200, {"permission": "none", "role_name": "none"}, "none"),
+        (200, {"permission": "superuser"}, "none"),
+        (200, {}, "none"),
         (404, {"message": "Not Found"}, "none"),
     ],
 )
