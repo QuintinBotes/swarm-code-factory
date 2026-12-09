@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from scf_agent.sandbox import SandboxError, WorktreeSandbox, _git
+from scf_agent.sandbox import SandboxError, WorktreeSandbox, _git, stage_all
 from scf_contracts import RepoChangeSet, RepoTarget
 
 __all__ = ["MultiRepoWorkspace", "WorktreeHandle"]
@@ -36,17 +36,22 @@ class WorktreeHandle:
     head_commit_sha: str | None = None
     _sandbox: WorktreeSandbox | None = field(default=None, repr=False)
 
+    @property
+    def git_dir(self) -> Path | None:
+        """The worktree's repository, recorded when it was made."""
+        return self._sandbox.git_dir if self._sandbox is not None else None
 
-def _rev_parse(path: Path, ref: str = "HEAD") -> str:
-    return _git(path, "rev-parse", ref).stdout.strip()
+
+def _rev_parse(path: Path, ref: str = "HEAD", git_dir: Path | None = None) -> str:
+    return _git(path, "rev-parse", ref, git_dir=git_dir).stdout.strip()
 
 
-def _changed_files(worktree: Path, base_sha: str) -> list[str]:
+def _changed_files(worktree: Path, base_sha: str, git_dir: Path | None = None) -> list[str]:
     """Union of committed (base..HEAD) and working-tree (porcelain) changes."""
     files: set[str] = set()
-    committed = _git(worktree, "diff", "--name-only", f"{base_sha}..HEAD").stdout
+    committed = _git(worktree, "diff", "--name-only", f"{base_sha}..HEAD", git_dir=git_dir).stdout
     files.update(line for line in committed.splitlines() if line.strip())
-    porcelain = _git(worktree, "status", "--porcelain").stdout
+    porcelain = _git(worktree, "status", "--porcelain", git_dir=git_dir).stdout
     for line in porcelain.splitlines():
         name = line[3:].strip() if len(line) > 3 else ""
         if " -> " in name:  # rename: keep the destination path
@@ -56,9 +61,9 @@ def _changed_files(worktree: Path, base_sha: str) -> list[str]:
     return sorted(files)
 
 
-def _diff_stat(worktree: Path, base_sha: str) -> dict[str, int]:
+def _diff_stat(worktree: Path, base_sha: str, git_dir: Path | None = None) -> dict[str, int]:
     insertions = deletions = 0
-    numstat = _git(worktree, "diff", "--numstat", f"{base_sha}..HEAD").stdout
+    numstat = _git(worktree, "diff", "--numstat", f"{base_sha}..HEAD", git_dir=git_dir).stdout
     for line in numstat.splitlines():
         parts = line.split("\t")
         if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
@@ -110,7 +115,7 @@ class MultiRepoWorkspace:
                 worktree_path=path,
                 branch_name=branch_name,
                 base_branch=target.base_branch,
-                base_commit_sha=_rev_parse(path),
+                base_commit_sha=_rev_parse(path, git_dir=sandbox.git_dir),
                 _sandbox=sandbox,
             )
             self._handles[target.repo] = handle
@@ -130,12 +135,13 @@ class MultiRepoWorkspace:
         """
         heads: dict[str, str] = {}
         for repo_id, handle in self._handles.items():
-            path = handle.worktree_path
-            _git(path, "add", "-A")
-            status = _git(path, "status", "--porcelain").stdout.strip()
+            path, git_dir = handle.worktree_path, handle.git_dir
+            assert git_dir is not None  # every handle is made by create_all
+            stage_all(path, git_dir)
+            status = _git(path, "status", "--porcelain", git_dir=git_dir).stdout.strip()
             if status:
-                _git(path, "commit", "-m", message)
-            head = _rev_parse(path)
+                _git(path, "commit", "-m", message, git_dir=git_dir)
+            head = _rev_parse(path, git_dir=git_dir)
             handle.head_commit_sha = head
             heads[repo_id] = head
         return heads
@@ -144,8 +150,8 @@ class MultiRepoWorkspace:
         """One :class:`RepoChangeSet` per repo (``has_changes`` computed)."""
         result: list[RepoChangeSet] = []
         for handle in self._handles.values():
-            files = _changed_files(handle.worktree_path, handle.base_commit_sha)
-            stat = _diff_stat(handle.worktree_path, handle.base_commit_sha)
+            files = _changed_files(handle.worktree_path, handle.base_commit_sha, handle.git_dir)
+            stat = _diff_stat(handle.worktree_path, handle.base_commit_sha, handle.git_dir)
             result.append(
                 RepoChangeSet(
                     repo=handle.repo_id,

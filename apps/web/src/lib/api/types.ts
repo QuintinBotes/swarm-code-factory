@@ -191,7 +191,7 @@ export interface KnowledgeSourceSummary {
   kind: string;
   uri: string;
   tracker: string | null;
-  /** `POST /knowledge/sync` can sync it from its id alone (a GitHub tracker). */
+  /** `POST /knowledge/sync` can sync it from its id alone (a GitHub tracker or a local checkout). */
   syncable: boolean;
   sync_mode: string;
   last_synced_at: string | null;

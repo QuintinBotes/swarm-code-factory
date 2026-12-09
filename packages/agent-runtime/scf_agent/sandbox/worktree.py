@@ -30,8 +30,11 @@ __all__ = [
     "AGENTS_MD_MAX_BYTES",
     "SandboxError",
     "WorktreeSandbox",
+    "checkout_git",
     "discover_agents_md",
     "load_agents_md",
+    "stage_all",
+    "worktree_git_dir",
 ]
 
 #: Candidate AGENTS.md filenames, in priority order.
@@ -163,10 +166,67 @@ def load_agents_md(
     return "\n\n".join([*kept, note])
 
 
-def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+#: Set on every git call on a run checkout: no hooks, no file-system monitor, and no
+#: ``git status`` run inside a nested repository. ``-c`` settings reach nested git calls.
+_CHECKOUT_CONFIG = (
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.fsmonitor=false",
+    "-c", "diff.ignoreSubmodules=all",
+)  # fmt: skip
+
+
+def checkout_git(worktree: Path, git_dir: Path) -> list[str]:
+    """The ``git`` argv for a call on the checkout ``worktree`` of the repository ``git_dir``.
+
+    A sandbox can write the checkout, its ``.git`` file included, so the repository is
+    named here and never found from the checkout.
+    """
+    return [
+        "git",
+        "-C",
+        str(worktree),
+        f"--git-dir={git_dir}",
+        f"--work-tree={worktree}",
+        *_CHECKOUT_CONFIG,
+    ]
+
+
+def worktree_git_dir(repo: Path, worktree: Path) -> Path:
+    """The directory ``repo`` keeps for its linked ``worktree``, read from ``repo``'s side."""
+    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout
+    target = worktree.resolve()
+    for admin in (Path(common.strip()) / "worktrees").glob("*"):
+        gitfile = admin / "gitdir"
+        if gitfile.is_file() and Path(gitfile.read_text().strip()).parent.resolve() == target:
+            return admin
+    raise SandboxError(f"{worktree} is not a worktree of {repo}")
+
+
+def stage_all(worktree: Path, git_dir: Path) -> None:
+    """``git add -A`` on the checkout, leaving submodules as they are.
+
+    git checks a changed submodule by running git inside it, in a repository the
+    checkout holds, so those paths are left out.
+    """
+    git = checkout_git(worktree, git_dir)
+    index = subprocess.run([*git, "ls-files", "-s", "-z"], check=True, capture_output=True)  # nosec B603  # git with an argv list; no shell
+    gitlinks = [
+        entry.split(b"\t", 1)[1].decode()
+        for entry in index.stdout.split(b"\0")
+        if entry.startswith(b"160000 ")
+    ]
+    excluded = [f":(exclude,literal){path}" for path in gitlinks]
+    subprocess.run([*git, "add", "-A", "--", ".", *excluded], check=True, capture_output=True)  # nosec B603  # git with an argv list; no shell
+
+
+def _git(
+    repo_root: Path, *args: str, git_dir: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """``git`` in ``repo_root``; ``git_dir`` names its repository when it is a run checkout."""
+    argv = checkout_git(repo_root, git_dir) if git_dir else ["git", "-C", str(repo_root)]
     try:
         return subprocess.run(
-            ["git", "-C", str(repo_root), *args],
+            [*argv, *args],
             check=True,
             capture_output=True,
             text=True,
@@ -204,6 +264,8 @@ class WorktreeSandbox:
         self.branch_prefix = branch_prefix
         self._holder: Path | None = None
         self.worktree_path: Path | None = None
+        #: The checkout's repository, recorded when it is made: every later git call names it.
+        self.git_dir: Path | None = None
         self.branch: str | None = None
 
     def create(self, branch: str | None = None, *, reset: bool = False) -> Path:
@@ -227,6 +289,7 @@ class WorktreeSandbox:
                 str(target),
                 self.base_branch,
             )
+            self.git_dir = worktree_git_dir(self.repo_root, target)
         except SandboxError:
             self.cleanup()  # no empty holder left behind (#533)
             raise
@@ -237,8 +300,13 @@ class WorktreeSandbox:
         """Repo-relative paths this run changed vs base (tracked diff + untracked)."""
         tree = self.worktree_path
         assert tree is not None  # guarded by callers
-        tracked = _git(tree, "diff", "--name-only", self.base_branch).stdout.splitlines()
-        untracked = _git(tree, "ls-files", "--others", "--exclude-standard").stdout.splitlines()
+        git_dir = self.git_dir
+        tracked = _git(
+            tree, "diff", "--name-only", self.base_branch, git_dir=git_dir
+        ).stdout.splitlines()
+        untracked = _git(
+            tree, "ls-files", "--others", "--exclude-standard", git_dir=git_dir
+        ).stdout.splitlines()
         seen = dict.fromkeys(p for p in (*tracked, *untracked) if p.strip())
         return list(seen)
 
