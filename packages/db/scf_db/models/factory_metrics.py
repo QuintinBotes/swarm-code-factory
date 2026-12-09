@@ -93,9 +93,8 @@ class ChangeVerdict(WorkspaceScopedModel):
 
     __tablename__ = "change_verdict"
 
-    #: Plain UUID, no FK: a metadata-built baseline would otherwise tie this table to
-    #: ``change_outcome`` before 0054 creates it. Only a landed change has a verdict, and
-    #: only a closed one is ever deleted.
+    #: Its foreign key (CASCADE) is Postgres-only, in migration 0078: a model-level key
+    #: would tie the metadata-built baseline's table to ``change_outcome`` before 0054.
     change_outcome_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), nullable=False, unique=True
     )

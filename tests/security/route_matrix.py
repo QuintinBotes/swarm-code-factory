@@ -294,6 +294,7 @@ DECLARED: dict[str, Permission] = {
             "DELETE /tasks/{task_id}/held-out-scenarios/{scenario_id}",
             "POST /incidents",
             "POST /incidents/{incident_id}/events",
+            "PUT /incidents/{incident_id}/deployment",
             "POST /incidents/{incident_id}/remediation",
             "POST /incidents/{incident_id}/postmortem/publish",
             "POST /integrations/alerts/manual",

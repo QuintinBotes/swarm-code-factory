@@ -27,6 +27,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission
 from scf_api.auth.service import AuthService, AuthServiceDep
@@ -37,13 +38,17 @@ from scf_api.routers.incidents import (
     IncidentServiceRegistry,
     _view,
     get_incident_registry,
+    infer_deployment,
+    require_own_deployment,
     require_own_project,
+    store_deployment_link,
 )
 from scf_api.schemas.incidents import (
     AlertAccepted,
     IncidentView,
     ManualAlertRequest,
 )
+from scf_api.services.incident_service import IncidentRecord, IncidentService
 from scf_board.incidents.alert import derive_dedup_key
 from scf_contracts.enums import APIKeyKind
 from scf_contracts.incident import AlertProvider, IncidentAlert
@@ -78,6 +83,40 @@ def _provider(provider: str) -> AlertProvider:
             detail=f"provider {provider!r} has no webhook adapter",
         )
     return alert_provider
+
+
+def _alert_deployment(
+    session: Session,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    deployment_id: uuid.UUID | None,
+    service: str | None,
+    environment: str | None,
+) -> tuple[uuid.UUID | None, bool]:
+    """The deployment an alert names, else the one its service and environment infer (#483).
+
+    Returns it and whether it was inferred; another workspace's deployment is refused.
+    """
+    if deployment_id is not None:
+        require_own_deployment(session, deployment_id, workspace_id)
+        return deployment_id, False
+    found = infer_deployment(session, workspace_id, project_id, service, environment)
+    return found, found is not None
+
+
+def _link_new_incident(
+    session: Session,
+    service: IncidentService,
+    workspace_id: uuid.UUID,
+    record: IncidentRecord,
+    created: bool,
+    link: tuple[uuid.UUID | None, bool],
+) -> None:
+    """Link an incident the alert created; a duplicate alert leaves the open one as it is."""
+    deployment_id, inferred = link
+    if created and deployment_id is not None:
+        service.link_deployment(record.id, deployment_id, inferred=inferred)
+        store_deployment_link(session, workspace_id, record)
 
 
 def _vault_name(provider: AlertProvider) -> str:
@@ -185,7 +224,11 @@ def ingest_manual_alert(
     session: DbSession,
 ) -> IncidentView:
     """Declare an incident from a manual alert (authenticated, member+)."""
-    require_own_project(session, body.project_id, principal.workspace_id)
+    ws = principal.workspace_id
+    require_own_project(session, body.project_id, ws)
+    link = _alert_deployment(
+        session, ws, body.project_id, body.deployment_id, body.service, body.environment
+    )
     alert = IncidentAlert(
         provider=AlertProvider.MANUAL,
         dedup_key=body.dedup_key or "",
@@ -196,9 +239,10 @@ def ingest_manual_alert(
     )
     alert = alert.model_copy(update={"dedup_key": derive_dedup_key(alert)})
     service = registry.for_workspace(principal.workspace_id)
-    record, _status = service.ingest_alert(
+    record, ingest_status = service.ingest_alert(
         alert=alert, project_id=body.project_id, actor=f"user:{principal.user_id}"
     )
+    _link_new_incident(session, service, ws, record, ingest_status == "created_incident", link)
     return _view(service, record)
 
 
@@ -212,8 +256,16 @@ async def ingest_alert(
     auth: AuthServiceDep,
     workspace_id: Annotated[uuid.UUID, Query()],
     project_id: Annotated[uuid.UUID, Query()],
+    session: DbSession,
+    deployment_id: Annotated[uuid.UUID | None, Query()] = None,
+    environment: Annotated[str | None, Query(max_length=128)] = None,
 ) -> AlertAccepted:
-    """Ingest a provider alert webhook, verified with the named workspace's own secret."""
+    """Ingest a provider alert webhook, verified with the named workspace's own secret.
+
+    ``deployment_id`` links the incident it creates to that deployment; without it,
+    ``environment`` and the alert's service link the environment's latest succeeded
+    deployment of the service (#483).
+    """
     alert_provider = _provider(provider)
     secrets = _workspace_secrets(auth, workspace_id, alert_provider)
     fallback = getattr(settings, _SECRET_ATTR[alert_provider], None)
@@ -230,6 +282,10 @@ async def ingest_alert(
         )
 
     alert = adapter.normalize(body=body, headers=headers)
+    # Before the delivery is recorded, so a refused one can be sent again.
+    link = _alert_deployment(
+        session, workspace_id, project_id, deployment_id, alert.service, environment
+    )
     service = registry.for_workspace(workspace_id)
 
     # Idempotency: a duplicate delivery is skipped without re-processing.
@@ -239,6 +295,8 @@ async def ingest_alert(
     # The raw payload is not persisted beyond a redacted hash.
     _payload_hash = hashlib.sha256(body).hexdigest()
     record, ingest_status = service.ingest_alert(alert=alert, project_id=project_id, actor="system")
+    created = ingest_status == "created_incident"
+    _link_new_incident(session, service, workspace_id, record, created, link)
     response.status_code = status.HTTP_202_ACCEPTED
     return AlertAccepted(status=ingest_status, incident_id=record.id, incident_key=record.key)
 

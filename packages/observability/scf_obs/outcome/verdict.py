@@ -192,7 +192,7 @@ class SqlOutcomeStore:
         return changed
 
     def sweep_workspace(self, workspace_id: UUID, *, now: datetime) -> int:
-        from sqlalchemy import or_, select
+        from sqlalchemy import String, and_, cast, or_, select
 
         from scf_db.models import ChangeOutcome, ChangeVerdict
         from scf_db.models.factory_metrics import CHANGE_LANDED
@@ -207,7 +207,16 @@ class SqlOutcomeStore:
                     .where(
                         ChangeOutcome.workspace_id == workspace_id,
                         ChangeOutcome.outcome == CHANGE_LANDED,
-                        or_(ChangeVerdict.id.is_(None), ChangeVerdict.verdict.in_(_OPEN)),
+                        or_(
+                            ChangeVerdict.id.is_(None),
+                            ChangeVerdict.verdict.in_(_OPEN),
+                            # An incident can be unlinked, so a verdict it failed is
+                            # decided again (#483); only a signal name is quoted "incident".
+                            and_(
+                                ChangeVerdict.verdict == "failed",
+                                cast(ChangeVerdict.evidence, String).contains('"incident"'),
+                            ),
+                        ),
                     )
                 ).tuples()
             )
@@ -252,9 +261,9 @@ class SqlOutcomeStore:
             rolled_back[parent] = at  # the earliest wins: rows come latest first
         incidents: dict[UUID | None, list[tuple[UUID, datetime]]] = {}
         for deployment_id, incident_id, detected, created in session.execute(
-            select(
-                Incident.deployment_id, Incident.id, Incident.detected_at, Incident.created_at
-            ).where(Incident.workspace_id == workspace_id, Incident.deployment_id.in_(ids))
+            select(Incident.deployment_id, Incident.id, Incident.detected_at, Incident.created_at)
+            .where(Incident.workspace_id == workspace_id, Incident.deployment_id.in_(ids))
+            .order_by(Incident.id)  # the evidence compares equal from one sweep to the next
         ):
             incidents.setdefault(deployment_id, []).append((incident_id, detected or created))
         checks: dict[UUID, dict[str, Any]] = dict(
@@ -341,7 +350,7 @@ def _record(
     decided: Verdict,
     now: datetime,
 ) -> bool:
-    """Write ``decided`` as ``change``'s verdict; ``False`` when it is unchanged."""
+    """Write ``decided`` as ``change``'s verdict; ``False`` when it and its evidence stand."""
     from scf_db.models import ChangeVerdict
 
     evidence = [e.model_dump(mode="json") for e in decided.evidence]
@@ -357,7 +366,7 @@ def _record(
             )
         )
         return True
-    if current.verdict == decided.verdict:
+    if current.verdict == decided.verdict and current.evidence == evidence:
         return False
     past = {
         "verdict": current.verdict,
