@@ -24,9 +24,11 @@ yaml = pytest.importorskip("yaml")
 
 DEPLOY = Path(__file__).resolve().parent.parent
 RULES_DIR = DEPLOY / "observability" / "prometheus" / "rules"
-RULES_FILE = RULES_DIR / "forge.rules.yml"
-ALERTS_FILE = RULES_DIR / "forge.alerts.yml"
+RULES_FILE = RULES_DIR / "scf.rules.yml"
+ALERTS_FILE = RULES_DIR / "scf.alerts.yml"
+LEGACY_FILE = RULES_DIR / "legacy-names.rules.yml"
 ALERTMANAGER_FILE = DEPLOY / "observability" / "alertmanager" / "alertmanager.yml"
+PROMETHEUS_FILE = DEPLOY / "observability" / "prometheus" / "prometheus.yml"
 
 #: PromQL aggregation operators + keywords that are not metric selectors.
 _PROMQL_KEYWORDS = frozenset(
@@ -142,6 +144,31 @@ def test_every_expr_references_known_metrics() -> None:
     assert not unknown, "expressions reference unknown metrics/series:\n" + "\n".join(unknown)
 
 
+def _legacy_records() -> dict[str, str]:
+    return {
+        rule["record"]: rule["expr"]
+        for group in _load(LEGACY_FILE)["groups"]
+        for rule in group["rules"]
+    }
+
+
+def test_every_series_is_also_recorded_under_its_name_before_the_rename() -> None:
+    """Outside dashboards and alerts on the names before the rename keep working until 0.2.0."""
+    expected: dict[str, str] = {}
+    for name, instrument in INSTRUMENT_CATALOG.items():
+        assert name.startswith("scf_"), name
+        series = [f"{name}{s}" for s in _SUFFIXES] if instrument.kind == "histogram" else [name]
+        expected |= {f"forge_{s.removeprefix('scf_')}": s for s in series}
+    for record in _defined_record_names():
+        expected[f"forge:{record.removeprefix('scf:')}"] = record
+    assert _legacy_records() == expected
+
+
+def test_prometheus_loads_every_rule_file() -> None:
+    loaded = {Path(p).name for p in _load(PROMETHEUS_FILE)["rule_files"]}
+    assert loaded == {p.name for p in RULES_DIR.glob("*.yml")}
+
+
 def test_every_alert_has_runbook_and_severity() -> None:
     doc = _load(ALERTS_FILE)
     for group in doc["groups"]:
@@ -161,7 +188,7 @@ def test_expected_alerts_present() -> None:
         for rule in group.get("rules", [])
         if "alert" in rule
     }
-    for expected in ("ForgeOtlpExporterDown", "ForgeCostEmitFailures", "ForgeAgentFailureRateHigh"):
+    for expected in ("ScfOtlpExporterDown", "ScfCostEmitFailures", "ScfAgentFailureRateHigh"):
         assert expected in names, f"missing expected alert {expected}"
 
 
@@ -181,7 +208,7 @@ def test_alertmanager_config_valid() -> None:
 def test_promtool_check_rules() -> None:
     if shutil.which("promtool") is None:
         pytest.skip("promtool not on PATH")
-    for path in (RULES_FILE, ALERTS_FILE):
+    for path in (RULES_FILE, ALERTS_FILE, LEGACY_FILE):
         proc = subprocess.run(
             ["promtool", "check", "rules", str(path)], capture_output=True, text=True
         )

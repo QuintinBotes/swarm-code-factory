@@ -1,8 +1,8 @@
 {
-  "uid": "forge-cost",
+  "uid": "scf-cost",
   "title": "SCF \u2014 Cost",
   "tags": [
-    "forge",
+    "scf",
     "cost"
   ],
   "schemaVersion": 39,
@@ -28,7 +28,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -40,9 +40,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "sum by (provider) (forge:model_cost_usd:rate5m)",
+          "expr": "sum by (provider) (scf:model_cost_usd:rate5m)",
           "legendFormat": "{{provider}}",
           "refId": "A",
           "range": true
@@ -62,7 +62,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -74,9 +74,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "sum by (phase) (forge:model_cost_usd:rate5m)",
+          "expr": "sum by (phase) (scf:model_cost_usd:rate5m)",
           "legendFormat": "{{phase}}",
           "refId": "A",
           "range": true
@@ -96,7 +96,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -108,9 +108,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "sum by (token_kind) (forge:model_tokens:rate5m)",
+          "expr": "sum by (token_kind) (scf:model_tokens:rate5m)",
           "legendFormat": "{{token_kind}}",
           "refId": "A",
           "range": true
@@ -130,7 +130,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -142,9 +142,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "forge:cost_emit_failures:rate5m",
+          "expr": "scf:cost_emit_failures:rate5m",
           "legendFormat": "{{service}} / {{reason}}",
           "refId": "A",
           "range": true
@@ -164,7 +164,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -176,9 +176,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "forge:unpriced_model:rate1h",
+          "expr": "scf:unpriced_model:rate1h",
           "legendFormat": "{{provider}} / {{model}}",
           "refId": "A",
           "range": true
@@ -198,7 +198,7 @@
       "type": "logs",
       "datasource": {
         "type": "loki",
-        "uid": "forge-loki"
+        "uid": "scf-loki"
       },
       "gridPos": {
         "h": 8,
@@ -210,9 +210,9 @@
         {
           "datasource": {
             "type": "loki",
-            "uid": "forge-loki"
+            "uid": "scf-loki"
           },
-          "expr": "{service=\"forge-worker\"} |= \"cost\"",
+          "expr": "{service=\"scf-worker\"} |= \"cost\"",
           "refId": "A",
           "queryType": "range"
         }

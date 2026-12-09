@@ -9,7 +9,7 @@ FastAPI instrumentor when installed) so an ``api``-initiated trace stitches
 through a gateway tool call into one end-to-end trace.
 
 ``record_tool_call`` is the single MCP metric emission point: it stamps
-``forge_mcp_calls_total{connection,status}`` + ``forge_mcp_call_latency_seconds``
+``scf_mcp_calls_total{connection,status}`` + ``scf_mcp_call_latency_seconds``
 through the bounded-cardinality facade. The ``connection`` label is the
 connection *name* (guarded), never a payload; emission never raises.
 """
@@ -25,7 +25,7 @@ from scf_obs.telemetry import Telemetry, setup_telemetry
 
 __all__ = ["extract_trace_context", "record_tool_call", "setup_gateway_telemetry"]
 
-_SERVICE = "forge-mcp-gateway"
+_SERVICE = "scf-mcp-gateway"
 
 
 def setup_gateway_telemetry(settings: ObsSettings | None = None) -> Telemetry:

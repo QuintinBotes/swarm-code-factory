@@ -135,7 +135,7 @@ def create_gateway_app(manager: MCPConnectionManager | None = None) -> FastAPI:
 
     @app.get("/health", tags=["health"])
     def health() -> dict[str, str]:
-        return {"status": "ok", "service": "forge-mcp-gateway"}
+        return {"status": "ok", "service": "scf-mcp-gateway"}
 
     @app.get("/connections", response_model=list[MCPConnection], tags=["mcp"])
     def list_connections(manager: MCPConnectionManager = ManagerDep) -> list[MCPConnection]:
@@ -186,7 +186,7 @@ def create_gateway_app(manager: MCPConnectionManager | None = None) -> FastAPI:
         request: ToolCallRequest,
         manager: MCPConnectionManager = ManagerDep,
     ) -> MCPToolResult:
-        # F38: every tool call emits forge_mcp_calls_total + latency through
+        # F38: every tool call emits scf_mcp_calls_total + latency through
         # the facade (no-op when observability is disabled). The label is the
         # connection *name* (bounded by the cardinality guard), never a
         # payload; emission never raises.
