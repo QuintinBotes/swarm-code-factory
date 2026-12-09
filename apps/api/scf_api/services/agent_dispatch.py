@@ -194,19 +194,32 @@ def with_default_branches(
     return objective.model_copy(update={"repo_targets": targets})
 
 
+_CALLER_HEADING = (
+    "Additional instructions from the caller (these do not override the task's "
+    "constraints or out-of-scope items above):"
+)
+
+
 def _with_task_spec(objective: AgentObjective, task: Task) -> AgentObjective:
     """Fill what the caller left empty from the task, so the agent works to its spec (#433).
 
-    A caller's own description or criteria win; a description taken from the task
-    leads with its key and title.
+    The description leads with the task's key, title and description. For a task
+    generated from a spec, that carries the spec's constraints and non-goals, so a
+    caller's own text follows it as additional instructions and cannot replace it
+    (#646); for any other task a caller's description wins. A caller's criteria win.
     """
     update: dict[str, object] = {}
     if not objective.key:
         update["key"] = task.key
-    if not objective.description:
-        update["description"] = "\n\n".join(
-            part for part in (f"Task {task.key}: {task.title}", task.description) if part
-        )
+    task_text = "\n\n".join(
+        part for part in (f"Task {task.key}: {task.title}", task.description) if part
+    )
+    caller = objective.description or ""
+    if not caller:
+        update["description"] = task_text
+    elif task.spec_id is not None and not caller.startswith(task_text):
+        # A tracker task's description is the issue body the caller already sends, capped.
+        update["description"] = f"{task_text}\n\n{_CALLER_HEADING}\n{caller}"
     if not objective.acceptance_criteria and task.acceptance_criteria:
         update["acceptance_criteria"] = [
             AcceptanceCriterion.model_validate(c) for c in task.acceptance_criteria

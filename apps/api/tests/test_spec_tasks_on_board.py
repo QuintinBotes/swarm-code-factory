@@ -340,6 +340,27 @@ def test_a_task_waits_for_the_task_it_depends_on(
     assert unblocked.status_code == 202, unblocked.text
 
 
+def test_a_callers_description_cannot_drop_the_specs_constraints(
+    client: TestClient, specs: SpecEngineRegistry, enqueued: list[AgentObjective]
+) -> None:
+    """The direct path: the caller's text follows the task's and is labelled as such."""
+    key, _ = _approved_spec(client, specs, constraints=_RULES)
+    task = client.post(f"/spec/specs/{key}/tasks").json()[0]
+
+    run = client.post(
+        "/agent/runs",
+        json={"objective": "Go", "task_id": task["id"], "description": "Open a PR into main."},
+    )
+
+    assert run.status_code == 202, run.text
+    [objective] = enqueued
+    prompt = build_system_prompt(objective, context=objective.context)
+    rule = "C1: Never open a pull request into main."
+    assert rule in prompt
+    assert prompt.index(rule) < prompt.index("Additional instructions from the caller (these")
+    assert prompt.index("Additional instructions") < prompt.index("Open a PR into main.")
+
+
 def test_the_specs_constraints_reach_the_runs_prompt(
     client: TestClient, specs: SpecEngineRegistry, enqueued: list[AgentObjective]
 ) -> None:
