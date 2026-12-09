@@ -86,15 +86,26 @@ individual screens mark in-progress areas inline.
   chart, per-image SBOMs, backup/restore runbooks, a STRIDE threat model, and a
   wired enforcement-matrix regression suite enforced in CI.
 
-## Quickstart (self-host, one command)
+## Quickstart (self-host)
 
-Requires Docker Engine 24+ and the Docker Compose v2 plugin, plus `make`.
+First time? Follow [`docs/self-hosting/quickstart.md`](./docs/self-hosting/quickstart.md).
+It is one numbered sequence from a clone to a signed-in board on one machine:
+it runs the production stack (`deploy/docker-compose.yml`) behind the Caddy edge
+at `https://localhost`, checks every service with one command
+(`python3 deploy/scripts/verify_stack.py`), and signs you in with a single-use
+link printed on the server, never a pasted API key. It needs Docker Engine 26.1+
+with the Compose v2 plugin.
+
+### Development stack
+
+To work on the code, run the development stack instead. It needs Docker Engine
+24+ and the Docker Compose v2 plugin, plus `make`.
 
 ```bash
 git clone https://github.com/QuintinBotes/swarm-code-factory.git
 cd swarm-code-factory
 cp .env.example .env     # then set FORGE_SECRET_KEY, POSTGRES_PASSWORD, DOMAIN, ...
-make dev                 # build + start the full stack, migrate, seed, wait healthy
+make dev                 # build + start the dev stack, migrate, seed, wait healthy
 ```
 
 `make dev` brings up Postgres (pgvector), Redis, MinIO, the API, worker, MCP
@@ -121,16 +132,9 @@ docker compose -f deploy/docker-compose.dev.yml exec \
 `make dev` also prints a development admin API key, for `curl` and scripts only.
 See [signing in](docs/self-hosting/security.md#signing-in-to-the-web-app).
 
-For a **production** deployment (hardened, digest-pinned images) use the
-production compose file directly:
-
-```bash
-docker compose -f deploy/docker-compose.yml up -d --remove-orphans
-```
-
-See [`docs/self-hosting/quickstart.md`](./docs/self-hosting/quickstart.md) for
-the full walkthrough, and [`deploy/`](./deploy) for the Compose files, Caddy
-config, and Helm chart.
+For a production deployment use the production stack from the
+[quickstart](./docs/self-hosting/quickstart.md), not the development stack. See
+[`deploy/`](./deploy) for the Compose files, Caddy config, and Helm chart.
 
 ## Tech stack
 
