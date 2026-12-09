@@ -89,6 +89,8 @@ class SandboxSettings(BaseModel):
     tmpfs_mb: int = 1024
     network: SandboxNetwork = SandboxNetwork.NONE
     egress_network: str = "forge_sandbox_egress"
+    #: The allow-listing forward proxy on ``egress_network`` (compose: ``sandbox-proxy``).
+    egress_proxy: str = "http://sandbox-proxy:3128"
     egress_allowlist: tuple[str, ...] = DEFAULT_EGRESS_ALLOWLIST
     exec_timeout_seconds: int = 1800
     output_cap_bytes: int = 262144
@@ -153,6 +155,7 @@ class SandboxSettings(BaseModel):
             tmpfs_mb=int(e.get("FORGE_SANDBOX_TMPFS_MB", defaults.tmpfs_mb)),
             network=SandboxNetwork(e.get("FORGE_SANDBOX_NETWORK", defaults.network.value)),
             egress_network=e.get("FORGE_SANDBOX_EGRESS_NETWORK", defaults.egress_network),
+            egress_proxy=e.get("FORGE_SANDBOX_EGRESS_PROXY", defaults.egress_proxy),
             egress_allowlist=tuple(
                 _split_csv(e.get("FORGE_SANDBOX_EGRESS_ALLOWLIST")) or DEFAULT_EGRESS_ALLOWLIST
             ),

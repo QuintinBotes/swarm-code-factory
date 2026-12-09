@@ -465,7 +465,11 @@ ran in as `agent_run.sandbox_kind`.
 - **No network by default.** `FORGE_SANDBOX_NETWORK=none`. `egress` mode routes
   the container's only path out through an allow-listing forward proxy
   (`sandbox-proxy`) on the `internal` `sandbox_egress` network, with a domain
-  allowlist (`FORGE_SANDBOX_EGRESS_ALLOWLIST`).
+  allowlist (`FORGE_SANDBOX_EGRESS_ALLOWLIST`). The container joins that network
+  alone, never Docker's default `bridge`, and gets `HTTP_PROXY` and `HTTPS_PROXY`
+  (and their lowercase forms) set to `FORGE_SANDBOX_EGRESS_PROXY`
+  (`http://sandbox-proxy:3128`), with `NO_PROXY=localhost,127.0.0.1`. A sandbox
+  spec's own environment cannot override them.
 - **Curated image allowlist.** The sandbox image must be on
   `FORGE_SANDBOX_ALLOWED_IMAGES`; a repo policy cannot point the sandbox at an
   arbitrary image.

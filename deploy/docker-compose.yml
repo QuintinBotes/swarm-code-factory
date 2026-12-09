@@ -384,7 +384,7 @@ services:
       FORGE_SANDBOX_IMAGE_GO: ${FORGE_SANDBOX_IMAGE_GO:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-go:${FORGE_VERSION:-0.1.0}}
       FORGE_SANDBOX_ALLOWED_IMAGES: ${FORGE_SANDBOX_ALLOWED_IMAGES:-}
       FORGE_SANDBOX_NETWORK: ${FORGE_SANDBOX_NETWORK:-none}
-      FORGE_SANDBOX_EGRESS_NETWORK: forge_sandbox_egress
+      FORGE_SANDBOX_EGRESS_NETWORK: ${FORGE_SANDBOX_EGRESS_NETWORK:-forge_sandbox_egress}
       FORGE_SANDBOX_EGRESS_ALLOWLIST: ${FORGE_SANDBOX_EGRESS_ALLOWLIST:-pypi.org,files.pythonhosted.org,registry.npmjs.org}
       FORGE_SANDBOX_REAP_INTERVAL_SECONDS: ${FORGE_SANDBOX_REAP_INTERVAL_SECONDS:-300}
       FORGE_SANDBOX_MAX_TTL_SECONDS: ${FORGE_SANDBOX_MAX_TTL_SECONDS:-21600}
@@ -1117,8 +1117,10 @@ networks:
   sandbox_ctl:
     driver: bridge
     internal: true
-  # Sandbox containers <-> sandbox-proxy only; the proxy bridges out.
+  # Sandbox containers <-> sandbox-proxy only; the proxy bridges out. Named
+  # explicitly: the worker passes this name to the daemon, which knows no project prefix.
   sandbox_egress:
+    name: ${FORGE_SANDBOX_EGRESS_NETWORK:-forge_sandbox_egress}
     driver: bridge
     internal: true
   # HARD-10 observability stack — no route to the internet; the collector and
