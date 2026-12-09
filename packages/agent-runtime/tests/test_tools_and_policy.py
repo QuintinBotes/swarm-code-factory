@@ -87,7 +87,7 @@ def test_default_tool_registry_without_root_is_empty() -> None:
 
 def test_default_tool_registry_read_write_list(tmp_path: Path) -> None:
     registry = default_tool_registry(tmp_path)
-    assert set(registry.names()) == {"read_file", "write_file", "list_dir"}
+    assert set(registry.names()) == {"read_file", "write_file", "edit_file", "list_dir"}
 
     write = registry.dispatch("write_file", {"path": "sub/a.txt", "content": "hello"})
     assert write.ok is True
