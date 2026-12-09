@@ -31,9 +31,11 @@ identically against the SQLite unit-test backend and Postgres in production.
 
 from __future__ import annotations
 
+import bisect
 import codecs
 import fnmatch
 import hashlib
+import itertools
 import logging
 import os
 import re
@@ -53,6 +55,7 @@ from scf_contracts.dtos import Chunk, IndexResult, KnowledgeRules
 from scf_contracts.enums import KnowledgeSourceKind, SyncMode
 from scf_db.models import KnowledgeSource
 from scf_knowledge.chunking import DEFAULT_MAX_CHARS, chunk_file
+from scf_knowledge.redaction import redact_secrets
 from scf_knowledge.symbols import symbol_chunks
 from scf_knowledge.tracker import CommitRecord, commit_chunks, issue_chunks, pull_chunks
 from scf_policy.loader import PolicyFileRefused, load_policy_mapping
@@ -117,6 +120,9 @@ DEFAULT_EXCLUDE_DIRS: frozenset[str] = frozenset(
         "generated",
     }
 )
+
+#: Excluded directories ``knowledge_rules.index_paths`` can never re-include.
+_VCS_DIRS = frozenset({".git", ".hg", ".svn"})
 
 # Binary / non-source suffixes that carry no useful retrieval text.
 DEFAULT_EXCLUDE_SUFFIXES: frozenset[str] = frozenset(
@@ -297,12 +303,17 @@ def iter_source_files(
 
     Directories in ``exclude_dirs``, files with an excluded suffix or a name matching
     :data:`DEFAULT_EXCLUDE_GLOBS`, and in a git checkout's top every file ``.gitignore``
-    ignores are left out. With ``rules``, only files matching ``rules.index_paths`` (when
-    given) and none of ``rules.exclude_paths`` are kept. Links (to files or directories) and
-    special files are skipped, so nothing outside ``root`` is read. Files over ``max_bytes``
-    (``too_large``), binary files (``not_text``), text in another encoding (``encoding``)
-    and text holding a NUL (``nul``) are skipped and, given ``skipped``, recorded there by
-    reason. Output is deterministic (sorted) so repeated syncs are stable.
+    ignores are left out. An ``index_paths`` glob that names an excluded directory as a
+    path segment (``generated/**``) re-includes it (VCS metadata excepted). With ``rules``,
+    only files matching ``rules.index_paths`` (when given) and none of
+    ``rules.exclude_paths`` are kept. An excluded directory is recorded in ``skipped``
+    under ``excluded_dir``: in a checkout as the files git lists under it that the rules
+    would keep, elsewhere as the directory itself (``generated/``). Links (to files or
+    directories) and special files are skipped, so nothing outside ``root`` is read. Files
+    over ``max_bytes`` (``too_large``), binary files (``not_text``), text in another
+    encoding (``encoding``) and text holding a NUL (``nul``) are skipped and, given
+    ``skipped``, recorded there by reason. Output is deterministic (sorted) so repeated
+    syncs are stable.
     """
     root_path = Path(root)
     exclude_dir_set = frozenset(exclude_dirs)
@@ -310,6 +321,7 @@ def iter_source_files(
     index_paths = rules.index_paths if rules else []
     exclude_paths = rules.exclude_paths if rules else []
     listed = _git_files(root_path)
+    tracked = sorted(listed) if listed is not None else None
     # Every directory on the way to one of ``paths`` (``a/b/c.py`` -> ``a``, ``a/b``).
     wanted = (
         None
@@ -320,11 +332,18 @@ def iter_source_files(
     for dirpath, dirnames, filenames in os.walk(root_path):
         rel_dir = Path(dirpath).relative_to(root_path).as_posix()
         prefix = "" if rel_dir == "." else f"{rel_dir}/"
-        dirnames[:] = sorted(
-            d
-            for d in dirnames
-            if d not in exclude_dir_set and (wanted is None or prefix + d in wanted)
-        )
+        kept = []
+        for d in sorted(dirnames):
+            if wanted is not None and prefix + d not in wanted:
+                continue
+            if d not in exclude_dir_set or (
+                d not in _VCS_DIRS and any(d in glob.split("/") for glob in index_paths)
+            ):
+                kept.append(d)
+            elif skipped is not None:
+                left_out = _files_under(prefix + d, tracked, index_paths, exclude_paths)
+                skipped.setdefault("excluded_dir", []).extend(left_out)
+        dirnames[:] = kept
         for filename in sorted(filenames):
             if Path(filename).suffix.lower() in exclude_suffix_set or any(
                 fnmatch.fnmatch(filename.lower(), glob) for glob in DEFAULT_EXCLUDE_GLOBS
@@ -358,6 +377,25 @@ def iter_source_files(
                 skipped.setdefault(reason, []).append(rel_path)
 
 
+def _files_under(
+    rel_dir: str, tracked: list[str] | None, index_paths: list[str], exclude_paths: list[str]
+) -> list[str]:
+    """What excluding ``rel_dir`` leaves out: the ``tracked`` files under it the rules
+    keep, or (outside a checkout, where it is not walked) ``rel_dir/`` itself."""
+    under = f"{rel_dir}/"
+    if tracked is None:
+        return [under]
+    found = []
+    for path in itertools.islice(tracked, bisect.bisect_left(tracked, under), None):
+        if not path.startswith(under):
+            break  # sorted: the paths under one directory are contiguous
+        if (not index_paths or matches_glob(path, index_paths)) and not matches_glob(
+            path, exclude_paths
+        ):
+            found.append(path)
+    return found
+
+
 def read_repo_files(
     root: str | Path,
     *,
@@ -381,13 +419,16 @@ def read_repo_files(
 
 
 def _git_files(root: Path) -> set[str] | None:
-    """Files git tracks at a checkout's top, plus untracked ones ``.gitignore`` keeps.
+    """Files under ``root`` git tracks, plus untracked ones the ignore rules keep.
 
-    ``None`` when ``root`` is not a checkout's top (nothing is filtered then).
-    A failing git raises, so ignored files (``.env`` and the like) are never
-    indexed because git could not be asked.
+    ``root`` may be a checkout's top or any directory inside one: ``git -C root
+    ls-files`` lists only that directory, relative to it, under the enclosing work
+    tree's ignore rules. ``None`` when no enclosing directory holds a ``.git``
+    (nothing is filtered then). A failing git raises, so ignored files (``.env`` and
+    the like) are never indexed because git could not be asked.
     """
-    if not (root / ".git").exists():
+    resolved = root.resolve()
+    if not any((d / ".git").exists() for d in (resolved, *resolved.parents)):
         return None
     output = _run_git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
     return {path for path in output.split("\0") if path}
@@ -672,10 +713,34 @@ def full_sync(
 
 
 def _then(batches: Iterable[_Batch], extra: Sequence[Chunk]) -> Iterator[_Batch]:
-    """``batches``, then ``extra`` (commit history) as a batch of its own."""
-    yield from batches
+    """``batches``, then ``extra`` (commit history) as a batch of its own.
+
+    Every sync's chunks pass through here, so this is where secrets are masked:
+    nothing unredacted is stored, served or sent to an embedding provider.
+    """
+    for paths, chunks in batches:
+        yield paths, _redacted(chunks)
     if extra:
-        yield (), extra
+        yield (), _redacted(extra)
+
+
+def _redacted(chunks: Sequence[Chunk]) -> list[Chunk]:
+    """``chunks`` with :func:`redact_secrets` applied, re-hashing any it changed."""
+    out: list[Chunk] = []
+    for chunk in chunks:
+        content = redact_secrets(chunk.content)
+        if content != chunk.content:
+            content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            chunk = chunk.model_copy(update={"content": content, "content_hash": content_hash})
+        out.append(chunk)
+    return out
+
+
+#: The error of a pruning sync that read nothing for a source with chunks: it deletes nothing.
+EMPTY_SYNC_REFUSED = (
+    "the sync read no files, so the source's indexed chunks were kept: check the root "
+    "and the knowledge_rules (a missing mount reads as empty)"
+)
 
 
 def _reconcile(
@@ -744,6 +809,9 @@ def _reconcile(
     deleted = store.delete_source_paths(source_id, gone) if gone else 0
     if prune:
         orphans = store.source_paths(source_id) - seen
+        if orphans and not seen:
+            # An unmounted volume or a wrong root reads as empty: never wipe on that alone.
+            return totals([EMPTY_SYNC_REFUSED])
         if orphans:
             deleted += store.delete_source_paths(source_id, orphans)
     # After pruning, so a vanished file's text is never sent to the provider.
@@ -823,6 +891,8 @@ def sync_source(
     check_ref(base_ref)
     check_ref(head_ref)
     root = Path(root)
+    if not root.is_dir():  # a missing root would read as empty and prune the index
+        raise ValueError("the sync root is missing or not a directory")
     skipped: dict[str, list[str]] = {}
     rules = knowledge_rules(root)
     if mode in (SyncMode.FULL, SyncMode.SYNC_AND_INDEX):
@@ -947,4 +1017,4 @@ def sync_tracker(
     for pull in client.iter_pages(repo, "pulls", _ITEMS):
         number = pull["number"]
         chunks += pull_chunks(pull, comments[number], reviews[number], max_chars=max_chars)
-    return _reconcile(store, str(source.id), [((), chunks)], prune=True)
+    return _reconcile(store, str(source.id), _then((), chunks), prune=True)
