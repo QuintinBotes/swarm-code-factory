@@ -139,14 +139,14 @@ def _live(score: float, hallucination: float, p50: float | None, **top: Any) -> 
     [(154, FLOOR, 1), (155, FLOOR, 0), (165, ACCEPTANCE, 1), (166, ACCEPTANCE, 0)],
 )
 def test_gate_live_compares_the_score_unrounded(half_points: int, bar: Bar, exit_code: int) -> None:
-    # 90 asks: 165/180 is Utopia's 27.5/30, which rounds to 0.92 and still misses the bar
+    # 90 asks: 165/180 is 27.5/30, which rounds to 0.92 and still misses the bar
     assert gate_live(_live(half_points / 180, 0.0, 17_000), bar=bar).exit_code == exit_code
 
 
 @pytest.mark.parametrize(
     ("hallucination", "p50", "bar", "exit_code"),
     [
-        (5 / 90, 17_800, ACCEPTANCE, 0),  # Utopia's 5.56% is under 5.6%
+        (5 / 90, 17_800, ACCEPTANCE, 0),  # 5.56% is under 5.6%
         (0.0564, 17_000, ACCEPTANCE, 1),  # rounds to 5.6%, and is over it
         (6 / 90, 17_000, ACCEPTANCE, 1),
         (6 / 90, 17_800, FLOOR, 0),

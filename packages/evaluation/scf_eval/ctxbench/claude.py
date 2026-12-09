@@ -51,7 +51,7 @@ AGENT_MODEL = "claude-sonnet-5-5"
 AGENT_EFFORT = "medium"
 JUDGE_MODEL = "claude-opus-5-5"
 DEFAULT_TIMEOUT_S = 600
-#: About 28 times Utopia's per-question cost: a guard that should never trip.
+#: Far above any expected per-question cost: a guard that should never trip.
 MAX_BUDGET_USD = 1.0
 #: The only variables a call inherits.
 PASSED_ENV = ("PATH", "ANTHROPIC_API_KEY")

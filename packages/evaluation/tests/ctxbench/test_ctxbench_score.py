@@ -101,7 +101,7 @@ def test_summary_and_markdown_hold_numbers_and_verdicts_only() -> None:
     assert "SECRET-REASON" not in json.dumps(summary) + markdown
     assert "| forge | 1.00 (1.00-1.00) | 0.0% |" in markdown
     assert "| scf-temp-01 | C/C/C | 1.00 | A/A/A | 0.00 |" in markdown
-    assert "Utopia" not in markdown and "published" not in markdown
+    assert "published" not in markdown
 
 
 def test_summary_and_report_state_what_was_measured() -> None:
