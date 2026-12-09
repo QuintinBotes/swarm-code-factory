@@ -107,12 +107,6 @@ reason = "The upgrade note lists the old names a self-hoster still uses."
 # --------------------------------------------------------------------------- #
 
 [[spans]]
-pattern = '\{name: forge\}'
-paths = '^deploy/helm/swarm-code-factory/tests/'
-category = "compatibility"
-reason = "The Gateway the chart renders is named after the Helm release (forge, pinned by the chart tests), and the HTTPRoute's parentRefs must name it."
-
-[[spans]]
 pattern = '\bTERVIN_FORGE_TOKEN\b'
 category = "third-party"
 reason = "The tervin client's own token variable; scf-cli reads it when pointed at it with --token-env."
