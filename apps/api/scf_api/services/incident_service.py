@@ -102,6 +102,9 @@ class IncidentRecord:
     detected_at: datetime | None = None
     acknowledged_at: datetime | None = None
     resolved_at: datetime | None = None
+    #: The deployment the incident is attributed to, and whether that was inferred (#483).
+    deployment_id: uuid.UUID | None = None
+    deployment_inferred: bool = False
     events: list[_Event] = field(default_factory=list)
     plans: list[_Plan] = field(default_factory=list)
     alerts: list[dict] = field(default_factory=list)
@@ -268,6 +271,34 @@ class IncidentService:
         # Auto-advance alert_received -> incident_created.
         self.send_event(record.id, "alert_ingested", actor="system")
         return record, "created_incident"
+
+    def link_deployment(
+        self,
+        incident_id: uuid.UUID,
+        deployment_id: uuid.UUID | None,
+        *,
+        inferred: bool = False,
+        actor: str = "system",
+    ) -> IncidentRecord:
+        """Attribute the incident to ``deployment_id``; ``None`` removes the link (#483)."""
+        record = self.get(incident_id)
+        record.deployment_id = deployment_id
+        record.deployment_inferred = inferred and deployment_id is not None
+        if deployment_id is None:
+            summary = "deployment link removed"
+        else:
+            summary = f"linked to deployment {deployment_id}" + (" (inferred)" if inferred else "")
+        self._append_event(
+            record,
+            "deployment_link",
+            actor,
+            summary,
+            data={
+                "deployment_id": str(deployment_id) if deployment_id else None,
+                "inferred": record.deployment_inferred,
+            },
+        )
+        return record
 
     # -- remediation ------------------------------------------------------ #
 

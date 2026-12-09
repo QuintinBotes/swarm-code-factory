@@ -20,6 +20,8 @@ class IncidentDeclareRequest(BaseModel):
     description: str | None = None
     repo_id: str | None = None
     commander_id: uuid.UUID | None = None
+    #: The deployment that caused it (#483): one of the caller's workspace's.
+    deployment_id: uuid.UUID | None = None
 
 
 class ManualAlertRequest(BaseModel):
@@ -31,6 +33,16 @@ class ManualAlertRequest(BaseModel):
     severity: IncidentSeverity = IncidentSeverity.MEDIUM
     service: str | None = None
     description: str | None = None
+    #: The deployment that caused it; without one, ``service`` and ``environment`` name
+    #: the environment's latest succeeded deployment of that service (#483).
+    deployment_id: uuid.UUID | None = None
+    environment: str | None = None
+
+
+class DeploymentLinkRequest(BaseModel):
+    """Body for ``PUT /incidents/{id}/deployment``; ``null`` removes the link (#483)."""
+
+    deployment_id: uuid.UUID | None
 
 
 class IncidentEventRequest(BaseModel):
@@ -67,6 +79,9 @@ class IncidentView(BaseModel):
     detected_at: datetime | None = None
     acknowledged_at: datetime | None = None
     resolved_at: datetime | None = None
+    deployment_id: uuid.UUID | None = None
+    #: The link was inferred from the alert's service and environment.
+    deployment_inferred: bool = False
     allowed_events: list[str] = Field(default_factory=list)
 
 
@@ -131,6 +146,7 @@ class AlertAccepted(BaseModel):
 __all__ = [
     "AlertAccepted",
     "AlertProvider",
+    "DeploymentLinkRequest",
     "IncidentDeclareRequest",
     "IncidentDetailView",
     "IncidentEventRequest",

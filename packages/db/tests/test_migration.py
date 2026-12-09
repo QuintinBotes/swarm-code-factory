@@ -1295,3 +1295,56 @@ def test_feature_flag_migration_applies_and_reverses_on_postgres(
         assert "feature_flag" in inspect(engine).get_table_names()
     finally:
         engine.dispose()
+
+
+@pytest.mark.postgres
+def test_incident_deployment_link_keys_on_postgres(scratch_pg_config: Config) -> None:
+    """#483 AC-4: 0078 adds both keys after clearing a dangling link, and reverses."""
+    url = scratch_pg_config.get_main_option("sqlalchemy.url")
+    assert url is not None
+    engine = create_engine(url, future=True)
+    keys = {
+        ("incident", "fk_incident_deployment_id_deployment"),
+        ("change_verdict", "fk_change_verdict_change_outcome_id_change_outcome"),
+    }
+
+    def present() -> set[tuple[str, str]]:
+        found = inspect(engine)
+        return {(t, fk["name"]) for t, _ in keys for fk in found.get_foreign_keys(t)} & keys
+
+    try:
+        command.upgrade(scratch_pg_config, "0077_line_claims")
+        assert present() == set()
+        ws, project, incident = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        with engine.begin() as conn:
+            for statement in (
+                "INSERT INTO workspace (id, name, slug, settings, created_at, updated_at)"
+                " VALUES (:ws, 'W', 'w', '{}', now(), now())",
+                "INSERT INTO project (id, workspace_id, name, key, status, settings, created_at,"
+                " updated_at) VALUES (:p, :ws, 'P', 'P', 'active', '{}', now(), now())",
+                "INSERT INTO incident (id, workspace_id, project_id, key, title, severity,"
+                " state, source, runbook, deployment_id, created_at, updated_at) VALUES"
+                " (:i, :ws, :p, 'INC-1', 't', 'medium', 'alert_received', 'manual', '{}',"
+                " :gone, now(), now())",
+            ):
+                conn.execute(
+                    text(statement), {"ws": ws, "p": project, "i": incident, "gone": uuid.uuid4()}
+                )
+
+        command.upgrade(scratch_pg_config, "0078_incident_deployment_link")
+        assert present() == keys
+        with engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT deployment_id, deployment_inferred FROM incident WHERE id = :i"),
+                {"i": incident},
+            ).one()
+        assert tuple(row) == (None, False)  # the dangling link was cleared
+
+        command.downgrade(scratch_pg_config, "0077_line_claims")
+        assert present() == set()
+        columns = {c["name"] for c in inspect(engine).get_columns("incident")}
+        assert "deployment_inferred" not in columns
+        command.upgrade(scratch_pg_config, "head")
+        assert present() == keys
+    finally:
+        engine.dispose()

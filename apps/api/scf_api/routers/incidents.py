@@ -26,6 +26,7 @@ from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaster
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.incidents import (
+    DeploymentLinkRequest,
     IncidentDeclareRequest,
     IncidentDetailView,
     IncidentEventRequest,
@@ -44,6 +45,9 @@ from scf_board.incidents.errors import (
 from scf_contracts import RealtimeEvent, RealtimeEventType
 from scf_db.base import in_workspace
 from scf_db.models import Project, RepositoryConnection, User
+from scf_db.models import enums as db_enums
+from scf_db.models.deployment import Deployment
+from scf_db.models.planning import Incident
 from scf_obs.analytics.incidents import IncidentReliabilityMetrics
 from scf_workflow import InvalidTransitionError
 
@@ -179,6 +183,8 @@ def _view(service: IncidentService, record: IncidentRecord) -> IncidentView:
         detected_at=record.detected_at,
         acknowledged_at=record.acknowledged_at,
         resolved_at=record.resolved_at,
+        deployment_id=record.deployment_id,
+        deployment_inferred=record.deployment_inferred,
         allowed_events=service.allowed_events(record),
     )
 
@@ -214,6 +220,69 @@ def _own_repository(session: Session, repo_id: str, workspace_id: uuid.UUID) -> 
     return found is not None
 
 
+def require_own_deployment(
+    session: Session, deployment_id: uuid.UUID, workspace_id: uuid.UUID
+) -> None:
+    """A named deployment is the caller's: another workspace's is refused as none (#483)."""
+    if in_workspace(session, Deployment, deployment_id, workspace_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="deployment not found")
+
+
+def infer_deployment(
+    session: Session,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID,
+    service: str | None,
+    environment: str | None,
+) -> uuid.UUID | None:
+    """The environment's latest succeeded deployment of ``service`` (its repository)."""
+    if not service or not environment:
+        return None
+    return session.scalar(
+        select(Deployment.id)
+        .where(
+            Deployment.workspace_id == workspace_id,
+            Deployment.project_id == project_id,
+            Deployment.repo_id == service,
+            Deployment.environment_name == environment,
+            Deployment.state == db_enums.DeploymentState.SUCCEEDED,
+            Deployment.finished_at.is_not(None),
+        )
+        .order_by(Deployment.finished_at.desc())
+        .limit(1)
+    )
+
+
+def store_deployment_link(
+    session: Session, workspace_id: uuid.UUID, record: IncidentRecord
+) -> None:
+    """Write the incident's deployment link to its ``incident`` row, which the sweep reads."""
+    row = session.get(Incident, record.id)
+    if row is None:
+        if record.deployment_id is None:
+            return
+        # shortcut: incidents live in the in-memory service, so this row holds the incident
+        # only as it was when linked; store every change once incidents are persisted.
+        row = Incident(
+            id=record.id,
+            workspace_id=workspace_id,
+            project_id=record.project_id,
+            # The in-memory key restarts with the process, so the row's key adds the id.
+            key=f"{record.key}:{record.id.hex}",
+            title=record.title[:512],
+            description=record.description,
+            severity=db_enums.IncidentSeverity(record.severity.value),
+            state=db_enums.IncidentState(record.state.value),
+            lifecycle_state=record.lifecycle_state,
+            source=record.source,
+            detected_at=record.detected_at,
+            acknowledged_at=record.acknowledged_at,
+        )
+        session.add(row)
+    row.deployment_id, row.deployment_inferred = record.deployment_id, record.deployment_inferred
+    session.commit()
+
+
 # --------------------------------------------------------------------------- #
 # Routes                                                                      #
 # --------------------------------------------------------------------------- #
@@ -234,6 +303,8 @@ async def declare_incident(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="commander not found")
     if body.repo_id is not None and not _own_repository(session, body.repo_id, ws):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="repository not found")
+    if body.deployment_id is not None:
+        require_own_deployment(session, body.deployment_id, ws)
     record = service.declare(
         project_id=body.project_id,
         title=body.title,
@@ -243,6 +314,9 @@ async def declare_incident(
         commander_id=body.commander_id,
         actor=f"user:{principal.user_id}",
     )
+    if body.deployment_id is not None:
+        service.link_deployment(record.id, body.deployment_id, actor=f"user:{principal.user_id}")
+        store_deployment_link(session, ws, record)
     await emit_event(
         broadcaster, _incident_event(principal, record, RealtimeEventType.INCIDENT_CREATED)
     )
@@ -328,6 +402,29 @@ async def send_incident_event(
         broadcaster, _incident_event(principal, record, RealtimeEventType.INCIDENT_STATE_CHANGED)
     )
     return _detail(service, record)
+
+
+@router.put("/{incident_id}/deployment", response_model=IncidentView)
+def link_incident_deployment(
+    service: ServiceDep,
+    principal: WriterDep,
+    incident_id: uuid.UUID,
+    body: DeploymentLinkRequest,
+    session: DbSession,
+) -> IncidentView:
+    """Attribute the incident to a deployment, or remove the link with ``null`` (#483).
+
+    The next outcome sweep re-decides the verdict of the change it reaches.
+    """
+    with _incident_errors():
+        service.get(incident_id)
+    if body.deployment_id is not None:
+        require_own_deployment(session, body.deployment_id, principal.workspace_id)
+    record = service.link_deployment(
+        incident_id, body.deployment_id, actor=f"user:{principal.user_id}"
+    )
+    store_deployment_link(session, principal.workspace_id, record)
+    return _view(service, record)
 
 
 @router.post("/{incident_id}/remediation", response_model=RemediationPlanView)
