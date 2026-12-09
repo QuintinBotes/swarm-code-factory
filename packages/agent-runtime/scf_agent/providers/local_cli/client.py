@@ -20,13 +20,14 @@ import tempfile
 from collections.abc import Callable, Iterator
 
 from scf_agent.providers import translate
-from scf_agent.providers.local_cli.backends import CliResult, backend_for, run_cli
+from scf_agent.providers.local_cli.backends import CliResult, add_usage, backend_for, run_cli
 from scf_agent.providers.local_cli.detect import CliName
 from scf_contracts import (
     ModelRequest,
     ModelResponse,
     ModelStreamEvent,
     ProviderFailureStopReason,
+    TokenUsage,
 )
 
 __all__ = ["LocalCliModelClient"]
@@ -152,15 +153,17 @@ class LocalCliModelClient:
             return failure
 
         response = translate.parse_local_cli_response(self._text(result.stdout))
+        usage = self._backend.usage(result.stdout)
         if response.stop_reason != "parse_error":
-            return self._tagged(response)
+            return self._tagged(response, usage)
 
         _logger.warning("local cli %s returned unparseable output; retrying once", self._cli_name)
         retry = self._invoke(f"{system}\n\n{_REPAIR}", user)
         failure = self._failure_for(retry)
         if failure is not None:
             return failure
-        return self._tagged(translate.parse_local_cli_response(self._text(retry.stdout)))
+        usage = add_usage(usage, self._backend.usage(retry.stdout))
+        return self._tagged(translate.parse_local_cli_response(self._text(retry.stdout)), usage)
 
     def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
         response = self.complete(request)
@@ -212,14 +215,18 @@ class LocalCliModelClient:
             if prompt_dir:
                 shutil.rmtree(prompt_dir, ignore_errors=True)
 
-    def _tagged(self, response: ModelResponse) -> ModelResponse:
+    def _tagged(self, response: ModelResponse, usage: TokenUsage | None = None) -> ModelResponse:
         """Stamp the namespaced ``local-cli:<cli>`` model id onto a response.
 
         The CLI envelope carries no model id of its own, and an untagged
         response makes ``AgentRunner`` price the run under the objective's
-        pinned model instead (see ``_model_id``).
+        pinned model instead (see ``_model_id``). ``usage``, the tokens the CLI
+        itself reported, replaces any the model wrote into its envelope (#653).
         """
-        return response.model_copy(update={"model": self._model_id})
+        update: dict[str, object] = {"model": self._model_id}
+        if usage is not None:
+            update["usage"] = usage
+        return response.model_copy(update=update)
 
     def _failure(self, reason: ProviderFailureStopReason, detail: str = "") -> ModelResponse:
         """A failed turn, carrying the namespaced model id like any other.
