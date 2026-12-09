@@ -313,10 +313,11 @@ services:
       - start-dev
       - --ip=0.0.0.0
       - --headless
-      - --db-filename=/data/temporal.db
+      - --db-filename=/home/temporal/temporal.db
       - --namespace=${TEMPORAL_NAMESPACE:-forge}
     volumes:
-      - dev-temporal-data:/data
+      # The image's user owns its home, and an empty volume takes that ownership.
+      - dev-temporal-data:/home/temporal
     healthcheck:
       test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "localhost:7233"]
       interval: 5s
