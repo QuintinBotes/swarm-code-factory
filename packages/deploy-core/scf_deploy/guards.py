@@ -68,6 +68,24 @@ def auto_rollback_disabled(ctx: GuardContext) -> bool:
     return not ctx.gate_config().auto_rollback
 
 
+def canary_rollout(ctx: GuardContext) -> bool:
+    """The deployment's gate chose a canary rollout (#226)."""
+    return (ctx.deployment.rollout or {}).get("strategy") == "canary"
+
+
+def provider_can_restore(ctx: GuardContext) -> bool:
+    """A breached canary's provider can restore the previous version.
+
+    The orchestrator asks the provider (``supports_native_rollback``) and puts the
+    answer on the ``canary_breached`` event; anything but ``True`` cannot restore.
+    """
+    return ctx.event.payload.get("provider_can_restore") is True
+
+
+def provider_cannot_restore(ctx: GuardContext) -> bool:
+    return not provider_can_restore(ctx)
+
+
 def default_guard_registry() -> dict[str, GuardFn]:
     registry: dict[str, GuardFn] = {
         "gate_clear": gate_clear,
@@ -76,6 +94,9 @@ def default_guard_registry() -> dict[str, GuardFn]:
         "approval_granted:deploy": approval_granted,
         "auto_rollback_enabled": auto_rollback_enabled,
         "auto_rollback_disabled": auto_rollback_disabled,
+        "canary_rollout": canary_rollout,
+        "provider_can_restore": provider_can_restore,
+        "provider_cannot_restore": provider_cannot_restore,
     }
     return registry
 
@@ -86,7 +107,10 @@ __all__ = [
     "approval_granted",
     "auto_rollback_disabled",
     "auto_rollback_enabled",
+    "canary_rollout",
     "default_guard_registry",
     "gate_clear",
     "no_approval_required",
+    "provider_can_restore",
+    "provider_cannot_restore",
 ]

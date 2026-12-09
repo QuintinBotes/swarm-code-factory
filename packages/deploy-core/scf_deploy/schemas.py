@@ -37,6 +37,22 @@ class FreezeWindow(BaseModel):
     reason: str = "release freeze"
 
 
+class CanaryConfig(BaseModel):
+    """How a gated rollout's canary is judged (#226): by health signals, not elapsed time."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Passing health evaluations that promote the canary; any failing one aborts it.
+    evaluations: int = Field(default=3, ge=1)
+    #: Seconds from the canary's start during which missing health data is waited out;
+    #: after it, missing data is a breach.
+    grace_s: int = Field(default=300, ge=0)
+
+
+#: How a deployment reaches its environment: today's path, or a health-gated canary.
+RolloutStrategy = Literal["direct", "canary"]
+
+
 class GateConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -50,6 +66,7 @@ class GateConfig(BaseModel):
     auto_promote_on_merge: bool = False
     rollback_requires_approval: bool = False
     deploy_timeout_s: int = 1800
+    canary: CanaryConfig = Field(default_factory=CanaryConfig)
 
 
 class DeployProviderConfig(BaseModel):
@@ -117,6 +134,8 @@ class GateEvaluation(BaseModel):
     requires_human_approval: bool
     checks: list[GateCheckResult] = Field(default_factory=list)
     blocking_reasons: list[str] = Field(default_factory=list)
+    #: ``canary`` when the change's enforced risk class requires a gated rollout (#226).
+    rollout_strategy: RolloutStrategy = "direct"
 
 
 # --------------------------------------------------------------------------- #
@@ -155,6 +174,7 @@ class HealthCheckResult(BaseModel):
 
 
 __all__ = [
+    "CanaryConfig",
     "DeployHandle",
     "DeployProviderConfig",
     "DeployRequest",
@@ -168,4 +188,5 @@ __all__ = [
     "HealthCheckResult",
     "HealthCheckSpec",
     "PipelineSpec",
+    "RolloutStrategy",
 ]

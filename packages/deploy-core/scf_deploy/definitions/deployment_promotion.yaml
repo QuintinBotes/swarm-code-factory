@@ -8,10 +8,14 @@ transitions:
   - {from: awaiting_approval, "on": approve,                to: approved,          guards: ["approval_granted:deploy", gate_clear], effects: [trigger_deploy], record: approval_event}
   - {from: awaiting_approval, "on": reject,                 to: gate_rejected,     record: approval_event, effects: [notify_rejected]}
   - {from: approved,          "on": deploy_started,         to: deploying}
+  - {from: deploying,         "on": deploy_succeeded,       to: canary,            guards: [canary_rollout], effects: [run_health_check], priority: 1}
   - {from: deploying,         "on": deploy_succeeded,       to: verifying,         effects: [run_health_check]}
   - {from: deploying,         "on": deploy_failed,          to: failed,            effects: [maybe_rollback, notify_failed]}
   - {from: verifying,         "on": health_passed,          to: succeeded,         effects: [record_environment_state, notify_succeeded]}
   - {from: verifying,         "on": health_failed,          to: rolling_back,      guards: [auto_rollback_enabled], effects: [start_rollback], priority: 1}
   - {from: verifying,         "on": health_failed,          to: failed,            guards: [auto_rollback_disabled], effects: [notify_failed]}
+  - {from: canary,            "on": canary_promoted,        to: succeeded,         effects: [record_environment_state, notify_succeeded]}
+  - {from: canary,            "on": canary_breached,        to: rolling_back,      guards: [provider_can_restore], effects: [start_rollback], priority: 1}
+  - {from: canary,            "on": canary_breached,        to: failed,            guards: [provider_cannot_restore], effects: [notify_failed]}
   - {from: rolling_back,      "on": rollback_succeeded,     to: rolled_back,       effects: [record_environment_state, notify_rolled_back]}
   - {from: rolling_back,      "on": rollback_failed,        to: failed,            effects: [notify_failed]}
