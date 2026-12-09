@@ -135,7 +135,7 @@ def test_production_emits_no_bundled_stateful_objects() -> None:
     docs = render_docs("production")
     assert _by_kind(docs, "StatefulSet") == []
     claims = [d["metadata"]["name"] for d in _by_kind(docs, "PersistentVolumeClaim")]
-    assert claims == ["scf-specs"]
+    assert claims == ["forge-specs"]
     cm = _named(docs, "ConfigMap", "forge-env")["data"]
     assert cm["POSTGRES_HOST"] == "forge-postgres.managed.example.com"
 

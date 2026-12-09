@@ -43,7 +43,7 @@ tests:
     template: templates/pvc-specs.yaml
     asserts:
       - isKind: {of: PersistentVolumeClaim}
-      - equal: {path: metadata.name, value: scf-specs}
+      - equal: {path: metadata.name, value: forge-specs}
       - equal: {path: spec.accessModes, value: [ReadWriteMany]}
       - equal: {path: spec.resources.requests.storage, value: 10Gi}
       - isNull: {path: spec.storageClassName}
@@ -74,7 +74,7 @@ tests:
           content: {name: specs, mountPath: /srv/scf/specs}
       - contains:
           path: spec.template.spec.volumes
-          content: {name: specs, persistentVolumeClaim: {claimName: scf-specs}}
+          content: {name: specs, persistentVolumeClaim: {claimName: forge-specs}}
   - it: mounts the spec store in the Celery worker
     template: templates/worker/deployment.yaml
     asserts: *mounted
