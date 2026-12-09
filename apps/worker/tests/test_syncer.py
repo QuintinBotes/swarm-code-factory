@@ -478,3 +478,30 @@ def test_a_failed_sync_never_records_freshness(
     assert reported["errors"] == ["embedding: down"]
     assert _last_synced(session_factory, tracker_id) is None
     assert _last_synced(session_factory, source_id) is None
+
+
+def test_a_tree_sync_of_a_missing_or_empty_root_fails_its_run_and_keeps_the_index(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "app.py").write_text("def app():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "empty").mkdir()
+    sync_source_task(str(source_id), root=str(tmp_path / "repo"))
+    indexed = service.source_paths(str(source_id))
+
+    missing = _pending_run(session_factory, source_id)
+    with pytest.raises(ValueError, match="missing or not a directory"):
+        sync_source_task(str(source_id), root=str(tmp_path / "gone"), sync_run_id=missing)
+    empty = _pending_run(session_factory, source_id)
+    sync_source_task(str(source_id), root=str(tmp_path / "empty"), sync_run_id=empty)
+
+    assert _run(session_factory, missing).status == RunStatus.FAILED
+    assert "missing or not a directory" in (_run(session_factory, missing).error or "")
+    assert _run(session_factory, empty).status == RunStatus.FAILED
+    assert "read no files" in (_run(session_factory, empty).error or "")
+    assert indexed and service.source_paths(str(source_id)) == indexed

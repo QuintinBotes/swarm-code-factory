@@ -1353,3 +1353,92 @@ def test_an_invalid_policy_refuses_the_sync(
 
     with pytest.raises(ValueError):
         sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)
+
+
+# --------------------------------------------------------------------------- #
+# A missing or empty root never prunes the index (#563)                        #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_sync_of_a_missing_root_is_refused_and_keeps_the_index(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "app.py").write_text("def app():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "file.txt").write_text("not a directory\n", encoding="utf-8")
+    sync_source(store, str(source_id), tmp_path / "repo", mode=SyncMode.FULL)
+    before = _rows_by_path(session_factory, source_id)
+
+    for root in (tmp_path / "does-not-exist", tmp_path / "file.txt"):
+        with pytest.raises(ValueError, match="missing or not a directory"):
+            sync_source(store, str(source_id), root, mode=SyncMode.FULL)
+
+    assert before and _rows_by_path(session_factory, source_id) == before
+
+
+def test_a_pruning_sync_that_reads_nothing_fails_and_deletes_nothing(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    full_sync(store, str(source_id), CORPUS)
+    before = _rows_by_path(session_factory, source_id)
+    (tmp_path / "empty").mkdir()
+
+    result = sync_source(store, str(source_id), tmp_path / "empty", mode=SyncMode.FULL)
+
+    assert result.errors == [sync_module.EMPTY_SYNC_REFUSED] and result.deleted == 0
+    assert _rows_by_path(session_factory, source_id) == before
+    # Inline files take the same path; a sync without prune and an empty source are unaffected.
+    assert full_sync(store, str(source_id), {}).errors == [sync_module.EMPTY_SYNC_REFUSED]
+    assert full_sync(store, str(source_id), {}, prune=False).errors == []
+    assert full_sync(store, str(uuid.uuid4()), {}).errors == []
+
+
+# --------------------------------------------------------------------------- #
+# Default directory exclusions are reported and can be re-included (#566)      #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_default_directory_exclusion_is_reported_with_the_skip_reasons(
+    store: PgVectorStore, source_id: uuid.UUID, git_repo: Path, tmp_path: Path
+) -> None:
+    for root in (git_repo, tmp_path / "plain"):
+        (root / "generated").mkdir(parents=True)
+        (root / "generated" / "client.ts").write_text("export const c = 1;\n", encoding="utf-8")
+        (root / "app.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    (git_repo / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    (git_repo / "node_modules").mkdir()
+    (git_repo / "node_modules" / "dep.js").write_text("module.exports = 1;\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "baseline")
+
+    in_checkout = sync_source(store, str(source_id), git_repo, mode=SyncMode.FULL)
+    # In a checkout: each listed file the exclusion drops (ignored ones are not news).
+    assert in_checkout.files_skipped == {"excluded_dir": 1}
+    assert in_checkout.files_skipped_sample == ["generated/client.ts (excluded_dir)"]
+    # Elsewhere the directory is not walked, so the directory itself is reported.
+    skipped: dict[str, list[str]] = {}
+    assert set(dict(iter_source_files(tmp_path / "plain", skipped=skipped))) == {"app.ts"}
+    assert skipped == {"excluded_dir": ["generated/"]}
+
+
+def test_index_paths_re_include_an_excluded_directory_but_never_vcs_metadata(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    for path in ("generated/client.ts", "src/app.ts", "src/bin/tool.ts", ".hg/hgrc"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(f"// {path}\n", encoding="utf-8")
+    _write_policy(tmp_path, "  index_paths: ['generated/**', 'src/**', '.hg/**']\n")
+
+    result = sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)
+
+    assert set(_rows_by_path(session_factory, source_id)) == {"generated/client.ts", "src/app.ts"}
+    assert result.files_skipped == {"excluded_dir": 2}  # .hg/ and src/bin/: neither is named

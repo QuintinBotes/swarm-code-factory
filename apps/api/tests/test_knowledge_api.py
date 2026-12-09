@@ -336,6 +336,25 @@ def test_sync_refuses_a_root_outside_the_workspace_sync_directory(
         assert resp.status_code == 403, (root, resp.text)
 
 
+@pytest.mark.parametrize("mode", ["full", "incremental"])
+def test_sync_refuses_a_root_that_is_missing_or_not_a_directory(
+    client: TestClient,
+    source_id: uuid.UUID,
+    sync_dir: Path,
+    enqueued: list[tuple[str, dict[str, Any]]],
+    mode: str,
+) -> None:
+    (sync_dir / "file.txt").write_text("not a directory\n", encoding="utf-8")
+    for root in ("does-not-exist", "file.txt"):
+        resp = client.post(
+            "/knowledge/sync",
+            json={"source_id": str(source_id), "mode": mode, "root": root, "base_ref": "HEAD"},
+        )
+        assert resp.status_code == 422, (root, resp.text)
+        assert "not a directory" in resp.json()["detail"]
+    assert enqueued == []  # nothing reaches the worker to prune the index
+
+
 # --------------------------------------------------------------------------- #
 # Per-workspace isolation (cross-tenant data access fix)                       #
 # --------------------------------------------------------------------------- #
