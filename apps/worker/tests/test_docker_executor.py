@@ -1,0 +1,339 @@
+"""The docker run executor against a fake docker client (#240, criteria 1 to 5).
+
+No daemon: the fake records each ``containers.create`` request, so each test
+asserts on exactly what the daemon would be asked for.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+from docker.errors import ImageNotFound, NotFound
+
+import scf_worker.docker_executor as docker_executor
+from scf_agent.sandbox.container import SANDBOX_LABEL
+from scf_worker.docker_executor import (
+    RUN_UNIT_LABEL,
+    DockerExecutorSettings,
+    DockerRunExecutor,
+)
+from scf_worker.launched_runs import unit_environment
+from scf_worker.run_executor import ExecutorUnavailable, UnitState, build_executor
+from scf_worker.run_main import RUN_PROCESS_ALLOWED_ENV, RUN_PROCESS_DENIED_ENV, RUN_TOKEN_ENV
+
+RUN = uuid.UUID("00000000-0000-0000-0000-0000000002a0")
+WS = uuid.UUID("00000000-0000-0000-0000-000000000240")
+IMAGE = "registry.example/scf/worker:1.2.3"
+#: Built in parts so the secret scanner does not take this fake for a real credential.
+DATABASE_URL = "postgresql://scf:" + "db-password-must-not-leak" + "@db/scf"
+ENV = {
+    "FORGE_RUN_IMAGE": IMAGE,
+    "FORGE_RUN_NETWORK": "scf_run_units",
+    "FORGE_RUN_UNIT_DOCKER_HOST": "tcp://run-docker-proxy:2375",
+    "FORGE_RUN_CPUS": "1.5",
+    "FORGE_RUN_MEMORY_MB": "1024",
+    "FORGE_RUN_PIDS_LIMIT": "256",
+    "FORGE_RUN_TMPFS_MB": "128",
+    "FORGE_SANDBOX_DOCKER_HOST": "tcp://docker-proxy:2375",
+    "FORGE_SANDBOX_WORKTREE_VOLUME": "scf_repos",
+    "FORGE_SANDBOX_WORKTREE_ROOT": "/srv/scf/worktrees",
+    "FORGE_REPO_MIRRORS_DIR": "/srv/scf/worktrees/mirrors",
+}
+
+
+@pytest.fixture(autouse=True)
+def mirrors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker's mirrors, under the worktree root as Compose sets them."""
+    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", ENV["FORGE_REPO_MIRRORS_DIR"])
+
+
+class FakeContainer:
+    def __init__(self, client: FakeClient, labels: dict[str, str], status: str = "created") -> None:
+        self.client = client
+        self.id = uuid.uuid4().hex * 2
+        self.attrs: dict[str, Any] = {
+            "Config": {"Labels": labels},
+            "State": {"Status": status, "ExitCode": 0},
+        }
+
+    def start(self) -> None:
+        if self.client.refuse_start:
+            raise RuntimeError("the network does not exist")
+        self.attrs["State"]["Status"] = "running"
+
+    def remove(self, force: bool = False) -> None:
+        assert force
+        self.client.store.pop(self.id)
+        self.client.removed.append(self.id)
+
+
+class FakeContainers:
+    def __init__(self, client: FakeClient) -> None:
+        self.client = client
+
+    def create(self, **kwargs: Any) -> FakeContainer:
+        self.client.created.append(kwargs)
+        container = FakeContainer(self.client, dict(kwargs["labels"]))
+        self.client.store[container.id] = container
+        return container
+
+    def get(self, ref: str) -> FakeContainer:
+        if ref not in self.client.store:
+            raise NotFound(f"no such container: {ref}")
+        return self.client.store[ref]
+
+    def list(self, all: bool = False, filters: dict[str, str] | None = None) -> list[FakeContainer]:
+        assert all and filters == {"label": f"{RUN_UNIT_LABEL}=true"}
+        return list(self.client.store.values())  # unfiltered: the executor checks labels itself
+
+
+class FakeImages:
+    def __init__(self, present: set[str]) -> None:
+        self.present = present
+
+    def get(self, name: str) -> object:
+        if name not in self.present:
+            raise ImageNotFound(f"No such image: {name}")
+        return object()
+
+
+class FakeClient:
+    def __init__(self, *, reachable: bool = True, images: set[str] | None = None) -> None:
+        self.reachable = reachable
+        self.refuse_start = False
+        self.store: dict[str, FakeContainer] = {}
+        self.created: list[dict[str, Any]] = []
+        self.removed: list[str] = []
+        self.containers = FakeContainers(self)
+        self.images = FakeImages({IMAGE} if images is None else images)
+
+    def ping(self) -> bool:
+        if not self.reachable:
+            raise ConnectionError("connection refused")
+        return True
+
+    def sandbox(self, run_id: uuid.UUID = RUN) -> FakeContainer:
+        """A sandbox container of the same run, as the unit's own provider creates it."""
+        labels = {SANDBOX_LABEL: "true", "forge.agent_run_id": str(run_id)}
+        container = FakeContainer(self, labels, status="running")
+        self.store[container.id] = container
+        return container
+
+
+def _executor(client: FakeClient, env: dict[str, str] | None = None) -> DockerRunExecutor:
+    return DockerRunExecutor(DockerExecutorSettings.from_env(env or ENV), client=client)
+
+
+def _unit_env(**extra: str) -> dict[str, str]:
+    """What the worker hands a unit: its allow-listed environment and its run token."""
+    return unit_environment("run-token", {**ENV, "FORGE_MODEL_API_KEY": "sk-model", **extra})
+
+
+# --------------------------------------------------------------------------- #
+# Criterion 1: one hardened container per run                                 #
+# --------------------------------------------------------------------------- #
+
+
+def test_launch_creates_one_hardened_container_running_the_run_entry_point() -> None:
+    client = FakeClient()
+
+    unit = _executor(client).launch(RUN, WS, env=_unit_env())
+
+    [request] = client.created
+    assert request["image"] == IMAGE
+    assert request["command"] == ["python", "-m", "scf_worker.run_main", str(RUN), str(WS)]
+    assert str(RUN) in request["name"]
+    assert request["labels"] == {
+        RUN_UNIT_LABEL: "true",
+        "forge.agent_run_id": str(RUN),
+        "forge.workspace_id": str(WS),
+    }
+    assert request["user"] == "1000:1000"
+    assert request["read_only"] is True and "/tmp" in request["tmpfs"]
+    assert request["cap_drop"] == ["ALL"]
+    assert request["security_opt"] == ["no-new-privileges:true"]
+    assert request["mem_limit"] == "1024m"
+    assert request["nano_cpus"] == 1_500_000_000
+    assert request["pids_limit"] == 256
+    assert request["tmpfs"]["/tmp"] == "size=128m"
+    assert "privileged" not in request and "cap_add" not in request
+    assert client.store[unit].attrs["State"]["Status"] == "running"
+
+
+def test_a_unit_that_does_not_start_is_removed_and_the_launch_fails() -> None:
+    client = FakeClient()
+    client.refuse_start = True
+
+    with pytest.raises(RuntimeError, match="network"):
+        _executor(client).launch(RUN, WS, env=_unit_env())
+
+    assert client.store == {} and len(client.removed) == 1
+
+
+@pytest.mark.parametrize("name", ["FORGE_RUN_CPUS", "FORGE_RUN_MEMORY_MB", "FORGE_RUN_PIDS_LIMIT"])
+@pytest.mark.parametrize("value", ["lots", "0", "-1", "inf"])
+def test_an_unusable_limit_is_refused_naming_it(name: str, value: str) -> None:
+    with pytest.raises(ValueError, match=name):
+        DockerExecutorSettings.from_env({**ENV, name: value})
+
+
+def test_the_docker_setting_selects_this_executor(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in ENV.items():
+        monkeypatch.setenv(name, value)
+
+    assert isinstance(build_executor("docker"), DockerRunExecutor)
+
+
+# --------------------------------------------------------------------------- #
+# Criterion 2: only allow-listed names, never the database credential         #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_unit_environment_holds_allowed_names_only_and_no_database_credential() -> None:
+    client = FakeClient()
+    # Set in the worker's own environment: the unit must still not get them.
+    env = _unit_env(
+        FORGE_DATABASE_URL=DATABASE_URL,
+        FORGE_REDIS_URL="redis://:pw@redis/0",
+        PATH="/opt/host/bin",
+        HOME="/srv/operator",
+    )
+
+    _executor(client).launch(RUN, WS, env=env)
+
+    environment = client.created[0]["environment"]
+    assert set(environment) <= RUN_PROCESS_ALLOWED_ENV
+    assert "FORGE_DATABASE_URL" not in environment
+    assert DATABASE_URL not in str(client.created[0])
+    assert environment[RUN_TOKEN_ENV] == "run-token"
+    assert environment["FORGE_MODEL_API_KEY"] == "sk-model"
+    # The image sets these for its own user and interpreter; the worker's would break them.
+    assert not {"PATH", "HOME"} & set(environment)
+
+
+@pytest.mark.parametrize("name", sorted(RUN_PROCESS_DENIED_ENV | {"FORGE_REDIS_URL"}))
+def test_a_create_request_carrying_a_name_off_the_allow_list_is_never_sent(name: str) -> None:
+    client = FakeClient()
+
+    with pytest.raises(ValueError, match=name) as refused:
+        _executor(client).launch(RUN, WS, env={**_unit_env(), name: "secret-value"})
+
+    assert client.created == []
+    assert "secret-value" not in str(refused.value)  # names only
+
+
+def test_the_unit_never_gets_the_workers_daemon_endpoint() -> None:
+    """The worker's proxy allows exec into the worker; a unit gets its own filter or none."""
+    client = FakeClient()
+    _executor(client).launch(RUN, WS, env=_unit_env())
+    assert client.created[0]["environment"]["FORGE_SANDBOX_DOCKER_HOST"] == (
+        "tcp://run-docker-proxy:2375"
+    )
+
+    without = {k: v for k, v in ENV.items() if k != "FORGE_RUN_UNIT_DOCKER_HOST"}
+    _executor(client, without).launch(RUN, WS, env=_unit_env())
+    assert "FORGE_SANDBOX_DOCKER_HOST" not in client.created[1]["environment"]
+
+
+# --------------------------------------------------------------------------- #
+# Criterion 3: the worktree volume and one network, nothing else              #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_unit_mounts_only_the_worktree_volume_and_joins_one_network() -> None:
+    client = FakeClient()
+
+    _executor(client).launch(RUN, WS, env=_unit_env())
+
+    request = client.created[0]
+    [mount] = request["mounts"]
+    assert mount["Type"] == "volume" and mount["Source"] == "scf_repos"
+    # The worker's path: checkouts, mirrors and sandbox subpaths line up.
+    assert mount["Target"] == "/srv/scf/worktrees"
+    assert request["environment"]["FORGE_SANDBOX_WORKTREE_ROOT"] == "/srv/scf/worktrees"
+    assert request["environment"]["FORGE_REPO_MIRRORS_DIR"] == "/srv/scf/worktrees/mirrors"
+    assert not {"volumes", "volumes_from", "devices", "network", "networking_config"} & set(request)
+    assert request["network_mode"] == "scf_run_units"
+
+
+# --------------------------------------------------------------------------- #
+# Criterion 4: states, removal and listing                                    #
+# --------------------------------------------------------------------------- #
+
+
+def test_unit_state_maps_running_exited_with_its_code_and_missing() -> None:
+    client = FakeClient()
+    executor = _executor(client)
+    unit = executor.launch(RUN, WS, env=_unit_env())
+
+    assert executor.state(unit) == UnitState("running")
+    client.store[unit].attrs["State"] = {"Status": "exited", "ExitCode": 3}
+    assert executor.state(unit) == UnitState("exited", 3)
+    client.store[unit].attrs["State"] = {"Status": "dead", "ExitCode": 137}
+    assert executor.state(unit) == UnitState("exited", 137)
+    executor.remove(unit)
+    assert executor.state(unit) == UnitState("missing")
+    assert client.removed == [unit]
+    executor.remove(unit)  # a missing unit is already removed
+
+
+def test_a_sandbox_of_the_same_run_is_never_listed_stated_or_removed_as_a_unit() -> None:
+    client = FakeClient()
+    executor = _executor(client)
+    unit = executor.launch(RUN, WS, env=_unit_env())
+    sandbox = client.sandbox()
+
+    assert executor.list_units() == {unit: RUN}
+    assert executor.state(sandbox.id) == UnitState("missing")
+    executor.remove(sandbox.id)
+    assert sandbox.id in client.store and client.removed == []
+
+
+# --------------------------------------------------------------------------- #
+# Criterion 5: preflight                                                      #
+# --------------------------------------------------------------------------- #
+
+
+def test_preflight_passes_with_a_reachable_daemon_and_the_image_present() -> None:
+    _executor(FakeClient()).preflight()
+
+
+@pytest.mark.parametrize(
+    ("client", "env", "message"),
+    [
+        (FakeClient(reachable=False), ENV, "docker daemon unreachable at tcp://docker-proxy:2375"),
+        (FakeClient(images=set()), ENV, f"run image {IMAGE} is not on the docker host"),
+        (FakeClient(), {**ENV, "FORGE_RUN_IMAGE": ""}, "FORGE_RUN_IMAGE is not set"),
+        (FakeClient(), {**ENV, "FORGE_SANDBOX_WORKTREE_ROOT": ""}, "FORGE_SANDBOX_WORKTREE_ROOT"),
+    ],
+)
+def test_preflight_fails_with_a_clear_error(
+    client: FakeClient, env: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ExecutorUnavailable, match=message):
+        _executor(client, env).preflight()
+
+
+def test_preflight_refuses_mirrors_a_unit_could_not_see(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", "/var/lib/scf/mirrors")
+
+    with pytest.raises(ExecutorUnavailable, match="FORGE_REPO_MIRRORS_DIR"):
+        _executor(FakeClient()).preflight()
+
+
+def test_the_client_is_built_from_the_workers_daemon_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[str] = []
+
+    def client(base_url: str) -> FakeClient:
+        built.append(base_url)
+        return FakeClient()
+
+    monkeypatch.setattr(docker_executor.docker, "DockerClient", client)
+
+    DockerRunExecutor(DockerExecutorSettings.from_env(ENV)).preflight()
+
+    assert built == ["tcp://docker-proxy:2375"]

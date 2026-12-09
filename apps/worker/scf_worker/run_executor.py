@@ -111,14 +111,18 @@ class UnavailableExecutor:
 
 def build_executor(name: str) -> RunExecutor:
     """The executor ``name`` selects."""
-    # shortcut: docker and kubernetes refuse every launch until #240 and #241 build them.
+    if name == "docker":
+        from scf_worker.docker_executor import DockerRunExecutor  # needs the docker SDK
+
+        return DockerRunExecutor.from_env()
+    # shortcut: kubernetes refuses every launch until #241 builds it.
     return UnavailableExecutor(name)
 
 
 def configured_executor(env: Mapping[str, str] | None = None) -> str:
     """The executor ``FORGE_RUN_EXECUTOR`` names; ``ValueError`` naming the setting otherwise."""
     raw = (os.environ if env is None else env).get(RUN_EXECUTOR_ENV, "").strip()
-    # Unset means inline while no other executor exists; #240 and #242 set the shipped defaults.
+    # Unset means inline; Compose sets docker (#240), and #242 sets the chart's default.
     name = raw.lower() or INLINE
     if name not in RUN_EXECUTORS:
         raise ValueError(
@@ -185,4 +189,8 @@ def check_run_executor(env: Mapping[str, str] | None = None) -> str:
             f"{RUN_EXECUTOR_ENV}={name} needs {RUN_API_URL_ENV}: "
             "its units reach their run record only through SCF's API"
         )
+    if name == "docker":
+        from scf_worker.docker_executor import DockerExecutorSettings
+
+        DockerExecutorSettings.from_env(source)  # a limit that is not a number stops the worker
     return name

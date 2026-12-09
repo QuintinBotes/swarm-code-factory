@@ -671,18 +671,118 @@ def test_a_failed_preflight_or_launch_fails_the_run_naming_the_executor(
     assert executor.launched == [] and reconcile_launched_runs() == {}
 
 
-@pytest.mark.parametrize("name", ["docker", "kubernetes"])
-def test_docker_and_kubernetes_fail_every_run_until_they_are_built(
-    name: str, factory, no_loop, monkeypatch: pytest.MonkeyPatch
+def test_kubernetes_fails_every_run_until_it_is_built(
+    factory, no_loop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(RUN_EXECUTOR_ENV, name)
+    monkeypatch.setenv(RUN_EXECUTOR_ENV, "kubernetes")
     run_id, inputs = _seed(factory)
 
     returned = run_agent_task(inputs)
 
     assert returned["status"] == "failed"
-    assert f"the {name} run executor is not available" in returned["error"]
+    assert "the kubernetes run executor is not available" in returned["error"]
     assert _row(factory, run_id).status is DbRunStatus.FAILED
+
+
+@pytest.mark.parametrize(
+    ("daemon", "message"),
+    [
+        ("unreachable", "docker daemon unreachable at tcp://docker-proxy:2375"),
+        ("no image", "run image scf/worker:test is not on the docker host"),
+    ],
+)
+def test_the_docker_executor_fails_a_run_its_daemon_cannot_serve_without_running_it(
+    daemon: str, message: str, factory, no_loop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#240 AC5: a failed preflight records the run as failed; nothing runs inline."""
+    import scf_worker.docker_executor as docker_executor
+
+    created: list[object] = []
+
+    class Daemon:
+        class containers:  # the docker SDK's attribute names
+            create = created.append
+
+        class images:
+            @staticmethod
+            def get(name: str) -> None:
+                raise docker_executor.ImageNotFound(name)
+
+        def __init__(self, base_url: str) -> None:
+            assert base_url == "tcp://docker-proxy:2375"
+
+        def ping(self) -> None:
+            if daemon == "unreachable":
+                raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(docker_executor.docker, "DockerClient", Daemon)
+    for name, value in {
+        RUN_EXECUTOR_ENV: "docker",
+        "FORGE_RUN_IMAGE": "scf/worker:test",
+        "FORGE_SANDBOX_DOCKER_HOST": "tcp://docker-proxy:2375",
+        "FORGE_SANDBOX_WORKTREE_ROOT": "/srv/scf/worktrees",
+        "FORGE_REPO_MIRRORS_DIR": "/srv/scf/worktrees/mirrors",
+    }.items():
+        monkeypatch.setenv(name, value)
+    run_id, inputs = _seed(factory)
+
+    returned = run_agent_task(inputs)
+
+    assert returned["status"] == "failed" and message in returned["error"]
+    assert returned["error"].startswith("the docker run executor could not launch the run")
+    row = _row(factory, run_id)
+    assert row.status is DbRunStatus.FAILED and message in row.output["error"]
+    assert created == []
+
+
+# --------------------------------------------------------------------------- #
+# #240: orphaned units are reaped (FR-020)                                    #
+# --------------------------------------------------------------------------- #
+
+
+def test_units_no_open_run_records_are_reaped_and_the_rest_are_kept(
+    factory, executor, no_loop
+) -> None:
+    recorded, inputs = _seed(factory)
+    run_agent_task(inputs)  # unit-0, recorded on its open run
+    closed, inputs = _seed(factory)
+    run_agent_task(inputs)  # unit-1, whose run is then closed out
+    _hand_off(factory, closed)
+    close_out_task(str(closed), str(WS))
+    executor.removed.clear()
+    executor.units["unit-1"] = UnitState("exited", 0)  # its removal at close-out failed
+    # A launch whose record was never stored, and a unit naming no run at all.
+    stray, _ = _seed(factory)
+    executor.launched.append({"run_id": stray, "workspace_id": WS, "env": {}})
+    executor.launched.append({"run_id": uuid.UUID(int=0), "workspace_id": WS, "env": {}})
+
+    assert launched_runs.reap_orphan_units(executor) == 3
+
+    assert executor.removed == ["unit-1", "unit-2", "unit-3"]
+    assert _row(factory, recorded).completed_at is None
+
+
+def test_a_unit_still_being_launched_is_not_reaped(factory, executor, no_loop) -> None:
+    run_id, _ = _seed(factory)
+    now = datetime.now(UTC)
+    with factory() as s:  # the claim a launch stores before its unit is recorded
+        row = s.get(AgentRun, run_id)
+        assert row is not None
+        claim = {"name": "docker", "unit": None, "launched_at": now.isoformat()}
+        row.output = {EXECUTOR_KEY: {**claim, "closing_since": now.isoformat()}}
+        s.commit()
+    executor.launched.append({"run_id": run_id, "workspace_id": WS, "env": {}})
+
+    assert launched_runs.reap_orphan_units(executor, now=now) == 0
+    assert launched_runs.reap_orphan_units(executor, now=now + timedelta(hours=1)) == 1
+
+
+def test_the_reconcile_task_reaps_with_the_configured_executor(factory, executor) -> None:
+    stray, _ = _seed(factory)
+    executor.launched.append({"run_id": stray, "workspace_id": WS, "env": {}})
+
+    assert launched_runs.reconcile_task() == {"orphaned_unit_reaped": 1}
+    assert executor.removed == ["unit-0"]
 
 
 # --------------------------------------------------------------------------- #

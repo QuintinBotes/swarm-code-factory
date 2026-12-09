@@ -256,6 +256,8 @@ services:
       - backend
       - data
       - mcp
+      # #240: run containers reach their run record here.
+      - run_units
     healthcheck:
       # stdlib probe: the uv slim runtime image ships no curl/wget (HARD-07).
       test:
@@ -396,6 +398,21 @@ services:
       FORGE_SANDBOX_MICROVM_MEMORY_MB: ${FORGE_SANDBOX_MICROVM_MEMORY_MB:-}
       FORGE_SANDBOX_REQUIRE_KVM: ${FORGE_SANDBOX_REQUIRE_KVM:-true}
       FORGE_SANDBOX_JAILER_ROOT: ${FORGE_SANDBOX_JAILER_ROOT:-/var/lib/forge/jailer}
+      # #240: each agent run's loop runs in its own locked-down container from the
+      # worker image (owner decision 2026-11-15). Set FORGE_RUN_EXECUTOR=inline to
+      # run it inside this worker instead. A run container holds its run's token
+      # and reaches the API, the model provider and run-docker-proxy on the
+      # run_units network; never the database, the broker or docker-proxy.
+      FORGE_RUN_EXECUTOR: ${FORGE_RUN_EXECUTOR:-docker}
+      FORGE_RUN_API_URL: http://api:8000
+      FORGE_RUN_IMAGE: ${FORGE_RUN_IMAGE:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/worker:${FORGE_VERSION:-0.1.0}}
+      FORGE_RUN_NETWORK: ${FORGE_RUN_NETWORK:-scf_run_units}
+      FORGE_RUN_UNIT_DOCKER_HOST: tcp://run-docker-proxy:2375
+      FORGE_RUN_TIME_LIMIT: ${FORGE_RUN_TIME_LIMIT:-3600}
+      FORGE_RUN_CPUS: ${FORGE_RUN_CPUS:-2.0}
+      FORGE_RUN_MEMORY_MB: ${FORGE_RUN_MEMORY_MB:-2048}
+      FORGE_RUN_PIDS_LIMIT: ${FORGE_RUN_PIDS_LIMIT:-512}
+      FORGE_RUN_TMPFS_MB: ${FORGE_RUN_TMPFS_MB:-512}
     volumes:
       # Worktrees live on a named volume so sibling sandbox containers can mount
       # only their run's subpath (volume-subpath; Docker Engine >= 26.1).
@@ -413,6 +430,8 @@ services:
       redis:
         condition: service_healthy
       docker-proxy:
+        condition: service_started
+      run-docker-proxy:
         condition: service_started
     networks:
       - backend
@@ -654,6 +673,58 @@ services:
         limits:
           cpus: "0.25"
           memory: 64m
+    logging:
+      driver: json-file
+      options:
+        max-size: 100m
+        max-file: "5"
+
+  # #240: the run containers' daemon endpoint. docker-proxy allows exec into any
+  # container, this stack's workers included; this filter (the worker image, its
+  # own module) forwards to docker-proxy only what a run needs for its sandboxes:
+  # creating a hardened, network-less container with the sandbox label from an
+  # allowed sandbox image, and inspect, exec, stop and remove on sandbox-labelled
+  # containers. Everything else is refused.
+  run-docker-proxy:
+    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/worker:${FORGE_VERSION:-0.1.0}
+    restart: unless-stopped
+    user: "1000:1000"
+    command: ["python", "-m", "scf_worker.run_unit_proxy"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
+      FORGE_SANDBOX_WORKTREE_VOLUME: ${FORGE_WORKTREE_VOLUME:-forge_repos}
+      FORGE_SANDBOX_IMAGE_PYTHON: ${FORGE_SANDBOX_IMAGE_PYTHON:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-python:${FORGE_VERSION:-0.1.0}}
+      FORGE_SANDBOX_IMAGE_NODE: ${FORGE_SANDBOX_IMAGE_NODE:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-node:${FORGE_VERSION:-0.1.0}}
+      FORGE_SANDBOX_IMAGE_GO: ${FORGE_SANDBOX_IMAGE_GO:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-go:${FORGE_VERSION:-0.1.0}}
+      FORGE_SANDBOX_ALLOWED_IMAGES: ${FORGE_SANDBOX_ALLOWED_IMAGES:-}
+      FORGE_SANDBOX_GVISOR_RUNTIME: ${FORGE_SANDBOX_GVISOR_RUNTIME:-runsc}
+      FORGE_SANDBOX_MICROVM_RUNTIME: ${FORGE_SANDBOX_MICROVM_RUNTIME:-kata-fc}
+    depends_on:
+      docker-proxy:
+        condition: service_started
+    networks:
+      - sandbox_ctl
+      - run_units
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:2375/_ping')\" || exit 1"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    labels:
+      - autoheal=true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128m
     logging:
       driver: json-file
       options:
@@ -1114,6 +1185,11 @@ networks:
   sandbox_ctl:
     driver: bridge
     internal: true
+  # #240: run containers <-> api and run-docker-proxy, and out to the model
+  # provider (so not internal). Named: the worker passes this name to the daemon.
+  run_units:
+    name: ${FORGE_RUN_NETWORK:-scf_run_units}
+    driver: bridge
   # Sandbox containers <-> sandbox-proxy only; the proxy bridges out.
   sandbox_egress:
     driver: bridge

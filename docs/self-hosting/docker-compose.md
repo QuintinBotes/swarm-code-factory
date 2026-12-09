@@ -30,6 +30,7 @@ first, see [quickstart.md](quickstart.md).
 | `autoheal` | `willfarrell/autoheal` | Restarts containers that fail their healthcheck |
 | `docker-proxy` | `tecnativa/docker-socket-proxy:0.3.0` | Read-only-socket, verb-restricted Docker API proxy — the only component near the raw Docker socket, used by `worker` to create/exec/inspect per-task sandbox containers |
 | `sandbox-proxy` | `ubuntu/squid:6.6-24.04_edge` | Allow-listing forward proxy (squid) — the only egress route for sandboxed agent containers on the `network: egress` sandbox mode |
+| `run-docker-proxy` | the worker image (`python -m scf_worker.run_unit_proxy`) | The run containers' Docker API endpoint: forwards to `docker-proxy` only the calls a run makes for its own sandbox containers (see [Per-run execution](#per-run-execution)) |
 
 ## Hardening applied
 
@@ -42,12 +43,14 @@ The production file follows the spec's "Production Docker Compose Requirements":
 - **Resource limits** — CPU and memory limits on every container.
 - **Named volumes** for all stateful data (`db-data`, `redis-data`,
   `minio-data`, `caddy-data`, `caddy-config`) — never bind mounts.
-- **Segmented networks** — seven networks: `edge`, `backend`, `data`, `mcp`,
-  `sandbox_ctl`, `sandbox_egress`, and `observability`. `data`, `sandbox_ctl`,
+- **Segmented networks** — eight networks: `edge`, `backend`, `data`, `mcp`,
+  `sandbox_ctl`, `sandbox_egress`, `run_units` and `observability`. `data`, `sandbox_ctl`,
   `sandbox_egress`, and `observability` are marked `internal` (no route to the
   public internet): `data` isolates the database from the edge; `sandbox_ctl`
   is `worker`'s private route to `docker-proxy`; `sandbox_egress` is the only
   route out for sandboxed agent containers, bridged by `sandbox-proxy`.
+  `run_units` holds only `api`, `run-docker-proxy` and the per-run containers
+  (see [Per-run execution](#per-run-execution)).
   `observability` is only populated when the `observability` Compose profile
   is enabled (`otel-collector`, `prometheus`, `grafana`, `loki`, `tempo`,
   `alertmanager`); `temporal-ui` similarly only starts under the `temporal`
@@ -188,6 +191,79 @@ to the worker once:
 ```bash
 docker compose -f deploy/docker-compose.yml run --rm --user root --entrypoint chown worker 1000:1000 /srv/forge/worktrees
 ```
+
+## Per-run execution
+
+By default each agent run's loop runs in a container of its own, started by
+`worker` when the run is dispatched and removed after the run is closed out
+(`FORGE_RUN_EXECUTOR=docker`, the owner decision of 2026-11-15). To run the loop
+inside the `worker` container instead, set it explicitly in `.env`:
+
+```bash
+FORGE_RUN_EXECUTOR=inline
+```
+
+The development stack (`docker-compose.dev.yml`) and the single-user profile
+(`docker-compose.single-user.yml`) are unchanged and run the loop inline.
+
+**What a run container is.** It runs `python -m scf_worker.run_main RUN_ID
+WORKSPACE_ID` from the worker image (`FORGE_RUN_IMAGE`) as its non-root user
+(uid 1000), with a read-only root filesystem and tmpfs scratch, every capability
+dropped, `no-new-privileges`, and the limits below. It carries the labels
+`forge.run_unit=true` and `forge.agent_run_id=<run>`, distinct from the
+`forge.sandbox=true` label of sandbox containers, so neither reaper touches the
+other's containers. It mounts only the `forge_repos` volume, at the path the
+worker mounts it, and joins one network, `run_units`
+(`FORGE_RUN_NETWORK`, default `scf_run_units`), which reaches the `api`
+service, `run-docker-proxy` and the internet (for the model provider).
+
+| Variable | Default | Bounds |
+|---|---|---|
+| `FORGE_RUN_TIME_LIMIT` | `3600` | Seconds a run may take; past it plus `FORGE_RUN_RECONCILE_GRACE_SECONDS`, the reconciler stops the container and escalates the run |
+| `FORGE_RUN_CPUS` | `2.0` | CPUs |
+| `FORGE_RUN_MEMORY_MB` | `2048` | Memory |
+| `FORGE_RUN_PIDS_LIMIT` | `512` | Processes |
+| `FORGE_RUN_TMPFS_MB` | `512` | Size of `/tmp` |
+
+**What it holds.** Only the names on the run process allow-list
+(`RUN_PROCESS_ALLOWED_ENV` in `apps/worker/scf_worker/run_main.py`): model
+access, the sandbox settings and its run's own short-lived token, used against
+`FORGE_RUN_API_URL` (`http://api:8000`) to read the run's inputs and record its
+events and handoff. It never holds the database credential, the master secret
+key, the source-control application key or webhook secrets, and it cannot reach
+`db`, `redis` or `docker-proxy`. Delivery and tracker write-back stay in
+`worker`, after the run container exits.
+
+**Its daemon endpoint.** A run creates its sandbox containers through
+`run-docker-proxy`, never `docker-proxy`, which allows exec into any container,
+`worker` included. `run-docker-proxy` allows only: creating a container that
+carries the sandbox label, from an allowed sandbox image, as a non-root user,
+with no network, a read-only root, every capability dropped, no new privileges,
+resource limits and only subpaths of `forge_repos` mounted; and inspect, start,
+stop, kill, wait, remove and non-root, unprivileged exec on containers that
+carry the sandbox label. Everything else gets `403`.
+
+**What it does not isolate.**
+
+- The run container mounts the whole `forge_repos` volume, as `worker` does, so
+  code running in it could read every workspace's mirrors and every run's
+  checkout. Agent commands do not run there: they run in sandbox containers,
+  which see only their own run's checkout.
+- It can reach the daemon proxy: through `run-docker-proxy` it can act on any
+  run's sandbox containers, not only its own. Those see nothing beyond what the
+  volume above already exposes.
+- Environment values in a container create request, the run token and model
+  keys included, are visible to anything that can inspect containers on the
+  daemon (`worker`, and through `docker-proxy` anything on `sandbox_ctl`). Agent
+  commands cannot: sandbox containers have no route to either proxy, and
+  `run-docker-proxy` does not let a run inspect another run container.
+- It shares the host kernel, as any container does.
+
+If the daemon is unreachable or `FORGE_RUN_IMAGE` is not on the host, the run is
+recorded as failed with that reason; it never falls back to running inline. On
+each reconciliation pass (`FORGE_RUN_RECONCILE_INTERVAL_SECONDS`) the worker also
+removes run containers that no open run records, such as one left behind by a
+launch whose record was never stored.
 
 ## Known follow-ups
 
