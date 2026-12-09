@@ -8,6 +8,7 @@ reference ``scf_db`` rows are ``uuid.UUID``; human-facing identifiers (e.g.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from typing import Any, Literal, get_args
@@ -40,6 +41,10 @@ from scf_contracts.enums import (
     TaskStatus,
 )
 from scf_contracts.risk import RiskRules
+
+#: What git refuses in a branch name (``git check-ref-format --branch``): checked on a
+#: run's ``<branch_prefix>/x`` when the run is created, not when its worktree is made (#597).
+_BAD_BRANCH = re.compile(r"^-|^/|//|\.\.|@\{|[\x00-\x20\x7f~^:?*\[\\]|(^|/)\.|\.lock(/|$)")
 
 #: Severity attached to a policy decision / conditional rule (F29).
 Severity = Literal["info", "warning", "critical"]
@@ -245,6 +250,17 @@ class RepoTarget(_Model):
     #: When ``False`` an empty/absent diff for this repo does not block the merge
     #: gate (e.g. a generated-client repo that turned out to need no change).
     required_for_merge: bool = True
+
+    @field_validator("branch_prefix")
+    @classmethod
+    def _valid_branch_prefix(cls, value: str | None) -> str | None:
+        """``scf/`` is ``scf``: the run's branch joins the prefix with its own ``/`` (#597)."""
+        if value is None:
+            return None
+        prefix = value.rstrip("/")
+        if _BAD_BRANCH.search(f"{prefix}/x"):
+            raise ValueError(f"branch_prefix {value!r} does not make a valid git branch name")
+        return prefix
 
 
 class ApprovalPolicy(_Model):
