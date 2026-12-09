@@ -1355,6 +1355,51 @@ def test_repository_sync_stores_no_raw_credentials(
     assert any("API_TOKEN=[redacted]" in text for text in stored)
 
 
+def _synthetic_key_lines() -> list[str]:
+    """A random base64 body of about 1,700 characters, longer than one chunk."""
+    import base64
+    import os
+
+    body = base64.b64encode(os.urandom(1_250)).decode()
+    return [body[i : i + 64] for i in range(0, len(body), 64)]
+
+
+def test_full_sync_masks_a_key_longer_than_one_chunk(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+) -> None:
+    lines = _synthetic_key_lines()
+    block = ["-----BEGIN PRIVATE KEY-----", *lines, "-----END PRIVATE KEY-----"]
+    assert len("\n".join(block)) > sync_module.DEFAULT_MAX_CHARS
+    files = {
+        "certs/server.pem": "\n".join(block) + "\n",
+        "docs/setup.md": "# Setup\n\nUse this key:\n\n```\n" + "\n".join(block) + "\n```\n",
+        "deploy/tls.yaml": "tls.crt: abc\ntls.key: |\n"
+        + "".join(f"  {line}\n" for line in block)
+        + "port: 443\n",
+        # one over-long line, cut mid-line: the value is masked before the cut
+        "config/settings.py": "# " + "x" * 1_000 + " API_TOKEN=" + "".join(lines)[:600] + "\n",
+    }
+
+    first = full_sync(store, str(source_id), files)
+    second = full_sync(store, str(source_id), files)
+
+    with session_factory() as session:
+        stored = [
+            row.content
+            for row in session.scalars(
+                select(RetrievalChunk).where(RetrievalChunk.knowledge_source_id == source_id)
+            )
+        ]
+    assert set(_rows_by_path(session_factory, source_id)) == set(files)
+    for text in stored:
+        assert not any(line in text for line in lines)
+    # Masked content is stable: an unchanged file is skipped on the next sync.
+    assert first.indexed > 0 and not first.errors
+    assert (second.indexed, second.deleted, second.skipped) == (0, 0, first.indexed)
+
+
 def _write_policy(root: Path, knowledge_rules: str) -> None:
     from scf_policy.loader import POLICY_RELATIVE_PATH
 
