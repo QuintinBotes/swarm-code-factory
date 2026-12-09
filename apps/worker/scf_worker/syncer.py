@@ -44,6 +44,7 @@ from scf_knowledge.sync import (
     SyncProgress,
     commit_limit,
     is_tracker_source,
+    resolve_sync_root,
     sync_tracker,
     tracker_repo,
 )
@@ -181,6 +182,13 @@ def _github_tracker_client(source: KnowledgeSource) -> GitHubClient:  # pragma: 
     from scf_worker.tasks.pm_dispatch import _connection_service, _session_factory
 
     return github_tracker_client(source, _connection_service(_session_factory()))
+
+
+def knowledge_sync_root() -> str | None:
+    """The configured base of the checkouts a sync may read (tests swap in their own)."""
+    from scf_api.settings import get_settings
+
+    return get_settings().knowledge_sync_root
 
 
 def _load_source(store: KnowledgeService, source_id: str) -> KnowledgeSource | None:
@@ -383,6 +391,13 @@ def _sync(
         result = sync_files(service, source_id, files, prune=prune)
     elif root is not None:
         source = _load_source(service, source_id)
+        if source is None:
+            raise ValueError("the knowledge source no longer exists")
+        sync_root = knowledge_sync_root()
+        if not sync_root:
+            raise ValueError("the worker has no knowledge sync root (FORGE_KNOWLEDGE_SYNC_ROOT)")
+        # Resolved again just before the walk: a link swapped in since the API's check is refused.
+        root = resolve_sync_root(sync_root, source.workspace_id, root)
         result = sync_repo(
             service,
             source_id,
@@ -391,7 +406,7 @@ def _sync(
             base_ref=base_ref,
             head_ref=head_ref,
             prune=prune,
-            max_commits=commit_limit(source.config) if source is not None else None,
+            max_commits=commit_limit(source.config),
             progress=lambda done, totals: _update_run(
                 service, sync_run_id, resources_seen=done, **_counts(totals)
             ),
