@@ -384,6 +384,8 @@ def sync(
     ``GET /knowledge/sources/{id}/sync``. Inline ``files`` sync in the request.
     """
     source = _assert_source_in_workspace(factory, request.source_id, principal.workspace_id)
+    with factory() as session:
+        _refuse_open_run(session, source.id)
     if is_tracker_source(source):
         enqueue_source_sync(str(source.id))
         response.status_code = status.HTTP_202_ACCEPTED
@@ -431,6 +433,11 @@ def _enqueue_tree_sync(
     """Record a pending run and hand the worker the root already resolved here."""
     mode = SyncMode.INCREMENTAL if request.mode == SyncMode.INCREMENTAL else SyncMode.FULL
     with factory() as session:
+        # The source row lock serialises concurrent requests, so one source gets one open run.
+        session.execute(
+            select(KnowledgeSource.id).where(KnowledgeSource.id == source.id).with_for_update()
+        )
+        _refuse_open_run(session, source.id)
         # created_at set here, not by the database: it orders a source's runs.
         run = KnowledgeSyncRun(
             workspace_id=source.workspace_id,
@@ -461,6 +468,23 @@ def _enqueue_tree_sync(
                 session.commit()
         raise
     return run_id
+
+
+def _refuse_open_run(session: Session, source_id: uuid.UUID) -> None:
+    """409 naming the source's pending or running sync run, when it has one (#560)."""
+    open_run = session.scalars(
+        select(KnowledgeSyncRun)
+        .where(
+            KnowledgeSyncRun.knowledge_source_id == source_id,
+            KnowledgeSyncRun.status.in_((RunStatus.PENDING, RunStatus.RUNNING)),
+        )
+        .limit(1)
+    ).first()
+    if open_run is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"sync run {open_run.id} of this source is {open_run.status.value}",
+        )
 
 
 def _record_sync(factory: sessionmaker[Session], source_id: uuid.UUID) -> None:

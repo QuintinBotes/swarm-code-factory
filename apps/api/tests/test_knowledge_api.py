@@ -39,7 +39,8 @@ from scf_api.settings import get_settings
 from scf_contracts import Chunk
 from scf_contracts.enums import SyncMode
 from scf_db.base import Base
-from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace
+from scf_db.models import KnowledgeSource, KnowledgeSyncRun, RetrievalChunk, Workspace
+from scf_db.models.enums import RunStatus
 from scf_db.session import create_session_factory
 from scf_knowledge import (
     DeterministicEmbeddingClient,
@@ -304,8 +305,19 @@ def test_sync_of_a_server_path_is_refused_when_no_sync_directory_is_configured(
     assert resp.status_code == 403, resp.text
 
 
+def _end_run(
+    session_factory: sessionmaker[Session], run_id: str, status: RunStatus = RunStatus.SUCCEEDED
+) -> None:
+    with session_factory() as session:
+        run = session.get(KnowledgeSyncRun, uuid.UUID(run_id))
+        assert run is not None
+        run.status = status
+        session.commit()
+
+
 def test_sync_enqueues_a_root_inside_the_workspace_sync_directory_resolved(
     client: TestClient,
+    session_factory: sessionmaker[Session],
     source_id: uuid.UUID,
     sync_dir: Path,
     enqueued: list[tuple[str, dict[str, Any]]],
@@ -315,8 +327,33 @@ def test_sync_enqueues_a_root_inside_the_workspace_sync_directory_resolved(
     for root in ("repo", str(sync_dir / "repo")):
         resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": root})
         assert resp.status_code == 202, resp.text
+        _end_run(session_factory, resp.json()["sync_run_id"])
     # The worker is handed the root this request resolved, never the caller's.
     assert [job["root"] for _, job in enqueued] == [os.path.realpath(sync_dir / "repo")] * 2
+
+
+def test_a_sync_of_a_source_with_an_open_run_is_refused_naming_that_run(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    sync_dir: Path,
+    enqueued: list[tuple[str, dict[str, Any]]],
+) -> None:
+    (sync_dir / "repo").mkdir()
+    (sync_dir / "repo" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    tree = {"source_id": str(source_id), "root": "repo"}
+    run_id = client.post("/knowledge/sync", json=tree).json()["sync_run_id"]
+
+    for status in (RunStatus.PENDING, RunStatus.RUNNING):
+        _end_run(session_factory, run_id, status)
+        for body in (tree, {"source_id": str(source_id), "files": {"b.py": "b = 2\n"}}):
+            resp = client.post("/knowledge/sync", json=body)
+            assert resp.status_code == 409, resp.text
+            assert resp.json()["detail"] == f"sync run {run_id} of this source is {status.value}"
+    assert len(enqueued) == 1
+
+    _end_run(session_factory, run_id, RunStatus.FAILED)
+    assert client.post("/knowledge/sync", json=tree).status_code == 202
 
 
 @pytest.mark.parametrize("mode", ["full", "incremental"])

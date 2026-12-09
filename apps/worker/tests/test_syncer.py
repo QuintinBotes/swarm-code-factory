@@ -6,8 +6,10 @@ embedding, fixture reranker. No network, no live Redis/Celery broker.
 
 from __future__ import annotations
 
+import subprocess
 import uuid
 from collections.abc import Callable, Iterator, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,10 +36,14 @@ from scf_knowledge import (
 )
 from scf_knowledge.sync import SYNC_BATCH_FILES
 from scf_worker import syncer
+from scf_worker.beat import BEAT_SCHEDULE, SYNC_RUN_SWEEP_TASK
+from scf_worker.celery_app import celery_app
 from scf_worker.syncer import (
+    ABANDONED,
     TRACKER_NOT_CONNECTED,
     TrackerNotConnectedError,
     github_tracker_client,
+    sweep_abandoned_sync_runs,
     sync_files,
     sync_repo,
     sync_source_task,
@@ -195,9 +201,8 @@ def test_sync_source_task_reports_a_tree_syncs_progress_on_its_run(
     monkeypatch.setattr(syncer, "_update_run", spy)
     sync_source_task(str(source_id), root=str(tmp_path), sync_run_id=run_id)
 
-    # Running, then one update per written batch, then the end.
-    assert seen[0] == ("running", -1)
-    assert [n for status, n in seen[1:-1]] == [SYNC_BATCH_FILES, 2 * SYNC_BATCH_FILES, files]
+    # Running through one update per written batch, then the end.
+    assert seen[:-1] == [("running", n) for n in (SYNC_BATCH_FILES, 2 * SYNC_BATCH_FILES, files)]
     run = _run(session_factory, run_id)
     assert run.status == RunStatus.SUCCEEDED and run.error is None
     assert run.resources_seen == files and run.resources_skipped == 1
@@ -285,6 +290,113 @@ def test_a_validation_error_never_reaches_the_run_error(
     with pytest.raises(ValidationError):
         sync_source_task(str(source_id), root=str(tmp_path), sync_run_id=run_id)
     assert _run(session_factory, run_id).error == "ValidationError"
+
+
+def test_a_failed_runs_error_names_gits_cause_without_server_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    root = _git_repo(tmp_path / "secret-root")
+    run_id = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    with pytest.raises(subprocess.CalledProcessError):
+        sync_source_task(
+            str(source_id),
+            root=str(root),
+            mode="incremental",
+            base_ref="no-such-ref",
+            sync_run_id=run_id,
+        )
+    error = _run(session_factory, run_id).error or ""
+    assert error.startswith("git failed: fatal:") and "no-such-ref" in error
+    assert "secret-root" not in error and str(tmp_path) not in error
+
+
+def test_a_git_errors_server_paths_are_scrubbed() -> None:
+    # A missing root is refused before git runs (#563), so feed git's stderr directly.
+    exc = subprocess.CalledProcessError(
+        128, ["git"], stderr="fatal: cannot change to '/srv/secret-root/missing': No such file\n"
+    )
+    assert syncer._failure(exc) == "git failed: fatal: cannot change to '<path>': No such file"
+
+
+def _git_repo(root: Path) -> Path:
+    root.mkdir()
+    (root / "a.py").write_text("a = 1\n")
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "init"]):
+        subprocess.run(
+            ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            check=True,
+        )
+    return root
+
+
+def test_the_worker_refuses_a_second_run_of_a_source_while_one_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+) -> None:
+    running = _pending_run(session_factory, source_id)
+    syncer._update_run(service, running, status=RunStatus.RUNNING)
+    second = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    monkeypatch.setattr(syncer, "_sync", lambda *a: pytest.fail("a second run synced"))
+
+    out = sync_source_task(str(source_id), files=FILES, sync_run_id=second)
+
+    assert out == {"refused": True, "running_sync_run_id": running}
+    refused = _run(session_factory, second)
+    assert refused.status == RunStatus.FAILED and refused.finished_at is not None
+    assert refused.error == f"sync run {running} of this source is already running"
+    assert _run(session_factory, running).status == RunStatus.RUNNING
+
+
+def _aged_run(
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    status: RunStatus,
+    updated_at: datetime,
+) -> str:
+    run_id = _pending_run(session_factory, source_id)
+    with session_factory() as session:
+        run = session.get(KnowledgeSyncRun, uuid.UUID(run_id))
+        assert run is not None
+        run.status, run.updated_at = status, updated_at
+        session.commit()
+    return run_id
+
+
+def test_the_sweep_fails_sync_runs_with_no_progress_past_a_configurable_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+) -> None:
+    now = datetime.now(UTC)
+    old, recent = now - timedelta(minutes=11), now - timedelta(minutes=9)
+    stale = [
+        _aged_run(session_factory, source_id, status, old)
+        for status in (RunStatus.PENDING, RunStatus.RUNNING)
+    ]
+    fresh = _aged_run(session_factory, source_id, RunStatus.RUNNING, recent)
+    ended = _aged_run(session_factory, source_id, RunStatus.SUCCEEDED, old)
+
+    assert sweep_abandoned_sync_runs(session_factory, now=now) == 0  # default: an hour
+    monkeypatch.setenv(syncer.SYNC_RUN_STALE_ENV, "600")
+    assert sweep_abandoned_sync_runs(session_factory, now=now) == 2
+
+    for run_id in stale:
+        run = _run(session_factory, run_id)
+        assert run.status == RunStatus.FAILED and run.error == ABANDONED
+        assert run.finished_at is not None
+    assert _run(session_factory, fresh).status == RunStatus.RUNNING
+    assert _run(session_factory, ended).status == RunStatus.SUCCEEDED
+    assert sweep_abandoned_sync_runs(session_factory, now=now) == 0
+    assert SYNC_RUN_SWEEP_TASK in celery_app.tasks
+    assert BEAT_SCHEDULE["knowledge-sweep-abandoned-sync-runs"]["task"] == SYNC_RUN_SWEEP_TASK
 
 
 # --------------------------------------------------------------------------- #
