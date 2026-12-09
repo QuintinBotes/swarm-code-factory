@@ -292,24 +292,14 @@ def test_a_validation_error_never_reaches_the_run_error(
     assert _run(session_factory, run_id).error == "ValidationError"
 
 
-@pytest.mark.parametrize(
-    ("make_root", "cause"),
-    [
-        (lambda tmp: _git_repo(tmp / "secret-root"), "no-such-ref"),
-        (lambda tmp: tmp / "secret-root" / "missing", "cannot change to '<path>'"),
-    ],
-    ids=["unknown-ref", "missing-root"],
-)
 def test_a_failed_runs_error_names_gits_cause_without_server_paths(
     monkeypatch: pytest.MonkeyPatch,
     service: KnowledgeService,
     session_factory: sessionmaker[Session],
     source_id: uuid.UUID,
     tmp_path: Path,
-    make_root: Callable[[Path], Path],
-    cause: str,
 ) -> None:
-    root = make_root(tmp_path)
+    root = _git_repo(tmp_path / "secret-root")
     run_id = _pending_run(session_factory, source_id)
     monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
     with pytest.raises(subprocess.CalledProcessError):
@@ -321,8 +311,16 @@ def test_a_failed_runs_error_names_gits_cause_without_server_paths(
             sync_run_id=run_id,
         )
     error = _run(session_factory, run_id).error or ""
-    assert error.startswith("git failed: fatal:") and cause in error
+    assert error.startswith("git failed: fatal:") and "no-such-ref" in error
     assert "secret-root" not in error and str(tmp_path) not in error
+
+
+def test_a_git_errors_server_paths_are_scrubbed() -> None:
+    # A missing root is refused before git runs (#563), so feed git's stderr directly.
+    exc = subprocess.CalledProcessError(
+        128, ["git"], stderr="fatal: cannot change to '/srv/secret-root/missing': No such file\n"
+    )
+    assert syncer._failure(exc) == "git failed: fatal: cannot change to '<path>': No such file"
 
 
 def _git_repo(root: Path) -> Path:

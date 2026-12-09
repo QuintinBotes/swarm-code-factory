@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
+import subprocess  # nosec B404  # only to read a failed git call's stderr; nothing is run here
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
