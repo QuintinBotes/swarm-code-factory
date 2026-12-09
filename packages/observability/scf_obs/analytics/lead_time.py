@@ -25,6 +25,9 @@ from pydantic import BaseModel
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
 
+    from scf_db.models import ChangeOutcome
+    from scf_db.models.deployment import Deployment
+
 __all__ = [
     "ChangeLeadTime",
     "ChangeTimeline",
@@ -32,6 +35,7 @@ __all__ = [
     "SqlLeadTimeReader",
     "change_lead_time",
     "compute_lead_time",
+    "delivering_deployments",
 ]
 
 Unmeasured = Literal["no_first_commit", "not_landed", "not_deployed"]
@@ -148,6 +152,61 @@ def compute_lead_time(timelines: Iterable[ChangeTimeline]) -> LeadTimeReport:
     )
 
 
+def delivering_deployments(
+    session: Session,
+    workspace_id: UUID,
+    changes: Sequence[ChangeOutcome],
+    *,
+    states: Sequence[str],
+) -> dict[UUID, Deployment]:
+    """Each change's first deployment in ``states`` to its target environment, by change id.
+
+    The target environment is the last stage of a pipeline. A deployment delivers a
+    change when it names the change's run or the commit its merge made. Rollbacks
+    deliver nothing.
+    """
+    from sqlalchemy import or_, select
+
+    from scf_db.models.deployment import Deployment, Environment
+    from scf_db.models.enums import DeploymentKind
+
+    last: dict[UUID, tuple[int, UUID]] = {}
+    for env_id, pipeline_id, rank in session.execute(
+        select(Environment.id, Environment.pipeline_id, Environment.rank).where(
+            Environment.workspace_id == workspace_id
+        )
+    ):
+        if pipeline_id not in last or rank > last[pipeline_id][0]:
+            last[pipeline_id] = (rank, env_id)
+    names = [Deployment.agent_run_id.in_([c.agent_run_id for c in changes])]
+    shas = [c.merge_commit_sha for c in changes if c.merge_commit_sha]
+    if shas:
+        names.append(Deployment.commit_sha.in_(shas))
+    deployments = list(
+        session.scalars(
+            select(Deployment)
+            .where(
+                Deployment.workspace_id == workspace_id,
+                Deployment.environment_id.in_([e for _, e in last.values()]),
+                Deployment.state.in_(list(states)),
+                Deployment.kind != DeploymentKind.ROLLBACK,
+                Deployment.finished_at.is_not(None),
+                or_(*names),
+            )
+            .order_by(Deployment.finished_at)
+        )
+    )
+    delivered: dict[UUID, Deployment] = {}
+    for c in changes:
+        for d in deployments:
+            if d.agent_run_id == c.agent_run_id or (
+                c.merge_commit_sha and d.commit_sha == c.merge_commit_sha
+            ):
+                delivered[c.id] = d
+                break
+    return delivered
+
+
 class SqlLeadTimeReader:
     """Workspace-scoped change timelines over ``change_outcome``, ``deployment`` and
     ``approval_request``."""
@@ -179,8 +238,7 @@ class SqlLeadTimeReader:
         from sqlalchemy import or_, select
 
         from scf_db.models import AgentRun, ApprovalRequest, ChangeOutcome
-        from scf_db.models.deployment import Deployment, Environment
-        from scf_db.models.enums import DeploymentKind, DeploymentState
+        from scf_db.models.enums import DeploymentState
         from scf_db.models.factory_metrics import CHANGE_LANDED
 
         with self._session_factory() as session:
@@ -195,33 +253,8 @@ class SqlLeadTimeReader:
             if not changes:
                 return []
             run_ids = [c.agent_run_id for c in changes]
-            shas = [c.merge_commit_sha for c in changes if c.merge_commit_sha]
-
-            # The target environment is the last stage of each pipeline.
-            last: dict[UUID, tuple[int, UUID]] = {}
-            for env_id, pipeline_id, rank in session.execute(
-                select(Environment.id, Environment.pipeline_id, Environment.rank).where(
-                    Environment.workspace_id == workspace_id
-                )
-            ):
-                if pipeline_id not in last or rank > last[pipeline_id][0]:
-                    last[pipeline_id] = (rank, env_id)
-            names = [Deployment.agent_run_id.in_(run_ids)]
-            if shas:
-                names.append(Deployment.commit_sha.in_(shas))
-            deployments = list(
-                session.scalars(
-                    select(Deployment)
-                    .where(
-                        Deployment.workspace_id == workspace_id,
-                        Deployment.environment_id.in_([e for _, e in last.values()]),
-                        Deployment.state == DeploymentState.SUCCEEDED,
-                        Deployment.kind != DeploymentKind.ROLLBACK,
-                        Deployment.finished_at.is_not(None),
-                        or_(*names),
-                    )
-                    .order_by(Deployment.finished_at)
-                )
+            delivered_by = delivering_deployments(
+                session, workspace_id, changes, states=(DeploymentState.SUCCEEDED,)
             )
 
             flow_of = dict(
@@ -251,15 +284,7 @@ class SqlLeadTimeReader:
         timelines = []
         for c in changes:
             flow = flow_of.get(c.agent_run_id)
-            delivered = next(
-                (
-                    d
-                    for d in deployments
-                    if d.agent_run_id == c.agent_run_id
-                    or (c.merge_commit_sha and d.commit_sha == c.merge_commit_sha)
-                ),
-                None,
-            )
+            delivered = delivered_by.get(c.id)
             timeline = ChangeTimeline(
                 change_id=c.id,
                 repo_full_name=c.repo_full_name,

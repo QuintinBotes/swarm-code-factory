@@ -37,6 +37,8 @@ SSO_REPLAY_CLEANUP_TASK = "sso.cleanup_saml_replay"
 APPROVAL_EXPIRE_TASK = "approvals.expire_pending"
 # F38: sample the MCP freshness-lag gauge per connection (default 60s).
 OBS_FRESHNESS_TASK = "obs.refresh_freshness_gauges"
+#: #228: close outcome windows and decide change verdicts.
+OUTCOME_SWEEP_TASK = "obs.sweep_change_verdicts"
 # F39: daily re-walk of every workspace's audit hash chain (tamper detection;
 # a break records a critical ``audit.chain_broken`` event).
 AUDIT_VERIFY_TASK = "audit.verify_chain_all"
@@ -96,6 +98,11 @@ def approval_expire_seconds() -> float:
 def obs_freshness_seconds() -> float:
     """Beat cadence for the F38 MCP freshness-lag gauge sample (default 60s)."""
     return float(os.environ.get("FORGE_OBS_FRESHNESS_INTERVAL_SECONDS", "60"))
+
+
+def outcome_sweep_seconds() -> float:
+    """Beat cadence for the change-verdict sweep (default hourly)."""
+    return float(os.environ.get("FORGE_OUTCOME_SWEEP_INTERVAL_SECONDS", "3600"))
 
 
 def audit_verify_seconds() -> float:
@@ -183,6 +190,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": OBS_FRESHNESS_TASK,
             "schedule": obs_freshness_seconds(),
         },
+        "obs-sweep-change-verdicts": {
+            "task": OUTCOME_SWEEP_TASK,
+            "schedule": outcome_sweep_seconds(),
+        },
         # F39: daily audit hash-chain integrity re-walk (tamper detection).
         "audit-verify-chain-all": {
             "task": AUDIT_VERIFY_TASK,
@@ -233,6 +244,7 @@ __all__ = [
     "MARKETPLACE_SYNC_TASK",
     "MCP_REFRESH_TASK",
     "OBS_FRESHNESS_TASK",
+    "OUTCOME_SWEEP_TASK",
     "PM_POLL_TASK",
     "PM_REPROCESS_TASK",
     "RUN_RECONCILE_TASK",
@@ -250,6 +262,7 @@ __all__ = [
     "marketplace_sync_seconds",
     "mcp_index_poll_seconds",
     "obs_freshness_seconds",
+    "outcome_sweep_seconds",
     "pm_poll_seconds",
     "pm_reprocess_seconds",
     "reap_interval_seconds",

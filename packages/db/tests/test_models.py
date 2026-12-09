@@ -205,6 +205,7 @@ EXPECTED_MODELS = [
     "DeviceAuthorization",
     # #196: the factory metrics' change outcomes and interventions from GitHub.
     "ChangeOutcome",
+    "ChangeVerdict",
     "RunIntervention",
     # #373: board routes and the repository connections they target.
     "BoardRoute",

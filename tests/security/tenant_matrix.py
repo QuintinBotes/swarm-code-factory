@@ -1039,7 +1039,9 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "ChangeOutcome": (
         "GET /observability/analytics/factory",
         "GET /observability/analytics/lead-time",
+        "GET /observability/analytics/outcomes",
     ),
+    "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
     # The caller's own marks, for the caller's own workspace and user (no identifier taken).
     "InboxItemState": ("GET /inbox", "GET /inbox/count", "PUT /inbox/items/{item_id}/state"),
