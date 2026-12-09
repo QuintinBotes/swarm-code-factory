@@ -93,6 +93,22 @@ async def test_the_sandbox_user_can_write_home(real_docker, run_volume) -> None:
     await session.teardown(reason="completed")
 
 
+@skip_unless_docker
+async def test_the_python_image_answers_to_python(real_docker, run_volume) -> None:
+    """#663: a tests_command of ``python -m ...`` needs ``python``, not only ``python3``."""
+    client, created = real_docker
+    provider = ContainerSandboxProvider(client=client)
+    spec = _spec(run_volume, "run")
+    session = await provider.create(spec)
+    created.append(f"forge-sbx-{spec.agent_run_id}")
+    out = await session.run("id -u && python --version", cwd="/workspace", timeout_s=20)
+    assert out.exit_code == 0, out.stderr
+    uid, name, version = out.stdout.split()
+    assert (uid, name) == ("10001", "Python")
+    assert version.startswith("3.")
+    await session.teardown(reason="completed")
+
+
 #: Serves on a loopback port and fetches from it, as an end-to-end check's app would.
 _REACH_LOOPBACK = (
     'python3 -c "import http.server, threading, urllib.request; '

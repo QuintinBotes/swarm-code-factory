@@ -234,6 +234,33 @@ def test_connected_repository_is_named_server_side(
     assert "repo_path" not in enqueued[0].context
 
 
+@pytest.mark.parametrize(("prefix", "status", "kept"), [("scf/", 202, "scf"), ("a..b", 422, None)])
+def test_branch_prefix_is_checked_when_the_run_is_made(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    prefix: str,
+    status: int,
+    kept: str | None,
+) -> None:
+    """#597: a trailing ``/`` is dropped; a prefix git refuses is a 422, never a queued run."""
+    from scf_db.models import RepositoryConnection
+
+    agent_session.add(
+        RepositoryConnection(
+            workspace_id=TEST_WORKSPACE_ID, repo_id="acme/widgets", name="acme/widgets"
+        )
+    )
+    agent_session.commit()
+    target = {"repo": "acme/widgets", "branch_prefix": prefix}
+    resp = client.post("/agent/runs", json={"objective": "x", "repo_targets": [target]})
+    assert resp.status_code == status, resp.text
+    assert [o.repo_targets[0].branch_prefix for o in enqueued] == ([kept] if kept else [])
+    if not kept:
+        assert "branch_prefix" in resp.text
+        assert agent_session.scalars(select(AgentRun)).all() == []
+
+
 def test_run_branches_from_the_connections_default_branch(
     client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
 ) -> None:
