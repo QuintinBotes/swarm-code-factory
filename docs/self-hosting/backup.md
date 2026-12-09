@@ -74,7 +74,7 @@ Run the script from `cron` on the Docker host. Example: a 02:00 UTC daily
 backup with 14-day retention.
 
 ```cron
-0 2 * * * cd /opt/forge && deploy/scripts/backup.sh /var/backups/forge >> /var/log/forge-backup.log 2>&1
+0 2 * * * cd /opt/scf && deploy/scripts/backup.sh /var/backups/scf >> /var/log/scf-backup.log 2>&1
 15 2 * * * find /var/backups/forge -maxdepth 1 -type d -mtime +14 -exec rm -rf {} +
 ```
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { adoptLegacyKey } from "@/lib/legacy-storage";
 import { AlertTriangle, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -9,7 +10,7 @@ import { cn } from "@/lib/utils";
  * localStorage key gating the dismissed state. Bump the trailing version if
  * the wording changes enough that everyone should see it again.
  */
-export const DEV_BANNER_DISMISSED_KEY = "forge.dev-banner.dismissed.v1";
+export const DEV_BANNER_DISMISSED_KEY = "scf.dev-banner.dismissed.v1";
 
 const REPO_URL = "https://github.com/QuintinBotes/swarm-code-factory";
 const RELEASE_READINESS_URL = `${REPO_URL}/blob/main/RELEASE_READINESS.md`;
@@ -17,6 +18,7 @@ const RELEASE_READINESS_URL = `${REPO_URL}/blob/main/RELEASE_READINESS.md`;
 function readDismissed(storageKey: string): boolean {
   if (typeof window === "undefined") return false;
   try {
+    adoptLegacyKey(window.localStorage, storageKey);
     return window.localStorage.getItem(storageKey) === "1";
   } catch {
     return false;

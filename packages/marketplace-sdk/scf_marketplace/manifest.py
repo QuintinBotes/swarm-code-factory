@@ -5,7 +5,7 @@ producer (``scf marketplace package``) and the consumer (verifier / install),
 so the same logical artifact hashes identically across producers regardless of
 key order or whitespace (F32 §9 canonicalization risk).
 
-:func:`load_manifest` parses a ``forge-package.yaml`` fail-closed and *recomputes*
+:func:`load_manifest` parses a ``scf-package.yaml`` fail-closed and *recomputes*
 ``content_hash`` from the embedded artifact, rejecting any manifest whose declared
 hash disagrees (AC4b) — internal-consistency before the registry even asserts a
 hash of its own.
