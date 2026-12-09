@@ -240,6 +240,13 @@ services:
       # Run checkouts and repository mirrors, on a volume the image makes writable.
       FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
       FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      # Time limits (docs/self-hosting/reliability.md). Empty keeps the code's
+      # default: 300/360 s for every task; an agent run gets 3000 s with the
+      # local-CLI provider (#635).
+      FORGE_TASK_SOFT_TIME_LIMIT: ${FORGE_TASK_SOFT_TIME_LIMIT:-}
+      FORGE_TASK_TIME_LIMIT: ${FORGE_TASK_TIME_LIMIT:-}
+      FORGE_AGENT_RUN_SOFT_TIME_LIMIT: ${FORGE_AGENT_RUN_SOFT_TIME_LIMIT:-}
+      FORGE_AGENT_RUN_TIME_LIMIT: ${FORGE_AGENT_RUN_TIME_LIMIT:-}
       # Knowledge sync: the same value as the api's; the worker checks the root again.
       # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:

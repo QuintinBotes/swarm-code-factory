@@ -88,6 +88,95 @@ def test_settings_from_env_bad_int_falls_back(monkeypatch: pytest.MonkeyPatch) -
     assert cfg.task_soft_time_limit == 300
 
 
+_PROVIDER_ENV = (
+    "FORGE_MODEL_PROVIDER",
+    "FORGE_LOCAL_CLI_ENABLED",
+    "FORGE_CLI_BRIDGE_URL",
+    "FORGE_LOCAL_CLI_TIMEOUT_S",
+    "FORGE_MODEL_TIMEOUT_S",
+    "FORGE_TASK_SOFT_TIME_LIMIT",
+    "FORGE_TASK_TIME_LIMIT",
+    "FORGE_AGENT_RUN_SOFT_TIME_LIMIT",
+    "FORGE_AGENT_RUN_TIME_LIMIT",
+)
+
+
+@pytest.fixture
+def no_provider_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    for name in _PROVIDER_ENV:
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.replace("FORGE_", "SCF_", 1), raising=False)
+    return monkeypatch
+
+
+def test_an_agent_run_gets_the_task_limits_with_an_api_provider(
+    no_provider_env: pytest.MonkeyPatch,
+) -> None:
+    no_provider_env.setenv("FORGE_MODEL_PROVIDER", "anthropic")
+    no_provider_env.setenv("ANTHROPIC_API_KEY", "test-key")
+    no_provider_env.setenv("FORGE_TASK_SOFT_TIME_LIMIT", "400")
+    cfg = WorkerReliabilitySettings.from_env()
+    assert (cfg.agent_run_soft_time_limit, cfg.agent_run_time_limit) == (400, 460)
+
+
+def test_an_agent_run_gets_longer_with_the_local_cli_provider(
+    no_provider_env: pytest.MonkeyPatch,
+) -> None:
+    """#635: 300 s fits about six local-CLI calls; the other tasks keep theirs."""
+    no_provider_env.setenv("FORGE_MODEL_PROVIDER", "local_cli")
+    no_provider_env.setenv("FORGE_CLI_BRIDGE_URL", "http://bridge:8099")
+    cfg = WorkerReliabilitySettings.from_env()
+    assert (cfg.task_soft_time_limit, cfg.task_time_limit) == (300, 360)
+    assert cfg.agent_run_soft_time_limit == reliability.LOCAL_CLI_AGENT_RUN_SOFT_TIME_LIMIT
+    assert cfg.agent_run_time_limit == cfg.agent_run_soft_time_limit + 60
+
+
+def test_the_agent_run_limits_can_be_set(no_provider_env: pytest.MonkeyPatch) -> None:
+    no_provider_env.setenv("FORGE_MODEL_PROVIDER", "local_cli")
+    no_provider_env.setenv("FORGE_CLI_BRIDGE_URL", "http://bridge:8099")
+    no_provider_env.setenv("SCF_AGENT_RUN_SOFT_TIME_LIMIT", "5000")
+    no_provider_env.setenv("SCF_AGENT_RUN_TIME_LIMIT", "5400")
+    cfg = WorkerReliabilitySettings.from_env()
+    assert (cfg.agent_run_soft_time_limit, cfg.agent_run_time_limit) == (5000, 5400)
+
+
+def test_a_model_call_as_long_as_the_run_is_warned_about(
+    no_provider_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One allowed bridge call must not outlast the whole run (#635)."""
+    no_provider_env.setenv("FORGE_MODEL_PROVIDER", "local_cli")
+    no_provider_env.setenv("FORGE_CLI_BRIDGE_URL", "http://bridge:8099")
+    no_provider_env.setenv("FORGE_LOCAL_CLI_TIMEOUT_S", "900")
+    no_provider_env.setenv("FORGE_AGENT_RUN_SOFT_TIME_LIMIT", "300")
+    with caplog.at_level("WARNING", logger="scf_worker.reliability"):
+        WorkerReliabilitySettings.from_env()
+    assert "FORGE_AGENT_RUN_SOFT_TIME_LIMIT" in caplog.text
+    caplog.clear()
+    no_provider_env.setenv("FORGE_AGENT_RUN_SOFT_TIME_LIMIT", "3000")
+    with caplog.at_level("WARNING", logger="scf_worker.reliability"):
+        WorkerReliabilitySettings.from_env()
+    assert caplog.text == ""
+
+
+def test_the_visibility_timeout_stays_above_the_agent_run_hard_limit() -> None:
+    """acks_late + a visibility timeout under the hard limit would redeliver a live run."""
+    app = Celery("t")
+    configure_reliability(app, WorkerReliabilitySettings())
+    assert app.conf.broker_transport_options["visibility_timeout"] == 3600
+    app = Celery("t")
+    configure_reliability(
+        app, WorkerReliabilitySettings(agent_run_soft_time_limit=7200, agent_run_time_limit=7260)
+    )
+    assert app.conf.broker_transport_options["visibility_timeout"] == 7560
+
+
+def test_the_agent_run_task_carries_its_own_limits() -> None:
+    from scf_worker.celery_app import RELIABILITY
+
+    assert run_agent_task.soft_time_limit == RELIABILITY.agent_run_soft_time_limit
+    assert run_agent_task.time_limit == RELIABILITY.agent_run_time_limit
+
+
 def test_configure_reliability_applies_celery_knobs() -> None:
     app = Celery("t")
     cfg = configure_reliability(

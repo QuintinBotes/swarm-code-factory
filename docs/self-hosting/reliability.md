@@ -93,7 +93,32 @@ re-queued and re-run without a double effect.
 | `FORGE_WORKER_CONCURRENCY` | `2` | prefork processes per worker (compose; the chart's `worker.concurrency`); Celery's own default is one per host CPU |
 | `FORGE_WORKER_MAX_TASKS_PER_CHILD` | `200` | bounds worker memory growth |
 | `FORGE_TASK_SOFT_TIME_LIMIT` / `FORGE_TASK_TIME_LIMIT` | `300` / `360` | runaway-task limits (s) |
+| `FORGE_AGENT_RUN_SOFT_TIME_LIMIT` / `FORGE_AGENT_RUN_TIME_LIMIT` | the task limits, or `3000` with the local-CLI provider / soft + `60` | an inline agent run's own limits (s), see below |
 | `FORGE_TASK_MAX_RETRIES` | `3` | transient-error retry budget (exp. backoff + jitter) |
+
+### Agent run time limit
+
+An inline agent run (`forge.agent.run`) makes many model calls, so it has its own
+limits instead of the task limits above. Unset, its soft limit is
+`FORGE_TASK_SOFT_TIME_LIMIT`, or 3000 s when the worker's provider is the local
+CLI (one CLI call takes about a minute, so 300 s fits only a handful). The hard
+limit defaults to a minute past the soft limit, which leaves the run time to
+record its escalation. The worker logs a warning at startup when one model call
+may take as long as the whole run (`FORGE_LOCAL_CLI_TIMEOUT_S` or
+`FORGE_MODEL_TIMEOUT_S` at or above the soft limit).
+
+A run stopped by the soft limit is escalated with an error that says how long it
+had and which setting raises it, for example `soft_time_limit_exceeded: the run
+had 3000 s; raise FORGE_AGENT_RUN_SOFT_TIME_LIMIT to give it longer`. It keeps
+the steps it made before the limit: they are stored on the run, and its step
+events were recorded as they happened.
+
+Tasks are acknowledged late, so Redis redelivers a task still running after the
+broker's visibility timeout (3600 s by default). The worker sets the visibility
+timeout to at least five minutes past the task and agent run hard limits, so a
+raised agent run limit raises it too. Keep the agent run limit below
+`FORGE_INLINE_RUN_STALE_SECONDS` (4 h), or the stale-run sweep fails a run that is
+still going.
 
 ## Run executor
 

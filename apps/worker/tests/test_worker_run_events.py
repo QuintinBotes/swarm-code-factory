@@ -169,7 +169,8 @@ def test_soft_time_limit_records_terminal_escalated(factory, monkeypatch, fresh_
     workspace_id, run_id = _run(factory)
     monkeypatch.setattr(agent_runner_module, "create_session_factory", lambda: factory)
 
-    def _raise(*_args, **_kwargs):
+    def _raise(runner, *_args, **_kwargs):
+        runner._on_step(Step(kind=StepKind.PLAN, thought="read the repository first"))
         raise SoftTimeLimitExceeded
 
     monkeypatch.setattr(agent_runner_module, "run_objective", _raise)
@@ -189,7 +190,14 @@ def test_soft_time_limit_records_terminal_escalated(factory, monkeypatch, fresh_
         run = session.get(AgentRun, run_id)
         assert run is not None
         assert run.status.value == "escalated"
-        assert run.output["error"] == "soft_time_limit_exceeded"
+        # #635: it says how long the run had and what raises it, and keeps its steps.
+        limit = agent_runner_module.RELIABILITY.agent_run_soft_time_limit
+        assert run.output["error"] == (
+            f"soft_time_limit_exceeded: the run had {limit} s;"
+            " raise FORGE_AGENT_RUN_SOFT_TIME_LIMIT to give it longer"
+        )
+        assert [step["thought"] for step in run.steps] == ["read the repository first"]
+        assert run.output["steps"] == run.steps
         assert run.completed_at is not None
 
 

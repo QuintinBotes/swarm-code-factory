@@ -237,6 +237,7 @@ def execute(
 ) -> AgentRunResult:
     """Run one run's loop from its stored inputs; a failure becomes the result."""
     task_id = None
+    run: PreparedRun | None = None  # its steps outlive a failure (#635)
     try:
         inputs = record.inputs()
         if inputs is None:
@@ -272,13 +273,19 @@ def execute(
                 run, persist_recording=False, spend_cap=spend_cap, cost_scope=cost_scope
             )
     except RunTimeLimitExceeded:  # the same marker as the Celery path's soft time limit
-        return failure_result(run_id, task_id, SoftTimeLimitExceeded())
+        return failure_result(
+            run_id,
+            task_id,
+            SoftTimeLimitExceeded(),
+            steps=run.steps if run else None,
+            time_limit=(time_limit, RUN_TIME_LIMIT_ENV),
+        )
     except RepositoryUnavailable as exc:
         return AgentRunResult(
             run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=str(exc)
         )
     except Exception as exc:
-        return failure_result(run_id, task_id, exc)
+        return failure_result(run_id, task_id, exc, steps=run.steps if run else None)
 
 
 def main(

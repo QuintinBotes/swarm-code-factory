@@ -60,7 +60,8 @@ celery_app.conf.task_default_queue = "forge"
 # defaults so dev/test are unaffected; overridden via FORGE_* env vars.
 from scf_worker.reliability import configure_reliability  # noqa: E402
 
-configure_reliability(celery_app)
+#: The limits applied, which ``forge.agent.run`` takes its own from (#635).
+RELIABILITY = configure_reliability(celery_app)
 
 
 # F38 + HARD-10: one shared telemetry init per worker process (env-driven; the
