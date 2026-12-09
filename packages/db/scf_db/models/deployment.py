@@ -215,6 +215,9 @@ class Deployment(WorkspaceScopedModel):
         enum_type(HealthStatus), nullable=True
     )
     failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: A gated rollout's live state (#226): its strategy, health evaluations so far and
+    #: decision. ``None`` for a direct promotion.
+    rollout: Mapped[dict[str, Any] | None] = mapped_column(json_type(), nullable=True)
     freeze_override_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("app_user.id", ondelete="SET NULL"),

@@ -785,6 +785,8 @@ def test_catalog_has_the_phase_one_entries() -> None:
         "forge.await_ci": ("read", frozenset({"checks_failed", "no_checks"})),
         "forge.mark_pr_ready": ("write_external", frozenset()),
         "forge.tracker_comment": ("write_external", frozenset()),
+        "forge.claim_paths": ("read", frozenset({"claim_conflict"})),
+        "forge.update_branch": ("read", frozenset({"conflict", "checks_failed"})),
     }
     assert not any(e.merges for e in SERVICE_CATALOG.values())
     assert SERVICE_CATALOG["forge.run_checks"].outputs == {"failure_summary": (str, "any")}
@@ -794,6 +796,8 @@ def test_catalog_has_the_phase_one_entries() -> None:
         "forge.confirm_red": frozenset({"not_red"}),
         "forge.run_checks": frozenset({"checks_failed"}),
         "forge.await_ci": frozenset({"checks_failed"}),
+        "forge.claim_paths": frozenset({"claim_conflict"}),
+        "forge.update_branch": frozenset({"conflict", "checks_failed"}),
     }
     assert all(e.failure_outcomes <= e.outcomes for e in SERVICE_CATALOG.values())
 

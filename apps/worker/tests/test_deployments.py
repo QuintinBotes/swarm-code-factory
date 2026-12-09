@@ -73,7 +73,8 @@ def seeded() -> tuple[sessionmaker[Session], uuid.UUID]:
                 requires_approval=False,
                 gate_config=GateConfig(required_checks=["ci_green"]).model_dump(mode="json"),
                 provider_config={"provider": "null"},
-                health_check={"kind": "none"},
+                # Checked, so a change whose class requires a canary can deploy here (#226).
+                health_check={"kind": "http", "url": "http://dev.test/health"},
             )
         )
         s.commit()

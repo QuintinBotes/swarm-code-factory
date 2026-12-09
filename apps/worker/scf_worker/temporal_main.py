@@ -23,6 +23,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -31,6 +32,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_agent.sandbox.settings import SandboxSettings
 from scf_contracts import RunStatus, WorkflowRun
 from scf_db import create_session_factory
+from scf_db.line_claims import release_run, renew_claims
 from scf_db.models import AgentRun
 from scf_db.models.runs import WorkflowRun as DbWorkflowRun
 from scf_db.risk_repository import DbRiskReader
@@ -96,6 +98,8 @@ class SessionPerCallStore:
         with self._factory() as session:
             store = self._store_for(session, run.id)
             result = store.update(run)
+            if result.id is not None and result.status in _FINISHED:
+                release_run(session, result.id)  # a finished run's claims hold no one (#183)
             session.commit()
         # The issue a governed run came from hears its state (#278); this never raises.
         post_workflow_writeback(self._factory, result)
@@ -113,6 +117,8 @@ class SessionPerCallStore:
     def save_station_visit(self, visit: StationVisitRecord) -> None:
         with self._factory() as session:
             self._store_for(session, visit.workflow_run_id).save_station_visit(visit)
+            # A moving run keeps its file claims; one that stops lets them lapse (#183).
+            renew_claims(session, visit.workflow_run_id, datetime.now(UTC))
             session.commit()
 
     def list_station_visits(self, run_id: uuid.UUID) -> list[StationVisitRecord]:
