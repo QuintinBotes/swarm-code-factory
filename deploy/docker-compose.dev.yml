@@ -228,7 +228,9 @@ services:
       dockerfile: deploy/docker/worker.Dockerfile
     image: swarm-code-factory/worker:dev
     # `-B` (#346): the one worker also runs the stack's one beat scheduler. Do not scale it.
-    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info"]
+    # Prefork processes: Celery defaults to one per host CPU, which on a large host
+    # holds gigabytes at idle; raise FORGE_WORKER_CONCURRENCY to run more tasks at once (#533).
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${FORGE_WORKER_CONCURRENCY:-2}"]
     environment:
       <<: *python-env
       # Run checkouts and repository mirrors, on a volume the image makes writable.

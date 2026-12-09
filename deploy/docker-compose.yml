@@ -293,7 +293,9 @@ services:
     # `-B` (#346): this single worker also runs the stack's one Celery beat
     # scheduler (approval SLA sweep, run reconciler, scheduled automations...).
     # Do not scale this service: every replica would schedule each job again.
-    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "-Q", "forge,incident"]
+    # Prefork processes: Celery defaults to one per host CPU, which on a large host
+    # holds gigabytes at idle; raise FORGE_WORKER_CONCURRENCY to run more tasks at once (#533).
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${FORGE_WORKER_CONCURRENCY:-2}", "-Q", "forge,incident"]
     environment:
       <<: *persistence-env
       FORGE_ENVIRONMENT: production
