@@ -21,6 +21,7 @@ from temporalio.client import WorkflowHistory
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.worker import Replayer
 
+from scf_workflow.temporal.names import LEGACY_PREFIX, PREFIX
 from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ServiceStationInput,
@@ -103,9 +104,9 @@ def _frozen(*, renamed: bool = False) -> WorkflowHistory:
     ``renamed`` swaps in the ``scf.*`` names, standing for a run started after it.
     """
     text = FIXTURE.read_text()
-    return WorkflowHistory.from_json(
-        "wf-frozen-station-run", text.replace('"forge.', '"scf.') if renamed else text
-    )
+    if renamed:
+        text = text.replace(f'"{LEGACY_PREFIX}.', f'"{PREFIX}.')
+    return WorkflowHistory.from_json("wf-frozen-station-run", text)
 
 
 @pytest.mark.parametrize("renamed", [False, True], ids=["forge-names", "scf-names"])

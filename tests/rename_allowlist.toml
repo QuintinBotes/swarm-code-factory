@@ -129,6 +129,11 @@ category = "compatibility"
 reason = "The session cookie name; renaming it signs every user out."
 
 [[spans]]
+pattern = '\$\{TEMPORAL_LEGACY_NAMESPACE-forge\}'
+category = "compatibility"
+reason = "The Temporal namespace from before the rename, which the worker drains until 0.2.0 (docs/self-hosting/rename-to-swarm-code-factory.md, Queue and workflow names)."
+
+[[spans]]
 pattern = 'Forge-Run\b'
 category = "compatibility"
 reason = "The git commit trailer the agent writes and the run workspace reads back."
