@@ -95,3 +95,13 @@ def test_running_it_again_copies_nothing(tmp_path: Path) -> None:
     (tmp_path / "docker.log").unlink()
     _run(tmp_path, [], "scf-dev", "forge-dev")
     assert " run " not in " " + (tmp_path / "docker.log").read_text().replace("\n", " ")
+
+
+def test_a_worktrees_volume_under_another_name_is_copied_to_the_name_given(
+    tmp_path: Path,
+) -> None:
+    names, _ = _run(
+        tmp_path, ["mine_old"], MIGRATE_REPOS_FROM="mine_old", MIGRATE_REPOS_TO="mine_new"
+    )
+    assert _copied(tmp_path) == {"mine_new"}
+    assert "scf_repos" not in names

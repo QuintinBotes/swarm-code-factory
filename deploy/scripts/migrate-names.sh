@@ -5,7 +5,8 @@
 #   migrate-names.sh volumes [PROJECT] [OLD_PROJECT]
 #       Copy each Docker volume to its new name; a target that exists is skipped and
 #       the old volume is kept (delete it yourself once the stack runs on the new one).
-#         forge_repos                    -> scf_repos   (unless SCF_WORKTREE_VOLUME is set)
+#         forge_repos                    -> scf_repos   (unless SCF_WORKTREE_VOLUME is set;
+#                                           MIGRATE_REPOS_FROM/_TO name others)
 #         <PROJECT>_forge-specs          -> <PROJECT>_scf-specs
 #         <OLD_PROJECT>_<x>              -> <PROJECT>_<x>   (a project renamed too, e.g.
 #                                           forge-dev -> scf-dev; forge-specs -> scf-specs)
@@ -57,7 +58,7 @@ new_key() {
 volumes() {
   local project=${1:-${COMPOSE_PROJECT_NAME:-deploy}} old_project=${2:-} vol key
   if [[ -z "${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-}}" ]]; then
-    copy_volume "${OLD}_repos" "${NEW}_repos" "$project" "${NEW}_repos"
+    copy_volume "${MIGRATE_REPOS_FROM:-${OLD}_repos}" "${MIGRATE_REPOS_TO:-${NEW}_repos}" "$project" "${NEW}_repos"
   fi
   # First: in a project already moved by hand, its own volume is the newer copy.
   copy_volume "${project}_${OLD}-specs" "${project}_${NEW}-specs" "$project" "${NEW}-specs"
