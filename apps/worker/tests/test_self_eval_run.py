@@ -96,6 +96,10 @@ def test_coder_tools_read_write_list(tmp_path: Path) -> None:
     listed = _run_tool(tools, "list_files", {"path": "."})
     assert "a.py" in listed.output and "sub/b.py" in listed.output
 
+    edited = _run_tool(tools, "edit_file", {"path": "a.py", "old_text": "ell", "new_text": "ELL"})
+    assert edited.ok
+    assert (tmp_path / "a.py").read_text() == "hELLo"
+
 
 def test_coder_tools_reject_path_traversal(tmp_path: Path) -> None:
     tools = build_coder_tools(tmp_path)
