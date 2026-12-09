@@ -541,6 +541,63 @@ escape suite, is published in [Sandbox isolation levels](../security/isolation-l
 - **VM artifact hygiene.** The reaper sweeps any orphaned jailer chroot under
   `FORGE_SANDBOX_JAILER_ROOT` once a run's sandbox container is gone.
 
+## Kubernetes pod backend (#233)
+
+`FORGE_SANDBOX_BACKEND` says where the container-backed tiers run: `docker` (the
+default, through the Docker daemon as above) or `kubernetes`, where each sandbox
+session is one pod in a dedicated namespace and the worker needs no container
+daemon. The tier still names the isolation class, the lattice and the
+no-downgrade rule are the same on both backends, and `worktree` ignores the
+backend.
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `FORGE_SANDBOX_BACKEND` | `docker` | `docker` or `kubernetes`; any other value stops the worker |
+| `FORGE_SANDBOX_K8S_NAMESPACE` | `forge-sandbox` | the namespace sandbox pods are created in |
+| `FORGE_SANDBOX_K8S_GVISOR_RUNTIME_CLASS` | `forge-gvisor` | the `runtimeClassName` of the `gvisor` tier |
+| `FORGE_SANDBOX_K8S_MICROVM_RUNTIME_CLASS` | `forge-kata-fc` | the `runtimeClassName` of the `microvm` tier |
+| `FORGE_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS` | `120` | how long a sandbox pod may take to start |
+| `FORGE_SANDBOX_WORKTREE_VOLUME` | `forge_repos` | on Kubernetes, the PersistentVolumeClaim that holds run checkouts |
+
+The worker needs the `kubernetes` Python client (`scf-agent[kubernetes]`). It
+reads in-cluster credentials, or a kubeconfig outside a cluster.
+
+- **Pod hardening.** No service account token (`automountServiceAccountToken:
+  false`), no service links, a non-root uid/gid (10001) with `runAsNonRoot`, a
+  read-only root filesystem with in-memory scratch at `/tmp` and `/home/forge`,
+  all capabilities dropped, no privilege escalation, the `RuntimeDefault`
+  seccomp profile, and CPU and memory limits (requests equal limits) from the
+  sandbox limits. Kubernetes has no per-pod process limit in the pod spec, so
+  `FORGE_SANDBOX_PIDS_LIMIT` applies only on Docker; set the kubelet's
+  `podPidsLimit` on sandbox nodes instead.
+- **The checkout reaches the pod by mount, not by clone.** The pod mounts its
+  run's subpath of the worktree claim at `/workspace`, as the Docker backend
+  mounts a volume subpath. Nothing is cloned inside the pod, so no
+  source-control credential, secret reference or host path appears in the pod
+  specification or its environment. The claim must be the volume the worker
+  mounts at `FORGE_SANDBOX_WORKTREE_ROOT`, readable and writable from the
+  sandbox nodes.
+- **Kernel tiers map to RuntimeClasses.** `gvisor` and `microvm` set the
+  configured `runtimeClassName`; `container` uses the cluster's default runtime.
+- **Fails closed.** Preflight fails with an error that names what is missing
+  when the API is unreachable, the namespace does not exist, or the tier's
+  RuntimeClass does not exist. A pod that cannot start (an image pull error,
+  or still unscheduled at the deadline) fails the run with the reason and is
+  deleted. A run never falls back to a weaker tier or to host processes.
+- **Removal and reaping.** Closing a session deletes its pod. The reaper lists
+  only pods labelled `forge.sandbox=true` in the sandbox namespace and deletes
+  those that have ended, whose run is terminal, that name no run, or that are
+  older than `FORGE_SANDBOX_MAX_TTL_SECONDS`. It deletes nothing else.
+- **Labels.** Each pod carries `forge.agent_run_id`, `forge.workspace_id` and
+  `forge.sandbox_network` (`none` or `egress`), so a network policy can select
+  sandbox pods by their network posture.
+- **What the worker may do.** In the sandbox namespace: create, get, list and
+  delete pods, create `pods/exec`, and get its own namespace object. Cluster-wide:
+  get RuntimeClasses, when a kernel tier is used. The Helm chart's role, network
+  policy and a live kind test are tracked in #234; the escape suite on pods in
+  #243. Until #243 runs, the pod backend's isolation levels are not tested
+  against a real cluster.
+
 ## First administrator: a sign-in link from the CLI
 
 A fresh installation has no identity provider yet, so nobody can sign in. On the
