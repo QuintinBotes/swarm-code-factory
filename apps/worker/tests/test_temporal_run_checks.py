@@ -266,6 +266,28 @@ async def test_the_agent_cannot_change_its_own_checks(
     assert result.results == {"marker": False, "lint": True, **GATES}
 
 
+async def test_the_checks_read_the_policy_at_the_commit_the_agent_run_pinned(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """#681: the policy the run's preflight read, even after the base branch moved on."""
+    work, mirror = repo
+    pinned = _git(mirror, "rev-parse", "main")
+    (work / ".forge" / "policy.yaml").write_text('repo_id: app\ncommands:\n  later: "false"\n')
+    _git(work, "commit", "-q", "-am", "the base branch moves on")
+    _git(work, "push", "-q", str(mirror), "main")
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    with factory() as s:
+        [agent_run] = s.query(AgentRun).filter_by(workflow_run_id=run_id).all()
+        output = dict(agent_run.output or {})
+        output["artifacts"] = {**output["artifacts"], "policy_commit": pinned}
+        agent_run.output = output
+        s.commit()
+
+    result = await _checks(factory, run_id)
+
+    assert result.results == {"marker": True, "lint": True, **GATES}
+
+
 async def test_without_an_agent_run_the_checks_refuse(
     factory: sessionmaker[Session], repo: tuple[Path, Path]
 ) -> None:

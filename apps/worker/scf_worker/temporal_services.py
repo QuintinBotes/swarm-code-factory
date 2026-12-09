@@ -112,7 +112,7 @@ from scf_worker.review import (
     reviewer_client,
     reviewer_model,
 )
-from scf_worker.review_rules import default_branch_policy, review_rules_stamp
+from scf_worker.review_rules import POLICY_COMMIT_KEY, policy_at, review_rules_stamp
 from scf_worker.run_events import RunEventSink
 from scf_worker.run_workspace import (
     E2E_CHECK,
@@ -476,20 +476,20 @@ def _mirror(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> Path:
     return Path(str(resolve_run_repository(objective).context["repo_path"]))
 
 
-def _policy_held(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> str | None:
-    """Why the default branch's policy does not count as loaded; ``None`` when it does.
+def _policy_held(workspace_id: uuid.UUID, repo: str, base: str, run_id: uuid.UUID) -> str | None:
+    """Why the base branch's policy does not count as loaded; ``None`` when it does.
 
     The mirror is fetched first when code host credentials exist, so the file is the
-    default branch's current one; with no credentials and no mirror nothing is readable.
+    base branch's current one; with no credentials and no mirror nothing is readable.
     A policy, or the default with no file, that declares no check command holds the run
-    (#272): the checks come from the default branch, so every agent run would fail them.
+    (#272): the checks come from the base branch, so every agent run would fail them.
     """
     try:
         mirror = _mirror(workspace_id, repo, run_id)
     except RepositoryUnavailable:
         return "repository_unavailable"
     try:
-        policy = default_branch_policy(mirror)
+        policy = policy_at(mirror, base)
     except (ValueError, yaml.YAMLError):  # a git failure raises on, so the activity retries
         return "policy_invalid"
     return None if policy is not None and policy.commands else "no_checks_declared"
@@ -736,7 +736,7 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
                 session, req.workspace_id, target.repo
             )
         policy_held = (
-            _policy_held(req.workspace_id, target.repo, req.workflow_run_id)
+            _policy_held(req.workspace_id, target.repo, target.base_branch, req.workflow_run_id)
             if connected and target is not None
             else "repository_not_connected"
         )
@@ -987,8 +987,8 @@ def run_checks_service(
     """Run the repository's declared checks on the agent's commit (#251).
 
     The commit is the head the attempt's agent run recorded, so a retry checks the same
-    code even if the run branch moved. The commands come from the default branch's
-    ``.forge/policy.yaml``, as the pull-request gate's review rules do, so an agent
+    code even if the run branch moved. The commands come from the ``.forge/policy.yaml``
+    the agent run read: its base branch at the commit it pinned (#681), so an agent
     cannot change its own checks. A repository that declares none fails. Beside them
     run the gates on the diff (#187): ``secret_scan``, ``dependency_check`` (asking
     ``registry``, PyPI and npm by default, about added dependencies) and ``sast``.
@@ -1036,7 +1036,8 @@ def run_checks_service(
         )
         mirror = Path(str(resolve_run_repository(objective).context["repo_path"]))
         try:
-            policy = default_branch_policy(mirror)
+            # An agent run from before #681 recorded no policy commit: its base branch, then.
+            policy = policy_at(mirror, str(artifacts.get(POLICY_COMMIT_KEY) or target.base_branch))
         except (ValueError, yaml.YAMLError):
             policy = None  # an unreadable policy declares no command: the checks fail
         runs = run_declared_checks(
@@ -1222,7 +1223,7 @@ def _criterion_proof(
 
     Returns the check ``criterion_proof`` (none when the task has no criteria), each
     criterion's result as the attempt records it, and the reason to pause for a
-    person, if any: ``no_tests_command`` when the default branch declares no
+    person, if any: ``no_tests_command`` when the run's policy declares no
     ``tests_command``, ``could_not_verify`` when a mapped test would run and the change
     touches a file that hooks into the test run. ``runs`` are the checks that ran on
     the head in this run.

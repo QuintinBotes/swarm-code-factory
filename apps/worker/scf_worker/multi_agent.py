@@ -81,6 +81,7 @@ from scf_obs.genai import INVOKE_WORKFLOW, agent_span
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.observability.cost import RunCostScope
 from scf_worker.observability.genai import TracedToolRegistry
+from scf_worker.review_rules import pin_policy_commit, policy_at, policy_ref
 from scf_worker.run_workspace import _repo_policy
 
 __all__ = ["run_supervised_objective"]
@@ -272,7 +273,12 @@ class _SubAgentRuntime:
     ) -> AgentRunResult:
         from scf_worker.agent_runner import assisted_model
 
-        policy = _repo_policy(root)
+        # The run's policy, from the base branch, as a single-agent run reads it (#681).
+        policy = (
+            policy_at(self.repo_root, policy_ref(objective))
+            if self.repo_root is not None
+            else _repo_policy(root)
+        )
         settings = SandboxSettings.from_env()
         spec = resolve_sandbox_settings(
             settings,
@@ -387,7 +393,7 @@ def run_supervised_objective(
     )
     objective = _with_parent_run_id(objective)
     try:
-        objective = (resolve_repository or resolve_run_repository)(objective)
+        objective = pin_policy_commit((resolve_repository or resolve_run_repository)(objective))
     except RepositoryUnavailable as exc:
         return AgentRunResult(
             run_id=_as_uuid(objective.context.get("parent_agent_run_id")),

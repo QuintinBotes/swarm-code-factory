@@ -412,6 +412,11 @@ than weaken them:
   they were issued for, so a token cannot be replayed against another server.
 - **Repo policy is deny-by-default.** `.forge/policy.yaml` governs what an agent
   may touch; a `deny` glob beats an `allow` glob and unknown actions are denied.
+  A run reads it from its base branch (the task's `base_branch`, which defaults
+  to the repository's registered default branch), at the commit that branch
+  pointed to when the run started. The preflight, the declared checks,
+  `tests_command`, the diff gates and the risk rules all read that one commit,
+  never the run's own branch, so a change cannot loosen its own gates.
   See the examples in [../../examples/policies](../../examples/policies).
 - **RBAC.** Roles are `admin`, `member`, `viewer`, and `agent-runner`; viewers
   cannot perform writes and agent-runners are scoped to automated execution.

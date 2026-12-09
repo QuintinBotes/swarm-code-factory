@@ -11,7 +11,7 @@ retry that lands after the gate was decided returns the decided request, found
 by the activity's idempotency key, and the request's audit entry goes on the
 database audit chain (issue #170).
 
-A ``pr`` gate carries the repository's review rules from the default branch
+A ``pr`` gate carries the repository's review rules from the task's base branch
 (:mod:`scf_worker.review_rules`, spec K §4.11), so repo policy can raise its
 quorum. A ``spec`` gate names the held-out scenarios the verifier drafted for
 the run's spec, by id and title only (#288). The opened gate is announced on

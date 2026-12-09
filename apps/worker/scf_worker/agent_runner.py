@@ -89,7 +89,12 @@ from scf_worker.observability import process_usage_meter
 from scf_worker.observability.cost import MeteredModelClient, RunCostScope
 from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
 from scf_worker.reliability import ScfTask
-from scf_worker.review_rules import default_branch_policy
+from scf_worker.review_rules import (
+    POLICY_COMMIT_KEY,
+    pin_policy_commit,
+    policy_at,
+    policy_ref,
+)
 from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
@@ -683,7 +688,7 @@ def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | N
     run = PreparedRun(parsed, run_id, workspace_id, persisted_row, events)
     with _closed_out_on_failure(run):
         try:
-            run.objective = with_tests_command(resolve_run_repository(parsed))
+            run.objective = with_tests_command(pin_policy_commit(resolve_run_repository(parsed)))
         except RepositoryUnavailable as exc:
             return run, AgentRunResult(
                 run_id=run_id, task_id=parsed.task_id, status=RunStatus.FAILED, error=str(exc)
@@ -702,7 +707,7 @@ def with_tests_command(objective: AgentObjective) -> AgentObjective:
     if not objective.acceptance_criteria or not repo_path:
         return objective
     try:
-        policy = default_branch_policy(Path(str(repo_path)))
+        policy = policy_at(Path(str(repo_path)), policy_ref(objective))
     except (ValueError, yaml.YAMLError):
         return objective  # the gate pauses on an unreadable policy; nothing to tell
     if policy is None or not policy.tests_command:
@@ -729,7 +734,8 @@ def execute_run(
     application credentials. The agent works in a per-run worktree of the resolved
     repository; the run branch outlives it for close-out to deliver.
     """
-    parsed, events = run.objective, run.events
+    # A run process is handed its stored inputs, so it pins here when the worker's pin is absent.
+    parsed, events = pin_policy_commit(run.objective), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
     with prepared_workspace(
@@ -769,6 +775,8 @@ def execute_run(
             head = _git(tree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
             result.artifacts["head_commit"] = head
             result.artifacts["base_commit"] = workspace.base_commit
+            # The run's checks read the policy where its preflight did (#681).
+            result.artifacts[POLICY_COMMIT_KEY] = policy_ref(parsed)
             if head != workspace.base_commit:  # the run committed: record what (#533)
                 diff = f"{workspace.base_commit}..{head}"
                 result.repo_change_sets = [
@@ -892,7 +900,7 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
     """Prove a development-path run's criteria with the repository's declared tests (#444).
 
     No workflow gate runs on this path, so close-out runs #384's proof itself: each
-    criterion's mapped tests, run with the ``tests_command`` the default branch declares
+    criterion's mapped tests, run with the ``tests_command`` the run's policy declares
     in the run's sandbox, must fail on the base and pass on the candidate. Each result
     is recorded in ``artifacts["criteria"]``, and the proven ids replace the agent's own
     claim. Any unproven criterion, or no ``tests_command`` to prove one with, escalates
@@ -911,7 +919,7 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
         return
     repo, base, head = Path(str(repo_path)), str(base), str(head)
     try:
-        policy = default_branch_policy(repo)
+        policy = policy_at(repo, policy_ref(objective, result.artifacts))
     except (ValueError, yaml.YAMLError):
         policy = None  # an unreadable policy declares nothing
     if policy is None or not policy.tests_command:
@@ -962,7 +970,7 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
     if result.status == RunStatus.SUCCEEDED and repo_path and head:
         mirror = Path(str(repo_path))
         try:
-            policy = default_branch_policy(mirror)
+            policy = policy_at(mirror, policy_ref(run.objective, result.artifacts))
         except (ValueError, yaml.YAMLError):
             policy = None  # an unreadable policy declares no command
         runs = run_declared_checks(
