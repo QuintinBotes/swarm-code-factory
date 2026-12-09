@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import os
 import uuid
 from collections.abc import Callable
 from datetime import datetime
@@ -32,6 +33,7 @@ from scf_api.deps import Principal, SettingsDep, get_current_principal
 from scf_api.enqueue import celery_app
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
+from scf_api.routers.knowledge import _workspace_root
 from scf_api.routers.policy import _refused, _repo_dir
 from scf_api.schemas.fork import ForkRunRequest, ForkRunResponse
 from scf_api.schemas.replay import (
@@ -358,6 +360,9 @@ def _enforce_skill_profiles(
     """
     repo_root = objective.context.get("repo_root")
     if not isinstance(repo_root, str) or not repo_root:
+        return
+    # A checkout that does not exist yet has no policy to apply, as before; a file is refused.
+    if not os.path.exists(_workspace_root(settings, principal.workspace_id, repo_root)):
         return
     try:
         policy = load_policy(_repo_dir(settings, principal, repo_root))
