@@ -1,0 +1,576 @@
+"""Kubernetes pod sandbox backend (#233) against a fake Kubernetes API (no cluster).
+
+Covers the issue's criteria 1 to 6: the backend setting and factory routing, the
+hardened pod spec, the exec contract shared with the container provider, teardown
+and label-scoped reaping, fail-closed preflight, and the isolation lattice on both
+backends. A live kind test belongs to #234 and the pod escape suite to #243.
+"""
+
+from __future__ import annotations
+
+import shlex
+import sys
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from _sandbox_fakes import FakeDockerClient, FakeObjectStore
+
+from scf_agent.sandbox import (
+    ContainerSandboxProvider,
+    GvisorSandboxProvider,
+    KubernetesSandboxProvider,
+    LocalSandboxProvider,
+    MicroVMSandboxProvider,
+    SandboxExecError,
+    SandboxRuntimeUnavailable,
+    SandboxSettings,
+    SandboxStartupError,
+    build_sandbox_provider,
+    reap_orphans,
+    resolve_sandbox_settings,
+)
+from scf_agent.sandbox import microvm as microvm_module
+from scf_contracts import (
+    SANDBOX_KIND_RANK,
+    PolicySandboxBlock,
+    SandboxKind,
+    SandboxNetwork,
+    SandboxResourceLimits,
+    SandboxSpec,
+)
+
+NAMESPACE = "forge-sandbox"
+RUNTIME_CLASSES = {SandboxKind.GVISOR: "forge-gvisor", SandboxKind.MICROVM: "forge-kata-fc"}
+POD_KINDS = [SandboxKind.CONTAINER, SandboxKind.GVISOR, SandboxKind.MICROVM]
+
+
+class FakeApiError(Exception):
+    """Stands in for ``kubernetes.client.ApiException`` (carries an HTTP status)."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+@dataclass
+class FakeExec:
+    exit_code: int = 0
+    stdout: bytes = b""
+    stderr: bytes = b""
+
+
+class FakeWS:
+    """The exec websocket: all output arrives in one frame, then the socket closes."""
+
+    def __init__(self, result: FakeExec) -> None:
+        self._result = result
+        self._open = True
+        self._out, self._err = result.stdout, result.stderr
+        self.closed = False
+
+    def is_open(self) -> bool:
+        return self._open
+
+    def update(self, timeout: float = 0) -> None:
+        self._open = False
+
+    def peek_stdout(self) -> bool:
+        return bool(self._out)
+
+    def read_stdout(self) -> bytes:
+        out, self._out = self._out, b""
+        return out
+
+    def peek_stderr(self) -> bool:
+        return bool(self._err)
+
+    def read_stderr(self) -> bytes:
+        err, self._err = self._err, b""
+        return err
+
+    @property
+    def returncode(self) -> int | None:
+        return None if self._open else self._result.exit_code
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _pod(
+    name: str,
+    *,
+    labels: dict[str, str] | None,
+    phase: str = "Running",
+    age_s: float = 0,
+    terminated_reason: str | None = None,
+    waiting_reason: str | None = None,
+) -> SimpleNamespace:
+    terminated = SimpleNamespace(reason=terminated_reason) if terminated_reason else None
+    waiting = SimpleNamespace(reason=waiting_reason, message="back-off") if waiting_reason else None
+    return SimpleNamespace(
+        metadata=SimpleNamespace(
+            name=name,
+            labels=labels,
+            creation_timestamp=datetime.now(UTC) - timedelta(seconds=age_s),
+        ),
+        status=SimpleNamespace(
+            phase=phase,
+            container_statuses=[
+                SimpleNamespace(
+                    state=SimpleNamespace(terminated=terminated, waiting=waiting),
+                    last_state=SimpleNamespace(terminated=None),
+                )
+            ],
+            conditions=[],
+        ),
+    )
+
+
+@dataclass
+class FakeKubernetes:
+    """A scriptable CoreV1Api + NodeV1Api + pod exec, recording every call."""
+
+    namespaces: set[str] = field(default_factory=lambda: {NAMESPACE})
+    runtime_classes: set[str] = field(default_factory=lambda: set(RUNTIME_CLASSES.values()))
+    reachable: bool = True
+    start_phase: str = "Running"
+    start_waiting_reason: str | None = None
+    exec_results: list[FakeExec] = field(default_factory=list)
+    pods: dict[str, SimpleNamespace] = field(default_factory=dict)
+    created: list[dict[str, Any]] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    exec_calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def _api(self) -> None:
+        if not self.reachable:
+            raise ConnectionRefusedError("connection refused")
+
+    def read_namespace(self, name: str) -> Any:
+        self._api()
+        if name not in self.namespaces:
+            raise FakeApiError(404)
+        return SimpleNamespace(metadata=SimpleNamespace(name=name))
+
+    def read_runtime_class(self, name: str) -> Any:
+        self._api()
+        if name not in self.runtime_classes:
+            raise FakeApiError(404)
+        return SimpleNamespace(handler=name)
+
+    def create_namespaced_pod(self, namespace: str, body: dict[str, Any]) -> Any:
+        self._api()
+        assert namespace == body["metadata"]["namespace"]
+        self.created.append(body)
+        name = body["metadata"]["name"]
+        self.pods[name] = _pod(
+            name,
+            labels=body["metadata"]["labels"],
+            phase=self.start_phase,
+            waiting_reason=self.start_waiting_reason,
+        )
+        return self.pods[name]
+
+    def read_namespaced_pod(self, name: str, namespace: str) -> Any:
+        self._api()
+        if name not in self.pods:
+            raise FakeApiError(404)
+        return self.pods[name]
+
+    def delete_namespaced_pod(self, name: str, namespace: str, **kwargs: Any) -> None:
+        self._api()
+        self.deleted.append(name)
+        self.pods.pop(name, None)
+
+    def list_namespaced_pod(self, namespace: str, *, label_selector: str = "") -> Any:
+        # Ignores the selector on purpose: the provider must not rely on it alone.
+        return SimpleNamespace(items=list(self.pods.values()))
+
+    def pod_exec(self, name: str, namespace: str, **kwargs: Any) -> FakeWS:
+        self.exec_calls.append({"name": name, "namespace": namespace, **kwargs})
+        return FakeWS(self.exec_results.pop(0) if self.exec_results else FakeExec())
+
+    def clients(self) -> dict[str, Any]:
+        return {"core_api": self, "node_api": self, "pod_exec": self.pod_exec}
+
+
+def _provider(
+    kube: FakeKubernetes, kind: SandboxKind = SandboxKind.CONTAINER, **kwargs: Any
+) -> KubernetesSandboxProvider:
+    return KubernetesSandboxProvider(
+        kind=kind,
+        namespace=NAMESPACE,
+        runtime_classes=RUNTIME_CLASSES,
+        poll_seconds=0,
+        **kube.clients(),
+        **kwargs,
+    )
+
+
+def _spec(kind: SandboxKind = SandboxKind.CONTAINER, **overrides: Any) -> SandboxSpec:
+    base: dict[str, Any] = {
+        "agent_run_id": uuid.uuid4(),
+        "workspace_id": uuid.uuid4(),
+        "kind": kind,
+        "host_worktree_path": "/srv/forge/worktrees/runA/tree",
+        "worktree_volume": "forge-worktrees",
+        "worktree_subpath": "runA/tree",
+        "image": "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
+        "limits": SandboxResourceLimits(cpus=1.5, memory_mb=2048, pids_limit=512, tmpfs_mb=256),
+    }
+    base.update(overrides)
+    return SandboxSpec(**base)
+
+
+# -- 1. the backend setting and factory routing ---------------------------------- #
+
+
+def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
+    assert SandboxSettings.from_env({}).backend == "docker"
+    settings = SandboxSettings.from_env(
+        {
+            "FORGE_SANDBOX_BACKEND": "kubernetes",
+            "FORGE_SANDBOX_K8S_NAMESPACE": "sbx",
+            "FORGE_SANDBOX_K8S_GVISOR_RUNTIME_CLASS": "gv",
+            "FORGE_SANDBOX_K8S_MICROVM_RUNTIME_CLASS": "kata",
+            "FORGE_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS": "30",
+        }
+    )
+    assert settings.backend == "kubernetes"
+    assert settings.k8s_namespace == "sbx"
+    assert settings.k8s_gvisor_runtime_class == "gv"
+    assert settings.k8s_microvm_runtime_class == "kata"
+    assert settings.k8s_pod_start_timeout_seconds == 30
+
+
+def test_an_unknown_backend_is_refused() -> None:
+    with pytest.raises(ValueError, match="backend"):
+        SandboxSettings.from_env({"FORGE_SANDBOX_BACKEND": "podman"})
+
+
+@pytest.mark.parametrize("kind", POD_KINDS)
+def test_the_kubernetes_backend_serves_every_container_backed_kind_with_pods(
+    kind: SandboxKind,
+) -> None:
+    settings = SandboxSettings(kind=kind, backend="kubernetes")
+    provider = build_sandbox_provider(settings, kubernetes_clients=FakeKubernetes().clients())
+    assert isinstance(provider, KubernetesSandboxProvider)
+    assert provider.kind is kind  # the kind still names the isolation class
+
+
+@pytest.mark.parametrize(
+    ("kind", "runtime_class"),
+    [(SandboxKind.CONTAINER, None), (SandboxKind.GVISOR, "gv"), (SandboxKind.MICROVM, "kata")],
+)
+async def test_gvisor_and_microvm_map_to_the_configured_runtime_class(
+    kind: SandboxKind, runtime_class: str | None
+) -> None:
+    kube = FakeKubernetes(runtime_classes={"gv", "kata"})
+    settings = SandboxSettings(
+        kind=kind,
+        backend="kubernetes",
+        k8s_gvisor_runtime_class="gv",
+        k8s_microvm_runtime_class="kata",
+    )
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+    session = await provider.create(_spec(kind))
+    assert kube.created[0]["spec"].get("runtimeClassName") == runtime_class
+    assert session.runtime == runtime_class
+
+
+def test_the_worktree_tier_is_unaffected_by_the_backend(monkeypatch) -> None:
+    monkeypatch.setenv("FORGE_ENVIRONMENT", "development")
+    settings = SandboxSettings(kind=SandboxKind.WORKTREE, backend="kubernetes")
+    assert isinstance(build_sandbox_provider(settings), LocalSandboxProvider)
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        (SandboxKind.CONTAINER, ContainerSandboxProvider),
+        (SandboxKind.GVISOR, GvisorSandboxProvider),
+        (SandboxKind.MICROVM, MicroVMSandboxProvider),
+    ],
+)
+def test_the_docker_backend_keeps_the_docker_providers(kind: SandboxKind, expected: type) -> None:
+    provider = build_sandbox_provider(
+        SandboxSettings(kind=kind), docker_client=FakeDockerClient(), run_preflight=False
+    )
+    assert type(provider) is expected
+
+
+# -- 2. the hardened pod --------------------------------------------------------- #
+
+
+async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
+    kube = FakeKubernetes()
+    spec = _spec()
+    session = await _provider(kube).create(spec)
+
+    assert len(kube.created) == 1
+    body = kube.created[0]
+    meta, pod = body["metadata"], body["spec"]
+    assert meta["namespace"] == NAMESPACE
+    assert meta["name"] == f"forge-sbx-{spec.agent_run_id}" == session.sandbox_id
+    assert meta["labels"]["forge.sandbox"] == "true"
+    assert meta["labels"]["forge.agent_run_id"] == str(spec.agent_run_id)
+    assert meta["labels"]["forge.workspace_id"] == str(spec.workspace_id)
+    assert meta["labels"]["forge.sandbox_network"] == "none"
+
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["restartPolicy"] == "Never"
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert pod["securityContext"]["runAsUser"] == 10001
+    (container,) = pod["containers"]
+    security = container["securityContext"]
+    assert security["runAsNonRoot"] is True
+    assert (security["runAsUser"], security["runAsGroup"]) == (10001, 10001)
+    assert security["readOnlyRootFilesystem"] is True
+    assert security["allowPrivilegeEscalation"] is False
+    assert security["privileged"] is False
+    assert security["capabilities"] == {"drop": ["ALL"]}
+    assert container["resources"]["limits"] == {"cpu": "1.5", "memory": "2048Mi"}
+
+    # The only writable mount that persists is the run's checkout; the rest is pod-private tmpfs.
+    mounts = {m["name"]: m for m in container["volumeMounts"]}
+    assert mounts["workspace"] == {
+        "name": "workspace",
+        "mountPath": "/workspace",
+        "subPath": "runA/tree",
+    }
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert volumes["workspace"]["persistentVolumeClaim"] == {"claimName": "forge-worktrees"}
+    assert volumes["tmp"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "256Mi"}
+    assert all(set(v) <= {"name", "emptyDir", "persistentVolumeClaim"} for v in pod["volumes"])
+    assert "hostNetwork" not in pod and "hostPID" not in pod
+
+
+@pytest.mark.parametrize("subpath", ["", "/", "../other", "runA/../.."])
+async def test_a_pod_never_mounts_more_than_the_run_checkout(subpath: str) -> None:
+    kube = FakeKubernetes()
+    with pytest.raises(SandboxStartupError):
+        await _provider(kube).create(_spec(worktree_subpath=subpath))
+    assert kube.created == []
+
+
+async def test_the_pod_carries_no_credential(monkeypatch) -> None:
+    """FR-010: no secret reference or value reaches the pod spec."""
+    monkeypatch.setenv("FORGE_GITHUB_APP_ID", "99")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
+    kube = FakeKubernetes()
+    await _provider(kube).create(_spec(env={"CI": "true"}))
+    body = kube.created[0]
+    (container,) = body["spec"]["containers"]
+    assert container["env"] == [{"name": "CI", "value": "true"}]
+    assert "envFrom" not in container
+    blob = repr(body)
+    for marker in ("valueFrom", "secret", "Secret", "sk-ant", "FORGE_GITHUB", "hostPath"):
+        assert marker not in blob
+
+
+# -- 3. commands: the container provider's contract ------------------------------ #
+
+
+async def test_run_command_shape_and_timeout() -> None:
+    kube = FakeKubernetes(exec_results=[FakeExec(exit_code=124)])
+    session = await _provider(kube).create(_spec())
+
+    out = await session.run("pytest -q", cwd="/workspace", timeout_s=30)
+
+    call = kube.exec_calls[0]
+    quoted = shlex.quote("umask 0000; pytest -q")
+    assert call["command"] == [
+        "/bin/sh",
+        "-lc",
+        f"cd /workspace && timeout --kill-after=10s 30s sh -lc {quoted}",
+    ]
+    assert (call["name"], call["namespace"], call["container"]) == (
+        session.sandbox_id,
+        NAMESPACE,
+        "sandbox",
+    )
+    assert call["tty"] is False and call["stdin"] is False
+    assert out.timed_out is True
+    assert out.exit_code == 124
+    assert out.sandbox_kind is SandboxKind.CONTAINER
+    assert out.container_id == session.sandbox_id
+
+
+async def test_run_demux_stdout_stderr_and_exit_code() -> None:
+    kube = FakeKubernetes(exec_results=[FakeExec(exit_code=3, stdout=b"out", stderr=b"err")])
+    session = await _provider(kube).create(_spec())
+    out = await session.run("echo hi", cwd="/workspace/src", timeout_s=30)
+    assert (out.stdout, out.stderr, out.exit_code, out.timed_out) == ("out", "err", 3, False)
+    assert kube.exec_calls[0]["command"][-1].startswith("cd /workspace/src && ")
+
+
+async def test_exec_env_is_exactly_what_the_caller_passes() -> None:
+    kube = FakeKubernetes()
+    session = await _provider(kube).create(_spec())
+    await session.run("env", cwd="/workspace", timeout_s=10, env={"PIP_NO_INPUT": "1"})
+    assert kube.exec_calls[0]["command"][-1].startswith("cd /workspace && env PIP_NO_INPUT=1 ")
+
+
+async def test_a_working_directory_outside_the_workspace_is_refused() -> None:
+    kube = FakeKubernetes()
+    session = await _provider(kube).create(_spec())
+    with pytest.raises(SandboxExecError):
+        await session.run("ls", cwd="/etc", timeout_s=10)
+    assert kube.exec_calls == []
+
+
+async def test_oom_killed_reported() -> None:
+    kube = FakeKubernetes(exec_results=[FakeExec(exit_code=137)])
+    session = await _provider(kube).create(_spec())
+    kube.pods[session.sandbox_id].status.container_statuses[0].state.terminated = SimpleNamespace(
+        reason="OOMKilled"
+    )
+    out = await session.run("python eat_ram.py", cwd="/workspace", timeout_s=30)
+    assert out.oom_killed is True
+    assert out.exit_code == 137
+
+
+async def test_output_over_the_cap_is_offloaded() -> None:
+    store = FakeObjectStore()
+    kube = FakeKubernetes(exec_results=[FakeExec(stdout=b"x" * 5000)])
+    session = await _provider(kube, artifact_store=store, output_cap_bytes=1000).create(_spec())
+    out = await session.run("yes", cwd="/workspace", timeout_s=10)
+    assert len(out.stdout.encode()) <= 1000
+    assert out.stdout_artifact_ref is not None
+    assert list(store.objects.values()) == [b"x" * 5000]
+
+
+async def test_setup_commands_run_in_the_pod() -> None:
+    kube = FakeKubernetes()
+    await _provider(kube).create(_spec(setup_commands=["pip install -e ."]))
+    assert "pip install -e ." in kube.exec_calls[0]["command"][-1]
+
+
+# -- 4. teardown and reaping ----------------------------------------------------- #
+
+
+async def test_teardown_deletes_the_pod() -> None:
+    kube = FakeKubernetes()
+    session = await _provider(kube).create(_spec())
+    await session.teardown(reason="completed")
+    assert kube.deleted == [session.sandbox_id]
+    assert kube.pods == {}
+
+
+async def test_reap_deletes_finished_and_unknown_runs_and_nothing_else() -> None:
+    kube = FakeKubernetes()
+    label = {"forge.sandbox": "true"}
+    kube.pods = {
+        p.metadata.name: p
+        for p in [
+            _pod("live", labels={**label, "forge.agent_run_id": "run-live"}),
+            _pod("terminal", labels={**label, "forge.agent_run_id": "run-done"}),
+            _pod("ended", labels={**label, "forge.agent_run_id": "run-x"}, phase="Failed"),
+            _pod("no-run", labels=label),
+            _pod("expired", labels={**label, "forge.agent_run_id": "run-old"}, age_s=10_000),
+            _pod("someone-else", labels={"app": "web"}, phase="Succeeded"),
+            _pod("unlabelled", labels=None, age_s=10_000),
+        ]
+    }
+    provider = _provider(kube, max_ttl_seconds=3600)
+
+    removed = await reap_orphans(provider, terminal_run_ids=["run-done"])
+
+    assert removed == 4
+    assert sorted(kube.deleted) == ["ended", "expired", "no-run", "terminal"]
+    assert sorted(kube.pods) == ["live", "someone-else", "unlabelled"]
+
+
+# -- 5. preflight fails closed --------------------------------------------------- #
+
+
+async def test_preflight_fails_when_the_api_is_unreachable() -> None:
+    with pytest.raises(SandboxStartupError, match="unreachable"):
+        await _provider(FakeKubernetes(reachable=False)).preflight()
+
+
+async def test_preflight_fails_when_the_namespace_is_missing() -> None:
+    with pytest.raises(SandboxStartupError, match=r"forge-sandbox.*does not exist"):
+        await _provider(FakeKubernetes(namespaces=set())).preflight()
+
+
+@pytest.mark.parametrize("kind", [SandboxKind.GVISOR, SandboxKind.MICROVM])
+async def test_preflight_fails_when_the_runtime_class_is_missing(kind: SandboxKind) -> None:
+    kube = FakeKubernetes(runtime_classes=set())
+    with pytest.raises(SandboxRuntimeUnavailable, match=RUNTIME_CLASSES[kind]):
+        await _provider(kube, kind).preflight()
+    with pytest.raises(SandboxRuntimeUnavailable):
+        await _provider(kube, kind).create(_spec(kind))
+    assert kube.created == []  # never a pod under the cluster's default (weaker) runtime
+
+
+@pytest.mark.parametrize("kind", [SandboxKind.GVISOR, SandboxKind.MICROVM])
+def test_the_factory_preflights_kernel_tiers_at_build(kind: SandboxKind) -> None:
+    with pytest.raises(SandboxRuntimeUnavailable):
+        build_sandbox_provider(
+            SandboxSettings(kind=kind, backend="kubernetes"),
+            kubernetes_clients=FakeKubernetes(runtime_classes=set()).clients(),
+        )
+
+
+async def test_a_pod_that_cannot_start_fails_with_the_reason_and_is_deleted() -> None:
+    kube = FakeKubernetes(start_phase="Pending", start_waiting_reason="ImagePullBackOff")
+    with pytest.raises(SandboxStartupError, match="ImagePullBackOff"):
+        await _provider(kube).create(_spec())
+    assert len(kube.deleted) == 1 and kube.pods == {}
+
+
+async def test_a_pod_still_pending_at_the_deadline_fails_and_is_deleted() -> None:
+    kube = FakeKubernetes(start_phase="Pending")
+    with pytest.raises(SandboxStartupError, match="did not start"):
+        await _provider(kube, pod_start_timeout_seconds=0).create(_spec())
+    assert kube.pods == {}
+
+
+async def test_a_missing_client_library_fails_closed(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "kubernetes", None)  # import fails as if not installed
+    provider = KubernetesSandboxProvider(
+        kind=SandboxKind.CONTAINER, namespace=NAMESPACE, runtime_classes=RUNTIME_CLASSES
+    )
+    with pytest.raises(SandboxStartupError, match=r"scf-agent\[kubernetes\]"):
+        await provider.preflight()
+
+
+# -- 6. the isolation lattice is backend-independent ----------------------------- #
+
+
+@pytest.fixture
+def _kvm(monkeypatch) -> None:
+    monkeypatch.setattr(microvm_module, "kvm_present", lambda device: True)
+
+
+@pytest.mark.parametrize("workspace_min", POD_KINDS)
+@pytest.mark.parametrize("policy", [None, *SandboxKind])
+@pytest.mark.usefixtures("_kvm")
+def test_the_lattice_gives_the_same_answers_on_both_backends(
+    workspace_min: SandboxKind, policy: SandboxKind | None
+) -> None:
+    block = PolicySandboxBlock(isolation=policy.value) if policy else None
+    answers = []
+    for backend in ("docker", "kubernetes"):
+        settings = SandboxSettings(kind=workspace_min, backend=backend)
+        spec = resolve_sandbox_settings(
+            settings,
+            block,
+            language="python",
+            agent_run_id=uuid.uuid4(),
+            workspace_id=uuid.uuid4(),
+            host_worktree_path="/srv/forge/worktrees/run/tree",
+        )
+        provider = build_sandbox_provider(
+            settings.model_copy(update={"kind": spec.kind}),
+            docker_client=FakeDockerClient(registered_runtimes=("runc", "runsc", "kata-fc")),
+            kubernetes_clients=FakeKubernetes().clients(),
+        )
+        answers.append((spec.kind, spec.network, provider.kind))
+    assert answers[0] == answers[1]
+    assert SANDBOX_KIND_RANK[answers[0][0]] >= SANDBOX_KIND_RANK[workspace_min]
+    assert answers[0][1] is SandboxNetwork.NONE
