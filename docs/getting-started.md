@@ -206,6 +206,29 @@ did and why. Sensitive actions pause at the
 **[approvals](http://localhost:8080/approvals)** queue for a human decision
 before they proceed.
 
+### Getting a run's branch out without push credentials
+
+A run's commits stay on its branch in the worker's mirror until something pushes
+them. When nothing does (a stack with no GitHub App, or a run that ended
+`escalated` and so was not delivered), download the branch as a git bundle.
+Anyone who may read the run may download it:
+
+```bash
+curl -fsS -D headers.txt -o run.bundle \
+  -H "Authorization: Bearer $KEY" \
+  http://localhost:8080/api/agent/runs/<run-id>/branch-bundle
+grep -i '^x-scf-' headers.txt        # X-SCF-Branch and X-SCF-Commit name what you got
+
+# In your clone of the repository, with the run's base commit fetched:
+git fetch run.bundle "forge/run-<id>:forge/run-<id>"
+```
+
+The bundle holds the run's commits only, so `git fetch` needs the commit the run
+started from; `git fetch origin` first if your clone is behind. The answer is
+404 for a run that committed nothing, 409 when the worker's mirror no longer has
+the branch at the run's commit (a later run moved it), and 503 when no worker
+answered within a minute.
+
 ## Where to go next
 
 - **[Concepts](./concepts.md)** — the mental model: specs, workflows, agents,
