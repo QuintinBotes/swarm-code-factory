@@ -53,6 +53,7 @@ from scf_contracts.dtos import Chunk, IndexResult, KnowledgeRules
 from scf_contracts.enums import KnowledgeSourceKind, SyncMode
 from scf_db.models import KnowledgeSource
 from scf_knowledge.chunking import DEFAULT_MAX_CHARS, chunk_file
+from scf_knowledge.redaction import redact_secrets
 from scf_knowledge.symbols import symbol_chunks
 from scf_knowledge.tracker import CommitRecord, commit_chunks, issue_chunks, pull_chunks
 from scf_policy.loader import PolicyFileRefused, load_policy_mapping
@@ -381,13 +382,16 @@ def read_repo_files(
 
 
 def _git_files(root: Path) -> set[str] | None:
-    """Files git tracks at a checkout's top, plus untracked ones ``.gitignore`` keeps.
+    """Files under ``root`` git tracks, plus untracked ones the ignore rules keep.
 
-    ``None`` when ``root`` is not a checkout's top (nothing is filtered then).
-    A failing git raises, so ignored files (``.env`` and the like) are never
-    indexed because git could not be asked.
+    ``root`` may be a checkout's top or any directory inside one: ``git -C root
+    ls-files`` lists only that directory, relative to it, under the enclosing work
+    tree's ignore rules. ``None`` when no enclosing directory holds a ``.git``
+    (nothing is filtered then). A failing git raises, so ignored files (``.env`` and
+    the like) are never indexed because git could not be asked.
     """
-    if not (root / ".git").exists():
+    resolved = root.resolve()
+    if not any((d / ".git").exists() for d in (resolved, *resolved.parents)):
         return None
     output = _run_git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
     return {path for path in output.split("\0") if path}
@@ -672,10 +676,27 @@ def full_sync(
 
 
 def _then(batches: Iterable[_Batch], extra: Sequence[Chunk]) -> Iterator[_Batch]:
-    """``batches``, then ``extra`` (commit history) as a batch of its own."""
-    yield from batches
+    """``batches``, then ``extra`` (commit history) as a batch of its own.
+
+    Every sync's chunks pass through here, so this is where secrets are masked:
+    nothing unredacted is stored, served or sent to an embedding provider.
+    """
+    for paths, chunks in batches:
+        yield paths, _redacted(chunks)
     if extra:
-        yield (), extra
+        yield (), _redacted(extra)
+
+
+def _redacted(chunks: Sequence[Chunk]) -> list[Chunk]:
+    """``chunks`` with :func:`redact_secrets` applied, re-hashing any it changed."""
+    out: list[Chunk] = []
+    for chunk in chunks:
+        content = redact_secrets(chunk.content)
+        if content != chunk.content:
+            content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            chunk = chunk.model_copy(update={"content": content, "content_hash": content_hash})
+        out.append(chunk)
+    return out
 
 
 def _reconcile(
@@ -947,4 +968,4 @@ def sync_tracker(
     for pull in client.iter_pages(repo, "pulls", _ITEMS):
         number = pull["number"]
         chunks += pull_chunks(pull, comments[number], reviews[number], max_chars=max_chars)
-    return _reconcile(store, str(source.id), [((), chunks)], prune=True)
+    return _reconcile(store, str(source.id), _then((), chunks), prune=True)

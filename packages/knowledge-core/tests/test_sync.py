@@ -1302,6 +1302,59 @@ def test_a_checkouts_gitignore_is_honoured(git_repo: Path) -> None:
     assert set(read_repo_files(git_repo)) == {".gitignore", "app.py", "new.py"}
 
 
+def test_a_subdirectory_root_honours_the_enclosing_gitignore(
+    git_repo: Path, store: PgVectorStore, source_id: uuid.UUID
+) -> None:
+    (git_repo / ".gitignore").write_text("*.secret\n", encoding="utf-8")
+    (git_repo / "src").mkdir()
+    (git_repo / "src" / "app.py").write_text("app = 1\n", encoding="utf-8")
+    (git_repo / "src" / "local.secret").write_text("local = 1\n", encoding="utf-8")
+    (git_repo / "top.py").write_text("top = 1\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "baseline")
+    (git_repo / "src" / "new.py").write_text("new = 1\n", encoding="utf-8")  # untracked
+
+    assert set(read_repo_files(git_repo / "src")) == {"app.py", "new.py"}  # relative to root
+    sync_source(store, str(source_id), git_repo / "src")
+    assert store.source_paths(str(source_id)) == {"app.py", "new.py"}
+
+
+def test_repository_sync_stores_no_raw_credentials(
+    git_repo: Path,
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+) -> None:
+    gh_token = "ghp_" + "A1b2C3d4E5" * 4  # synthetic, 40 chars after the prefix
+    values = ("abc123", "wJalrXUtnFEMIexampleKEYvalue", gh_token)
+    (git_repo / "deploy.py").write_text(
+        "def deploy_settings():\n"
+        "    return '''\n"
+        f"API_TOKEN=abc123\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIexampleKEYvalue\n"
+        f"GITHUB={gh_token}\n"
+        "'''\n",
+        encoding="utf-8",
+    )
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "settings")
+
+    result = sync_source(store, str(source_id), git_repo, max_commits=5)
+
+    assert result.indexed > 0 and not result.errors
+    with session_factory() as session:
+        stored = [
+            row.content
+            for row in session.scalars(
+                select(RetrievalChunk).where(RetrievalChunk.knowledge_source_id == source_id)
+            )
+        ]
+    hits = store.search("deploy_settings API_TOKEN", KnowledgeScope(), k=10)
+    assert any(h.path == "deploy.py" for h in hits)  # still found by name
+    for text in [*stored, *(h.content for h in hits)]:
+        assert not any(value in text for value in values)
+    assert any("API_TOKEN=[redacted]" in text for text in stored)
+
+
 def _write_policy(root: Path, knowledge_rules: str) -> None:
     from scf_policy.loader import POLICY_RELATIVE_PATH
 
