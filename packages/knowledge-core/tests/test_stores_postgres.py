@@ -848,10 +848,10 @@ def test_search_runs_under_a_local_statement_timeout(
         source_id=str(source_id), chunks=[Chunk(content="retry helper", path="retry.py")]
     )
     scope = KnowledgeScope(workspace_id=workspace_id)
-    issued: list[str] = []
+    issued: list[tuple[str, object]] = []
 
-    def _record(_conn, _cursor, statement, *_args) -> None:
-        issued.append(statement)
+    def _record(_conn, _cursor, statement, parameters, *_args) -> None:
+        issued.append((statement, parameters))
 
     event.listen(pg_engine, "before_cursor_execute", _record)
     try:
@@ -861,8 +861,9 @@ def test_search_runs_under_a_local_statement_timeout(
     finally:
         event.remove(pg_engine, "before_cursor_execute", _record)
     # Each search opens its transaction with the limit, before any query.
-    assert issued[0] == issued[before] == "SET LOCAL statement_timeout = 2500"
-    assert issued.count("SET LOCAL statement_timeout = 2500") == 2
+    limit = ("SELECT set_config('statement_timeout', %(ms)s, true)", {"ms": "2500"})
+    assert issued[0] == issued[before] == limit
+    assert issued.count(limit) == 2
 
 
 def test_a_search_past_its_timeout_raises_and_leaves_no_limit_behind(

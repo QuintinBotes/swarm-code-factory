@@ -175,7 +175,11 @@ def _search_session(factory: SessionFactory, timeout_ms: int | None) -> Iterator
     """
     with factory() as session:
         if timeout_ms and session.get_bind().dialect.name == "postgresql":
-            session.execute(text(f"SET LOCAL statement_timeout = {int(timeout_ms)}"))
+            # set_config(..., true) is SET LOCAL with a bound value.
+            session.execute(
+                text("SELECT set_config('statement_timeout', :ms, true)"),
+                {"ms": str(int(timeout_ms))},
+            )
         try:
             yield session
         except DBAPIError as exc:
