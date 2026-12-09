@@ -133,7 +133,7 @@ def _changed_files(worktree: Path, git_dir: Path) -> dict[str, str]:
     """
     with suppress(subprocess.CalledProcessError):
         stage_all(worktree, git_dir)
-    diff = subprocess.run(
+    diff = subprocess.run(  # nosec B603  # git with an argv list; no shell
         [*checkout_git(worktree, git_dir), "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
         capture_output=True,
         text=True,

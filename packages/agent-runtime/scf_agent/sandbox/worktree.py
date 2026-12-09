@@ -209,14 +209,14 @@ def stage_all(worktree: Path, git_dir: Path) -> None:
     checkout holds, so those paths are left out.
     """
     git = checkout_git(worktree, git_dir)
-    index = subprocess.run([*git, "ls-files", "-s", "-z"], check=True, capture_output=True)
+    index = subprocess.run([*git, "ls-files", "-s", "-z"], check=True, capture_output=True)  # nosec B603  # git with an argv list; no shell
     gitlinks = [
         entry.split(b"\t", 1)[1].decode()
         for entry in index.stdout.split(b"\0")
         if entry.startswith(b"160000 ")
     ]
     excluded = [f":(exclude,literal){path}" for path in gitlinks]
-    subprocess.run([*git, "add", "-A", "--", ".", *excluded], check=True, capture_output=True)
+    subprocess.run([*git, "add", "-A", "--", ".", *excluded], check=True, capture_output=True)  # nosec B603  # git with an argv list; no shell
 
 
 def _git(

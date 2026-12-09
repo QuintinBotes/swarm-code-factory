@@ -311,7 +311,7 @@ def _tail(text: str, lines: int = _OUTPUT_TAIL_LINES) -> str:
 
 def _repository(root: Path) -> Path | None:
     """The repository ``root`` is a checkout of, or ``None`` when it is none."""
-    found = subprocess.run(
+    found = subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
         ["git", "-C", str(root), "rev-parse", "--absolute-git-dir"], capture_output=True, text=True
     )
     return Path(found.stdout.strip()) if found.returncode == 0 else None
