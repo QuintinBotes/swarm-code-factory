@@ -49,8 +49,13 @@ repository.
 
    ```bash
    umask 077
-   [ -e deploy/.env ] || printf 'FORGE_SECRET_KEY=%s\nPOSTGRES_PASSWORD=%s\nMINIO_ROOT_PASSWORD=%s\nDOMAIN=localhost\nFORGE_PUBLIC_URL=https://localhost/api\n' \
-     "$(openssl rand -hex 32)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > deploy/.env
+   [ -e deploy/.env ] || cat > deploy/.env <<EOF
+   FORGE_SECRET_KEY=$(openssl rand -hex 32)
+   POSTGRES_PASSWORD=$(openssl rand -hex 24)
+   MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
+   DOMAIN=localhost
+   FORGE_PUBLIC_URL=https://localhost/api
+   EOF
    ```
 
    Compose reads `deploy/.env` because the compose file is in `deploy/`; a
