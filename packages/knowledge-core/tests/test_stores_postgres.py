@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable, Iterator
 
 import pytest
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -34,7 +34,7 @@ from scf_db.models import (
 )
 from scf_db.session import create_session_factory
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
-from scf_knowledge.stores import Bm25Store, PgVectorStore
+from scf_knowledge.stores import Bm25Store, PgVectorStore, SearchTimeoutError
 
 # pg_engine is a session-scoped Engine; importing the fixture name is enough.
 pytestmark = pytest.mark.usefixtures("pg_engine")
@@ -824,6 +824,64 @@ def test_parity_holds_for_queries_beyond_the_term_cap(
         [(f"retry {filler}", True), (f"{filler} omega", False)],
     )
     assert MAX_QUERY_TERMS < 20_000
+
+
+def test_rarest_terms_parity_beyond_the_term_cap(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    from scf_knowledge.text import MAX_QUERY_TERMS
+
+    common = [f"c{i}" for i in range(MAX_QUERY_TERMS + 4)]
+    corpus = [
+        *(Chunk(content=" ".join(common), path=f"common{i}.py") for i in range(3)),
+        Chunk(content="zebra crossing", path="rare.py"),
+    ]
+    _assert_parity(pg_session_factory, corpus, [(" ".join([*common, "zebra"]), True)])
+
+
+def test_search_runs_under_a_local_statement_timeout(
+    pg_engine, pg_session_factory: sessionmaker[Session]
+) -> None:
+    workspace_id, source_id = _seed(pg_session_factory)
+    embedder = DeterministicEmbeddingClient()
+    PgVectorStore(pg_session_factory, embedder).index(
+        source_id=str(source_id), chunks=[Chunk(content="retry helper", path="retry.py")]
+    )
+    scope = KnowledgeScope(workspace_id=workspace_id)
+    issued: list[str] = []
+
+    def _record(_conn, _cursor, statement, *_args) -> None:
+        issued.append(statement)
+
+    event.listen(pg_engine, "before_cursor_execute", _record)
+    try:
+        assert Bm25Store(pg_session_factory, search_timeout_ms=2500).search("retry", scope)
+        before = len(issued)
+        PgVectorStore(pg_session_factory, embedder, search_timeout_ms=2500).search("retry", scope)
+    finally:
+        event.remove(pg_engine, "before_cursor_execute", _record)
+    # Each search opens its transaction with the limit, before any query.
+    assert issued[0] == issued[before] == "SET LOCAL statement_timeout = 2500"
+    assert issued.count("SET LOCAL statement_timeout = 2500") == 2
+
+
+def test_a_search_past_its_timeout_raises_and_leaves_no_limit_behind(
+    pg_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id, _ = _seed(pg_session_factory)
+    with pg_session_factory() as session:
+        default = session.scalar(text("SHOW statement_timeout"))
+
+    def _slow_stats(session: Session, *_args: object) -> None:
+        session.execute(text("SELECT pg_sleep(2)"))
+
+    monkeypatch.setattr(Bm25Store, "_load_stats", staticmethod(_slow_stats))
+    with pytest.raises(SearchTimeoutError, match="longer than 50 ms"):
+        Bm25Store(pg_session_factory, search_timeout_ms=50).search(
+            "retry", KnowledgeScope(workspace_id=workspace_id)
+        )
+    with pg_session_factory() as session:
+        assert session.scalar(text("SHOW statement_timeout")) == default
 
 
 def test_concurrent_stat_upserts_add_up(pg_session_factory: sessionmaker[Session]) -> None:

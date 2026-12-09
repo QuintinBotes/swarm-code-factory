@@ -82,6 +82,7 @@ from scf_db.models import (
 from scf_db.models.enums import KnowledgeSourceKind, RunStatus
 from scf_knowledge import (
     KnowledgeService,
+    SearchTimeoutError,
     VectorLegUnconfiguredError,
     build_embedding_client_from_settings,
     build_reranker_from_settings,
@@ -195,6 +196,7 @@ def _knowledge_service_singleton() -> KnowledgeService:
         rerank_candidates=settings.rerank_candidates,
         rerank_enabled=settings.rerank_enabled,
         rerank_budget_ms=settings.rerank_timeout_ms,
+        search_timeout_ms=settings.knowledge_search_timeout_ms,
     )
 
 
@@ -326,7 +328,7 @@ def search(
         )
     try:
         results = svc.search(request.query, scope, k=request.k)
-    except VectorLegUnconfiguredError as exc:
+    except (VectorLegUnconfiguredError, SearchTimeoutError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
         ) from exc

@@ -49,7 +49,7 @@ from scf_db.models import (
     WorldFactFeedback,
 )
 from scf_integrations import sign_github_payload
-from scf_knowledge import KnowledgeService
+from scf_knowledge import KnowledgeService, SearchTimeoutError
 from scf_spec import FileSpecEngine
 from scf_world import WorldModelService
 
@@ -932,6 +932,24 @@ def test_knowledge_search_matches_rest_and_caps_k(factory, clock, knowledge, eng
     assert too_many["error"]["code"] == -32602
     url_only = _tool(member, "knowledge_search", {"query": "walrus", "kinds": ["url"]})
     assert url_only["result"]["structuredContent"]["results"] == []
+
+
+def test_a_search_timeout_is_a_503_and_a_tool_error(factory, clock, knowledge, engine, monkeypatch):
+    def _timed_out(*_args: object, **_kwargs: object) -> None:
+        raise SearchTimeoutError("knowledge search took longer than 5000 ms")
+
+    monkeypatch.setattr(knowledge, "search", _timed_out)
+    member = _client(factory, clock, knowledge, engine, _principal())
+
+    rest = member.post("/knowledge/search", json={"query": "walrus"})
+    assert rest.status_code == 503, rest.text
+    assert "longer than 5000 ms" in rest.json()["detail"]
+    assembled = member.post("/context/assemble", json={"task": "walrus"})
+    assert assembled.status_code == 503, assembled.text
+
+    result = _tool(member, "knowledge_search", {"query": "walrus"})["result"]
+    assert result["isError"] is True
+    assert "longer than 5000 ms" in result["content"][0]["text"]
 
 
 def test_knowledge_document_matches_rest_caps_tokens_and_is_workspace_scoped(
