@@ -11,9 +11,21 @@ from __future__ import annotations
 from typing import Any
 
 from scf_agent.providers.pricing import cost_usd
-from scf_contracts import TokenUsage
+from scf_contracts import ModelRequest, ModelResponse, TokenUsage
 
-__all__ = ["UsageAccumulator"]
+__all__ = ["UsageAccumulator", "estimate_usage"]
+
+_CHARS_PER_TOKEN = 4
+
+
+def _tokens(chars: int) -> int:
+    return -(-chars // _CHARS_PER_TOKEN)
+
+
+def estimate_usage(request: ModelRequest, response: ModelResponse) -> TokenUsage:
+    """Four characters a token, for a provider that reports no usage (local CLIs)."""
+    sent = len(request.system or "") + sum(len(str(m.content)) for m in request.messages)
+    return TokenUsage(input_tokens=_tokens(sent), output_tokens=_tokens(len(response.content)))
 
 
 class UsageAccumulator:
@@ -24,26 +36,41 @@ class UsageAccumulator:
         self.output_tokens = 0
         self.cache_read_input_tokens = 0
         self.calls = 0
+        #: Turns whose tokens are an estimate: they count, but are never priced (#637).
+        self.estimated_calls = 0
+        self._estimated_input = 0
+        self._estimated_output = 0
 
-    def add(self, usage: TokenUsage | None, *, cache_read_tokens: int = 0) -> None:
+    def add(
+        self, usage: TokenUsage | None, *, cache_read_tokens: int = 0, estimated: bool = False
+    ) -> None:
         """Fold one model turn's usage into the running total.
 
         A turn is always counted (``calls`` increments even when a provider
         returns no ``usage``), so ``calls`` equals the number of model turns.
+        ``estimated`` marks ``usage`` as an estimate rather than a provider's report.
         """
         if usage is not None:
             self.input_tokens += usage.input_tokens
             self.output_tokens += usage.output_tokens
+            if estimated:
+                self.estimated_calls += 1
+                self._estimated_input += usage.input_tokens
+                self._estimated_output += usage.output_tokens
         self.cache_read_input_tokens += cache_read_tokens
         self.calls += 1
 
     def to_artifact(self, model: str) -> dict[str, Any]:
         """Render the ``artifacts['model_usage']`` payload for ``model``."""
-        totals = TokenUsage(input_tokens=self.input_tokens, output_tokens=self.output_tokens)
+        reported = TokenUsage(
+            input_tokens=self.input_tokens - self._estimated_input,
+            output_tokens=self.output_tokens - self._estimated_output,
+        )
         return {
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
-            "cost_usd": cost_usd(model, totals, cache_read_tokens=self.cache_read_input_tokens),
+            "cost_usd": cost_usd(model, reported, cache_read_tokens=self.cache_read_input_tokens),
             "calls": self.calls,
             "cache_read_input_tokens": self.cache_read_input_tokens,
+            "estimated_calls": self.estimated_calls,
         }
