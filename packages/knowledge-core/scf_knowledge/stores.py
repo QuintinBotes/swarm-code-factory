@@ -17,7 +17,8 @@ combines them lands in Task 1.3):
   on **both** dialects (spec J §2.5, ADR-0017): on Postgres an OR ``tsquery``
   (``'simple'`` config over the shared tokeniser's output, never raw content —
   so dotted/code lexemes match the rescorer exactly) picks up to 200
-  candidates by ``ts_rank_cd`` (candidate-then-rescore) and the
+  candidates by the summed IDF of the query terms each holds, then
+  ``ts_rank_cd`` (candidate-then-rescore), and the
   shared pure :func:`bm25_score` rescores them with corpus statistics that
   indexing maintains incrementally (``retrieval_term_stats``,
   ``retrieval_chunk.token_count``, ``retrieval_workspace_stats``); on SQLite
@@ -46,6 +47,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from sqlalchemy import (
+    Float,
     Select,
     bindparam,
     case,
@@ -196,13 +198,17 @@ def bm25_score(
         freq = term_freq.get(term, 0)
         if freq == 0:
             continue
-        doc_freq = df.get(term, 0)
-        idf = math.log(1 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
+        idf = _idf(df.get(term, 0), n_docs)
         denom = freq + k1 * (1 - b + b * doc_len / mean_len)
         score += idf * (freq * (k1 + 1)) / denom
         if term == symbol:
             score += idf * (k1 + 1)
     return score
+
+
+def _idf(doc_freq: int, n_docs: int) -> float:
+    """BM25's non-negative IDF, ``log(1 + (N - df + 0.5) / (df + 0.5))``."""
+    return math.log(1 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
 
 
 def _defined_symbol(row: RetrievalChunk, identifiers: frozenset[str]) -> str | None:
@@ -819,9 +825,10 @@ class Bm25Store:
     """Lexical retrieval: exact Okapi BM25 on both dialects (ADR-0017).
 
     Postgres runs *candidate-then-rescore* — an OR ``tsquery`` over the query
-    terms selects up to 200 candidates by ``ts_rank_cd`` (workspace/scope
-    filtered), then :func:`bm25_score` rescores them with the incrementally
-    maintained corpus statistics. SQLite scores every in-scope chunk with the
+    terms selects up to 200 candidates by the summed IDF of the terms each
+    holds, then ``ts_rank_cd`` (workspace/scope filtered), then
+    :func:`bm25_score` rescores them with the incrementally maintained corpus
+    statistics. SQLite scores every in-scope chunk with the
     same function and statistics, so both dialects rank identically. A code
     chunk whose stored symbol the query writes as an identifier
     (:func:`~scf_knowledge.text.identifier_terms`) gets the definition boost of
@@ -841,8 +848,11 @@ class Bm25Store:
         # Only a symbol among the scored query terms can earn the definition boost.
         identifiers = identifier_terms(query).intersection(query_terms)
         with self._session_factory() as session:
+            df, n_docs, avg_len = self._load_stats(session, scope, query_terms)
             if session.get_bind().dialect.name == "postgresql":
-                candidates = self._candidates_postgres(session, query_terms, scope, identifiers)
+                candidates = self._candidates_postgres(
+                    session, query_terms, scope, identifiers, df, n_docs
+                )
                 corpus: list[RetrievalChunk] | None = None
             else:
                 candidates = list(session.scalars(_scope_filter(select(RetrievalChunk), scope)))
@@ -850,7 +860,6 @@ class Bm25Store:
             if not candidates:
                 return []
 
-            df, n_docs, avg_len = self._load_stats(session, scope, query_terms)
             if n_docs <= 0:
                 # No maintained statistics (rows written outside the store, or
                 # a pre-migration index): derive them from the visible corpus
@@ -893,6 +902,8 @@ class Bm25Store:
         query_terms: list[str],
         scope: KnowledgeScope,
         identifiers: frozenset[str],
+        df: Mapping[str, int],
+        n_docs: int,
     ) -> list[RetrievalChunk]:
         # OR semantics keep BM25's recall (``plainto_tsquery`` ANDs and loses
         # it). The query is the exact tokens as quoted lexemes, matching the
@@ -907,6 +918,22 @@ class Bm25Store:
         # row by migration 0042, so query it directly — the GIN index
         # ``ix_retrieval_chunk_tsv`` is usable (a ``coalesce`` wrapper was not).
         rank = func.ts_rank_cd(RetrievalChunk.tsv, ts_query)
+        # ``ts_rank_cd`` has no IDF: chunks dense in a common term (a file
+        # extension) filled the pool and pushed out the one holding the rare
+        # term (#564). Rank first by the summed IDF of the terms a chunk holds.
+        idf_held = sum(
+            (
+                case(
+                    (
+                        RetrievalChunk.tsv.op("@@")(cast_(tsquery_literal([term]), TSQUERY)),
+                        _idf(df.get(term, 0), n_docs),
+                    ),
+                    else_=0.0,
+                )
+                for term in query_terms
+            ),
+            start=cast_(0.0, Float),
+        )
         stmt: Select = select(RetrievalChunk).where(RetrievalChunk.tsv.op("@@")(ts_query))
         # Ties at either cut break on a stable key, so every index of the same
         # corpus yields the same candidates (spec J §2.4.1). Never a random id:
@@ -918,7 +945,7 @@ class Bm25Store:
         )
         stmt = (
             _scope_filter(stmt, scope)
-            .order_by(rank.desc(), *stable_key)
+            .order_by(idf_held.desc(), rank.desc(), *stable_key)
             .limit(_BM25_CANDIDATE_LIMIT)
         )
         pool = {row.id: row for row in session.scalars(stmt)}

@@ -755,6 +755,33 @@ def test_parity_symbol_definition_survives_a_candidate_flood(
     assert hits[0].path == "stores.py"
 
 
+def test_a_file_name_query_survives_a_common_extension_flood(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    # #564: ``ts_rank_cd`` has no IDF, so 300 chunks dense in the common ``cs``
+    # filled the candidate pool and the named file never reached the rescore.
+    # The target carries no symbol, so only the candidate query can find it.
+    from scf_knowledge.stores import _BM25_CANDIDATE_LIMIT
+
+    cs_notes = " ".join(f"see Filler{j}.cs" for j in range(30))
+    corpus = [
+        Chunk(content=f"// {cs_notes}\nclass Filler{i} {{ }}", path=f"src/Filler{i}.cs")
+        for i in range(_BM25_CANDIDATE_LIMIT + 100)
+    ]
+    corpus.append(
+        Chunk(
+            content="public sealed class WidgetFactoryBuilder\n{\n    int Build() => 1;\n}",
+            path="src/WidgetFactoryBuilder.cs",
+        )
+    )
+    _assert_parity(pg_session_factory, corpus, [("WidgetFactoryBuilder.cs", True)])
+    sqlite_factory, workspace_id, _ = _seed_sqlite(corpus)
+    hits = Bm25Store(sqlite_factory).search(
+        "WidgetFactoryBuilder.cs", KnowledgeScope(workspace_id=workspace_id), k=10
+    )
+    assert "src/WidgetFactoryBuilder.cs" in [h.path for h in hits[:3]]
+
+
 def test_parity_identifiers_with_edge_underscores_and_long_tokens(
     pg_session_factory: sessionmaker[Session],
 ) -> None:

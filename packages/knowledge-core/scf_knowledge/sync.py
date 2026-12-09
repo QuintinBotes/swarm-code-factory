@@ -48,6 +48,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+import yaml
+
 from scf_contracts.conditions import matches_glob
 from scf_contracts.dtos import Chunk, IndexResult, KnowledgeRules
 from scf_contracts.enums import KnowledgeSourceKind, SyncMode
@@ -55,7 +57,7 @@ from scf_db.models import KnowledgeSource
 from scf_knowledge.chunking import DEFAULT_MAX_CHARS, chunk_file
 from scf_knowledge.symbols import symbol_chunks
 from scf_knowledge.tracker import CommitRecord, commit_chunks, issue_chunks, pull_chunks
-from scf_policy.loader import load_policy
+from scf_policy.loader import PolicyFileRefused, load_policy_mapping
 
 __all__ = [
     "DEFAULT_EXCLUDE_DIRS",
@@ -428,12 +430,27 @@ def _git_files(root: Path) -> set[str] | None:
     return {path for path in output.split("\0") if path}
 
 
+#: Why a sync refused its policy file. Fixed text: a sync run's error never quotes the file.
+POLICY_NOT_REGULAR = "policy file is not a regular file in the repository"
+POLICY_NOT_VALID = "policy file is not valid"
+
+
 def knowledge_rules(root: Path) -> KnowledgeRules | None:
-    """The ``knowledge_rules`` of the policy file in ``root``, ``None`` without one."""
+    """The ``knowledge_rules`` of the policy file in ``root``, ``None`` without one.
+
+    Only that block is validated, so a policy the rest of the schema refuses (one
+    without ``repo_id``, say) still scopes the sync. A policy that is a link, or
+    whose rules do not parse, raises a ``ValueError`` with a fixed reason.
+    """
     try:
-        return load_policy(root).knowledge_rules
+        raw = load_policy_mapping(root)
+        return KnowledgeRules.model_validate(raw.get("knowledge_rules", {}))
     except FileNotFoundError:
         return None
+    except PolicyFileRefused:
+        raise ValueError(POLICY_NOT_REGULAR) from None
+    except (ValueError, yaml.YAMLError):
+        raise ValueError(POLICY_NOT_VALID) from None
 
 
 #: Most skipped files a sync result lists by path.

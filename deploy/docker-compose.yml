@@ -166,6 +166,10 @@ services:
       FORGE_RATE_LIMIT_ENABLED: ${FORGE_RATE_LIMIT_ENABLED:-true}
       FORGE_IDEMPOTENCY_ENABLED: ${FORGE_IDEMPOTENCY_ENABLED:-true}
       FORGE_READINESS_REQUIRE_DEPS: ${FORGE_READINESS_REQUIRE_DEPS:-true}
+      # Knowledge sync from checkouts on this host: a sync's `root` must lie in
+      # <root>/<workspace_id>/. Mount the same path in the worker (see volumes;
+      # docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
+      # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       # #277/#377: the API and the Celery worker see the engine the Temporal worker
@@ -240,6 +244,8 @@ services:
       - ./secrets:/run/secrets:ro
       # Spec-engine store, shared with the worker so both see the same specs.
       - forge-specs:/srv/forge/specs
+      # Knowledge sync checkouts (FORGE_KNOWLEDGE_SYNC_ROOT), at the same path in the worker.
+      # - /srv/scf/knowledge:/srv/forge/knowledge:ro
     depends_on:
       db:
         condition: service_healthy
@@ -398,6 +404,9 @@ services:
       - ./secrets:/run/secrets:ro
       # Spec-engine store, shared with the worker so both see the same specs.
       - forge-specs:/srv/forge/specs
+      # Knowledge sync checkouts: the api hands the worker the path it resolved,
+      # so mount them at the same path as in the api service.
+      # - /srv/scf/knowledge:/srv/forge/knowledge:ro
     depends_on:
       db:
         condition: service_healthy

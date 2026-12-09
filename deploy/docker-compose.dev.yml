@@ -202,8 +202,12 @@ services:
     environment:
       <<: *python-env
       FORGE_CORS_ORIGINS: '["http://localhost:3000","http://localhost:8080"]'
+      # Knowledge sync from host checkouts (docs/self-hosting/knowledge-sync.md).
+      # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - forge-specs:/srv/forge/specs
+      # Same path in the worker: the api resolves it, the worker reads it.
+      # - /srv/scf/knowledge:/srv/forge/knowledge:ro
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -239,6 +243,8 @@ services:
     volumes:
       - forge-specs:/srv/forge/specs
       - dev-worktrees:/srv/forge/worktrees
+      # Knowledge sync checkouts, at the same path as in the api service.
+      # - /srv/scf/knowledge:/srv/forge/knowledge:ro
     depends_on:
       db:
         condition: service_healthy

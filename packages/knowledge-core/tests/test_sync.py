@@ -1442,3 +1442,50 @@ def test_index_paths_re_include_an_excluded_directory_but_never_vcs_metadata(
 
     assert set(_rows_by_path(session_factory, source_id)) == {"generated/client.ts", "src/app.ts"}
     assert result.files_skipped == {"excluded_dir": 2}  # .hg/ and src/bin/: neither is named
+
+
+def test_a_policy_without_repo_id_still_scopes_the_sync(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    _tree(tmp_path)
+    policy = tmp_path / ".forge" / "policy.yaml"
+    policy.parent.mkdir()
+    policy.write_text("knowledge_rules: {exclude_paths: ['src/legacy/*']}\n", encoding="utf-8")
+
+    sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)
+
+    paths = set(_rows_by_path(session_factory, source_id))
+    assert "src/app.py" in paths and "src/legacy/old.py" not in paths
+
+
+_PLANTED = "planted-marker-91c2"
+
+
+def test_an_invalid_policys_error_quotes_none_of_the_file(
+    store: PgVectorStore, source_id: uuid.UUID, tmp_path: Path
+) -> None:
+    _tree(tmp_path)
+    _write_policy(tmp_path, f"  exclude_paths: {{'{_PLANTED}': 1}}\n")
+
+    with pytest.raises(ValueError, match=r"^policy file is not valid$") as info:
+        sync_source(store, str(source_id), tmp_path, mode=SyncMode.FULL)
+    assert _PLANTED not in str(info.value)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_linked_policy_refuses_the_sync_without_reading_it(
+    store: PgVectorStore, source_id: uuid.UUID, tmp_path: Path, inside: bool
+) -> None:
+    repo = tmp_path / "repo"
+    _tree(repo)
+    target = (repo if inside else tmp_path) / "target.txt"
+    target.write_text(f"{_PLANTED}\n", encoding="utf-8")
+    (repo / ".forge").mkdir()
+    (repo / ".forge" / "policy.yaml").symlink_to(target)
+
+    with pytest.raises(ValueError, match=r"^policy file is not a regular file") as info:
+        sync_source(store, str(source_id), repo, mode=SyncMode.FULL)
+    assert _PLANTED not in str(info.value)
