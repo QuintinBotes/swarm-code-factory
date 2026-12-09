@@ -86,6 +86,10 @@ spec:
             {{- include "swarm-code-factory.dbCaVolumeMount" . | nindent 12 }}
             - name: specs
               mountPath: /srv/forge/specs
+            # Knowledge sync checkouts (FORGE_KNOWLEDGE_SYNC_ROOT): same path in api and worker.
+            # - name: knowledge-sync
+            #   mountPath: /srv/forge/knowledge
+            #   readOnly: true
             - name: worktrees
               mountPath: /srv/forge/worktrees
             - name: github-app-key
@@ -98,6 +102,10 @@ spec:
         - name: specs
           persistentVolumeClaim:
             claimName: {{ include "swarm-code-factory.specsClaimName" . }}
+        # A ReadWriteMany claim holding <workspace_id>/<checkout> directories.
+        # - name: knowledge-sync
+        #   persistentVolumeClaim:
+        #     claimName: knowledge-sync
         - name: worktrees
           emptyDir: {}
         - name: github-app-key
