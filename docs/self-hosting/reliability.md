@@ -114,9 +114,10 @@ the steps it made before the limit: they are stored on the run, and its step
 events were recorded as they happened.
 
 Tasks are acknowledged late, so Redis redelivers a task still running after the
-broker's visibility timeout (3600 s by default). The worker sets the visibility
-timeout to at least five minutes past the task and agent run hard limits, so a
-raised agent run limit raises it too. Keep the agent run limit below
+broker's visibility timeout (3600 s by default). When it starts, the worker sets
+the visibility timeout to at least five minutes past the longest hard limit of
+any of its tasks, the knowledge sync and the agent run included, so a raised
+limit raises it too. Keep the agent run limit below
 `FORGE_INLINE_RUN_STALE_SECONDS` (4 h), or the stale-run sweep fails a run that is
 still going.
 

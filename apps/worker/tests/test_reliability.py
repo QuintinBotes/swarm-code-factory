@@ -170,6 +170,36 @@ def test_the_visibility_timeout_stays_above_the_agent_run_hard_limit() -> None:
     assert app.conf.broker_transport_options["visibility_timeout"] == 7560
 
 
+def test_the_visibility_timeout_fits_every_task_with_its_own_limit() -> None:
+    """A long knowledge sync must not be delivered twice either (#635)."""
+    app = Celery("t")
+    configure_reliability(app, WorkerReliabilitySettings())
+
+    @app.task(time_limit=3900)
+    def long_sync() -> None: ...
+
+    @app.task
+    def short() -> None: ...
+
+    assert reliability.fit_visibility_timeout(app) == 4200
+    assert app.conf.broker_transport_options["visibility_timeout"] == 4200
+
+
+def test_the_worker_fits_the_visibility_timeout_to_its_tasks_when_it_starts() -> None:
+    from celery.signals import celeryd_init
+
+    from scf_worker.celery_app import celery_app
+
+    before = dict(celery_app.conf.broker_transport_options)
+    try:
+        celeryd_init.send(sender="worker@test", instance=None, conf=celery_app.conf)
+        timeout = celery_app.conf.broker_transport_options["visibility_timeout"]
+    finally:
+        celery_app.conf.broker_transport_options = before
+    assert timeout >= sync_source_task.time_limit + 300
+    assert timeout >= run_agent_task.time_limit + 300
+
+
 def test_the_agent_run_task_carries_its_own_limits() -> None:
     from scf_worker.celery_app import RELIABILITY
 

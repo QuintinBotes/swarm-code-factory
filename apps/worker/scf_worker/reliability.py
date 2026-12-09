@@ -46,6 +46,7 @@ __all__ = [
     "TransientError",
     "WorkerReliabilitySettings",
     "configure_reliability",
+    "fit_visibility_timeout",
     "resolve_dedup_backend",
 ]
 
@@ -291,15 +292,32 @@ def configure_reliability(
     app.conf.worker_max_tasks_per_child = cfg.max_tasks_per_child
     app.conf.task_soft_time_limit = cfg.task_soft_time_limit
     app.conf.task_time_limit = cfg.task_time_limit
-    longest = max(cfg.task_time_limit, cfg.agent_run_time_limit)
-    app.conf.broker_transport_options = {
-        **(app.conf.broker_transport_options or {}),
-        "visibility_timeout": max(REDIS_VISIBILITY_TIMEOUT, longest + 300),
-    }
+    _set_visibility_timeout(app, max(cfg.task_time_limit, cfg.agent_run_time_limit))
     app.conf.task_acks_late = cfg.acks_late
     app.conf.task_reject_on_worker_lost = cfg.reject_on_worker_lost
     app.conf.task_default_retry_delay = 1
     return cfg
+
+
+def fit_visibility_timeout(app: celery.Celery) -> int:
+    """Raise the visibility timeout above the longest hard limit of any registered task.
+
+    Called once the worker has imported its task modules, before it connects, so a
+    task with its own limit (the knowledge sync, the agent run) is never delivered
+    twice while it still runs. Returns the timeout set.
+    """
+    limits = [app.conf.task_time_limit or 0]
+    limits += [task.time_limit or 0 for task in app.tasks.values()]
+    return _set_visibility_timeout(app, max(limits))
+
+
+def _set_visibility_timeout(app: celery.Celery, longest_hard_limit: int) -> int:
+    timeout = max(REDIS_VISIBILITY_TIMEOUT, longest_hard_limit + 300)
+    app.conf.broker_transport_options = {
+        **(app.conf.broker_transport_options or {}),
+        "visibility_timeout": timeout,
+    }
+    return timeout
 
 
 def transient_errors() -> Iterable[type[BaseException]]:
