@@ -18,6 +18,11 @@ none of this: only a sync that reads a server path (`root`) does.
 
 The same directory also bounds the `repo_root` the `/policy` routes accept.
 
+A sync task has its own time limit, `FORGE_KNOWLEDGE_SYNC_TIME_LIMIT` (read by
+`worker`, default `3600` seconds), in place of the worker-wide 300 second one; the
+hard limit is 300 seconds later. A sync cut off by it ends `failed` with
+`time limit exceeded after N files`.
+
 ## Directory layout
 
 Each workspace gets its own directory under the root, named by the workspace
@@ -170,7 +175,9 @@ curl -fsS "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1/sync"
 It returns the source's latest enqueued run (`null` before the first one).
 `status` moves from `pending` to `running` to `succeeded` or `failed`. While
 it runs, `resources_seen` (files read and written) and the chunk counts grow
-batch by batch; `resources_skipped` is set when it ends.
+batch by batch; `resources_skipped` is set when it ends, with `files_skipped`
+counting those files per reason and `files_skipped_sample` listing up to 20 of
+them as `"<path> (<reason>)"`.
 
 ```json
 {
@@ -179,6 +186,8 @@ batch by batch; `resources_skipped` is set when it ends.
   "status": "running",
   "resources_seen": 1200,
   "resources_skipped": 0,
+  "files_skipped": {},
+  "files_skipped_sample": [],
   "chunks_indexed": 5400,
   "chunks_skipped": 0,
   "chunks_deleted": 0,

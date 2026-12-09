@@ -45,7 +45,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from scf_db.base import WorkspaceScopedModel, enum_type
+from scf_db.base import WorkspaceScopedModel, enum_type, json_type
 from scf_db.models.enums import RunStatus, SyncMode
 
 
@@ -69,6 +69,9 @@ class KnowledgeSyncRun(WorkspaceScopedModel):
     resources_seen: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     resources_indexed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     resources_skipped: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    #: Files left out, counted per reason, and a bounded sample as ``"<path> (<reason>)"``.
+    files_skipped: Mapped[dict[str, int] | None] = mapped_column(json_type(), nullable=True)
+    files_skipped_sample: Mapped[list[str] | None] = mapped_column(json_type(), nullable=True)
     resources_deleted: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     chunks_indexed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     chunks_deleted: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
