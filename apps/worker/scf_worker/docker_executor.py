@@ -16,9 +16,12 @@ mirrors (read-only). Before the unit starts the worker clones each of the
 workspace's mirrors into the area (``--shared``: the objects stay in the mirror),
 and the unit works there: its ``FORGE_REPO_MIRRORS_DIR`` and
 ``FORGE_SANDBOX_WORKTREE_ROOT`` point into the area, and its daemon endpoint mounts
-a sandbox only inside it. At close-out the worker fetches the run's branch from the
-area into its mirror, fast-forward only, and removing the unit removes the area. No
-unit can write a mirror, another run's checkout or another workspace's files.
+a sandbox only inside it. The unit leaves the commits it added to its branch in one
+``git bundle`` file in the area; at close-out the worker copies that file out,
+verifies it and fetches the branch from the copy into its mirror, fast-forward only.
+It never reads the area's repositories, whose object stores the unit could point
+elsewhere. Removing the unit removes the area. No unit can write a mirror, another
+run's checkout or another workspace's files.
 
 That endpoint is never the worker's: the worker's proxy allows exec into any
 container, the worker included. A unit's ``FORGE_SANDBOX_DOCKER_HOST`` is
@@ -32,7 +35,9 @@ import contextlib
 import os
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -45,7 +50,7 @@ from docker.errors import ImageNotFound, NotFound
 from scf_agent.sandbox import SandboxSettings
 from scf_worker.dispatch import mirrors_dir
 from scf_worker.run_executor import ExecutorUnavailable, UnitState
-from scf_worker.run_main import RUN_PROCESS_ALLOWED_ENV
+from scf_worker.run_main import RUN_BUNDLE_ENV, RUN_PROCESS_ALLOWED_ENV
 
 __all__ = [
     "RUNS_DIR",
@@ -68,8 +73,38 @@ UNIT_USER = "1000:1000"
 RUNS_DIR = "runs"
 #: A branch the worker fetches back: a plain name git would also accept as a ref.
 _BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}")
+_COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _GIT = ("git", "-c", "core.hooksPath=/dev/null")
 _GIT_TIMEOUT = 300.0
+#: The file in a run's area where its unit leaves its branch's new commits.
+BUNDLE_NAME = "branch.bundle"
+MAX_BUNDLE_BYTES = 1024 * 1024 * 1024
+
+
+def _git(*args: str, cwd: Path | None = None) -> str:
+    return subprocess.run(  # nosec B603 B607  # fixed argv, no shell
+        [*_GIT, *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=_GIT_TIMEOUT
+    ).stdout.strip()
+
+
+def _copy_bundle(source: Path, target: Path) -> bool:
+    """Copy the unit's bundle to ``target``; ``False`` when it left none.
+
+    Only a plain file, never through a link, and at most ``MAX_BUNDLE_BYTES``.
+    """
+    try:
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    with os.fdopen(fd, "rb") as reading:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("the run's bundle is not a plain file")
+        with target.open("wb") as writing:
+            while chunk := reading.read(1024 * 1024):
+                if writing.tell() + len(chunk) > MAX_BUNDLE_BYTES:
+                    raise ValueError("the run's bundle is too large")
+                writing.write(chunk)
+    return True
 
 
 def run_area(root: str, run_id: uuid.UUID) -> Path:
@@ -137,6 +172,7 @@ def unit_create_kwargs(
     area = run_area(settings.sandbox.worktree_root, run_id)
     environment["FORGE_SANDBOX_WORKTREE_ROOT"] = str(area)
     environment["FORGE_REPO_MIRRORS_DIR"] = str(area / "mirrors")
+    environment[RUN_BUNDLE_ENV] = str(area / BUNDLE_NAME)
     return {
         "image": settings.image,
         "command": ["python", "-m", "scf_worker.run_main", str(run_id), str(workspace_id)],
@@ -252,42 +288,47 @@ class DockerRunExecutor:
         for head in sorted(mirrors.glob("*/*/HEAD")):
             repo = head.parent
             target = clones / str(workspace_id) / repo.relative_to(mirrors)
-            subprocess.run(  # nosec B603 B607  # fixed argv, no shell
-                [*_GIT, "clone", "--bare", "--shared", "--quiet", str(repo), str(target)],
-                check=True,
-                capture_output=True,
-                timeout=_GIT_TIMEOUT,
-            )
+            # From inside the worker's own mirror: no repository is looked up elsewhere.
+            _git("clone", "--bare", "--shared", "--quiet", str(repo), str(target), cwd=repo)
 
-    def collect(self, run_id: uuid.UUID, repo_path: str | None, branch: str | None) -> None:
-        """Fetch the run's ``branch`` from its area into the worker's mirror ``repo_path``.
+    def collect(
+        self,
+        run_id: uuid.UUID,
+        repo_path: str | None,
+        branch: str | None,
+        head: str | None = None,
+    ) -> None:
+        """Bring the run's ``branch`` into the worker's mirror ``repo_path``.
 
-        Fast-forward only, and only a plain branch name: the area is the unit's to
-        write, the mirror is not.
+        From a private copy of the bundle the unit left, verified against the mirror,
+        and fast-forward only. Without a bundle the run added no commit, and the
+        branch is created at ``head`` only when the mirror already has that commit.
+        Only a plain branch name; every git call names the mirror as its repository.
         """
         if not repo_path or not branch:
             return
         if _BRANCH.fullmatch(branch) is None or ".." in branch or branch.endswith((".lock", "/")):
             raise ValueError(f"refusing to fetch the run branch {branch!r}")
-        mirror = Path(repo_path)
-        area = run_area(self._settings.sandbox.worktree_root, run_id)
-        clone = area / "mirrors" / mirror.relative_to(mirrors_dir())
+        mirror = f"--git-dir={repo_path}"
         ref = f"refs/heads/{branch}"
-        subprocess.run(  # nosec B603 B607  # fixed argv, no shell
-            [
-                *_GIT,
-                "-C",
-                str(mirror),
-                "fetch",
-                "--no-tags",
-                "--quiet",
-                f"file://{clone}",
-                f"{ref}:{ref}",
-            ],
-            check=True,
-            capture_output=True,
-            timeout=_GIT_TIMEOUT,
-        )
+        area = run_area(self._settings.sandbox.worktree_root, run_id)
+        with tempfile.TemporaryDirectory(prefix="scf-run-bundle-") as private:
+            bundle = Path(private) / BUNDLE_NAME
+            if _copy_bundle(area / BUNDLE_NAME, bundle):
+                _git(mirror, "bundle", "verify", "--quiet", str(bundle))
+                _git(mirror, "fetch", "--no-tags", "--quiet", str(bundle), f"{ref}:{ref}")
+                return
+        if not head or _COMMIT.fullmatch(head) is None:
+            return
+        _git(mirror, "rev-parse", "--quiet", "--verify", f"{head}^{{commit}}")
+        try:
+            current = _git(mirror, "rev-parse", "--quiet", "--verify", ref)
+        except subprocess.CalledProcessError:  # no such branch yet
+            current = ""
+        if current and current != head:
+            raise ValueError(f"the mirror's {branch} is not the run's head")
+        if not current:
+            _git(mirror, "update-ref", ref, head, "")  # only while it still does not exist
 
     def _remove_area(self, run_id: uuid.UUID) -> None:
         shutil.rmtree(run_area(self._settings.sandbox.worktree_root, run_id), ignore_errors=True)

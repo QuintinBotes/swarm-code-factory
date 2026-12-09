@@ -67,10 +67,12 @@ class FakeExecutor:
     units: dict[str, UnitState] = field(default_factory=dict)
     launched: list[dict[str, Any]] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
-    collected: list[tuple[uuid.UUID, str | None, str | None]] = field(default_factory=list)
+    collected: list[tuple[Any, ...]] = field(default_factory=list)
 
-    def collect(self, run_id: uuid.UUID, repo_path: str | None, branch: str | None) -> None:
-        self.collected.append((run_id, repo_path, branch))
+    def collect(
+        self, run_id: uuid.UUID, repo_path: str | None, branch: str, head: str | None
+    ) -> None:
+        self.collected.append((run_id, repo_path, branch, head))
         if self.removed:
             raise AssertionError("a branch is fetched back before its unit is removed")
 
@@ -441,12 +443,12 @@ def test_close_out_fetches_back_only_the_runs_own_branch_before_delivery(
         agent_runner_module, "_finalize", lambda *a, **kw: delivered.append(len(executor.collected))
     )
     branch = branch.format(hex=run_id.hex[:12])
-    _hand_off(factory, run_id, artifacts={"branch": branch})
+    _hand_off(factory, run_id, artifacts={"branch": branch, "head_commit": "c" * 40})
     executor.units["unit-0"] = UnitState("exited", 0)
 
     assert close_out_task(str(run_id), str(WS))["closed_out"] is True
 
-    assert executor.collected == ([(run_id, None, branch)] if fetched else [])
+    assert executor.collected == ([(run_id, None, branch, "c" * 40)] if fetched else [])
     assert delivered == [len(executor.collected)]  # fetched before delivery
     assert executor.removed == ["unit-0"]
 

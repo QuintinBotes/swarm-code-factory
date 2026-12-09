@@ -6,6 +6,8 @@ asserts on exactly what the daemon would be asked for.
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 import uuid
 from pathlib import Path
@@ -16,6 +18,7 @@ from docker.errors import ImageNotFound, NotFound
 
 import scf_worker.docker_executor as docker_executor
 from scf_agent.sandbox.container import SANDBOX_LABEL
+from scf_contracts import AgentObjective, AgentRunResult, RunStatus
 from scf_worker.docker_executor import (
     RUN_UNIT_LABEL,
     DockerExecutorSettings,
@@ -23,7 +26,12 @@ from scf_worker.docker_executor import (
 )
 from scf_worker.launched_runs import unit_environment
 from scf_worker.run_executor import ExecutorUnavailable, UnitState, build_executor
-from scf_worker.run_main import RUN_PROCESS_ALLOWED_ENV, RUN_PROCESS_DENIED_ENV, RUN_TOKEN_ENV
+from scf_worker.run_main import (
+    RUN_PROCESS_ALLOWED_ENV,
+    RUN_PROCESS_DENIED_ENV,
+    RUN_TOKEN_ENV,
+    write_branch_bundle,
+)
 
 RUN = uuid.UUID("00000000-0000-0000-0000-0000000002a0")
 WS = uuid.UUID("00000000-0000-0000-0000-000000000240")
@@ -300,26 +308,112 @@ def test_the_unit_mounts_its_runs_area_and_its_workspaces_mirrors_read_only(root
     assert request["network_mode"] == "scf_run_units"
 
 
-def test_the_unit_works_on_its_own_clone_and_the_worker_fetches_its_branch(root: Path) -> None:
-    mirror = _mirror(root)
-    executor = _executor(FakeClient())
+CLONE = ("mirrors", str(WS), "owner", "repo")
 
-    unit = executor.launch(RUN, WS, env=_unit_env())
 
+def _unit_commits(root: Path, branch: str = "scf/run-1") -> tuple[Path, str, str]:
+    """What the unit does: commit on ``branch`` in its clone, then bundle the new commits.
+
+    The clone, the base and the head, as the run's result reports them.
+    """
+    clone = root / "runs" / str(RUN) / Path(*CLONE)
     work = _work_on_clone(root)
-    assert _git(work, "rev-parse", "HEAD") == _git(mirror, "rev-parse", "main")
-    # The unit's commits land in its clone; the mirror only gets what close-out fetches.
+    base = _git(work, "rev-parse", "HEAD")
     (work / "b.txt").write_text("b\n")
     _git(work, "add", "b.txt")
     _git(work, "commit", "-qm", "run")
-    _git(work, "push", "-q", "origin", "HEAD:refs/heads/scf/run-1")
+    _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+    head = _git(work, "rev-parse", "HEAD")
+    objective = AgentObjective(objective="x", context={"repo_path": str(clone)})
+    result = AgentRunResult(
+        status=RunStatus.SUCCEEDED,
+        artifacts={"branch": branch, "base_commit": base, "head_commit": head},
+    )
+    write_branch_bundle(objective, result, str(root / "runs" / str(RUN) / "branch.bundle"))
+    return clone, base, head
+
+
+def test_the_unit_works_on_its_own_clone_and_the_worker_fetches_its_bundle(root: Path) -> None:
+    mirror = _mirror(root)
+    executor = _executor(FakeClient())
+    unit = executor.launch(RUN, WS, env=_unit_env())
+    _clone, _base, head = _unit_commits(root)
     assert _git(mirror, "branch", "--list", "scf/run-1") == ""
 
-    executor.collect(RUN, str(mirror), "scf/run-1")
+    executor.collect(RUN, str(mirror), "scf/run-1", head)
 
-    assert _git(mirror, "rev-parse", "scf/run-1") == _git(work, "rev-parse", "HEAD")
+    assert _git(mirror, "rev-parse", "scf/run-1") == head
     executor.remove(unit)
     assert not (root / "runs" / str(RUN)).exists() and mirror.is_dir()
+
+
+def test_the_worker_never_reads_the_areas_object_store(root: Path) -> None:
+    """The unit can point its clone's objects anywhere; close-out reads only the bundle."""
+    mirror = _mirror(root)
+    executor = _executor(FakeClient())
+    executor.launch(RUN, WS, env=_unit_env())
+    clone, _base, head = _unit_commits(root)
+    # Another workspace's mirror, with a commit this one must never receive.
+    other = root / "other-source"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "main")
+    _git(other, "commit", "-q", "--allow-empty", "-m", "another workspace's secret")
+    foreign = _git(other, "rev-parse", "HEAD")
+    (clone / "objects" / "info" / "alternates").write_text(f"{other / '.git' / 'objects'}\n")
+    _git(clone, "update-ref", "refs/heads/scf/run-2", foreign)
+    shutil.rmtree(clone / "objects")
+    (clone / "objects").symlink_to(other / ".git" / "objects")
+
+    executor.collect(RUN, str(mirror), "scf/run-1", head)  # from the bundle alone
+
+    assert _git(mirror, "rev-parse", "scf/run-1") == head
+    (root / "runs" / str(RUN) / "branch.bundle").unlink()
+    with pytest.raises(subprocess.CalledProcessError):  # no bundle: only what the mirror has
+        executor.collect(RUN, str(mirror), "scf/run-2", foreign)
+    assert subprocess.run(
+        ["git", f"--git-dir={mirror}", "cat-file", "-e", foreign], capture_output=True
+    ).returncode
+
+
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "too large"])
+def test_a_bundle_that_is_not_a_plain_small_file_is_refused(
+    root: Path, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _mirror(root)
+    executor = _executor(FakeClient())
+    executor.launch(RUN, WS, env=_unit_env())
+    _clone, _base, head = _unit_commits(root)
+    bundle = root / "runs" / str(RUN) / "branch.bundle"
+    if kind == "symlink":
+        bundle.rename(root / "elsewhere.bundle")
+        bundle.symlink_to(root / "elsewhere.bundle")
+    elif kind == "fifo":
+        bundle.unlink()
+        os.mkfifo(bundle)
+    else:
+        monkeypatch.setattr(docker_executor, "MAX_BUNDLE_BYTES", 10)
+
+    with pytest.raises((OSError, ValueError)):
+        executor.collect(RUN, str(mirror), "scf/run-1", head)
+
+    assert _git(mirror, "branch", "--list", "scf/run-1") == ""
+
+
+def test_a_run_with_no_new_commit_gets_its_branch_at_a_commit_the_mirror_has(root: Path) -> None:
+    mirror = _mirror(root)
+    executor = _executor(FakeClient())
+    executor.launch(RUN, WS, env=_unit_env())
+    base = _git(mirror, "rev-parse", "main")
+
+    executor.collect(RUN, str(mirror), "scf/run-1", base)
+    executor.collect(RUN, str(mirror), "scf/run-1", base)  # a retried close-out
+
+    assert _git(mirror, "rev-parse", "scf/run-1") == base
+    _git(root, "--git-dir", str(mirror), "update-ref", "refs/heads/scf/run-3", base)
+    other = _git(root, "--git-dir", str(mirror), "commit-tree", "-m", "x", f"{base}^{{tree}}")
+    with pytest.raises(ValueError, match="not the run's head"):
+        executor.collect(RUN, str(mirror), "scf/run-3", other)
+    assert _git(mirror, "rev-parse", "scf/run-3") == base
 
 
 @pytest.mark.parametrize("branch", ["-x", "a:b", "+main", "a..b", "x.lock", "a b", "/x", "x/"])
@@ -330,20 +424,66 @@ def test_the_worker_fetches_only_a_plain_branch_name(root: Path, branch: str) ->
         _executor(FakeClient()).collect(RUN, str(mirror), branch)
 
 
+def test_a_unit_that_added_no_commit_writes_no_bundle(root: Path) -> None:
+    mirror = _mirror(root)
+    base = _git(mirror, "rev-parse", "main")
+    result = AgentRunResult(
+        status=RunStatus.SUCCEEDED,
+        artifacts={"branch": "scf/run-1", "base_commit": base, "head_commit": base},
+    )
+    objective = AgentObjective(objective="x", context={"repo_path": str(mirror)})
+
+    write_branch_bundle(objective, result, str(root / "branch.bundle"))
+
+    assert not (root / "branch.bundle").exists()
+
+
 def test_the_worker_never_forces_a_branch_the_mirror_has(root: Path) -> None:
     mirror = _mirror(root)
     executor = _executor(FakeClient())
     executor.launch(RUN, WS, env=_unit_env())
-    work = _work_on_clone(root)
-    _git(work, "checkout", "-q", "--orphan", "other")
-    _git(work, "commit", "-q", "--allow-empty", "-m", "unrelated")
-    _git(work, "push", "-q", "--force", "origin", "other:refs/heads/main")
     before = _git(mirror, "rev-parse", "main")
+    _clone, _base, head = _unit_commits(root, branch="main")
+    moved = _git(root, "--git-dir", str(mirror), "commit-tree", "-m", "m", f"{before}^{{tree}}")
+    _git(root, "--git-dir", str(mirror), "update-ref", "refs/heads/main", moved)
 
-    with pytest.raises(subprocess.CalledProcessError):
-        executor.collect(RUN, str(mirror), "main")
+    with pytest.raises(subprocess.CalledProcessError):  # not a fast-forward of the mirror's
+        executor.collect(RUN, str(mirror), "main", head)
 
-    assert _git(mirror, "rev-parse", "main") == before
+    assert _git(mirror, "rev-parse", "main") == moved
+
+
+def test_no_worker_git_call_looks_for_a_repository_where_it_runs(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each names the mirror (``--git-dir``) or runs inside it, never a unit-written path."""
+    mirror = _mirror(root)
+    planted = root / "planted"
+    _git(root, "init", "-q", str(planted))
+    _git(planted, "config", "core.repositoryformatversion", "99")  # git refuses to use it
+    monkeypatch.chdir(planted)
+    calls: list[tuple[list[str], Any]] = []
+    real = subprocess.run
+
+    def recording(args: list[str], **kwargs: Any) -> Any:
+        calls.append((list(args), kwargs.get("cwd")))
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(docker_executor.subprocess, "run", recording)
+    executor = _executor(FakeClient())
+    executor.launch(RUN, WS, env=_unit_env())
+    monkeypatch.setattr(docker_executor.subprocess, "run", real)
+    _clone, _base, head = _unit_commits(root)
+    monkeypatch.setattr(docker_executor.subprocess, "run", recording)
+
+    executor.collect(RUN, str(mirror), "scf/run-1", head)
+    (root / "runs" / str(RUN) / "branch.bundle").unlink()
+    executor.collect(RUN, str(mirror), "scf/run-9", _git(mirror, "rev-parse", "main"))
+
+    assert _git(mirror, "rev-parse", "scf/run-1") == head
+    assert calls
+    for args, cwd in calls:
+        assert f"--git-dir={mirror}" in args or Path(cwd) == mirror, args
 
 
 # --------------------------------------------------------------------------- #

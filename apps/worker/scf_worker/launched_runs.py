@@ -289,7 +289,9 @@ def _finish(run: PreparedRun, result: AgentRunResult, record: dict[str, Any]) ->
         try:  # a unit that worked on its own clone: its branch comes back before delivery
             collect = getattr(build_executor(record["name"]), "collect", None)
             if collect is not None:
-                collect(run.run_id, run.objective.context.get("repo_path"), str(branch))
+                repo_path = run.objective.context.get("repo_path")
+                head = result.artifacts.get("head_commit")
+                collect(run.run_id, repo_path, str(branch), str(head) if head else None)
         except Exception:  # delivery then finds no branch and fails the run
             logger.exception("could not fetch the branch of run %s", run.run_id)
     try:

@@ -228,9 +228,13 @@ the internet (for the model provider).
 workspace's repository mirrors, read-only. Before the container starts, `worker`
 clones each of the workspace's mirrors into the run's area (`git clone --shared`,
 so the objects stay in the mirror), and the run creates its branch and checkout
-there. At close-out `worker` fetches the run's own branch from the area into its
-mirror, fast-forward only, before delivery, and removing the container removes
-the area. A run container cannot write a mirror, another run's area or another
+there. When it finishes, the run writes the commits it added to its branch to one
+`git bundle` file in its area (`FORGE_RUN_BUNDLE`). At close-out, before delivery,
+`worker` copies that file out (a plain file only, at most 1 GiB), verifies it
+against its mirror and fetches the run's own branch from the copy, fast-forward
+only. It never reads the repositories in the area. A run that added no commit gets
+its branch at a commit the mirror already has. Removing the container removes the
+area. A run container cannot write a mirror, another run's area or another
 workspace's files, and every git call a run makes disables repository hooks.
 
 | Variable | Default | Bounds |
