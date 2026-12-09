@@ -27,7 +27,7 @@ FORGE_IMAGE_REGISTRY="${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-fa
 DIGEST_RE='@sha256:[0-9a-f]{64}$'
 
 dockerfiles() {
-  find "$REPO_ROOT/deploy/docker" -maxdepth 1 -name '*.Dockerfile' | sort
+  find "$REPO_ROOT/deploy/docker" "$REPO_ROOT/deploy/sandbox" -maxdepth 1 -name '*.Dockerfile' | sort
 }
 
 # Every pulled `image:` ref in the compose files. First-party images are excluded:
@@ -37,10 +37,11 @@ compose_refs() {
     | awk '{print $2}' | grep -v -e '^swarm-code-factory/' -e 'FORGE_VERSION' | sort -u
 }
 
-# Every `FROM <ref>` in the Dockerfiles (multi-stage: ref is the 2nd token).
+# Every `FROM <ref>` in the Dockerfiles (multi-stage: ref is the 2nd token). A
+# `FROM ${ARG}` names a first-party image built first (the sandbox base), not a pull.
 dockerfile_refs() {
   # shellcheck disable=SC2046 # dockerfiles() emits one safe path per line
-  grep -hE '^FROM ' $(dockerfiles) | awk '{print $2}' | sort -u
+  grep -hE '^FROM ' $(dockerfiles) | awk '{print $2}' | grep -v '^\$' | sort -u
 }
 
 check() {

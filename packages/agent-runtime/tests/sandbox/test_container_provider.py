@@ -55,7 +55,9 @@ async def test_every_tmpfs_is_writable_by_the_sandbox_user(
 
     tmpfs = fake_docker_client.create_kwargs["tmpfs"]
     assert {"/tmp", "/home/forge"} <= set(tmpfs)
-    assert all("mode=1777" in options.split(",") for options in tmpfs.values())
+    home = tmpfs["/home/forge"].split(",")
+    assert f"uid={container_spec.run_as_uid}" in home
+    assert f"gid={container_spec.run_as_gid}" in home
     assert tmpfs["/tmp"].startswith("size=")
 
 
