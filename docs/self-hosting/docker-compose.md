@@ -149,8 +149,10 @@ beat to a service of its own first, the way the Helm chart does.
 
 ## Configuration
 
-All services read configuration from environment variables, sourced from `.env`
-in the repo root. Compose substitutes them at `up` time. See
+All services read configuration from environment variables. Compose substitutes
+them at `up` time from `deploy/.env`: it reads `.env` from the compose file's
+directory, so a `.env` in the repository root is not used by
+`docker compose -f deploy/docker-compose.yml`. See
 [../../.env.example](../../.env.example) for the full list and
 [security.md](security.md) for which values must be treated as secrets.
 

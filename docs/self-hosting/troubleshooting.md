@@ -22,6 +22,27 @@ A healthy stack shows every service `running (healthy)`. A service stuck in
 `autoheal` sidecar restarts unhealthy containers, so a crash-looping service
 often shows repeated restarts rather than a clean `exited`.
 
+## The quickstart's verify step fails
+
+`python3 deploy/scripts/verify_stack.py` names the first failing service:
+
+- **`FAIL: compose: ... required variable SCF_PUBLIC_URL is missing a value`**
+  (or `SCF_SECRET_KEY`): `deploy/.env` does not exist. Compose reads it from
+  the compose file's directory, `deploy/`, not from the repository root. Run step 3
+  of the [quickstart](quickstart.md) from the repository root.
+- **`FAIL: <service>: starting`** after the wait ran out: the service is still
+  starting or keeps failing its healthcheck. Read its log:
+  `docker compose -f deploy/docker-compose.yml logs <service>`.
+- **`FAIL: <service>: exited <code>`** or `absent`: the container stopped or was
+  never created. Start the stack again (`... up -d`) and read the service's log.
+- **`FAIL: caddy: edge ... unreachable`:** nothing answers at the edge address.
+  Check that Caddy is running and that nothing else holds ports 80 and 443.
+- **`FAIL: api`, `mcp-gateway` or `web` with `HTTP 502`:** Caddy is up but that
+  service does not answer it. See [A service won't become healthy](#a-service-wont-become-healthy).
+
+A sign-in link that answers `401` was used already or has expired (after 15
+minutes). Print a new one with step 8 of the [quickstart](quickstart.md).
+
 ## A service won't become healthy
 
 - **Read its healthcheck.** Each service's check is defined in
@@ -30,8 +51,10 @@ often shows repeated restarts rather than a clean `exited`.
 
   ```bash
   docker compose -f deploy/docker-compose.yml exec api \
-    curl -f http://localhost:8000/health
+    python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health/ready').read())"
   ```
+
+  The application images ship no `curl`; the healthchecks use the same stdlib probe.
 
 - **`depends_on` ordering:** `api`/`worker` wait for `db` and `redis` to be
   healthy. If `db` never goes healthy, nothing above it starts.
