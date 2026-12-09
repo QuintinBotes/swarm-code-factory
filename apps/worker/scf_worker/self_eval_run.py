@@ -27,11 +27,13 @@ import subprocess
 import tempfile
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from scf_agent import AgentRunner, ToolRegistry
+from scf_agent.sandbox import checkout_git, stage_all, worktree_git_dir
 from scf_agent.tools import ToolResult
 from scf_contracts import AgentObjective, ModelClient
 from scf_contracts.sandbox import SandboxProvider
@@ -124,16 +126,17 @@ def _remove_worktree(repo_path: str, worktree: Path) -> None:
     shutil.rmtree(worktree.parent, ignore_errors=True)
 
 
-def _changed_files(worktree: Path) -> dict[str, str]:
-    """Every added/modified/renamed file in ``worktree`` vs its base, as a patch map."""
-    _git(str(worktree), "add", "-A", check=False)
-    diff = _git(
-        str(worktree),
-        "diff",
-        "--cached",
-        "--name-only",
-        "--diff-filter=ACMR",
-        check=False,
+def _changed_files(worktree: Path, git_dir: Path) -> dict[str, str]:
+    """Every added/modified/renamed file in ``worktree`` vs its base, as a patch map.
+
+    ``git_dir`` is the worktree's repository, recorded before the agent could write it.
+    """
+    with suppress(subprocess.CalledProcessError):
+        stage_all(worktree, git_dir)
+    diff = subprocess.run(
+        [*checkout_git(worktree, git_dir), "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+        capture_output=True,
+        text=True,
     )
     patch: dict[str, str] = {}
     for rel in diff.stdout.splitlines():
@@ -166,6 +169,7 @@ def agent_solve(
     base = fields.base_commit or "HEAD"
     scratch = _add_worktree(repo_path, base)
     try:
+        git_dir = worktree_git_dir(Path(repo_path), scratch)
         tools = build_coder_tools(scratch)
         objective = AgentObjective(
             objective=case.query,
@@ -185,7 +189,7 @@ def agent_solve(
             max_iterations=max_iterations,
         )
         runner.run(objective)
-        return _changed_files(scratch)
+        return _changed_files(scratch, git_dir)
     finally:
         _remove_worktree(repo_path, scratch)
 
