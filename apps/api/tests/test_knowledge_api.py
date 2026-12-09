@@ -743,6 +743,38 @@ def test_a_large_tree_sync_returns_before_it_runs_then_writes_in_batches(
     assert len(paths) == files
 
 
+def test_a_policy_linked_outside_the_root_fails_the_run_without_its_content(
+    client: TestClient,
+    service: KnowledgeService,
+    source_id: uuid.UUID,
+    sync_dir: Path,
+    tmp_path: Path,
+    enqueued: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scf_worker.syncer import sync_source_task
+
+    planted = "planted-marker-c41d"
+    outside = tmp_path / "outside.txt"
+    outside.write_text(f"{planted}: 1\n", encoding="utf-8")
+    repo = sync_dir / "repo"
+    (repo / ".forge").mkdir(parents=True)
+    (repo / ".forge" / "policy.yaml").symlink_to(outside)
+    (repo / "app.py").write_text("app = 1\n", encoding="utf-8")
+
+    resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": "repo"})
+    assert resp.status_code == 202, resp.text
+    ((sid, job),) = enqueued
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    with pytest.raises(ValueError):
+        sync_source_task(sid, **job)
+
+    status = client.get(f"/knowledge/sources/{source_id}/sync")
+    assert status.json()["status"] == "failed"
+    assert status.json()["error"] == "policy file is not a regular file in the repository"
+    assert planted not in status.text
+
+
 def test_sync_progress_is_workspace_scoped(
     client: TestClient, session_factory: sessionmaker[Session]
 ) -> None:

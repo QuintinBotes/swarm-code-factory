@@ -124,7 +124,7 @@ def test_language_for_path_maps_extensions() -> None:
 
 def test_javascript_chunks_functions_and_classes() -> None:
     chunks = chunk_code("src/app.js", JS_SRC, language="javascript")
-    assert _real_symbols(chunks) == {"greet", "Service"}
+    assert _real_symbols(chunks) == {"greet", "Service", "arrow"}
     assert all(c.chunk_type is ChunkType.CODE for c in chunks)
     assert all(c.language == "javascript" for c in chunks)
 
@@ -139,7 +139,7 @@ def test_javascript_module_preamble_groups_non_defs() -> None:
     chunks = chunk_code("src/app.js", JS_SRC, language="javascript")
     module_text = "\n".join(c.content for c in chunks if c.symbol == "<module>")
     assert 'import x from "y";' in module_text
-    assert "const arrow" in module_text
+    assert "const arrow" not in module_text  # a function value is a definition (#565)
 
 
 def test_javascript_spans_reconstruct() -> None:
@@ -159,6 +159,25 @@ def test_typescript_chunks_interface_function_class() -> None:
 
 def test_typescript_spans_reconstruct() -> None:
     _assert_reconstructs(TS_SRC, chunk_code("src/app.ts", TS_SRC, language="typescript"))
+
+
+def test_typescript_const_declarations_are_symbols() -> None:
+    # #565: arrow functions, styled components and objects were merged into <module>.
+    src = (
+        'import styled from "styled-components";\n'
+        'const fs = require("fs");\n'
+        "const LIMIT = 5;\n"
+        "export const FooPanel = styled.div``;\n"
+        "export const BarView = () => 1;\n"
+        "export const routes = { home: '/' } as const;\n"
+        "const useThing = function () { return 1; };\n"
+        "export function baz(){}\n"
+    )
+    chunks = chunk_file("a.tsx", src)
+    assert _real_symbols(chunks) == {"FooPanel", "BarView", "routes", "useThing", "baz"}
+    module_text = "\n".join(c.content for c in chunks if c.symbol == "<module>")
+    assert "require" in module_text and "LIMIT" in module_text
+    _assert_reconstructs(src, chunks)
 
 
 # --------------------------------------------------------------------------- #

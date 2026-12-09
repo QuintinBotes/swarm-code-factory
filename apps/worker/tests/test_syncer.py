@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -222,6 +223,73 @@ def test_sync_source_task_marks_its_run_failed_when_the_sync_raises(
     run = _run(session_factory, run_id)
     assert run.status == RunStatus.FAILED and run.finished_at is not None
     assert "base_ref" in (run.error or "")
+
+
+_PLANTED = "planted-marker-5b8e"
+
+
+def _linked_outside(tmp_path: Path) -> Path:
+    outside = tmp_path / "outside.txt"
+    outside.write_text(f"{_PLANTED}\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    (repo / ".forge").mkdir(parents=True)
+    (repo / ".forge" / "policy.yaml").symlink_to(outside)
+    return repo
+
+
+def _invalid(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / ".forge").mkdir(parents=True)
+    (repo / ".forge" / "policy.yaml").write_text(
+        f"knowledge_rules: {{index_paths: {{{_PLANTED}: 1}}}}\n", encoding="utf-8"
+    )
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("make_repo", "reason"),
+    [
+        (_linked_outside, "policy file is not a regular file in the repository"),
+        (_invalid, "policy file is not valid"),
+    ],
+)
+def test_a_refused_policy_fails_the_run_with_a_fixed_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+    make_repo: Callable[[Path], Path],
+    reason: str,
+) -> None:
+    repo = make_repo(tmp_path)
+    (repo / "app.py").write_text("app = 1\n", encoding="utf-8")
+    run_id = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+
+    with pytest.raises(ValueError):
+        sync_source_task(str(source_id), root=str(repo), sync_run_id=run_id)
+
+    run = _run(session_factory, run_id)
+    assert run.status == RunStatus.FAILED and run.error == reason
+
+
+def test_a_validation_error_never_reaches_the_run_error(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        return TypeAdapter(int).validate_python(_PLANTED)
+
+    run_id = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    monkeypatch.setattr(syncer, "sync_repo", refuse)
+    with pytest.raises(ValidationError):
+        sync_source_task(str(source_id), root=str(tmp_path), sync_run_id=run_id)
+    assert _run(session_factory, run_id).error == "ValidationError"
 
 
 @pytest.mark.parametrize(
