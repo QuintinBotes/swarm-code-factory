@@ -17,11 +17,11 @@ Handlers delegate to a process-wide :class:`ConditionalPolicyEvaluator` /
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ValidationError
 
@@ -46,10 +46,10 @@ from scf_contracts import Decision, Policy, ToolCall
 from scf_policy import (
     ConditionalPolicyEvaluator,
     PolicyContext,
-    resolve_policy_path,
     scan_forbidden_shortcuts,
     suite_path_for,
 )
+from scf_policy.loader import POLICY_RELATIVE_PATH, PolicyFileRefused
 from scf_policy.tests_runner import load_test_suite
 
 router = APIRouter(
@@ -115,36 +115,49 @@ class EvaluateRequest(BaseModel):
     context: PolicyContext | None = None
 
 
-def _policy_path(
-    settings: Settings,
-    principal: Principal,
-    repo_root: str,
-    to_file: Callable[[Path], Path] = lambda path: path,
-) -> Path:
-    """``repo_root``'s policy file (or ``to_file`` of it), inside the workspace's directory.
+def _repo_dir(settings: Settings, principal: Principal, repo_root: str) -> Path:
+    """``repo_root`` as a repository directory inside the workspace's directory.
 
     ``repo_root`` is resolved like a knowledge sync ``root`` (403 outside the
-    directory, :func:`~scf_api.routers.knowledge._workspace_root`).
+    directory, :func:`~scf_api.routers.knowledge._workspace_root`). Anything but a
+    directory is refused (422): only the repository's own policy file is read.
     """
-    root = _workspace_root(settings, principal.workspace_id, repo_root)
-    # Resolved again: the file itself may be a link out of the directory.
-    path = to_file(resolve_policy_path(root))
-    return Path(_workspace_root(settings, principal.workspace_id, str(path)))
-
-
-def _load_policy(evaluator: ConditionalPolicyEvaluator, path: Path) -> Policy:
-    if not path.is_file():
+    root = Path(_workspace_root(settings, principal.workspace_id, repo_root))
+    if not root.is_dir():
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=f"no policy file found at {path}"
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="repo_root must name a repository directory",
         )
+    return root
+
+
+def _refused() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="policy file is not a regular file in the repository",
+    )
+
+
+def _invalid(exc: Exception, what: str) -> HTTPException:
+    """A 422 naming only the failing fields: never file content or a server path."""
+    detail: object = f"{what} is not a valid YAML mapping"
+    if isinstance(exc, ValidationError):
+        detail = [{"loc": list(e["loc"]), "type": e["type"]} for e in exc.errors()]
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail)
+
+
+def _load_policy(evaluator: ConditionalPolicyEvaluator, root: Path) -> Policy:
+    """The policy file of repository ``root``, read as a regular file through no link."""
     try:
-        return evaluator.load(path)
+        return evaluator.load(root)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except (ValueError, ValidationError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            status_code=status.HTTP_404_NOT_FOUND, detail="the repository has no policy file"
         ) from exc
+    except PolicyFileRefused as exc:
+        raise _refused() from exc
+    except (ValueError, yaml.YAMLError) as exc:  # ValidationError is a ValueError
+        raise _invalid(exc, "policy file") from exc
 
 
 def _resolve_policy(
@@ -161,7 +174,7 @@ def _resolve_policy(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="one of 'policy' or 'repo_root' is required",
         )
-    return _load_policy(evaluator, _policy_path(settings, principal, repo_root))
+    return _load_policy(evaluator, _repo_dir(settings, principal, repo_root))
 
 
 # --------------------------------------------------------------------------- #
@@ -176,11 +189,11 @@ def load(
     principal: ReaderDep,
     repo_root: Annotated[
         str,
-        Query(description="Repo directory or policy file path, inside the workspace's directory."),
+        Query(description="Repository directory, inside the workspace's directory."),
     ],
 ) -> Policy:
     """Load the effective repo policy from ``<repo_root>/.forge/policy.yaml``."""
-    return _load_policy(evaluator, _policy_path(settings, principal, repo_root))
+    return _load_policy(evaluator, _repo_dir(settings, principal, repo_root))
 
 
 @router.post("/evaluate", response_model=Decision)
@@ -227,18 +240,19 @@ def test(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="one of 'suite' or 'repo_root' is required",
             )
-        suite_path = _policy_path(settings, principal, request.repo_root, suite_path_for)
+        root = _repo_dir(settings, principal, request.repo_root)
+        # Resolved again: the suite may be a link out of the directory.
+        suite_file = root / suite_path_for(POLICY_RELATIVE_PATH)
+        suite_path = Path(_workspace_root(settings, principal.workspace_id, str(suite_file)))
         if not suite_path.is_file():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"no policy test suite found at {suite_path}",
+                detail="the repository has no policy test suite",
             )
         try:
             suite = load_test_suite(suite_path)
-        except (ValueError, ValidationError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
-            ) from exc
+        except (ValueError, yaml.YAMLError) as exc:
+            raise _invalid(exc, "policy test suite") from exc
     report = service.run_tests(policy, suite)
     return PolicyTestResponse.model_validate(report.model_dump())
 
