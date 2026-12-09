@@ -1,4 +1,4 @@
-"""``forge.open_pr_with_spec_traceability`` opens the run's pull request once (#252).
+"""``scf.open_pr_with_spec_traceability`` opens the run's pull request once (#252).
 
 Only GitHub's HTTP layer is faked (an ``httpx.MockTransport``). git really pushes,
 to a local bare "remote" the credentials' ``git_base_url`` points at.

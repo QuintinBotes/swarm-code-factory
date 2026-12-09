@@ -179,9 +179,11 @@ services:
       # run without it is refused.
       WORKFLOW_ENGINE_BACKEND: ${WORKFLOW_ENGINE_BACKEND:-temporal}
       TEMPORAL_HOST: ${TEMPORAL_HOST:-temporal:7233}
-      # kept: persistent name, renaming would orphan existing data
-      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
-      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-scf}
+      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-scf-feature}
+      # Drained until 0.2.0: workflows started before the rename; empty stops it.
+      TEMPORAL_LEGACY_NAMESPACE: ${TEMPORAL_LEGACY_NAMESPACE-forge}
+      TEMPORAL_LEGACY_TASK_QUEUE: ${TEMPORAL_LEGACY_TASK_QUEUE-forge-feature}
       TEMPORAL_CODEC_KEY: ${TEMPORAL_CODEC_KEY:-}
       # HARD-13: the instance master KEK. ``:?`` fails the ``up`` when unset, so a
       # production stack can never boot with an ephemeral key (fail-closed at the
@@ -304,7 +306,7 @@ services:
     # Do not scale this service: every replica would schedule each job again.
     # Prefork processes: Celery defaults to one per host CPU, which on a large host
     # holds gigabytes at idle; raise SCF_WORKER_CONCURRENCY to run more tasks at once (#533).
-    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${SCF_WORKER_CONCURRENCY:-${FORGE_WORKER_CONCURRENCY:-2}}", "-Q", "forge,incident"]
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${SCF_WORKER_CONCURRENCY:-${FORGE_WORKER_CONCURRENCY:-2}}", "-Q", "scf,forge,incident"]
     environment:
       <<: *persistence-env
       SCF_ENVIRONMENT: production
@@ -317,8 +319,8 @@ services:
       # run without it is refused.
       WORKFLOW_ENGINE_BACKEND: ${WORKFLOW_ENGINE_BACKEND:-temporal}
       TEMPORAL_HOST: ${TEMPORAL_HOST:-temporal:7233}
-      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
-      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-scf}
+      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-scf-feature}
       TEMPORAL_CODEC_KEY: ${TEMPORAL_CODEC_KEY:-}
       # HARD-11 worker reliability (acks_late re-queues an interrupted task; fair
       # prefetch + per-child cap bound memory; soft/hard limits stop runaways).
@@ -781,7 +783,7 @@ services:
     entrypoint: ["/bin/sh", "/etc/scf/temporal/register-namespace.sh"]
     environment:
       TEMPORAL_ADDRESS: temporal:7233
-      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-scf}
       TEMPORAL_RETENTION: ${TEMPORAL_RETENTION:-30d}
     volumes:
       - ./temporal:/etc/scf/temporal:ro
@@ -850,8 +852,11 @@ services:
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       WORKFLOW_ENGINE_BACKEND: temporal
       TEMPORAL_HOST: ${TEMPORAL_HOST:-temporal:7233}
-      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
-      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-scf}
+      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-scf-feature}
+      # Drained until 0.2.0: workflows started before the rename; empty stops it.
+      TEMPORAL_LEGACY_NAMESPACE: ${TEMPORAL_LEGACY_NAMESPACE-forge}
+      TEMPORAL_LEGACY_TASK_QUEUE: ${TEMPORAL_LEGACY_TASK_QUEUE-forge-feature}
       TEMPORAL_CODEC_KEY: ${TEMPORAL_CODEC_KEY:-}
       AGENT_ACTIVITY_TIMEOUT: ${AGENT_ACTIVITY_TIMEOUT:-7200}
       # Its agent runs and checks use the same sandbox tier as the worker (#184).

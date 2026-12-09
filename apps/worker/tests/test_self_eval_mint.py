@@ -197,4 +197,4 @@ def test_content_hash_matches_manual_recompute(tmp_path: Path) -> None:
 
 
 def test_task_registered() -> None:
-    assert "forge.self_eval.mint" in celery_app.tasks
+    assert "scf.self_eval.mint" in celery_app.tasks

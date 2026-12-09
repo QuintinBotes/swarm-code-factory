@@ -207,8 +207,8 @@ def test_deployment_tasks_registered_with_celery() -> None:
     resolve from the include list rather than from this file's own import."""
     assert "scf_worker.tasks.deployments" in (celery_app.conf.include or [])
     celery_app.loader.import_default_modules()
-    assert "forge.deployments.advance" in celery_app.tasks
-    assert "forge.deployments.request" in celery_app.tasks
+    assert "scf.deployments.advance" in celery_app.tasks
+    assert "scf.deployments.request" in celery_app.tasks
 
 
 # ------------------------------------------------------------- task behaviour

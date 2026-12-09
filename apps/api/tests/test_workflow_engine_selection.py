@@ -155,3 +155,17 @@ def test_the_selected_engine_takes_the_checks_activity_limit(
         engine = workflow_engine.select_workflow_engine(session=session, workspace_id=WS)
     assert isinstance(engine, TemporalWorkflowEngine)
     assert engine._checks_timeout_seconds == 2400
+
+
+@pytest.mark.parametrize(("legacy", "drains"), [(None, True), ("", False)])
+def test_the_selected_engine_reaches_the_namespace_from_before_the_rename(
+    monkeypatch: pytest.MonkeyPatch, workflow_db, legacy: str | None, drains: bool
+) -> None:
+    """Until 0.2.0 a run started before the rename is signalled in the old namespace."""
+    monkeypatch.setenv("WORKFLOW_ENGINE_BACKEND", "temporal")
+    if legacy is not None:
+        monkeypatch.setenv("TEMPORAL_LEGACY_NAMESPACE", legacy)
+    with workflow_db.factory() as session:
+        engine = workflow_engine.select_workflow_engine(session=session, workspace_id=WS)
+    assert isinstance(engine, TemporalWorkflowEngine)
+    assert (engine._legacy_client_factory is not None) is drains

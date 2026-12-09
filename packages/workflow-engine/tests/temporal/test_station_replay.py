@@ -1,4 +1,4 @@
-"""Replay of ``forge.StationWorkflow`` histories (spec K §4.2 "Versioning").
+"""Replay of ``scf.StationWorkflow`` histories (spec K §4.2 "Versioning").
 
 ``fixtures/station_visit_limit_resume.json`` is a line run recorded on the
 time-skipping server: a service station, an agent station, checks that fail and
@@ -27,7 +27,7 @@ from scf_workflow.temporal.payloads import (
     ServiceStationResult,
     StationParams,
 )
-from scf_workflow.temporal.station_workflow import StationWorkflow
+from scf_workflow.temporal.station_workflow import LegacyStationWorkflow, StationWorkflow
 from scf_workflow.temporal.worker import feature_workflow_runner
 
 pytestmark = pytest.mark.asyncio
@@ -41,7 +41,7 @@ initial: prepare
 terminals: {done: succeeded}
 budget: {max_tokens: 1000}
 stations:
-  prepare: {kind: service, service: forge.prepare_worktree}
+  prepare: {kind: service, service: scf.prepare_worktree}
   implement:
     kind: agent
     role: implementer
@@ -49,7 +49,7 @@ stations:
     context_template: implementation
     objective: "Fix {{task.title}}"
     budget: {max_tokens: 400}
-  check: {kind: service, service: forge.run_checks, max_visits: 1}
+  check: {kind: service, service: scf.run_checks, max_visits: 1}
 transitions:
   - {from: prepare, to: implement, when: succeeded}
   - {from: implement, to: check, when: succeeded}
@@ -70,8 +70,8 @@ async def record_history(harness: Any) -> WorkflowHistory:
             agent_run_id=uuid.uuid4(), status="succeeded", tokens_used=50
         ),
         service_bodies={
-            "forge.prepare_worktree": lambda _inp: ServiceStationResult(),
-            "forge.run_checks": check,
+            "scf.prepare_worktree": lambda _inp: ServiceStationResult(),
+            "scf.run_checks": check,
         },
     )
     async with h.worker():
@@ -91,18 +91,26 @@ async def record_history(harness: Any) -> WorkflowHistory:
 
 def _replayer(*workflows: type) -> Replayer:
     return Replayer(
-        workflows=list(workflows) or [StationWorkflow],
+        workflows=list(workflows) or [StationWorkflow, LegacyStationWorkflow],
         workflow_runner=feature_workflow_runner(),
         data_converter=pydantic_data_converter,
     )
 
 
-def _frozen() -> WorkflowHistory:
-    return WorkflowHistory.from_json("wf-frozen-station-run", FIXTURE.read_text())
+def _frozen(*, renamed: bool = False) -> WorkflowHistory:
+    """The fixture, recorded under the ``forge.*`` names before the rename.
+
+    ``renamed`` swaps in the ``scf.*`` names, standing for a run started after it.
+    """
+    text = FIXTURE.read_text()
+    return WorkflowHistory.from_json(
+        "wf-frozen-station-run", text.replace('"forge.', '"scf.') if renamed else text
+    )
 
 
-async def test_a_recorded_station_run_replays() -> None:
-    await _replayer().replay_workflow(_frozen())
+@pytest.mark.parametrize("renamed", [False, True], ids=["forge-names", "scf-names"])
+async def test_a_recorded_station_run_replays(renamed: bool) -> None:
+    await _replayer().replay_workflow(_frozen(renamed=renamed))
 
 
 async def test_a_live_station_run_replays(harness: Any) -> None:
@@ -116,7 +124,7 @@ def test_the_station_workflow_module_reads_no_database_or_clock() -> None:
         assert not re.search(rf"\b{re.escape(forbidden)}\b", text), forbidden
 
 
-@workflow.defn(name="forge.StationWorkflow")
+@workflow.defn(name="scf.StationWorkflow")
 class _ReorderedStationWorkflow:
     """Same name, one activity before the first visit: a command-order change."""
 
@@ -125,7 +133,7 @@ class _ReorderedStationWorkflow:
         from datetime import timedelta
 
         await workflow.execute_activity(
-            "forge.pause_and_notify", arg=None, start_to_close_timeout=timedelta(seconds=5)
+            "scf.pause_and_notify", arg=None, start_to_close_timeout=timedelta(seconds=5)
         )
         return "done"
 
@@ -142,4 +150,4 @@ class _ReorderedStationWorkflow:
 
 async def test_replay_catches_a_station_command_order_change() -> None:
     with pytest.raises(workflow.NondeterminismError):
-        await _replayer(_ReorderedStationWorkflow).replay_workflow(_frozen())
+        await _replayer(_ReorderedStationWorkflow).replay_workflow(_frozen(renamed=True))

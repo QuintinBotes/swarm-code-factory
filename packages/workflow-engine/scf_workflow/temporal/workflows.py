@@ -1,4 +1,4 @@
-"""The durable top-level orchestrator: ``forge.FeatureWorkflow`` (F25).
+"""The durable top-level orchestrator: ``scf.FeatureWorkflow`` (F25).
 
 This is the V2 spine. It drives the exact ``default_feature`` lifecycle the V1
 Postgres FSM drives (``created → … → closed`` plus the error states), but as a
@@ -36,6 +36,7 @@ with workflow.unsafe.imports_passed_through():
     )
     from scf_workflow.temporal.determinism import PureGuardContext, TransitionEvaluator
     from scf_workflow.temporal.ids import transition_idempotency_key
+    from scf_workflow.temporal.names import activity_name
     from scf_workflow.temporal.payloads import (
         EVENT_CANCEL,
         EVENT_CHANGES_REQUESTED,
@@ -111,7 +112,7 @@ def _backoff_seconds(initial: int, backoff: str, attempt: int) -> int:
     return initial
 
 
-@workflow.defn(name="forge.FeatureWorkflow")
+@workflow.defn(name="scf.FeatureWorkflow")
 class FeatureWorkflow:
     """Durable ``default_feature`` orchestrator (implements the F25 spine)."""
 
@@ -564,7 +565,7 @@ class FeatureWorkflow:
 
     async def _persist_record(self, rec: TransitionRecord, to_state: WorkflowState) -> None:
         await workflow.execute_activity(
-            "forge.persist_transition",
+            activity_name("persist_transition"),
             arg=rec,
             start_to_close_timeout=_PERSIST_TIMEOUT,
             retry_policy=_PERSIST_RETRY,
@@ -612,7 +613,7 @@ class FeatureWorkflow:
     async def _load_guard_inputs(self, phase: str) -> GuardInputs:
         assert self._params is not None
         return await workflow.execute_activity(
-            "forge.load_guard_inputs",
+            activity_name("load_guard_inputs"),
             arg=GuardInputsRequest(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -628,7 +629,7 @@ class FeatureWorkflow:
     ) -> AgentRunResultDTO:
         assert self._params is not None
         return await workflow.execute_activity(
-            "forge.run_agent",
+            activity_name("run_agent"),
             arg=RunAgentInput(
                 workflow_run_id=self._params.workflow_run_id,
                 task_id=self._params.task_id,
@@ -648,7 +649,7 @@ class FeatureWorkflow:
         from scf_workflow.temporal.payloads import ResumeAgentInput
 
         return await workflow.execute_activity(
-            "forge.resume_agent",
+            activity_name("resume_agent"),
             arg=ResumeAgentInput(
                 workflow_run_id=self._params.workflow_run_id,
                 task_id=self._params.task_id,
@@ -666,7 +667,7 @@ class FeatureWorkflow:
     async def _run_checks(self, attempt: int) -> ChecksResult:
         assert self._params is not None
         return await workflow.execute_activity(
-            "forge.run_checks",
+            activity_name("run_checks"),
             arg=RunChecksInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -686,7 +687,7 @@ class FeatureWorkflow:
     ) -> None:
         assert self._params is not None
         await workflow.execute_activity(
-            "forge.open_pr_with_spec_traceability",
+            activity_name("open_pr_with_spec_traceability"),
             arg=OpenPrInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -702,7 +703,7 @@ class FeatureWorkflow:
     async def _notify(self, kind: str, reason: str) -> None:
         assert self._params is not None
         await workflow.execute_activity(
-            "forge.pause_and_notify",
+            activity_name("pause_and_notify"),
             arg=NotifyInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -717,7 +718,7 @@ class FeatureWorkflow:
     async def _draft_held_out_scenarios(self, round_: int = 0) -> DraftScenariosResult:
         assert self._params is not None
         return await workflow.execute_activity(
-            "forge.draft_held_out_scenarios",
+            activity_name("draft_held_out_scenarios"),
             arg=DraftScenariosInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -733,7 +734,7 @@ class FeatureWorkflow:
     async def _run_red_team_scan(self, phase: str = "spec") -> RedTeamResult:
         assert self._params is not None
         return await workflow.execute_activity(
-            "forge.run_red_team_scan",
+            activity_name("run_red_team_scan"),
             arg=RedTeamInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -749,7 +750,7 @@ class FeatureWorkflow:
     async def _create_approval(self, gate: str) -> None:
         assert self._params is not None
         await workflow.execute_activity(
-            "forge.create_approval",
+            activity_name("create_approval"),
             arg=ApprovalInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -766,7 +767,7 @@ class FeatureWorkflow:
     async def _do_cancel(self) -> WorkflowResult:
         assert self._params is not None
         await workflow.execute_activity(
-            "forge.cleanup_worktree",
+            activity_name("cleanup_worktree"),
             arg=CleanupInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -833,4 +834,17 @@ def _err_payload(exc: WorkflowError) -> str:
     return f"{type(exc).__name__}|{exc}"
 
 
-__all__ = ["FeatureWorkflow"]
+@workflow.defn(name="forge.FeatureWorkflow")
+class LegacyFeatureWorkflow(FeatureWorkflow):
+    """``FeatureWorkflow`` under its name before the rename, for runs started then.
+
+    Registered only by the worker draining the old namespace, until 0.2.0; it calls
+    the ``forge.*`` activities its history names (:func:`activity_name`).
+    """
+
+    @workflow.run
+    async def run(self, params: WorkflowParams) -> WorkflowResult:
+        return await super().run(params)
+
+
+__all__ = ["FeatureWorkflow", "LegacyFeatureWorkflow"]

@@ -808,7 +808,7 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             # decision), so a line's agent station must not run the task's agent; bind
             # one here when station agents ship. The station reads ``not_configured``.
             raise ApplicationError(
-                "forge.run_agent does not serve line station inputs on this worker yet (ADR-0007)",
+                "scf.run_agent does not serve line station inputs on this worker yet (ADR-0007)",
                 type="ActivityNotConfigured",
                 non_retryable=True,
             )
@@ -830,7 +830,7 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             if task.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
                 # The supervisor runs only on the Celery path; refuse rather than run one agent.
                 raise ApplicationError(
-                    f"task {task.id} runs supervised multi-agent, which forge.run_agent "
+                    f"task {task.id} runs supervised multi-agent, which scf.run_agent "
                     "does not support yet (ADR-0007)",
                     type="ExecutionModeNotSupported",
                     non_retryable=True,
@@ -962,7 +962,7 @@ def _attempt_agent_run(
 ) -> AgentRun | None:
     """The builder run of ``attempt``, else the latest one.
 
-    ``forge.run_agent`` keys each attempt's run by its idempotency key, so the run is
+    ``scf.run_agent`` keys each attempt's run by its idempotency key, so the run is
     found exactly. "Latest" orders by ``created_at``, which ties when two attempts
     start in the same clock tick (SQLite keeps seconds): a revision (#387) must check
     and deliver its own commit, never an earlier attempt's.

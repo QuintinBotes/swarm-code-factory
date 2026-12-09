@@ -30,7 +30,7 @@ from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.auth.rbac import Permission
 from scf_api.db import get_db
 from scf_api.deps import Principal, SettingsDep, get_current_principal
-from scf_api.enqueue import celery_app
+from scf_api.enqueue import WORKER_QUEUE, celery_app
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.knowledge import _workspace_root
@@ -264,10 +264,10 @@ _celery_app = celery_app  # the seam tests monkeypatch
 
 def enqueue_agent_run(objective: AgentObjective) -> None:
     _celery_app().send_task(
-        "forge.agent.run",
+        "scf.agent.run",
         args=[objective.model_dump(mode="json")],
         kwargs={"idempotency_key": objective.context["agent_run_id"]},
-        queue="forge",
+        queue=WORKER_QUEUE,
     )
 
 

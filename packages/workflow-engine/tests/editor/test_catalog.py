@@ -15,9 +15,9 @@ def test_catalog_line_palette(registry_catalog: RegistryCatalog) -> None:
     assert catalog.gates == ["spec", "plan", "pr"]
     assert catalog.context_templates == ["default", "review", "implementation", "research"]
     assert [s.name for s in catalog.services] == list(SERVICE_CATALOG)
-    await_ci = next(s for s in catalog.services if s.name == "forge.await_ci")
+    await_ci = next(s for s in catalog.services if s.name == "scf.await_ci")
     assert await_ci.model_dump() == {
-        "name": "forge.await_ci",
+        "name": "scf.await_ci",
         "effect": "read",
         "idempotent": True,
         "max_timeout_seconds": 7200,
@@ -27,7 +27,7 @@ def test_catalog_line_palette(registry_catalog: RegistryCatalog) -> None:
         "outcomes": ["checks_failed", "no_checks"],
         "failure_outcomes": ["checks_failed"],
     }
-    open_pr = next(s for s in catalog.services if s.name == "forge.open_pr")
+    open_pr = next(s for s in catalog.services if s.name == "scf.open_pr")
     assert (open_pr.effect, open_pr.idempotent) == ("write_external", False)
     assert open_pr.outputs["pr_ref"].trust == "task"
 

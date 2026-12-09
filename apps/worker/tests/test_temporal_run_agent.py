@@ -1,4 +1,4 @@
-"""``forge.run_agent`` and ``forge.pause_and_notify`` for a workflow run (#250 criteria 3, 5, 6).
+"""``scf.run_agent`` and ``scf.pause_and_notify`` for a workflow run (#250 criteria 3, 5, 6).
 
 Through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset, on a local
 bare mirror, the worktree sandbox and the offline scripted model (tests only).
@@ -347,7 +347,7 @@ async def test_resume_agent_still_refuses(factory: sessionmaker[Session], mirror
     assert caught.value.type == "ActivityNotConfigured"
 
 
-# -- criterion 5: forge.pause_and_notify ------------------------------------ #
+# -- criterion 5: scf.pause_and_notify ------------------------------------ #
 
 
 def _notify(run_id: uuid.UUID, key: str = "n-0") -> NotifyInput:

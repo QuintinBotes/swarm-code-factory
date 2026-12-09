@@ -1,7 +1,7 @@
-"""Human stations in ``forge.StationWorkflow`` (spec K §4.2, ADR-0020; #180).
+"""Human stations in ``scf.StationWorkflow`` (spec K §4.2, ADR-0020; #180).
 
-Entering a human station opens its visit's gate (``forge.open_station_gate``) and
-waits. Only ``forge.read_station_gate`` answers: the ``station_gate_changed`` Signal
+Entering a human station opens its visit's gate (``scf.open_station_gate``) and
+waits. Only ``scf.read_station_gate`` answers: the ``station_gate_changed`` Signal
 just wakes the wait, which also wakes itself every 15 minutes and at the gate's
 deadline, when a gate still pending expires. On the time-skipping server with a
 scripted gate standing in for the worker's database reads.

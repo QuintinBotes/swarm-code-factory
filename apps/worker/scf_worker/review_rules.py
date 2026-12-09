@@ -11,7 +11,7 @@ Fail closed (ADR-0007): only an absent or invalid policy stamps
 ``{"review_rules_source": "default"}`` (the task names no repository, HEAD has
 no policy file, or the file does not parse or validate). Anything else (a
 database error, a git failure or timeout, a repository whose mirror is missing
-on this worker) raises, so ``forge.create_approval`` retries.
+on this worker) raises, so ``scf.create_approval`` retries.
 """
 
 from __future__ import annotations

@@ -111,7 +111,7 @@ is combined with the `worktree` sandbox tier, when the executor and
 `SCF_RUN_TIME_LIMIT` or `SCF_RUN_RECONCILE_GRACE_SECONDS` is not a usable
 number of seconds.
 
-With a non-inline executor, `forge.agent.run` prepares the run in the worker,
+With a non-inline executor, `scf.agent.run` prepares the run in the worker,
 launches one unit for it, records the executor and unit under the run's
 `output.executor`, and returns without waiting. A redelivered message launches
 nothing. The unit is given only the environment a run process may hold, never

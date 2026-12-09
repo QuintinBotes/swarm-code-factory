@@ -37,6 +37,12 @@ LEGACY_AGENT_AUTHOR = "forge-agent"
 BRANCH_PREFIX = "scf"
 LEGACY_BRANCH_PREFIX = "forge"
 
+#: Celery's default queue, and the first segment of SCF's own task names (``scf.agent.run``).
+CELERY_QUEUE = "scf"
+LEGACY_CELERY_QUEUE = "forge"
+TASK_PREFIX = "scf."
+LEGACY_TASK_PREFIX = "forge."
+
 
 def warn_once(old: str, new: str) -> None:
     """Log that ``old`` was read and ``new`` should be used, once per process."""
@@ -49,14 +55,18 @@ def warn_once(old: str, new: str) -> None:
 __all__ = [
     "AGENT_AUTHOR",
     "BRANCH_PREFIX",
+    "CELERY_QUEUE",
     "LEGACY_AGENT_AUTHOR",
     "LEGACY_BRANCH_PREFIX",
+    "LEGACY_CELERY_QUEUE",
     "LEGACY_POLICY_DIR",
     "LEGACY_RUN_LABEL",
     "LEGACY_RUN_TRAILER",
+    "LEGACY_TASK_PREFIX",
     "POLICY_DIR",
     "REMOVED_IN",
     "RUN_LABEL",
     "RUN_TRAILER",
+    "TASK_PREFIX",
     "warn_once",
 ]
