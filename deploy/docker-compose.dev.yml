@@ -333,8 +333,8 @@ services:
       <<: *python-env
       WORKFLOW_ENGINE_BACKEND: temporal
       # The worker's mirrors and run checkouts: a governed run's branch is made here.
-      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
     volumes:
       - forge-specs:/srv/forge/specs
       - dev-worktrees:/srv/forge/worktrees
