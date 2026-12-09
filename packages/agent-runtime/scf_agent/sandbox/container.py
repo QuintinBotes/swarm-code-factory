@@ -56,8 +56,8 @@ def _container_name(agent_run_id: uuid.UUID) -> str:
     return f"forge-sbx-{agent_run_id}"
 
 
-def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
-    """The exact ``containers.create`` kwargs (hardening matrix)."""
+def _validate_subpath(spec: SandboxSpec) -> str:
+    """The run's checkout subpath, refused unless it names one directory inside the volume."""
     if not spec.worktree_subpath:
         # Without a subpath the sandbox would see every run's checkout on the volume.
         raise SandboxStartupError(
@@ -69,6 +69,12 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         raise SandboxStartupError(
             f"refusing worktree subpath {subpath!r}: it must name one directory inside the volume"
         )
+    return subpath
+
+
+def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
+    """The exact ``containers.create`` kwargs (hardening matrix)."""
+    subpath = _validate_subpath(spec)
     docker = _load_docker()
     # The docker SDK Mount does not yet expose ``subpath`` (Engine >= 26.1's
     # ``volume-subpath``); inject ``VolumeOptions.Subpath`` directly. Mount is a
@@ -79,7 +85,7 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         type="volume",
         read_only=False,
     )
-    mount["VolumeOptions"] = {"Subpath": spec.worktree_subpath}
+    mount["VolumeOptions"] = {"Subpath": subpath}
     environment = dict(spec.env)
     network_mode = "none" if spec.network is SandboxNetwork.NONE else None
     return {

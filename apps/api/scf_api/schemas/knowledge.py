@@ -78,7 +78,8 @@ class KnowledgeSyncRunStatus(BaseModel):
 
     While it runs, ``resources_seen`` (files read and written) and the chunk
     counts grow batch by batch; ``resources_skipped`` (files left out) is set
-    when it ends.
+    when it ends, with ``files_skipped`` counting them per reason and
+    ``files_skipped_sample`` naming a bounded sample as ``"<path> (<reason>)"``.
     """
 
     id: str
@@ -86,6 +87,8 @@ class KnowledgeSyncRunStatus(BaseModel):
     status: str
     resources_seen: int
     resources_skipped: int
+    files_skipped: dict[str, int] = Field(default_factory=dict)
+    files_skipped_sample: list[str] = Field(default_factory=list)
     chunks_indexed: int
     chunks_skipped: int
     chunks_deleted: int

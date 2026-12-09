@@ -55,6 +55,7 @@ from scf_contracts.attestation import (
     AssistanceIdentity,
     ChangesetProvenance,
     CheckOutcome,
+    CriteriaAuditSummary,
     CriteriaSummary,
     DigestSet,
     HeldOutSummary,
@@ -187,7 +188,10 @@ def _tool_calls(steps: list[Any]) -> list[str]:
 
 
 def _criteria_summary(criteria: list[Mapping[str, Any]]) -> CriteriaSummary:
-    """The proven, unproven and person-waiting criteria a check attempt recorded (#384)."""
+    """The proven, unproven and person-waiting criteria a check attempt recorded (#384),
+    and the audits of them (#399)."""
+    audited = [c for c in criteria if isinstance(c.get("audit"), Mapping)]
+    failed = [str(c.get("id")) for c in audited if c["audit"].get("would_still_pass") != "no"]
     ids = {
         verdict: [str(c.get("id")) for c in criteria if c.get("verdict") == verdict]
         for verdict in ("proven", "unproven", "waiting_for_person")
@@ -199,6 +203,9 @@ def _criteria_summary(criteria: list[Mapping[str, Any]]) -> CriteriaSummary:
         proven_ids=ids["proven"],
         unproven_ids=ids["unproven"],
         waiting_for_person_ids=ids["waiting_for_person"],
+        audit=CriteriaAuditSummary(
+            passed=len(audited) - len(failed), failed=len(failed), failed_ids=failed
+        ),
     )
 
 

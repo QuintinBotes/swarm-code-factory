@@ -11,11 +11,14 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from celery.app.trace import get_log_policy, log_policy_expected, log_policy_unexpected
+from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.crypto import HmacAeadCipher
@@ -206,6 +209,9 @@ def test_sync_source_task_reports_a_tree_syncs_progress_on_its_run(
     run = _run(session_factory, run_id)
     assert run.status == RunStatus.SUCCEEDED and run.error is None
     assert run.resources_seen == files and run.resources_skipped == 1
+    # Why each file was left out is on the run too (#588).
+    assert run.files_skipped == {"not_text": 1}
+    assert run.files_skipped_sample == ["data.txt (not_text)"]
     assert run.chunks_indexed > 0 and run.started_at and run.finished_at
 
 
@@ -353,6 +359,125 @@ def test_the_worker_refuses_a_second_run_of_a_source_while_one_runs(
     assert refused.status == RunStatus.FAILED and refused.finished_at is not None
     assert refused.error == f"sync run {running} of this source is already running"
     assert _run(session_factory, running).status == RunStatus.RUNNING
+
+
+def test_sync_tasks_get_their_own_time_limit_far_above_the_worker_default() -> None:
+    # The worker-wide soft limit is 300 s; a full tree sync needs far more (#585).
+    assert syncer.SYNC_TIME_LIMIT_ENV == "FORGE_KNOWLEDGE_SYNC_TIME_LIMIT"
+    assert sync_source_task.soft_time_limit == syncer.SYNC_TIME_LIMIT == 3600
+    assert sync_source_task.time_limit == 3900
+
+
+def _raise(exc: BaseException) -> None:
+    raise exc
+
+
+def _masked(exc: BaseException) -> None:
+    """Raise ``exc``, then a database error while unwinding, as a closing session does."""
+    try:
+        raise exc
+    except BaseException:
+        raise RuntimeError("sending query failed: another command is already in progress")  # noqa: B904  # chained implicitly, as when a session closes
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_the_time_limit_fails_the_run_naming_the_limit_and_the_files_done(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+    masked: bool,
+) -> None:
+    for i in range(2 * SYNC_BATCH_FILES):
+        (tmp_path / f"m{i}.py").write_text(f"def f{i}():\n    return {i}\n")
+    run_id = _pending_run(session_factory, source_id)
+    index, batches = service.index, []
+
+    def time_out_on_the_second_batch(*args: Any, **kwargs: Any) -> Any:
+        batches.append(1)
+        if len(batches) == 2:
+            (_masked if masked else _raise)(SoftTimeLimitExceeded())
+        return index(*args, **kwargs)
+
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    monkeypatch.setattr(service, "index", time_out_on_the_second_batch)
+    with pytest.raises((SoftTimeLimitExceeded, RuntimeError)):
+        sync_source_task(str(source_id), root=str(tmp_path), sync_run_id=run_id)
+
+    run = _run(session_factory, run_id)
+    assert run.status == RunStatus.FAILED and run.finished_at is not None
+    assert run.error == f"time limit exceeded after {SYNC_BATCH_FILES} files"
+
+
+def test_a_failure_is_recorded_on_a_fresh_connection_when_the_pooled_one_broke(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A file database: the retry drops the pool, which an in-memory one would not survive.
+    engine = create_engine(f"sqlite:///{tmp_path / 'scf.db'}")
+    Base.metadata.create_all(engine)
+    factory = create_session_factory(engine)
+    with factory() as session:
+        workspace = Workspace(name="Acme", slug="acme")
+        session.add(workspace)
+        session.flush()
+        source = KnowledgeSource(workspace_id=workspace.id, kind="repo", name="api", uri="x")
+        session.add(source)
+        session.commit()
+        source_id = source.id
+    run_id = _pending_run(factory, source_id)
+    service = KnowledgeService.from_session_factory(
+        factory, DeterministicEmbeddingClient(dimension=256), FixtureRerankerClient()
+    )
+    broken: list[int] = []
+
+    @event.listens_for(engine, "checkout")
+    def mid_command(*args: Any) -> None:
+        if broken:  # the interrupted connection, as psycopg's pre-ping meets it
+            broken.pop()
+            raise RuntimeError("can't change 'autocommit' now: connection in transaction status")
+
+    def time_out(*args: Any) -> Any:
+        broken.append(1)
+        raise SoftTimeLimitExceeded()
+
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    monkeypatch.setattr(syncer, "_sync", time_out)
+    with pytest.raises(SoftTimeLimitExceeded):
+        sync_source_task(str(source_id), files=FILES, sync_run_id=run_id)
+
+    assert broken == []  # the first attempt met the broken connection
+    run = _run(factory, run_id)
+    assert run.status == RunStatus.FAILED and run.error == "time limit exceeded after 0 files"
+    engine.dispose()
+
+
+@pytest.mark.parametrize("status", [RunStatus.RUNNING, RunStatus.SUCCEEDED, RunStatus.FAILED])
+def test_the_worker_refuses_a_run_that_is_no_longer_pending(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    status: RunStatus,
+) -> None:
+    # A redelivered task must not reopen a run the sweep already failed (#585).
+    run_id = _pending_run(session_factory, source_id)
+    syncer._update_run(service, run_id, status=status, error="abandoned")
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    monkeypatch.setattr(syncer, "_sync", lambda *a: pytest.fail("a finished run synced"))
+
+    out = sync_source_task(str(source_id), files=FILES, sync_run_id=run_id)
+
+    assert out == {"refused": True, "sync_run_status": status.value}
+    run = _run(session_factory, run_id)
+    assert (run.status, run.error, run.started_at) == (status, "abandoned", None)
+
+
+def test_expected_failures_are_logged_without_a_traceback() -> None:
+    einfo = SimpleNamespace(internal=False)
+    expected = get_log_policy(sync_source_task, einfo, ValueError("unknown ref"))
+    assert expected is log_policy_expected and not expected.traceback
+    assert get_log_policy(sync_source_task, einfo, RuntimeError()) is log_policy_unexpected
 
 
 def _aged_run(
