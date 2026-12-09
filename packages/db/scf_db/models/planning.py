@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
@@ -309,9 +310,13 @@ class Incident(WorkspaceScopedModel):
     acknowledged_at: Mapped[datetime | None] = mapped_column(nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(nullable=True)
     #: The deployment the incident is attributed to: a change's outcome fails on it (#228).
-    #: Plain UUID, no FK, like ``postmortem_id``: a metadata-built baseline would otherwise
-    #: tie ``incident`` to ``deployment`` before 0013 creates it.
+    #: Its foreign key (SET NULL) is Postgres-only, in migration 0078: a model-level key
+    #: would tie the metadata-built baseline's ``incident`` to ``deployment`` before 0013.
     deployment_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    #: The link was inferred from an alert's service and environment, not named (#483).
+    deployment_inferred: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
 
     project: Mapped[Project] = relationship(back_populates="incidents")
 

@@ -127,6 +127,12 @@ KNOWN_UNREPRESENTABLE: frozenset[str] = frozenset(
         # child-run FK pattern ``project.owner_team_id`` mirrors). The model omits
         # the ORM FK, so it reflects as a phantom removal.
         "fk_sub_agent_run_child",
+        # Postgres-only FKs ``incident.deployment_id -> deployment.id`` (SET NULL)
+        # and ``change_verdict.change_outcome_id -> change_outcome.id`` (CASCADE),
+        # added by migration ``0078_incident_deployment_link``. A model-level key
+        # would reach the metadata-built baseline and break the stepwise walk.
+        "fk_incident_deployment_id_deployment",
+        "fk_change_verdict_change_outcome_id_change_outcome",
     }
 )
 

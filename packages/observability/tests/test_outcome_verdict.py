@@ -244,6 +244,37 @@ def test_a_changed_verdict_keeps_the_earlier_one_in_history(factory) -> None:
     assert store.sweep(now=T0 + 30 * DAY) == 0  # failed is settled
 
 
+def test_an_unlinked_incident_leaves_the_verdict_and_the_evidence_that_still_holds(
+    factory,
+) -> None:
+    """#483: a change failed by a rollback and an incident stays failed without the incident."""
+    with factory() as session:
+        world = _world(session)
+        _, dep = _shipped(session, world, 1, state="rolled_back")
+        incident = Incident(
+            workspace_id=world["ws"],
+            project_id=world["project"],
+            key="INC-1",
+            title="errors",
+            deployment_id=dep.id,
+            detected_at=T0 + DAY,
+        )
+        session.add(incident)
+        session.commit()
+    store = SqlOutcomeStore(factory)
+    store.sweep(now=T0 + 2 * DAY)
+    assert [e["signal"] for e in _verdicts(factory)[1].evidence] == ["rolled_back", "incident"]
+
+    with factory() as session:
+        session.get(Incident, incident.id).deployment_id = None
+        session.commit()
+    assert store.sweep(now=T0 + 3 * DAY) == 1
+    verdict = _verdicts(factory)[1]
+    assert (verdict.verdict, [e["signal"] for e in verdict.evidence]) == ("failed", ["rolled_back"])
+    assert [h["verdict"] for h in verdict.history] == ["failed"]
+    assert store.sweep(now=T0 + 30 * DAY) == 0
+
+
 def test_rollbacks_reverts_and_the_project_window_reach_the_verdict(factory) -> None:
     with factory() as session:
         world = _world(session, window_days=2)
