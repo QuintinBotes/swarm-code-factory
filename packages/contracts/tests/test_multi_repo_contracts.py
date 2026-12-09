@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
 import uuid
+
+import pytest
+from pydantic import ValidationError
 
 import scf_contracts as fc
 
@@ -116,3 +120,26 @@ def test_unknown_repo_error_carries_repo() -> None:
     assert err.repo == "github.com/org/x"
     assert isinstance(err, fc.ScfError)
     assert isinstance(err, KeyError)
+
+
+@pytest.mark.parametrize(("given", "kept"), [("scf/", "scf"), ("scf", "scf"), ("a/b//", "a/b")])
+def test_branch_prefix_drops_its_trailing_slash(given: str, kept: str) -> None:
+    """#597: ``scf/`` joined to ``/run-<id>`` must not make ``scf//run-<id>``."""
+    assert fc.RepoTarget(repo="r", branch_prefix=given).branch_prefix == kept
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["scf", "scf/", "team/scf", "a..b", "-x", "/scf", "a//b", ".hidden", "a/.b", "x.lock",
+     "a.lock/b", "a b", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", "a@{b", "a@b", "a\tb"],
+)  # fmt: skip
+def test_branch_prefix_is_refused_exactly_when_git_refuses_the_branch(prefix: str) -> None:
+    """#597: the prefix is checked as git checks ``<prefix>/x``, when the run is made."""
+    git = subprocess.run(  # nosec B603 B607  # fixed argv, no shell
+        ["git", "check-ref-format", "--branch", f"{prefix.rstrip('/')}/x"], capture_output=True
+    )
+    if git.returncode == 0:
+        assert fc.RepoTarget(repo="r", branch_prefix=prefix).branch_prefix
+    else:
+        with pytest.raises(ValidationError, match="branch_prefix"):
+            fc.RepoTarget(repo="r", branch_prefix=prefix)
