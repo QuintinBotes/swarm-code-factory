@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 
 from scf_api.main import create_app
 from scf_api.routers.integration import get_github_webhook_secret
+from scf_contracts.env import getenv
 from scf_integrations import (
     build_app_jwt,
     load_private_key,
@@ -71,7 +72,7 @@ def _envelope() -> bytes:
             "source": "github",
             "event_type": "status",
             "payload": {
-                "repository": {"full_name": os.environ.get("FORGE_GITHUB_TEST_REPO", "o/r")},
+                "repository": {"full_name": getenv("FORGE_GITHUB_TEST_REPO", "o/r")},
                 "sha": "deadbeef",
                 "state": "success",
                 "context": "ci/build",
@@ -112,10 +113,10 @@ def test_route_verifies_valid_signature_and_rejects_tamper(
 def test_real_delivery_signature_verifies(webhook_secret: str) -> None:
     """AC11: a real delivery's HMAC verifies; a one-byte flip is rejected."""
     app_id = _require("FORGE_GITHUB_APP_ID")
-    key_path = os.environ.get("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", "deploy/secrets/github-app.pem")
+    key_path = getenv("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", "deploy/secrets/github-app.pem")
     if not os.path.exists(key_path):
         pytest.skip(f"App private key not found at {key_path!r}")
-    api_url = os.environ.get("FORGE_GITHUB_API_URL", "https://api.github.com")
+    api_url = getenv("FORGE_GITHUB_API_URL", "https://api.github.com")
 
     jwt_token = build_app_jwt(app_id, load_private_key(key_path))
     headers = {

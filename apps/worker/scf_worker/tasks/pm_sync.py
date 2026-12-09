@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -59,6 +58,7 @@ from scf_api.services.pm_service import PMConnectionService
 from scf_board import EntityNotFoundError, SqlAlchemyBoardService
 from scf_contracts import AgentObjective, TaskDTO
 from scf_contracts.enums import Priority, TaskStatus
+from scf_contracts.env import getenv
 from scf_contracts.pm import (
     ConflictPolicy,
     ScfPriority,
@@ -833,8 +833,8 @@ def reprocess_stuck_deliveries_task() -> int:  # pragma: no cover - prod seam
         reprocess_stuck_deliveries(
             _session_factory(),
             enqueue=_enqueue,
-            older_than_s=float(os.environ.get("FORGE_PM_REPROCESS_AFTER_SECONDS", "300")),
-            limit=int(os.environ.get("FORGE_PM_REPROCESS_BATCH", "100")),
+            older_than_s=float(getenv("FORGE_PM_REPROCESS_AFTER_SECONDS", "300")),
+            limit=int(getenv("FORGE_PM_REPROCESS_BATCH", "100")),
         )
     )
 

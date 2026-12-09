@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from scf_contracts.env import aliases
+
 yaml = pytest.importorskip("yaml")
 
 DEPLOY = Path(__file__).resolve().parent.parent
@@ -208,7 +210,9 @@ def test_the_documented_secrets_file_is_never_committed() -> None:
 
 def _render(**env: str) -> subprocess.CompletedProcess[str]:
     clean = {
-        k: v for k, v in os.environ.items() if k not in {"FORGE_SECRET_KEY", "POSTGRES_PASSWORD"}
+        k: v
+        for k, v in os.environ.items()
+        if k not in aliases(["FORGE_SECRET_KEY", "POSTGRES_PASSWORD"])
     }
     # An empty env file: a local deploy/.env must not supply the secrets.
     command = ["docker", "compose", "-f", str(COMPOSE), "--env-file", os.devnull]

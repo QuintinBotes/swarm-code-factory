@@ -29,7 +29,7 @@ def _up(tmp_path: Path, **env: str) -> str:
     fake = bin_dir / "docker"
     fake.write_text(FAKE_DOCKER)
     fake.chmod(0o755)
-    keep = {k: v for k, v in os.environ.items() if not k.startswith("FORGE_")}
+    keep = {k: v for k, v in os.environ.items() if not k.startswith(("SCF_", "FORGE_"))}
     result = subprocess.run(
         ["bash", str(SCRIPT), "up"],
         env={**keep, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", **env},

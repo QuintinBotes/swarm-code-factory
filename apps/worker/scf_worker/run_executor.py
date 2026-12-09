@@ -18,6 +18,7 @@ from typing import Literal, NoReturn, Protocol
 
 from scf_agent.sandbox import SandboxError, SandboxSettings
 from scf_contracts import SandboxKind
+from scf_contracts import env as scf_env
 
 __all__ = [
     "DEFAULT_RECONCILE_GRACE",
@@ -117,7 +118,7 @@ def build_executor(name: str) -> RunExecutor:
 
 def configured_executor(env: Mapping[str, str] | None = None) -> str:
     """The executor ``FORGE_RUN_EXECUTOR`` names; ``ValueError`` naming the setting otherwise."""
-    raw = (os.environ if env is None else env).get(RUN_EXECUTOR_ENV, "").strip()
+    raw = scf_env.getenv(RUN_EXECUTOR_ENV, "", env).strip()
     # Unset means inline while no other executor exists; #240 and #242 set the shipped defaults.
     name = raw.lower() or INLINE
     if name not in RUN_EXECUTORS:
@@ -135,7 +136,7 @@ def run_deadline_seconds(env: Mapping[str, str] | None = None) -> float:
     # Imported here: run_main imports the agent runner, which imports this module.
     from scf_worker.run_main import DEFAULT_RUN_TIME_LIMIT, MAX_RUN_TIME_LIMIT, RUN_TIME_LIMIT_ENV
 
-    source = os.environ if env is None else env
+    source = scf_env.environ(env)
     limit = _seconds(source, RUN_TIME_LIMIT_ENV, DEFAULT_RUN_TIME_LIMIT)
     grace = _seconds(source, RECONCILE_GRACE_ENV, DEFAULT_RECONCILE_GRACE)
     if not 0 < limit <= MAX_RUN_TIME_LIMIT:  # also refuses inf and nan

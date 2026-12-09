@@ -13,17 +13,17 @@ Action-emitted events carry ``depth + 1`` and ``causation_chain + [rule_id]``.
 
 from __future__ import annotations
 
-import os
 import uuid
 
 from scf_contracts.automation import AutomationTriggerEnvelope
+from scf_contracts.env import getenv
 
 DEFAULT_MAX_DEPTH = 5
 
 
 def resolve_max_depth() -> int:
     """The configured cascade depth cap (``FORGE_AUTOMATION_MAX_DEPTH``)."""
-    raw = os.environ.get("FORGE_AUTOMATION_MAX_DEPTH")
+    raw = getenv("FORGE_AUTOMATION_MAX_DEPTH")
     if not raw:
         return DEFAULT_MAX_DEPTH
     try:

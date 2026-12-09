@@ -17,9 +17,10 @@ import pytest
 
 from scf_agent.sandbox import GvisorSandboxProvider, MicroVMSandboxProvider
 from scf_contracts import SandboxKind, SandboxSpec
+from scf_contracts.env import getenv
 
-_OPT_IN = os.environ.get("FORGE_SANDBOX_DOCKER_TESTS") == "1"
-_SANDBOX_IMAGE = os.environ.get("FORGE_SANDBOX_IMAGE_PYTHON", "")
+_OPT_IN = getenv("FORGE_SANDBOX_DOCKER_TESTS") == "1"
+_SANDBOX_IMAGE = getenv("FORGE_SANDBOX_IMAGE_PYTHON", "")
 
 skip_unless_docker = pytest.mark.skipif(
     not (_OPT_IN and _SANDBOX_IMAGE),

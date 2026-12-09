@@ -26,6 +26,7 @@ import pytest
 from scf_agent import AgentRunner
 from scf_agent.providers import ModelClientConfig, ProviderName, build_model_client
 from scf_contracts import AgentObjective, RunStatus
+from scf_contracts.env import getenv
 
 pytestmark = [pytest.mark.integration, pytest.mark.live_model]
 
@@ -52,7 +53,7 @@ def _config_for(provider: ProviderName) -> ModelClientConfig | None:
 
 
 def _configured_provider() -> ProviderName | None:
-    raw = (os.environ.get("FORGE_MODEL_PROVIDER") or "").strip().lower()
+    raw = (getenv("FORGE_MODEL_PROVIDER") or "").strip().lower()
     try:
         return ProviderName(raw)
     except ValueError:

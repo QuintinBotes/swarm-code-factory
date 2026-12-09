@@ -9,13 +9,13 @@ API and worker use, so the CLI can never disagree with the product surface.
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
+from scf_contracts.env import getenv
 from scf_obs.cost.models import ModelPrice, ModelUsage
 from scf_obs.cost.pricing import compute_cost
 
@@ -28,7 +28,7 @@ __all__ = ["build_parser", "main"]
 def _session_factory(database_url: str | None) -> sessionmaker[Session] | None:
     from scf_db.session import create_db_engine, create_session_factory
 
-    url = database_url or os.environ.get("FORGE_DATABASE_URL")
+    url = database_url or getenv("FORGE_DATABASE_URL")
     if not url:
         print(
             "no database configured: pass --database-url or set FORGE_DATABASE_URL", file=sys.stderr

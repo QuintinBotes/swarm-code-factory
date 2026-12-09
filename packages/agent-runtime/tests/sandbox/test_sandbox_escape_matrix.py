@@ -13,7 +13,6 @@ Two layers over the classes declared in ``_containment``:
 
 from __future__ import annotations
 
-import os
 import tracemalloc
 from collections.abc import Callable
 from typing import Any
@@ -24,6 +23,7 @@ from _sandbox_fakes import FakeDockerClient
 
 from scf_agent.sandbox import microvm as microvm_module
 from scf_contracts import CommandOutput, SandboxKind, SandboxResourceLimits
+from scf_contracts.env import getenv
 
 TIERS = tuple(PROVIDERS)
 
@@ -85,8 +85,8 @@ async def test_runaway_output_is_capped_without_buffering(kind) -> None:
 # Real-runtime layer                                                           #
 # --------------------------------------------------------------------------- #
 
-_IMAGE = os.environ.get("FORGE_SANDBOX_IMAGE_PYTHON", "")
-_OPT_IN = os.environ.get("FORGE_SANDBOX_DOCKER_TESTS") == "1" and bool(_IMAGE)
+_IMAGE = getenv("FORGE_SANDBOX_IMAGE_PYTHON", "")
+_OPT_IN = getenv("FORGE_SANDBOX_DOCKER_TESTS") == "1" and bool(_IMAGE)
 _FIXTURE = {
     SandboxKind.CONTAINER: "real_docker",
     SandboxKind.GVISOR: "real_gvisor",

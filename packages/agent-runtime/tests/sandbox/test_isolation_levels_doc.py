@@ -9,6 +9,7 @@ import yaml
 from _containment import ATTEMPT_CLASSES, CLASS_IDS
 
 from scf_contracts import CONTAINER_BACKED_KINDS, SandboxKind
+from scf_contracts.env import getenv
 
 REPO = Path(__file__).resolve().parents[4]
 LEVELS = REPO / "docs" / "security" / "evidence" / "isolation-levels.yaml"
@@ -60,7 +61,7 @@ def test_container_backed_tiers_match_the_suite_expectation() -> None:
         if "contained" not in values:
             continue
         job = jobs[tier["evidence"]]
-        assert str(job.get("env", {}).get("FORGE_SANDBOX_DOCKER_TESTS")) == "1", kind
+        assert str(getenv("FORGE_SANDBOX_DOCKER_TESTS", environ=job.get("env", {}))) == "1", kind
         runs = " ".join(str(step.get("run", "")) for step in job["steps"])
         assert f"-m {MARKER[kind.value]}" in runs, kind
         assert "packages/agent-runtime/tests/sandbox" in runs, kind

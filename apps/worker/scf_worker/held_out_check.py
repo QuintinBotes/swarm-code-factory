@@ -15,7 +15,6 @@ any, no scenario runs. It is a deny-list, not a boundary.
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import time
 import tomllib
@@ -28,6 +27,7 @@ from typing import Any
 from scf_agent.sandbox import SandboxError
 from scf_api.schemas.held_out import ScenarioFile
 from scf_contracts import Policy, SandboxNetwork
+from scf_contracts.env import getenv
 from scf_worker.run_workspace import _git_out, _sandbox_commands, detached_worktree, file_at
 
 __all__ = [
@@ -72,7 +72,7 @@ _OPERATOR_CHARS = set("();<>|&")
 
 def scenario_timeout() -> int:
     """``FORGE_HELD_OUT_TIMEOUT_SECONDS`` — the most one scenario's command may run."""
-    raw = os.environ.get("FORGE_HELD_OUT_TIMEOUT_SECONDS", "").strip()
+    raw = getenv("FORGE_HELD_OUT_TIMEOUT_SECONDS", "").strip()
     return int(raw) if raw else DEFAULT_SCENARIO_TIMEOUT_SECONDS
 
 

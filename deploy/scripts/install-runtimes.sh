@@ -17,6 +17,10 @@
 #   FORGE_SKIP_RESTART=1  skip `systemctl restart docker`
 #   FORGE_SKIP_VERIFY=1   skip the `docker info` verification
 set -euo pipefail
+# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# shellcheck source=scripts/lib/scf-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/scf-env.sh"
+scf_env_compat
 
 DAEMON_JSON="${FORGE_DAEMON_JSON:-/etc/docker/daemon.json}"
 GVISOR_RUNTIME_NAME="${FORGE_SANDBOX_GVISOR_RUNTIME:-runsc}"

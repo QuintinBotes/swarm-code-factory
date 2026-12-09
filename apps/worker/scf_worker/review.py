@@ -20,6 +20,7 @@ from scf_agent.providers import ModelClientConfig, ModelClientError, build_model
 from scf_agent.providers.family import UnknownModelFamily, provider_family, same_family
 from scf_agent.tools import ToolRegistry, agent_tool_belt
 from scf_contracts import AgentObjective, AgentRunResult, ModelClient, RunStatus
+from scf_contracts import env as scf_env
 from scf_contracts.orchestration_config import AgentRole
 from scf_contracts.review import ReviewVerdict
 from scf_db.role_config import SqlRoleConfigStore
@@ -80,6 +81,10 @@ class HomogeneousReviewerError(ReviewerRefused):
         super().__init__("reviewer_same_family", message)
 
 
+#: The worker's model settings, under both prefixes (``scf_contracts.env``).
+_MODEL_PREFIXES = tuple(sorted(scf_env.aliases(["FORGE_MODEL_"])))
+
+
 def reviewer_model(session: Session, *, workspace_id: uuid.UUID, project_id: uuid.UUID) -> str:
     """The reviewer's model id from the per-role configuration.
 
@@ -117,7 +122,7 @@ def ensure_heterogeneous(builder_model: str | None, reviewer: str) -> None:
 
 def reviewer_client(model: str) -> ModelClient:
     """A client for ``model`` on its own provider, with that provider's key."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("FORGE_MODEL_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(_MODEL_PREFIXES)}
     family = provider_family(model)
     config = ModelClientConfig.from_env(
         {**env, "FORGE_MODEL_PROVIDER": family.value, "FORGE_MODEL_NAME": model}

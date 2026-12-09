@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 import uuid
 from collections.abc import Callable
@@ -31,6 +30,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_agent.sandbox.settings import SandboxSettings
 from scf_contracts import RunStatus, WorkflowRun
+from scf_contracts.env import getenv
 from scf_db import create_session_factory
 from scf_db.line_claims import release_run, renew_claims
 from scf_db.models import AgentRun
@@ -220,7 +220,7 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
         cleanup_fn=make_cleanup_fn(factory),
         open_station_gate_fn=open_station_gate_service(factory),
         read_station_gate_fn=read_station_gate_service(factory),
-        allow_fakes=os.environ.get("FORGE_ALLOW_FAKE_ACTIVITIES") == "1",
+        allow_fakes=getenv("FORGE_ALLOW_FAKE_ACTIVITIES") == "1",
     )
 
 

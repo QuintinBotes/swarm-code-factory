@@ -18,11 +18,11 @@ from coverage — only the no-op path is exercised offline.
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from pathlib import Path
 from typing import Any
 
+from scf_contracts.env import getenv
 from scf_worker.celery_app import celery_app
 from scf_worker.self_eval_run import (
     ProductionEvalRunner,
@@ -44,8 +44,8 @@ def _resolve_private_suite(workspace_id: uuid.UUID) -> SelfEvalSuiteHandle | Non
     ``None`` (the offline default) whenever the provisioning env vars are unset;
     otherwise delegates to the DB-backed resolver.
     """
-    repo_root = os.environ.get("FORGE_SELF_EVAL_REPO_ROOT")
-    benchmark_root = os.environ.get("FORGE_BENCHMARK_DIR")
+    repo_root = getenv("FORGE_SELF_EVAL_REPO_ROOT")
+    benchmark_root = getenv("FORGE_BENCHMARK_DIR")
     if not repo_root or not benchmark_root:
         return None
     return _query_private_suite(workspace_id, repo_root, benchmark_root)  # pragma: no cover

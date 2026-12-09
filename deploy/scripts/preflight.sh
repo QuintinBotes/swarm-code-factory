@@ -11,6 +11,10 @@
 # check). SCF NEVER silently downgrades to a weaker runtime — a missing
 # capability fails here, before `up`.
 set -euo pipefail
+# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# shellcheck source=scripts/lib/scf-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/scf-env.sh"
+scf_env_compat
 
 MIN_ENGINE_MAJOR=26
 MIN_ENGINE_MINOR=1

@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
+
+from scf_contracts import env as scf_env
 
 __all__ = [
     "CATEGORIES",
@@ -96,7 +97,7 @@ class Bank:
 
 def subject_from_env(env: Mapping[str, str] | None = None) -> str:
     """``<owner>/<repo>`` from ``FORGE_CTXBENCH_SUBJECT``; refuses when unset or malformed."""
-    subject = (os.environ if env is None else env).get(SUBJECT_ENV, "").strip()
+    subject = scf_env.getenv(SUBJECT_ENV, "", env).strip()
     if not _SUBJECT_RE.fullmatch(subject):
         raise BankError(f"{SUBJECT_ENV} must be set to <owner>/<repo>")
     return subject

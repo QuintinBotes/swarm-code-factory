@@ -57,6 +57,7 @@ from scf_auth.errors import AuthenticationError as SdkAuthenticationError
 from scf_auth.rbac import has_at_least
 from scf_auth.tokens import decode_session_jwt, looks_like_jwt
 from scf_contracts import ModelClient
+from scf_contracts import env as scf_env
 from scf_contracts.audit import AuditSink
 from scf_contracts.enums import APIKeyKind, UserRole
 
@@ -440,7 +441,11 @@ class AuthService:
             # (dropping any env-provided key) so the vaulted secret always wins.
             key = self.vault.get_secret(workspace_id, secret_id)
             env = dict(os.environ)
-            for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FORGE_MODEL_API_KEY"):
+            for var in (
+                "ANTHROPIC_API_KEY",
+                "OPENAI_API_KEY",
+                *scf_env.aliases(["FORGE_MODEL_API_KEY"]),
+            ):
                 env.pop(var, None)
             env["FORGE_MODEL_API_KEY"] = key
             config = ModelClientConfig.from_env(env)

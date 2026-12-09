@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scf_contracts.dtos import KnowledgeScope
+from scf_contracts.env import getenv
 from scf_contracts.protocols import EmbeddingClient, RerankerClient
 from scf_eval.golden import GoldenCase, load_golden_set
 from scf_eval.metrics import recall_at_k
@@ -105,7 +106,7 @@ def resolve_embedder(spec: str | None = None) -> EmbeddingClient:
     * ``http`` — the BYOK OpenAI-compatible embedder (key from ``OPENAI_API_KEY``,
       model from ``EMBEDDING_MODEL``, base url from ``EMBEDDING_BASE_URL``).
     """
-    choice = (spec or os.environ.get("FORGE_EVAL_EMBEDDER", "local")).strip().lower()
+    choice = (spec or getenv("FORGE_EVAL_EMBEDDER", "local")).strip().lower()
     if choice == "local":
         # Import lazily so the base eval suite never requires torch.
         from scf_knowledge import SentenceTransformerEmbeddingClient
@@ -131,7 +132,7 @@ def resolve_reranker(spec: str | None = None) -> RerankerClient:
       ``COHERE_API_KEY``, base url from ``JINA_RERANKER_URL``). The key is read at
       call time and never logged or written to the report.
     """
-    choice = (spec or os.environ.get("FORGE_EVAL_RERANKER", "fixture")).strip().lower()
+    choice = (spec or getenv("FORGE_EVAL_RERANKER", "fixture")).strip().lower()
     if choice == "fixture":
         from scf_knowledge import FixtureRerankerClient
 
@@ -187,7 +188,7 @@ def build_eval_context(
     root = (
         Path(corpus_root)
         if corpus_root is not None
-        else Path(os.environ.get("FORGE_EVAL_CORPUS_ROOT", str(repo_root())))
+        else Path(getenv("FORGE_EVAL_CORPUS_ROOT", str(repo_root())))
     )
     corpus = build_repo_corpus(root)
     service, scope = build_real_indexed_service(corpus, embedder, reranker)
@@ -536,12 +537,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--recall-floor",
         type=float,
-        default=float(os.environ.get("FORGE_EVAL_RECALL_FLOOR", DEFAULT_RECALL_FLOOR)),
+        default=float(getenv("FORGE_EVAL_RECALL_FLOOR", str(DEFAULT_RECALL_FLOOR))),
     )
     parser.add_argument(
         "--ndcg-floor",
         type=float,
-        default=float(os.environ.get("FORGE_EVAL_NDCG_FLOOR", DEFAULT_NDCG_FLOOR)),
+        default=float(getenv("FORGE_EVAL_NDCG_FLOOR", str(DEFAULT_NDCG_FLOOR))),
     )
     parser.add_argument(
         "--write-report",
@@ -552,8 +553,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    embedder_name = (args.embedder or os.environ.get("FORGE_EVAL_EMBEDDER", "local")).lower()
-    reranker_name = (args.reranker or os.environ.get("FORGE_EVAL_RERANKER", "fixture")).lower()
+    embedder_name = (args.embedder or getenv("FORGE_EVAL_EMBEDDER", "local")).lower()
+    reranker_name = (args.reranker or getenv("FORGE_EVAL_RERANKER", "fixture")).lower()
     embedder = resolve_embedder(args.embedder)
     reranker = resolve_reranker(args.reranker)
 

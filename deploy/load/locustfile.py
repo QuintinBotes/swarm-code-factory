@@ -31,7 +31,16 @@ except ModuleNotFoundError:  # pragma: no cover - only importable where locust i
         return _decorator
 
 
-_API_KEY = os.environ.get("FORGE_LOAD_API_KEY", "")
+# The new name, then the deprecated one (#595). Spelled out: locust runs outside the
+# workspace, without scf_contracts.env.
+_API_KEY = next(
+    (
+        os.environ[name]
+        for name in (p + "LOAD_API_KEY" for p in ("SCF_", "FORGE_"))
+        if os.environ.get(name)
+    ),
+    "",
+)
 
 
 def _auth_headers() -> dict[str, str]:

@@ -7,10 +7,11 @@ variable is unset, as in a fork's CI.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
+
+from scf_contracts.env import getenv
 
 ROOT = Path(__file__).resolve().parents[4]
 CTXBENCH_PATHS = (
@@ -31,11 +32,9 @@ def _files() -> list[Path]:
     return [p for p in out if "__pycache__" not in p.parts]
 
 
-@pytest.mark.skipif(
-    not os.environ.get("FORGE_CTXBENCH_SUBJECT"), reason="FORGE_CTXBENCH_SUBJECT is unset"
-)
+@pytest.mark.skipif(not getenv("FORGE_CTXBENCH_SUBJECT"), reason="FORGE_CTXBENCH_SUBJECT is unset")
 def test_subject_owner_never_appears_in_ctxbench_files() -> None:
-    owner = os.environ["FORGE_CTXBENCH_SUBJECT"].split("/", 1)[0].strip().casefold()
+    owner = getenv("FORGE_CTXBENCH_SUBJECT", "").split("/", 1)[0].strip().casefold()
     assert owner
     files = _files()
     assert len(files) > 10

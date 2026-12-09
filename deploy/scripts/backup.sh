@@ -14,6 +14,10 @@
 #
 # Usage: deploy/scripts/backup.sh [output_dir]
 set -euo pipefail
+# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# shellcheck source=scripts/lib/scf-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/scf-env.sh"
+scf_env_compat
 
 COMPOSE_FILE="${COMPOSE_FILE:-deploy/docker-compose.yml}"
 OUT_ROOT="${1:-./backups}"

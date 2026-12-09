@@ -12,7 +12,6 @@ the offline scripted client and the hermetic suite never touches a real provider
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -24,6 +23,7 @@ from scf_agent.providers.local_cli.detect import (
     parse_cli_model,
     parse_preference,
 )
+from scf_contracts import env as scf_env
 
 __all__ = ["ModelClientConfig", "ProviderName"]
 
@@ -101,7 +101,7 @@ class ModelClientConfig:
         auto-detection (``FORGE_LOCAL_CLI_ENABLED``); when it is explicitly set to
         ``local_cli``, that opt-in is implied by naming the provider outright.
         """
-        source = os.environ if env is None else env
+        source = scf_env.environ(env)
         raw_provider = (source.get("FORGE_MODEL_PROVIDER") or "").strip().lower()
         if not raw_provider:
             return cls._from_local_cli(source, detect)

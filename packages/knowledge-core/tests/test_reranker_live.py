@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from scf_contracts.env import getenv
 from scf_knowledge.reranker import (
     GracefulReranker,
     RerankTelemetry,
@@ -64,7 +65,7 @@ def _reranker_url_reachable() -> bool:
 
 def _provider_from_env() -> str | None:
     """The provider to exercise, or ``None`` if no creds/endpoint are present."""
-    explicit = (os.getenv("FORGE_RERANK_PROVIDER") or "").strip().lower()
+    explicit = (getenv("FORGE_RERANK_PROVIDER") or "").strip().lower()
     if explicit in ("jina", "cohere", "selfhosted"):
         if explicit == "jina" and not os.getenv("JINA_API_KEY"):
             return None
@@ -98,7 +99,7 @@ def _live_reranker() -> tuple[GracefulReranker, str]:
             "no reranker creds/endpoint: set JINA_API_KEY or COHERE_API_KEY (or a "
             "reachable JINA_RERANKER_URL) — see docs/runbooks/live-reranker.md"
         )
-    budget_ms = int(os.getenv("FORGE_RERANK_TIMEOUT_MS", "5000"))
+    budget_ms = int(getenv("FORGE_RERANK_TIMEOUT_MS", "5000"))
     base_url = os.getenv("JINA_RERANKER_URL") if provider == "selfhosted" else None
     reranker = build_reranker(
         provider,
@@ -126,7 +127,7 @@ def test_live_reranker_reorders_within_budget() -> None:
     # AC11: the relevant doc (index 1) is promoted above the lexical decoy
     # (index 0) within the latency budget; latency is captured in telemetry.
     reranker, _ = _live_reranker()
-    budget_ms = int(os.getenv("FORGE_RERANK_TIMEOUT_MS", "5000"))
+    budget_ms = int(getenv("FORGE_RERANK_TIMEOUT_MS", "5000"))
 
     start = time.perf_counter()
     results = reranker.rerank(_QUERY, _DOCUMENTS, top_n=len(_DOCUMENTS))

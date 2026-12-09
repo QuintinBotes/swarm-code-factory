@@ -21,13 +21,15 @@ in-process store when no Redis is reachable, so the unit suite needs no broker.
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 import celery
+
+from scf_contracts import env as scf_env
+from scf_contracts.env import getenv
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -53,7 +55,7 @@ class TransientError(Exception):
 
 
 def _env_int(name: str, default: int) -> int:
-    raw = os.environ.get(name)
+    raw = scf_env.getenv(name)
     if raw is None or raw.strip() == "":
         return default
     try:
@@ -63,7 +65,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 def _env_bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
+    raw = scf_env.getenv(name)
     if raw is None or raw.strip() == "":
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
@@ -177,7 +179,7 @@ def set_dedup_backend(backend: DedupBackend | None) -> None:
 
 
 def _build_dedup_backend() -> DedupBackend:
-    backend = os.environ.get("FORGE_TASK_DEDUP_BACKEND", "").strip().lower()
+    backend = getenv("FORGE_TASK_DEDUP_BACKEND", "").strip().lower()
     if backend == "memory":
         return InMemoryDedupBackend()
     try:

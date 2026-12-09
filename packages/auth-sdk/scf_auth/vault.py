@@ -29,6 +29,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from scf_auth.errors import DecryptionError, KeyMaterialError, KeyRotationError
+from scf_contracts import env as scf_env
 from scf_contracts.auth import KeyProvider
 
 __all__ = [
@@ -117,7 +118,7 @@ class EnvKeyProvider(StaticKeyProvider):
     """
 
     def __init__(self, environ: dict[str, str] | None = None) -> None:
-        env = environ if environ is not None else dict(os.environ)
+        env = scf_env.environ(environ)
         raw = env.get(VAULT_KEYS_ENV, "").strip()
         if not raw:
             raise KeyMaterialError(

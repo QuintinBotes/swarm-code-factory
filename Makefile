@@ -44,6 +44,7 @@ dev-seed: ## Re-run the idempotent demo-workspace seed against the dev stack
 	scripts/dev.sh seed
 
 cli-bridge: ## Run the host-side local-CLI bridge (dev/self-host only; see docs/self-hosting/local-cli-provider.md)
+	. scripts/lib/scf-env.sh && scf_env_compat && \
 	FORGE_CLI_BRIDGE_TOKEN=$${FORGE_CLI_BRIDGE_TOKEN:?set FORGE_CLI_BRIDGE_TOKEN} \
 	uv run python -m scf_cli_bridge.main
 

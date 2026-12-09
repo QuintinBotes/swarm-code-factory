@@ -17,11 +17,12 @@ import pytest
 
 from scf_agent.sandbox.settings import SandboxSettings
 from scf_contracts import AgentObjective, SandboxKind
+from scf_contracts.env import getenv
 from scf_worker.run_workspace import prepared_workspace
 
 pytestmark = pytest.mark.docker
 
-_IMAGE = os.environ.get("FORGE_SANDBOX_IMAGE_PYTHON", "")
+_IMAGE = getenv("FORGE_SANDBOX_IMAGE_PYTHON", "")
 
 POLICY = """\
 repo_id: sample
@@ -35,7 +36,7 @@ commands:
 
 @pytest.fixture
 def docker_volume(tmp_path: Path):
-    if not (os.environ.get("FORGE_SANDBOX_DOCKER_TESTS") == "1" and _IMAGE):
+    if not (getenv("FORGE_SANDBOX_DOCKER_TESTS") == "1" and _IMAGE):
         pytest.skip("needs FORGE_SANDBOX_DOCKER_TESTS=1 and FORGE_SANDBOX_IMAGE_PYTHON")
     docker = pytest.importorskip("docker")
     try:

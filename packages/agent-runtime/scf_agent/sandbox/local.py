@@ -21,8 +21,13 @@ from collections.abc import Mapping
 from scf_agent.sandbox.base import ArtifactStore
 from scf_agent.sandbox.output import cap_output
 from scf_contracts import CommandOutput, SandboxKind, SandboxSpec
+from scf_contracts import env as scf_env
 
 _KILL_GRACE_SECONDS = 10
+
+
+#: The worker's source-control settings, under both prefixes (``scf_contracts.env``).
+_GITHUB_PREFIXES = tuple(sorted(scf_env.aliases(["FORGE_GITHUB_"])))
 
 
 def _command_env(env: Mapping[str, str] | None) -> dict[str, str]:
@@ -32,7 +37,7 @@ def _command_env(env: Mapping[str, str] | None) -> dict[str, str]:
     still reach the worker's other secrets.
     """
     source = os.environ if env is None else env
-    return {k: v for k, v in source.items() if not k.startswith("FORGE_GITHUB_")}
+    return {k: v for k, v in source.items() if not k.startswith(_GITHUB_PREFIXES)}
 
 
 class LocalSandboxSession:

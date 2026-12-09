@@ -19,18 +19,19 @@ the HARD-07 verification run set the env var explicitly:
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from scf_contracts.env import getenv
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COMPOSE = REPO_ROOT / "deploy" / "docker-compose.yml"
 SBOM_DIR = REPO_ROOT / "deploy" / "sbom"
-FORGE_VERSION = os.environ.get("FORGE_VERSION", "0.1.0")
-IMAGE_REGISTRY = os.environ.get("FORGE_IMAGE_REGISTRY", "ghcr.io/quintinbotes/swarm-code-factory")
+FORGE_VERSION = getenv("FORGE_VERSION", "0.1.0")
+IMAGE_REGISTRY = getenv("FORGE_IMAGE_REGISTRY", "ghcr.io/quintinbotes/swarm-code-factory")
 PROJECT = "forge-prod-smoke"
 BUILT_SERVICES = ("api", "worker", "mcp-gateway", "web")
 
@@ -41,7 +42,7 @@ pytestmark = [
         reason="requires a Docker daemon + build network — not available in this environment",
     ),
     pytest.mark.skipif(
-        os.environ.get("FORGE_BUILD_INTEGRATION_TESTS") != "1",
+        getenv("FORGE_BUILD_INTEGRATION_TESTS") != "1",
         reason="opt-in via FORGE_BUILD_INTEGRATION_TESTS=1 (compose build + full-stack smoke)",
     ),
 ]

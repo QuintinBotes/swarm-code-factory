@@ -14,6 +14,7 @@ import pytest
 
 from scf_agent.testing import ScriptedModelClient
 from scf_contracts.enums import RunStatus
+from scf_contracts.env import getenv
 from scf_worker.agent_runner import build_agent_runner, run_agent_task
 
 pytestmark = [pytest.mark.integration, pytest.mark.live_model]
@@ -22,13 +23,13 @@ _SDK_FOR = {"anthropic": "anthropic", "openai": "openai"}
 
 
 def _skip_unless_configured() -> None:
-    provider = (os.environ.get("FORGE_MODEL_PROVIDER") or "").strip().lower()
+    provider = (getenv("FORGE_MODEL_PROVIDER") or "").strip().lower()
     if provider not in _SDK_FOR:
         pytest.skip(
             "FORGE_MODEL_PROVIDER not set (anthropic|openai); see docs/runbooks/live-model.md"
         )
     key = os.environ.get("ANTHROPIC_API_KEY" if provider == "anthropic" else "OPENAI_API_KEY")
-    if not (key or os.environ.get("FORGE_MODEL_API_KEY")):
+    if not (key or getenv("FORGE_MODEL_API_KEY")):
         pytest.skip(f"BYOK key absent for provider={provider!r}; see docs/runbooks/live-model.md")
     if importlib.util.find_spec(_SDK_FOR[provider]) is None:
         pytest.skip("providers extra not installed (uv sync --extra providers)")

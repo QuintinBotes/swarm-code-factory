@@ -7,13 +7,13 @@ schema is visible to autogenerate), and renders pgvector types correctly.
 
 from __future__ import annotations
 
-import os
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
+from scf_contracts.env import getenv
 from scf_db.base import Base
 
 config = context.config
@@ -31,7 +31,7 @@ target_metadata = Base.metadata
 
 
 def _resolve_url() -> str:
-    env_url = os.environ.get("FORGE_DATABASE_URL")
+    env_url = getenv("FORGE_DATABASE_URL")
     if env_url:
         return env_url
     configured = config.get_main_option("sqlalchemy.url")

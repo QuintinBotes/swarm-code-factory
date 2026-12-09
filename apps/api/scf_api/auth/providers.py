@@ -23,6 +23,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from scf_contracts.env import lookup
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from scf_api.settings import Settings
 
@@ -45,7 +47,8 @@ class EnvSecretProvider:
     ``FOO`` resolves from ``os.environ["FOO"]``; if that is absent but
     ``os.environ["FOO_FILE"]`` names a readable file, its (stripped) contents are
     returned. This makes *any* ``FORGE_*`` var supplyable as a mounted secret
-    (the Docker ``_FILE`` convention) without a bespoke setting.
+    (the Docker ``_FILE`` convention) without a bespoke setting. ``SCF_X`` is read
+    first, then the deprecated ``FORGE_X`` (:mod:`scf_contracts.env`).
     """
 
     name = "env"
@@ -60,10 +63,10 @@ class EnvSecretProvider:
 
     def get(self, key: str) -> str | None:
         source = self._source()
-        value = source.get(key)
+        value = lookup(source.get, key)
         if value is not None:
             return value
-        file_path = source.get(f"{key}_FILE")
+        file_path = lookup(source.get, f"{key}_FILE")
         if file_path:
             try:
                 return Path(file_path).read_text(encoding="utf-8").strip()
@@ -85,6 +88,9 @@ class FileSecretProvider:
         self._root = Path(root)
 
     def get(self, key: str) -> str | None:
+        return lookup(self._read, key)
+
+    def _read(self, key: str) -> str | None:
         path = self._root / key
         try:
             return path.read_text(encoding="utf-8").strip()
@@ -130,7 +136,7 @@ class VaultSecretProvider:
         return self._cache
 
     def get(self, key: str) -> str | None:
-        value = self._data().get(key)
+        value = lookup(self._data().get, key)
         return None if value is None else str(value)
 
 

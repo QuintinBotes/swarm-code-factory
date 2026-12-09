@@ -652,8 +652,10 @@ def check_secret_key_required_prod() -> None:
     from unittest import mock
 
     from scf_api.auth.service import _resolve_master_key
+    from scf_contracts.env import aliases
 
-    env = {k: v for k, v in os.environ.items() if k != "FORGE_SECRET_KEY"}
+    unset = aliases(["FORGE_SECRET_KEY", "FORGE_ENVIRONMENT"])
+    env = {k: v for k, v in os.environ.items() if k not in unset}
     env["FORGE_ENVIRONMENT"] = "production"
     with (
         mock.patch.dict(os.environ, env, clear=True),
