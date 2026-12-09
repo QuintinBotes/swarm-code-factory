@@ -242,8 +242,6 @@ def _assert_source_in_workspace(
 def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> str:
     """``root`` resolved inside the workspace's sync directory (403 otherwise).
 
-    A root that is missing or not a directory is refused with 422.
-
     The directory is ``<FORGE_KNOWLEDGE_SYNC_ROOT>/<workspace_id>``; a relative
     ``root`` is taken from it. Links are resolved before the containment check,
     so neither ``..`` nor a link can reach a path outside it.
@@ -264,12 +262,6 @@ def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> s
         raise outside
     if path != base and path[len(base)] != os.sep:  # a sibling such as <base>0
         raise outside
-    # A missing root would sync as an empty tree and prune the whole index (#563).
-    if not os.path.isdir(path):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="root is missing or not a directory",
-        )
     return path
 
 
@@ -402,6 +394,9 @@ def sync(
             if request.root
             else None
         )
+        # A missing root would sync as an empty tree and prune the whole index (#563).
+        if root is not None and not os.path.isdir(root):
+            raise ValueError("root is missing or not a directory")
         commit_limit(source.config)  # a bad config is refused now, not in the worker
         check_ref(request.base_ref)
         check_ref(request.head_ref)
