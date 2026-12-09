@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from scf_agent.replay import RunCassette
+from scf_agent.runtime import DEFAULT_MAX_ITERATIONS
 from scf_contracts import AgentObjective
 from scf_contracts.env import getenv
 
@@ -134,7 +135,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="database URL to load the recording from (else FORGE_DATABASE_URL)",
     )
     parser.add_argument("--workspace", help="workspace UUID to scope the lookup")
-    parser.add_argument("--max-iterations", dest="max_iterations", type=int, default=12)
+    parser.add_argument(
+        "--max-iterations", dest="max_iterations", type=int, default=DEFAULT_MAX_ITERATIONS
+    )
     return parser
 
 
