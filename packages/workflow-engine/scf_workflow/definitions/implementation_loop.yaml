@@ -1,5 +1,5 @@
 workflow: implementation_loop
-version: "1"
+version: "2"
 dsl_version: "2"
 initial: prepare
 terminals: {done_proposed: succeeded, ready_for_review: succeeded}
@@ -34,10 +34,12 @@ stations:
     role: implementer
     skill_profile: implementer
     context_template: implementation
-    objective: "Make the failing tests pass. Last failure: {{outputs.local_checks.failure_summary}} {{outputs.await_ci.failure_summary}}"
+    objective: "Make the failing tests pass. Last failure: {{outputs.local_checks.failure_summary}} {{outputs.update.failure_summary}} {{outputs.await_ci.failure_summary}} Paths held by run: {{outputs.claim.claimed_by}}"
     max_visits: 6
     budget: {max_tokens: 600000}
   local_checks:  {kind: service, service: forge.run_checks, max_visits: 20}
+  claim:         {kind: service, service: forge.claim_paths, max_visits: 20}
+  update:        {kind: service, service: forge.update_branch, timeout_seconds: 3600, max_visits: 20}
   push:          {kind: service, service: forge.push_branch, inputs: {pr: outputs.open_draft_pr.pr_ref}, retry: {max_attempts: 3}, max_visits: 20}
   await_ci:      {kind: service, service: forge.await_ci, inputs: {pr: outputs.open_draft_pr.pr_ref}, timeout_seconds: 3600, max_visits: 20}
   mark_ready:    {kind: service, service: forge.mark_pr_ready, inputs: {pr: outputs.open_draft_pr.pr_ref}}
@@ -51,7 +53,12 @@ transitions:
   - {from: confirm_red,   to: define_done,      when: not_red}
   - {from: open_draft_pr, to: implement,        when: succeeded}
   - {from: implement,     to: local_checks,     when: succeeded}
-  - {from: local_checks,  to: push,             when: succeeded}
+  - {from: local_checks,  to: claim,            when: succeeded}
+  - {from: claim,         to: update,           when: succeeded}
+  - {from: claim,         to: implement,        when: claim_conflict}
+  - {from: update,        to: push,             when: succeeded}
+  - {from: update,        to: implement,        when: conflict}
+  - {from: update,        to: implement,        when: checks_failed}
   - {from: local_checks,  to: implement,        when: checks_failed}
   - {from: push,          to: await_ci,         when: succeeded}
   - {from: await_ci,      to: mark_ready,       when: succeeded}

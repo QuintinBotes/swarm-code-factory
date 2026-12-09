@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -31,7 +32,7 @@ from scf_api.services import workflow_engine
 from scf_contracts import UserRole
 from scf_contracts.lines import validate_line
 from scf_db.base import Base
-from scf_db.models import Project, RepositoryConnection, Task, Workspace
+from scf_db.models import LinePathClaim, Project, RepositoryConnection, Task, Workspace
 from scf_db.models.runs import WorkflowRun as DbWorkflowRun
 from scf_db.models.workflow_editor import (
     RevisionValidationStatus,
@@ -398,12 +399,56 @@ def test_the_bundled_implementation_loop_starts_by_name(
     assert (run["workflow_name"], run["current_state"]) == ("implementation_loop", "prepare")
     (params,) = line_client.started
     assert isinstance(params, StationParams)
-    # The revision is the bundled one the editor shows read-only; no definition row exists.
-    revision = bundled_revision_id("implementation_loop")
+    # The revision is the bundled one, per shipped version (#183); no definition row exists.
+    revision = bundled_revision_id("implementation_loop", "2")
+    assert revision != bundled_revision_id("implementation_loop", "1")
     assert (params.definition_revision_id, params.dsl_yaml) == (revision, text)
     assert _revision_column(workflow_db, run["id"]) == revision
     with workflow_db.factory() as session:
         assert session.scalar(select(func.count()).select_from(DbDefinition)) == 0
+
+
+def test_active_claims_are_listed_to_readers_for_a_repository(client, workflow_db) -> None:
+    """#183: the line runs' live file claims, per repository; lapsed and foreign ones never."""
+    now = datetime.now(UTC)
+    runs = {}
+    for ws in (TEST_WORKSPACE_ID, uuid.uuid4()):
+        task_id = workflow_db.seed_task(ws)
+        with workflow_db.factory() as session:
+            run = DbWorkflowRun(workspace_id=ws, task_id=task_id, engine_backend="temporal")
+            session.add(run)
+            session.flush()
+            runs[ws] = run.id
+            for repo, path, lease in [
+                ("acme/app", "src/app.py", now + timedelta(hours=1)),
+                ("acme/app", "old.py", now - timedelta(seconds=1)),  # its lease ended
+                ("acme/other", "src/app.py", now + timedelta(hours=1)),
+            ]:
+                session.add(
+                    LinePathClaim(
+                        workspace_id=ws,
+                        workflow_run_id=run.id,
+                        repo=repo,
+                        path=path,
+                        lease_expires_at=lease,
+                    )
+                )
+            session.commit()
+
+    resp = client.get("/workflow/claims", params={"repo": "acme/app"})
+
+    assert resp.status_code == 200, resp.text
+    [claim] = resp.json()
+    assert (claim["workflow_run_id"], claim["repo"], claim["path"]) == (
+        str(runs[TEST_WORKSPACE_ID]),
+        "acme/app",
+        "src/app.py",
+    )
+    every = client.get("/workflow/claims").json()
+    assert {(c["repo"], c["path"]) for c in every} == {
+        ("acme/app", "src/app.py"),
+        ("acme/other", "src/app.py"),
+    }
 
 
 @pytest.mark.parametrize("active", [None, False], ids=["never_connected", "deactivated"])

@@ -8,6 +8,7 @@ Serves the FSM workflow surface over HTTP:
 * ``GET  /workflow/runs/{run_id}/red-team``  — Red-Team Gate verdict + evidence.
 * ``POST /workflow/runs/{run_id}/red-team``  — trigger a Red-Team scan for a run.
 * ``GET  /workflow/runs/{run_id}/stations``  — a line run's station visits.
+* ``GET  /workflow/claims[?repo=owner/name]`` — the active file claims of line runs.
 
 Handlers delegate to a process-wide :class:`~scf_workflow.WorkflowEngineImpl`
 backed by an in-memory run store (the SQLAlchemy-backed store is swapped in
@@ -39,7 +40,7 @@ import re
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import anyio.from_thread
@@ -71,6 +72,7 @@ from scf_approval import ApprovalService
 from scf_approval.models import GateStatus, GateType
 from scf_contracts import LineDefinition, WorkflowDefinition, WorkflowRun, WorkflowState
 from scf_contracts.lines import PLACEHOLDER_RE, AgentStation, validate_line
+from scf_db.line_claims import active_claims
 from scf_db.models import Task, WorkflowStationVisit
 from scf_db.redteam import RedTeamRepository
 from scf_workflow import (
@@ -232,6 +234,18 @@ class StationVisitOut(BaseModel):
     priced: bool
     started_at: datetime
     finished_at: datetime | None
+
+
+class PathClaimOut(BaseModel):
+    """A path a line run changed and holds until its lease ends (#183)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    workflow_run_id: uuid.UUID
+    repo: str
+    path: str
+    lease_expires_at: datetime
 
 
 # --------------------------------------------------------------------------- #
@@ -520,7 +534,8 @@ def _start_line(
     if revision_id is None:
         # shortcut: no definition row to lock, so racing starts of a bundled line can
         # pass max_active_runs together; lock a row of its own if that matters first.
-        revision_id, dsl_yaml = bundled_revision_id(line.name), bundled_line_text(line.name)
+        revision_id = bundled_revision_id(line.name, line.version)
+        dsl_yaml = bundled_line_text(line.name)
     else:
         dsl_yaml = revision_text(session, revision_id)
     assert dsl_yaml is not None  # admission resolved this bundled name
@@ -763,6 +778,15 @@ def list_run_stations(
         .order_by(WorkflowStationVisit.started_at, WorkflowStationVisit.visit)
     )
     return [StationVisitOut.model_validate(row) for row in session.scalars(stmt)]
+
+
+@router.get("/claims", response_model=list[PathClaimOut])
+def list_claims(
+    session: SessionDep, principal: ReaderDep, repo: str | None = None
+) -> list[PathClaimOut]:
+    """The active file claims of the workspace's line runs (#183), in ``repo`` if given."""
+    rows = active_claims(session, principal.workspace_id, repo, datetime.now(UTC))
+    return [PathClaimOut.model_validate(row) for row in rows]
 
 
 @router.get("/runs/{run_id}/red-team", response_model=RedTeamGateOut)

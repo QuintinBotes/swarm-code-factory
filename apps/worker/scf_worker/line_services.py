@@ -17,6 +17,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,8 @@ from temporalio.exceptions import ApplicationError
 from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective
-from scf_contracts.lines import OpenPrParams
+from scf_contracts.lines import SERVICE_CATALOG, OpenPrParams
+from scf_db.line_claims import claim_paths, release_slot, take_slot
 from scf_db.models import Task
 from scf_db.models.pm import PMTaskLink
 from scf_integrations.code_hosts.github import _CI_PASSING
@@ -66,6 +68,11 @@ BRANCH_PREFIX = "forge"
 TEST_COMMANDS = ("test", "tests")
 #: A ``failure_summary`` keeps its last bytes; a visit's outputs are capped at 16 KiB.
 SUMMARY_MAX_BYTES = 8 * 1024
+#: How long ``forge.update_branch`` waits for its slot: its catalog timeout.
+UPDATE_WAIT_SECONDS = SERVICE_CATALOG["forge.update_branch"].max_timeout_seconds
+MERGE_TIMEOUT_SECONDS = 300
+#: Who a merge of the base branch into a run branch is committed as.
+MERGE_IDENTITY = ("-c", "user.name=SCF line", "-c", "user.email=line@scf.invalid")
 #: The CI wait reads the pull request and its head commit's check runs, nothing else.
 CI_PERMISSIONS = {"checks": "read", "pull_requests": "read"}
 
@@ -111,6 +118,17 @@ def _ci_failure(run: dict[str, Any]) -> str:
     return f"{run.get('name')}: {run.get('conclusion')}" + (f"\n{summary}" if summary else "")
 
 
+def changed_paths(name_status: str) -> set[str]:
+    """The paths in ``git diff --name-status -z`` output; a rename counts both of its paths."""
+    fields, paths, i = name_status.split("\0"), set(), 0
+    while i < len(fields) and fields[i]:
+        status, n = fields[i], 2 if fields[i][0] in "RC" else 1
+        named = fields[i + 1 : i + 1 + n]
+        paths.update(named if status[0] == "R" else named[-1:])  # a copy's source is unchanged
+        i += 1 + n
+    return paths
+
+
 def run_worktree(mirror: Path, branch: str) -> Path | None:
     """The worktree of ``mirror`` checked out on ``branch``, if there is one."""
     for entry in _git_out(mirror, "worktree", "list", "--porcelain").split("\n\n"):
@@ -128,13 +146,15 @@ def line_services(
     push: Pusher = git_push,
     connections: PMConnectionService | None = None,
     ci: CiPolling | None = None,
+    slot: CiPolling | None = None,
 ) -> dict[str, ServiceFn]:
     """One body per phase-1 catalog service (spec K §4.1), by catalog name.
 
     ``credentials``, ``transport`` and ``connections`` stand in for the workspace's
-    GitHub App credentials, GitHub's HTTP layer and its tracker connections.
+    GitHub App credentials, GitHub's HTTP layer and its tracker connections; ``slot``
+    is how ``forge.update_branch`` polls for its repository's integration slot.
     """
-    polling = ci or CiPolling()
+    polling, slots = ci or CiPolling(), slot or CiPolling(poll_seconds=10.0)
 
     def run_of(inp: ServiceStationInput) -> _Run:
         with factory() as session:
@@ -272,9 +292,8 @@ def line_services(
         [on_head] = checks(inp, run, head, tests)
         return ServiceStationResult("not_red" if on_head.passed else "succeeded")
 
-    def local_checks(inp: ServiceStationInput) -> ServiceStationResult:
-        """The policy's declared commands on a clean checkout of the run branch (#172)."""
-        run = run_of(inp)
+    def policy_checks(inp: ServiceStationInput, run: _Run) -> ServiceStationResult:
+        """The default branch's declared commands on a clean checkout of the run head."""
         try:
             policy = default_branch_policy(run.mirror)
         except (ValueError, yaml.YAMLError) as exc:
@@ -290,6 +309,10 @@ def line_services(
             for r in failing
         )
         return ServiceStationResult("checks_failed", outputs=_summary(text))
+
+    def local_checks(inp: ServiceStationInput) -> ServiceStationResult:
+        """The policy's declared commands on a clean checkout of the run branch (#172)."""
+        return policy_checks(inp, run_of(inp))
 
     def open_pr(inp: ServiceStationInput) -> ServiceStationResult:
         """The run branch's pull request, a draft by default, opened once (#170)."""
@@ -368,6 +391,82 @@ def line_services(
             client.mark_pr_ready(run.repo, number)
         return ServiceStationResult()
 
+    def claim(inp: ServiceStationInput) -> ServiceStationResult:
+        """Claim the paths the run branch changed since its base (#183), or name who holds one.
+
+        The paths come from git in the mirror, never from an agent's output (ADR-0014).
+        """
+        run = run_of(inp)
+        diff = _git_out(
+            run.mirror, "diff", "--name-status", "-z", "-M", f"{run.base}...{run.branch}"
+        )
+        with factory() as session:
+            other = claim_paths(
+                session,
+                workspace_id=inp.workspace_id,
+                repo=run.repo,
+                run_id=inp.workflow_run_id,
+                paths=changed_paths(diff),
+                now=datetime.now(UTC),
+            )
+            session.commit()
+        if other is not None:
+            return ServiceStationResult("claim_conflict", outputs={"claimed_by": str(other)})
+        return ServiceStationResult()
+
+    def update_branch(inp: ServiceStationInput) -> ServiceStationResult:
+        """In the repository's integration slot: merge the base head into the run branch.
+
+        Waits its turn, heartbeating, and gives up with ``timed_out``. A conflict is
+        aborted, leaving the branch as it was. The result is checked as local checks
+        are. Only the run's local branch changes; delivery stays with push_branch.
+        """
+        run = run_of(inp)
+        worktree = run_worktree(run.mirror, run.branch)
+        if worktree is None:
+            return _failed("no_worktree", f"no worktree on {run.branch}")
+        ws, run_id, started = inp.workspace_id, inp.workflow_run_id, slots.clock()
+        while True:
+            with factory() as session:
+                held = take_slot(
+                    session, workspace_id=ws, repo=run.repo, run_id=run_id, now=datetime.now(UTC)
+                )
+                session.commit()
+            if held:
+                break
+            slots.heartbeat({"phase": "integration_slot"})
+            if slots.cancelled() or slots.clock() - started >= UPDATE_WAIT_SECONDS:
+                return ServiceStationResult("timed_out", error_code="integration_slot_busy")
+            slots.sleep(slots.poll_seconds)
+        try:
+            creds = creds_of(inp, run.repo)
+            if creds is not None:  # the base head as it is now
+                ensure_mirror(
+                    run.repo,
+                    root=workspace_mirrors(ws),
+                    remote_url=f"{creds.git_base_url}/{run.repo}.git",
+                    token=token(inp, creds, run, MIRROR_TOKEN_PERMISSIONS),
+                )
+            tree = ["git", "-C", str(worktree)]
+            merge = subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
+                [*tree, *MERGE_IDENTITY, "merge", "--no-edit", f"refs/heads/{run.base}"],
+                capture_output=True,
+                text=True,
+                timeout=MERGE_TIMEOUT_SECONDS,
+            )
+            if merge.returncode:
+                subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
+                    [*tree, "merge", "--abort"], capture_output=True, check=False
+                )
+                return ServiceStationResult(
+                    "conflict", outputs=_summary(merge.stdout + merge.stderr)
+                )
+            return policy_checks(inp, run)
+        finally:
+            with factory() as session:
+                release_slot(session, workspace_id=ws, repo=run.repo, run_id=run_id)
+                session.commit()
+
     def tracker_comment(inp: ServiceStationInput) -> ServiceStationResult:
         """One comment on the run's task's tracker item; its status is never changed."""
         ticket = str(inp.inputs.get("ticket", ""))
@@ -410,7 +509,9 @@ def line_services(
         "forge.await_ci": await_ci,
         "forge.mark_pr_ready": mark_pr_ready,
         "forge.tracker_comment": tracker_comment,
+        "forge.claim_paths": claim,
+        "forge.update_branch": update_branch,
     }
 
 
-__all__ = ["BRANCH_PREFIX", "CiPolling", "line_services", "run_worktree"]
+__all__ = ["BRANCH_PREFIX", "CiPolling", "changed_paths", "line_services", "run_worktree"]
