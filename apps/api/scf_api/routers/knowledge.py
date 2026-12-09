@@ -70,6 +70,7 @@ from scf_contracts import (
 )
 from scf_contracts import ChunkType as ContractChunkType
 from scf_contracts.enums import SyncMode
+from scf_contracts.env import getenv
 from scf_contracts.protocols import EmbeddingClient
 from scf_db.models import (
     ChunkType,
@@ -165,7 +166,7 @@ def get_configured_embedder() -> EmbeddingClient | None:
     settings = get_settings()
     return build_embedding_client_from_settings(
         settings,
-        api_key=os.environ.get("FORGE_EMBEDDING_API_KEY"),
+        api_key=getenv("FORGE_EMBEDDING_API_KEY"),
         url_validator=partial(
             assert_safe_url,
             allow_private=settings.ssrf_allow_private,

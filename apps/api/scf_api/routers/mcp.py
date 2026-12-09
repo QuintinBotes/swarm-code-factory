@@ -47,6 +47,7 @@ from scf_contracts import (
     PolicyViolationError,
 )
 from scf_contracts.enums import MCPIndexStrategy
+from scf_contracts.env import getenv
 from scf_mcp import (
     AuditSink,
     MCPConnectionManager,
@@ -129,7 +130,7 @@ def _mcp_audit_sink() -> AuditSink | None:
     :class:`~scf_api.observability.AuditLog` (redacted, hash-chained). When the
     backend is ``memory`` (default) the manager keeps only its in-memory trail.
     """
-    if os.environ.get("FORGE_MCP_AUDIT_BACKEND", "memory").strip().lower() != "db":
+    if getenv("FORGE_MCP_AUDIT_BACKEND", "memory").strip().lower() != "db":
         return None
     from scf_api.observability import MCPAuditSink
     from scf_api.observability.audit_db import default_audit_log

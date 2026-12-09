@@ -10,6 +10,10 @@
 # Idempotent: re-running deliberately rolls digests forward to whatever the
 # tags currently resolve to (a conscious supply-chain decision, never implicit).
 set -euo pipefail
+# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# shellcheck source=scripts/lib/scf-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/scf-env.sh"
+scf_env_compat
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE_FILES=(

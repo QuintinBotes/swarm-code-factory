@@ -19,7 +19,6 @@ without Celery or a live database:
 from __future__ import annotations
 
 import logging
-import os
 import re
 import subprocess  # nosec B404  # only to read a failed git call's stderr; nothing is run here
 import uuid
@@ -33,6 +32,7 @@ from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import IndexResult
+from scf_contracts import env as scf_env
 from scf_contracts.enums import SyncMode
 from scf_db.models import KnowledgeSource, KnowledgeSyncRun
 from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
@@ -413,7 +413,7 @@ def sweep_abandoned_sync_runs(
     Every progress report moves a run's ``updated_at``, so its age is the signal.
     """
     now = now or datetime.now(UTC)
-    stale_before = now - timedelta(seconds=float(os.environ.get(SYNC_RUN_STALE_ENV, "3600")))
+    stale_before = now - timedelta(seconds=float(scf_env.getenv(SYNC_RUN_STALE_ENV, "3600")))
     with (session_factory or create_session_factory())() as session:
         result = session.execute(
             update(KnowledgeSyncRun)

@@ -15,7 +15,6 @@ Anything else, including an error, leaves the criterion unproven with its reason
 from __future__ import annotations
 
 import functools
-import os
 import shlex
 import subprocess  # nosec B404  # runs the declared test command as an argv list, never a shell
 import time
@@ -27,6 +26,7 @@ from typing import Any
 
 from scf_agent.sandbox import SandboxError
 from scf_contracts import Policy, SandboxNetwork
+from scf_contracts.env import getenv
 from scf_worker.held_out_check import _overlay
 from scf_worker.run_workspace import _git_out, _sandbox_commands, detached_worktree, file_at
 
@@ -76,7 +76,7 @@ _CANNOT_START = frozenset({126, 127})
 
 def proof_budget() -> int:
     """``FORGE_CRITERION_PROOF_BUDGET_SECONDS`` — the most the whole proof may run."""
-    raw = os.environ.get("FORGE_CRITERION_PROOF_BUDGET_SECONDS", "").strip()
+    raw = getenv("FORGE_CRITERION_PROOF_BUDGET_SECONDS", "").strip()
     return int(raw) if raw else DEFAULT_BUDGET_SECONDS
 
 

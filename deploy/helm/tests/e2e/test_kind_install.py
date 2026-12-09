@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -39,6 +38,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+from scf_contracts.env import getenv
 
 pytestmark = pytest.mark.kind
 
@@ -125,7 +126,7 @@ def _load_image(cluster_name: str, image: str, tmp: Path) -> None:
 @pytest.fixture(scope="module")
 def cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """Provide a ready kind context: cluster + loaded images + external datastores."""
-    reuse = os.environ.get("FORGE_KIND_CLUSTER")
+    reuse = getenv("FORGE_KIND_CLUSTER")
     name = reuse or f"forge-e2e-{uuid.uuid4().hex[:8]}"
     ctx = f"kind-{name}"
     created = False

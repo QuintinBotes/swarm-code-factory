@@ -53,6 +53,7 @@ from scf_contracts.audit import (
     compute_entry_hash,
     compute_payload_hash,
 )
+from scf_contracts.env import getenv
 from scf_obs.attest.signing import DsseVerifier, pae
 
 if TYPE_CHECKING:
@@ -183,11 +184,10 @@ def _uuid_or_none(value: Any) -> uuid.UUID | None:
 
 
 def _session_factory(database_url: str | None) -> sessionmaker[Session] | None:
-    import os
 
     from scf_db.session import create_db_engine, create_session_factory
 
-    url = database_url or os.environ.get("FORGE_DATABASE_URL")
+    url = database_url or getenv("FORGE_DATABASE_URL")
     if not url:
         print(
             "no database configured: pass --database-url or set FORGE_DATABASE_URL",

@@ -32,6 +32,8 @@ from typing import Any, TextIO
 
 import httpx
 
+from scf_contracts.env import getenv
+
 #: Bumped only on a breaking change to the envelope.
 SCHEMA = "forge.cli/v1"
 DEFAULT_TOKEN_ENV = "FORGE_TOKEN"
@@ -75,10 +77,10 @@ def fetch(
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """Call the server and wrap its answer in the provenance envelope."""
-    base = (args.url or env.get("FORGE_URL") or "").rstrip("/")
+    base = (args.url or getenv("FORGE_URL", environ=env) or "").rstrip("/")
     if not base:
         raise RemoteError("no server: set FORGE_URL or pass --url", EXIT_CONFIG)
-    token = env.get(args.token_env, "")
+    token = getenv(args.token_env, "", env)
     if not token:
         raise RemoteError(f"no token: set the {args.token_env} environment variable", EXIT_CONFIG)
     path, params = _endpoint(args)
@@ -259,7 +261,7 @@ def login(
             raise RemoteError(
                 f"--token-env must be a shell variable name, not {args.token_env!r}", EXIT_CONFIG
             )
-        base = (args.url or env.get("FORGE_URL") or "").rstrip("/")
+        base = (args.url or getenv("FORGE_URL", environ=env) or "").rstrip("/")
         if not base:
             raise RemoteError("no server: set FORGE_URL or pass --url", EXIT_CONFIG)
         with httpx.Client(base_url=base, transport=transport, timeout=args.timeout) as client:

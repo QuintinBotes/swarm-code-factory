@@ -29,7 +29,6 @@ has no lifetime.
 from __future__ import annotations
 
 import math
-import os
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated
@@ -51,6 +50,7 @@ from scf_api.db import get_db
 from scf_api.deps import SESSION_COOKIE, Principal
 from scf_api.realtime.manager import ConnectionManager, get_connection_manager
 from scf_api.realtime.spec_room import SpecRoomRegistry, get_spec_room_registry
+from scf_contracts.env import getenv
 from scf_spec import SpecNotFoundError
 
 router = APIRouter(tags=["realtime"])
@@ -71,8 +71,8 @@ def get_api_key_socket_lifetime() -> float:
     unparseable or non-positive value keeps it); tests override this dependency.
     """
     try:
-        seconds = float(os.environ["FORGE_WS_API_KEY_LIFETIME_SECONDS"])
-    except (KeyError, ValueError):
+        seconds = float(getenv("FORGE_WS_API_KEY_LIFETIME_SECONDS", ""))
+    except ValueError:
         return DEFAULT_API_KEY_SOCKET_SECONDS
     return seconds if seconds > 0 else DEFAULT_API_KEY_SOCKET_SECONDS
 

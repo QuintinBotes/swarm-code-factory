@@ -30,6 +30,7 @@ from dataclasses import dataclass
 import pytest
 
 from scf_contracts import PullRequestRequest
+from scf_contracts.env import getenv
 from scf_integrations import GitHubClient, load_private_key
 
 pytestmark = [pytest.mark.integration, pytest.mark.live_github]
@@ -45,11 +46,11 @@ class _LiveCreds:
 
 
 def _resolve_creds() -> _LiveCreds:
-    app_id = os.environ.get("FORGE_GITHUB_APP_ID")
-    installation_id = os.environ.get("FORGE_GITHUB_INSTALLATION_ID")
-    key_path = os.environ.get("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", "deploy/secrets/github-app.pem")
-    test_repo = os.environ.get("FORGE_GITHUB_TEST_REPO")
-    api_url = os.environ.get("FORGE_GITHUB_API_URL", "https://api.github.com")
+    app_id = getenv("FORGE_GITHUB_APP_ID")
+    installation_id = getenv("FORGE_GITHUB_INSTALLATION_ID")
+    key_path = getenv("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", "deploy/secrets/github-app.pem")
+    test_repo = getenv("FORGE_GITHUB_TEST_REPO")
+    api_url = getenv("FORGE_GITHUB_API_URL", "https://api.github.com")
 
     missing = [
         name

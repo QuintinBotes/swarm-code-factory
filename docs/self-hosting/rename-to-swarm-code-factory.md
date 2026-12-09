@@ -206,3 +206,25 @@ informational `helm.sh/chart` label. If you override `nameOverride` yourself, ke
 11. **Diagrams and prose.** Framed ASCII diagrams were renamed and re-padded by the script;
     check that they still read well. Lower-case "forge" in comments, docstrings and help text
     was renamed where it names the product; the English verb was left alone.
+
+## Compatibility aliases due for removal
+
+| Alias | Read since | Removed in | What to do |
+|---|---|---|---|
+| Every `FORGE_X` environment variable, read as a fallback for `SCF_X` (#595) | 0.1.0 | 0.2.0 | Rename your keys: `scf-cli admin migrate-env <file>` |
+
+**`FORGE_*` environment variables (#595).** Every setting is read as `SCF_X` first, then as
+the old `FORGE_X`. This holds for the API and worker settings, every other place the code
+reads a variable (`scf_contracts.env`), mounted secret files and Vault keys, and the shell
+scripts (`scripts/lib/scf-env.sh`).
+
+- A value set only under the old name is used, and the process logs
+  `FORGE_X is deprecated, set SCF_X (removed in 0.2.0)` once per name. The value is never
+  logged.
+- Both names set to different values is a half-migrated `.env`: the process refuses to start
+  and names the variable. The same value under both names is fine.
+- `scf-cli admin migrate-env <file>` renames an env file's `FORGE_*` keys to `SCF_*` in
+  place. It copies the file to `<file>.bak` first, changes no value, leaves comments alone,
+  and refuses a file that already sets both names of one variable.
+
+Release 0.2.0 stops reading the old names. Migrate before upgrading to it.

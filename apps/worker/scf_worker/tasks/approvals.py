@@ -24,7 +24,6 @@ SQLite; the Celery entrypoints open a session from the default factory.
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -42,6 +41,7 @@ from scf_approval.escalation import EscalationOutcome, SlaPolicy, route_escalati
 from scf_approval.models import ApprovalRequest as ApprovalRequestDTO
 from scf_approval.models import GateType
 from scf_contracts import RealtimeEvent
+from scf_contracts.env import getenv
 from scf_db.models import ApprovalRequest, ApprovalStatus, AuditLog, PolicyOverrideGrant
 from scf_db.session import create_session_factory
 from scf_worker.celery_app import celery_app
@@ -360,7 +360,7 @@ def run_consume_grant(
 def _escalate_ratio() -> float:
     """Escalation threshold fraction from ``FORGE_APPROVAL_ESCALATE_RATIO``."""
     try:
-        return float(os.environ.get("FORGE_APPROVAL_ESCALATE_RATIO", _DEFAULT_ESCALATE_RATIO))
+        return float(getenv("FORGE_APPROVAL_ESCALATE_RATIO", str(_DEFAULT_ESCALATE_RATIO)))
     except ValueError:
         return _DEFAULT_ESCALATE_RATIO
 

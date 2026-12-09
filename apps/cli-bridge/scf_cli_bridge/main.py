@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import os
-
 import uvicorn
 
 from scf_agent.providers.local_cli.detect import parse_cli_model, parse_preference
 from scf_cli_bridge.app import create_app
 from scf_cli_bridge.settings import BridgeSettings
+from scf_contracts.env import getenv
 
 __all__ = ["app"]
 
@@ -34,17 +33,17 @@ def _guard_non_loopback_bind(*, is_loopback: bool, allow_non_loopback: bool) -> 
 
 def _settings_from_env() -> BridgeSettings:
     return BridgeSettings(
-        token=os.environ.get("FORGE_CLI_BRIDGE_TOKEN", ""),
-        host=os.environ.get("FORGE_CLI_BRIDGE_HOST", "127.0.0.1"),
-        port=int(os.environ.get("FORGE_CLI_BRIDGE_PORT", "8099")),
-        allow_non_loopback=os.environ.get("FORGE_CLI_BRIDGE_ALLOW_NON_LOOPBACK", "")
+        token=getenv("FORGE_CLI_BRIDGE_TOKEN", ""),
+        host=getenv("FORGE_CLI_BRIDGE_HOST", "127.0.0.1"),
+        port=int(getenv("FORGE_CLI_BRIDGE_PORT", "8099")),
+        allow_non_loopback=getenv("FORGE_CLI_BRIDGE_ALLOW_NON_LOOPBACK", "")
         in {"1", "true", "yes", "on"},
-        timeout_s=float(os.environ.get("FORGE_LOCAL_CLI_TIMEOUT_S", "600")),
-        max_concurrent_completions=int(os.environ.get("FORGE_CLI_BRIDGE_MAX_CONCURRENCY", "4")),
+        timeout_s=float(getenv("FORGE_LOCAL_CLI_TIMEOUT_S", "600")),
+        max_concurrent_completions=int(getenv("FORGE_CLI_BRIDGE_MAX_CONCURRENCY", "4")),
         # Read on the host, where the CLIs actually live: the worker's copy of
         # this variable only labels the run (see BridgeSettings.preference).
-        preference=parse_preference(os.environ.get("FORGE_LOCAL_CLI_PREFERENCE")),
-        cli_model=parse_cli_model(os.environ.get("FORGE_LOCAL_CLI_MODEL")),
+        preference=parse_preference(getenv("FORGE_LOCAL_CLI_PREFERENCE")),
+        cli_model=parse_cli_model(getenv("FORGE_LOCAL_CLI_MODEL")),
     )
 
 

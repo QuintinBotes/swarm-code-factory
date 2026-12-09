@@ -21,13 +21,13 @@ emits one unless an operator explicitly asks for it.
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 
 from sqlalchemy import select
 
 from scf_contracts.enums import APIKeyKind
 from scf_contracts.enums import UserRole as ContractUserRole
+from scf_contracts.env import getenv
 from scf_db.models import Project, User, Workspace
 from scf_db.models.enums import UserRole as DbUserRole
 from scf_db.session import create_session_factory
@@ -52,7 +52,7 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 def _mint_admin_key_enabled() -> bool:
     """True when ``FORGE_SEED_ADMIN_KEY`` opts this run into minting a key."""
-    return os.environ.get("FORGE_SEED_ADMIN_KEY", "").strip().lower() in _TRUTHY
+    return getenv("FORGE_SEED_ADMIN_KEY", "").strip().lower() in _TRUTHY
 
 
 def warn_if_key_is_ephemeral() -> str | None:

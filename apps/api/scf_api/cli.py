@@ -19,7 +19,7 @@ import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from scf_api import cli_ctxbench, cli_remote
+from scf_api import cli_ctxbench, cli_migrate_env, cli_remote
 from scf_workflow.temporal.config import TemporalSettings
 
 if TYPE_CHECKING:
@@ -355,6 +355,11 @@ def build_parser() -> argparse.ArgumentParser:
     link.add_argument(
         "--email", required=True, help="an active administrator, or the first one to create"
     )
+    migrate = asub.add_parser(
+        cli_migrate_env.COMMAND,
+        help="rename an env file's FORGE_* keys to SCF_* in place, keeping a .bak copy",
+    )
+    migrate.add_argument("file", help="the env file, for example deploy/.env")
 
     cli_remote.add_parsers(sub)
     cli_ctxbench.add_parsers(sub)
@@ -385,6 +390,8 @@ def main(argv: list[str] | None = None) -> int:
         return _marketplace_sign(args.key_file, args.manifest)
     if args.group == ADMIN_GROUP and args.command == SIGN_IN_LINK_COMMAND:
         return _admin_sign_in_link(args.workspace, args.email)
+    if args.group == ADMIN_GROUP and args.command == cli_migrate_env.COMMAND:
+        return cli_migrate_env.run(args.file)
     if args.group == cli_remote.LOGIN:
         return cli_remote.login(args)
     if args.group in cli_remote.REMOTE_GROUPS:

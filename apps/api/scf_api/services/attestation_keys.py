@@ -13,7 +13,6 @@ only the public key, which is stored in the clear.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -24,6 +23,7 @@ from scf_api.auth.crypto import InvalidTokenError, SecretCipher, default_cipher
 from scf_api.auth.providers import resolve_secret
 from scf_api.auth.service import _keyring_for_master, _resolve_master_key, _subkey
 from scf_auth.errors import KeyMaterialError
+from scf_contracts import env as scf_env
 from scf_db.models.attestation_key import SIGNING_KEY_ROW, AttestationSigningKey
 from scf_obs.attest.signing import (
     SIGNING_KEY_ENV,
@@ -49,7 +49,7 @@ def signing_key(session: Session, *, environ: Mapping[str, str] | None = None) -
     under an older master key (``FORGE_SECRET_KEY_V<n>``, kept during a rotation)
     is re-encrypted under the current one.
     """
-    env = dict(environ if environ is not None else os.environ)
+    env = scf_env.environ(environ)
     if env.get(SIGNING_KEY_ENV, "").strip():
         return EnvSigningKeyProvider(env)  # set: it wins; malformed raises
     if not _master_key_configured() and dev_ephemeral_key_allowed(env):
@@ -68,7 +68,7 @@ def verification_key(session: Session, *, environ: Mapping[str, str] | None = No
     Reads only the public half, through ``session``: no master key, no second
     connection, nothing written.
     """
-    env = dict(environ if environ is not None else os.environ)
+    env = scf_env.environ(environ)
     if env.get(SIGNING_KEY_ENV, "").strip():
         return EnvSigningKeyProvider(env).public_key_b64  # malformed raises
     if not _master_key_configured() and dev_ephemeral_key_allowed(env):

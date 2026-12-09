@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from scf_agent.replay import RunCassette
 from scf_contracts import AgentObjective
+from scf_contracts.env import getenv
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -43,11 +44,10 @@ def _read_source(path: str) -> str:
 
 
 def _session_factory(database_url: str | None) -> sessionmaker[Session] | None:
-    import os
 
     from scf_db.session import create_db_engine, create_session_factory
 
-    url = database_url or os.environ.get("FORGE_DATABASE_URL")
+    url = database_url or getenv("FORGE_DATABASE_URL")
     if not url:
         print(
             "no database configured: pass --database-url or set FORGE_DATABASE_URL",

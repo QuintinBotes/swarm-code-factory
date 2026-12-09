@@ -39,6 +39,7 @@ from scf_api.auth.run_token import issue_run_token, revoke_run_token
 from scf_api.observability.redaction import redact_text
 from scf_auth.redaction import SecretRedactor
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
+from scf_contracts import env as scf_env
 from scf_contracts.audit import AuditEvent
 from scf_db.models import AgentRun
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -348,7 +349,7 @@ def sweep_stale_inline_runs(*, now: datetime | None = None) -> int:
     Launched runs (an executor record) are the reconciler's.
     """
     now = now or datetime.now(UTC)
-    stale_before = now - timedelta(seconds=float(os.environ.get(INLINE_RUN_STALE_ENV, "14400")))
+    stale_before = now - timedelta(seconds=float(scf_env.getenv(INLINE_RUN_STALE_ENV, "14400")))
     swept = 0
     with create_session_factory()() as session:
         rows = session.scalars(

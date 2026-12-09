@@ -15,12 +15,11 @@ Two tiers:
 
 from __future__ import annotations
 
-import os
-
 import pytest
 from sqlalchemy import create_engine
 
 from scf_contracts.dtos import KnowledgeScope
+from scf_contracts.env import getenv
 from scf_db.base import Base
 from scf_db.models import KnowledgeSource, Workspace
 from scf_db.session import create_session_factory
@@ -55,7 +54,7 @@ _FAKE_PEM = (
     "-----END RSA PRIVATE KEY-----"
 )
 
-RUN_REALEVAL = os.environ.get("FORGE_RUN_REALEVAL") == "1"
+RUN_REALEVAL = getenv("FORGE_RUN_REALEVAL") == "1"
 requires_realeval = pytest.mark.skipif(
     not RUN_REALEVAL,
     reason="set FORGE_RUN_REALEVAL=1 (and install the 'eval' extra) to run the "

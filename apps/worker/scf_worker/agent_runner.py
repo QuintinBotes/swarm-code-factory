@@ -73,6 +73,7 @@ from scf_contracts import (
     RunStatus,
     Step,
 )
+from scf_contracts.env import getenv
 from scf_contracts.run_context import CRITERIA_KEY
 from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -176,12 +177,12 @@ class _RecordableAgentRunner(AgentRunner):
 
 def _recording_enabled() -> bool:
     """``FORGE_RECORD_RUNS=1`` opt-in (default OFF) — the Time-Travel Runs recorder."""
-    return os.environ.get("FORGE_RECORD_RUNS") == "1"
+    return getenv("FORGE_RECORD_RUNS") == "1"
 
 
 def _run_token_budget() -> int:
     """``FORGE_AGENT_RUN_TOKEN_BUDGET`` — the hard per-run token cap (ADR-0008)."""
-    raw = os.environ.get("FORGE_AGENT_RUN_TOKEN_BUDGET", "").strip()
+    raw = getenv("FORGE_AGENT_RUN_TOKEN_BUDGET", "").strip()
     return int(raw) if raw else DEFAULT_RUN_TOKEN_BUDGET
 
 
@@ -288,7 +289,7 @@ def assisted_model(client: ModelClient, pinned: str | None) -> str | None:
 
 def _scripted_agent_allowed() -> bool:
     """``FORGE_ALLOW_SCRIPTED_AGENT`` — the same opt-in the API's agent router honours."""
-    return os.environ.get("FORGE_ALLOW_SCRIPTED_AGENT", "").strip().lower() in {
+    return getenv("FORGE_ALLOW_SCRIPTED_AGENT", "").strip().lower() in {
         "1",
         "true",
         "yes",

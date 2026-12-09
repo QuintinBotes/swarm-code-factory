@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from scf_contracts import AgentObjective, CodeHost
+from scf_contracts.env import getenv
 from scf_db.models import Task
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_integrations.code_hosts.github import git_env as github_git_env
@@ -37,7 +38,7 @@ TokenMinter = Callable[[str], str]
 
 
 def mirrors_dir() -> Path:
-    return Path(os.environ.get("FORGE_REPO_MIRRORS_DIR", "/var/lib/forge/mirrors"))
+    return Path(getenv("FORGE_REPO_MIRRORS_DIR", "/var/lib/forge/mirrors"))
 
 
 _REPO_PART = re.compile(r"[A-Za-z0-9_.-]{1,100}")

@@ -1,23 +1,32 @@
 """Application configuration (Pydantic Settings).
 
-Settings are read from the environment with the ``FORGE_`` prefix so they align
-with the rest of the workspace (``FORGE_DATABASE_URL`` is shared with
-``scf_db``). ``get_settings`` is cached so the app and its dependencies share a
-single resolved instance.
+Settings are read from the environment with the ``SCF_`` prefix so they align
+with the rest of the workspace (``SCF_DATABASE_URL`` is shared with ``scf_db``).
+The old ``FORGE_`` names are read as deprecated fallbacks for one release
+(:mod:`scf_contracts.env`, #595). ``get_settings`` is cached so the app and its
+dependencies share a single resolved instance.
 """
 
 from __future__ import annotations
 
 import os
 import warnings
+from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from pydantic import Field, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    DotEnvSettingsSource,
+    EnvSettingsSource,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from scf_api import __version__
+from scf_contracts import env as scf_env
 
 # Matches ``scf_db.session.DEFAULT_DATABASE_URL`` so the API and the data-model
 # layer resolve to the same database when ``FORGE_DATABASE_URL`` is unset.
@@ -44,21 +53,64 @@ def with_redis_password(url: str, password: str) -> str:
 def redis_url_from_env() -> str:
     """The Redis URL every process uses: ``FORGE_REDIS_URL`` plus ``FORGE_REDIS_PASSWORD``."""
     return with_redis_password(
-        os.environ.get("FORGE_REDIS_URL", DEFAULT_REDIS_URL),
-        os.environ.get("FORGE_REDIS_PASSWORD", ""),
+        scf_env.getenv("FORGE_REDIS_URL", DEFAULT_REDIS_URL),
+        scf_env.getenv("FORGE_REDIS_PASSWORD", ""),
     )
+
+
+def _scf_names(env_vars: Mapping[str, str | None]) -> dict[str, str | None]:
+    """``env_vars`` (lower-cased keys) with each old-prefix name also under its new one.
+
+    Applies :func:`scf_contracts.env.lookup`: the new name wins, the old one warns
+    once, and different values under both raise ``EnvConflictError``.
+    """
+    upper = {key.upper(): value for key, value in env_vars.items()}
+    resolved = dict(env_vars)
+    for key in env_vars:
+        new, old = scf_env.names(key.upper())
+        if old is not None:
+            resolved[new.lower()] = scf_env.lookup(upper.get, new)
+    return resolved
+
+
+class _ScfEnvSource(EnvSettingsSource):
+    def _load_env_vars(self) -> Mapping[str, str | None]:
+        return _scf_names(super()._load_env_vars())
+
+
+class _ScfDotEnvSource(DotEnvSettingsSource):
+    def _load_env_vars(self) -> Mapping[str, str | None]:
+        return _scf_names(super()._load_env_vars())
 
 
 class Settings(BaseSettings):
     """Runtime configuration for the SCF API service."""
 
     model_config = SettingsConfigDict(
-        env_prefix="FORGE_",
+        env_prefix="SCF_",
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Read ``SCF_X``, falling back to the deprecated ``FORGE_X`` (#595)."""
+        assert isinstance(dotenv_settings, DotEnvSettingsSource)
+        return (
+            init_settings,
+            _ScfEnvSource(settings_cls),
+            _ScfDotEnvSource(settings_cls, env_file=dotenv_settings.env_file),
+            file_secret_settings,
+        )
 
     app_name: str = "SCF API"
     version: str = __version__
@@ -132,8 +184,12 @@ class Settings(BaseSettings):
             return data
         provided = {k.lower() for k in data}
 
-        legacy_env = os.environ.get("FORGE_ENV")
-        if legacy_env and "environment" not in provided and "FORGE_ENVIRONMENT" not in os.environ:
+        legacy_env = scf_env.getenv("FORGE_ENV")
+        if (
+            legacy_env
+            and "environment" not in provided
+            and scf_env.getenv("FORGE_ENVIRONMENT") is None
+        ):
             warnings.warn(
                 "FORGE_ENV is deprecated; set FORGE_ENVIRONMENT instead.",
                 DeprecationWarning,
@@ -142,7 +198,11 @@ class Settings(BaseSettings):
             data["environment"] = legacy_env
 
         legacy_secret = os.environ.get("SECRET_KEY")
-        if legacy_secret and "secret_key" not in provided and "FORGE_SECRET_KEY" not in os.environ:
+        if (
+            legacy_secret
+            and "secret_key" not in provided
+            and scf_env.getenv("FORGE_SECRET_KEY") is None
+        ):
             warnings.warn(
                 "SECRET_KEY is deprecated; set FORGE_SECRET_KEY instead.",
                 DeprecationWarning,

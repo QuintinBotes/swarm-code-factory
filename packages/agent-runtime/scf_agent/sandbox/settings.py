@@ -10,7 +10,6 @@ boundary) must be set explicitly, and only in a development environment (#184).
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from typing import Literal, cast
 
@@ -18,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 
 from scf_agent.sandbox.base import SandboxTierNotAllowed
 from scf_contracts import SandboxKind, SandboxNetwork
+from scf_contracts import env as scf_env
 
 # Default per-language image pins. Production overrides these with @sha256 digest
 # pins via env (digest resolution needs registry access, unavailable offline).
@@ -43,7 +43,7 @@ def check_tier_allowed(kind: SandboxKind, env: Mapping[str, str] | None = None) 
     """
     if kind is not SandboxKind.WORKTREE:
         return
-    e = os.environ if env is None else env
+    e = scf_env.environ(env)
     environment = (e.get("FORGE_ENVIRONMENT") or e.get("FORGE_ENV") or "development").strip()
     if environment.lower() not in DEV_ENVIRONMENTS:
         raise SandboxTierNotAllowed(
@@ -134,7 +134,7 @@ class SandboxSettings(BaseModel):
 
         Raises :class:`SandboxTierNotAllowed` for ``worktree`` outside development.
         """
-        e = os.environ if env is None else env
+        e = scf_env.environ(env)
         defaults = cls()
         settings = cls(
             kind=SandboxKind(e.get("FORGE_SANDBOX_KIND", defaults.kind.value)),

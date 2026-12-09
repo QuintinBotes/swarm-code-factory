@@ -12,6 +12,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from scf_contracts.env import getenv
+
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
@@ -46,8 +48,8 @@ class ObsSettings:
         return cls(
             enabled=_env_bool("OBS_ENABLED", default=False),
             service_name=os.environ.get("OTEL_SERVICE_NAME", service_name),
-            version=os.environ.get("FORGE_VERSION", "0.0.0"),
-            environment=os.environ.get("FORGE_ENVIRONMENT", "dev"),
+            version=getenv("FORGE_VERSION", "0.0.0"),
+            environment=getenv("FORGE_ENVIRONMENT", "dev"),
             otlp_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") or None,
             traces_sampler_ratio=ratio,
             metric_workspace_label=_env_bool("OBS_METRIC_WORKSPACE_LABEL", default=False),

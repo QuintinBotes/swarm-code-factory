@@ -15,12 +15,14 @@ from typing import Any
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_contracts.env import getenv
+
 DEFAULT_DATABASE_URL = "postgresql+psycopg://forge:forge@localhost:5432/forge"
 
 
 def get_database_url() -> str:
     """Resolve the active database URL from the environment."""
-    return os.environ.get("FORGE_DATABASE_URL", DEFAULT_DATABASE_URL)
+    return getenv("FORGE_DATABASE_URL", DEFAULT_DATABASE_URL)
 
 
 # One engine (and so one pool) per (process id, URL); see create_db_engine.

@@ -45,6 +45,11 @@ CHART_ARGS = [
 _VAR = re.compile(r"\$\{(\w+)(?::?-([^{}]*))?\}")
 
 
+#: The sandbox image settings under the new and the deprecated prefix (#595). Spelled
+#: out here: the release job runs this script without the workspace packages.
+_IMAGE_PREFIXES = tuple(prefix + "SANDBOX_IMAGE_" for prefix in ("SCF_", "FORGE_"))
+
+
 def walk_images(node: Any) -> Iterator[str]:
     """Yield every string under an ``image`` key in parsed YAML."""
     if isinstance(node, dict):
@@ -85,7 +90,7 @@ def compose_images(env: Mapping[str, str]) -> set[str]:
             if isinstance(environment, list):
                 environment = dict(item.split("=", 1) for item in environment if "=" in item)
             for key, value in environment.items():
-                if key.startswith("FORGE_SANDBOX_IMAGE_") and value:
+                if key.startswith(_IMAGE_PREFIXES) and value:
                     refs.add(expand(str(value)))
     return refs
 

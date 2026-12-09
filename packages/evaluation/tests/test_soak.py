@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
+from scf_contracts.env import getenv
 from scf_eval.soak.soak_runner import (
     SoakReport,
     WorkloadMix,
@@ -61,14 +60,14 @@ def test_run_soak_rejects_zero_tenants() -> None:
 
 @pytest.mark.soak
 def test_full_soak_isolation_and_stability() -> None:
-    if not os.environ.get("FORGE_RUN_SOAK"):
+    if not getenv("FORGE_RUN_SOAK"):
         pytest.skip(
             "PARKED: set FORGE_RUN_SOAK=1 on a resourced runner to run the "
             "full-duration multi-tenant soak (FORGE_SOAK_TENANTS / "
             "FORGE_SOAK_DURATION_SECONDS); see docs/self-hosting/performance.md."
         )
-    tenants = int(os.environ.get("FORGE_SOAK_TENANTS", "5"))
-    duration = float(os.environ.get("FORGE_SOAK_DURATION_SECONDS", "30"))
+    tenants = int(getenv("FORGE_SOAK_TENANTS", "5"))
+    duration = float(getenv("FORGE_SOAK_DURATION_SECONDS", "30"))
     report = run_soak(tenants=tenants, duration_s=duration)
     assert report.cross_tenant_leaks == 0
     assert report.resource_stable is True

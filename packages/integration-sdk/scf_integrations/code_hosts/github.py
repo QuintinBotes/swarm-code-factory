@@ -6,7 +6,6 @@ minting (#186), so token scoping and the audit record stay with this host.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,6 +15,7 @@ from typing import Any
 import httpx
 
 from scf_contracts import PullRequest, PullRequestRequest
+from scf_contracts import env as scf_env
 from scf_integrations.code_hosts.base import token_git_env
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient
 
@@ -34,7 +34,7 @@ class GitHubAppCredentials:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> GitHubAppCredentials | None:
         """Credentials from the ``FORGE_GITHUB_*`` variables, or ``None`` when unset."""
-        e = os.environ if env is None else env
+        e = scf_env.environ(env)
         app_id = e.get("FORGE_GITHUB_APP_ID")
         installation_id = e.get("FORGE_GITHUB_INSTALLATION_ID")
         key_path = e.get("FORGE_GITHUB_APP_PRIVATE_KEY_PATH")

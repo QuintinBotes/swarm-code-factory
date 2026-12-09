@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from collections.abc import Sequence
 
@@ -36,6 +35,7 @@ from scf_api.auth.service import (
     _resolve_environment,
     _resolve_master_key,
 )
+from scf_contracts.env import getenv
 
 #: Legacy env names that must not be used once an operator has migrated.
 _DEPRECATED_ALIASES = ("SECRET_KEY", "FORGE_ENV")
@@ -52,7 +52,7 @@ def _check_config() -> int:
             "Generate one: python -c 'import secrets; print(secrets.token_urlsafe(32))'"
         )
 
-    in_use = [name for name in _DEPRECATED_ALIASES if os.environ.get(name)]
+    in_use = [name for name in _DEPRECATED_ALIASES if getenv(name)]
     if in_use:
         problems.append(
             f"deprecated alias(es) in use: {', '.join(in_use)} — replace with "

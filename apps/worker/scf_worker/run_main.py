@@ -36,6 +36,7 @@ from types import FrameType
 from celery.exceptions import SoftTimeLimitExceeded
 
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, RunStatus
+from scf_contracts import env as scf_env
 from scf_coordinator import InMemorySubAgentRunSink
 from scf_worker.agent_runner import PreparedRun, cached_spend_cap, execute_run, failure_result
 from scf_worker.api_run_record import ApiRunRecord, RunRecordError
@@ -65,7 +66,8 @@ RUN_API_URL_ENV = "FORGE_RUN_API_URL"
 
 #: What a run process may receive: model access, its run record, the loop's own
 #: settings, the sandbox backend and the mirrors the worker prepared (FR-011).
-RUN_PROCESS_ALLOWED_ENV = frozenset(
+#: Each project name is listed under both prefixes (``scf_contracts.env.aliases``).
+RUN_PROCESS_ALLOWED_ENV = scf_env.aliases(
     {
         "PATH",
         "HOME",
@@ -131,7 +133,7 @@ RUN_PROCESS_ALLOWED_ENV = frozenset(
 )
 
 #: What a run process must never hold; it refuses to start when one is set (FR-011).
-RUN_PROCESS_DENIED_ENV = frozenset(
+RUN_PROCESS_DENIED_ENV = scf_env.aliases(
     {
         # The source-control application key and identifiers.
         "FORGE_GITHUB_APP_ID",
@@ -173,7 +175,7 @@ RUN_PROCESS_DENIED_ENV = frozenset(
     }
 )
 #: Retained master keys are ``FORGE_SECRET_KEY_V<n>`` (``scf_api.auth.keyring``).
-RUN_PROCESS_DENIED_PREFIXES = ("FORGE_SECRET_KEY_V",)
+RUN_PROCESS_DENIED_PREFIXES = tuple(sorted(scf_env.aliases(["FORGE_SECRET_KEY_V"])))
 #: setitimer cannot hold much more; a week is far beyond any run.
 MAX_RUN_TIME_LIMIT = 7 * 24 * 3600.0
 
@@ -305,7 +307,9 @@ def main(
         print(f"run process refused to start: it must not hold {', '.join(held)}", file=sys.stderr)
         return 2
     try:
-        time_limit = float(environ.get(RUN_TIME_LIMIT_ENV) or DEFAULT_RUN_TIME_LIMIT)
+        time_limit = float(
+            scf_env.getenv(RUN_TIME_LIMIT_ENV, environ=environ) or DEFAULT_RUN_TIME_LIMIT
+        )
     except ValueError:
         time_limit = 0.0
     if not 0 < time_limit <= MAX_RUN_TIME_LIMIT:  # also refuses inf and nan
@@ -315,7 +319,8 @@ def main(
             file=sys.stderr,
         )
         return 2
-    token, api_url = environ.get(RUN_TOKEN_ENV), environ.get(RUN_API_URL_ENV)
+    token = scf_env.getenv(RUN_TOKEN_ENV, environ=environ)
+    api_url = scf_env.getenv(RUN_API_URL_ENV, environ=environ)
     if bool(token) != bool(api_url):
         missing = RUN_API_URL_ENV if token else RUN_TOKEN_ENV
         print(f"run process refused to start: {missing} is not set", file=sys.stderr)

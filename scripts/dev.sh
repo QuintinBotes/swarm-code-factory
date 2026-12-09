@@ -10,6 +10,10 @@
 # The underlying one command is:
 #   docker compose -f deploy/docker-compose.dev.yml up -d --build --wait
 set -euo pipefail
+# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# shellcheck source=scripts/lib/scf-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/scf-env.sh"
+scf_env_compat
 
 # Resolve repo root from this script's location so it works from any CWD.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

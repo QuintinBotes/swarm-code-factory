@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from scf_contracts import env as scf_env
 from scf_eval.ctxbench.bank import (
     SUITE_DIR,
     Bank,
@@ -374,7 +375,9 @@ def _ask(
         model=AGENT_MODEL,
         effort=AGENT_EFFORT,
         prompt=render(agent_prompt, {"subject": subject, "question": question.question}),
-        mcp_servers=mcp_config(args.mcp_url if forge else None, env.get(TOKEN_ENV)),
+        mcp_servers=mcp_config(
+            args.mcp_url if forge else None, scf_env.getenv(TOKEN_ENV, environ=env)
+        ),
         timeout_s=args.timeout,
         claude_bin=args.claude_bin,
     )
@@ -461,7 +464,7 @@ def _cmd_run(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     arms = [arm for arm in args.arms.split(",") if arm]
     if not arms or set(arms) - set(ARMS):
         raise CtxbenchError(f"--arms must name some of {', '.join(ARMS)}")
-    if "forge" in arms and not (args.mcp_url and env.get(TOKEN_ENV)):
+    if "forge" in arms and not (args.mcp_url and scf_env.getenv(TOKEN_ENV, environ=env)):
         raise CtxbenchError(f"the forge arm needs --mcp-url and {TOKEN_ENV}")
     if "forge" in arms and "vector" in args.legs.split(",") and not args.embedder:
         raise CtxbenchError("name the server's embedder with --embedder (the vector leg is on)")

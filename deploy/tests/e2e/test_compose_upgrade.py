@@ -14,12 +14,13 @@ Opt in (it builds two versions' images and runs three stacks):
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from scf_contracts.env import getenv
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "upgrade-test.sh"
 
@@ -27,7 +28,7 @@ pytestmark = [
     pytest.mark.upgrade_e2e,
     pytest.mark.skipif(shutil.which("docker") is None, reason="requires a Docker daemon"),
     pytest.mark.skipif(
-        os.environ.get("FORGE_UPGRADE_E2E") != "1",
+        getenv("FORGE_UPGRADE_E2E") != "1",
         reason="opt-in via FORGE_UPGRADE_E2E=1 (builds two releases and runs three stacks)",
     ),
 ]

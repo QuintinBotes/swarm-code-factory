@@ -28,7 +28,6 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
-import os
 import warnings
 from typing import Protocol
 
@@ -39,6 +38,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from scf_auth.errors import KeyMaterialError
+from scf_contracts import env as scf_env
 from scf_contracts.attestation import DsseEnvelope, DsseSignature
 
 __all__ = [
@@ -98,7 +98,7 @@ class SigningKey(Protocol):
 
 def dev_ephemeral_key_allowed(environ: dict[str, str] | None = None) -> bool:
     """Whether ``FORGE_DEV_INSECURE`` opts in to a process-ephemeral signing key."""
-    env = environ if environ is not None else dict(os.environ)
+    env = scf_env.environ(environ)
     return env.get("FORGE_DEV_INSECURE", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
@@ -169,7 +169,7 @@ class EnvSigningKeyProvider(KeyPair):
     """
 
     def __init__(self, environ: dict[str, str] | None = None) -> None:
-        env = environ if environ is not None else dict(os.environ)
+        env = scf_env.environ(environ)
         raw = env.get(SIGNING_KEY_ENV, "").strip()
         if raw:
             key = KeyPair.from_seed_b64(raw)

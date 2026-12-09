@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from scf_contracts.env import getenv
+
 # Tests create throwaway git repositories and commit in them. A developer's
 # global ``core.hooksPath`` (secret scanners, commit-message checks) would run
 # on those commits, slowing or failing tests that never asked for hooks; git's
@@ -55,7 +57,7 @@ PG_SKIP_REASON = (
 
 def resolve_test_database_url() -> str | None:
     """Return an explicitly configured test database URL, or ``None``."""
-    return os.environ.get("FORGE_TEST_DATABASE_URL") or None
+    return getenv("FORGE_TEST_DATABASE_URL") or None
 
 
 def _maybe_start_testcontainer() -> Any | None:
@@ -95,7 +97,7 @@ REDIS_SKIP_REASON = (
 
 def resolve_test_redis_url() -> str:
     """The Redis URL the worker would use: ``FORGE_REDIS_URL`` or its default."""
-    return os.environ.get("FORGE_REDIS_URL") or "redis://localhost:6379/0"
+    return getenv("FORGE_REDIS_URL") or "redis://localhost:6379/0"
 
 
 def redis_url_or_skip() -> str:
