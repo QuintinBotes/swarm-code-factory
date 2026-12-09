@@ -9,7 +9,10 @@ Serves the hybrid-retrieval spine over HTTP:
 * ``POST /knowledge/sync`` — full or incremental (git-diff) source sync
   (Task 1.4): full re-chunks + indexes a tree (pruning vanished files);
   incremental re-indexes only the files a git diff reports as changed. A
-  GitHub tracker source (spec J §2.3) is enqueued for the worker instead.
+  checked-out tree and a GitHub tracker source (spec J §2.3) are enqueued for
+  the worker; only inline ``files`` sync in the request.
+* ``GET /knowledge/sources/{source_id}/sync`` — the source's latest enqueued
+  sync and its progress.
 * ``GET /knowledge/document`` — one document's chunks in order, capped at
   ``max_tokens`` (spec J §2.4.1, D-e; the ``knowledge_document`` MCP tool).
 * ``GET /knowledge/sources`` — the workspace's sources with chunk counts,
@@ -31,7 +34,7 @@ import os
 import uuid
 from datetime import UTC, datetime
 from functools import lru_cache, partial
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
@@ -55,6 +58,7 @@ from scf_api.schemas.knowledge import (
     KnowledgeSearchResponse,
     KnowledgeSourceSummary,
     KnowledgeSyncEnqueued,
+    KnowledgeSyncRunStatus,
 )
 from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url
 from scf_api.services.context_service import chunk_label, count_tokens, source_label
@@ -67,17 +71,23 @@ from scf_contracts import (
 from scf_contracts import ChunkType as ContractChunkType
 from scf_contracts.enums import SyncMode
 from scf_contracts.protocols import EmbeddingClient
-from scf_db.models import ChunkType, KnowledgeSource, RepositoryConnection, RetrievalChunk
-from scf_db.models.enums import KnowledgeSourceKind
+from scf_db.models import (
+    ChunkType,
+    KnowledgeSource,
+    KnowledgeSyncRun,
+    RepositoryConnection,
+    RetrievalChunk,
+)
+from scf_db.models.enums import KnowledgeSourceKind, RunStatus
 from scf_knowledge import (
     KnowledgeService,
     VectorLegUnconfiguredError,
     build_embedding_client_from_settings,
     build_reranker_from_settings,
     full_sync,
-    sync_source,
 )
 from scf_knowledge.sync import (
+    check_ref,
     commit_limit,
     embed_backlog,
     freshness_sla_minutes,
@@ -109,11 +119,11 @@ MAX_DOCUMENT_TOKENS = 64_000
 SYNC_SOURCE_TASK = "forge.knowledge.sync_source"
 
 
-def enqueue_source_sync(source_id: str) -> None:  # pragma: no cover - prod seam
+def enqueue_source_sync(source_id: str, **kwargs: Any) -> None:  # pragma: no cover - prod seam
     """Enqueue the worker sync of one source (monkeypatched in tests)."""
     from scf_api.services.mcp_index_service import _celery_app
 
-    _celery_app().send_task(SYNC_SOURCE_TASK, args=[source_id])  # type: ignore[attr-defined]
+    _celery_app().send_task(SYNC_SOURCE_TASK, args=[source_id], kwargs=kwargs)  # type: ignore[attr-defined]
 
 
 # --------------------------------------------------------------------------- #
@@ -369,7 +379,9 @@ def sync(
     """Full or incremental (git-diff) sync of a knowledge source.
 
     A GitHub tracker source reads GitHub through the workspace's connection,
-    so it is enqueued for the worker (202) rather than synced in the request.
+    and a checked-out ``root`` can be any size, so both are enqueued for the
+    worker (202); a tree's run reports its progress at
+    ``GET /knowledge/sources/{id}/sync``. Inline ``files`` sync in the request.
     """
     source = _assert_source_in_workspace(factory, request.source_id, principal.workspace_id)
     if is_tracker_source(source):
@@ -382,45 +394,70 @@ def sync(
             if request.root
             else None
         )
-        max_commits = commit_limit(source.config)
-        if request.mode == SyncMode.INCREMENTAL:
-            if not root or not request.base_ref:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail="incremental sync requires 'root' and 'base_ref'",
-                )
-            result = sync_source(
-                svc,
-                request.source_id,
-                root,
-                mode=SyncMode.INCREMENTAL,
-                base_ref=request.base_ref,
-                head_ref=request.head_ref,
-                max_commits=max_commits,
-            )
-        elif request.files is not None:
-            result = full_sync(svc, request.source_id, request.files, prune=request.prune)
-        elif root:
-            result = sync_source(
-                svc,
-                request.source_id,
-                root,
-                mode=SyncMode.FULL,
-                prune=request.prune,
-                max_commits=max_commits,
-            )
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="full sync requires either 'files' or 'root'",
-            )
-    except ValueError as exc:  # bad ref / unsupported mode surfaced as 422
+        commit_limit(source.config)  # a bad config is refused now, not in the worker
+        check_ref(request.base_ref)
+        check_ref(request.head_ref)
+    except ValueError as exc:  # bad ref / config surfaced as 422
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
-    if not result.errors:  # a sync that reported errors is not fresh
-        _record_sync(factory, source.id)
-    return result
+    if request.mode == SyncMode.INCREMENTAL:
+        if not root or not request.base_ref:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="incremental sync requires 'root' and 'base_ref'",
+            )
+    elif request.files is not None:
+        result = full_sync(svc, request.source_id, request.files, prune=request.prune)
+        if not result.errors:  # a sync that reported errors is not fresh
+            _record_sync(factory, source.id)
+        return result
+    elif not root:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="full sync requires either 'files' or 'root'",
+        )
+    run_id = _enqueue_tree_sync(factory, source, request, root)
+    response.status_code = status.HTTP_202_ACCEPTED
+    return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
+
+
+def _enqueue_tree_sync(
+    factory: sessionmaker[Session], source: KnowledgeSource, request: SyncRequest, root: str
+) -> uuid.UUID:
+    """Record a pending run and hand the worker the root already resolved here."""
+    mode = SyncMode.INCREMENTAL if request.mode == SyncMode.INCREMENTAL else SyncMode.FULL
+    with factory() as session:
+        # created_at set here, not by the database: it orders a source's runs.
+        run = KnowledgeSyncRun(
+            workspace_id=source.workspace_id,
+            knowledge_source_id=source.id,
+            mode=mode,
+            status=RunStatus.PENDING,
+            created_at=datetime.now(UTC),
+        )
+        session.add(run)
+        session.commit()
+        run_id = run.id
+    try:
+        enqueue_source_sync(
+            str(source.id),
+            root=root,
+            mode=mode.value,
+            base_ref=request.base_ref,
+            head_ref=request.head_ref,
+            prune=request.prune,
+            sync_run_id=str(run_id),
+        )
+    except Exception:
+        with factory() as session:
+            failed = session.get(KnowledgeSyncRun, run_id)
+            if failed is not None:
+                failed.status = RunStatus.FAILED
+                failed.error = "could not enqueue the sync"
+                session.commit()
+        raise
+    return run_id
 
 
 def _record_sync(factory: sessionmaker[Session], source_id: uuid.UUID) -> None:
@@ -497,6 +534,40 @@ def _summary(
         chunk_count=chunks,
         embedded_chunk_count=embedded,
         newest_chunk_at=_utc(newest),
+    )
+
+
+@router.get("/sources/{source_id}/sync", response_model=KnowledgeSyncRunStatus | None)
+def source_sync(
+    principal: ReaderDep, source_id: str, factory: KnowledgeSessionFactoryDep
+) -> KnowledgeSyncRunStatus | None:
+    """The source's latest enqueued sync and its progress, ``null`` before any (READ)."""
+    source = _assert_source_in_workspace(factory, source_id, principal.workspace_id)
+    with factory() as session:
+        run = session.scalars(
+            select(KnowledgeSyncRun)
+            .where(
+                KnowledgeSyncRun.knowledge_source_id == source.id,
+                KnowledgeSyncRun.workspace_id == principal.workspace_id,
+            )
+            .order_by(KnowledgeSyncRun.created_at.desc())
+            .limit(1)
+        ).first()
+    if run is None:
+        return None
+    return KnowledgeSyncRunStatus(
+        id=str(run.id),
+        mode=run.mode.value,
+        status=run.status.value,
+        resources_seen=run.resources_seen,
+        resources_skipped=run.resources_skipped,
+        chunks_indexed=run.chunks_indexed,
+        chunks_skipped=run.chunks_skipped,
+        chunks_deleted=run.chunks_deleted,
+        error=run.error,
+        created_at=_utc(run.created_at),
+        started_at=_utc(run.started_at),
+        finished_at=_utc(run.finished_at),
     )
 
 

@@ -544,6 +544,130 @@ def test_sync_source_incremental_requires_base_ref(
         sync_source(store, str(source_id), tmp_path, mode=SyncMode.INCREMENTAL)
 
 
+def _count_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The files a sync opens, recorded as it opens them."""
+    opened: list[str] = []
+    real = sync_module._open_no_follow
+
+    def recording(path: str, flags: int) -> int:
+        opened.append(Path(path).name)
+        return real(path, flags)
+
+    monkeypatch.setattr(sync_module, "_open_no_follow", recording)
+    return opened
+
+
+def test_sync_source_incremental_reads_only_the_changed_files(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for i in range(300):
+        module = git_repo / f"pkg{i % 10}" / f"m{i}.py"
+        module.parent.mkdir(exist_ok=True)
+        module.write_text(f"def f{i}(): return {i}\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "baseline")
+    sync_source(store, str(source_id), git_repo, mode=SyncMode.FULL)
+    (git_repo / "pkg3" / "m3.py").write_text("def f3(): return -3\n", encoding="utf-8")
+    (git_repo / "pkg4" / "new.py").write_text("def new(): return 0\n", encoding="utf-8")
+    (git_repo / "pkg5" / "m5.py").unlink()
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "change three files")
+    opened = _count_reads(monkeypatch)
+
+    result = sync_source(
+        store, str(source_id), git_repo, mode=SyncMode.INCREMENTAL, base_ref="HEAD~1"
+    )
+
+    assert sorted(opened) == ["m3.py", "new.py"]
+    assert result.indexed >= 2 and result.updated >= 1 and result.deleted >= 1
+    rows = _rows_by_path(session_factory, source_id)
+    assert "pkg4/new.py" in rows and "pkg5/m5.py" not in rows and "pkg6/m6.py" in rows
+
+
+def test_a_large_tree_is_read_and_written_a_batch_at_a_time(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = 4 * sync_module.SYNC_BATCH_FILES + 10
+    for i in range(files):
+        module = tmp_path / f"pkg{i % 30}" / f"m{i}.py"
+        module.parent.mkdir(exist_ok=True)
+        module.write_text(f"def f{i}():\n    return {i}\n", encoding="utf-8")
+    opened = _count_reads(monkeypatch)
+    reads_at_write: list[int] = []
+    writes: list[set[str | None]] = []
+    index = store.index
+
+    def counting_index(src: str, chunks: list[Chunk], **kw: Any) -> Any:
+        reads_at_write.append(len(opened))
+        writes.append({c.path for c in chunks})
+        return index(src, chunks, **kw)
+
+    monkeypatch.setattr(store, "index", counting_index)
+    progress: list[int] = []
+
+    result = sync_source(
+        store, str(source_id), tmp_path, progress=lambda done, _: progress.append(done)
+    )
+
+    batch = sync_module.SYNC_BATCH_FILES
+    assert result.errors == [] and len(_rows_by_path(session_factory, source_id)) == files
+    # Five writes, each of one batch, and each before the next batch is read.
+    assert [len(paths) for paths in writes] == [batch] * 4 + [10]
+    assert reads_at_write == [batch, 2 * batch, 3 * batch, 4 * batch, files]
+    assert progress == reads_at_write
+
+
+def test_a_full_syncs_peak_memory_does_not_grow_with_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tracemalloc
+
+    from scf_contracts.dtos import IndexResult
+
+    class DiscardingStore:
+        """Writes nothing, so only the sync's own memory is measured."""
+
+        def index(self, source_id: str, chunks: list[Chunk], **_: Any) -> IndexResult:
+            return IndexResult(source_id=source_id, indexed=len(chunks))
+
+        def source_paths(self, source_id: str) -> set[str]:
+            return set()
+
+        def delete_source_paths(self, source_id: str, paths: Any) -> int:
+            return 0
+
+        def delete_stale(self, source_id: str, current: Any) -> int:
+            return 0
+
+    monkeypatch.setattr(sync_module, "SYNC_BATCH_FILES", 20)
+    body = "".join(f"# line {n} of a synthetic module\nvalue_{n} = {n}\n" for n in range(100))
+
+    def peak(files: int) -> int:
+        root = tmp_path / str(files)
+        for i in range(files):
+            module = root / f"pkg{i % 10}" / f"m{i}.py"
+            module.parent.mkdir(parents=True, exist_ok=True)
+            module.write_text(body, encoding="utf-8")
+        tracemalloc.start()
+        try:
+            sync_source(DiscardingStore(), str(uuid.uuid4()), root, mode=SyncMode.FULL)
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    small, large = peak(100), peak(800)
+    # Eight times the files (about 4 MB of text) costs far less than eight times the memory.
+    assert large < 2 * small, (small, large)
+
+
 # --------------------------------------------------------------------------- #
 # Commit history (spec J §2.3)                                                 #
 # --------------------------------------------------------------------------- #
@@ -1117,6 +1241,8 @@ def test_a_refused_write_batch_keeps_the_others_and_deletes_nothing(
 
     full_sync(store, str(source_id), {"old.md": "# Old\n\nstill here\n"})
     files = {f"f{i:03}.md": f"# File {i}\n\nbody {i}\n" for i in range(300)}
+    # One sync batch, so the store's own write batches are what is refused.
+    monkeypatch.setattr(sync_module, "SYNC_BATCH_FILES", 1000)
     write = PgVectorStore._write_batch
 
     def refuse_first(
