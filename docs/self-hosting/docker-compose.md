@@ -194,14 +194,21 @@ docker compose -f deploy/docker-compose.yml run --rm --user root --entrypoint ch
 
 ## Per-run execution
 
-By default each agent run's loop runs in a container of its own, started by
-`worker` when the run is dispatched and removed after the run is closed out
-(`FORGE_RUN_EXECUTOR=docker`, the owner decision of 2026-11-15). To run the loop
-inside the `worker` container instead, set it explicitly in `.env`:
+With `FORGE_RUN_EXECUTOR=docker` (the default, owner decision of 2026-11-15) an
+agent run that `worker` executes runs its loop in a container of its own, started
+when the run is dispatched and removed after the run is closed out. To run the
+loop inside the `worker` container instead, set it explicitly in `.env`:
 
 ```bash
 FORGE_RUN_EXECUTOR=inline
 ```
+
+**Which runs get a container.** Only runs `worker` executes. With this file's
+defaults (`WORKFLOW_ENGINE_BACKEND=temporal`), a run that changes a repository is
+a governed workflow: its agent step runs inline in `temporal-worker`, not in a
+run container, and `worker` refuses such runs outside development. So today a run
+container is used for agent runs without a repository; moving the workflow's
+agent step onto the run executor is a follow-up.
 
 The development stack (`docker-compose.dev.yml`) and the single-user profile
 (`docker-compose.single-user.yml`) are unchanged and run the loop inline.
@@ -212,10 +219,19 @@ WORKSPACE_ID` from the worker image (`FORGE_RUN_IMAGE`) as its non-root user
 dropped, `no-new-privileges`, and the limits below. It carries the labels
 `forge.run_unit=true` and `forge.agent_run_id=<run>`, distinct from the
 `forge.sandbox=true` label of sandbox containers, so neither reaper touches the
-other's containers. It mounts only the `forge_repos` volume, at the path the
-worker mounts it, and joins one network, `run_units`
-(`FORGE_RUN_NETWORK`, default `scf_run_units`), which reaches the `api`
-service, `run-docker-proxy` and the internet (for the model provider).
+other's containers. It joins one network, `run_units` (`FORGE_RUN_NETWORK`,
+default `scf_run_units`), which reaches the `api` service, `run-docker-proxy` and
+the internet (for the model provider).
+
+**What it mounts.** Two directories of the `forge_repos` volume, at the paths
+`worker` sees them: its run's own area, `runs/<run>`, read-write, and its
+workspace's repository mirrors, read-only. Before the container starts, `worker`
+clones each of the workspace's mirrors into the run's area (`git clone --shared`,
+so the objects stay in the mirror), and the run creates its branch and checkout
+there. At close-out `worker` fetches the run's own branch from the area into its
+mirror, fast-forward only, before delivery, and removing the container removes
+the area. A run container cannot write a mirror, another run's area or another
+workspace's files, and every git call a run makes disables repository hooks.
 
 | Variable | Default | Bounds |
 |---|---|---|
@@ -239,19 +255,22 @@ key, the source-control application key or webhook secrets, and it cannot reach
 `worker` included. `run-docker-proxy` allows only: creating a container that
 carries the sandbox label, from an allowed sandbox image, as a non-root user,
 with no network, a read-only root, every capability dropped, no new privileges,
-resource limits and only subpaths of `forge_repos` mounted; and inspect, start,
-stop, kill, wait, remove and non-root, unprivileged exec on containers that
-carry the sandbox label. Everything else gets `403`.
+resource limits and only directories of its run's area of `forge_repos` mounted;
+and inspect, start, stop, kill, wait, remove and non-root, unprivileged exec on
+containers that carry the sandbox label (an exec without a user runs as the
+container's, which must not be root). It reads each request body strictly: a key
+repeated, or repeated with different case, is refused, every field must be one the
+sandbox providers send, and what it forwards is the checked document serialised
+again, never the bytes it received. Everything else gets `403`.
 
 **What it does not isolate.**
 
-- The run container mounts the whole `forge_repos` volume, as `worker` does, so
-  code running in it could read every workspace's mirrors and every run's
-  checkout. Agent commands do not run there: they run in sandbox containers,
-  which see only their own run's checkout.
+- It reads its own workspace's mirrors (read-only), every repository of the
+  workspace, not only its run's.
 - It can reach the daemon proxy: through `run-docker-proxy` it can act on any
-  run's sandbox containers, not only its own. Those see nothing beyond what the
-  volume above already exposes.
+  run's sandbox containers, not only its own, and can create a sandbox that names
+  another run, which mounts that run's area. Telling the caller's run apart needs
+  its network address, which the proxy does not check yet.
 - Environment values in a container create request, the run token and model
   keys included, are visible to anything that can inspect containers on the
   daemon (`worker`, and through `docker-proxy` anything on `sandbox_ctl`). Agent

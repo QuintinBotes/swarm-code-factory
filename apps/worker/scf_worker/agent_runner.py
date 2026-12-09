@@ -1211,7 +1211,7 @@ def _maybe_tracker_writeback(
 
 def _commits_ahead(repo_path: Path, base: str, branch: str) -> int:
     out = subprocess.run(
-        ["git", "rev-list", "--count", f"{base}..{branch}"],
+        ["git", "-c", "core.hooksPath=/dev/null", "rev-list", "--count", f"{base}..{branch}"],
         cwd=repo_path,
         check=True,
         capture_output=True,

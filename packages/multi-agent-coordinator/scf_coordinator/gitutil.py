@@ -16,7 +16,7 @@ def git(repo: str | Path, *args: str, check: bool = True) -> subprocess.Complete
     """Run ``git -C <repo> <args>`` locally and return the completed process."""
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo), *args],
+            ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *args],
             capture_output=True,
             text=True,
             check=False,

@@ -14,6 +14,7 @@ import copy
 import json
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 import docker
 import pytest
@@ -30,7 +31,9 @@ from scf_worker.run_unit_proxy import Decision, UnitPolicy, handle
 IMAGE = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0"
 SETTINGS = SandboxSettings(worktree_volume="scf_repos", docker_host="tcp://127.0.0.1:1")
 CONTAINERS = {
-    "sbx": {"Config": {"Labels": {SANDBOX_LABEL: "true"}}},
+    "sbx": {"Config": {"Labels": {SANDBOX_LABEL: "true"}, "User": "10001:10001"}},
+    "root-sbx": {"Config": {"Labels": {SANDBOX_LABEL: "true"}, "User": ""}},
+    "uid0-sbx": {"Config": {"Labels": {SANDBOX_LABEL: "true"}, "User": "0:10001"}},
     "worker": {"Config": {"Labels": {"com.docker.compose.service": "worker"}}},
     "unit": {"Config": {"Labels": {RUN_UNIT_LABEL: "true"}}},
     "both": {"Config": {"Labels": {SANDBOX_LABEL: "true", RUN_UNIT_LABEL: "true"}}},
@@ -100,7 +103,14 @@ def _sandbox_body() -> dict[str, Any]:
 def test_each_sandbox_tiers_create_request_is_allowed(
     provider: ContainerSandboxProvider, kind: SandboxKind
 ) -> None:
-    assert _create(_wire_body(provider, _spec(kind))) == Decision(True, upgrade=False)
+    spec = _spec(kind)
+
+    decided = _create(_wire_body(provider, spec))
+
+    assert isinstance(decided, Decision) and not decided.upgrade
+    # What is forwarded is the checked document, its mount moved into the run's area.
+    [mount] = json.loads(decided.body)["HostConfig"]["Mounts"]
+    assert mount["VolumeOptions"]["Subpath"] == f"runs/{spec.agent_run_id}/runA/tree"
 
 
 def _set(path: str, value: Any) -> Any:
@@ -149,8 +159,10 @@ def _set(path: str, value: Any) -> Any:
                 "HostConfig.Mounts",
                 [{"Type": "volume", "Source": "scf_repos", "Target": "/w", "VolumeOptions": {}}],
             ),
-            "one directory of the worktree volume",
+            "of the worktree volume",
         ),
+        (_set("Labels", {SANDBOX_LABEL: "true", "forge.agent_run_id": "../x"}), "names its run"),
+        (_set("Privileged", True), "Privileged"),
     ],
 )
 def test_a_create_request_that_is_not_a_hardened_sandbox_is_refused(
@@ -162,6 +174,103 @@ def test_a_create_request_that_is_not_a_hardened_sandbox_is_refused(
     decided = _create(body)
 
     assert isinstance(decided, str) and reason in decided
+
+
+def _with_first(body: dict[str, Any], prefix: str) -> bytes:
+    """``body`` serialised with ``prefix`` (raw JSON members) written before its own."""
+    return b"{" + prefix.encode() + b", " + json.dumps(body).encode()[1:]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        # The daemon merges a repeated object, so an earlier one would add its fields.
+        '"HostConfig": {"Privileged": true, "Binds": ["/:/host:ro"]}',
+        # The daemon matches field names regardless of case.
+        '"hostconfig": {"Privileged": true}, "user": "0"',
+        '"user": "0"',
+        '"Labels": {"x": "y"}',
+    ],
+)
+def test_a_create_body_with_a_repeated_or_case_variant_key_is_refused(prefix: str) -> None:
+    raw = _with_first(_sandbox_body(), prefix)
+
+    decided = POLICY.decide("POST", "/v1.45/containers/create?name=forge-sbx-x", raw)
+
+    assert isinstance(decided, str) and "more than once" in decided
+
+
+def test_a_repeated_key_inside_a_nested_object_is_refused() -> None:
+    body = json.dumps(_sandbox_body()).encode()
+    raw = body.replace(
+        b'"HostConfig": {', b'"HostConfig": {"Privileged": true, "privileged": 1, ', 1
+    )
+
+    assert "more than once" in str(_create_raw(raw))
+
+
+def _create_raw(raw: bytes) -> Decision | str:
+    return POLICY.decide("POST", "/containers/create?name=forge-sbx-x", raw)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"Privileged": true, "Cmd": ["sh"], "Privileged": false}',
+        b'{"privileged": true, "Cmd": ["sh"], "Privileged": false}',
+        b'{"User": "0", "Cmd": ["sh"], "User": "10001:10001"}',
+        b'{"user": "0", "Cmd": ["sh"], "User": "10001:10001"}',
+        b'{"Cmd": ["sh"], "user": "0"}',
+        b'{"Cmd": ["sh"], "privileged": true}',
+    ],
+)
+def test_an_exec_body_with_a_repeated_or_case_variant_key_is_refused(raw: bytes) -> None:
+    assert isinstance(POLICY.decide("POST", "/containers/sbx/exec", raw), str)
+
+
+@pytest.mark.parametrize("container", ["root-sbx", "uid0-sbx"])
+def test_an_exec_without_a_user_runs_as_its_containers_which_must_not_be_root(
+    container: str,
+) -> None:
+    for body in (b'{"Cmd": ["sh"]}', b'{"Cmd": ["sh"], "User": ""}'):
+        decided = POLICY.decide("POST", f"/containers/{container}/exec", body)
+
+        assert isinstance(decided, str) and "non-root" in decided
+
+
+def test_an_exec_without_a_user_in_a_non_root_sandbox_is_allowed() -> None:
+    assert isinstance(POLICY.decide("POST", "/containers/sbx/exec", b'{"Cmd": ["ls"]}'), Decision)
+
+
+def test_what_is_forwarded_is_the_checked_document_not_the_bytes_received() -> None:
+    raw = b'{ "Cmd" : ["ls"],\n "User":"10001:10001", "Unused": null }'
+
+    decided = POLICY.decide("POST", "/containers/sbx/exec", raw)
+
+    assert isinstance(decided, Decision)
+    assert decided.body == b'{"Cmd": ["ls"], "User": "10001:10001"}'
+
+
+def test_the_sdks_own_exec_requests_are_allowed() -> None:
+    """The bodies the sandbox providers' docker SDK sends for an exec, as sent."""
+    api = docker.APIClient(base_url="tcp://127.0.0.1:1", version="1.45")
+    sent: list[tuple[str, bytes]] = []
+
+    def post_json(url: str, data: Any = None, **_kw: Any) -> Any:
+        sent.append((urlsplit(url).path, json.dumps(data).encode()))
+        raise ConnectionError("captured")
+
+    api._post_json = post_json  # type: ignore[method-assign]
+    for call in (
+        lambda: api.exec_create("sbx", ["ls"], user="10001:10001", workdir="/workspace"),
+        lambda: api.exec_start("in-sbx"),
+    ):
+        with contextlib.suppress(ConnectionError):
+            call()
+
+    assert [path for path, _ in sent] == ["/v1.45/containers/sbx/exec", "/v1.45/exec/in-sbx/start"]
+    for path, body in sent:
+        assert isinstance(POLICY.decide("POST", path, body), Decision), body
 
 
 def test_a_sandbox_is_named_as_the_providers_name_it_never_like_a_run_unit() -> None:
@@ -217,6 +326,8 @@ def test_a_unit_may_drive_its_sandbox_containers(method: str, target: str, body:
         ("POST", "/containers/sbx/exec", b'{"Cmd": ["sh"], "Privileged": true}'),
         ("POST", "/containers/sbx/exec", b'{"Cmd": ["sh"], "User": "0"}'),
         ("POST", "/containers/sbx/exec", b'{"Cmd": ["sh"], "User": "root:root"}'),
+        ("POST", "/containers/sbx/exec", b'{"Cmd": ["sh"], "User": "10001"}'),  # group 0 by default
+        ("POST", "/containers/sbx/exec", b'{"Cmd": ["sh"], "User": "10001:0"}'),
         ("POST", "/containers/sbx/exec", b"not json"),
         ("POST", "/containers/sbx/exec", b'{"User": 0, "Privileged": ["x"]}'),
         ("POST", "/exec/in-sbx/start", b"POST /containers/worker/exec HTTP/1.1\r\n"),
@@ -364,3 +475,21 @@ def test_an_exec_start_the_daemon_upgrades_carries_the_execs_streams() -> None:
     assert answer == b"echo:stdin-bytes"
     [forwarded] = received
     assert b"Upgrade: tcp" in forwarded and forwarded.endswith(body)
+
+
+def test_the_daemon_receives_the_checked_document_not_the_bytes_sent() -> None:
+    body = b'{"Cmd":["ls"],  "User":"10001:10001","Unused":false}'
+    request = (
+        b"POST /containers/sbx/exec HTTP/1.1\r\nHost: d\r\nContent-Length: "
+        + str(len(body)).encode()
+        + b"\r\n\r\n"
+        + body
+    )
+
+    answer, received = asyncio.run(_exchange(request))
+
+    assert answer.startswith(b"HTTP/1.1 200 OK")
+    [forwarded] = received
+    sent = b'{"Cmd": ["ls"], "User": "10001:10001"}'
+    assert forwarded.endswith(b"\r\n\r\n" + sent)
+    assert f"Content-Length: {len(sent)}".encode() in forwarded

@@ -258,7 +258,17 @@ def line_services(
             holder = Path(tempfile.mkdtemp(prefix="forge-wt-"))
             tree = str(holder / "tree")
             exists = not subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
-                ["git", "-C", str(run.mirror), "rev-parse", "-q", "--verify", run.branch],
+                [
+                    "git",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-C",
+                    str(run.mirror),
+                    "rev-parse",
+                    "-q",
+                    "--verify",
+                    run.branch,
+                ],
                 capture_output=True,
             ).returncode
             args = [tree, run.branch] if exists else ["-b", run.branch, tree, run.base]
@@ -453,7 +463,7 @@ def line_services(
                     remote_url=f"{creds.git_base_url}/{run.repo}.git",
                     token=token(inp, creds, run, MIRROR_TOKEN_PERMISSIONS),
                 )
-            tree = ["git", "-C", str(worktree)]
+            tree = ["git", "-c", "core.hooksPath=/dev/null", "-C", str(worktree)]
             merge = subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
                 [*tree, *MERGE_IDENTITY, "merge", "--no-edit", f"refs/heads/{run.base}"],
                 capture_output=True,

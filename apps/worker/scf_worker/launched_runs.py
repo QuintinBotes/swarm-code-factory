@@ -63,6 +63,7 @@ from scf_worker.run_executor import (
 )
 from scf_worker.run_main import RUN_PROCESS_ALLOWED_ENV, RUN_TOKEN_ENV, existing_mirror
 from scf_worker.run_record import EXECUTOR_KEY, HANDOFF_KEY
+from scf_worker.run_workspace import REVISION_BRANCH_KEY, run_branch
 from scf_worker.tasks.audit import AUDIT_RECORD_TASK
 
 __all__ = [
@@ -265,6 +266,14 @@ def _claim_close_out(
     return record, objective, result, reason
 
 
+def _runs_branch(run: PreparedRun, branch: str) -> bool:
+    """Whether ``branch`` is one this run may have worked on: its own, or its revision's."""
+    revision = run.objective.context.get(REVISION_BRANCH_KEY)
+    if isinstance(revision, dict) and revision.get("branch") == branch:
+        return True
+    return branch.endswith(run_branch("", run.run_id))
+
+
 def _finish(run: PreparedRun, result: AgentRunResult, record: dict[str, Any]) -> str | None:
     """The claimed close-out: delivery, terminal events, outcome and write-back; then the unit.
 
@@ -275,6 +284,14 @@ def _finish(run: PreparedRun, result: AgentRunResult, record: dict[str, Any]) ->
             revoke_run_token(session, run_id=run.run_id, workspace_id=run.workspace_id)
     except Exception:  # recording the outcome removes the token too
         logger.exception("could not revoke the run process's access for run %s", run.run_id)
+    branch = result.artifacts.get("branch")
+    if record.get("unit") and branch and _runs_branch(run, str(branch)):
+        try:  # a unit that worked on its own clone: its branch comes back before delivery
+            collect = getattr(build_executor(record["name"]), "collect", None)
+            if collect is not None:
+                collect(run.run_id, run.objective.context.get("repo_path"), str(branch))
+        except Exception:  # delivery then finds no branch and fails the run
+            logger.exception("could not fetch the branch of run %s", run.run_id)
     try:
         close_out_run(run, result, reuse_existing=True)
     except Exception:  # recorded as failed before raising, unless that write failed too

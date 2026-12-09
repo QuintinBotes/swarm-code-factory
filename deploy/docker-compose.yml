@@ -398,11 +398,15 @@ services:
       FORGE_SANDBOX_MICROVM_MEMORY_MB: ${FORGE_SANDBOX_MICROVM_MEMORY_MB:-}
       FORGE_SANDBOX_REQUIRE_KVM: ${FORGE_SANDBOX_REQUIRE_KVM:-true}
       FORGE_SANDBOX_JAILER_ROOT: ${FORGE_SANDBOX_JAILER_ROOT:-/var/lib/forge/jailer}
-      # #240: each agent run's loop runs in its own locked-down container from the
-      # worker image (owner decision 2026-11-15). Set FORGE_RUN_EXECUTOR=inline to
-      # run it inside this worker instead. A run container holds its run's token
-      # and reaches the API, the model provider and run-docker-proxy on the
-      # run_units network; never the database, the broker or docker-proxy.
+      # #240: each agent run this worker executes runs its loop in its own
+      # locked-down container from the worker image (owner decision 2026-11-15).
+      # Set FORGE_RUN_EXECUTOR=inline to run it inside this worker instead. With
+      # WORKFLOW_ENGINE_BACKEND=temporal, a run that changes a repository is a
+      # workflow whose agent step runs inline in temporal-worker, so today only
+      # runs without a repository get a container. A run container holds its run's
+      # token, mounts its run's area of forge_repos and its workspace's mirrors
+      # (read-only), and reaches the API, the model provider and run-docker-proxy
+      # on the run_units network; never the database, the broker or docker-proxy.
       FORGE_RUN_EXECUTOR: ${FORGE_RUN_EXECUTOR:-docker}
       FORGE_RUN_API_URL: http://api:8000
       FORGE_RUN_IMAGE: ${FORGE_RUN_IMAGE:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/worker:${FORGE_VERSION:-0.1.0}}

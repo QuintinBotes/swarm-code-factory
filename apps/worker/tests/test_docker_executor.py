@@ -6,7 +6,9 @@ asserts on exactly what the daemon would be asked for.
 
 from __future__ import annotations
 
+import subprocess
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -44,9 +46,43 @@ ENV = {
 
 
 @pytest.fixture(autouse=True)
-def mirrors(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The worker's mirrors, under the worktree root as Compose sets them."""
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", ENV["FORGE_REPO_MIRRORS_DIR"])
+def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The worktree root, with the worker's mirrors under it as Compose sets them."""
+    monkeypatch.setitem(ENV, "FORGE_SANDBOX_WORKTREE_ROOT", str(tmp_path))
+    monkeypatch.setitem(ENV, "FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    return tmp_path
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _mirror(root: Path) -> Path:
+    """A bare mirror of ``owner/repo`` in the workspace's mirrors, one commit on main."""
+    source = root / "source"
+    source.mkdir()
+    _git(source, "init", "-q", "-b", "main")
+    (source / "a.txt").write_text("a\n")
+    _git(source, "add", "a.txt")
+    _git(source, "commit", "-qm", "init")
+    mirror = root / "mirrors" / str(WS) / "owner" / "repo"
+    _git(root, "clone", "-q", "--bare", str(source), str(mirror))
+    return mirror
+
+
+def _work_on_clone(root: Path) -> Path:
+    """A checkout of the run's clone in its area, as the unit's loop makes one."""
+    clone = root / "runs" / str(RUN) / "mirrors" / str(WS) / "owner" / "repo"
+    work = root / "work"
+    _git(root, "clone", "-q", str(clone), str(work))
+    return work
 
 
 class FakeContainer:
@@ -170,6 +206,7 @@ def test_a_unit_that_does_not_start_is_removed_and_the_launch_fails() -> None:
         _executor(client).launch(RUN, WS, env=_unit_env())
 
     assert client.store == {} and len(client.removed) == 1
+    assert not docker_executor.run_area(ENV["FORGE_SANDBOX_WORKTREE_ROOT"], RUN).exists()
 
 
 @pytest.mark.parametrize("name", ["FORGE_RUN_CPUS", "FORGE_RUN_MEMORY_MB", "FORGE_RUN_PIDS_LIMIT"])
@@ -233,7 +270,7 @@ def test_the_unit_never_gets_the_workers_daemon_endpoint() -> None:
     )
 
     without = {k: v for k, v in ENV.items() if k != "FORGE_RUN_UNIT_DOCKER_HOST"}
-    _executor(client, without).launch(RUN, WS, env=_unit_env())
+    _executor(client, without).launch(uuid.uuid4(), WS, env=_unit_env())
     assert "FORGE_SANDBOX_DOCKER_HOST" not in client.created[1]["environment"]
 
 
@@ -242,20 +279,71 @@ def test_the_unit_never_gets_the_workers_daemon_endpoint() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_the_unit_mounts_only_the_worktree_volume_and_joins_one_network() -> None:
+def test_the_unit_mounts_its_runs_area_and_its_workspaces_mirrors_read_only(root: Path) -> None:
     client = FakeClient()
 
     _executor(client).launch(RUN, WS, env=_unit_env())
 
     request = client.created[0]
-    [mount] = request["mounts"]
-    assert mount["Type"] == "volume" and mount["Source"] == "scf_repos"
-    # The worker's path: checkouts, mirrors and sandbox subpaths line up.
-    assert mount["Target"] == "/srv/scf/worktrees"
-    assert request["environment"]["FORGE_SANDBOX_WORKTREE_ROOT"] == "/srv/scf/worktrees"
-    assert request["environment"]["FORGE_REPO_MIRRORS_DIR"] == "/srv/scf/worktrees/mirrors"
+    area, mirrors = request["mounts"]
+    assert {m["Type"] for m in (area, mirrors)} == {"volume"}
+    assert {m["Source"] for m in (area, mirrors)} == {"scf_repos"}
+    # At the worker's paths, so the clones' links to the mirrors' objects resolve.
+    assert area["Target"] == str(root / "runs" / str(RUN)) and not area["ReadOnly"]
+    assert area["VolumeOptions"] == {"Subpath": f"runs/{RUN}"}
+    assert mirrors["Target"] == str(root / "mirrors" / str(WS)) and mirrors["ReadOnly"]
+    assert mirrors["VolumeOptions"] == {"Subpath": f"mirrors/{WS}"}
+    environment = request["environment"]
+    assert environment["FORGE_SANDBOX_WORKTREE_ROOT"] == area["Target"]
+    assert environment["FORGE_REPO_MIRRORS_DIR"] == f"{area['Target']}/mirrors"
     assert not {"volumes", "volumes_from", "devices", "network", "networking_config"} & set(request)
     assert request["network_mode"] == "scf_run_units"
+
+
+def test_the_unit_works_on_its_own_clone_and_the_worker_fetches_its_branch(root: Path) -> None:
+    mirror = _mirror(root)
+    executor = _executor(FakeClient())
+
+    unit = executor.launch(RUN, WS, env=_unit_env())
+
+    work = _work_on_clone(root)
+    assert _git(work, "rev-parse", "HEAD") == _git(mirror, "rev-parse", "main")
+    # The unit's commits land in its clone; the mirror only gets what close-out fetches.
+    (work / "b.txt").write_text("b\n")
+    _git(work, "add", "b.txt")
+    _git(work, "commit", "-qm", "run")
+    _git(work, "push", "-q", "origin", "HEAD:refs/heads/scf/run-1")
+    assert _git(mirror, "branch", "--list", "scf/run-1") == ""
+
+    executor.collect(RUN, str(mirror), "scf/run-1")
+
+    assert _git(mirror, "rev-parse", "scf/run-1") == _git(work, "rev-parse", "HEAD")
+    executor.remove(unit)
+    assert not (root / "runs" / str(RUN)).exists() and mirror.is_dir()
+
+
+@pytest.mark.parametrize("branch", ["-x", "a:b", "+main", "a..b", "x.lock", "a b", "/x", "x/"])
+def test_the_worker_fetches_only_a_plain_branch_name(root: Path, branch: str) -> None:
+    mirror = _mirror(root)
+
+    with pytest.raises(ValueError, match="refusing"):
+        _executor(FakeClient()).collect(RUN, str(mirror), branch)
+
+
+def test_the_worker_never_forces_a_branch_the_mirror_has(root: Path) -> None:
+    mirror = _mirror(root)
+    executor = _executor(FakeClient())
+    executor.launch(RUN, WS, env=_unit_env())
+    work = _work_on_clone(root)
+    _git(work, "checkout", "-q", "--orphan", "other")
+    _git(work, "commit", "-q", "--allow-empty", "-m", "unrelated")
+    _git(work, "push", "-q", "--force", "origin", "other:refs/heads/main")
+    before = _git(mirror, "rev-parse", "main")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        executor.collect(RUN, str(mirror), "main")
+
+    assert _git(mirror, "rev-parse", "main") == before
 
 
 # --------------------------------------------------------------------------- #
@@ -306,7 +394,7 @@ def test_preflight_passes_with_a_reachable_daemon_and_the_image_present() -> Non
         (FakeClient(reachable=False), ENV, "docker daemon unreachable at tcp://docker-proxy:2375"),
         (FakeClient(images=set()), ENV, f"run image {IMAGE} is not on the docker host"),
         (FakeClient(), {**ENV, "FORGE_RUN_IMAGE": ""}, "FORGE_RUN_IMAGE is not set"),
-        (FakeClient(), {**ENV, "FORGE_SANDBOX_WORKTREE_ROOT": ""}, "FORGE_SANDBOX_WORKTREE_ROOT"),
+        (FakeClient(), {"FORGE_RUN_IMAGE": IMAGE}, "FORGE_SANDBOX_WORKTREE_ROOT"),
     ],
 )
 def test_preflight_fails_with_a_clear_error(

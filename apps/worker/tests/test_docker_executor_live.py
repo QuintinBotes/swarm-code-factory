@@ -100,7 +100,9 @@ def worktrees(tmp_path: Path, daemon: Any) -> Iterator[tuple[str, Path]]:
         driver="local",
         driver_opts={"type": "none", "o": "bind", "device": str(root)},
     )
+    umask = os.umask(0)  # the run's area is made here, not by the unit's own user
     yield volume.name, root
+    os.umask(umask)
     volume.remove(force=True)
 
 
@@ -209,7 +211,7 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
         s.add(AgentRun(id=run_id, workspace_id=WS, status=DbRunStatus.PENDING, inputs=inputs))
         s.commit()
     executor = build_executor("docker")
-    sandboxes: set[str] = set()
+    started = int(time.time()) - 1
     try:
         launched = run_agent_task(inputs)
         assert launched.get("launched") is True, launched
@@ -217,9 +219,16 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
         deadline = time.monotonic() + 600
         while (state := executor.state(unit)).phase == "running":
             assert time.monotonic() < deadline, "the unit did not finish"
-            listed = daemon.containers.list(all=True, filters={"label": f"{SANDBOX_LABEL}=true"})
-            sandboxes |= {c.id for c in listed if c.labels.get("forge.agent_run_id") == str(run_id)}
             time.sleep(0.5)
+        # From the daemon's event log: a sandbox may come and go between two polls.
+        created = daemon.events(
+            since=started,
+            until=int(time.time()) + 1,
+            filters={"type": "container", "event": "create", "label": SANDBOX_LABEL + "=true"},
+            decode=True,
+        )
+        attributes = [event["Actor"]["Attributes"] for event in created]
+        sandboxes = [a for a in attributes if a.get("forge.agent_run_id") == str(run_id)]
         logs = daemon.containers.get(unit).logs().decode(errors="replace")
         assert state.exit_code == 0, logs
 
@@ -234,6 +243,16 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
         assert sandboxes, "no sandbox container ran for the run"
         left = daemon.containers.list(all=True, filters={"label": f"forge.agent_run_id={run_id}"})
         assert left == [], [c.labels for c in left]
+        # The unit worked on its own clone: its branch came back, its area is gone.
+        mirror = root / "mirrors" / str(WS) / "acme" / "app"
+        branches = subprocess.run(
+            ["git", "-C", str(mirror), "branch", "--list", f"scf/run-{run_id.hex[:12]}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert branches.strip(), "the run's branch was not fetched into the mirror"
+        assert not (root / "runs" / str(run_id)).exists()
     finally:
         for container in daemon.containers.list(
             all=True, filters={"label": f"forge.agent_run_id={run_id}"}

@@ -166,7 +166,7 @@ def load_agents_md(
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["git", "-C", str(repo_root), *args],
+            ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo_root), *args],
             check=True,
             capture_output=True,
             text=True,

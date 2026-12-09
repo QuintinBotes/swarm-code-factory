@@ -6,19 +6,26 @@ worker's proxy allows create, exec and inspect on every container, the worker's
 own included; a run unit reaches the daemon only through this one, which allows:
 
 - ``/_ping``, ``/version`` and ``/info``;
-- creating a container that carries the sandbox label, from an allowed sandbox
-  image, as a non-root user, with no network, a read-only root, every capability
-  dropped, no new privileges, resource limits and only subpaths of the worktree
-  volume mounted, and nothing else in its host settings;
+- creating a container that carries the sandbox label and a run, from an allowed
+  sandbox image, as a numeric non-root user, with no network, a read-only root,
+  every capability dropped, no new privileges, resource limits and only
+  directories of its run's own area of the worktree volume mounted, and nothing
+  else in its settings;
 - inspecting, starting, stopping, killing, waiting on, removing and exec'ing into a
   container that carries the sandbox label (and not the run-unit label), without a
   privileged or root exec, and starting or inspecting such an exec.
 
+A request body is parsed strictly (no repeated key, also when only its case
+differs, at any level) and checked against an exact list of the fields the sandbox
+providers send; what is forwarded is the checked document, serialised again, never
+the bytes received. A sandbox's mount subpath is rewritten into its run's area,
+``runs/<run>/`` of the volume (:mod:`scf_worker.docker_executor`).
+
 Everything else is refused with ``403``. Each connection carries one request: the
 request is forwarded with ``Connection: close``, and only an exec start the daemon
-upgrades carries further bytes (the exec's input). shortcut: any unit may act on
-any run's sandbox containers, which see only checkouts on the worktree volume every
-unit mounts anyway; matching the caller to its run would need its network address.
+upgrades carries further bytes (the exec's input). shortcut: a unit could label a
+sandbox with another run and reach that run's area; matching the caller to its run
+would need its network address.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ import json
 import logging
 import os
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -37,13 +45,16 @@ from urllib.parse import parse_qs, urlsplit
 from scf_agent.sandbox import SandboxSettings
 from scf_agent.sandbox.container import SANDBOX_LABEL
 
-__all__ = ["PORT_ENV", "Inspect", "UnitPolicy", "main", "serve"]
+__all__ = ["PORT_ENV", "Decision", "Inspect", "UnitPolicy", "main", "serve"]
 
 logger = logging.getLogger("scf_worker.run_unit_proxy")
 
 PORT_ENV = "FORGE_RUN_UNIT_PROXY_PORT"
 #: The run-unit label (``scf_worker.docker_executor.RUN_UNIT_LABEL``), kept import-light.
 RUN_UNIT_LABEL = "forge.run_unit"
+RUN_LABEL = "forge.agent_run_id"
+#: Each run's area of the worktree volume (``scf_worker.docker_executor.RUNS_DIR``).
+RUNS_DIR = "runs"
 #: The sandbox providers' container names (``forge-sbx-<run>``): a unit names no other.
 SANDBOX_NAME_PREFIX = "forge-sbx-"
 MAX_HEAD_BYTES = 64 * 1024
@@ -58,7 +69,8 @@ _VERSION = re.compile(r"^/v\d+(?:\.\d+)?(?=/)")
 #: An origin-form target: a plain path, then any query without spaces or a fragment.
 _TARGET = re.compile(r"/[A-Za-z0-9_./-]*(?:\?[^\s#]*)?")
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
-#: (method, path) -> (route kind, whether the request body is forwarded)
+_NUMERIC_USER = re.compile(r"(\d+):(\d+)")
+#: (method, path) -> (route kind, whether the request has a body to check and forward)
 _ROUTES: tuple[tuple[str, re.Pattern[str], str, bool], ...] = tuple(
     (method, re.compile(path), kind, body)
     for method, path, kind, body in (
@@ -71,10 +83,40 @@ _ROUTES: tuple[tuple[str, re.Pattern[str], str, bool], ...] = tuple(
         ("POST", f"/containers/{_REF}/(?:start|stop|kill|wait)", "container", False),
         ("DELETE", f"/containers/{_REF}", "container", False),
         ("POST", f"/containers/{_REF}/exec", "exec_create", True),
-        ("POST", f"/exec/{_REF}/start", "exec_start", True),  # its body is JSON too
+        ("POST", f"/exec/{_REF}/start", "exec_start", True),
         ("GET", f"/exec/{_REF}/json", "exec", False),
         ("POST", f"/exec/{_REF}/resize", "exec", False),
     )
+)
+#: The fields the docker SDK sends for a sandbox create; any other set field is refused.
+_CONFIG_KEYS = frozenset(
+    {
+        "Hostname",
+        "Domainname",
+        "ExposedPorts",
+        "User",
+        "Tty",
+        "OpenStdin",
+        "StdinOnce",
+        "AttachStdin",
+        "AttachStdout",
+        "AttachStderr",
+        "Env",
+        "Cmd",
+        "Image",
+        "Volumes",
+        "NetworkDisabled",
+        "Entrypoint",
+        "WorkingDir",
+        "HostConfig",
+        "NetworkingConfig",
+        "MacAddress",
+        "Labels",
+        "StopSignal",
+        "Healthcheck",
+        "StopTimeout",
+        "Runtime",
+    }
 )
 #: Host settings a sandbox create may carry; the sandbox providers set no others.
 _HOST_KEYS = frozenset(
@@ -92,20 +134,79 @@ _HOST_KEYS = frozenset(
     }
 )
 _MOUNT_KEYS = frozenset({"Target", "Source", "Type", "ReadOnly", "VolumeOptions"})
+#: The docker SDK's exec create also names its container, which the daemon takes from the path.
+_EXEC_KEYS = frozenset(
+    {
+        "Container",
+        "AttachStdin",
+        "AttachStdout",
+        "AttachStderr",
+        "DetachKeys",
+        "Tty",
+        "Cmd",
+        "Privileged",
+        "User",
+        "Env",
+        "WorkingDir",
+        "ConsoleSize",
+    }
+)
+_EXEC_START_KEYS = frozenset({"Detach", "Tty", "ConsoleSize"})
 _HOP_BY_HOP = frozenset(
     {"connection", "keep-alive", "upgrade", "proxy-connection", "te", "trailer", "content-length"}
 )
 
 
-def _is_root(user: object) -> bool:
-    return str(user or "").split(":")[0] in ("0", "root")
+class _Refused(ValueError):
+    """A request body that is not one plain reading of its fields."""
+
+
+def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An object with no key repeated, also when only its case differs.
+
+    The daemon's decoder merges repeated keys and matches field names regardless of
+    case, so either would let it read a field this filter never checked.
+    """
+    seen: set[str] = set()
+    for key, _value in pairs:
+        folded = key.casefold()
+        if folded in seen:
+            raise _Refused(f"the key {key!r} appears more than once")
+        seen.add(folded)
+    return dict(pairs)
+
+
+def _document(body: bytes) -> dict[str, Any]:
+    try:
+        document = json.loads(body or b"{}", object_pairs_hook=_strict_object)
+    except _Refused:
+        raise
+    except ValueError as exc:
+        raise _Refused("the request body is not JSON") from exc
+    if not isinstance(document, dict):
+        raise _Refused("the request body is not a JSON object")
+    return document
+
+
+def _unknown(document: dict[str, Any], allowed: frozenset[str]) -> str | None:
+    """A refusal naming set fields off ``allowed`` (exact names only); unset ones are dropped."""
+    extra = sorted(key for key, value in document.items() if value and key not in allowed)
+    for key in [key for key in document if key not in allowed]:
+        del document[key]
+    return f"fields {', '.join(extra)} are not allowed" if extra else None
+
+
+def _non_root(user: object) -> bool:
+    """A numeric ``uid:gid`` (an unnamed group may default to root's) that is not root's."""
+    match = _NUMERIC_USER.fullmatch(user) if isinstance(user, str) else None
+    return match is not None and int(match[1]) != 0 and int(match[2]) != 0
 
 
 @dataclass(frozen=True)
 class Decision:
-    """A request the policy allows: whether its body is forwarded, whether it may upgrade."""
+    """A request the policy allows: the body to forward, whether it may upgrade."""
 
-    forward_body: bool
+    body: bytes
     upgrade: bool
 
 
@@ -122,66 +223,87 @@ class UnitPolicy:
             return "unusable request target"
         target_path, _, query = target.partition("?")
         path = _VERSION.sub("", target_path, count=1)
-        for route_method, pattern, kind, forward_body in _ROUTES:
+        for route_method, pattern, kind, has_body in _ROUTES:
             match = pattern.fullmatch(path)
             if match is None or route_method != method:
                 continue
+            ref = match.groups()[0] if match.groups() else ""
             try:
-                ref = match.groups()[0] if match.groups() else ""
-                refused = self._refusal(kind, ref, body, query)
-            except (AttributeError, TypeError):  # a field of the wrong JSON type
+                document = _document(body) if has_body else None
+                refused = self._refusal(kind, ref, document, query)
+            except _Refused as exc:
+                refused = str(exc)
+            except (AttributeError, TypeError, ValueError):  # a field of the wrong JSON type
                 refused = "malformed request body"
             if refused is not None:
                 return refused
-            return Decision(forward_body, upgrade=kind == "exec_start")
+            forwarded = json.dumps(document).encode() if document is not None else b""
+            return Decision(forwarded, upgrade=kind == "exec_start")
         return f"{method} {path} is not a sandbox operation"
 
-    def _refusal(self, kind: str, ref: str, body: bytes, query: str = "") -> str | None:
+    def _refusal(
+        self, kind: str, ref: str, document: dict[str, Any] | None, query: str
+    ) -> str | None:
         if kind == "open":
             return None
-        if kind in ("create", "exec_create", "exec_start"):
-            try:
-                document = json.loads(body or b"{}")
-            except ValueError:
-                return "the request body is not JSON"
-            if not isinstance(document, dict):
-                return "the request body is not a JSON object"
-            if kind == "create":
-                names = parse_qs(query).get("name", [])
-                if any(not name.startswith(SANDBOX_NAME_PREFIX) for name in names):
-                    return f"a sandbox container's name starts with {SANDBOX_NAME_PREFIX}"
-                return self._create_refusal(document)
-            if kind == "exec_create" and (
-                document.get("Privileged") or _is_root(document.get("User"))
+        if kind == "create":
+            assert document is not None
+            names = parse_qs(query).get("name", [])
+            if any(not name.startswith(SANDBOX_NAME_PREFIX) for name in names):
+                return f"a sandbox container's name starts with {SANDBOX_NAME_PREFIX}"
+            return self._create_refusal(document)
+        if kind == "exec_create":
+            assert document is not None
+            refused = _unknown(document, _EXEC_KEYS)
+            if refused is not None:
+                return refused
+            if document.get("Privileged") or (
+                document.get("User") and not _non_root(document["User"])
             ):
-                return "an exec runs unprivileged and as a non-root user"
+                return "an exec runs unprivileged and as a numeric non-root user"
+        if kind == "exec_start":
+            assert document is not None
+            refused = _unknown(document, _EXEC_START_KEYS)
+            if refused is not None:
+                return refused
         if kind in ("exec", "exec_start"):
             found = self._inspect("exec", ref)
             ref = str((found or {}).get("ContainerID") or "")
             if not ref:
                 return "no such exec"
         container = self._inspect("container", ref)
-        labels = ((container or {}).get("Config") or {}).get("Labels") or {}
+        config = (container or {}).get("Config") or {}
+        labels = config.get("Labels") or {}
         if labels.get(SANDBOX_LABEL) != "true" or RUN_UNIT_LABEL in labels:
             return f"container {ref} is not a sandbox container"
+        execs_as_container = kind == "exec_create" and not (document or {}).get("User")
+        if execs_as_container and not _non_root(config.get("User")):
+            return "an exec without a user runs as its container's, which is not non-root"
         return None
 
     def _create_refusal(self, config: dict[str, Any]) -> str | None:
         settings = self._settings
+        refused = _unknown(config, _CONFIG_KEYS)
+        if refused is not None:
+            return refused
         labels = config.get("Labels") or {}
         if labels.get(SANDBOX_LABEL) != "true" or RUN_UNIT_LABEL in labels:
             return "only sandbox containers may be created"
+        try:
+            run = uuid.UUID(str(labels.get(RUN_LABEL)))
+        except ValueError:
+            return f"a sandbox names its run in {RUN_LABEL}"
         image = config.get("Image")
         if image not in settings.resolved_allowed_images():
             return f"image {image!r} is not an allowed sandbox image"
-        if not config.get("User") or _is_root(config.get("User")):
-            return "a sandbox runs as a non-root user"
+        if not _non_root(config.get("User")):
+            return "a sandbox runs as a numeric non-root user"
         if config.get("NetworkingConfig") or config.get("Volumes"):
             return "a sandbox joins no network and has no other volumes"
         host = config.get("HostConfig") or {}
-        extra = sorted(key for key, value in host.items() if value and key not in _HOST_KEYS)
-        if extra:
-            return f"host settings {', '.join(extra)} are not allowed"
+        refused = _unknown(host, _HOST_KEYS)
+        if refused is not None:
+            return refused
         if host.get("NetworkMode") != "none":
             return "a sandbox has no network"
         if host.get("ReadonlyRootfs") is not True:
@@ -201,20 +323,26 @@ class UnitPolicy:
             refused = self._mount_refusal(mount)
             if refused is not None:
                 return refused
+            # The unit sees only its run's area of the volume, as the volume's root.
+            mount["VolumeOptions"]["Subpath"] = (
+                f"{RUNS_DIR}/{run}/{mount['VolumeOptions']['Subpath']}"
+            )
         return None
 
     def _mount_refusal(self, mount: Any) -> str | None:
         if not isinstance(mount, dict) or set(mount) - _MOUNT_KEYS:
             return "a sandbox mount names only its volume, subpath and target"
         options = mount.get("VolumeOptions") or {}
-        subpath = str(options.get("Subpath") or "")
+        subpath = options.get("Subpath")
         if (
             mount.get("Type") != "volume"
             or mount.get("Source") != self._settings.worktree_volume
+            or not isinstance(options, dict)
             or set(options) != {"Subpath"}
+            or not isinstance(subpath, str)
             or {"", ".", ".."} & set(subpath.split("/"))
         ):
-            return "a sandbox mounts only one directory of the worktree volume"
+            return "a sandbox mounts only one directory of its run's area of the worktree volume"
         return None
 
 
@@ -303,7 +431,7 @@ async def handle(
             await _refuse(writer, "403 Forbidden", decision)
             return
         upgrade = decision.upgrade and fields.get("upgrade", "").lower() == "tcp"
-        forwarded = body if decision.forward_body else b""
+        forwarded = decision.body  # the checked document, never the bytes received
         kept = [(n, v) for n, v in headers if n.lower() not in _HOP_BY_HOP]
         kept += [("Content-Length", str(len(forwarded)))]
         kept += [("Connection", "Upgrade"), ("Upgrade", "tcp")] if upgrade else []
