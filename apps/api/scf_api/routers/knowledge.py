@@ -688,12 +688,14 @@ def _create_local_source(
     settings: Settings,
     root: str,
 ) -> KnowledgeSourceSummary:
-    path = _workspace_root(settings, principal.workspace_id, root)
-    if not os.path.isdir(path):
+    try:
+        path = _workspace_root(settings, principal.workspace_id, root)
+        if not os.path.isdir(path):
+            raise ValueError("root is missing or not a directory")
+    except ValueError as exc:  # also a NUL byte in the root, as the sync path does
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="root is missing or not a directory",
-        )
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
     # Stored relative, never as the server path; every sync resolves it again.
     relative = os.path.relpath(path, _workspace_root(settings, principal.workspace_id, ""))
     with factory() as session:

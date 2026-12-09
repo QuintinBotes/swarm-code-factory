@@ -238,7 +238,7 @@ def test_a_root_outside_the_workspace_sync_directory_is_refused(
         resp = local.post("/knowledge/sources", json={"root": root})
         assert resp.status_code == 403, (root, resp.text)
     (mine / "file.txt").write_text("not a directory\n", encoding="utf-8")
-    for root in ("does-not-exist", "file.txt"):
+    for root in ("does-not-exist", "file.txt", "a\u0000b"):
         resp = local.post("/knowledge/sources", json={"root": root})
         assert resp.status_code == 422, (root, resp.text)
     assert _sources(factory) == []

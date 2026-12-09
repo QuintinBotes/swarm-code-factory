@@ -128,8 +128,10 @@ missing or not a directory with `422`. The source keeps the root relative to
 that directory as its `uri`, and every sync resolves it again. One source per
 root; a second is refused with `409`.
 
-On the web app's knowledge page (`/knowledge`), an admin can do the same under
-**Add a local checkout**, then start the sync with **Sync now** on its row.
+Any role that may write can create a source this way through the API, as it
+can a source on a repository connection. The web app's knowledge page
+(`/knowledge`) offers the same as **Add a local checkout**, but only to admins,
+who then start the sync with **Sync now** on its row.
 
 With a GitHub App configured, a source can bind to a repository connection
 instead (its `id` from `POST /integration/repositories` or
