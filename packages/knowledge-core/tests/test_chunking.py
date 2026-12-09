@@ -26,6 +26,7 @@ from scf_contracts.constants import CHUNK_TYPE_WEIGHTS
 from scf_contracts.dtos import Chunk
 from scf_contracts.enums import ChunkType
 from scf_knowledge.chunking import (
+    DEFAULT_MAX_CHARS,
     chunk_code,
     chunk_file,
     chunk_markdown,
@@ -445,6 +446,50 @@ def test_chunk_file_dispatches_markdown() -> None:
     chunks = chunk_file("README.md", "# Title\n\nbody\n")
     assert [c.content for c in chunks] == ["README.md › Title\n# Title\n\nbody"]
     assert all(c.chunk_type is ChunkType.README for c in chunks)
+
+
+def test_chunk_file_caps_a_one_line_code_file_and_keeps_its_symbol() -> None:
+    # #570: a generated 1 MB single-line .ts file was one ~1 MB chunk.
+    src = "export const DATA = {" + ",".join(f"k{i}: {i}" for i in range(100_000)) + "};\n"
+    assert len(src) > 1_000_000
+    chunks = chunk_file("gen/data.ts", src)
+    assert len(chunks) > 1
+    assert all(len(c.content) <= DEFAULT_MAX_CHARS for c in chunks)
+    assert {c.symbol for c in chunks} == {"DATA"}
+    assert {(c.start_line, c.end_line, c.language) for c in chunks} == {(1, 1, "typescript")}
+    assert "".join(c.content for c in chunks) == src.rstrip("\n")
+
+
+def test_chunk_file_splits_a_long_definition_on_line_boundaries() -> None:
+    body = "".join(f"    total += {i}\n" for i in range(400))
+    src = f"import os\n\n\ndef big():\n    total = 0\n{body}    return total\n"
+    chunks = [c for c in chunk_file("app/big.py", src, max_chars=500) if c.symbol == "big"]
+    assert len(chunks) > 1
+    assert all(len(c.content) <= 500 for c in chunks)
+    lines = src.splitlines()
+    for chunk in chunks:  # each part is still a verbatim line span
+        assert chunk.content == "\n".join(lines[chunk.start_line - 1 : chunk.end_line])
+    assert chunks[0].start_line == 4
+    assert chunks[-1].end_line == len(lines)
+
+
+def test_chunk_file_chunks_csharp_as_csharp_blocks() -> None:
+    # #571: C# was chunked as markdown, with no symbols.
+    [one] = chunk_file("A.cs", "namespace N { public class Foo { public void Bar() {} } }")
+    assert (one.language, one.chunk_type, one.symbol) == ("csharp", ChunkType.CODE, "Foo")
+    methods = "\n\n".join(f"    public int M{i}() => {i};" for i in range(40))
+    src = (
+        "using System;\n\nnamespace Acme.Widgets;\n\n"
+        f"public sealed partial class WidgetFactoryBuilder\n{{\n{methods}\n}}\n\n"
+        "internal record struct Size(int W, int H);\n"
+    )
+    chunks = chunk_file("src/WidgetFactoryBuilder.cs", src, max_chars=300)
+    assert len(chunks) > 1
+    assert all(c.language == "csharp" and len(c.content) <= 300 for c in chunks)
+    assert {"WidgetFactoryBuilder", "Size"} <= {c.symbol for c in chunks}
+    lines = src.splitlines()
+    for chunk in chunks:
+        assert chunk.content == "\n".join(lines[chunk.start_line - 1 : chunk.end_line])
 
 
 def test_chunk_file_content_hash_is_stable() -> None:

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -59,7 +60,7 @@ __all__ = [
 
 #: Default soft ceiling (characters) for a single markdown/text chunk. Over-long
 #: paragraphs are split on line boundaries so no single chunk dwarfs the
-#: embedding context window. Code chunks follow AST units and are never split.
+#: embedding context window. :func:`chunk_file` cuts code chunks to it too (#570).
 DEFAULT_MAX_CHARS: int = 1200
 
 # Greedy capture to end-of-line (no lazy `.*?` + trailing `\s*` overlap, which
@@ -82,7 +83,7 @@ _MAX_STATUS_CHARS = 120
 
 #: Bumped whenever chunk output changes, so syncs that skip unchanged
 #: resources (the MCP ledger) re-chunk each of them once.
-CHUNKER_VERSION = 2
+CHUNKER_VERSION = 3
 
 # File extensions treated as source code for path classification.
 _CODE_EXTENSIONS: frozenset[str] = frozenset(
@@ -111,6 +112,16 @@ _CODE_EXTENSIONS: frozenset[str] = frozenset(
         ".bash",
         ".sql",
     }
+)
+
+#: Code with no tree-sitter grammar installed, chunked by blank-line blocks (#571).
+_BLOCK_LANGUAGES: dict[str, str] = {".cs": "csharp"}
+#: A C# type declaration: at a line start or after ``{ } ; ]``, then modifiers.
+_CSHARP_TYPE_RE = re.compile(
+    r"(?:^|[{};\]])[ \t]*(?:(?:public|private|protected|internal|static|sealed|abstract"
+    r"|partial|readonly|ref|unsafe|new|file)\s+)*"
+    r"(?:record\s+(?:class|struct)|class|interface|struct|record|enum)\s+([A-Za-z_]\w*)",
+    re.MULTILINE,
 )
 
 # Basenames that always denote spec/plan/validation artifacts (boosted 1.4).
@@ -223,6 +234,45 @@ def _code_chunk(
         weight=weight_for(ChunkType.CODE),
         content_hash=_hash(content),
     )
+
+
+def _cap_code(chunks: list[Chunk], max_chars: int) -> list[Chunk]:
+    """Cut code chunks over ``max_chars`` into parts, each keeping its symbol (#570).
+
+    Parts break on line boundaries; a single longer line (minified or generated
+    code) is cut by characters, every piece keeping that line's span.
+    """
+    if not max_chars:
+        return chunks
+    capped: list[Chunk] = []
+    for chunk in chunks:
+        if len(chunk.content) <= max_chars:
+            capped.append(chunk)
+            continue
+        start = chunk.start_line or 1
+        for text, first, last in _split_long_block(chunk.content.splitlines(), start, max_chars):
+            for i in range(0, len(text), max_chars):
+                part = text[i : i + max_chars]
+                update = {"content": part, "start_line": first, "end_line": last}
+                capped.append(chunk.model_copy(update={**update, "content_hash": _hash(part)}))
+    return capped
+
+
+def _chunk_blocks(path: str, src: str, language: str, max_chars: int) -> list[Chunk]:
+    """Code without a grammar: blank-line blocks packed up to ``max_chars``.
+
+    A chunk's symbol is the first C# type it declares, so a class still earns
+    the definition boost; methods and properties need a grammar (#571).
+    """
+    lines = src.splitlines()
+    budget = max_chars or len(src) + 1
+    chunks = []
+    for text, start, end in _pack(lines, _split_markdown_blocks(lines), budget, budget):
+        if text.strip():
+            match = _CSHARP_TYPE_RE.search(text)
+            symbol = match.group(1) if match else None
+            chunks.append(_code_chunk(path, text, start + 1, end + 1, symbol, language))
+    return chunks
 
 
 # --------------------------------------------------------------------------- #
@@ -725,12 +775,15 @@ def chunk_file(path: str, src: str, *, max_chars: int = DEFAULT_MAX_CHARS) -> li
     Python files always go through :func:`chunk_code` (tree-sitter primary, stdlib
     ``ast`` fallback). Other code files with a tree-sitter grammar available
     (JavaScript/JSX, TypeScript/TSX, Go) also go through :func:`chunk_code`.
-    Everything else — markdown, docs, policy/spec YAML, and code files with no
-    available grammar — goes through the paragraph/text chunker.
+    C# (no grammar installed) is split into blank-line blocks labelled
+    ``csharp``. Code chunks over ``max_chars`` are cut into parts that keep
+    their symbol. Everything else — markdown, docs, policy/spec YAML, and code
+    files with no available grammar — goes through the paragraph/text chunker.
     """
     language = language_for_path(path)
-    if language == "python":
-        return chunk_code(path, src, language="python")
-    if language is not None and treesitter_available(language):
-        return chunk_code(path, src, language=language)
+    if language == "python" or (language is not None and treesitter_available(language)):
+        return _cap_code(chunk_code(path, src, language=language), max_chars)
+    block_language = _BLOCK_LANGUAGES.get(os.path.splitext(path)[1].lower())
+    if block_language is not None:
+        return _cap_code(_chunk_blocks(path, src, block_language, max_chars), max_chars)
     return chunk_markdown(path, src, max_chars=max_chars)
