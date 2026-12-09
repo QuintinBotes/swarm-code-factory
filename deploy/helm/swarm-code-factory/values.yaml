@@ -136,10 +136,10 @@ worker:
       memory: 2Gi
   # Celery queues consumed (mirrors the compose worker command, F14/F17).
   queues: "forge,incident"
-  # Celery prefork processes per pod. Empty = one per node CPU: Celery counts the
-  # node's CPUs, not the pod's limit, so on a large node set this to stay inside
-  # resources.limits.memory.
-  concurrency: ""
+  # Celery prefork processes per pod, bounded so the pod stays inside
+  # resources.limits.memory (#533). Empty = one per node CPU: Celery counts the
+  # node's CPUs, not the pod's limit, so a large node can OOM the pod.
+  concurrency: 2
   autoscaling:
     enabled: true
     minReplicas: 1

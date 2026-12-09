@@ -217,15 +217,19 @@ class WorktreeSandbox:
         self.branch = branch or f"{self.branch_prefix}/{uuid.uuid4().hex[:8]}"
         self._holder = Path(tempfile.mkdtemp(prefix="forge-wt-", dir=self.root))
         target = self._holder / "tree"
-        _git(
-            self.repo_root,
-            "worktree",
-            "add",
-            "-B" if reset else "-b",
-            self.branch,
-            str(target),
-            self.base_branch,
-        )
+        try:
+            _git(
+                self.repo_root,
+                "worktree",
+                "add",
+                "-B" if reset else "-b",
+                self.branch,
+                str(target),
+                self.base_branch,
+            )
+        except SandboxError:
+            self.cleanup()  # no empty holder left behind (#533)
+            raise
         self.worktree_path = target
         return target
 

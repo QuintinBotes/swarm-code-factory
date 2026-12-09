@@ -77,9 +77,13 @@ def _repo(tmp_path: Path, policy: str | None) -> tuple[Path, str, str]:
 
 
 def _closed_out(
-    tmp_path: Path, proof_map: dict[str, Any], *, policy: str | None = POLICY
+    tmp_path: Path,
+    proof_map: dict[str, Any],
+    *,
+    policy: str | None = POLICY,
+    claimed: list[str] | None = None,
 ) -> AgentRunResult:
-    """Close out a succeeded development-path run (deliver=True) that claimed nothing."""
+    """Close out a succeeded development-path run (deliver=True) that claimed ``claimed``."""
     repo, base, head = _repo(tmp_path, policy)
     objective = AgentObjective.model_validate(
         {
@@ -93,7 +97,8 @@ def _closed_out(
     result = AgentRunResult(
         run_id=uuid.uuid4(),
         status=RunStatus.SUCCEEDED,
-        acceptance_criteria_satisfied=[],  # "I couldn't run pytest with these tools"
+        # By default "I couldn't run pytest with these tools"
+        acceptance_criteria_satisfied=claimed or [],
         artifacts={"base_commit": base, "head_commit": head, "criterion_proof": proof_map},
     )
     run = PreparedRun(objective, uuid.uuid4(), uuid.uuid4(), persisted_row=False, events=None)
@@ -144,6 +149,21 @@ def test_no_declared_tests_command_escalates_and_names_it(tmp_path: Path) -> Non
     assert result.status is RunStatus.ESCALATED
     assert result.needs_human is True
     assert result.error is not None and "tests_command" in result.error
+
+
+def test_no_tests_command_leaves_claimed_criteria_unsatisfied(tmp_path: Path) -> None:
+    """#568: criteria the agent claimed but nothing proved are not reported satisfied."""
+    result = _closed_out(
+        tmp_path,
+        {"AC-1": {"tests": ["tests/slug_ok.sh"]}},
+        policy="repo_id: app\n",
+        claimed=["AC-1", "AC-2"],
+    )
+
+    assert result.status is RunStatus.ESCALATED
+    assert result.error is not None and result.error.startswith("no_tests_command")
+    assert result.artifacts["criteria"] == {"proven": [], "claimed": ["AC-1", "AC-2"]}
+    assert result.acceptance_criteria_satisfied == []
 
 
 def test_the_proof_is_384s(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

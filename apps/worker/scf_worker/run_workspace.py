@@ -96,8 +96,9 @@ def command_program(command: str) -> str | None:
 
 def check_toolchains(policy: Policy | None, run_command: Callable[[str], CommandOutput]) -> None:
     """Raise :class:`ToolchainMissing` for the first declared command whose program the
-    sandbox cannot find."""
-    for command in (policy.commands if policy else {}).values():
+    sandbox cannot find, ``tests_command`` included (#562)."""
+    commands = [*policy.commands.values(), policy.tests_command] if policy else []
+    for command in filter(None, commands):
         program = command_program(command)
         if program and run_command(f"command -v {shlex.quote(program)}").exit_code != 0:
             raise ToolchainMissing(program)

@@ -14,12 +14,12 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.enqueue import celery_app
 from scf_db.models.benchmark import SelfEvalBaseline
 
 #: Must match ``apps/worker/scf_worker/tasks/self_eval_run.py``'s task name —
@@ -29,14 +29,7 @@ from scf_db.models.benchmark import SelfEvalBaseline
 SELF_EVAL_RUN_TASK = "forge.self_eval.run"
 
 
-@lru_cache(maxsize=1)
-def _celery_app() -> object:  # pragma: no cover - prod seam
-    from celery import Celery
-
-    from scf_api.settings import redis_url_from_env
-
-    url = redis_url_from_env()
-    return Celery("forge-api-enqueue", broker=url, backend=url)
+_celery_app = celery_app  # the seam tests monkeypatch
 
 
 def enqueue_self_eval_run(  # pragma: no cover - prod seam
@@ -51,7 +44,7 @@ def enqueue_self_eval_run(  # pragma: no cover - prod seam
     thin API->worker seam the settings panel's "run self-eval" action goes
     through. ``proposed_config`` must already be redacted (no secrets).
     """
-    _celery_app().send_task(  # type: ignore[attr-defined]
+    _celery_app().send_task(
         SELF_EVAL_RUN_TASK,
         args=[
             str(workspace_id),

@@ -35,12 +35,12 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from functools import lru_cache
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.vault import SecretNotFoundError, SecretVault
+from scf_api.enqueue import celery_app
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig, check_sender_ids
 from scf_contracts.enums import APIKeyKind
@@ -96,14 +96,7 @@ RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
 DEFAULT_WEBHOOK_WINDOW_MINUTES = 24 * 60
 
 
-@lru_cache(maxsize=1)
-def _celery_app() -> object:  # pragma: no cover - prod seam
-    from celery import Celery
-
-    from scf_api.settings import redis_url_from_env
-
-    url = redis_url_from_env()
-    return Celery("forge-api-enqueue", broker=url, backend=url)
+_celery_app = celery_app  # the seam tests monkeypatch
 
 
 def enqueue_process_webhook(
@@ -117,13 +110,11 @@ def enqueue_process_webhook(
     it, so already-queued messages without the kwarg stay consumable.
     """
     kwargs = {"payload": payload} if payload is not None else {}
-    _celery_app().send_task(  # type: ignore[attr-defined]
-        PROCESS_WEBHOOK_TASK, args=[str(delivery_row_id)], kwargs=kwargs
-    )
+    _celery_app().send_task(PROCESS_WEBHOOK_TASK, args=[str(delivery_row_id)], kwargs=kwargs)
 
 
 def enqueue_resume_dispatch(workspace_id: uuid.UUID) -> None:  # pragma: no cover - prod seam
-    _celery_app().send_task(RESUME_DISPATCH_TASK, args=[str(workspace_id)])  # type: ignore[attr-defined]
+    _celery_app().send_task(RESUME_DISPATCH_TASK, args=[str(workspace_id)])
 
 
 class PMConnectionNotFound(LookupError):

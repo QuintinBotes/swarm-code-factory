@@ -454,6 +454,27 @@ def test_a_missing_toolchain_fails_the_run_before_any_model_call(
     )
 
 
+def test_a_missing_tests_command_program_fails_the_run_before_any_model_call(
+    repo: Path,
+) -> None:
+    """#562: ``tests_command`` alone, with no ``commands``, is checked by the preflight too."""
+    (repo / ".forge" / "policy.yaml").write_text("repo_id: o/r\ntests_command: nosuchtool test\n")
+    _git(repo, "commit", "-q", "-am", "declare a missing test runner")
+
+    with (
+        pytest.raises(ToolchainMissing) as raised,
+        prepared_workspace(
+            _objective(repo),
+            run_id=uuid.uuid4(),
+            workspace_id=uuid.uuid4(),
+            settings=SandboxSettings(kind=SandboxKind.WORKTREE),
+        ),
+    ):
+        pytest.fail("the workspace must not open: no model call may follow")
+
+    assert raised.value.reason == "toolchain_missing: nosuchtool"
+
+
 def test_a_present_toolchain_passes_the_preflight(repo: Path) -> None:
     """The sample policy's ``python`` command exists, so the workspace opens."""
     with prepared_workspace(

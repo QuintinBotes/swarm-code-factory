@@ -16,11 +16,11 @@ import os
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from functools import lru_cache
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.enqueue import celery_app
 from scf_api.schemas.mcp import McpIndexStatus
 from scf_contracts.enums import MCPIndexStrategy
 from scf_db.models import KnowledgeSource, RetrievalChunk
@@ -185,19 +185,12 @@ def _run_to_dict(run: object | None) -> dict | None:
     }
 
 
-@lru_cache(maxsize=1)
-def _celery_app() -> object:
-    from celery import Celery
-
-    from scf_api.settings import redis_url_from_env
-
-    url = redis_url_from_env()
-    return Celery("forge-api-enqueue", broker=url, backend=url)
+_celery_app = celery_app  # the seam tests monkeypatch
 
 
 def enqueue_full_sync(source_id: uuid.UUID | str) -> None:
     """Enqueue a full MCP sync onto the worker queue (monkeypatched in tests)."""
-    _celery_app().send_task(FULL_SYNC_TASK, args=[str(source_id)])  # type: ignore[attr-defined]
+    _celery_app().send_task(FULL_SYNC_TASK, args=[str(source_id)])
 
 
 __all__ = [

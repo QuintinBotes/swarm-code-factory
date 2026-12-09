@@ -123,7 +123,7 @@ def enqueue_source_sync(source_id: str, **kwargs: Any) -> None:  # pragma: no co
     """Enqueue the worker sync of one source (monkeypatched in tests)."""
     from scf_api.services.mcp_index_service import _celery_app
 
-    _celery_app().send_task(SYNC_SOURCE_TASK, args=[source_id], kwargs=kwargs)  # type: ignore[attr-defined]
+    _celery_app().send_task(SYNC_SOURCE_TASK, args=[source_id], kwargs=kwargs)
 
 
 # --------------------------------------------------------------------------- #
