@@ -8,7 +8,7 @@ Idempotent like 0076: ``upgrade`` adds a column only when missing (a fresh chain
 metadata-driven baseline already has it); ``downgrade`` drops it only when present.
 
 Revision ID: 0079_sync_run_files_skipped
-Revises: 0077_line_claims
+Revises: 0078_incident_deployment_link
 Create Date: 2026-12-09
 """
 
@@ -23,7 +23,7 @@ from scf_db.base import json_type
 
 # revision identifiers, used by Alembic.
 revision: str = "0079_sync_run_files_skipped"
-down_revision: str | None = "0077_line_claims"
+down_revision: str | None = "0078_incident_deployment_link"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

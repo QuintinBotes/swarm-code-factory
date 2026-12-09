@@ -29,7 +29,7 @@ def test_migration_0079_adds_and_drops_the_skip_reasons(tmp_path: Path) -> None:
     command.upgrade(cfg, "0079_sync_run_files_skipped")
     assert _columns(url) >= _ADDED
 
-    command.downgrade(cfg, "0077_line_claims")
+    command.downgrade(cfg, "0078_incident_deployment_link")
     assert not _ADDED & _columns(url)
     assert "resources_skipped" in _columns(url)  # the table itself stays
 
