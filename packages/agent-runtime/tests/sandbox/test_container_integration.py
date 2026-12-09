@@ -75,6 +75,24 @@ async def test_network_none_blocks_egress(real_docker, run_volume) -> None:
     await session.teardown(reason="completed")
 
 
+@skip_unless_docker
+async def test_the_sandbox_user_can_write_home(real_docker, run_volume) -> None:
+    """#660: HOME is a tmpfs over an image directory; uid 10001 must be able to write it."""
+    client, created = real_docker
+    provider = ContainerSandboxProvider(client=client)
+    spec = _spec(run_volume, "run")
+    session = await provider.create(spec)
+    created.append(f"forge-sbx-{spec.agent_run_id}")
+    out = await session.run(
+        'touch "$HOME/.probe" && mkdir -p "$HOME/.cache/x" && id -u',
+        cwd="/workspace",
+        timeout_s=20,
+    )
+    assert out.exit_code == 0, out.stderr
+    assert out.stdout.strip() == "10001"
+    await session.teardown(reason="completed")
+
+
 #: Serves on a loopback port and fetches from it, as an end-to-end check's app would.
 _REACH_LOOPBACK = (
     'python3 -c "import http.server, threading, urllib.request; '

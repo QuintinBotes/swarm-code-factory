@@ -344,6 +344,8 @@ async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["workspace"]["persistentVolumeClaim"] == {"claimName": "forge-worktrees"}
     assert volumes["tmp"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "256Mi"}
+    # Kubelet makes an emptyDir 1777, so HOME stays writable by the sandbox user (#660).
+    assert volumes["home"]["emptyDir"]["medium"] == "Memory"
     assert all(set(v) <= {"name", "emptyDir", "persistentVolumeClaim"} for v in pod["volumes"])
     assert "hostNetwork" not in pod and "hostPID" not in pod
 

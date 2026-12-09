@@ -41,6 +41,9 @@ _KILL_GRACE_SECONDS = 10
 _MIN_API_VERSION = (1, 45)
 #: The most of one stream kept for the artifact store; past it the output is dropped.
 _MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
+#: A tmpfs over a directory the image already has is root-owned 0755, so the
+#: non-root sandbox user could not write its HOME; every scratch mount is world-writable.
+_TMPFS_MODE = "mode=1777"
 
 
 def _load_docker() -> Any:
@@ -103,8 +106,11 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         "network_mode": network_mode,
         "read_only": True,
         "tmpfs": {
-            "/tmp": f"size={spec.limits.tmpfs_mb}m",
-            "/home/forge": "size=64m",
+            path: f"{size},{_TMPFS_MODE}"
+            for path, size in {
+                "/tmp": f"size={spec.limits.tmpfs_mb}m",
+                "/home/forge": "size=64m",
+            }.items()
         },
         "mem_limit": f"{spec.limits.memory_mb}m",
         "nano_cpus": int(spec.limits.cpus * 1_000_000_000),
