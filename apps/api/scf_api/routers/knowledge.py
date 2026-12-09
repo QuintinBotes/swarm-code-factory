@@ -588,6 +588,8 @@ def source_sync(
         status=run.status.value,
         resources_seen=run.resources_seen,
         resources_skipped=run.resources_skipped,
+        files_skipped=run.files_skipped or {},
+        files_skipped_sample=run.files_skipped_sample or [],
         chunks_indexed=run.chunks_indexed,
         chunks_skipped=run.chunks_skipped,
         chunks_deleted=run.chunks_deleted,

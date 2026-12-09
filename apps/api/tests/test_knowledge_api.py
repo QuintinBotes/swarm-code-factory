@@ -794,6 +794,35 @@ def test_a_policy_linked_outside_the_root_fails_the_run_without_its_content(
     assert planted not in status.text
 
 
+def test_sync_status_names_why_files_were_left_out(
+    client: TestClient,
+    service: KnowledgeService,
+    source_id: uuid.UUID,
+    sync_dir: Path,
+    enqueued: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scf_worker.syncer import sync_source_task
+
+    repo = sync_dir / "repo"
+    (repo / "generated").mkdir(parents=True)
+    (repo / "generated" / "a.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    (repo / "app.py").write_text("app = 1\n", encoding="utf-8")
+
+    resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": "repo"})
+    assert resp.status_code == 202, resp.text
+    pending = client.get(f"/knowledge/sources/{source_id}/sync").json()
+    assert (pending["files_skipped"], pending["files_skipped_sample"]) == ({}, [])
+    ((sid, job),) = enqueued
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    sync_source_task(sid, **job)
+
+    status = client.get(f"/knowledge/sources/{source_id}/sync").json()
+    assert status["status"] == "succeeded" and status["resources_skipped"] == 1
+    assert status["files_skipped"] == {"excluded_dir": 1}
+    assert status["files_skipped_sample"] == ["generated/ (excluded_dir)"]
+
+
 def test_sync_progress_is_workspace_scoped(
     client: TestClient, session_factory: sessionmaker[Session]
 ) -> None:
