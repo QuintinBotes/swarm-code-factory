@@ -10,7 +10,7 @@
 #   5. "Verify after upgrading": alembic current == heads, every seeded item
 #      reads back, the old API key authenticates, the vault secret decrypts
 #   6. restore.md: restore the pre-upgrade backup into a fresh candidate stack
-#      with the same FORGE_SECRET_KEY, and verify again
+#      with the same SCF_SECRET_KEY, and verify again
 #
 # The previous release is the newest v* tag before UPGRADE_TO. Until the first
 # release exists it prints "UPGRADE SKIP: ..." and exits 0; set UPGRADE_FROM to
@@ -36,8 +36,8 @@ PROJECT="${UPGRADE_PROJECT:-forge-upgrade}"
 export CADDY_HTTP_PORT="${CADDY_HTTP_PORT:-18080}" CADDY_HTTPS_PORT="${CADDY_HTTPS_PORT:-18443}"
 export DOMAIN=localhost
 # One key for the whole run: the restore must decrypt the vault with it.
-FORGE_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-export FORGE_SECRET_KEY
+SCF_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export SCF_SECRET_KEY
 API="https://localhost:${CADDY_HTTPS_PORT}/api"
 SCRATCH="$(mktemp -d)"
 WORK="$SCRATCH/checkout"
@@ -88,13 +88,13 @@ revisions() { # alembic current|heads -> sorted revision ids
 echo "== 1/6 previous release ${FROM} up (project ${PROJECT}) =="
 git -C "$REPO_ROOT" worktree add --detach "$WORK" "$FROM" >/dev/null
 cd "$WORK"
-export COMPOSE_PROJECT_NAME="$PROJECT" FORGE_VERSION=upgrade-from
+export COMPOSE_PROJECT_NAME="$PROJECT" SCF_VERSION=upgrade-from
 dc build
 bring_up
 wait_edge
 
 echo "== 2/6 seed through the API =="
-ADMIN_KEY="$(dc exec -T -e FORGE_SEED_ADMIN_KEY=1 api python -m scf_api.scripts.seed |
+ADMIN_KEY="$(dc exec -T -e SCF_SEED_ADMIN_KEY=1 api python -m scf_api.scripts.seed |
   sed -n '/Admin API key/{n;n;p;}' | tr -d '[:space:]')"
 [[ -n "$ADMIN_KEY" ]] || { echo "seed printed no admin key" >&2; exit 1; }
 "${SEED[@]}" seed --base-url "$API" --token "$ADMIN_KEY" --state "$STATE" --cacert "$CA"
@@ -108,7 +108,7 @@ BACKUP="${BACKUPS[${#BACKUPS[@]}-1]}"
 
 echo "== 4/6 upgrade.md: upgrade procedure to ${TO:0:12} =="
 git checkout --quiet --detach "$TO"
-export FORGE_VERSION=upgrade-to
+export SCF_VERSION=upgrade-to
 dc build
 dc run --rm api alembic -c packages/db/alembic.ini upgrade head
 echo "-- the old app, still serving, reads the data on the new schema"

@@ -47,7 +47,7 @@ _INSTALLATION_ID = re.compile(r"[0-9]{1,20}")
 
 
 def _workspace_vault() -> Any:
-    """The workspace secret vault the API writes (``FORGE_SECRET_BACKEND``)."""
+    """The workspace secret vault the API writes (``SCF_SECRET_BACKEND``)."""
     from scf_api.auth.service import get_auth_service
 
     return get_auth_service().vault
@@ -69,7 +69,7 @@ def workspace_credentials(
 
     The installation is the one the workspace's active connection of
     ``repo_full_name`` names, else the stored one. Only development falls back to
-    the process-wide ``FORGE_GITHUB_*`` variables; anywhere else a workspace that
+    the process-wide ``SCF_GITHUB_*`` variables; anywhere else a workspace that
     stored no credentials has none.
     """
     vault = _workspace_vault()

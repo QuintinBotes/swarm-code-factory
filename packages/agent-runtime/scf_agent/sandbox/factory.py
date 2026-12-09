@@ -43,7 +43,7 @@ def build_sandbox_provider(
     For ``gvisor``/``microvm`` the provider preflight runs immediately (unless
     ``run_preflight=False``), raising ``SandboxRuntimeUnavailable`` when the OCI
     runtime is unregistered or (microvm) ``/dev/kvm`` is absent. ``worktree``
-    raises ``SandboxTierNotAllowed`` outside a development ``FORGE_ENVIRONMENT``.
+    raises ``SandboxTierNotAllowed`` outside a development ``SCF_ENVIRONMENT``.
     """
     common: dict[str, Any] = {
         "docker_host": settings.docker_host,

@@ -9,7 +9,7 @@ it for tokens at the provider *token* endpoint, then calls the provider
 Network access goes through an injectable :class:`httpx` transport so the whole
 flow is deterministically testable with :class:`httpx.MockTransport` — no real
 network call is ever made in tests. Production resolves client credentials from
-``FORGE_OAUTH_<PROVIDER>_CLIENT_ID`` / ``..._CLIENT_SECRET`` via
+``SCF_OAUTH_<PROVIDER>_CLIENT_ID`` / ``..._CLIENT_SECRET`` via
 :meth:`OAuthClient.from_env`; an unconfigured provider fails closed at exchange
 time (never silently), and the IdP is only ever contacted when an exchange is
 actually requested.
@@ -144,7 +144,7 @@ class OAuthClient:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> OAuthClient:
-        """Build a client reading ``FORGE_OAUTH_<PROVIDER>_CLIENT_ID/SECRET``.
+        """Build a client reading ``SCF_OAUTH_<PROVIDER>_CLIENT_ID/SECRET``.
 
         Constructs cleanly even with nothing configured: a provider only becomes
         usable once both its id and secret are present.
@@ -152,7 +152,7 @@ class OAuthClient:
         source = os.environ if env is None else env
         creds: dict[str, OAuthClientCredentials] = {}
         for provider in DEFAULT_PROVIDERS:
-            prefix = f"FORGE_OAUTH_{provider.upper()}_"
+            prefix = f"SCF_OAUTH_{provider.upper()}_"
             client_id = source.get(f"{prefix}CLIENT_ID")
             client_secret = source.get(f"{prefix}CLIENT_SECRET")
             if client_id and client_secret:
@@ -175,7 +175,7 @@ class OAuthClient:
         if creds is None:
             raise OAuthConfigError(
                 f"OAuth provider '{provider}' has no client credentials configured "
-                f"(set FORGE_OAUTH_{provider.upper()}_CLIENT_ID and _CLIENT_SECRET)"
+                f"(set SCF_OAUTH_{provider.upper()}_CLIENT_ID and _CLIENT_SECRET)"
             )
         return creds
 

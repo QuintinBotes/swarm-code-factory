@@ -104,15 +104,15 @@ asyncio_mode = "auto"
 markers = [
     "postgres: test requires a live pgvector-enabled Postgres (skips if none; Phase 2)",
     "integration: test exercises multiple services together (skips if unavailable)",
-    "live_github: live GitHub App round-trip against api.github.com (HARD-01; requires FORGE_GITHUB_* creds + network, skips otherwise so the default lane stays hermetic)",
-    "live_model: live BYOK model-provider round-trip (HARD-02; requires FORGE_MODEL_PROVIDER + a real key + the 'providers' extra, skips otherwise so the default lane stays hermetic)",
+    "live_github: live GitHub App round-trip against api.github.com (HARD-01; requires SCF_GITHUB_* creds + network, skips otherwise so the default lane stays hermetic)",
+    "live_model: live BYOK model-provider round-trip (HARD-02; requires SCF_MODEL_PROVIDER + a real key + the 'providers' extra, skips otherwise so the default lane stays hermetic)",
     "live_rerank: live BYOK cross-encoder reranker round-trip (HARD-03; requires JINA_API_KEY or COHERE_API_KEY or a reachable JINA_RERANKER_URL + network, skips otherwise so the default lane stays hermetic)",
     "live_mcp: live MCP transport round-trip over real HTTP/stdio against the self-hosted reference server (HARD-05; enabled by MCP_LIVE_TRANSPORT=true — no external SaaS/cred, self-hosts a loopback server; skips otherwise so the default lane stays hermetic)",
     "live_slack: live Slack Web API round-trip against slack.com (HARD-06; requires SLACK_BOT_TOKEN + SLACK_TEST_CHANNEL (+ SLACK_SIGNING_SECRET for the inbound-verify lane) + network, skips otherwise so the default lane stays hermetic)",
-    "realeval: honest real-corpus retrieval eval on a learned local sentence-transformers embedder (HARD-04; opt-in via FORGE_RUN_REALEVAL=1 + the 'eval' extra; skips otherwise so the default suite stays hermetic/fast)",
-    "docker: test requires a real Docker daemon + sandbox images (F19; Docker-gated CI job, opt-in via FORGE_SANDBOX_DOCKER_TESTS=1)",
+    "realeval: honest real-corpus retrieval eval on a learned local sentence-transformers embedder (HARD-04; opt-in via SCF_RUN_REALEVAL=1 + the 'eval' extra; skips otherwise so the default suite stays hermetic/fast)",
+    "docker: test requires a real Docker daemon + sandbox images (F19; Docker-gated CI job, opt-in via SCF_SANDBOX_DOCKER_TESTS=1)",
     "kind: test installs the Helm chart on an ephemeral kind cluster (F24; kind+helm+docker-gated, skips if unavailable)",
-    "upgrade_e2e: upgrade from the previous release with a populated install, on kind and on compose (#407; skips until a v* release exists; compose opt-in via FORGE_UPGRADE_E2E=1)",
+    "upgrade_e2e: upgrade from the previous release with a populated install, on kind and on compose (#407; skips until a v* release exists; compose opt-in via SCF_UPGRADE_E2E=1)",
     "gvisor: test requires the gVisor runsc OCI runtime registered with the daemon (F34; virtualization-gated CI job)",
     "firecracker: test requires the Kata+Firecracker kata-fc runtime + /dev/kvm (F34; virtualization-gated CI job)",
     "security: enforcement-matrix + security regression tests (HARD-09; run offline, no external creds)",
@@ -145,7 +145,7 @@ skips = ["B101"]
 # ``v$version`` tag, computes the next SemVer, and rewrites the version in EVERY
 # file listed in ``version_files`` in lockstep (all 23 member ``pyproject.toml``,
 # all 23 package ``__init__.__version__``, both ``package.json``, and the compose
-# ``FORGE_VERSION`` default), regenerates ``CHANGELOG.md``, commits, and tags.
+# ``SCF_VERSION`` default), regenerates ``CHANGELOG.md``, commits, and tags.
 #
 # ``major_version_zero = true``: we are pre-1.0, so ``feat`` bumps the minor and a
 # breaking change bumps the minor (not to 1.0) within the ``0.x`` line.
@@ -215,7 +215,7 @@ version_files = [
     "apps/cli-bridge/scf_cli_bridge/__init__.py:__version__",
     "package.json:version",
     "apps/web/package.json:version",
-    "deploy/docker-compose.yml:FORGE_VERSION",
+    "deploy/docker-compose.yml:SCF_VERSION",
 ]
 
 # Keep-a-Changelog section headings: render the conventional-commit types under

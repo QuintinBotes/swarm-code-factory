@@ -11,7 +11,7 @@
 # the stack down (trap).
 #
 # Env knobs: SMOKE_PROJECT (forge-prod-smoke), SMOKE_TIMEOUT_SECONDS (300),
-# COMPOSE_FILE (deploy/docker-compose.yml), FORGE_VERSION (0.1.0).
+# COMPOSE_FILE (deploy/docker-compose.yml), SCF_VERSION (0.1.0).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

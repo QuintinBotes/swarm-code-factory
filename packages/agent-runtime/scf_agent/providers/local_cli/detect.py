@@ -57,7 +57,7 @@ _CLI_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}")
 
 
 def parse_cli_model(raw: str | None) -> str | None:
-    """``FORGE_LOCAL_CLI_MODEL``, or ``None`` when unset or unsafe as an argv value.
+    """``SCF_LOCAL_CLI_MODEL``, or ``None`` when unset or unsafe as an argv value.
 
     Shared by the worker and ``scf_cli_bridge`` like :func:`parse_preference`.
     """
@@ -66,7 +66,7 @@ def parse_cli_model(raw: str | None) -> str | None:
 
 
 def parse_preference(raw: str | None) -> tuple[CliName, ...] | None:
-    """Parse ``FORGE_LOCAL_CLI_PREFERENCE`` (e.g. ``"codex,claude"``).
+    """Parse ``SCF_LOCAL_CLI_PREFERENCE`` (e.g. ``"codex,claude"``).
 
     Returns ``None`` when the variable is unset/blank or names nothing
     recognisable, which every caller reads as "no preference expressed" and

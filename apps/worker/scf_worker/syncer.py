@@ -72,7 +72,7 @@ TRACKER_NOT_CONNECTED = "tracker_not_connected"
 #: The error of a sync run the sweep ended: it reported no progress within the timeout.
 ABANDONED = "abandoned: no progress reported before the staleness timeout"
 #: Seconds a pending or running sync run may go without progress (#560).
-SYNC_RUN_STALE_ENV = "FORGE_KNOWLEDGE_SYNC_STALE_SECONDS"
+SYNC_RUN_STALE_ENV = "SCF_KNOWLEDGE_SYNC_STALE_SECONDS"
 #: An absolute path in git's stderr; a ref such as ``origin/main`` is left alone.
 _ABSOLUTE_PATH = re.compile(r"(?<![\w.~-])/[^\s'\"]+")
 

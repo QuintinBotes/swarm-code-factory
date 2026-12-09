@@ -39,7 +39,7 @@ often shows repeated restarts rather than a clean `exited`.
 ## Database
 
 - **`api` logs `connection refused` / `could not connect`:** `db` is not healthy
-  yet, or `FORGE_DATABASE_URL` is wrong. Confirm:
+  yet, or `SCF_DATABASE_URL` is wrong. Confirm:
 
   ```bash
   docker compose -f deploy/docker-compose.yml exec db \
@@ -130,8 +130,8 @@ Back up first if the data matters — see [backup.md](backup.md).
 - Confirm chunks exist:
   `psql -U forge -d forge -c "select count(*) from retrieval_chunks;"`.
 - Blank `EMBEDDING_*` config means no live embeddings are produced; set it to
-  enable real retrieval. Separately, with no `FORGE_MODEL_PROVIDER` + BYOK key
-  (`FORGE_MODEL_API_KEY`, or `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) the worker runs
+  enable real retrieval. Separately, with no `SCF_MODEL_PROVIDER` + BYOK key
+  (`SCF_MODEL_API_KEY`, or `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) the worker runs
   the offline scripted model — set those to enable live agent runs.
 
 ## Resource pressure

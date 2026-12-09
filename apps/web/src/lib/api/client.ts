@@ -1078,7 +1078,7 @@ export class ScfApiClient {
 
   // --- Public benchmark leaderboard (F35 /public router) ------------------ //
   // Unauthenticated, read-only, payload-free. 404s (not disabled/enabled) when
-  // `FORGE_PUBLIC_LEADERBOARD_ENABLED` is off, same as every other route here.
+  // `SCF_PUBLIC_LEADERBOARD_ENABLED` is off, same as every other route here.
 
   /** Every published benchmark suite, most recent first server-side. */
   listPublicBenchmarks(): Promise<PublicBenchmark[]> {

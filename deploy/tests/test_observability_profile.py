@@ -140,8 +140,8 @@ def test_compose_config_validates_with_profile() -> None:
     if shutil.which("docker") is None:
         pytest.skip("docker CLI not available")
     env = dict(os.environ)
-    env.setdefault("FORGE_SECRET_KEY", "x" * 48)
-    env.setdefault("FORGE_PUBLIC_URL", "https://scf.example/api")  # required since #304
+    env.setdefault("SCF_SECRET_KEY", "x" * 48)
+    env.setdefault("SCF_PUBLIC_URL", "https://scf.example/api")  # required since #304
     proc = subprocess.run(
         ["docker", "compose", "-f", str(COMPOSE), "--profile", "observability", "config"],
         capture_output=True,

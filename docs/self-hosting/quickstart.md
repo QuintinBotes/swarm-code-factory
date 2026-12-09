@@ -27,17 +27,17 @@ cp .env.example .env
 
 Edit `.env` and set, at minimum:
 
-- `FORGE_SECRET_KEY` and `AUTH_SECRET` — long random strings (e.g.
+- `SCF_SECRET_KEY` and `AUTH_SECRET` — long random strings (e.g.
   `openssl rand -hex 32`). (`SECRET_KEY` is a deprecated alias that is
   detected and warned about — see `apps/api/scf_api/cli_secrets.py`.)
 - `POSTGRES_PASSWORD` and `MINIO_ROOT_PASSWORD` — strong unique secrets.
 - `DOMAIN` — the hostname Caddy will serve (use `localhost` for a local trial).
-- `FORGE_PUBLIC_URL` — `https://<DOMAIN>/api`, the address at which the browser
+- `SCF_PUBLIC_URL` — `https://<DOMAIN>/api`, the address at which the browser
   reaches the API through Caddy (see
   [docker-compose.md](docker-compose.md#configuration)).
-- `FORGE_MODEL_PROVIDER` (`anthropic`|`openai`) plus a BYOK key
-  (`FORGE_MODEL_API_KEY`, or `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) — SCF is
-  provider agnostic; leave `FORGE_MODEL_PROVIDER` unset to run the platform on the
+- `SCF_MODEL_PROVIDER` (`anthropic`|`openai`) plus a BYOK key
+  (`SCF_MODEL_API_KEY`, or `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) — SCF is
+  provider agnostic; leave `SCF_MODEL_PROVIDER` unset to run the platform on the
   offline scripted model (no live model calls).
 
 The full set of variables is documented inline in
@@ -81,7 +81,7 @@ Every route is authenticated and there is no password login yet, so you need an
 API key to get past the Connect screen. Mint one against the running stack:
 
 ```bash
-docker compose -f deploy/docker-compose.yml exec -e FORGE_SEED_ADMIN_KEY=1 api \
+docker compose -f deploy/docker-compose.yml exec -e SCF_SEED_ADMIN_KEY=1 api \
   python -m scf_api.scripts.seed
 ```
 

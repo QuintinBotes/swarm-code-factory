@@ -99,8 +99,8 @@ def _git(cwd: Path, *args: str) -> str:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     """``(work clone, bare mirror)``: main declares one check and holds the policy."""
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     work = tmp_path / "work"
     (work / ".forge").mkdir(parents=True)
     (work / ".forge" / "policy.yaml").write_text(POLICY)

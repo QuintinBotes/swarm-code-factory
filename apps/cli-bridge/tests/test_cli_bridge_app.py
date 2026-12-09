@@ -241,14 +241,14 @@ async def test_completion_concurrency_is_bounded():
 
 
 def test_bind_guard_allows_loopback(monkeypatch):
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
     from scf_cli_bridge.main import _guard_non_loopback_bind
 
     _guard_non_loopback_bind(is_loopback=True, allow_non_loopback=False)  # must not raise
 
 
 def test_bind_guard_allows_explicit_override(monkeypatch):
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
     from scf_cli_bridge.main import _guard_non_loopback_bind
 
     _guard_non_loopback_bind(is_loopback=False, allow_non_loopback=True)  # must not raise
@@ -263,7 +263,7 @@ def test_bind_guard_raises_for_non_loopback_without_override(monkeypatch):
     nothing about `-O`, but a plain `if not raised: fail` inside
     pytest.raises does not depend on assertions being enabled at all.
     """
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
     from scf_cli_bridge.main import _guard_non_loopback_bind
 
     with pytest.raises(RuntimeError):
@@ -273,12 +273,12 @@ def test_bind_guard_raises_for_non_loopback_without_override(monkeypatch):
 def test_main_module_refuses_to_build_without_a_token(monkeypatch):
     import importlib
 
-    monkeypatch.delenv("FORGE_CLI_BRIDGE_TOKEN", raising=False)
+    monkeypatch.delenv("SCF_CLI_BRIDGE_TOKEN", raising=False)
     with pytest.raises(ValueError):
         importlib.reload(importlib.import_module("scf_cli_bridge.main"))
 
 
-# -- FORGE_LOCAL_CLI_PREFERENCE (final review, I3) -------------------------- #
+# -- SCF_LOCAL_CLI_PREFERENCE (final review, I3) -------------------------- #
 #
 # The bridge is the process that actually spawns a CLI, so it is the only
 # place the operator's preference can be acted on. It used to re-run
@@ -356,16 +356,16 @@ def test_health_reports_clis_in_the_configured_preference_order():
 
 
 def test_settings_from_env_reads_the_preference(monkeypatch):
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "t0ken")
-    monkeypatch.setenv("FORGE_LOCAL_CLI_PREFERENCE", "codex,claude")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.setenv("SCF_LOCAL_CLI_PREFERENCE", "codex,claude")
     from scf_cli_bridge.main import _settings_from_env
 
     assert _settings_from_env().preference == (CliName.codex, CliName.claude)
 
 
 def test_settings_from_env_without_a_preference_is_none(monkeypatch):
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "t0ken")
-    monkeypatch.delenv("FORGE_LOCAL_CLI_PREFERENCE", raising=False)
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.delenv("SCF_LOCAL_CLI_PREFERENCE", raising=False)
     from scf_cli_bridge.main import _settings_from_env
 
     assert _settings_from_env().preference is None

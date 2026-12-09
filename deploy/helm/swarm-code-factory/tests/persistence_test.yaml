@@ -12,30 +12,30 @@ tests:
   - it: the ConfigMap selects every durable store and the canonical environment name
     template: templates/configmap-env.yaml
     asserts:
-      - equal: {path: data.FORGE_ENVIRONMENT, value: production}
-      - isNull: {path: data.FORGE_ENV}
-      - equal: {path: data.FORGE_APIKEY_BACKEND, value: db}
-      - equal: {path: data.FORGE_APPROVAL_BACKEND, value: db}
-      - equal: {path: data.FORGE_AUDIT_BACKEND, value: db}
-      - equal: {path: data.FORGE_BOARD_BACKEND, value: db}
-      - equal: {path: data.FORGE_OVERRIDE_GRANT_BACKEND, value: db}
-      - equal: {path: data.FORGE_PM_LINK_BACKEND, value: db}
-      - equal: {path: data.FORGE_POLICY_AUDIT_BACKEND, value: db}
-      - equal: {path: data.FORGE_PROJECTION_BACKEND, value: db}
-      - equal: {path: data.FORGE_SECRET_BACKEND, value: db}
-      - equal: {path: data.FORGE_REALTIME_BACKEND, value: redis}
-      - equal: {path: data.FORGE_SPEC_ROOT, value: /srv/forge/specs}
-  - it: the Secret carries the master key as FORGE_SECRET_KEY
+      - equal: {path: data.SCF_ENVIRONMENT, value: production}
+      - isNull: {path: data.SCF_ENV}
+      - equal: {path: data.SCF_APIKEY_BACKEND, value: db}
+      - equal: {path: data.SCF_APPROVAL_BACKEND, value: db}
+      - equal: {path: data.SCF_AUDIT_BACKEND, value: db}
+      - equal: {path: data.SCF_BOARD_BACKEND, value: db}
+      - equal: {path: data.SCF_OVERRIDE_GRANT_BACKEND, value: db}
+      - equal: {path: data.SCF_PM_LINK_BACKEND, value: db}
+      - equal: {path: data.SCF_POLICY_AUDIT_BACKEND, value: db}
+      - equal: {path: data.SCF_PROJECTION_BACKEND, value: db}
+      - equal: {path: data.SCF_SECRET_BACKEND, value: db}
+      - equal: {path: data.SCF_REALTIME_BACKEND, value: redis}
+      - equal: {path: data.SCF_SPEC_ROOT, value: /srv/forge/specs}
+  - it: the Secret carries the master key as SCF_SECRET_KEY
     template: templates/secret.yaml
     asserts:
-      - isNotNull: {path: stringData.FORGE_SECRET_KEY}
+      - isNotNull: {path: stringData.SCF_SECRET_KEY}
       - isNull: {path: stringData.SECRET_KEY}
-  - it: a deprecated secrets.data.SECRET_KEY input is written as FORGE_SECRET_KEY
+  - it: a deprecated secrets.data.SECRET_KEY input is written as SCF_SECRET_KEY
     template: templates/secret.yaml
     set:
       secrets.data.SECRET_KEY: operator-master-key
     asserts:
-      - equal: {path: stringData.FORGE_SECRET_KEY, value: operator-master-key}
+      - equal: {path: stringData.SCF_SECRET_KEY, value: operator-master-key}
       - isNull: {path: stringData.SECRET_KEY}
 
   # --- criterion 3: the spec-store claim and its mounts ---

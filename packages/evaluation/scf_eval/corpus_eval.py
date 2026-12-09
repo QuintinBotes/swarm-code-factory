@@ -21,12 +21,12 @@ Run it::
 Env knobs (secret values live only in a gitignored ``.env.integration``; keys are
 never logged or written to the report):
 
-* ``FORGE_EVAL_EMBEDDER``      local (default) | http
+* ``SCF_EVAL_EMBEDDER``      local (default) | http
 * ``SENTENCE_TRANSFORMERS_MODEL``  local model id (default all-MiniLM-L6-v2)
-* ``FORGE_EVAL_RERANKER``      fixture (default) | jina | cohere
-* ``FORGE_EVAL_CORPUS_ROOT``   corpus root to index (default: repo root)
-* ``FORGE_EVAL_RECALL_FLOOR``  recall@5 regression floor (default: committed baseline)
-* ``FORGE_EVAL_NDCG_FLOOR``    nDCG@10 regression floor (default: committed baseline)
+* ``SCF_EVAL_RERANKER``      fixture (default) | jina | cohere
+* ``SCF_EVAL_CORPUS_ROOT``   corpus root to index (default: repo root)
+* ``SCF_EVAL_RECALL_FLOOR``  recall@5 regression floor (default: committed baseline)
+* ``SCF_EVAL_NDCG_FLOOR``    nDCG@10 regression floor (default: committed baseline)
 """
 
 from __future__ import annotations
@@ -99,14 +99,14 @@ _ABLATION_LEGS = ("hybrid", "vector_only", "keyword_only")
 
 
 def resolve_embedder(spec: str | None = None) -> EmbeddingClient:
-    """Resolve the embedder from ``spec`` / ``FORGE_EVAL_EMBEDDER``.
+    """Resolve the embedder from ``spec`` / ``SCF_EVAL_EMBEDDER``.
 
     * ``local`` (default) — the no-key learned ``sentence-transformers`` embedder
       (model id from ``SENTENCE_TRANSFORMERS_MODEL``).
     * ``http`` — the BYOK OpenAI-compatible embedder (key from ``OPENAI_API_KEY``,
       model from ``EMBEDDING_MODEL``, base url from ``EMBEDDING_BASE_URL``).
     """
-    choice = (spec or getenv("FORGE_EVAL_EMBEDDER", "local")).strip().lower()
+    choice = (spec or getenv("SCF_EVAL_EMBEDDER", "local")).strip().lower()
     if choice == "local":
         # Import lazily so the base eval suite never requires torch.
         from scf_knowledge import SentenceTransformerEmbeddingClient
@@ -125,14 +125,14 @@ def resolve_embedder(spec: str | None = None) -> EmbeddingClient:
 
 
 def resolve_reranker(spec: str | None = None) -> RerankerClient:
-    """Resolve the reranker from ``spec`` / ``FORGE_EVAL_RERANKER``.
+    """Resolve the reranker from ``spec`` / ``SCF_EVAL_RERANKER``.
 
     * ``fixture`` (default) — the deterministic token-overlap reranker (no key).
     * ``jina`` / ``cohere`` — the BYOK cross-encoder (key from ``JINA_API_KEY`` /
       ``COHERE_API_KEY``, base url from ``JINA_RERANKER_URL``). The key is read at
       call time and never logged or written to the report.
     """
-    choice = (spec or getenv("FORGE_EVAL_RERANKER", "fixture")).strip().lower()
+    choice = (spec or getenv("SCF_EVAL_RERANKER", "fixture")).strip().lower()
     if choice == "fixture":
         from scf_knowledge import FixtureRerankerClient
 
@@ -188,7 +188,7 @@ def build_eval_context(
     root = (
         Path(corpus_root)
         if corpus_root is not None
-        else Path(getenv("FORGE_EVAL_CORPUS_ROOT", str(repo_root())))
+        else Path(getenv("SCF_EVAL_CORPUS_ROOT", str(repo_root())))
     )
     corpus = build_repo_corpus(root)
     service, scope = build_real_indexed_service(corpus, embedder, reranker)
@@ -471,16 +471,16 @@ def format_eval_report(
             "- The fixture reranker is a deterministic token-overlap placeholder; "
             "on short/identifier queries it can demote good fused results (a "
             "negative delta is expected). The **learned Jina/Cohere cross-encoder** "
-            "delta is the creds-gated measurement (AC9): set `FORGE_EVAL_RERANKER=jina` "
+            "delta is the creds-gated measurement (AC9): set `SCF_EVAL_RERANKER=jina` "
             "with a BYOK key in `.env.integration` — PARKED until creds exist."
         )
     lines.append("")
     lines.append("## Regression gate (committed baseline)")
     lines.append("")
     lines.append(
-        f"- `FORGE_EVAL_RECALL_FLOOR` = {hybrid.recall_threshold:.3f} (recall@{hybrid.k} floor)"
+        f"- `SCF_EVAL_RECALL_FLOOR` = {hybrid.recall_threshold:.3f} (recall@{hybrid.k} floor)"
     )
-    lines.append(f"- `FORGE_EVAL_NDCG_FLOOR` = {hybrid.ndcg_threshold:.3f} (nDCG@{ndcg_k} floor)")
+    lines.append(f"- `SCF_EVAL_NDCG_FLOOR` = {hybrid.ndcg_threshold:.3f} (nDCG@{ndcg_k} floor)")
     verdict = "PASS" if hybrid.passed else "FAIL"
     lines.append(f"- Current run vs floors: **{verdict}**")
     lines.append("")
@@ -537,12 +537,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--recall-floor",
         type=float,
-        default=float(getenv("FORGE_EVAL_RECALL_FLOOR", str(DEFAULT_RECALL_FLOOR))),
+        default=float(getenv("SCF_EVAL_RECALL_FLOOR", str(DEFAULT_RECALL_FLOOR))),
     )
     parser.add_argument(
         "--ndcg-floor",
         type=float,
-        default=float(getenv("FORGE_EVAL_NDCG_FLOOR", str(DEFAULT_NDCG_FLOOR))),
+        default=float(getenv("SCF_EVAL_NDCG_FLOOR", str(DEFAULT_NDCG_FLOOR))),
     )
     parser.add_argument(
         "--write-report",
@@ -553,8 +553,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    embedder_name = (args.embedder or getenv("FORGE_EVAL_EMBEDDER", "local")).lower()
-    reranker_name = (args.reranker or getenv("FORGE_EVAL_RERANKER", "fixture")).lower()
+    embedder_name = (args.embedder or getenv("SCF_EVAL_EMBEDDER", "local")).lower()
+    reranker_name = (args.reranker or getenv("SCF_EVAL_RERANKER", "fixture")).lower()
     embedder = resolve_embedder(args.embedder)
     reranker = resolve_reranker(args.reranker)
 

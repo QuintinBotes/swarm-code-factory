@@ -48,8 +48,8 @@ class ObsSettings:
         return cls(
             enabled=_env_bool("OBS_ENABLED", default=False),
             service_name=os.environ.get("OTEL_SERVICE_NAME", service_name),
-            version=getenv("FORGE_VERSION", "0.0.0"),
-            environment=getenv("FORGE_ENVIRONMENT", "dev"),
+            version=getenv("SCF_VERSION", "0.0.0"),
+            environment=getenv("SCF_ENVIRONMENT", "dev"),
             otlp_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") or None,
             traces_sampler_ratio=ratio,
             metric_workspace_label=_env_bool("OBS_METRIC_WORKSPACE_LABEL", default=False),

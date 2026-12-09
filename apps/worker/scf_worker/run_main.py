@@ -13,7 +13,7 @@ only through a :class:`~scf_worker.run_record.RunRecord`; it opens no database
 session itself.
 Per the owner decision of 2026-11-15 a run process reaches its record with a
 short-lived token scoped to its own run, against SCF's API, and never holds the
-database credential: with ``FORGE_RUN_TOKEN`` and ``FORGE_RUN_API_URL``, which the
+database credential: with ``SCF_RUN_TOKEN`` and ``SCF_RUN_API_URL``, which the
 worker gives each unit it launches (#257), it uses
 :class:`~scf_worker.api_run_record.ApiRunRecord`. Without either it runs only with
 a record passed in (``main(..., record=...)``, in tests), and from the command line
@@ -58,11 +58,11 @@ __all__ = [
 ]
 
 #: The run's wall-clock limit in seconds. A run process has no Celery time limit.
-RUN_TIME_LIMIT_ENV = "FORGE_RUN_TIME_LIMIT"
+RUN_TIME_LIMIT_ENV = "SCF_RUN_TIME_LIMIT"
 DEFAULT_RUN_TIME_LIMIT = 3600.0
 #: The run's own token (issued per unit at launch) and the API address it is used against.
-RUN_TOKEN_ENV = "FORGE_RUN_TOKEN"
-RUN_API_URL_ENV = "FORGE_RUN_API_URL"
+RUN_TOKEN_ENV = "SCF_RUN_TOKEN"
+RUN_API_URL_ENV = "SCF_RUN_API_URL"
 
 #: What a run process may receive: model access, its run record, the loop's own
 #: settings, the sandbox backend and the mirrors the worker prepared (FR-011).
@@ -76,53 +76,53 @@ RUN_PROCESS_ALLOWED_ENV = scf_env.aliases(
         RUN_TIME_LIMIT_ENV,
         RUN_TOKEN_ENV,
         RUN_API_URL_ENV,
-        "FORGE_REPO_MIRRORS_DIR",
-        "FORGE_AGENT_RUN_TOKEN_BUDGET",
-        "FORGE_ALLOW_SCRIPTED_AGENT",
-        "FORGE_MODEL_PROVIDER",
-        "FORGE_MODEL_NAME",
-        "FORGE_MODEL_API_KEY",
-        "FORGE_MODEL_BASE_URL",
-        "FORGE_MODEL_EFFORT",
-        "FORGE_MODEL_MAX_RETRIES",
-        "FORGE_MODEL_MAX_TOKENS",
-        "FORGE_MODEL_PROMPT_CACHE",
-        "FORGE_MODEL_TIMEOUT_S",
+        "SCF_REPO_MIRRORS_DIR",
+        "SCF_AGENT_RUN_TOKEN_BUDGET",
+        "SCF_ALLOW_SCRIPTED_AGENT",
+        "SCF_MODEL_PROVIDER",
+        "SCF_MODEL_NAME",
+        "SCF_MODEL_API_KEY",
+        "SCF_MODEL_BASE_URL",
+        "SCF_MODEL_EFFORT",
+        "SCF_MODEL_MAX_RETRIES",
+        "SCF_MODEL_MAX_TOKENS",
+        "SCF_MODEL_PROMPT_CACHE",
+        "SCF_MODEL_TIMEOUT_S",
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
-        "FORGE_CLI_BRIDGE_URL",
-        "FORGE_CLI_BRIDGE_TOKEN",
-        "FORGE_LOCAL_CLI_ENABLED",
-        "FORGE_LOCAL_CLI_MODEL",
-        "FORGE_LOCAL_CLI_PREFERENCE",
-        "FORGE_LOCAL_CLI_TIMEOUT_S",
-        "FORGE_SANDBOX_ALLOWED_IMAGES",
-        "FORGE_SANDBOX_CPUS",
-        "FORGE_SANDBOX_DOCKER_HOST",
-        "FORGE_SANDBOX_EGRESS_ALLOWLIST",
-        "FORGE_SANDBOX_EGRESS_NETWORK",
-        "FORGE_SANDBOX_EXEC_TIMEOUT_SECONDS",
-        "FORGE_SANDBOX_GVISOR_PLATFORM",
-        "FORGE_SANDBOX_GVISOR_RUNTIME",
-        "FORGE_SANDBOX_IMAGE_GO",
-        "FORGE_SANDBOX_IMAGE_NODE",
-        "FORGE_SANDBOX_IMAGE_PYTHON",
-        "FORGE_SANDBOX_JAILER_ROOT",
-        "FORGE_SANDBOX_KIND",
-        "FORGE_SANDBOX_MAX_TTL_SECONDS",
-        "FORGE_SANDBOX_MEMORY_MB",
-        "FORGE_SANDBOX_MICROVM_MEMORY_MB",
-        "FORGE_SANDBOX_MICROVM_RUNTIME",
-        "FORGE_SANDBOX_MICROVM_VCPUS",
-        "FORGE_SANDBOX_NETWORK",
-        "FORGE_SANDBOX_OUTPUT_CAP_BYTES",
-        "FORGE_SANDBOX_PIDS_LIMIT",
-        "FORGE_SANDBOX_REAP_INTERVAL_SECONDS",
-        "FORGE_SANDBOX_REQUIRE_KVM",
-        "FORGE_SANDBOX_RUN_GID",
-        "FORGE_SANDBOX_RUN_UID",
-        "FORGE_SANDBOX_TMPFS_MB",
-        "FORGE_SANDBOX_WORKTREE_VOLUME",
+        "SCF_CLI_BRIDGE_URL",
+        "SCF_CLI_BRIDGE_TOKEN",
+        "SCF_LOCAL_CLI_ENABLED",
+        "SCF_LOCAL_CLI_MODEL",
+        "SCF_LOCAL_CLI_PREFERENCE",
+        "SCF_LOCAL_CLI_TIMEOUT_S",
+        "SCF_SANDBOX_ALLOWED_IMAGES",
+        "SCF_SANDBOX_CPUS",
+        "SCF_SANDBOX_DOCKER_HOST",
+        "SCF_SANDBOX_EGRESS_ALLOWLIST",
+        "SCF_SANDBOX_EGRESS_NETWORK",
+        "SCF_SANDBOX_EXEC_TIMEOUT_SECONDS",
+        "SCF_SANDBOX_GVISOR_PLATFORM",
+        "SCF_SANDBOX_GVISOR_RUNTIME",
+        "SCF_SANDBOX_IMAGE_GO",
+        "SCF_SANDBOX_IMAGE_NODE",
+        "SCF_SANDBOX_IMAGE_PYTHON",
+        "SCF_SANDBOX_JAILER_ROOT",
+        "SCF_SANDBOX_KIND",
+        "SCF_SANDBOX_MAX_TTL_SECONDS",
+        "SCF_SANDBOX_MEMORY_MB",
+        "SCF_SANDBOX_MICROVM_MEMORY_MB",
+        "SCF_SANDBOX_MICROVM_RUNTIME",
+        "SCF_SANDBOX_MICROVM_VCPUS",
+        "SCF_SANDBOX_NETWORK",
+        "SCF_SANDBOX_OUTPUT_CAP_BYTES",
+        "SCF_SANDBOX_PIDS_LIMIT",
+        "SCF_SANDBOX_REAP_INTERVAL_SECONDS",
+        "SCF_SANDBOX_REQUIRE_KVM",
+        "SCF_SANDBOX_RUN_GID",
+        "SCF_SANDBOX_RUN_UID",
+        "SCF_SANDBOX_TMPFS_MB",
+        "SCF_SANDBOX_WORKTREE_VOLUME",
         "MULTI_AGENT_CONFIDENCE_THRESHOLD",
         "MULTI_AGENT_ENABLED",
         "MULTI_AGENT_FALLBACK_TO_SINGLE_AGENT",
@@ -136,22 +136,22 @@ RUN_PROCESS_ALLOWED_ENV = scf_env.aliases(
 RUN_PROCESS_DENIED_ENV = scf_env.aliases(
     {
         # The source-control application key and identifiers.
-        "FORGE_GITHUB_APP_ID",
-        "FORGE_GITHUB_INSTALLATION_ID",
-        "FORGE_GITHUB_APP_PRIVATE_KEY_PATH",
+        "SCF_GITHUB_APP_ID",
+        "SCF_GITHUB_INSTALLATION_ID",
+        "SCF_GITHUB_APP_PRIVATE_KEY_PATH",
         # The master secret key, also as a mounted file and under its legacy name.
-        "FORGE_SECRET_KEY",
-        "FORGE_SECRET_KEY_FILE",
+        "SCF_SECRET_KEY",
+        "SCF_SECRET_KEY_FILE",
         "SECRET_KEY",
         # Webhook signing secrets.
-        "FORGE_GITHUB_WEBHOOK_SECRET",
-        "FORGE_SLACK_SIGNING_SECRET",
-        "FORGE_PAGERDUTY_WEBHOOK_SECRET",
-        "FORGE_DATADOG_WEBHOOK_SECRET",
-        "FORGE_SENTRY_WEBHOOK_SECRET",
-        "FORGE_GRAFANA_WEBHOOK_SECRET",
+        "SCF_GITHUB_WEBHOOK_SECRET",
+        "SCF_SLACK_SIGNING_SECRET",
+        "SCF_PAGERDUTY_WEBHOOK_SECRET",
+        "SCF_DATADOG_WEBHOOK_SECRET",
+        "SCF_SENTRY_WEBHOOK_SECRET",
+        "SCF_GRAFANA_WEBHOOK_SECRET",
         # The database credential.
-        "FORGE_DATABASE_URL",
+        "SCF_DATABASE_URL",
         # The Helm chart's names for these and the other platform secrets it shares
         # with every workload through one envFrom block.
         "GITHUB_APP_ID",
@@ -165,17 +165,17 @@ RUN_PROCESS_DENIED_ENV = scf_env.aliases(
         "REDIS_PASSWORD",
         # The external datastores' passwords as the Helm chart passes them (#405).
         "PGPASSWORD",
-        "FORGE_REDIS_PASSWORD",
+        "SCF_REDIS_PASSWORD",
         "MINIO_ROOT_PASSWORD",
-        "FORGE_VAULT_KEYS",
+        "SCF_VAULT_KEYS",
         "TEMPORAL_CODEC_KEY",
         "INTERNAL_SERVICE_TOKEN",
         "AUTH_SECRET",
         "API_KEY_PEPPER",
     }
 )
-#: Retained master keys are ``FORGE_SECRET_KEY_V<n>`` (``scf_api.auth.keyring``).
-RUN_PROCESS_DENIED_PREFIXES = tuple(sorted(scf_env.aliases(["FORGE_SECRET_KEY_V"])))
+#: Retained master keys are ``SCF_SECRET_KEY_V<n>`` (``scf_api.auth.keyring``).
+RUN_PROCESS_DENIED_PREFIXES = tuple(sorted(scf_env.aliases(["SCF_SECRET_KEY_V"])))
 #: setitimer cannot hold much more; a week is far beyond any run.
 MAX_RUN_TIME_LIMIT = 7 * 24 * 3600.0
 

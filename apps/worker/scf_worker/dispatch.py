@@ -1,7 +1,7 @@
 """Dispatcher: board task -> agent objective, over a fresh repository mirror (spec G §4a).
 
 ``ensure_mirror`` keeps one bare clone per connected repository under
-``FORGE_REPO_MIRRORS_DIR/<owner>/<name>`` and fetches it before a run with an
+``SCF_REPO_MIRRORS_DIR/<owner>/<name>`` and fetches it before a run with an
 installation token scoped to that repository and ``contents:read`` only, passed
 to git through environment configuration (never argv). ``objective_for_task``
 maps a ``task`` row onto the objective the worker runs; runs never share a
@@ -38,7 +38,7 @@ TokenMinter = Callable[[str], str]
 
 
 def mirrors_dir() -> Path:
-    return Path(getenv("FORGE_REPO_MIRRORS_DIR", "/var/lib/forge/mirrors"))
+    return Path(getenv("SCF_REPO_MIRRORS_DIR", "/var/lib/forge/mirrors"))
 
 
 _REPO_PART = re.compile(r"[A-Za-z0-9_.-]{1,100}")

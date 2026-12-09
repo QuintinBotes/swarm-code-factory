@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from rename_env_prefix import without_fallbacks
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = REPO_ROOT / "deploy"
@@ -38,7 +39,7 @@ BUILD_MANIFEST = DEPLOY / "build-manifest.json"
 
 # HARD-07 §4 image-reference contract: every *pulled* image is pinned by tag AND
 # immutable digest; first-party images keep `build:` + an `image:` tagged by
-# FORGE_VERSION (or `:dev`).
+# SCF_VERSION (or `:dev`).
 PINNED_IMAGE_RE = re.compile(r"^[^:@\s]+:[^@\s]+@sha256:[0-9a-f]{64}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -62,7 +63,8 @@ APP_SERVICES = {"api", "worker", "mcp-gateway", "web"}
 
 def _load(path: Path) -> dict:
     assert path.is_file(), f"missing file: {path}"
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    data = yaml.safe_load(without_fallbacks(text) if "compose" in path.name else text)
     assert isinstance(data, dict), f"{path} did not parse to a mapping"
     return data
 
@@ -228,13 +230,13 @@ def test_ci_workflow_parses_and_has_core_jobs() -> None:
 def test_docker_compose_config_validates() -> None:
     if shutil.which("docker") is None:
         pytest.skip("PARKED: docker CLI unavailable in this sandbox")
-    # HARD-13: FORGE_SECRET_KEY is fail-closed (${...:?...}) in the production
+    # HARD-13: SCF_SECRET_KEY is fail-closed (${...:?...}) in the production
     # compose, so a valid render must supply it — mirror an operator's .env.
-    # #304: so is FORGE_PUBLIC_URL.
+    # #304: so is SCF_PUBLIC_URL.
     env = {
         **os.environ,
-        "FORGE_SECRET_KEY": "compose-config-validation-key-000",
-        "FORGE_PUBLIC_URL": "https://scf.example/api",
+        "SCF_SECRET_KEY": "compose-config-validation-key-000",
+        "SCF_PUBLIC_URL": "https://scf.example/api",
     }
     result = subprocess.run(
         ["docker", "compose", "-f", str(COMPOSE), "config"],
@@ -269,7 +271,7 @@ def _pulled_images(compose_path: Path) -> dict[str, str]:
     pulled: dict[str, str] = {}
     for name, svc in services.items():
         image = svc.get("image")
-        if image is None or image.startswith("swarm-code-factory/") or "FORGE_VERSION" in image:
+        if image is None or image.startswith("swarm-code-factory/") or "SCF_VERSION" in image:
             # First-party images (build: + a swarm-code-factory/<svc> or release tag) —
             # their digests are recorded in deploy/build-manifest.json instead.
             continue
@@ -435,7 +437,7 @@ ALL_COMPOSE = [COMPOSE, COMPOSE_DEV, COMPOSE_SINGLE_USER]
 def test_worker_concurrency_is_bounded_and_overridable(path: Path) -> None:
     """Celery's default is one prefork process per host CPU, gigabytes at idle (#533)."""
     command = _load(path)["services"]["worker"]["command"]
-    assert "--concurrency=${FORGE_WORKER_CONCURRENCY:-2}" in command
+    assert "--concurrency=${SCF_WORKER_CONCURRENCY:-2}" in command
 
 
 @pytest.mark.parametrize("path", ALL_COMPOSE, ids=lambda p: p.name)
@@ -443,7 +445,7 @@ def test_repository_mirrors_live_on_a_named_volume(path: Path) -> None:
     """A mirror in the container's writable layer is lost when it is recreated (#533)."""
     compose = _load(path)
     worker = compose["services"]["worker"]
-    mirrors = worker["environment"]["FORGE_REPO_MIRRORS_DIR"]
+    mirrors = worker["environment"]["SCF_REPO_MIRRORS_DIR"]
     volumes = [m.split(":") for m in worker["volumes"] if isinstance(m, str)]
     assert any(
         name in (compose.get("volumes") or {}) and f"{mirrors}/".startswith(f"{target}/")

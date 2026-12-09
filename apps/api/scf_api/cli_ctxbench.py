@@ -16,8 +16,8 @@ The wiring that needs the database or auth; the logic lives in
   grade runs in its own directory under a temporary root, never under the run
   directory; ``asks.jsonl`` grows as the asks finish.
 
-The subject (``<owner>/<repo>``) comes only from ``FORGE_CTXBENCH_SUBJECT``
-and the benchmark key only from ``FORGE_CTXBENCH_TOKEN``; neither is ever
+The subject (``<owner>/<repo>``) comes only from ``SCF_CTXBENCH_SUBJECT``
+and the benchmark key only from ``SCF_CTXBENCH_TOKEN``; neither is ever
 printed or written to a run record.
 """
 
@@ -58,7 +58,7 @@ if TYPE_CHECKING:
 __all__ = ["GROUP", "add_parsers", "run"]
 
 GROUP = "ctxbench"
-TOKEN_ENV = "FORGE_CTXBENCH_TOKEN"
+TOKEN_ENV = "SCF_CTXBENCH_TOKEN"
 #: The live lane's only model credential (each call gets an empty HOME).
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 
@@ -282,7 +282,7 @@ def _cmd_build(args: argparse.Namespace, env: Mapping[str, str]) -> int:
 
         embedder = get_configured_embedder()
         if embedder is None:
-            raise CtxbenchError("no embedder configured (FORGE_EMBEDDING_*); or pass --bm25-only")
+            raise CtxbenchError("no embedder configured (SCF_EMBEDDING_*); or pass --bm25-only")
     factory = _session_factory()
     workspace_id, problems = ingest(
         factory, Path(args.suite), bank, subject=subject_from_env(env), embedder=embedder

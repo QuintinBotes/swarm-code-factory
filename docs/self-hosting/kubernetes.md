@@ -67,20 +67,20 @@ kubectl create namespace forge
 helm install forge deploy/helm/swarm-code-factory -n forge \
   --set forge.domain=forge.example.com \
   --set ingress.tls.certManager.enabled=true \
-  --set-string secrets.data.FORGE_SECRET_KEY="$(openssl rand -hex 32)" \
+  --set-string secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
   --set-string secrets.data.API_KEY_PEPPER="$(openssl rand -hex 32)" \
   --set-string secrets.data.INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" \
-  --set-string secrets.data.FORGE_MODEL_API_KEY="$MODEL_KEY"   # optional (see below)
+  --set-string secrets.data.SCF_MODEL_API_KEY="$MODEL_KEY"   # optional (see below)
 kubectl -n forge rollout status deploy/forge-api
 ```
 
 The BYOK model key is **optional**: `forge.modelProvider` (default `anthropic`)
-sets the master switch `FORGE_MODEL_PROVIDER`, and with
-`secrets.data.FORGE_MODEL_API_KEY` blank the worker runs the offline
+sets the master switch `SCF_MODEL_PROVIDER`, and with
+`secrets.data.SCF_MODEL_API_KEY` blank the worker runs the offline
 deterministic scripted model (canned output) and logs a warning each run. Set the
 key — and `forge.modelName` (required for `openai`) — to drive a real provider.
-`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` take precedence over `FORGE_MODEL_API_KEY`
+`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` take precedence over `SCF_MODEL_API_KEY`
 if you set them instead.
 
 The pre-install hook runs the Alembic chain (`alembic -c packages/db/alembic.ini
@@ -167,34 +167,34 @@ for Redis. You give the chart host names and a Secret that holds the passwords.
 You do not write connection URLs.
 
 **How the chart connects.** With `postgresql.enabled=false`, the ConfigMap holds
-`FORGE_DATABASE_URL=postgresql+psycopg://<user>@<host>:<port>/<database>`, with
+`SCF_DATABASE_URL=postgresql+psycopg://<user>@<host>:<port>/<database>`, with
 no password in it. The API, both workers, the MCP gateway and the migration and
 create-admin Jobs read the password as `PGPASSWORD`, by `secretKeyRef`, from
 `externalDatabase.existingSecret` under `externalDatabase.passwordKey`. libpq
 (under psycopg) reads `PGPASSWORD`, `PGSSLMODE` and `PGSSLROOTCERT` from the
 environment. With `redis.enabled=false`, the ConfigMap holds
-`FORGE_REDIS_URL=redis://<host>:<port>/0`. With `externalRedis.tls.enabled` it is
+`SCF_REDIS_URL=redis://<host>:<port>/0`. With `externalRedis.tls.enabled` it is
 `rediss://<host>:<port>/0?ssl_cert_reqs=required`, because Celery refuses
-`rediss://` without that parameter. The same pods read `FORGE_REDIS_PASSWORD` from
+`rediss://` without that parameter. The same pods read `SCF_REDIS_PASSWORD` from
 `externalRedis.existingSecret` under `externalRedis.passwordKey`, and SCF
 percent-encodes it into the URL. A generated password can therefore contain
 `@ / : #` or any other character. When `existingSecret` is empty, the chart's own
 Secret is used.
 
-**Upgrading an install whose Secret still carries `FORGE_DATABASE_URL` or
-`FORGE_REDIS_URL`.** Those URLs keep working and override the ones the chart
+**Upgrading an install whose Secret still carries `SCF_DATABASE_URL` or
+`SCF_REDIS_URL`.** Those URLs keep working and override the ones the chart
 builds, because the Secret is the last `envFrom` source. To switch, add the
 password keys to the Secret and then remove the URLs. The password references
 are `optional`, so a Secret without them still starts the pods.
 
 | Value | Default | Effect |
 |---|---|---|
-| `externalDatabase.host` / `port` / `user` / `database` | `""` / `5432` / `forge` / `forge` | Builds `FORGE_DATABASE_URL`. |
+| `externalDatabase.host` / `port` / `user` / `database` | `""` / `5432` / `forge` / `forge` | Builds `SCF_DATABASE_URL`. |
 | `externalDatabase.existingSecret` / `passwordKey` | `""` / `POSTGRES_PASSWORD` | Source of `PGPASSWORD`. |
 | `externalDatabase.sslMode` | `prefer` | `PGSSLMODE`. One of `prefer`, `require`, `verify-ca`, `verify-full`; the schema rejects anything else. |
 | `externalDatabase.caSecret` / `caKey` | `""` / `ca.crt` | Mounts the CA bundle at `/etc/forge/db-ca/<caKey>` and sets `PGSSLROOTCERT`. Needed for `verify-ca` and `verify-full`. |
-| `externalRedis.host` / `port` | `""` / `6379` | Builds `FORGE_REDIS_URL`. |
-| `externalRedis.existingSecret` / `passwordKey` | `""` / `REDIS_PASSWORD` | Source of `FORGE_REDIS_PASSWORD`, which is optional (Redis without AUTH). |
+| `externalRedis.host` / `port` | `""` / `6379` | Builds `SCF_REDIS_URL`. |
+| `externalRedis.existingSecret` / `passwordKey` | `""` / `REDIS_PASSWORD` | Source of `SCF_REDIS_PASSWORD`, which is optional (Redis without AUTH). |
 | `externalRedis.tls.enabled` | `false` | `rediss://` with `ssl_cert_reqs=required`. The server certificate is checked against the image's system CA bundle. |
 
 **Postgres extension and privileges.** The migrations run
@@ -225,11 +225,11 @@ CREATE EXTENSION IF NOT EXISTS vector;
 `verify-ca` or `verify-full` when you can provide the CA.
 
 **Secret keys SCF reads.** The operator Secret (`secrets.existingSecret`) holds:
-`FORGE_SECRET_KEY`, `AUTH_SECRET`, `FORGE_VAULT_KEYS`, `API_KEY_PEPPER` and
+`SCF_SECRET_KEY`, `AUTH_SECRET`, `SCF_VAULT_KEYS`, `API_KEY_PEPPER` and
 `INTERNAL_SERVICE_TOKEN` (boot-critical); `TEMPORAL_CODEC_KEY` (with
 `temporal.enabled`); `POSTGRES_PASSWORD` and `REDIS_PASSWORD` (or whatever
 `passwordKey` names, possibly in a separate `existingSecret`); and optionally
-`FORGE_MODEL_API_KEY`, `GITHUB_APP_*` and `SLACK_*`. The Postgres CA bundle is
+`SCF_MODEL_API_KEY`, `GITHUB_APP_*` and `SLACK_*`. The Postgres CA bundle is
 kept in its own Secret (`externalDatabase.caSecret`), because it is not secret
 and changes on the provider's schedule.
 
@@ -256,7 +256,7 @@ spec:
     - secretKey: REDIS_PASSWORD      # = externalRedis.passwordKey
       remoteRef: {key: forge/prod/redis, property: auth_token}
   dataFrom:
-    # FORGE_SECRET_KEY, AUTH_SECRET, FORGE_VAULT_KEYS, API_KEY_PEPPER,
+    # SCF_SECRET_KEY, AUTH_SECRET, SCF_VAULT_KEYS, API_KEY_PEPPER,
     # INTERNAL_SERVICE_TOKEN, TEMPORAL_CODEC_KEY, ...
     - extract: {key: forge/prod/app}
 ```
@@ -298,13 +298,13 @@ the retention you want; SCF's own default is 30 days.
 ## Durable state and the spec store
 
 The chart's ConfigMap selects the same durable stores as the compose stack's
-`x-persistence-env` block (a test holds the two together): `FORGE_APIKEY_BACKEND`,
-`FORGE_APPROVAL_BACKEND`, `FORGE_AUDIT_BACKEND`, `FORGE_BOARD_BACKEND`,
-`FORGE_OVERRIDE_GRANT_BACKEND`, `FORGE_PM_LINK_BACKEND`, `FORGE_POLICY_AUDIT_BACKEND`,
-`FORGE_PROJECTION_BACKEND` and `FORGE_SECRET_BACKEND` are `db`,
-`FORGE_REALTIME_BACKEND` is `redis`, and `FORGE_SPEC_ROOT` is `/srv/forge/specs`.
-With `FORGE_ENVIRONMENT=production` (which the chart always sets) the API refuses
-to start while any of these stores is `memory` or `FORGE_SPEC_ROOT` is a relative
+`x-persistence-env` block (a test holds the two together): `SCF_APIKEY_BACKEND`,
+`SCF_APPROVAL_BACKEND`, `SCF_AUDIT_BACKEND`, `SCF_BOARD_BACKEND`,
+`SCF_OVERRIDE_GRANT_BACKEND`, `SCF_PM_LINK_BACKEND`, `SCF_POLICY_AUDIT_BACKEND`,
+`SCF_PROJECTION_BACKEND` and `SCF_SECRET_BACKEND` are `db`,
+`SCF_REALTIME_BACKEND` is `redis`, and `SCF_SPEC_ROOT` is `/srv/forge/specs`.
+With `SCF_ENVIRONMENT=production` (which the chart always sets) the API refuses
+to start while any of these stores is `memory` or `SCF_SPEC_ROOT` is a relative
 path, and names each offending setting.
 
 The spec engine keeps its documents on a filesystem, so the chart renders a
@@ -375,7 +375,7 @@ sandbox:
   `/dev/kvm` exposed for `kata-fc`). Keep them tainted and separate from
   control-plane workloads.
 - `sandbox.kind` (plus `gvisorRuntime`/`gvisorPlatform`/`microvmRuntime`/
-  `requireKvm`/`jailerRoot`) sets the worker's `FORGE_SANDBOX_*` env — the
+  `requireKvm`/`jailerRoot`) sets the worker's `SCF_SANDBOX_*` env — the
   workspace minimum a repo policy may strengthen but never weaken. A missing
   runtime fails loudly (never a silent downgrade); see
   [security.md](security.md#kernel-boundary-sandboxing-f34).
@@ -386,15 +386,15 @@ sandbox:
 ## Secrets and the BYOK vault
 
 No secret value is ever rendered into a `ConfigMap`. The boot-critical keys
-(`FORGE_SECRET_KEY`, `AUTH_SECRET`, `FORGE_VAULT_KEYS`, `API_KEY_PEPPER`,
+(`SCF_SECRET_KEY`, `AUTH_SECRET`, `SCF_VAULT_KEYS`, `API_KEY_PEPPER`,
 `INTERNAL_SERVICE_TOKEN`) are required — the chart fails fast at template time if
 any is missing, mirroring the application's fail-closed startup. The BYOK model
-key (`FORGE_MODEL_API_KEY`) is **not** boot-critical: the worker/api boot without
-it and fall back to the offline scripted model, so it is optional. `FORGE_VAULT_KEYS`
+key (`SCF_MODEL_API_KEY`) is **not** boot-critical: the worker/api boot without
+it and fall back to the offline scripted model, so it is optional. `SCF_VAULT_KEYS`
 is the AES-256-GCM envelope-vault master key (KEK)
-and is distinct from `FORGE_SECRET_KEY`; store it in a managed secret store and rotate
+and is distinct from `SCF_SECRET_KEY`; store it in a managed secret store and rotate
 it with `scf-cli secrets rotate-key`. A Postgres restore of encrypted rows is
-useless without the same `FORGE_VAULT_KEYS` material. See
+useless without the same `SCF_VAULT_KEYS` material. See
 [security.md](security.md) for the full posture.
 
 ## Edge routing: Ingress or Gateway API
@@ -510,17 +510,17 @@ after it succeeds do the workloads roll. If the hook fails, the release does not
 roll — run `helm rollback forge <rev>`. Verify and bump image digests against the
 release notes before upgrading; see [upgrade.md](upgrade.md).
 
-> **Canonical names:** the chart sets `FORGE_ENVIRONMENT` (not the deprecated
-> `FORGE_ENV`) and writes the master key to its Secret as `FORGE_SECRET_KEY`.
+> **Canonical names:** the chart sets `SCF_ENVIRONMENT` (not the deprecated
+> `SCF_ENV`) and writes the master key to its Secret as `SCF_SECRET_KEY`.
 > `secrets.data.SECRET_KEY` is still accepted as input for one release and is
-> written as `FORGE_SECRET_KEY`. An operator-managed `secrets.existingSecret`
-> should carry `FORGE_SECRET_KEY`; the application reads `SECRET_KEY` only as a
+> written as `SCF_SECRET_KEY`. An operator-managed `secrets.existingSecret`
+> should carry `SCF_SECRET_KEY`; the application reads `SECRET_KEY` only as a
 > deprecated alias that is due to be removed.
 
 > **Values rename (pre-1.0):** the dead `MODEL_PROVIDER` / `secrets.data.MODEL_PROVIDER_KEY`
-> values were replaced by `forge.modelProvider` (→ `FORGE_MODEL_PROVIDER`) and
-> `secrets.data.FORGE_MODEL_API_KEY`. Rename any `--set secrets.data.MODEL_PROVIDER_KEY=…`
-> to `FORGE_MODEL_API_KEY` before upgrading; a blank key falls back to the offline
+> values were replaced by `forge.modelProvider` (→ `SCF_MODEL_PROVIDER`) and
+> `secrets.data.SCF_MODEL_API_KEY`. Rename any `--set secrets.data.MODEL_PROVIDER_KEY=…`
+> to `SCF_MODEL_API_KEY` before upgrading; a blank key falls back to the offline
 > scripted model (see the BYOK note above).
 
 ## Verification
@@ -535,7 +535,7 @@ kubectl get pods -n forge
 Cluster backup/restore that preserves the (bundled or external) Postgres —
 including the immutable `audit_log` and the encrypted `api_key` rows — is covered
 in [backup.md](backup.md) and [restore.md](restore.md). The KEK
-(`FORGE_VAULT_KEYS`) must be backed up alongside the database.
+(`SCF_VAULT_KEYS`) must be backed up alongside the database.
 
 ## Troubleshooting
 

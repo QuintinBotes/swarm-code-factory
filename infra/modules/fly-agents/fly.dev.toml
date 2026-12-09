@@ -14,7 +14,7 @@ primary_region = "iad"
   image = "registry.fly.io/forge-agents-dev:latest"
 
 [env]
-  FORGE_ENV = "dev"
+  SCF_ENV = "dev"
 
 [http_service]
   internal_port       = 8080

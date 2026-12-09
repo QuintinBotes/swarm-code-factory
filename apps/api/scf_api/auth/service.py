@@ -4,15 +4,15 @@ Combines API-key authentication, the encrypted BYOK vault, and RBAC behind one
 object the ``/auth/*`` router depends on, and provides the request-time
 dependencies that authenticate a caller and enforce permissions.
 
-Key management: the instance master secret (``FORGE_SECRET_KEY``) is split into
+Key management: the instance master secret (``SCF_SECRET_KEY``) is split into
 independent subkeys — one for the secret cipher, one for API-key hashing — so a
 single configured secret bootstraps the whole auth layer with proper key
 separation. In tests an explicit ``secret_key`` is injected for determinism.
 
-``FORGE_SECRET_KEY`` is *required* in any non-development environment: there is
+``SCF_SECRET_KEY`` is *required* in any non-development environment: there is
 no silent ephemeral-key fallback in production (that would make every restart
 discard the vault and rotate API-key verification). A development environment
-(``FORGE_ENVIRONMENT`` unset or one of :data:`_DEV_ENVIRONMENTS`) keeps a
+(``SCF_ENVIRONMENT`` unset or one of :data:`_DEV_ENVIRONMENTS`) keeps a
 clearly-flagged, loudly-warned ephemeral-key path so the dev server still runs.
 """
 
@@ -66,7 +66,7 @@ class AuthenticationError(Exception):
     """Raised when a presented credential is missing, unknown, or expired."""
 
 
-#: Environments treated as development (no ``FORGE_SECRET_KEY`` required). Matches
+#: Environments treated as development (no ``SCF_SECRET_KEY`` required). Matches
 #: ``scf_api.settings.Settings.environment`` (default ``"development"``).
 _DEV_ENVIRONMENTS = frozenset({"development", "dev", "local", "test", "testing"})
 
@@ -83,20 +83,20 @@ def _subkey(master: bytes, label: bytes) -> bytes:
 
 
 def _resolve_environment() -> str:
-    """Resolve the canonical environment name (with the ``FORGE_ENV`` alias shim).
+    """Resolve the canonical environment name (with the ``SCF_ENV`` alias shim).
 
-    ``FORGE_ENVIRONMENT`` is authoritative; the deprecated ``FORGE_ENV`` (shipped
+    ``SCF_ENVIRONMENT`` is authoritative; the deprecated ``SCF_ENV`` (shipped
     in the compose files) is honoured for one release with a loud warning, which
     is the concrete fix for the config-drift bug that mis-classified production
     as development.
     """
-    env = resolve_secret("FORGE_ENVIRONMENT")
+    env = resolve_secret("SCF_ENVIRONMENT")
     if env:
         return env.strip().lower()
-    legacy = resolve_secret("FORGE_ENV")
+    legacy = resolve_secret("SCF_ENV")
     if legacy:
         warnings.warn(
-            "FORGE_ENV is deprecated and will be removed; set FORGE_ENVIRONMENT "
+            "SCF_ENV is deprecated and will be removed; set SCF_ENVIRONMENT "
             "instead (the canonical name across api/worker/mcp-gateway).",
             DeprecationWarning,
             stacklevel=2,
@@ -111,22 +111,22 @@ def _is_development_environment() -> bool:
 
 
 def _dev_insecure_enabled() -> bool:
-    """Whether the explicit ``FORGE_DEV_INSECURE`` ephemeral-key opt-in is set."""
-    val = resolve_secret("FORGE_DEV_INSECURE")
+    """Whether the explicit ``SCF_DEV_INSECURE`` ephemeral-key opt-in is set."""
+    val = resolve_secret("SCF_DEV_INSECURE")
     return val is not None and val.strip().lower() in _TRUE
 
 
 def _envelope_enabled() -> bool:
     """Whether envelope encryption is active (default: on in prod, off elsewhere)."""
-    val = resolve_secret("FORGE_ENVELOPE_ENCRYPTION")
+    val = resolve_secret("SCF_ENVELOPE_ENCRYPTION")
     if val is not None:
         return val.strip().lower() in _TRUE
     return _resolve_environment() == "production"
 
 
 def _agent_token_ttl_seconds() -> int:
-    """Default minted-agent-token lifetime from ``FORGE_AGENT_TOKEN_TTL``."""
-    val = resolve_secret("FORGE_AGENT_TOKEN_TTL")
+    """Default minted-agent-token lifetime from ``SCF_AGENT_TOKEN_TTL``."""
+    val = resolve_secret("SCF_AGENT_TOKEN_TTL")
     if val:
         try:
             return int(val)
@@ -141,24 +141,24 @@ def _resolve_master_key(secret_key: bytes | None) -> bytes:
     Resolution order:
 
     1. An explicit ``secret_key`` (injected by tests / embedders).
-    2. ``FORGE_SECRET_KEY`` via the secret provider (env / file / Vault), with a
+    2. ``SCF_SECRET_KEY`` via the secret provider (env / file / Vault), with a
        one-release ``SECRET_KEY`` alias shim.
-    3. Only when ``FORGE_DEV_INSECURE`` is explicitly enabled: a process-ephemeral
+    3. Only when ``SCF_DEV_INSECURE`` is explicitly enabled: a process-ephemeral
        random key, with a loud warning.
 
-    A missing key with ``FORGE_DEV_INSECURE`` unset is a hard error *regardless of
+    A missing key with ``SCF_DEV_INSECURE`` unset is a hard error *regardless of
     environment* — no environment string can accidentally land on the ephemeral
     path (HARD-13 fail-closed guarantee).
     """
     if secret_key is not None:
         return bytes(secret_key)
-    val = resolve_secret("FORGE_SECRET_KEY")
+    val = resolve_secret("SCF_SECRET_KEY")
     if val:
         return val.encode("utf-8")
     legacy = resolve_secret("SECRET_KEY")
     if legacy:
         warnings.warn(
-            "SECRET_KEY is deprecated and will be removed; set FORGE_SECRET_KEY "
+            "SECRET_KEY is deprecated and will be removed; set SCF_SECRET_KEY "
             "instead (the canonical name across api/worker/mcp-gateway).",
             DeprecationWarning,
             stacklevel=2,
@@ -166,22 +166,22 @@ def _resolve_master_key(secret_key: bytes | None) -> bytes:
         return legacy.encode("utf-8")
     if _dev_insecure_enabled():
         warnings.warn(
-            "FORGE_DEV_INSECURE is set: falling back to a process-ephemeral "
+            "SCF_DEV_INSECURE is set: falling back to a process-ephemeral "
             "dev-only key. Encrypted secrets and minted API keys will NOT survive "
-            "a restart. NEVER set FORGE_DEV_INSECURE in production.",
+            "a restart. NEVER set SCF_DEV_INSECURE in production.",
             stacklevel=2,
         )
         return secrets.token_bytes(32)
     raise RuntimeError(
-        "FORGE_SECRET_KEY must be set; refusing to start with an ephemeral key "
-        f"(FORGE_ENVIRONMENT={_resolve_environment()!r}). For a throwaway local "
-        "dev server set FORGE_DEV_INSECURE=1 (never in production). Generate a key "
+        "SCF_SECRET_KEY must be set; refusing to start with an ephemeral key "
+        f"(SCF_ENVIRONMENT={_resolve_environment()!r}). For a throwaway local "
+        "dev server set SCF_DEV_INSECURE=1 (never in production). Generate a key "
         "with `python -c 'import secrets; print(secrets.token_urlsafe(32))'`."
     )
 
 
 def _build_apikey_backend() -> APIKeyBackend | None:
-    """Return the API-key backend selected by ``FORGE_APIKEY_BACKEND``.
+    """Return the API-key backend selected by ``SCF_APIKEY_BACKEND``.
 
     ``memory`` (default) → ``None``, so :class:`APIKeyStore` falls back to the
     hermetic :class:`~scf_api.auth.apikeys.InMemoryAPIKeyBackend` (unit-test
@@ -203,25 +203,25 @@ def _build_apikey_backend() -> APIKeyBackend | None:
 def _keyring_for_master(master: bytes) -> KeyRing:
     """Build a :class:`KeyRing` whose current KEK is the resolved ``master`` key.
 
-    Older KEK versions (``FORGE_SECRET_KEY_V<n>``, retained during a rotation
-    window) are read from the secret provider; ``FORGE_SECRET_KEY_VERSION`` (or
+    Older KEK versions (``SCF_SECRET_KEY_V<n>``, retained during a rotation
+    window) are read from the secret provider; ``SCF_SECRET_KEY_VERSION`` (or
     the highest configured version, else 1) selects the current version, which
     the resolved ``master`` always occupies.
     """
     provider = get_default_provider()
     keys: dict[int, bytes] = {}
     for version in range(1, 256):
-        material = provider.get(f"FORGE_SECRET_KEY_V{version}")
+        material = provider.get(f"SCF_SECRET_KEY_V{version}")
         if material:
             keys[version] = material.encode("utf-8")
-    declared = provider.get("FORGE_SECRET_KEY_VERSION")
+    declared = provider.get("SCF_SECRET_KEY_VERSION")
     current_version = int(declared) if declared else (max(keys) if keys else 1)
     keys[current_version] = master
     return KeyRing(keys, current_version)
 
 
 def _build_secret_store() -> SecretStore | None:
-    """Return the secret-vault store selected by ``FORGE_SECRET_BACKEND``.
+    """Return the secret-vault store selected by ``SCF_SECRET_BACKEND``.
 
     ``memory`` (default) → ``None``, so :class:`SecretVault` falls back to the
     hermetic :class:`~scf_api.auth.vault.InMemorySecretStore` (unit-test default,
@@ -387,7 +387,7 @@ class AuthService:
         """Mint a run-scoped agent-runner token with automatic expiry.
 
         Satisfies the spec's "automatic expiry for agent tokens": every minted
-        agent token carries ``expires_at = now + FORGE_AGENT_TOKEN_TTL`` (default
+        agent token carries ``expires_at = now + SCF_AGENT_TOKEN_TTL`` (default
         24h) so a dormant token cannot outlive its run. ``apikeys.verify`` rejects
         it once expired. The role is always ``agent-runner``, whoever ``user_id`` is,
         and the ``agent`` surface marks the token as an agent's (PT-01, #188).
@@ -416,7 +416,7 @@ class AuthService:
     ) -> ModelClient:
         """Resolve a provider-agnostic BYOK :class:`ModelClient` for a workspace.
 
-        The provider / model / limits come from the ``FORGE_MODEL_*`` environment;
+        The provider / model / limits come from the ``SCF_MODEL_*`` environment;
         the BYOK key comes from the per-workspace vault when ``secret_id`` is given
         (``APIKeyKind.MODEL_PROVIDER``), else from the env key. The key is read per
         call and handed straight to the SDK client — never held in a module global,
@@ -437,25 +437,25 @@ class AuthService:
 
         if secret_id is not None:
             # The BYOK value comes from the per-workspace vault; provider / model /
-            # limits still come from env. Inject the vault key via FORGE_MODEL_API_KEY
+            # limits still come from env. Inject the vault key via SCF_MODEL_API_KEY
             # (dropping any env-provided key) so the vaulted secret always wins.
             key = self.vault.get_secret(workspace_id, secret_id)
             env = dict(os.environ)
             for var in (
                 "ANTHROPIC_API_KEY",
                 "OPENAI_API_KEY",
-                *scf_env.aliases(["FORGE_MODEL_API_KEY"]),
+                *scf_env.aliases(["SCF_MODEL_API_KEY"]),
             ):
                 env.pop(var, None)
-            env["FORGE_MODEL_API_KEY"] = key
+            env["SCF_MODEL_API_KEY"] = key
             config = ModelClientConfig.from_env(env)
         else:
             config = ModelClientConfig.from_env()
 
         if config is None:
             raise ModelClientError(
-                "no model provider configured; set FORGE_MODEL_PROVIDER and a BYOK "
-                "key (env or vault under MODEL_PROVIDER, + FORGE_MODEL_NAME for OpenAI)"
+                "no model provider configured; set SCF_MODEL_PROVIDER and a BYOK "
+                "key (env or vault under MODEL_PROVIDER, + SCF_MODEL_NAME for OpenAI)"
             )
         if model:
             config = dataclasses.replace(config, model=model)

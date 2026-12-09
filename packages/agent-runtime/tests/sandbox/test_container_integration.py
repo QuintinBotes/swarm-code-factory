@@ -3,7 +3,7 @@
 These exercise the hardening matrix, cross-task isolation, network posture,
 timeout/oom, uid round-trip and teardown against a **live** Docker daemon with the
 curated sandbox images present. They are the Docker-gated CI tier: opt in with
-``FORGE_SANDBOX_DOCKER_TESTS=1`` (building/pulling images needs network, so the
+``SCF_SANDBOX_DOCKER_TESTS=1`` (building/pulling images needs network, so the
 default offline gate skips them — parked, never faked).
 """
 
@@ -19,14 +19,14 @@ from scf_contracts.env import getenv
 
 pytestmark = pytest.mark.docker
 
-_OPT_IN = getenv("FORGE_SANDBOX_DOCKER_TESTS") == "1"
-_SANDBOX_IMAGE = getenv("FORGE_SANDBOX_IMAGE_PYTHON", "")
+_OPT_IN = getenv("SCF_SANDBOX_DOCKER_TESTS") == "1"
+_SANDBOX_IMAGE = getenv("SCF_SANDBOX_IMAGE_PYTHON", "")
 
 skip_unless_docker = pytest.mark.skipif(
     not (_OPT_IN and _SANDBOX_IMAGE),
     reason=(
-        "PARKED: real-daemon sandbox tests need FORGE_SANDBOX_DOCKER_TESTS=1 + a "
-        "curated FORGE_SANDBOX_IMAGE_PYTHON; image pulls need network unavailable "
+        "PARKED: real-daemon sandbox tests need SCF_SANDBOX_DOCKER_TESTS=1 + a "
+        "curated SCF_SANDBOX_IMAGE_PYTHON; image pulls need network unavailable "
         "in the offline gate. Run in the Docker-gated CI job to close."
     ),
 )

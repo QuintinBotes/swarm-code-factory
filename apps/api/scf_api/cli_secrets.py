@@ -6,12 +6,12 @@ Runnable as ``python -m scf_api.cli_secrets <cmd>`` (wired as the future
 rather than the slice's ``cli/secrets.py`` package path, which would shadow the
 existing ``scf_api.cli`` module). Three commands:
 
-- ``check-config`` — a fail-closed preflight: asserts ``FORGE_SECRET_KEY``
+- ``check-config`` — a fail-closed preflight: asserts ``SCF_SECRET_KEY``
   resolves, envelope encryption is on in production, and no deprecated
-  ``SECRET_KEY``/``FORGE_ENV`` alias is in use. Exits non-zero on any violation
+  ``SECRET_KEY``/``SCF_ENV`` alias is in use. Exits non-zero on any violation
   so it can gate a deploy in CI (the ``secrets-config`` job).
 - ``rotate-kek`` — re-wraps every stored data key under the current KEK
-  (``FORGE_SECRET_KEY``), reading previous KEKs from ``FORGE_SECRET_KEY_V<n>``.
+  (``SCF_SECRET_KEY``), reading previous KEKs from ``SCF_SECRET_KEY_V<n>``.
   No BYOK plaintext is decrypted. Prints ``{"rewrapped": N, "skipped": M}``.
 - ``sweep-expired`` — flags (or, with ``--purge``, deletes) BYOK secrets past
   their ``expires_at``.
@@ -38,7 +38,7 @@ from scf_api.auth.service import (
 from scf_contracts.env import getenv
 
 #: Legacy env names that must not be used once an operator has migrated.
-_DEPRECATED_ALIASES = ("SECRET_KEY", "FORGE_ENV")
+_DEPRECATED_ALIASES = ("SECRET_KEY", "SCF_ENV")
 
 
 def _check_config() -> int:
@@ -46,9 +46,9 @@ def _check_config() -> int:
     problems: list[str] = []
     environment = _resolve_environment()
 
-    if not resolve_secret("FORGE_SECRET_KEY"):
+    if not resolve_secret("SCF_SECRET_KEY"):
         problems.append(
-            "FORGE_SECRET_KEY does not resolve (env / *_FILE / provider). "
+            "SCF_SECRET_KEY does not resolve (env / *_FILE / provider). "
             "Generate one: python -c 'import secrets; print(secrets.token_urlsafe(32))'"
         )
 
@@ -56,12 +56,12 @@ def _check_config() -> int:
     if in_use:
         problems.append(
             f"deprecated alias(es) in use: {', '.join(in_use)} — replace with "
-            "FORGE_SECRET_KEY / FORGE_ENVIRONMENT."
+            "SCF_SECRET_KEY / SCF_ENVIRONMENT."
         )
 
     if environment == "production" and not _envelope_enabled():
         problems.append(
-            "FORGE_ENVELOPE_ENCRYPTION is off in production; envelope encryption "
+            "SCF_ENVELOPE_ENCRYPTION is off in production; envelope encryption "
             "is required for rotatable, per-secret data keys."
         )
 

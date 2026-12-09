@@ -46,9 +46,9 @@ class EnvSecretProvider:
 
     ``FOO`` resolves from ``os.environ["FOO"]``; if that is absent but
     ``os.environ["FOO_FILE"]`` names a readable file, its (stripped) contents are
-    returned. This makes *any* ``FORGE_*`` var supplyable as a mounted secret
+    returned. This makes *any* ``SCF_*`` var supplyable as a mounted secret
     (the Docker ``_FILE`` convention) without a bespoke setting. ``SCF_X`` is read
-    first, then the deprecated ``FORGE_X`` (:mod:`scf_contracts.env`).
+    first, then the deprecated ``SCF_X`` (:mod:`scf_contracts.env`).
     """
 
     name = "env"
@@ -79,7 +79,7 @@ class FileSecretProvider:
     """Read a secret from ``root / key`` (default ``/run/secrets`` — Docker/K8s).
 
     An operator mounts each secret as a file named after the config key
-    (``/run/secrets/FORGE_SECRET_KEY``) and the value is the stripped file body.
+    (``/run/secrets/SCF_SECRET_KEY``) and the value is the stripped file body.
     """
 
     name = "file"
@@ -168,8 +168,8 @@ def build_provider(settings: Settings) -> SecretProvider:
     """Construct the configured secret provider from :class:`Settings`.
 
     ``env`` (default) uses the env-first chain; ``file`` reads from
-    ``FORGE_SECRET_FILE_ROOT``; ``vault`` builds a :class:`VaultSecretProvider`
-    from the ``FORGE_VAULT_*`` knobs (integration-only). Unknown values fall back
+    ``SCF_SECRET_FILE_ROOT``; ``vault`` builds a :class:`VaultSecretProvider`
+    from the ``SCF_VAULT_*`` knobs (integration-only). Unknown values fall back
     to the safe env chain rather than raising at import time.
     """
     kind = (settings.secret_provider or "env").strip().lower()
@@ -180,8 +180,7 @@ def build_provider(settings: Settings) -> SecretProvider:
     if kind == "vault":  # pragma: no cover - requires hvac + a live Vault
         if not (settings.vault_addr and settings.vault_token):
             raise RuntimeError(
-                "FORGE_SECRET_PROVIDER=vault requires FORGE_VAULT_ADDR and "
-                "FORGE_VAULT_TOKEN to be set."
+                "SCF_SECRET_PROVIDER=vault requires SCF_VAULT_ADDR and SCF_VAULT_TOKEN to be set."
             )
         return ChainSecretProvider(
             [

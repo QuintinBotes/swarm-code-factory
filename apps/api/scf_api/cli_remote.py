@@ -2,8 +2,8 @@
 
 ``scf-cli board|specs|approvals|runs|metrics`` read an SCF team server over HTTP and print
 either a table or, with ``--json``, one versioned envelope a client such as tervin
-draws natively. The server comes from ``FORGE_URL`` (or ``--url``); the token comes
-from the environment variable named by ``--token-env`` (default ``FORGE_TOKEN``), so
+draws natively. The server comes from ``SCF_URL`` (or ``--url``); the token comes
+from the environment variable named by ``--token-env`` (default ``SCF_TOKEN``), so
 a client that stores no secrets can point at its own variable. The token is never
 printed, logged, or put on the command line.
 
@@ -36,7 +36,7 @@ from scf_contracts.env import getenv
 
 #: Bumped only on a breaking change to the envelope.
 SCHEMA = "forge.cli/v1"
-DEFAULT_TOKEN_ENV = "FORGE_TOKEN"
+DEFAULT_TOKEN_ENV = "SCF_TOKEN"
 
 EXIT_OK = 0
 EXIT_CONFIG = 2
@@ -77,9 +77,9 @@ def fetch(
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """Call the server and wrap its answer in the provenance envelope."""
-    base = (args.url or getenv("FORGE_URL", environ=env) or "").rstrip("/")
+    base = (args.url or getenv("SCF_URL", environ=env) or "").rstrip("/")
     if not base:
-        raise RemoteError("no server: set FORGE_URL or pass --url", EXIT_CONFIG)
+        raise RemoteError("no server: set SCF_URL or pass --url", EXIT_CONFIG)
     token = getenv(args.token_env, "", env)
     if not token:
         raise RemoteError(f"no token: set the {args.token_env} environment variable", EXIT_CONFIG)
@@ -129,7 +129,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
 
     def common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--json", action="store_true", dest="as_json")
-        p.add_argument("--url", default=None, help="server base URL (default: $FORGE_URL)")
+        p.add_argument("--url", default=None, help="server base URL (default: $SCF_URL)")
         p.add_argument(
             "--token-env",
             default=DEFAULT_TOKEN_ENV,
@@ -162,7 +162,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     login = sub.add_parser(
         LOGIN, help="get a token that starts runs by approving a code; print a shell line"
     )
-    login.add_argument("--url", default=None, help="server base URL (default: $FORGE_URL)")
+    login.add_argument("--url", default=None, help="server base URL (default: $SCF_URL)")
     login.add_argument(
         "--token-env",
         default=DEFAULT_TOKEN_ENV,
@@ -261,9 +261,9 @@ def login(
             raise RemoteError(
                 f"--token-env must be a shell variable name, not {args.token_env!r}", EXIT_CONFIG
             )
-        base = (args.url or getenv("FORGE_URL", environ=env) or "").rstrip("/")
+        base = (args.url or getenv("SCF_URL", environ=env) or "").rstrip("/")
         if not base:
-            raise RemoteError("no server: set FORGE_URL or pass --url", EXIT_CONFIG)
+            raise RemoteError("no server: set SCF_URL or pass --url", EXIT_CONFIG)
         with httpx.Client(base_url=base, transport=transport, timeout=args.timeout) as client:
             token = _device_sign_in(client, args.client_name, err, sleep)
     except RemoteError as exc:

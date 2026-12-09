@@ -33,11 +33,11 @@ class GitHubAppCredentials:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> GitHubAppCredentials | None:
-        """Credentials from the ``FORGE_GITHUB_*`` variables, or ``None`` when unset."""
+        """Credentials from the ``SCF_GITHUB_*`` variables, or ``None`` when unset."""
         e = scf_env.environ(env)
-        app_id = e.get("FORGE_GITHUB_APP_ID")
-        installation_id = e.get("FORGE_GITHUB_INSTALLATION_ID")
-        key_path = e.get("FORGE_GITHUB_APP_PRIVATE_KEY_PATH")
+        app_id = e.get("SCF_GITHUB_APP_ID")
+        installation_id = e.get("SCF_GITHUB_INSTALLATION_ID")
+        key_path = e.get("SCF_GITHUB_APP_PRIVATE_KEY_PATH")
         if not (app_id and installation_id and key_path and Path(key_path).is_file()):
             return None
         return cls(

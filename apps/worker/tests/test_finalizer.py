@@ -143,13 +143,13 @@ def test_credentials_from_env_require_all_three(tmp_path: Path, pem: str) -> Non
     key = tmp_path / "app.pem"
     key.write_text(pem)
     env = {
-        "FORGE_GITHUB_APP_ID": "1",
-        "FORGE_GITHUB_INSTALLATION_ID": "2",
-        "FORGE_GITHUB_APP_PRIVATE_KEY_PATH": str(key),
+        "SCF_GITHUB_APP_ID": "1",
+        "SCF_GITHUB_INSTALLATION_ID": "2",
+        "SCF_GITHUB_APP_PRIVATE_KEY_PATH": str(key),
     }
     assert GitHubAppCredentials.from_env(env) is not None
-    assert GitHubAppCredentials.from_env({**env, "FORGE_GITHUB_APP_ID": ""}) is None
-    missing_key = {**env, "FORGE_GITHUB_APP_PRIVATE_KEY_PATH": str(tmp_path / "x")}
+    assert GitHubAppCredentials.from_env({**env, "SCF_GITHUB_APP_ID": ""}) is None
+    missing_key = {**env, "SCF_GITHUB_APP_PRIVATE_KEY_PATH": str(tmp_path / "x")}
     assert GitHubAppCredentials.from_env(missing_key) is None
 
 
@@ -243,11 +243,11 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Any:
     from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
 
     def _set(name: str, backend: str = "postgres_fsm") -> None:
-        monkeypatch.setenv("FORGE_ENVIRONMENT", name)
+        monkeypatch.setenv("SCF_ENVIRONMENT", name)
         if name == "production":  # production refuses in-memory stores at load (#366)
             for store in DURABLE_STORE_BACKENDS:
-                monkeypatch.setenv(f"FORGE_{store.upper()}", "db")
-            monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
+                monkeypatch.setenv(f"SCF_{store.upper()}", "db")
+            monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
         monkeypatch.setenv("WORKFLOW_ENGINE_BACKEND", backend)
         get_settings.cache_clear()
 

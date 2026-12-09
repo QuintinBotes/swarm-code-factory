@@ -93,7 +93,7 @@ Requires Docker Engine 24+ and the Docker Compose v2 plugin, plus `make`.
 ```bash
 git clone https://github.com/QuintinBotes/swarm-code-factory.git
 cd swarm-code-factory
-cp .env.example .env     # then set FORGE_SECRET_KEY, POSTGRES_PASSWORD, DOMAIN, ...
+cp .env.example .env     # then set SCF_SECRET_KEY, POSTGRES_PASSWORD, DOMAIN, ...
 make dev                 # build + start the full stack, migrate, seed, wait healthy
 ```
 

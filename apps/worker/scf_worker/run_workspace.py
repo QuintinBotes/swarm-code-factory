@@ -266,7 +266,7 @@ def _volume_subpath(worktree: Path, root: str) -> str:
     """``worktree`` relative to ``root``: the one directory a container sandbox mounts."""
     if not root:
         raise SandboxStartupError(
-            "FORGE_SANDBOX_WORKTREE_ROOT is unset: a container sandbox mounts one run's "
+            "SCF_SANDBOX_WORKTREE_ROOT is unset: a container sandbox mounts one run's "
             "checkout from the worktree volume, so set it to where the worker mounts that volume"
         )
     try:
@@ -275,7 +275,7 @@ def _volume_subpath(worktree: Path, root: str) -> str:
         subpath = Path()
     if subpath == Path():
         raise SandboxStartupError(
-            f"the checkout {worktree} is not a directory under FORGE_SANDBOX_WORKTREE_ROOT "
+            f"the checkout {worktree} is not a directory under SCF_SANDBOX_WORKTREE_ROOT "
             f"({root}), so a container sandbox cannot mount it alone"
         )
     return subpath.as_posix()
@@ -411,7 +411,7 @@ def detached_worktree(repo_path: Path, commit: str, *, root: str | None = None) 
     """A fresh, detached worktree of ``commit``, removed afterwards (#172, #173).
 
     It holds only the commit: nothing from the agent's session. It is made under
-    ``root`` (default ``FORGE_SANDBOX_WORKTREE_ROOT``), where a container sandbox can mount it.
+    ``root`` (default ``SCF_SANDBOX_WORKTREE_ROOT``), where a container sandbox can mount it.
     """
     root = SandboxSettings.from_env().worktree_root if root is None else root
     holder = Path(tempfile.mkdtemp(prefix="scf-checkout-", dir=root or None))

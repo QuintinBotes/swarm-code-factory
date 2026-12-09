@@ -90,7 +90,7 @@ def test_clone_and_push_never_put_the_token_in_argv_a_remote_url_the_env_or_a_lo
 ) -> None:
     """Criterion 3: every recorded git invocation is scanned for the token."""
     caplog.set_level(logging.DEBUG)
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path))
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path))
     calls: list[tuple[list[str], dict[str, str]]] = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **kw: calls.append((argv, kw["env"])))
     objective = AgentObjective(

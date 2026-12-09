@@ -875,7 +875,7 @@ def test_history_reads_only_a_checkout_top_not_a_subdirectory(
 def test_run_git_forbids_lazy_fetches_and_keeps_the_environment(
     monkeypatch: pytest.MonkeyPatch, git_repo: Path
 ) -> None:
-    monkeypatch.setenv("FORGE_SYNC_TEST_MARKER", "kept")
+    monkeypatch.setenv("SCF_SYNC_TEST_MARKER", "kept")
     seen: dict[str, Any] = {}
     real_run = subprocess.run
 
@@ -887,7 +887,7 @@ def test_run_git_forbids_lazy_fetches_and_keeps_the_environment(
     sync_module._run_git(git_repo, ["status", "--short"])
 
     assert seen["GIT_NO_LAZY_FETCH"] == "1"
-    assert seen["FORGE_SYNC_TEST_MARKER"] == "kept"
+    assert seen["SCF_SYNC_TEST_MARKER"] == "kept"
 
 
 @pytest.mark.parametrize(

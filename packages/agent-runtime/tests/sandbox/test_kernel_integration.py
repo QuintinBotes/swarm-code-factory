@@ -4,7 +4,7 @@
 These exercise ACs 6-11 against a **live** daemon with the gVisor (``runsc``)
 and Kata+Firecracker (``kata-fc``) OCI runtimes registered — a virtualization-
 enabled CI tier (bare metal or nested virt). They are opt-in via
-``FORGE_SANDBOX_DOCKER_TESTS=1`` + a curated image, and skip (parked, never
+``SCF_SANDBOX_DOCKER_TESTS=1`` + a curated image, and skip (parked, never
 faked) when the runtime is unregistered or ``/dev/kvm`` is absent.
 """
 
@@ -19,14 +19,14 @@ from scf_agent.sandbox import GvisorSandboxProvider, MicroVMSandboxProvider
 from scf_contracts import SandboxKind, SandboxSpec
 from scf_contracts.env import getenv
 
-_OPT_IN = getenv("FORGE_SANDBOX_DOCKER_TESTS") == "1"
-_SANDBOX_IMAGE = getenv("FORGE_SANDBOX_IMAGE_PYTHON", "")
+_OPT_IN = getenv("SCF_SANDBOX_DOCKER_TESTS") == "1"
+_SANDBOX_IMAGE = getenv("SCF_SANDBOX_IMAGE_PYTHON", "")
 
 skip_unless_docker = pytest.mark.skipif(
     not (_OPT_IN and _SANDBOX_IMAGE),
     reason=(
-        "PARKED: real-runtime kernel-boundary tests need FORGE_SANDBOX_DOCKER_TESTS=1 "
-        "+ a curated FORGE_SANDBOX_IMAGE_PYTHON on a virtualization-enabled runner "
+        "PARKED: real-runtime kernel-boundary tests need SCF_SANDBOX_DOCKER_TESTS=1 "
+        "+ a curated SCF_SANDBOX_IMAGE_PYTHON on a virtualization-enabled runner "
         "(runsc / kata-fc registered, /dev/kvm for microvm). Run in the "
         "virtualization-gated CI job to close."
     ),

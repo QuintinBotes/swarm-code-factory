@@ -8,15 +8,15 @@
 # Output: ${SBOM_DIR:-deploy/sbom}/<image>.cdx.json — committed release copies
 # feed the HARD-09 security-evidence pack (CVE scans, audits).
 set -euo pipefail
-# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# SCF_* names, with the deprecated old-prefix names as fallbacks (#595).
 # shellcheck source=scripts/lib/scf-env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/scf-env.sh"
 scf_env_compat
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SBOM_DIR="${SBOM_DIR:-$REPO_ROOT/deploy/sbom}"
-FORGE_VERSION="${FORGE_VERSION:-0.1.0}"
-FORGE_IMAGE_REGISTRY="${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}"
+SCF_VERSION="${SCF_VERSION:-0.1.0}"
+SCF_IMAGE_REGISTRY="${SCF_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}"
 
 command -v syft >/dev/null || {
   echo "syft is required (https://github.com/anchore/syft): brew install syft" >&2
@@ -30,7 +30,7 @@ fi
 
 mkdir -p "$SBOM_DIR"
 for svc in "${services[@]}"; do
-  image="${FORGE_IMAGE_REGISTRY}/${svc}:${FORGE_VERSION}"
+  image="${SCF_IMAGE_REGISTRY}/${svc}:${SCF_VERSION}"
   out="$SBOM_DIR/${svc}.cdx.json"
   echo "syft $image -> $out"
   syft "$image" -o "cyclonedx-json=$out" -q

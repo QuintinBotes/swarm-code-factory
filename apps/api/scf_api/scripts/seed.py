@@ -5,12 +5,12 @@ compose ``seed`` one-shot service. Re-running is safe: it creates the demo
 workspace + admin user only when they are absent, so it can run on every
 ``docker compose up`` without duplicating rows.
 
-The database URL is resolved from ``FORGE_DATABASE_URL`` (shared with the rest
+The database URL is resolved from ``SCF_DATABASE_URL`` (shared with the rest
 of the workspace via ``scf_db.session``).
 
 **Bootstrap credential.** A fresh install has no way to authenticate: the web UI
 has no password login, and ``POST /auth/login`` starts an OAuth handshake that
-needs an IdP nobody has configured yet. With ``FORGE_SEED_ADMIN_KEY`` enabled
+needs an IdP nobody has configured yet. With ``SCF_SEED_ADMIN_KEY`` enabled
 this script therefore mints an admin API key for the demo workspace and prints
 it once, which is the credential the UI's *Connect* dialog and every ``curl``
 example expect. It is **opt-in and dev-only**: the token is written to stdout,
@@ -51,14 +51,14 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
 def _mint_admin_key_enabled() -> bool:
-    """True when ``FORGE_SEED_ADMIN_KEY`` opts this run into minting a key."""
-    return getenv("FORGE_SEED_ADMIN_KEY", "").strip().lower() in _TRUTHY
+    """True when ``SCF_SEED_ADMIN_KEY`` opts this run into minting a key."""
+    return getenv("SCF_SEED_ADMIN_KEY", "").strip().lower() in _TRUTHY
 
 
 def warn_if_key_is_ephemeral() -> str | None:
     """Return a warning when the minted key will not survive a restart.
 
-    ``FORGE_APIKEY_BACKEND`` defaults to ``memory``, which keeps minted keys in
+    ``SCF_APIKEY_BACKEND`` defaults to ``memory``, which keeps minted keys in
     the API process. A key minted by *this* process under that setting is worse
     than useless: it never reaches the database, so the API never sees it and
     every request with it 401s. The compose files set ``db``; a hand-run seed
@@ -70,9 +70,9 @@ def warn_if_key_is_ephemeral() -> str | None:
     if get_settings().apikey_backend == "db":
         return None
     return (
-        "FORGE_APIKEY_BACKEND is not 'db', so API keys live in a single process's "
+        "SCF_APIKEY_BACKEND is not 'db', so API keys live in a single process's "
         "memory. A key minted here will NOT be visible to the API and will not "
-        "survive a restart. Set FORGE_APIKEY_BACKEND=db (the compose files do)."
+        "survive a restart. Set SCF_APIKEY_BACKEND=db (the compose files do)."
     )
 
 
@@ -182,7 +182,7 @@ def seed() -> None:
     if not _mint_admin_key_enabled():
         print(
             "No API key minted. A fresh install has no other way to sign in — "
-            "re-run with FORGE_SEED_ADMIN_KEY=1 to mint one (development only)."
+            "re-run with SCF_SEED_ADMIN_KEY=1 to mint one (development only)."
         )
         return
 

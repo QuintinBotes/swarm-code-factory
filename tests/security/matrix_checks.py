@@ -386,7 +386,7 @@ def check_workspace_selector_scoped() -> None:
     wrong: list[str] = []
     unauthenticated: set[str] = set()
     # The SSO config service keeps its keys under the master key.
-    master_key = {"FORGE_SECRET_KEY": "matrix-selector-master-key-0123456789"}
+    master_key = {"SCF_SECRET_KEY": "matrix-selector-master-key-0123456789"}
     with (
         mock.patch.dict(os.environ, master_key),
         TestClient(app, raise_server_exceptions=False) as client,
@@ -654,12 +654,12 @@ def check_secret_key_required_prod() -> None:
     from scf_api.auth.service import _resolve_master_key
     from scf_contracts.env import aliases
 
-    unset = aliases(["FORGE_SECRET_KEY", "FORGE_ENVIRONMENT"])
+    unset = aliases(["SCF_SECRET_KEY", "SCF_ENVIRONMENT"])
     env = {k: v for k, v in os.environ.items() if k not in unset}
-    env["FORGE_ENVIRONMENT"] = "production"
+    env["SCF_ENVIRONMENT"] = "production"
     with (
         mock.patch.dict(os.environ, env, clear=True),
-        pytest.raises(RuntimeError, match="FORGE_SECRET_KEY"),
+        pytest.raises(RuntimeError, match="SCF_SECRET_KEY"),
     ):
         _resolve_master_key(None)
 

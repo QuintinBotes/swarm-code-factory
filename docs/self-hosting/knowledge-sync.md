@@ -12,7 +12,7 @@ none of this: only a sync that reads a server path (`root`) does.
 
 | Variable | Default | Read by | Meaning |
 | --- | --- | --- | --- |
-| `FORGE_KNOWLEDGE_SYNC_ROOT` | unset | `api` | Base directory of the checkouts a sync may read. Unset, any request with a `root` is refused with `403` (`reading a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)`). |
+| `SCF_KNOWLEDGE_SYNC_ROOT` | unset | `api` | Base directory of the checkouts a sync may read. Unset, any request with a `root` is refused with `403` (`reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)`). |
 
 The same directory also bounds the `repo_root` the `/policy` routes accept.
 
@@ -22,12 +22,12 @@ Each workspace gets its own directory under the root, named by the workspace
 id:
 
 ```text
-<FORGE_KNOWLEDGE_SYNC_ROOT>/
+<SCF_KNOWLEDGE_SYNC_ROOT>/
   <workspace_id>/
     <checkout>/        # e.g. example-app, a git checkout
 ```
 
-A request's `root` is taken relative to `<FORGE_KNOWLEDGE_SYNC_ROOT>/<workspace_id>`
+A request's `root` is taken relative to `<SCF_KNOWLEDGE_SYNC_ROOT>/<workspace_id>`
 (an absolute `root` must point inside it). The API resolves links and `..`
 before it checks containment, so a path that resolves outside the workspace's
 directory is refused with `403` (`path is outside the workspace's sync
@@ -65,7 +65,7 @@ setting on `api` and the mount on both `api` and `worker`:
 services:
   api:
     environment:
-      FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - /srv/scf/knowledge:/srv/forge/knowledge:ro
   worker:
