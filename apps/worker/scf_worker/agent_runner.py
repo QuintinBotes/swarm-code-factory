@@ -94,7 +94,12 @@ from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
-from scf_worker.run_workspace import ToolchainMissing, prepared_workspace, run_declared_checks
+from scf_worker.run_workspace import (
+    RunWorkspace,
+    ToolchainMissing,
+    prepared_workspace,
+    run_declared_checks,
+)
 
 if TYPE_CHECKING:
     from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -770,8 +775,16 @@ def execute_run(
             cost_scope=cost_scope,
         )
         with agent_span(run_id=run.run_id, workspace_id=run.workspace_id):
-            result = run_objective(runner, parsed)
+            try:
+                result = run_objective(runner, parsed)
+            except Exception:  # a time limit too: the worktree goes with the run
+                keep_unfinished_work(workspace, "interrupted")
+                raise
         if workspace is not None:
+            if result.status is not RunStatus.SUCCEEDED:
+                wip = keep_unfinished_work(workspace, result.status.value)
+                if wip:
+                    result.artifacts["wip_commit"] = wip
             # The branch outlives the worktree; close-out delivers it.
             result.artifacts["branch"] = workspace.branch
             tree, git_dir = workspace.path, workspace.git_dir
@@ -815,6 +828,30 @@ def _keep_step(run: PreparedRun, step: Step) -> None:
     run.steps.append(step)
     if run.events is not None:
         run.events.on_step(step)
+
+
+#: The message of the commit that keeps an unfinished run's uncommitted work (#648).
+WIP_COMMIT_MESSAGE = "WIP: work left uncommitted when the run ended {how}"
+
+
+def keep_unfinished_work(workspace: RunWorkspace | None, how: str) -> str | None:
+    """Commit what a run that did not succeed left uncommitted to its branch (#648).
+
+    The worktree is removed with the run but the branch stays, and only a succeeded
+    run's branch is delivered, so this keeps the work for the person who picks the run
+    up. It goes through the run's own ``git_commit`` tool, whose git calls name the
+    checkout's recorded git dir (#631). Returns the commit, or ``None`` when nothing
+    was left or the commit failed: keeping the work never changes the run's outcome.
+    """
+    commit = workspace.tools.get("git_commit") if workspace is not None else None
+    if commit is None:
+        return None
+    try:
+        kept = commit.run({"message": WIP_COMMIT_MESSAGE.format(how=how)})
+    except Exception:
+        logger.exception("could not commit an unfinished run's work")
+        return None
+    return str(kept.data["sha"]) if kept.ok else None
 
 
 def _run_cost_scope(
