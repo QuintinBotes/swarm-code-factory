@@ -107,8 +107,8 @@ repository.
    ```
 
    This creates the workspace `demo`, its administrator `admin@forge.local` and
-   a demo project. Its last line says no API key was minted and suggests
-   minting one. You do not need one: the next step signs you in.
+   a demo project. Its last line says no API key was minted and points to the
+   sign-in link of the next step.
 
 8. **Sign in.**
 
