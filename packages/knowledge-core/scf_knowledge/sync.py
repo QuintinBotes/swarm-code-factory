@@ -31,9 +31,11 @@ identically against the SQLite unit-test backend and Postgres in production.
 
 from __future__ import annotations
 
+import bisect
 import codecs
 import fnmatch
 import hashlib
+import itertools
 import logging
 import os
 import re
@@ -118,6 +120,9 @@ DEFAULT_EXCLUDE_DIRS: frozenset[str] = frozenset(
         "generated",
     }
 )
+
+#: Excluded directories ``knowledge_rules.index_paths`` can never re-include.
+_VCS_DIRS = frozenset({".git", ".hg", ".svn"})
 
 # Binary / non-source suffixes that carry no useful retrieval text.
 DEFAULT_EXCLUDE_SUFFIXES: frozenset[str] = frozenset(
@@ -298,12 +303,17 @@ def iter_source_files(
 
     Directories in ``exclude_dirs``, files with an excluded suffix or a name matching
     :data:`DEFAULT_EXCLUDE_GLOBS`, and in a git checkout's top every file ``.gitignore``
-    ignores are left out. With ``rules``, only files matching ``rules.index_paths`` (when
-    given) and none of ``rules.exclude_paths`` are kept. Links (to files or directories) and
-    special files are skipped, so nothing outside ``root`` is read. Files over ``max_bytes``
-    (``too_large``), binary files (``not_text``), text in another encoding (``encoding``)
-    and text holding a NUL (``nul``) are skipped and, given ``skipped``, recorded there by
-    reason. Output is deterministic (sorted) so repeated syncs are stable.
+    ignores are left out. An ``index_paths`` glob that names an excluded directory as a
+    path segment (``generated/**``) re-includes it (VCS metadata excepted). With ``rules``,
+    only files matching ``rules.index_paths`` (when given) and none of
+    ``rules.exclude_paths`` are kept. An excluded directory is recorded in ``skipped``
+    under ``excluded_dir``: in a checkout as the files git lists under it that the rules
+    would keep, elsewhere as the directory itself (``generated/``). Links (to files or
+    directories) and special files are skipped, so nothing outside ``root`` is read. Files
+    over ``max_bytes`` (``too_large``), binary files (``not_text``), text in another
+    encoding (``encoding``) and text holding a NUL (``nul``) are skipped and, given
+    ``skipped``, recorded there by reason. Output is deterministic (sorted) so repeated
+    syncs are stable.
     """
     root_path = Path(root)
     exclude_dir_set = frozenset(exclude_dirs)
@@ -311,6 +321,7 @@ def iter_source_files(
     index_paths = rules.index_paths if rules else []
     exclude_paths = rules.exclude_paths if rules else []
     listed = _git_files(root_path)
+    tracked = sorted(listed) if listed is not None else None
     # Every directory on the way to one of ``paths`` (``a/b/c.py`` -> ``a``, ``a/b``).
     wanted = (
         None
@@ -321,11 +332,18 @@ def iter_source_files(
     for dirpath, dirnames, filenames in os.walk(root_path):
         rel_dir = Path(dirpath).relative_to(root_path).as_posix()
         prefix = "" if rel_dir == "." else f"{rel_dir}/"
-        dirnames[:] = sorted(
-            d
-            for d in dirnames
-            if d not in exclude_dir_set and (wanted is None or prefix + d in wanted)
-        )
+        kept = []
+        for d in sorted(dirnames):
+            if wanted is not None and prefix + d not in wanted:
+                continue
+            if d not in exclude_dir_set or (
+                d not in _VCS_DIRS and any(d in glob.split("/") for glob in index_paths)
+            ):
+                kept.append(d)
+            elif skipped is not None:
+                left_out = _files_under(prefix + d, tracked, index_paths, exclude_paths)
+                skipped.setdefault("excluded_dir", []).extend(left_out)
+        dirnames[:] = kept
         for filename in sorted(filenames):
             if Path(filename).suffix.lower() in exclude_suffix_set or any(
                 fnmatch.fnmatch(filename.lower(), glob) for glob in DEFAULT_EXCLUDE_GLOBS
@@ -357,6 +375,25 @@ def iter_source_files(
                 yield rel_path, text
             elif skipped is not None and reason is not None:
                 skipped.setdefault(reason, []).append(rel_path)
+
+
+def _files_under(
+    rel_dir: str, tracked: list[str] | None, index_paths: list[str], exclude_paths: list[str]
+) -> list[str]:
+    """What excluding ``rel_dir`` leaves out: the ``tracked`` files under it the rules
+    keep, or (outside a checkout, where it is not walked) ``rel_dir/`` itself."""
+    under = f"{rel_dir}/"
+    if tracked is None:
+        return [under]
+    found = []
+    for path in itertools.islice(tracked, bisect.bisect_left(tracked, under), None):
+        if not path.startswith(under):
+            break  # sorted: the paths under one directory are contiguous
+        if (not index_paths or matches_glob(path, index_paths)) and not matches_glob(
+            path, exclude_paths
+        ):
+            found.append(path)
+    return found
 
 
 def read_repo_files(
@@ -699,6 +736,13 @@ def _redacted(chunks: Sequence[Chunk]) -> list[Chunk]:
     return out
 
 
+#: The error of a pruning sync that read nothing for a source with chunks: it deletes nothing.
+EMPTY_SYNC_REFUSED = (
+    "the sync read no files, so the source's indexed chunks were kept: check the root "
+    "and the knowledge_rules (a missing mount reads as empty)"
+)
+
+
 def _reconcile(
     store: SyncStore,
     source_id: str,
@@ -765,6 +809,9 @@ def _reconcile(
     deleted = store.delete_source_paths(source_id, gone) if gone else 0
     if prune:
         orphans = store.source_paths(source_id) - seen
+        if orphans and not seen:
+            # An unmounted volume or a wrong root reads as empty: never wipe on that alone.
+            return totals([EMPTY_SYNC_REFUSED])
         if orphans:
             deleted += store.delete_source_paths(source_id, orphans)
     # After pruning, so a vanished file's text is never sent to the provider.
@@ -844,6 +891,8 @@ def sync_source(
     check_ref(base_ref)
     check_ref(head_ref)
     root = Path(root)
+    if not root.is_dir():  # a missing root would read as empty and prune the index
+        raise ValueError("the sync root is missing or not a directory")
     skipped: dict[str, list[str]] = {}
     rules = knowledge_rules(root)
     if mode in (SyncMode.FULL, SyncMode.SYNC_AND_INDEX):

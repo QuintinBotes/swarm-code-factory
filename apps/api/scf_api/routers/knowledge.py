@@ -394,6 +394,9 @@ def sync(
             if request.root
             else None
         )
+        # A missing root would sync as an empty tree and prune the whole index (#563).
+        if root is not None and not os.path.isdir(root):
+            raise ValueError("root is missing or not a directory")
         commit_limit(source.config)  # a bad config is refused now, not in the worker
         check_ref(request.base_ref)
         check_ref(request.head_ref)
