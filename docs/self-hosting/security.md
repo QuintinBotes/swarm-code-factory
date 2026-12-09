@@ -478,7 +478,8 @@ ran in as `agent_run.sandbox_kind`.
   unreachable, the run fails loudly — SCF never quietly executes untrusted code
   on the host when the operator asked for containment.
 - **Orphan reaping.** A `sandbox.reap_orphans` beat task and a worker-boot pass
-  remove any `forge.sandbox=true` container whose run is terminal or older than
+  remove any `scf.sandbox=true` container (or `forge.sandbox=true`, its label
+  before the rename, until 0.2.0) whose run is terminal or older than
   `SCF_SANDBOX_MAX_TTL_SECONDS`.
 
 > Future hardening (V3): Sysbox/gVisor runtimes and Firecracker microVMs plug in
@@ -540,6 +541,67 @@ escape suite, is published in [Sandbox isolation levels](../security/isolation-l
   `RuntimeClass` scheduling (see [kubernetes.md](kubernetes.md)).
 - **VM artifact hygiene.** The reaper sweeps any orphaned jailer chroot under
   `SCF_SANDBOX_JAILER_ROOT` once a run's sandbox container is gone.
+
+## Kubernetes pod backend (#233)
+
+`SCF_SANDBOX_BACKEND` says where the container-backed tiers run: `docker` (the
+default, through the Docker daemon as above) or `kubernetes`, where each sandbox
+session is one pod in a dedicated namespace and the worker needs no container
+daemon. The tier still names the isolation class, the lattice and the
+no-downgrade rule are the same on both backends, and `worktree` ignores the
+backend.
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `SCF_SANDBOX_BACKEND` | `docker` | `docker` or `kubernetes`; any other value stops the worker |
+| `SCF_SANDBOX_K8S_NAMESPACE` | `forge-sandbox` | the namespace sandbox pods are created in |
+| `SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS` | `forge-gvisor` | the `runtimeClassName` of the `gvisor` tier |
+| `SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS` | `forge-kata-fc` | the `runtimeClassName` of the `microvm` tier |
+| `SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS` | `120` | how long a sandbox pod may take to start |
+| `SCF_SANDBOX_WORKTREE_VOLUME` | `forge_repos` | on Kubernetes, the PersistentVolumeClaim that holds run checkouts |
+
+The worker needs the `kubernetes` Python client (`scf-agent[kubernetes]`). It
+reads in-cluster credentials, or a kubeconfig outside a cluster.
+
+- **Pod hardening.** No service account token (`automountServiceAccountToken:
+  false`), no service links, a non-root uid/gid (10001) with `runAsNonRoot`, a
+  read-only root filesystem with in-memory scratch at `/tmp` and `/home/scf`
+  (and `/home/forge`, the home of images built before the rename),
+  all capabilities dropped, no privilege escalation, the `RuntimeDefault`
+  seccomp profile, and CPU and memory limits (requests equal limits) from the
+  sandbox limits. Kubernetes has no per-pod process limit in the pod spec, so
+  `SCF_SANDBOX_PIDS_LIMIT` applies only on Docker; set the kubelet's
+  `podPidsLimit` on sandbox nodes instead.
+- **The checkout reaches the pod by mount, not by clone.** The pod mounts its
+  run's subpath of the worktree claim at `/workspace`, as the Docker backend
+  mounts a volume subpath. Nothing is cloned inside the pod, so no
+  source-control credential, secret reference or host path appears in the pod
+  specification or its environment. The claim must be the volume the worker
+  mounts at `SCF_SANDBOX_WORKTREE_ROOT`, readable and writable from the
+  sandbox nodes.
+- **Kernel tiers map to RuntimeClasses.** `gvisor` and `microvm` set the
+  configured `runtimeClassName`; `container` uses the cluster's default runtime.
+- **Fails closed.** Preflight fails with an error that names what is missing
+  when the API is unreachable, the namespace does not exist, or the tier's
+  RuntimeClass does not exist. A pod that cannot start (an image pull error,
+  or still unscheduled at the deadline) fails the run with the reason and is
+  deleted. A run never falls back to a weaker tier or to host processes.
+- **Removal and reaping.** Closing a session deletes its pod. The reaper lists
+  only pods labelled `scf.sandbox=true` (or `forge.sandbox=true`) in the sandbox
+  namespace and deletes
+  those that have ended, whose run is terminal, that name no run, or that are
+  older than `SCF_SANDBOX_MAX_TTL_SECONDS`. It deletes nothing else.
+- **Labels.** Each pod carries `scf.agent_run_id`, `scf.workspace_id` and
+  `scf.sandbox_network` (`none` or `egress`), so a network policy can select
+  sandbox pods by their network posture. Until 0.2.0 each also carries its old
+  `forge.*` key, so a policy written against `forge.sandbox_network` keeps
+  applying; move policies to the `scf.*` keys before then.
+- **What the worker may do.** In the sandbox namespace: create, get, list and
+  delete pods, create `pods/exec`, and get its own namespace object. Cluster-wide:
+  get RuntimeClasses, when a kernel tier is used. The Helm chart's role, network
+  policy and a live kind test are tracked in #234; the escape suite on pods in
+  #243. Until #243 runs, the pod backend's isolation levels are not tested
+  against a real cluster.
 
 ## First administrator: a sign-in link from the CLI
 

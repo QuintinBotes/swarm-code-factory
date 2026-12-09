@@ -17,7 +17,8 @@ RUN apt-get update \
 COPY pyproject.toml uv.lock README.md ./
 COPY packages ./packages
 COPY apps ./apps
-RUN uv sync --frozen --no-dev --no-editable
+# `sast`: bandit, which the SAST gate runs on agent diffs (#311).
+RUN uv sync --frozen --no-dev --group sast --no-editable
 
 RUN groupadd -g 1000 scf && useradd -u 1000 -g scf -m scf \
     && chown -R scf:scf /app

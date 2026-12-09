@@ -71,8 +71,9 @@ kept, and a later change will need a migration or a staged rollout.
 - Every `FORGE_*` environment variable was kept at first. They are now `SCF_*`, and the old
   names are still read until 0.2.0: see [Compatibility aliases due for removal](#compatibility-aliases-due-for-removal).
 - The Compose defaults for the database name, user and volumes (`forge`, `forge_repos`,
-  `forge-specs`), the paths inside the images (`/srv/forge`, `/etc/forge`, `/var/lib/forge`)
-  and the unix user `forge`.
+  `forge-specs`) and the data paths inside the images (`/srv/forge`, `/etc/forge`,
+  `/var/lib/forge/mirrors`). The unix user is now `scf`, with the same uid, and the
+  runtime names changed: see [Runtime names](#runtime-names).
 - The Helm values keys (`forge.domain`, `forge.publicUrl`, ...), and the names of the objects
   the chart renders. See [Helm](#helm) below.
 
@@ -210,6 +211,27 @@ informational `helm.sh/chart` label. If you override `nameOverride` yourself, ke
 11. **Diagrams and prose.** Framed ASCII diagrams were renamed and re-padded by the script;
     check that they still read well. Lower-case "forge" in comments, docstrings and help text
     was renamed where it names the product; the English verb was left alone.
+
+## Runtime names
+
+The names the running system gives to containers, pods, labels and monitoring objects
+changed from `forge` to `scf`. Nothing that holds data was renamed.
+
+| What | Before | Now | Overlap until 0.2.0 |
+|---|---|---|---|
+| Sandbox container and pod names | `forge-sbx-<run>` | `scf-sbx-<run>` | none needed: a name is only read back from the session |
+| Sandbox labels | `forge.sandbox`, `forge.agent_run_id`, `forge.workspace_id`, `forge.sandbox_network` | `scf.*` | the reaper also finds and reaps `forge.*` sandboxes; pods carry both keys |
+| Sandbox scratch home | `/home/forge` | `/home/scf` | both are mounted in-memory, for images built before the rename |
+| Unix user in the images | `forge` (uid 1000; 10001 in sandboxes) | `scf`, same uids | none needed: files are owned by uid |
+| Jailer chroot root default | `/var/lib/forge/jailer` | `/var/lib/scf/jailer` | the old root is still swept |
+| Worktree temp directories | `forge-wt-*` | `scf-wt-*` | cleanup recognises both |
+| Temporal config mount (Compose) | `/etc/forge/temporal` | `/etc/scf/temporal` | none needed: a bind mount of `deploy/temporal` |
+| Helm `app.kubernetes.io/part-of` | `forge` | `scf` | not a selector |
+| Prometheus jobs | `forge-api`, `forge-worker`, `forge-mcp-gateway` | `scf-*` | none: series under the old `job` label stay queryable for their retention |
+| Alertmanager receivers, Grafana dashboard provider | `forge-default`, `forge-critical`, `forge` | `scf-*` | none needed |
+
+If you wrote your own network policy, alert or query against `forge.*` labels or a
+`job="forge-*"` label, move it to the new names.
 
 ## Compatibility aliases due for removal
 

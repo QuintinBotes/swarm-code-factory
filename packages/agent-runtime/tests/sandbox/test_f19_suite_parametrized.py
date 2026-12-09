@@ -116,7 +116,7 @@ async def test_env_carries_no_secrets_across_runtimes(runtime, kind) -> None:
 
 
 @pytest.mark.parametrize(("runtime", "kind"), RUNTIME_MATRIX)
-async def test_reaper_reaps_forge_sandbox_containers(runtime, kind, tmp_path) -> None:
+async def test_reaper_reaps_sandbox_containers(runtime, kind, tmp_path) -> None:
     """The label-scoped reaper works identically for every container-backed kind."""
     from _sandbox_fakes import FakeContainer
 
@@ -126,7 +126,7 @@ async def test_reaper_reaps_forge_sandbox_containers(runtime, kind, tmp_path) ->
             id="dead-1",
             attrs={
                 "State": {"Status": "exited"},
-                "Config": {"Labels": {"forge.agent_run_id": "run-1"}},
+                "Config": {"Labels": {"scf.sandbox": "true", "scf.agent_run_id": "run-1"}},
             },
         )
     ]

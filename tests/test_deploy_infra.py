@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -428,6 +429,34 @@ def test_images_that_run_git_install_it(image: str) -> None:
     assert re.search(r"apt-get install[^\n]*\\?\n?[^\n]*\bgit\b", dockerfile), (
         f"deploy/docker/{image}.Dockerfile must install git"
     )
+
+
+def _worker_sync_flags() -> list[str]:
+    dockerfile = (DEPLOY / "docker" / "worker.Dockerfile").read_text()
+    syncs = re.findall(r"^RUN uv sync (.*)$", dockerfile, re.MULTILINE)
+    assert len(syncs) == 1, f"worker.Dockerfile must run exactly one `uv sync`: {syncs}"
+    return syncs[0].split()
+
+
+def test_worker_image_ships_bandit_at_the_locked_version() -> None:
+    """The SAST gate runs bandit in the worker; without it every governed run that
+    changes a Python file stops at `sast: could_not_verify` (#311)."""
+    flags = _worker_sync_flags()
+    assert "--frozen" in flags, "the worker must install the versions in uv.lock"
+    assert "--group sast" in " ".join(flags), "the worker must sync the `sast` group"
+    groups = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["dependency-groups"]
+    assert any(dep.startswith("bandit") for dep in groups["sast"])
+    assert {"include-group": "sast"} in groups["dev"], "dev must still install bandit"
+
+
+def test_worker_image_ships_no_other_dev_dependency() -> None:
+    """Only bandit joins the image: no pytest or other dev tooling (#311)."""
+    flags = _worker_sync_flags()
+    assert "--no-dev" in flags
+    assert "--all-groups" not in flags and "--dev" not in flags
+    assert [flags[i + 1] for i, f in enumerate(flags) if f == "--group"] == ["sast"]
+    groups = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["dependency-groups"]
+    assert [dep.split("[")[0] for dep in groups["sast"]] == ["bandit"]
 
 
 ALL_COMPOSE = [COMPOSE, COMPOSE_DEV, COMPOSE_SINGLE_USER]

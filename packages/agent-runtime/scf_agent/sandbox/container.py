@@ -61,8 +61,8 @@ def _container_name(agent_run_id: uuid.UUID) -> str:
     return f"scf-sbx-{agent_run_id}"
 
 
-def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
-    """The exact ``containers.create`` kwargs (hardening matrix)."""
+def _validate_subpath(spec: SandboxSpec) -> str:
+    """The run's checkout subpath, refused unless it names one directory inside the volume."""
     if not spec.worktree_subpath:
         # Without a subpath the sandbox would see every run's checkout on the volume.
         raise SandboxStartupError(
@@ -74,6 +74,12 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         raise SandboxStartupError(
             f"refusing worktree subpath {subpath!r}: it must name one directory inside the volume"
         )
+    return subpath
+
+
+def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
+    """The exact ``containers.create`` kwargs (hardening matrix)."""
+    subpath = _validate_subpath(spec)
     docker = _load_docker()
     # The docker SDK Mount does not yet expose ``subpath`` (Engine >= 26.1's
     # ``volume-subpath``); inject ``VolumeOptions.Subpath`` directly. Mount is a
@@ -84,7 +90,7 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         type="volume",
         read_only=False,
     )
-    mount["VolumeOptions"] = {"Subpath": spec.worktree_subpath}
+    mount["VolumeOptions"] = {"Subpath": subpath}
     environment = dict(spec.env)
     network_mode = "none" if spec.network is SandboxNetwork.NONE else None
     return {
@@ -276,7 +282,8 @@ class ContainerSandboxProvider:
         *,
         docker_host: str = "tcp://docker-proxy:2375",
         client: Any = None,
-        egress_network: str = "forge_sandbox_egress",  # kept: persistent name, renaming would orphan existing data
+        # kept: persistent name, renaming would orphan existing data
+        egress_network: str = "forge_sandbox_egress",
         artifact_store: ArtifactStore | None = None,
         output_cap_bytes: int = 262144,
         max_ttl_seconds: int = 21600,
@@ -462,9 +469,9 @@ def select_orphans(
 
 __all__ = [
     "SANDBOX_LABEL",
-    "list_sandbox_containers",
-    "sandbox_run_id",
     "ContainerSandboxProvider",
     "ContainerSandboxSession",
+    "list_sandbox_containers",
+    "sandbox_run_id",
     "select_orphans",
 ]
