@@ -6,6 +6,9 @@ content *at rest* in ``retrieval_chunk`` — so a redaction miss would be durabl
 persistence (idempotent). It covers the generic patterns the gateway already
 strips (bearer tokens, ``key=value`` secrets, JWTs) plus two high-value patterns
 common in indexed docs/runbooks: AWS access-key ids and PEM private-key blocks.
+Repository sync runs it over every chunk too, so it also masks GitHub tokens and
+the values of upper-case ``*_TOKEN`` / ``*_SECRET`` / ``*_KEY`` / ``*_PASSWORD``
+assignments common in config and ``.env``-style files.
 """
 
 from __future__ import annotations
@@ -30,6 +33,15 @@ _KV_SECRET_RE = re.compile(
     r"aws_secret_access_key|aws_access_key_id|private_key|client_secret)\b\s*[:=]\s*\S+"
 )
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
+# GitHub tokens: classic/OAuth/user/server/refresh prefixes and fine-grained PATs.
+_GITHUB_TOKEN_RE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
+# ``NAME=value`` / ``NAME: value`` where an upper-case NAME ends in _TOKEN, _SECRET,
+# _KEY or _PASSWORD. Only the value (a whole quoted string, or up to whitespace) is
+# masked; ``==``, a bare name, a blank quoted value and a masked one are left alone.
+_NAMED_SECRET_RE = re.compile(
+    r"\b([A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|KEY|PASSWORD)[\"']?[ \t]*[:=][ \t]*)"
+    r"(?![=\s]|\[redacted\])(?![\"'][ \t]*[\"'])(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)"
+)
 
 
 def redact_secrets(text: str) -> str:
@@ -38,6 +50,8 @@ def redact_secrets(text: str) -> str:
         return text
     text = _PEM_RE.sub(REDACTED, text)
     text = _BEARER_RE.sub("Bearer " + REDACTED, text)
+    text = _GITHUB_TOKEN_RE.sub(REDACTED, text)
+    text = _NAMED_SECRET_RE.sub(r"\g<1>" + REDACTED, text)
     text = _KV_SECRET_RE.sub(REDACTED, text)
     text = _JWT_RE.sub(REDACTED, text)
     text = _AWS_KEY_RE.sub(REDACTED, text)
