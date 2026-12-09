@@ -145,6 +145,34 @@ services:
   # --------------------------------------------------------------------- #
   # Application tier                                                      #
   # --------------------------------------------------------------------- #
+  # One-shot: apply the database migrations, then exit. Every service that
+  # uses the database starts only after it exits 0, so `up` migrates (#657).
+  migrate:
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/api:${FORGE_VERSION:-0.1.0}
+    restart: "no"
+    user: "1000:1000"
+    command: ["alembic", "-c", "packages/db/alembic.ini", "upgrade", "head"]
+    environment:
+      FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - data
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: 100m
+        max-file: "5"
+
   api:
     build:
       context: ..
@@ -249,6 +277,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     networks:
@@ -417,6 +447,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       docker-proxy:
@@ -475,6 +507,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks:
       # `edge` is load-bearing: the Caddy edge proxy (and the drop-in nginx
       # alternative, deploy/nginx/swarm-code-factory.conf) sits ONLY on `edge` and routes
@@ -872,6 +906,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       temporal-namespace:
         condition: service_completed_successfully
       docker-proxy:

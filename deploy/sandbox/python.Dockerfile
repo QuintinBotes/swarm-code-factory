@@ -7,8 +7,9 @@ FROM ghcr.io/astral-sh/uv:latest@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936
 FROM ${FORGE_SANDBOX_BASE}
 
 USER root
+# python-is-python3: `python -m ...` tests_command values resolve here too (#663).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv \
+ && apt-get install -y --no-install-recommends python3 python3-venv python-is-python3 \
  && rm -rf /var/lib/apt/lists/*
 # uv installed to a system path readable by uid 10001.
 COPY --from=uv /uv /usr/local/bin/uv

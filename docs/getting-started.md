@@ -167,7 +167,11 @@ The statuses are set by **explicit transitions**, not inferred from the
 document's contents: `POST /spec/specs/{id}/clarify` moves a spec to
 `clarifying`, and `POST /spec/specs/{id}/approve` to `approved`. Unresolved
 `open_questions` do **not** move a spec to `clarifying` on their own — a spec
-with open questions sits at `draft`, which the gate blocks just the same. The
+with open questions sits at `draft`, which the gate blocks just the same. A
+save never sets the status: the `status` in a saved document is ignored, and
+saving a changed `approved` spec sends it back to `draft` for re-approval. Only
+a person (a session, or an API key bound to a person) can approve, reject or
+request changes. The
 **[Specs dashboard](http://localhost:8080/specs)** shows each spec's validation
 state.
 
@@ -187,7 +191,8 @@ curl -fsS -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: text/plain" \
 ```
 
 A manifest that fails validation comes back as a 422 naming the field, not a
-500. `{"content": "<yaml>"}` still works if your client prefers JSON, and
+500, and so does one whose `id` names a spec other than the one in the URL.
+`{"content": "<yaml>"}` still works if your client prefers JSON, and
 `{spec_id}` accepts either the key (`SPEC-1`) or its uuid.
 
 See [`examples/specs/`](../examples/specs) for complete, schema-validated
