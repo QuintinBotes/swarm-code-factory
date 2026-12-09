@@ -650,6 +650,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "PATCH /teams/{team_id}/members/{user_id}": ("Team", "User"),
     "DELETE /teams/{team_id}/members/{user_id}": ("Team", "User"),
     "DELETE /access/grants/{grant_id}": ("RoleGrant",),
+    "GET /knowledge/sources/{source_id}/sync": ("KnowledgeSource",),
     "PUT /ao/role-config/{role}": ("=coder",),
     "DELETE /ao/role-config/{role}": ("=coder",),
     **dict.fromkeys(
@@ -1004,7 +1005,10 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "SsoConfiguration": ("GET /workspaces/{workspace_id}/sso",),
     "SsoDomain": ("GET /workspaces/{workspace_id}/sso",),
     "OidcConfiguration": ("GET /workspaces/{workspace_id}/oidc",),
-    "KnowledgeSyncRun": ("GET /mcp/connections/{connection_id}/index",),
+    "KnowledgeSyncRun": (
+        "GET /mcp/connections/{connection_id}/index",
+        "GET /knowledge/sources/{source_id}/sync",
+    ),
     "MCPIndexedResource": ("GET /mcp/connections/{connection_id}/index",),
     "RetrievalChunk": ("POST /knowledge/search", "GET /knowledge/document"),
     "RetrievalTermStat": ("POST /knowledge/search",),
@@ -1035,7 +1039,9 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "ChangeOutcome": (
         "GET /observability/analytics/factory",
         "GET /observability/analytics/lead-time",
+        "GET /observability/analytics/outcomes",
     ),
+    "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
     # The caller's own marks, for the caller's own workspace and user (no identifier taken).
     "InboxItemState": ("GET /inbox", "GET /inbox/count", "PUT /inbox/items/{item_id}/state"),

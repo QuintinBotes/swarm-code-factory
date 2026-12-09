@@ -25,6 +25,7 @@ __all__ = [
     "KnowledgeSearchResponse",
     "KnowledgeSourceSummary",
     "KnowledgeSyncEnqueued",
+    "KnowledgeSyncRunStatus",
 ]
 
 
@@ -61,10 +62,37 @@ class KnowledgeDocumentResponse(BaseModel):
 
 
 class KnowledgeSyncEnqueued(BaseModel):
-    """``POST /knowledge/sync`` of a tracker source: the worker runs it (spec J §2.3)."""
+    """``POST /knowledge/sync`` of a tracker source or a checked-out tree: the worker runs it.
+
+    ``sync_run_id`` names the run ``GET /knowledge/sources/{id}/sync`` reports
+    (a tree's sync; a tracker sync has none).
+    """
 
     status: Literal["enqueued"] = "enqueued"
     source_id: str
+    sync_run_id: str | None = None
+
+
+class KnowledgeSyncRunStatus(BaseModel):
+    """A source's latest background sync: ``pending``, ``running``, ``succeeded`` or ``failed``.
+
+    While it runs, ``resources_seen`` (files read and written) and the chunk
+    counts grow batch by batch; ``resources_skipped`` (files left out) is set
+    when it ends.
+    """
+
+    id: str
+    mode: str
+    status: str
+    resources_seen: int
+    resources_skipped: int
+    chunks_indexed: int
+    chunks_skipped: int
+    chunks_deleted: int
+    error: str | None
+    created_at: datetime | None
+    started_at: datetime | None
+    finished_at: datetime | None
 
 
 class KnowledgeSourceSummary(BaseModel):

@@ -79,6 +79,7 @@ from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.text import (
     chunk_tokens,
     identifier_terms,
+    is_instruction_path,
     strip_uri_credentials,
     tsquery_literal,
     tsvector_literal,
@@ -497,14 +498,18 @@ class PgVectorStore:
             workspace_id = source.workspace_id
             is_postgres = session.get_bind().dialect.name == "postgresql"
 
-            existing = {
-                (path, content_hash)
-                for path, content_hash in session.execute(
-                    select(RetrievalChunk.path, RetrievalChunk.content_hash).where(
-                        RetrievalChunk.knowledge_source_id == source_uuid
-                    )
-                )
-            }
+            # Only the paths being written: a sync writing batch by batch never
+            # reads the whole source's rows once per batch.
+            paths = sorted({c.path for c in chunks if c.path is not None})
+            by_path = select(RetrievalChunk.path, RetrievalChunk.content_hash).where(
+                RetrievalChunk.knowledge_source_id == source_uuid
+            )
+            queries = [
+                by_path.where(RetrievalChunk.path.in_(list(p))) for p in _pages(paths, _IN_PAGE)
+            ]
+            if any(c.path is None for c in chunks):
+                queries.append(by_path.where(RetrievalChunk.path.is_(None)))
+            existing = {(path, h) for query in queries for path, h in session.execute(query)}
 
             pending: list[tuple[Chunk, str]] = []
             seen: set[tuple[str | None, str]] = set()
@@ -518,7 +523,7 @@ class PgVectorStore:
                 pending.append((chunk, key[1]))
 
             # Vectors already stored for this content (a copy or a rename).
-            stored_hashes = sorted({h for _, h in existing} & {h for _, h in pending})
+            stored_hashes = sorted({h for _, h in pending})
             known: dict[str, list[float]] = {}
             for page in _pages(stored_hashes, _IN_PAGE):
                 for content_hash, vector in session.execute(
@@ -594,6 +599,7 @@ class PgVectorStore:
                     chunk_metadata=metadata,
                     embedding=vectors[content_hash],
                     token_count=len(tokens),
+                    is_instruction=is_instruction_path(chunk.path),
                 )
                 if is_postgres:
                     # The tokens themselves as lexemes, written without any

@@ -13,16 +13,18 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
-from scf_db.base import WorkspaceScopedModel
+from scf_db.base import WorkspaceScopedModel, json_type
 
 __all__ = [
     "CHANGE_CLOSED",
     "CHANGE_LANDED",
     "ChangeOutcome",
+    "ChangeVerdict",
     "RunIntervention",
 ]
 
@@ -80,3 +82,27 @@ class RunIntervention(WorkspaceScopedModel):
     #: What makes a redelivery the same intervention: the review id or the pushed head.
     source_key: Mapped[str] = mapped_column(String(255), nullable=False)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ChangeVerdict(WorkspaceScopedModel):
+    """The current outcome verdict of one landed change, and the verdicts it replaced (#228).
+
+    One row per change. ``scf_obs.outcome`` decides it; a changed verdict moves the
+    previous one into ``history`` rather than overwriting it.
+    """
+
+    __tablename__ = "change_verdict"
+
+    #: Plain UUID, no FK: a metadata-built baseline would otherwise tie this table to
+    #: ``change_outcome`` before 0054 creates it. Only a landed change has a verdict, and
+    #: only a closed one is ever deleted.
+    change_outcome_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, unique=True
+    )
+    #: ``worked`` | ``failed`` | ``pending`` | ``unmeasured``.
+    verdict: Mapped[str] = mapped_column(String(16), nullable=False)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    #: What decided it: ``[{"signal": ..., "at": ..., "ref": ...}]``.
+    evidence: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
+    #: Earlier verdicts, oldest first: ``[{"verdict", "decided_at", "evidence"}]``.
+    history: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
