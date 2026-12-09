@@ -764,7 +764,8 @@ def execute_run(
         if workspace is not None:
             # The branch outlives the worktree; close-out delivers it.
             result.artifacts["branch"] = workspace.branch
-            head = _git(workspace.path, "rev-parse", "HEAD").stdout.strip()
+            tree, git_dir = workspace.path, workspace.git_dir
+            head = _git(tree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
             result.artifacts["head_commit"] = head
             result.artifacts["base_commit"] = workspace.base_commit
             if head != workspace.base_commit:  # the run committed: record what (#533)
@@ -776,15 +777,20 @@ def execute_run(
                         base_commit_sha=workspace.base_commit,
                         head_commit_sha=head,
                         changed_files=_git(
-                            workspace.path, "diff", "--name-only", diff
+                            tree, "diff", "--name-only", diff, git_dir=git_dir
                         ).stdout.splitlines(),
-                        diff_stat=_diff_stat(workspace.path, workspace.base_commit),
+                        diff_stat=_diff_stat(tree, workspace.base_commit, git_dir),
                         has_changes=True,
                     )
                 ]
             # When the change's first commit was authored: the start of its lead time (#227).
             authored = _git(
-                workspace.path, "log", "--reverse", "--format=%aI", f"{workspace.base_commit}..HEAD"
+                tree,
+                "log",
+                "--reverse",
+                "--format=%aI",
+                f"{workspace.base_commit}..HEAD",
+                git_dir=git_dir,
             ).stdout.split()
             if authored:
                 result.artifacts["first_commit_at"] = authored[0]
