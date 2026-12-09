@@ -10,13 +10,11 @@ import {
 } from "@/lib/spec-studio/constraints";
 import { Button } from "@/components/ui/button";
 import {
-  SPEC_STATUSES,
   type ADR,
   type AcceptanceCriterion,
   type ExecutionMode,
   type Requirement,
   type SpecManifest,
-  type SpecStatus,
 } from "@/lib/api/types";
 
 import {
@@ -116,21 +114,18 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
         />
       </label>
 
-      <label className="flex flex-col gap-1.5 text-sm">
+      {/* Status is set by the review actions, never by a save (#680). */}
+      <div className="flex flex-col gap-1.5 text-sm">
         <span className="font-medium text-foreground">Status</span>
-        <select
-          data-testid="guided-status"
-          value={value.status ?? "draft"}
-          onChange={(event) => onChange({ ...value, status: event.target.value as SpecStatus })}
-          className="rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {SPEC_STATUSES.map((status) => (
-            <option key={status} value={status}>
-              {status}
-            </option>
-          ))}
-        </select>
-      </label>
+        <p data-testid="guided-status" className="text-foreground">
+          {value.status ?? "draft"}
+          <span className="text-muted-foreground">
+            {" "}
+            · set by Approve, Reject or Request changes; editing an approved spec returns it to
+            draft
+          </span>
+        </p>
+      </div>
 
       {/* --- Requirements ------------------------------------------------- */}
       <section className="flex flex-col gap-2">
