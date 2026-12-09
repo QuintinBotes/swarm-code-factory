@@ -464,6 +464,14 @@ export class ScfApiClient {
     return this.request<KnowledgeSourceSummary[]>("/knowledge/sources");
   }
 
+  /** Create a source for a checkout under the workspace's sync directory (`root`). */
+  createLocalKnowledgeSource(root: string, name?: string): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: name ? { root, name } : { root },
+    });
+  }
+
   /** Sync one source now (a tracker source is enqueued for the worker). */
   syncKnowledgeSource(sourceId: string): Promise<unknown> {
     return this.request<unknown>("/knowledge/sync", {

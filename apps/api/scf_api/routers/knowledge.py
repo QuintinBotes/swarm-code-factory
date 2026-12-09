@@ -34,10 +34,10 @@ import os
 import uuid
 from datetime import UTC, datetime
 from functools import lru_cache, partial
-from typing import Annotated, Any
+from typing import Annotated, Any, Self
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -382,6 +382,7 @@ def sync(
     and a checked-out ``root`` can be any size, so both are enqueued for the
     worker (202); a tree's run reports its progress at
     ``GET /knowledge/sources/{id}/sync``. Inline ``files`` sync in the request.
+    A local checkout source syncs its own ``root`` when the request names none.
     """
     source = _assert_source_in_workspace(factory, request.source_id, principal.workspace_id)
     with factory() as session:
@@ -390,12 +391,10 @@ def sync(
         enqueue_source_sync(str(source.id))
         response.status_code = status.HTTP_202_ACCEPTED
         return KnowledgeSyncEnqueued(source_id=str(source.id))
+    wanted = request.root or (_local_root(source) if request.files is None else None)
     try:
-        root = (
-            _workspace_root(settings, principal.workspace_id, request.root)
-            if request.root
-            else None
-        )
+        # A stored root is resolved again on every sync, so a link put in its place is refused.
+        root = _workspace_root(settings, principal.workspace_id, wanted) if wanted else None
         # A missing root would sync as an empty tree and prune the whole index (#563).
         if root is not None and not os.path.isdir(root):
             raise ValueError("root is missing or not a directory")
@@ -511,7 +510,7 @@ def sources(
 
     One grouped query. ``config`` stays server-side except ``config.tracker``;
     the uri loses its credentials. ``syncable`` is what ``POST /knowledge/sync``
-    can sync with only a source id (a GitHub tracker source).
+    can sync with only a source id (a GitHub tracker or a local checkout source).
     """
     stmt = (
         select(
@@ -553,7 +552,7 @@ def _summary(
         kind=source.kind.value,
         uri=strip_uri_credentials(source.uri),
         tracker=tracker if isinstance(tracker, str) else None,
-        syncable=is_tracker_source(source),
+        syncable=is_tracker_source(source) or _local_root(source) is not None,
         sync_mode=source.sync_mode.value,
         last_synced_at=_utc(source.last_synced_at),
         freshness_sla_minutes=freshness_sla_minutes(source),
@@ -600,25 +599,52 @@ def source_sync(
     )
 
 
-class SourceCreateRequest(BaseModel):
-    """Body for ``POST /knowledge/sources``: a repository source on a connection."""
+def _local_root(source: KnowledgeSource) -> str | None:
+    """A local checkout source's root, relative to its workspace's sync directory."""
+    root = (source.config or {}).get("root")
+    return root if isinstance(root, str) and source.repository_connection_id is None else None
 
-    repository_connection_id: uuid.UUID
+
+class SourceCreateRequest(BaseModel):
+    """Body for ``POST /knowledge/sources``: a repository source on a connection, or a
+    local checkout source named by its ``root`` in the workspace's sync directory."""
+
+    repository_connection_id: uuid.UUID | None = None
+    root: str | None = Field(default=None, min_length=1, max_length=1024)
     name: str | None = Field(default=None, min_length=1, max_length=255)
     freshness_sla_minutes: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _one_target(self) -> Self:
+        if (self.repository_connection_id is None) == (self.root is None):
+            raise ValueError("give exactly one of 'repository_connection_id' or 'root'")
+        return self
 
 
 @router.post("/sources", response_model=KnowledgeSourceSummary, status_code=status.HTTP_201_CREATED)
 def create_source(
-    principal: WriterDep, request: SourceCreateRequest, factory: KnowledgeSessionFactoryDep
+    principal: WriterDep,
+    request: SourceCreateRequest,
+    factory: KnowledgeSessionFactoryDep,
+    settings: SettingsDep,
 ) -> KnowledgeSourceSummary:
-    """Create a ``repo`` knowledge source bound to a repository connection (WRITE).
+    """Create a ``repo`` knowledge source (WRITE).
 
-    The connection must be an active one in the caller's workspace (404 otherwise,
-    never revealing another tenant's); its uri is ``<host>/<name>`` and its name
-    defaults to the connection's. One repo source per connection (409 on a second).
+    On a repository connection: it must be an active one in the caller's
+    workspace (404 otherwise, never revealing another tenant's); the uri is
+    ``<host>/<name>`` and the name defaults to the connection's. One repo source
+    per connection (409 on a second).
+
+    On a ``root``, with no repository connection or GitHub App: the checkout
+    must resolve inside the workspace's sync directory (403 otherwise, as for
+    ``POST /knowledge/sync``) and be a directory (422). The root, relative to
+    that directory, is the uri; the name defaults to the directory's. One
+    source per root (409 on a second).
+
     Fill it with ``POST /knowledge/sync``.
     """
+    if request.root is not None:
+        return _create_local_source(principal, request, factory, settings, request.root)
     with factory() as session:
         connection = session.get(RepositoryConnection, request.repository_connection_id)
         if (
@@ -649,6 +675,48 @@ def create_source(
             repository_connection_id=connection.id,
             freshness_sla_minutes=request.freshness_sla_minutes,
             config={},
+        )
+        session.add(source)
+        session.commit()
+        return _summary(source, datetime.now(UTC))
+
+
+def _create_local_source(
+    principal: Principal,
+    request: SourceCreateRequest,
+    factory: sessionmaker[Session],
+    settings: Settings,
+    root: str,
+) -> KnowledgeSourceSummary:
+    path = _workspace_root(settings, principal.workspace_id, root)
+    if not os.path.isdir(path):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="root is missing or not a directory",
+        )
+    # Stored relative, never as the server path; every sync resolves it again.
+    relative = os.path.relpath(path, _workspace_root(settings, principal.workspace_id, ""))
+    with factory() as session:
+        taken = session.scalar(
+            select(KnowledgeSource.id).where(
+                KnowledgeSource.workspace_id == principal.workspace_id,
+                KnowledgeSource.kind == KnowledgeSourceKind.REPO,
+                KnowledgeSource.repository_connection_id.is_(None),
+                KnowledgeSource.uri == relative,
+            )
+        )
+        if taken is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"root already has knowledge source {taken}",
+            )
+        source = KnowledgeSource(
+            workspace_id=principal.workspace_id,
+            kind=KnowledgeSourceKind.REPO,
+            name=request.name or os.path.basename(path),
+            uri=relative,
+            freshness_sla_minutes=request.freshness_sla_minutes,
+            config={"root": relative},
         )
         session.add(source)
         session.commit()

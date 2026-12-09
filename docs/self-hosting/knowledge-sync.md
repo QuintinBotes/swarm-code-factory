@@ -113,9 +113,28 @@ checkout of `example-app` at
 
 ### 1. `POST /knowledge/sources`: create the source
 
-A source binds to a repository connection in your workspace (its `id` from
-`POST /integration/repositories` or `GET /integration/repositories`). One
-repository source per connection; a second is refused with `409`.
+A source names either its checkout (`root`) or a repository connection in your
+workspace. A `root` needs no repository connection and no GitHub App:
+
+```bash
+curl -fsS -X POST "$SCF_API/knowledge/sources" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"root": "example-app"}'
+```
+
+The `root` is checked as a sync's is (see [Directory layout](#directory-layout)):
+outside the workspace's directory it is refused with `403`, and when it is
+missing or not a directory with `422`. The source keeps the root relative to
+that directory as its `uri`, and every sync resolves it again. One source per
+root; a second is refused with `409`.
+
+On the web app's knowledge page (`/knowledge`), an admin can do the same under
+**Add a local checkout**, then start the sync with **Sync now** on its row.
+
+With a GitHub App configured, a source can bind to a repository connection
+instead (its `id` from `POST /integration/repositories` or
+`GET /integration/repositories`). One repository source per connection; a
+second is refused with `409`.
 
 ```bash
 curl -fsS -X POST "$SCF_API/knowledge/sources" \
@@ -125,11 +144,13 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `repository_connection_id` | yes | An active repository connection in the caller's workspace (`404` otherwise) |
-| `name` | no | Defaults to the connection's name |
+| `root` | one of these two | The checkout, relative to the workspace's directory |
+| `repository_connection_id` | one of these two | An active repository connection in the caller's workspace (`404` otherwise) |
+| `name` | no | Defaults to the checkout's directory name, or the connection's name |
 | `freshness_sla_minutes` | no | The source is reported `stale` after this long without a sync |
 
-The response (`201`) is the source; keep its `id`.
+A body with both or neither of `root` and `repository_connection_id` is
+refused with `422`. The response (`201`) is the source; keep its `id`.
 
 ### 2. `POST /knowledge/sync`: start the sync
 
@@ -143,7 +164,7 @@ curl -fsS -X POST "$SCF_API/knowledge/sync" \
 | --- | --- | --- |
 | `source_id` | required | The source from step 1 |
 | `mode` | `full` | `full` reads the whole tree; `incremental` re-reads only the files a git diff reports |
-| `root` | none | The checkout, relative to the workspace's directory |
+| `root` | the source's own | The checkout, relative to the workspace's directory; a source made with a `root` syncs it when the request names none |
 | `base_ref`, `head_ref` | none | Incremental only: `base_ref` is required, `head_ref` defaults to the working tree |
 | `prune` | `true` | A full sync removes chunks of files that are gone |
 
@@ -157,8 +178,12 @@ A request is refused with `422` when:
 
 - the `root` is missing or not a directory (`root is missing or not a
   directory`), as the API container sees it;
-- a full sync has neither `files` nor `root`;
-- an incremental sync has no `root` or no `base_ref`.
+- a full sync has neither `files` nor a `root` (the request's or the source's);
+- an incremental sync has no `root` (the request's or the source's) or no
+  `base_ref`.
+
+A `root` that resolves outside the workspace's directory is refused with
+`403`, also when it is the source's own and a link was put in its place since.
 
 A source has one open sync run at a time. While a run is `pending` or
 `running`, every other sync of that source is refused with `409`
