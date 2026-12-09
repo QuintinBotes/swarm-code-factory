@@ -56,6 +56,22 @@ def test_all_required_dashboards_present() -> None:
     assert names >= REQUIRED_DASHBOARDS, f"missing dashboards: {REQUIRED_DASHBOARDS - names}"
 
 
+#: Dashboard uids keep the names they had before the rename. Grafana's file provisioning
+#: cannot change the uid of a dashboard it already provisioned: on upgrade it fails to save
+#: the file and keeps serving the old dashboard. Bookmarks and links also name the uid.
+STABLE_UIDS = {
+    "workflow-quality.json": "forge-workflow-quality",
+    "agent-quality.json": "forge-agent-quality",
+    "retrieval-quality.json": "forge-retrieval-quality",
+    "cost.json": "forge-cost",
+}
+
+
+def test_dashboard_uids_are_the_ones_grafana_already_has() -> None:
+    uids = {name: json.loads((DASH_DIR / name).read_text())["uid"] for name in STABLE_UIDS}
+    assert uids == STABLE_UIDS
+
+
 def test_dashboards_parse_and_have_unique_uid_and_title() -> None:
     uids: dict[str, str] = {}
     titles: dict[str, str] = {}

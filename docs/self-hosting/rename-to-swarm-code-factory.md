@@ -283,7 +283,7 @@ names changed from `forge` to `scf`.
 | Alert names | `ForgeOtlpExporterDown`, `ForgeApiScrapeDown`, `ForgeCostEmitFailures`, ... | `ScfOtlpExporterDown`, ... | none: an alert has one name |
 | OpenTelemetry `service.name`, and the `service` label of the scrape jobs | `forge-api`, `forge-worker`, `forge-mcp-gateway` | `scf-*` | none: set `OTEL_SERVICE_NAME` to keep the old one |
 | Grafana datasource uids | `forge-prometheus`, `forge-loki`, `forge-tempo` | `scf-*` | none: Grafana has no uid alias |
-| Grafana dashboard uids and tag | `forge-cost`, `forge-agent-quality`, `forge-retrieval-quality`, `forge-workflow-quality`, tag `forge` | `scf-*`, tag `scf` | none: Grafana has no uid alias |
+| Grafana dashboard tag | `forge` | `scf` | none needed |
 | Prometheus external labels | `cluster: forge`, `monitor: forge-observability` | `scf`, `scf-observability` | none |
 
 What to do:
@@ -295,8 +295,11 @@ What to do:
   at the upgrade; history before it is under the old name.
 - **Alert routing, silences and inhibitions** keyed on `alertname="Forge..."` need the new
   names. The shipped Alertmanager config already uses them.
-- **Grafana links and bookmarks** to `/d/forge-cost` and the other dashboards, and dashboards
-  of your own that name the `forge-prometheus` datasource uid, need the new uids.
+- **Grafana dashboards of your own** that name the `forge-prometheus`, `forge-loki` or
+  `forge-tempo` datasource uid need the new uids: Grafana renames the provisioned datasource in
+  place, and has no uid alias. The shipped dashboards keep their uids (`forge-cost`, ...), so
+  links and bookmarks keep working: Grafana cannot change the uid of a dashboard it already
+  provisioned from a file.
 - **Traces and logs** are labelled with the new service names from the upgrade on. To keep
   one name across it, set `OTEL_SERVICE_NAME` (for example `forge-api` on the api) until your
   queries move. Logs and traces from before keep the old name for their retention.
