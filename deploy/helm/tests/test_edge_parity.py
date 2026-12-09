@@ -130,7 +130,7 @@ def test_the_chart_sends_each_caddy_api_path_to_the_api_unchanged(
 
     service, upstream = _route(table, probe)
 
-    assert service == "forge-api", f"{edge}: {probe} goes to {service}, Caddy sends it to the api"
+    assert service == "scf-api", f"{edge}: {probe} goes to {service}, Caddy sends it to the api"
     assert upstream == _caddy_upstream(pattern, strips, probe), (
         f"{edge}: the api receives {upstream} for {probe}; behind Caddy it receives "
         f"{_caddy_upstream(pattern, strips, probe)}"
@@ -140,4 +140,4 @@ def test_the_chart_sends_each_caddy_api_path_to_the_api_unchanged(
 @pytest.mark.parametrize("edge", list(TABLES))
 def test_everything_else_goes_to_the_web_app(edge: str) -> None:
     profile, parse = TABLES[edge]
-    assert _route(parse(render_docs(profile)), "/projects/1") == ("forge-web", "/projects/1")
+    assert _route(parse(render_docs(profile)), "/projects/1") == ("scf-web", "/projects/1")

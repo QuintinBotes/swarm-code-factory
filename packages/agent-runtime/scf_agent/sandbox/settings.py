@@ -28,6 +28,15 @@ DEFAULT_IMAGE_GO = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-go:0.1.0"
 #: Where the container-backed tiers run (``SCF_SANDBOX_BACKEND``).
 SandboxBackend = Literal["docker", "kubernetes"]
 
+#: The default namespace and RuntimeClass names before the rename (#595 follow-up).
+#: A cluster set up then keeps working until 0.2.0: when the new object is missing and
+#: the old one exists, the Kubernetes backend uses the old one and logs the deprecation.
+LEGACY_K8S_NAMES = {
+    "scf-sandbox": "forge-sandbox",
+    "scf-gvisor": "forge-gvisor",
+    "scf-kata-fc": "forge-kata-fc",
+}
+
 DEFAULT_EGRESS_ALLOWLIST = ("pypi.org", "files.pythonhosted.org", "registry.npmjs.org")
 
 #: ``SCF_ENVIRONMENT`` values that are development. The same set as the API's
@@ -105,11 +114,10 @@ class SandboxSettings(BaseModel):
     require_kvm: bool = True
     jailer_root: str = "/var/lib/scf/jailer"
     # --- Kubernetes pod backend (#233); ``worktree_volume`` names the PVC there ---
-    # kept: persistent name, renaming would orphan existing data (an operator-created namespace)
-    k8s_namespace: str = "forge-sandbox"
-    # kept: cluster RuntimeClass objects the operator installed under these names
-    k8s_gvisor_runtime_class: str = "forge-gvisor"
-    k8s_microvm_runtime_class: str = "forge-kata-fc"
+    # A default left unset falls back to its name in LEGACY_K8S_NAMES while only that exists.
+    k8s_namespace: str = "scf-sandbox"
+    k8s_gvisor_runtime_class: str = "scf-gvisor"
+    k8s_microvm_runtime_class: str = "scf-kata-fc"
     k8s_pod_start_timeout_seconds: int = 120
 
     def resolved_allowed_images(self) -> tuple[str, ...]:

@@ -1,7 +1,7 @@
 suite: edge guards (#409)
 release:
-  name: forge
-  namespace: forge
+  name: scf
+  namespace: scf
 tests:
   - it: refuses an HTTPRoute that attaches to nothing
     template: templates/configmap-env.yaml

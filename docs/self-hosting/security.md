@@ -554,9 +554,9 @@ backend.
 | Env var | Default | Purpose |
 |---|---|---|
 | `SCF_SANDBOX_BACKEND` | `docker` | `docker` or `kubernetes`; any other value stops the worker |
-| `SCF_SANDBOX_K8S_NAMESPACE` | `forge-sandbox` | the namespace sandbox pods are created in |
-| `SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS` | `forge-gvisor` | the `runtimeClassName` of the `gvisor` tier |
-| `SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS` | `forge-kata-fc` | the `runtimeClassName` of the `microvm` tier |
+| `SCF_SANDBOX_K8S_NAMESPACE` | `scf-sandbox` | the namespace sandbox pods are created in |
+| `SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS` | `scf-gvisor` | the `runtimeClassName` of the `gvisor` tier |
+| `SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS` | `scf-kata-fc` | the `runtimeClassName` of the `microvm` tier |
 | `SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS` | `120` | how long a sandbox pod may take to start |
 | `SCF_SANDBOX_WORKTREE_VOLUME` | `scf_repos` | on Kubernetes, the PersistentVolumeClaim that holds run checkouts |
 
