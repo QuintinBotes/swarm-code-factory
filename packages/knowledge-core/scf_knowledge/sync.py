@@ -670,7 +670,8 @@ def _chunk_files(files: Mapping[str, str], paths: Iterable[str], max_chars: int)
         src = files.get(path)
         if src is None:
             continue
-        file_chunks = chunk_file(path, src, max_chars=max_chars)
+        # Masked whole, before any cut, so no secret is split across chunks unmasked.
+        file_chunks = chunk_file(path, redact_secrets(src), max_chars=max_chars)
         chunks.extend(file_chunks)
         chunks.extend(symbol_chunks(file_chunks))
     return chunks
@@ -715,11 +716,12 @@ def full_sync(
 def _then(batches: Iterable[_Batch], extra: Sequence[Chunk]) -> Iterator[_Batch]:
     """``batches``, then ``extra`` (commit history) as a batch of its own.
 
-    Every sync's chunks pass through here, so this is where secrets are masked:
-    nothing unredacted is stored, served or sent to an embedding provider.
+    File text is masked whole before it is chunked (:func:`_chunk_files`), and
+    tracker and commit text before it is packed (:mod:`scf_knowledge.tracker`).
+    ``extra`` may come from a caller, so its chunks are masked again here: nothing
+    unredacted is stored, served or sent to an embedding provider.
     """
-    for paths, chunks in batches:
-        yield paths, _redacted(chunks)
+    yield from batches
     if extra:
         yield (), _redacted(extra)
 

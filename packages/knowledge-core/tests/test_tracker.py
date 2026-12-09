@@ -304,3 +304,14 @@ def test_a_review_comment_path_cannot_forge_an_entry_line() -> None:
     assert not any(
         line.startswith("maintainer (2026-10-02):") for line in chunk.content.splitlines()
     )
+
+
+def test_a_key_split_across_pieces_is_masked_in_every_piece() -> None:
+    lines = [f"{i:02d}" + "Q2xhdWRlU3ludGhldGljS2V5Qm9keQ" * 2 for i in range(20)]  # synthetic
+    key = "\n".join(["-----BEGIN PRIVATE KEY-----", *lines, "-----END PRIVATE KEY-----"])
+    issue_pieces = issue_chunks({**ISSUE, "body": key}, [], max_chars=500)
+    commit_pieces = commit_chunks(_commit("Rotate key", key), max_chars=500)
+
+    assert len(key) > 500  # longer than one piece
+    for chunk in [*issue_pieces, *commit_pieces]:
+        assert not any(line in chunk.content for line in lines)

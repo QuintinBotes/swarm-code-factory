@@ -24,6 +24,7 @@ from typing import Any
 from scf_contracts.dtos import Chunk
 from scf_contracts.enums import ChunkType
 from scf_knowledge.chunking import DEFAULT_MAX_CHARS, _pack, weight_for
+from scf_knowledge.redaction import redact_secrets
 
 __all__ = ["CommitRecord", "at_cutoff", "commit_chunks", "issue_chunks", "pull_chunks"]
 
@@ -82,10 +83,14 @@ def _entry(item: Item, where: str = "") -> str:
 
 
 def _chunks(path: str, header: str, entries: Sequence[str], max_chars: int) -> list[Chunk]:
-    """``header`` on every piece; whole entries packed, an over-long one cut on lines."""
+    """``header`` on every piece; whole entries packed, an over-long one cut on lines.
+
+    The header and each entry are masked whole before packing, so no secret is cut.
+    """
+    header = redact_secrets(header)
     lines: list[str] = []
     units: list[tuple[int, int]] = []
-    for entry in entries:
+    for entry in map(redact_secrets, entries):
         if lines:
             lines.append("")
         start = len(lines)
