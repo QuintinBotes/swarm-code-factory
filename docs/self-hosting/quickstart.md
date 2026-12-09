@@ -161,3 +161,13 @@ The time runs from the first command of step 1 to the signed-in board in step 8.
 | Run | Date | Commit | Machine | Network | Minutes |
 |---|---|---|---|---|---|
 | Clean machine (4 cores, 8 GB, nothing cached) | not yet measured | | | | not yet measured |
+| Not a clean machine | 2026-12-09 | `b54ccc08` | arm64 laptop, 18 cores, 64 GB; Docker (OrbStack) with 18 CPUs and 16 GB | about 350 Mbit/s download | 2.1 |
+
+The second row does not stand in for the clean-machine run. The Docker build
+cache was warm and every base image was already present. Only the Python
+dependency layers were rebuilt, and nothing was pulled. A headless browser opened
+the sign-in link, accepting the local certificate, and waited for the board's
+**Sign out** control. The run used its own compose project, image tag and
+worktree volume name so that it stayed apart from the other stacks on the
+machine. Building the four images from nothing on a 4-core, 8 GB machine is the
+part still to measure.
