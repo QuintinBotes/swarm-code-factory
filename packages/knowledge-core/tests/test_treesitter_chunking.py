@@ -243,6 +243,22 @@ def test_parse_error_returns_none_for_fallback() -> None:
     assert chunk_with_treesitter("src/bad.js", "function (\n", "javascript") is None
 
 
+def test_a_parse_error_keeps_the_symbols_that_parsed() -> None:
+    # #587: one error (a tagged template with an object type argument) dropped every symbol.
+    src = "export function keep() { return 1 }\nexport const B = styled.div<{ w?: boolean }>`x`;\n"
+    assert [c.symbol for c in chunk_file("p.ts", src)] == ["keep", "B"]
+
+
+def test_only_the_unparsed_region_falls_back() -> None:
+    src = "export function keep() { return 1 }\n)))\nexport function also() {}\n"
+    chunks = chunk_file("p.ts", src)
+    assert [(c.symbol, c.start_line, c.end_line) for c in chunks] == [
+        ("keep", 1, 1),
+        (None, 2, 2),
+        ("also", 3, 3),
+    ]
+
+
 def test_error_source_degrades_to_whole_file_chunk() -> None:
     bad = "function (\n"
     chunks = chunk_code("src/bad.js", bad, language="javascript")
@@ -284,15 +300,13 @@ def test_non_python_code_falls_back_to_whole_file_without_treesitter(
     assert chunks[0].chunk_type is ChunkType.CODE
 
 
-def test_chunk_file_falls_back_to_text_without_treesitter(monkeypatch) -> None:
-    # With no grammar available, chunk_file routes code through the text chunker
-    # (prior behaviour) instead of producing a useless whole-file chunk.
+def test_chunk_file_falls_back_to_blocks_without_treesitter(monkeypatch) -> None:
+    # With no grammar available, chunk_file splits code into blank-line blocks
+    # labelled with its language (#586) instead of a useless whole-file chunk.
     monkeypatch.setattr(chunking, "treesitter_available", lambda language: False)
     chunks = chunk_file("src/app.js", JS_SRC)
     assert chunks
-    # Text/paragraph chunker labels language "markdown"; classify_path keeps the
-    # CODE type for a .js extension.
-    assert all(c.language == "markdown" for c in chunks)
+    assert all(c.language == "javascript" for c in chunks)
     assert all(c.chunk_type is ChunkType.CODE for c in chunks)
 
 

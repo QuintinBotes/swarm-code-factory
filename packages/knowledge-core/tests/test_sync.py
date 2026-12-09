@@ -1497,6 +1497,28 @@ def test_index_paths_re_include_an_excluded_directory_but_never_vcs_metadata(
     assert result.files_skipped == {"excluded_dir": 2}  # .hg/ and src/bin/: neither is named
 
 
+def test_an_index_paths_re_include_matches_the_path_from_the_root_not_any_depth(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    git_repo: Path,
+) -> None:
+    # #589: `generated/*` re-included every directory named `generated`.
+    for path in ("generated/client.ts", "pkg/generated/client.ts", "lib/generated/x.ts"):
+        (git_repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (git_repo / path).write_text(f"// {path}\n", encoding="utf-8")
+    _write_policy(git_repo, "  index_paths: ['*', 'generated/*', 'lib/generated/*']\n")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "baseline")
+
+    result = sync_source(store, str(source_id), git_repo, mode=SyncMode.FULL)
+
+    indexed = set(_rows_by_path(session_factory, source_id))
+    assert {"generated/client.ts", "lib/generated/x.ts"} <= indexed
+    assert "pkg/generated/client.ts" not in indexed
+    assert result.files_skipped_sample == ["pkg/generated/client.ts (excluded_dir)"]
+
+
 def test_a_policy_without_repo_id_still_scopes_the_sync(
     store: PgVectorStore,
     source_id: uuid.UUID,

@@ -303,8 +303,9 @@ def iter_source_files(
 
     Directories in ``exclude_dirs``, files with an excluded suffix or a name matching
     :data:`DEFAULT_EXCLUDE_GLOBS`, and in a git checkout's top every file ``.gitignore``
-    ignores are left out. An ``index_paths`` glob that names an excluded directory as a
-    path segment (``generated/**``) re-includes it (VCS metadata excepted). With ``rules``,
+    ignores are left out. An ``index_paths`` glob whose leading segments match an excluded
+    directory's path from ``root`` (``generated/**`` re-includes ``generated``, not
+    ``pkg/generated``) re-includes it (VCS metadata excepted). With ``rules``,
     only files matching ``rules.index_paths`` (when given) and none of
     ``rules.exclude_paths`` are kept. An excluded directory is recorded in ``skipped``
     under ``excluded_dir``: in a checkout as the files git lists under it that the rules
@@ -336,8 +337,16 @@ def iter_source_files(
         for d in sorted(dirnames):
             if wanted is not None and prefix + d not in wanted:
                 continue
+            # Re-included only when a glob, cut after a segment naming ``d``, matches
+            # the directory's path from the root, not ``d`` at any depth (#589).
             if d not in exclude_dir_set or (
-                d not in _VCS_DIRS and any(d in glob.split("/") for glob in index_paths)
+                d not in _VCS_DIRS
+                and any(
+                    fnmatch.fnmatch(prefix + d, "/".join(parts[: i + 1]))
+                    for parts in (glob.split("/") for glob in index_paths)
+                    for i, part in enumerate(parts)
+                    if part == d
+                )
             ):
                 kept.append(d)
             elif skipped is not None:

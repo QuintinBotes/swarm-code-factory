@@ -312,11 +312,14 @@ def chunk_with_treesitter(
 
     Returns ``None`` (not an empty list) when:
 
-    * ``tree_sitter`` or the grammar for ``language`` is unavailable;
-    * the parse produced an error tree (the caller should fall back to the
-      ``ast`` path / a whole-file chunk — mirroring the ``ast`` chunker's
-      "never raises on bad input" contract); or
-    * no chunks could be derived from a non-empty source.
+    * ``tree_sitter`` or the grammar for ``language`` is unavailable; or
+    * no top-level node parsed: the whole source is an error (the caller falls
+      back to the ``ast`` path / a whole-file chunk — mirroring the ``ast``
+      chunker's "never raises on bad input" contract).
+
+    A parse with errors keeps every top-level definition that parsed; the run of
+    other top-level nodes around an ``ERROR`` region becomes a chunk with no
+    symbol (#587).
 
     Empty / whitespace-only source yields ``[]`` (parsed cleanly, nothing to do).
     """
@@ -330,8 +333,6 @@ def chunk_with_treesitter(
     source_bytes = src.encode("utf-8")
     tree = parser.parse(source_bytes)  # type: ignore[attr-defined]
     root = tree.root_node
-    if root.has_error:
-        return None
 
     lines = src.splitlines()
     chunks: list[Chunk] = []
@@ -343,6 +344,9 @@ def chunk_with_treesitter(
         start = min(node.start_point[0] + 1 for node in run)
         end = max(node.end_point[0] + 1 for node in run)
         content = "\n".join(lines[start - 1 : end])
+        # A run holding a region tree-sitter could not parse falls back unnamed (#587),
+        # whole with its neighbours, so text split by the error (a PEM block) stays together.
+        error = any(node.type == "ERROR" for node in run)
         if content.strip():
             chunks.append(
                 _make_chunk(
@@ -350,7 +354,7 @@ def chunk_with_treesitter(
                     content=content,
                     start_line=start,
                     end_line=end,
-                    symbol="<module>",
+                    symbol=None if error else "<module>",
                     language=language,
                     weight=weight,
                 )
@@ -378,7 +382,7 @@ def chunk_with_treesitter(
             run.append(child)
     flush_run()
 
-    if not chunks:
+    if all(chunk.symbol is None for chunk in chunks):
         return None
 
     chunks.sort(key=lambda chunk: chunk.start_line or 0)
