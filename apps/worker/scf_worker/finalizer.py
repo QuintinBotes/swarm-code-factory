@@ -32,7 +32,11 @@ from scf_contracts.audit import AuditEvent
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.models import RepositoryConnection
 from scf_db.session import create_session_factory
-from scf_integrations.code_hosts.github import GitHubAppCredentials, GitHubCodeHost
+from scf_integrations.code_hosts.github import (
+    GitHubAppCredentials,
+    GitHubCodeHost,
+    unreachable_repository,
+)
 from scf_integrations.code_hosts.github import git_env as github_git_env
 from scf_integrations.errors import GitHubError
 from scf_integrations.github_auth import WORKSPACE_SECRET_NAME, InstallationTokenProvider
@@ -104,26 +108,6 @@ def workspace_credentials(
     return GitHubAppCredentials(app_id=app_id, installation_id=installation, private_key_pem=key)
 
 
-def _unreachable(exc: GitHubError, installation_id: str, repo_full_name: str) -> GitHubError | None:
-    """``exc`` with the fix named when GitHub refused the installation the repository (#638).
-
-    GitHub answers 404 for an installation that is gone and 422 for a repository the
-    installation cannot see; any other failure (``None``) is raised as it is.
-    """
-    if exc.status_code not in (404, 422):
-        return None
-    owner = repo_full_name.partition("/")[0]
-    said = str(exc).removeprefix(f"GitHub API error {exc.status_code}: ").rstrip(".")
-    return GitHubError(
-        f"{said}. The workspace's GitHub App installation {installation_id} cannot reach "
-        f"{repo_full_name}. Add the repository to the installation at "
-        f"https://github.com/settings/installations/{installation_id} (for an "
-        f"organisation: https://github.com/organizations/{owner}/settings/installations/"
-        f"{installation_id}), or store the credentials of an installation that can see it.",
-        status_code=exc.status_code,
-    )
-
-
 def mint_token(
     credentials: GitHubAppCredentials,
     repo_full_name: str,
@@ -154,7 +138,7 @@ def mint_token(
         token = provider.token()
         expires_at = datetime.fromtimestamp(provider.expires_at, UTC).isoformat()
     except GitHubError as exc:
-        named = _unreachable(exc, credentials.installation_id, repo_full_name)
+        named = unreachable_repository(exc, credentials.installation_id, repo_full_name)
         if named is None:
             raise
         raise named from exc

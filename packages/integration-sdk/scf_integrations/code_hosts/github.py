@@ -17,6 +17,7 @@ import httpx
 from scf_contracts import PullRequest, PullRequestRequest
 from scf_contracts import env as scf_env
 from scf_integrations.code_hosts.base import token_git_env
+from scf_integrations.errors import GitHubError
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient
 
 
@@ -76,6 +77,28 @@ def check_runs_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str, list[dict
     if failed:
         return False, f"ci_failed: {', '.join(failed)}", checks
     return True, "ci_green", checks
+
+
+def unreachable_repository(
+    exc: GitHubError, installation_id: str, repo_full_name: str
+) -> GitHubError | None:
+    """``exc`` with the fix named when GitHub refused an installation token (#638).
+
+    GitHub answers 404 for an installation that is gone and 422 for a repository the
+    installation cannot see. Any other failure gives ``None``: raise it as it is.
+    """
+    if exc.status_code not in (404, 422):
+        return None
+    owner = repo_full_name.partition("/")[0]
+    said = str(exc).removeprefix(f"GitHub API error {exc.status_code}: ").rstrip(".")
+    return GitHubError(
+        f"{said}. The workspace's GitHub App installation {installation_id} cannot reach "
+        f"{repo_full_name}. Add the repository to the installation at "
+        f"https://github.com/settings/installations/{installation_id} (for an "
+        f"organisation: https://github.com/organizations/{owner}/settings/installations/"
+        f"{installation_id}), or store the credentials of an installation that can see it.",
+        status_code=exc.status_code,
+    )
 
 
 def git_env(token: str) -> dict[str, str]:
@@ -142,4 +165,5 @@ __all__ = [
     "Minter",
     "check_runs_verdict",
     "git_env",
+    "unreachable_repository",
 ]
