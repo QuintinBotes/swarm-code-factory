@@ -35,7 +35,7 @@ def resolve_sandbox_kind(
     ``worktree < container < gvisor < microvm`` (``SANDBOX_KIND_RANK``). A policy
     may strengthen (workspace ``gvisor`` + policy ``microvm`` → ``microvm``) but
     never weaken below the workspace minimum (workspace ``gvisor`` + policy
-    ``container`` → ``gvisor``). Default (both ``worktree``) → ``worktree``.
+    ``container`` → ``gvisor``). Default (workspace ``container``, no policy) → ``container``.
     """
     if policy_request is None:
         return workspace_min

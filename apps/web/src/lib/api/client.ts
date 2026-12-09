@@ -85,6 +85,7 @@ import type {
   ProjectTeamAccessInput,
   ProjectVisibilityInput,
   PublicBenchmark,
+  PullRequestStatus,
   PublicLeaderboard,
   RedTeamGateOut,
   Registry,
@@ -821,6 +822,13 @@ export class ScfApiClient {
       method: "POST",
       body: { tracker_ref: trackerRef },
     });
+  }
+
+  /** The run's pull request status and first merge blocker; 404 when it opened none. */
+  getRunPullRequest(runId: string): Promise<PullRequestStatus> {
+    return this.request<PullRequestStatus>(
+      `/agent/runs/${encodeURIComponent(runId)}/pull-request`,
+    );
   }
 
   /** The run's server-sent event stream; the session cookie authenticates it. */

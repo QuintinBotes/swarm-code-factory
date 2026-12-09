@@ -26,11 +26,18 @@ import logging
 import re
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from scf_api.observability.audit import AuditCategory, AuditLog
+from scf_api.services.observability_analytics_service import (
+    ObservabilityAnalyticsService,
+    build_analytics_service,
+)
 from scf_api.settings import get_settings
 from scf_contracts import (
     AcceptanceCriterion,
@@ -113,6 +120,14 @@ class UngovernedRunRefused(GovernedRunRefused):
         super().__init__(f"ungoverned_run_refused: {why}")
 
 
+class SpendCapRefused(RuntimeError):
+    """A hard spend cap covering the run is spent or cannot be evaluated (#230)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class DurableEngineUnavailable(RuntimeError):
     """The durable engine is selected but could not start the run: never a fallback."""
 
@@ -167,6 +182,49 @@ def _with_task_spec(objective: AgentObjective, task: Task) -> AgentObjective:
     return objective.model_copy(update=update)
 
 
+def session_analytics(session: Session) -> ObservabilityAnalyticsService:
+    """The analytics service reading through ``session`` itself, so it never closes it."""
+    return build_analytics_service(cast(Any, lambda: nullcontext(session)))
+
+
+def refuse_spent_caps(
+    caps: ObservabilityAnalyticsService,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    audit: AuditLog | None = None,
+) -> None:
+    """Raise ``SpendCapRefused`` when a hard cap covering the run is spent (#230).
+
+    The refusal is audited with the cap's identity, its spend and its limit.
+    """
+    refusal = caps.hard_cap_refusal(workspace_id=workspace_id, project_id=project_id)
+    if refusal is None:
+        return
+    budget, spent = refusal.budget, refusal.status
+    if audit is None:
+        from scf_api.observability.audit_db import default_audit_log
+
+        audit = default_audit_log()
+    audit.record(
+        category=AuditCategory.SYSTEM,
+        action="agent_run_refused",
+        workspace_id=workspace_id,
+        target=str(budget.id) if budget else None,
+        status="spend_cap",
+        detail=refusal.reason,
+        metadata={
+            "budget_id": str(budget.id) if budget else None,
+            "budget_name": budget.name if budget else None,
+            "spend": str(spent.spend_in_budget_currency) if spent else None,
+            "spend_usd": str(spent.spend_usd) if spent else None,
+            "limit": str(budget.amount) if budget else None,
+            "currency": budget.currency if budget else None,
+        },
+    )
+    raise SpendCapRefused(refusal.reason)
+
+
 def create_and_enqueue_run(
     session: Session,
     *,
@@ -174,6 +232,8 @@ def create_and_enqueue_run(
     objective: AgentObjective,
     enqueue: Callable[[AgentObjective], None],
     server_context: dict | None = None,
+    caps: ObservabilityAnalyticsService | None = None,
+    audit: AuditLog | None = None,
 ) -> AgentRunResult:
     """Persist an ``AgentRun`` for ``objective`` and enqueue it.
 
@@ -186,13 +246,23 @@ def create_and_enqueue_run(
 
     This is the direct path: outside development a repository-changing run is
     refused here (``UngovernedRunRefused``), before anything is persisted (#277).
+    So is a run under a spent hard spend cap (``SpendCapRefused``, #230); ``caps``
+    defaults to reading budgets and the ledger through ``session``.
     """
     refuse_ungoverned(objective)
+    project_id = None
     if objective.task_id is not None:
         task = session.get(Task, objective.task_id)
         if task is None or task.workspace_id != workspace_id:
             raise TaskNotFound(str(objective.task_id))
         objective = _with_task_spec(objective, task)
+        project_id = task.project_id
+    refuse_spent_caps(
+        caps or session_analytics(session),
+        workspace_id=workspace_id,
+        project_id=project_id,
+        audit=audit,
+    )
     run_id = uuid.uuid4()
     context = {k: v for k, v in objective.context.items() if k not in _STRIPPED_CONTEXT}
     context |= {"agent_run_id": str(run_id), "workspace_id": str(workspace_id)}
@@ -485,6 +555,7 @@ __all__ = [
     "GovernedRunRefused",
     "RepoNotConnected",
     "ResolvedTrackerRef",
+    "SpendCapRefused",
     "TaskNotFound",
     "TrackerRefNotFound",
     "UngovernedRunRefused",
@@ -492,9 +563,11 @@ __all__ = [
     "claim_task_repository",
     "create_and_enqueue_run",
     "parse_acceptance_criteria",
+    "refuse_spent_caps",
     "refuse_ungoverned",
     "repo_connected",
     "resolve_tracker_ref",
+    "session_analytics",
     "start_governed_run",
     "ungoverned_runs_allowed",
 ]
