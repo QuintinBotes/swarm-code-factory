@@ -59,9 +59,13 @@ x-python-env: &python-env
   FORGE_ENV: development
   FORGE_ENVIRONMENT: development
   FORGE_DEBUG: "true"
-  # This stack has no Docker socket proxy, so agent commands run as worker
-  # subprocesses: the worktree tier, set explicitly and allowed only in development (#184).
-  FORGE_SANDBOX_KIND: worktree
+  # Agent commands run as worker subprocesses by default: the worktree tier, set
+  # explicitly and allowed only in development (#184). The worker image has only
+  # Python, so a repository that needs Node, Rust, Go or .NET uses the container
+  # tier through docker-proxy below: set FORGE_SANDBOX_KIND=container, or
+  # `sandbox: {isolation: container}` in its .forge/policy.yaml, after
+  # `make dev-sandbox-images` (#598).
+  FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-worktree}
   FORGE_SECRET_KEY: ${FORGE_SECRET_KEY:-dev-only-insecure-secret-change-me-0123456789abcdef}
   FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
   FORGE_REDIS_URL: redis://redis:6379/0
@@ -240,6 +244,17 @@ services:
       # Run checkouts and repository mirrors, on a volume the image makes writable.
       FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
       FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      # The container tier (#598): a sandbox container mounts one run's checkout from
+      # this volume, by its Docker name, and runs a toolchain image built locally by
+      # `make dev-sandbox-images`.
+      FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
+      FORGE_SANDBOX_WORKTREE_VOLUME: ${COMPOSE_PROJECT_NAME}_dev-worktrees
+      FORGE_SANDBOX_IMAGE_PYTHON: ${FORGE_SANDBOX_IMAGE_PYTHON:-swarm-code-factory/sandbox-python:dev}
+      FORGE_SANDBOX_IMAGE_NODE: ${FORGE_SANDBOX_IMAGE_NODE:-swarm-code-factory/sandbox-node:dev}
+      FORGE_SANDBOX_IMAGE_GO: ${FORGE_SANDBOX_IMAGE_GO:-swarm-code-factory/sandbox-go:dev}
+      FORGE_SANDBOX_IMAGE_RUST: ${FORGE_SANDBOX_IMAGE_RUST:-swarm-code-factory/sandbox-rust:dev}
+      FORGE_SANDBOX_IMAGE_DOTNET: ${FORGE_SANDBOX_IMAGE_DOTNET:-swarm-code-factory/sandbox-dotnet:dev}
+      FORGE_SANDBOX_IMAGE_POLYGLOT: ${FORGE_SANDBOX_IMAGE_POLYGLOT:-swarm-code-factory/sandbox-polyglot:dev}
       # Knowledge sync: the same value as the api's; the worker checks the root again.
       # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
@@ -247,6 +262,9 @@ services:
       - dev-worktrees:/srv/forge/worktrees
       # Knowledge sync checkouts, at the same path as in the api service.
       # - /srv/scf/knowledge:/srv/forge/knowledge:ro
+    networks:
+      - default
+      - sandbox_ctl
     depends_on:
       db:
         condition: service_healthy
@@ -254,12 +272,38 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      docker-proxy:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "celery -A scf_worker inspect ping || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 10
       start_period: 30s
+
+  # The worker's only way to the Docker daemon, for container-tier sandboxes (#598):
+  # the production file's verb-restricted socket proxy, on a network only the
+  # worker shares.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0@sha256:9e4b9e7517a6b660f2cc903a19b257b1852d5b3344794e3ea334ff00ae677ac2
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      POST: "1"
+      EXEC: "1"
+      INFO: "1"
+      NETWORKS: "0"
+      VOLUMES: "0"
+      BUILD: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - sandbox_ctl
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:2375/_ping >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   mcp-gateway:
     build:
@@ -345,6 +389,12 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+
+networks:
+  default:
+  # Worker <-> docker-proxy only.
+  sandbox_ctl:
+    internal: true
 
 volumes:
   forge-specs:

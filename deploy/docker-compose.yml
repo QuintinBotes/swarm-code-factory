@@ -382,10 +382,14 @@ services:
       FORGE_SANDBOX_IMAGE_PYTHON: ${FORGE_SANDBOX_IMAGE_PYTHON:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-python:${FORGE_VERSION:-0.1.0}}
       FORGE_SANDBOX_IMAGE_NODE: ${FORGE_SANDBOX_IMAGE_NODE:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-node:${FORGE_VERSION:-0.1.0}}
       FORGE_SANDBOX_IMAGE_GO: ${FORGE_SANDBOX_IMAGE_GO:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-go:${FORGE_VERSION:-0.1.0}}
+      FORGE_SANDBOX_IMAGE_RUST: ${FORGE_SANDBOX_IMAGE_RUST:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-rust:${FORGE_VERSION:-0.1.0}}
+      FORGE_SANDBOX_IMAGE_DOTNET: ${FORGE_SANDBOX_IMAGE_DOTNET:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-dotnet:${FORGE_VERSION:-0.1.0}}
+      # A repository whose languages need more than one toolchain (#598).
+      FORGE_SANDBOX_IMAGE_POLYGLOT: ${FORGE_SANDBOX_IMAGE_POLYGLOT:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-polyglot:${FORGE_VERSION:-0.1.0}}
       FORGE_SANDBOX_ALLOWED_IMAGES: ${FORGE_SANDBOX_ALLOWED_IMAGES:-}
       FORGE_SANDBOX_NETWORK: ${FORGE_SANDBOX_NETWORK:-none}
       FORGE_SANDBOX_EGRESS_NETWORK: forge_sandbox_egress
-      FORGE_SANDBOX_EGRESS_ALLOWLIST: ${FORGE_SANDBOX_EGRESS_ALLOWLIST:-pypi.org,files.pythonhosted.org,registry.npmjs.org}
+      FORGE_SANDBOX_EGRESS_ALLOWLIST: ${FORGE_SANDBOX_EGRESS_ALLOWLIST:-pypi.org,files.pythonhosted.org,registry.npmjs.org,index.crates.io,static.crates.io}
       FORGE_SANDBOX_REAP_INTERVAL_SECONDS: ${FORGE_SANDBOX_REAP_INTERVAL_SECONDS:-300}
       FORGE_SANDBOX_MAX_TTL_SECONDS: ${FORGE_SANDBOX_MAX_TTL_SECONDS:-21600}
       # F34 kernel-boundary sandboxing — gvisor (runsc) / microvm (kata-fc).

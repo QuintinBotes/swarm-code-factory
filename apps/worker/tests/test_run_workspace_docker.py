@@ -9,6 +9,7 @@ temporary directory, so this test plays the worker that mounts it.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import uuid
 from pathlib import Path
@@ -18,7 +19,8 @@ import pytest
 from scf_agent.sandbox.settings import SandboxSettings
 from scf_contracts import AgentObjective, SandboxKind
 from scf_contracts.env import getenv
-from scf_worker.run_workspace import prepared_workspace
+from scf_policy.loader import load_policy
+from scf_worker.run_workspace import prepared_workspace, run_declared_checks
 
 pytestmark = pytest.mark.docker
 
@@ -104,3 +106,77 @@ def test_a_command_sees_its_checkout_writes_for_the_worker_and_not_a_sibling(
         assert "sibling-marker.txt" not in probe
         assert "No such file" in probe
     assert list(root.iterdir()) == []  # the worker removed both checkouts, sandbox files too
+
+
+#: A repository holding a Rust crate and a pnpm workspace, neither with a dependency
+#: (#598). Its languages select the polyglot image; its tests run offline.
+POLYGLOT_POLICY = """\
+repo_id: sample
+languages: [rust, typescript]
+tests_command: cargo test --offline && pnpm test
+commands:
+  test: cargo test --offline && pnpm test
+"""
+POLYGLOT_REPO = {
+    "Cargo.toml": '[package]\nname = "adder"\nversion = "0.1.0"\nedition = "2021"\n',
+    "src/lib.rs": "#[test]\nfn adds() { assert_eq!(2 + 3, 5); }\n",
+    ".gitignore": "target/\n",
+    "package.json": '{"name": "root", "private": true, "scripts": {"test": "pnpm -r test"}}\n',
+    "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+    "packages/greet/package.json": '{"name": "greet", "scripts": {"test": "node --test"}}\n',
+    "packages/greet/greet.test.mjs": (
+        "import { test } from 'node:test';\nimport assert from 'node:assert';\n"
+        "test('greets', () => assert.strictEqual('hi', 'hi'));\n"
+    ),
+}
+
+
+def test_a_rust_and_pnpm_repository_runs_its_tests_in_the_polyglot_image(
+    tmp_path: Path, docker_volume
+) -> None:
+    image = getenv("FORGE_SANDBOX_IMAGE_POLYGLOT", "")
+    if not image:
+        pytest.skip("needs FORGE_SANDBOX_IMAGE_POLYGLOT")
+    volume, root = docker_volume
+    settings = SandboxSettings(
+        kind=SandboxKind.CONTAINER,
+        docker_host=os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+        worktree_volume=volume,
+        worktree_root=str(root),
+        image_polyglot=image,
+    )
+    repo = _repo(tmp_path)
+    (repo / ".forge" / "policy.yaml").write_text(POLYGLOT_POLICY)
+    for name, text in POLYGLOT_REPO.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    for args in (["add", "-A"], ["commit", "-q", "-m", "rust and pnpm"]):
+        subprocess.run([*git, *args], cwd=repo, check=True, capture_output=True)
+    head = subprocess.run(
+        [*git, "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    # The agent's session: the preflight finds cargo and pnpm, and the tests pass.
+    with prepared_workspace(
+        AgentObjective(objective="x", context={"repo_path": str(repo)}),
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        settings=settings,
+    ) as run:
+        assert run is not None and run.sandbox_kind is SandboxKind.CONTAINER
+        tested = run.tools.get("run_tests").run({})  # type: ignore[union-attr]
+        assert tested.data["exit_code"] == 0, tested.output
+
+    # The declared check on the commit, in a fresh sandbox with no network.
+    [check] = run_declared_checks(
+        repo,
+        head,
+        load_policy(repo),
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        settings=settings,
+    )
+    assert check.passed, check.output_tail
+    assert "test adds ... ok" in check.output_tail
+    assert re.search(r"^\S+ pass 1$", check.output_tail, re.MULTILINE), check.output_tail

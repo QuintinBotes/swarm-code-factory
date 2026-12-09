@@ -24,7 +24,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scf_agent.sandbox import resolve_sandbox_settings
-from scf_agent.sandbox.settings import SandboxSettings
+from scf_agent.sandbox.settings import SandboxSettings, sandbox_toolchain
 from scf_api.observability.redaction import redact_text
 from scf_api.realtime.approval_events import create_published, decided, publish_sync, relay_url
 from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repo_connected
@@ -1547,7 +1547,7 @@ def _sandbox_facts(
     spec = resolve_sandbox_settings(
         SandboxSettings.from_env(),
         policy.sandbox,
-        language=policy.languages[0] if policy.languages else "python",
+        language=sandbox_toolchain(policy.languages),
         agent_run_id=run_id,
         workspace_id=workspace_id,
         host_worktree_path=str(mirror),

@@ -55,7 +55,7 @@ from scf_agent.sandbox import (
     build_sandbox_provider,
     resolve_sandbox_settings,
 )
-from scf_agent.sandbox.settings import SandboxSettings
+from scf_agent.sandbox.settings import SandboxSettings, sandbox_toolchain
 from scf_agent.tools import ToolRegistry, agent_tool_belt
 from scf_contracts import (
     ROLE_TOOLS,
@@ -277,7 +277,7 @@ class _SubAgentRuntime:
         spec = resolve_sandbox_settings(
             settings,
             policy.sandbox if policy else None,
-            language=(policy.languages[0] if policy and policy.languages else "python"),
+            language=sandbox_toolchain(policy.languages if policy else []),
             agent_run_id=run_id,
             workspace_id=self.workspace_id,
             host_worktree_path=str(root),

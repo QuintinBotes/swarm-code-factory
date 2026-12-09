@@ -98,6 +98,20 @@ make dev-seed               # re-run the idempotent demo-workspace seed
 make dev-down               # stop the stack (named volumes are kept)
 ```
 
+The dev stack runs an agent's commands inside the worker (the `worktree` tier).
+The worker image has only Python. For a repository that needs Node, Rust, Go or
+.NET to build or test, run its commands in a toolchain sandbox image instead (the
+`container` tier, through the stack's `docker-proxy`):
+
+```bash
+make dev-sandbox-images                          # or SANDBOX_IMAGES="rust node polyglot"
+FORGE_SANDBOX_KIND=container make dev-up         # every repository, or per repository:
+# .forge/policy.yaml:  sandbox: {isolation: container}
+```
+
+The repository's `languages` choose the image. See
+[toolchain images](docs/self-hosting/security.md#toolchain-images).
+
 If you prefer to run pieces on the host, you can drive the database directly:
 
 ```bash
@@ -155,7 +169,9 @@ Tests are marked (`postgres`, `integration`, `docker`, `security`,
 skip after `make test-full`, and you opt in to each:
 
 - `docker` (real sandbox containers): `FORGE_SANDBOX_DOCKER_TESTS=1` and a
-  curated `FORGE_SANDBOX_IMAGE_PYTHON`.
+  curated `FORGE_SANDBOX_IMAGE_PYTHON`. The toolchain tests also take
+  `FORGE_SANDBOX_IMAGE_NODE`, `_RUST`, `_GO`, `_DOTNET` and `_POLYGLOT`, and skip
+  any that are unset.
 - `kind` (the Helm chart on a kind cluster): `kind`, `helm` and `kubectl` on
   `PATH` and the images from `make build-images`; `FORGE_KIND_CLUSTER` reuses an
   existing cluster.
