@@ -40,7 +40,7 @@ async def test_create_args_hardening(fake_docker_client: FakeDockerClient, conta
     mounts = kwargs["mounts"]
     assert len(mounts) == 1
     assert mounts[0]["Target"] == "/workspace"
-    assert mounts[0]["Source"] == "forge_repos"
+    assert mounts[0]["Source"] == "scf_repos"
     assert mounts[0]["VolumeOptions"]["Subpath"] == "runA/tree"
 
     # The container was actually started.
@@ -131,7 +131,7 @@ async def test_env_carries_no_secrets(fake_docker_client: FakeDockerClient) -> N
         workspace_id=uuid.uuid4(),
         kind=SandboxKind.CONTAINER,
         host_worktree_path="/wt/tree",
-        worktree_volume="forge_repos",
+        worktree_volume="scf_repos",
         worktree_subpath="runA/tree",
         image="ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
         env={"CI": "true", "LANG": "C.UTF-8"},
@@ -178,7 +178,7 @@ async def test_egress_attaches_network(fake_docker_client: FakeDockerClient) -> 
         workspace_id=uuid.uuid4(),
         kind=SandboxKind.CONTAINER,
         host_worktree_path="/wt/tree",
-        worktree_volume="forge_repos",
+        worktree_volume="scf_repos",
         worktree_subpath="runA/tree",
         image="ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
         network=SandboxNetwork.EGRESS,

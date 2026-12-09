@@ -33,6 +33,16 @@ category = "historical"
 reason = "Dated design specs and plans; the roadmap carries one line noting the rename."
 
 [[paths]]
+path = "deploy/scripts/migrate-names.sh"
+category = "compatibility"
+reason = "The data migration from the names before the rename: it names each old volume, role and database it copies or renames."
+
+[[paths]]
+path = "tests/test_migrate_names.py"
+category = "compatibility"
+reason = "The migration's tests, which create volumes under the old names."
+
+[[paths]]
 path = "apps/worker/tests/fixtures/triage_issues.json"
 category = "historical"
 reason = "Verbatim texts of past issues, the corpus the triage threshold was tuned on (#398); editing them changes the measured scores."

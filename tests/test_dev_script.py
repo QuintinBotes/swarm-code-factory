@@ -14,8 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "dev.sh"
 
 FAKE_DOCKER = """#!/usr/bin/env bash
+[ -n "${DOCKER_LOG:-}" ] && echo "$*" >>"$DOCKER_LOG"
 case "$*" in
   *" logs "*) echo "forge_pat_abcdefghijklmnopqrstuvwxyz" ;;
+  *" config "*) echo '{"services": {"db": {"environment": {"POSTGRES_USER": "scf"}}}}' ;;
 esac
 exit 0
 """
@@ -72,3 +74,16 @@ def test_bridge_without_token_still_warns(tmp_path: Path) -> None:
         SCF_CLI_BRIDGE_URL="http://host.docker.internal:8099",
     )
     assert REFUSED in out
+
+
+def test_up_moves_a_dev_stack_from_before_the_rename_first(tmp_path: Path) -> None:
+    """The project is scf-dev; forge-dev's volumes are copied, and the database role
+    is checked, before anything starts (deploy/scripts/migrate-names.sh)."""
+    log = tmp_path / "docker.log"
+    _up(tmp_path, DOCKER_LOG=str(log))
+    calls = log.read_text().splitlines()
+    assert any("volume ls -q --filter name=^forge-dev_" in c for c in calls)
+    assert any(c.startswith("compose -p scf-dev ") for c in calls)
+    first_build = next(i for i, c in enumerate(calls) if "--build" in c)
+    role_check = next(i for i, c in enumerate(calls) if "psql -U scf" in c)
+    assert role_check < first_build

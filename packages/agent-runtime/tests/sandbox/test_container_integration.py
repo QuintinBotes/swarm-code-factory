@@ -109,4 +109,4 @@ def test_unreachable_daemon_is_loud() -> None:
 
     provider = ContainerSandboxProvider(docker_host="tcp://127.0.0.1:1")
     with pytest.raises(SandboxStartupError):
-        asyncio.run(provider.create(_spec("forge_repos", "run")))
+        asyncio.run(provider.create(_spec("scf_repos", "run")))

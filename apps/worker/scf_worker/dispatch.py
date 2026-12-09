@@ -20,7 +20,7 @@ from typing import Any
 
 from scf_contracts import AgentObjective, CodeHost
 from scf_contracts.env import getenv
-from scf_contracts.legacy_names import BRANCH_PREFIX, LEGACY_BRANCH_PREFIX
+from scf_contracts.legacy_names import BRANCH_PREFIX, LEGACY_BRANCH_PREFIX, warn_once
 from scf_db.models import Task
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_integrations.code_hosts.github import git_env as github_git_env
@@ -41,8 +41,18 @@ RUN_BRANCHES_UNFETCHED = (
 TokenMinter = Callable[[str], str]
 
 
+DEFAULT_MIRRORS_DIR = Path("/var/lib/scf/mirrors")
+#: The default before the rename, still used while only it exists (until 0.2.0).
+LEGACY_MIRRORS_DIR = Path("/var/lib/forge/mirrors")
+
+
 def mirrors_dir() -> Path:
-    return Path(getenv("SCF_REPO_MIRRORS_DIR", "/var/lib/forge/mirrors"))
+    if configured := getenv("SCF_REPO_MIRRORS_DIR"):
+        return Path(configured)
+    if not DEFAULT_MIRRORS_DIR.exists() and LEGACY_MIRRORS_DIR.is_dir():
+        warn_once(str(LEGACY_MIRRORS_DIR), str(DEFAULT_MIRRORS_DIR))
+        return LEGACY_MIRRORS_DIR
+    return DEFAULT_MIRRORS_DIR
 
 
 _REPO_PART = re.compile(r"[A-Za-z0-9_.-]{1,100}")

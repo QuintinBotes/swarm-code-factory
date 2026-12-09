@@ -85,13 +85,13 @@ spec:
               mountPath: /tmp
             {{- include "swarm-code-factory.dbCaVolumeMount" . | nindent 12 }}
             - name: specs
-              mountPath: /srv/forge/specs
+              mountPath: /srv/scf/specs
             # Knowledge sync checkouts (SCF_KNOWLEDGE_SYNC_ROOT): same path in api and worker.
             # - name: knowledge-sync
-            #   mountPath: /srv/forge/knowledge
+            #   mountPath: /srv/scf/knowledge
             #   readOnly: true
             - name: worktrees
-              mountPath: /srv/forge/worktrees
+              mountPath: /srv/scf/worktrees
             - name: github-app-key
               mountPath: /etc/forge/secrets
               readOnly: true

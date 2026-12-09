@@ -24,7 +24,7 @@ tests:
       - equal: {path: data.SCF_PROJECTION_BACKEND, value: db}
       - equal: {path: data.SCF_SECRET_BACKEND, value: db}
       - equal: {path: data.SCF_REALTIME_BACKEND, value: redis}
-      - equal: {path: data.SCF_SPEC_ROOT, value: /srv/forge/specs}
+      - equal: {path: data.SCF_SPEC_ROOT, value: /srv/scf/specs}
   - it: the Secret carries the master key as SCF_SECRET_KEY
     template: templates/secret.yaml
     asserts:
@@ -43,7 +43,7 @@ tests:
     template: templates/pvc-specs.yaml
     asserts:
       - isKind: {of: PersistentVolumeClaim}
-      - equal: {path: metadata.name, value: forge-specs}
+      - equal: {path: metadata.name, value: scf-specs}
       - equal: {path: spec.accessModes, value: [ReadWriteMany]}
       - equal: {path: spec.resources.requests.storage, value: 10Gi}
       - isNull: {path: spec.storageClassName}
@@ -71,10 +71,10 @@ tests:
     asserts: &mounted
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
-          content: {name: specs, mountPath: /srv/forge/specs}
+          content: {name: specs, mountPath: /srv/scf/specs}
       - contains:
           path: spec.template.spec.volumes
-          content: {name: specs, persistentVolumeClaim: {claimName: forge-specs}}
+          content: {name: specs, persistentVolumeClaim: {claimName: scf-specs}}
   - it: mounts the spec store in the Celery worker
     template: templates/worker/deployment.yaml
     asserts: *mounted
