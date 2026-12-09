@@ -37,7 +37,7 @@ from scf_contracts import SandboxKind, SandboxSpec
 DEFAULT_MICROVM_RUNTIME = "kata-fc"
 DEFAULT_JAILER_ROOT = "/var/lib/scf/jailer"
 #: The default before the rename (#595 follow-up): still swept, so chroots a run
-#: left there before an upgrade are not leaked; drop in 0.2.0.
+#: left there before an upgrade are still cleaned up; drop in 0.2.0.
 LEGACY_JAILER_ROOT = "/var/lib/forge/jailer"
 DEFAULT_KVM_DEVICE = "/dev/kvm"
 
