@@ -174,9 +174,7 @@ def test_finalize_without_credentials_reports_not_configured(
 ) -> None:
     monkeypatch.setattr(GitHubAppCredentials, "from_env", classmethod(lambda cls: None))
     result = _succeeded()
-    agent_runner_module._finalize(
-        _objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4()
-    )
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4())
     assert result.artifacts["pull_request"] == {"status": "not_configured"}
     assert result.status == RunStatus.SUCCEEDED
 
@@ -184,9 +182,7 @@ def test_finalize_without_credentials_reports_not_configured(
 def test_finalize_without_commits_opens_nothing(repo: Path) -> None:
     _git(repo, "branch", "scf/empty", "main")
     result = _succeeded()
-    agent_runner_module._finalize(
-        _objective(repo), result, branch="scf/empty", run_id=uuid.uuid4()
-    )
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/empty", run_id=uuid.uuid4())
     assert result.artifacts["pull_request"] == {"status": "no_changes"}
 
 
@@ -225,9 +221,7 @@ def test_finalize_failure_fails_the_run_and_redacts(
 
     monkeypatch.setattr(agent_runner_module, "push_and_open_pr", boom)
     result = _succeeded()
-    agent_runner_module._finalize(
-        _objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4()
-    )
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4())
     assert result.status == RunStatus.FAILED
     assert result.artifacts["pull_request"]["status"] == "failed"
     assert TOKEN not in (result.error or "") and TOKEN not in str(result.artifacts)
@@ -279,9 +273,7 @@ def test_the_finalizer_delivers_no_run_without_a_workflow_run_unless_in_developm
     monkeypatch.setattr(agent_runner_module, "push_and_open_pr", _never_open)
     result = _succeeded()
 
-    agent_runner_module._finalize(
-        _objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4()
-    )
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4())
 
     assert result.artifacts["pull_request"] == {"status": "ungoverned_refused"}
     assert result.status == RunStatus.SUCCEEDED
@@ -304,9 +296,7 @@ def test_a_development_run_without_the_durable_engine_is_delivered_labelled_ungo
     monkeypatch.setattr(agent_runner_module, "push_and_open_pr", fake_open)
     result = _succeeded()
 
-    agent_runner_module._finalize(
-        _objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4()
-    )
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4())
 
     assert result.artifacts["pull_request"]["status"] == "opened"
     assert "ungoverned" in captured["body"].lower()

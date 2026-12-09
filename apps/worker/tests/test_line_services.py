@@ -353,7 +353,7 @@ def test_prepare_makes_one_worktree_per_run_on_the_run_branch(
     assert (other.outcome, other.error_code) == ("failed", "repo_mismatch")
 
 
-def test_a_run_started_before_the_rename_keeps_its_forge_branch(
+def test_a_run_started_before_the_rename_keeps_its_old_branch(
     factory: sessionmaker[Session], make_repo: Callable[..., Path], bind: Any
 ) -> None:
     """A line run whose ``forge/run-<hex>`` branch exists from before the upgrade keeps
