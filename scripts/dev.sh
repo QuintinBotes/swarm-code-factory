@@ -145,8 +145,10 @@ case "${cmd}" in
     # 0, so waiting on the whole project makes a completely successful bring-up
     # return non-zero and `make dev` report failure. Naming the long-running
     # services keeps the health gate while letting migrate/seed finish and exit.
-    compose up -d --wait \
-      db redis minio api worker mcp-gateway web caddy
+    # Every active service but those two, so a profile's services (the `temporal`
+    # profile's governed path, #638) are waited on too.
+    # shellcheck disable=SC2046  # service names have no spaces; one word each
+    compose up -d --wait $(compose config --services | grep -vxE 'migrate|seed')
 
     compose ps
     print_urls

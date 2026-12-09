@@ -34,6 +34,7 @@ from scf_db.models import RepositoryConnection
 from scf_db.session import create_session_factory
 from scf_integrations.code_hosts.github import GitHubAppCredentials, GitHubCodeHost
 from scf_integrations.code_hosts.github import git_env as github_git_env
+from scf_integrations.errors import GitHubError
 from scf_integrations.github_auth import WORKSPACE_SECRET_NAME, InstallationTokenProvider
 
 #: The only permissions a run token carries.
@@ -103,6 +104,26 @@ def workspace_credentials(
     return GitHubAppCredentials(app_id=app_id, installation_id=installation, private_key_pem=key)
 
 
+def _unreachable(exc: GitHubError, installation_id: str, repo_full_name: str) -> GitHubError | None:
+    """``exc`` with the fix named when GitHub refused the installation the repository (#638).
+
+    GitHub answers 404 for an installation that is gone and 422 for a repository the
+    installation cannot see; any other failure (``None``) is raised as it is.
+    """
+    if exc.status_code not in (404, 422):
+        return None
+    owner = repo_full_name.partition("/")[0]
+    said = str(exc).removeprefix(f"GitHub API error {exc.status_code}: ").rstrip(".")
+    return GitHubError(
+        f"{said}. The workspace's GitHub App installation {installation_id} cannot reach "
+        f"{repo_full_name}. Add the repository to the installation at "
+        f"https://github.com/settings/installations/{installation_id} (for an "
+        f"organisation: https://github.com/organizations/{owner}/settings/installations/"
+        f"{installation_id}), or store the credentials of an installation that can see it.",
+        status_code=exc.status_code,
+    )
+
+
 def mint_token(
     credentials: GitHubAppCredentials,
     repo_full_name: str,
@@ -132,6 +153,11 @@ def mint_token(
     try:
         token = provider.token()
         expires_at = datetime.fromtimestamp(provider.expires_at, UTC).isoformat()
+    except GitHubError as exc:
+        named = _unreachable(exc, credentials.installation_id, repo_full_name)
+        if named is None:
+            raise
+        raise named from exc
     finally:
         provider.close()
     with (session_factory or create_session_factory())() as session:
@@ -204,6 +230,31 @@ def git_push(
     )
 
 
+def push_branch(
+    *,
+    repo_path: Path,
+    branch: str,
+    repo_full_name: str,
+    workspace_id: uuid.UUID,
+    credentials: GitHubAppCredentials,
+    run_id: uuid.UUID | None = None,
+    session_factory: SessionFactory | None = None,
+    transport: httpx.BaseTransport | None = None,
+    push: Pusher | None = None,
+) -> None:
+    """Push the run branch and open no pull request (#638): ``contents:write`` only."""
+    host = github_code_host(
+        credentials,
+        workspace_id=workspace_id,
+        run_id=run_id,
+        session_factory=session_factory,
+        transport=transport,
+    )
+    token = host.token(repo_full_name, {"contents": "write"})
+    pusher = push or functools.partial(git_push, git_env=host.git_env)
+    pusher(repo_path, branch, host.git_remote(repo_full_name), token)
+
+
 def push_and_open_pr(
     *,
     repo_path: Path,
@@ -266,5 +317,6 @@ __all__ = [
     "github_code_host",
     "mint_token",
     "push_and_open_pr",
+    "push_branch",
     "workspace_credentials",
 ]

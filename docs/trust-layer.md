@@ -300,6 +300,17 @@ binds every activity except `forge.resume_agent`:
     server) and `TEMPORAL_CODEC_KEY` in its Secret: it renders a Temporal worker
     and gives the API, the Celery worker and that worker the same settings
     (#293). With the engine off, a Helm install refuses repository changes too.
+    The dev stack (`make dev`) runs no engine by default, so its repository
+    runs are ungoverned; set `COMPOSE_PROFILES=temporal` and
+    `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` to start a dev
+    Temporal and the Temporal worker and take the governed path (#638).
+  - A repository target's `delivery` (#638) says how the direct path delivers:
+    `pull_request` (the default) pushes the run branch and opens a pull
+    request; `branch` pushes the branch with a `contents:write` token and opens
+    none, and records `delivery: {"mode": "branch", "branch", "commit",
+    "status"}` with `pushed`, `not_configured` (no credentials) or `failed`
+    (which fails the run). A governed run always opens its pull request, so
+    the `pr` gate has one to decide on.
 - **A cancel** at a gate expires that gate's open request with the reason
   `run_cancelled`, recorded as whoever cancelled the run. The workflow's own
   cancel path does it again, for a request it opened after the cancel arrived.

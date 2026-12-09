@@ -234,6 +234,10 @@ class RepoTarget(_Model):
     branch_prefix: str | None = None
     base_branch: str = "main"
     worktree: bool = True
+    #: How a run that is not inside a workflow run delivers its commit (#638):
+    #: ``pull_request`` pushes the run branch and opens a pull request; ``branch``
+    #: pushes the run branch and opens none.
+    delivery: Literal["pull_request", "branch"] = "pull_request"
     # --- F22 multi-repo coordination ---------------------------------------- #
     #: Exactly one target in a multi-repo task is ``primary`` (the dependency
     #: root / merge anchor); the rest are ``secondary``.
