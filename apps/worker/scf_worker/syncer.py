@@ -21,6 +21,8 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from pydantic import ValidationError
+
 from scf_contracts import IndexResult
 from scf_contracts.enums import SyncMode
 from scf_db.models import KnowledgeSource, KnowledgeSyncRun
@@ -227,7 +229,9 @@ def sync_source_task(
         )
     except Exception as exc:
         # A ValueError is the caller's input (a bad ref); others may name server paths.
-        error = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        # A ValidationError quotes the values it refused, so only its type is kept.
+        plain = isinstance(exc, ValueError) and not isinstance(exc, ValidationError)
+        error = str(exc) if plain else type(exc).__name__
         now = datetime.now(UTC)
         _update_run(service, sync_run_id, status=RunStatus.FAILED, error=error, finished_at=now)
         raise
