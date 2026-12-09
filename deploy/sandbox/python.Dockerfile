@@ -6,8 +6,9 @@ ARG FORGE_SANDBOX_BASE=swarm-code-factory/sandbox-base:latest
 FROM ${FORGE_SANDBOX_BASE}
 
 USER root
+# python-is-python3: `python -m ...` tests_command values resolve here too (#663).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv \
+ && apt-get install -y --no-install-recommends python3 python3-venv python-is-python3 \
  && rm -rf /var/lib/apt/lists/*
 # uv installed to a system path readable by uid 10001.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
