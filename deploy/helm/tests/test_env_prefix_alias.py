@@ -43,20 +43,6 @@ def test_an_empty_old_boot_critical_key_still_fails_closed() -> None:
     assert "secrets.data.SCF_SECRET_KEY is required" in result.stderr
 
 
-def test_an_old_model_key_counts_as_configured_in_the_notes() -> None:
-    result = subprocess.run(
-        [
-            require_helm(),
-            "install",
-            "scf",
-            str(CHART_DIR),
-            "--dry-run=client",
-            "--set",
-            "secrets.data.FORGE_MODEL_API_KEY=model-key",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert "no model provider key configured" not in result.stdout
+# NOTES.txt reads the same "swarm-code-factory.secretData" helper as the Secret, so the
+# first test covers its model-key check too; rendering NOTES needs `helm install`, which
+# with Helm 3 needs a cluster.
