@@ -290,7 +290,7 @@ def _seed_task(s: Session, active: bool | None = True) -> Task:
         PMTaskLink(
             workspace_id=WS,
             connection_id=uuid.uuid4(),
-            forge_task_id=task.id,
+            scf_task_id=task.id,
             provider=PMProvider.LINEAR,
             external_id="issue-81",
             external_key="ENG-81",

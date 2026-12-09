@@ -2298,7 +2298,7 @@ export interface PmConnectionPatch {
 /** A durable SCF-task ↔ external-issue link. */
 export interface PmLink {
   id: string;
-  forge_task_id: string;
+  scf_task_id: string;
   provider: PmProvider;
   external_id: string;
   external_key: string;
@@ -2725,7 +2725,7 @@ export interface PublicLeaderboardEntry {
   agent_mode: string;
   composite_score: number;
   verified: boolean;
-  forge_version: string | null;
+  scf_version: string | null;
   submitter_name: string;
   submitter_org: string | null;
   per_category: CategoryScore[];

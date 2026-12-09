@@ -382,7 +382,7 @@ def maybe_dispatch(
                 PMTaskLink.external_id == delivery.external_id,
             )
         )
-        task_id = link.forge_task_id if link is not None else None
+        task_id = link.scf_task_id if link is not None else None
 
     adapter = connections.adapter_for(connection)
     # Re-read now: a queued issue's label event may be hours old (#386).

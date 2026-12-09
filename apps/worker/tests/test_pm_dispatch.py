@@ -1288,7 +1288,7 @@ def test_a_governed_dispatch_without_a_linked_task_creates_it(
         [link] = session.execute(select(PMTaskLink)).scalars().all()
         assert link.external_id == "42"
     [run] = _workflow_runs(factory)
-    assert run.task_id == link.forge_task_id
+    assert run.task_id == link.scf_task_id
 
 
 def test_a_governed_dispatch_for_a_task_on_another_repository_is_skipped(
@@ -1316,7 +1316,7 @@ def test_a_governed_dispatch_for_a_task_on_another_repository_is_skipped(
             PMTaskLink(
                 workspace_id=WS_ID,
                 connection_id=connection_id,
-                forge_task_id=task.id,
+                scf_task_id=task.id,
                 provider=DbPMProvider.GITHUB_ISSUES,
                 external_id="42",
                 external_key="acme/widgets#42",

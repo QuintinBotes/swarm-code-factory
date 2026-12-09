@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from typing import Any
 
 from scf_contracts.env import REMOVED_IN
 
@@ -57,6 +58,23 @@ def warn_once(old: str, new: str) -> None:
     logger.warning("%s is deprecated, use %s (removed in %s)", old, new, REMOVED_IN)
 
 
+def adopt_renamed_keys(data: Any, renames: Mapping[str, str]) -> Any:
+    """Body of a ``mode="before"`` model validator: read each old key as its new name.
+
+    ``renames`` maps old field names to new ones. A value under the new name wins; each
+    old name read logs the deprecation once.
+    """
+    if not isinstance(data, dict) or not renames.keys() & data.keys():
+        return data
+    data = dict(data)
+    for old, new in renames.items():
+        if old in data:
+            warn_once(f"the {old} field", new)
+            value = data.pop(old)
+            data.setdefault(new, value)
+    return data
+
+
 def pm_secret(headers: Mapping[str, str]) -> str | None:
     """The webhook secret in ``headers`` (lower-cased names), under the new header or the old."""
     if value := headers.get(PM_SECRET_HEADER):
@@ -85,6 +103,7 @@ __all__ = [
     "RUN_LABEL",
     "RUN_TRAILER",
     "TASK_PREFIX",
+    "adopt_renamed_keys",
     "pm_secret",
     "warn_once",
 ]

@@ -210,7 +210,7 @@ class PMLinkResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    forge_task_id: uuid.UUID
+    scf_task_id: uuid.UUID
     provider: PMProvider
     external_id: str
     external_key: str
