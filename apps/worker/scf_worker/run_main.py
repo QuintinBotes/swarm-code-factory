@@ -61,7 +61,7 @@ __all__ = [
 RUN_TIME_LIMIT_ENV = "SCF_RUN_TIME_LIMIT"
 DEFAULT_RUN_TIME_LIMIT = 3600.0
 #: The run's own token (issued per unit at launch) and the API address it is used against.
-RUN_TOKEN_ENV = "SCF_RUN_TOKEN"
+RUN_TOKEN_ENV = "SCF_RUN_TOKEN"  # nosec B105  # an environment variable name, not a password
 RUN_API_URL_ENV = "SCF_RUN_API_URL"
 
 #: What a run process may receive: model access, its run record, the loop's own

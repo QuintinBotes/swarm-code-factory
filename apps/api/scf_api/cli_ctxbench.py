@@ -58,7 +58,7 @@ if TYPE_CHECKING:
 __all__ = ["GROUP", "add_parsers", "run"]
 
 GROUP = "ctxbench"
-TOKEN_ENV = "SCF_CTXBENCH_TOKEN"
+TOKEN_ENV = "SCF_CTXBENCH_TOKEN"  # nosec B105  # an environment variable name, not a password
 #: The live lane's only model credential (each call gets an empty HOME).
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 

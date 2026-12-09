@@ -36,7 +36,7 @@ from scf_contracts.env import getenv
 
 #: Bumped only on a breaking change to the envelope.
 SCHEMA = "forge.cli/v1"
-DEFAULT_TOKEN_ENV = "SCF_TOKEN"
+DEFAULT_TOKEN_ENV = "SCF_TOKEN"  # nosec B105  # an environment variable name, not a password
 
 EXIT_OK = 0
 EXIT_CONFIG = 2
