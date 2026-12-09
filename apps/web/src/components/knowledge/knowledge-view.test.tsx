@@ -236,6 +236,57 @@ describe("KnowledgeView", () => {
     expect(within(docsRow).queryByText("Sync requested")).toBeNull();
   });
 
+  it("lets an admin add a local checkout as a source, then sync it by id", async () => {
+    const local = source({ id: "s5", name: "app", uri: "example-app", syncable: true });
+    const listKnowledgeSources = vi
+      .fn()
+      .mockResolvedValueOnce([source()])
+      .mockResolvedValue([source(), local]);
+    const client = makeClient({
+      me: asAdmin(),
+      listKnowledgeSources,
+      createLocalKnowledgeSource: vi.fn(() => Promise.resolve(local)),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+
+    await user.type(await screen.findByLabelText("Checkout path"), "example-app");
+    await user.type(screen.getByLabelText("Name (optional)"), "app");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+
+    expect(client.createLocalKnowledgeSource).toHaveBeenCalledWith("example-app", "app");
+    expect(await screen.findByText(/Added app\./)).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Sync now app" }));
+    expect(client.syncKnowledgeSource).toHaveBeenCalledWith("s5");
+    expect(screen.getByLabelText("Checkout path")).toHaveValue("");
+  });
+
+  it("shows why a local checkout was refused, and hides the form from a member", async () => {
+    const refusing = makeClient({
+      me: asAdmin(),
+      createLocalKnowledgeSource: vi.fn(() =>
+        Promise.reject(
+          new ApiError(403, "POST /knowledge/sources failed with 403", {
+            detail: "path is outside the workspace's sync directory",
+          }),
+        ),
+      ),
+    });
+    const { unmount } = renderView(refusing);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Checkout path"), "../elsewhere");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "path is outside the workspace's sync directory",
+    );
+    unmount();
+
+    const member = makeClient();
+    renderView(member, <RoleProbe client={member} />);
+    await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("member"));
+    expect(screen.queryByLabelText("Checkout path")).toBeNull();
+  });
+
   it("shows a sync refusal on its row", async () => {
     const client = makeClient({
       me: asAdmin(),

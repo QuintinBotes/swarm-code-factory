@@ -10,6 +10,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Library, RefreshCw } from "lucide-react";
+import { useState } from "react";
 
 import { formatTimestamp, errorDetail } from "@/components/world/world-format";
 import { Button } from "@/components/ui/button";
@@ -75,10 +76,94 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
         ) : (
           <SourcesTable sources={sources.data} client={client} />
         )}
+        <LocalSourceForm client={client} />
       </section>
 
       <KnowledgeSearch client={client} sources={sources.data} />
     </div>
+  );
+}
+
+const FIELD =
+  "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+/**
+ * Admin only: a source for a checkout under the workspace's sync directory,
+ * with no repository connection (#592). The server checks the path; once
+ * made, the row's Sync now reads it.
+ */
+function LocalSourceForm({ client }: { client: ScfApiClient }) {
+  const isAdmin = useCurrentUser(client).data?.role === "admin";
+  const queryClient = useQueryClient();
+  const [root, setRoot] = useState("");
+  const [name, setName] = useState("");
+  const create = useMutation({
+    mutationFn: () => client.createLocalKnowledgeSource(root.trim(), name.trim() || undefined),
+    onSuccess: () => {
+      setRoot("");
+      setName("");
+      return queryClient.invalidateQueries({ queryKey: SOURCES_KEY });
+    },
+  });
+  if (!isAdmin) return null;
+
+  return (
+    <form
+      aria-labelledby="knowledge-local-source"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (root.trim()) create.mutate();
+      }}
+      className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-card px-4 py-3"
+    >
+      <div className="flex w-full flex-col gap-1">
+        <h3 id="knowledge-local-source" className="text-sm font-medium text-foreground">
+          Add a local checkout
+        </h3>
+        <p className="text-xs text-muted-foreground">
+          A directory in this workspace&apos;s knowledge sync directory on the server. No
+          repository connection or GitHub App is needed.
+        </p>
+      </div>
+      <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
+        <label htmlFor="knowledge-root" className="text-sm font-medium text-foreground">
+          Checkout path
+        </label>
+        <input
+          id="knowledge-root"
+          value={root}
+          onChange={(event) => setRoot(event.target.value)}
+          placeholder="e.g. example-app"
+          required
+          className={FIELD}
+        />
+      </div>
+      <div className="flex min-w-0 basis-40 flex-col gap-1">
+        <label htmlFor="knowledge-root-name" className="text-sm font-medium text-foreground">
+          Name (optional)
+        </label>
+        <input
+          id="knowledge-root-name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          className={FIELD}
+        />
+      </div>
+      <Button type="submit" disabled={create.isPending} aria-busy={create.isPending}>
+        {create.isPending ? "Adding…" : "Add source"}
+      </Button>
+      <div aria-live="polite" className="w-full text-xs">
+        {create.isError ? (
+          <span role="alert" className="text-danger">
+            {errorDetail(create.error)}
+          </span>
+        ) : create.isSuccess ? (
+          <span className="text-muted-foreground">
+            Added {create.data.name}. Use Sync now on its row to index it.
+          </span>
+        ) : null}
+      </div>
+    </form>
   );
 }
 
