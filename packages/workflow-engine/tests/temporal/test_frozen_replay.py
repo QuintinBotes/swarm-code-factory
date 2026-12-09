@@ -18,6 +18,7 @@ from temporalio.client import WorkflowHistory
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.worker import Replayer
 
+from scf_workflow.temporal.names import LEGACY_PREFIX, PREFIX
 from scf_workflow.temporal.payloads import WorkflowParams, WorkflowResult
 from scf_workflow.temporal.worker import feature_workflow_runner
 from scf_workflow.temporal.workflows import FeatureWorkflow, LegacyFeatureWorkflow
@@ -39,7 +40,7 @@ def _load(path: Path, workflow_id: str, *, renamed: bool = False) -> WorkflowHis
     """
     text = path.read_text()
     return WorkflowHistory.from_json(
-        workflow_id, text.replace('"forge.', '"scf.') if renamed else text
+        workflow_id, text.replace(f'"{LEGACY_PREFIX}.', f'"{PREFIX}.') if renamed else text
     )
 
 
