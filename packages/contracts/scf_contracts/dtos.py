@@ -762,6 +762,8 @@ class Policy(_Model):
 class Requirement(_Model):
     id: str
     text: str
+    #: Ids of earlier requirements this one builds on: its task waits for theirs (#646).
+    depends_on: list[str] = Field(default_factory=list)
 
 
 class OpenQuestion(_Model):
@@ -857,6 +859,24 @@ class SpecManifest(_Model):
     validation_ref: str | None = None
     execution_mode: ExecutionMode = ExecutionMode.SINGLE_AGENT
     skill_profile: str | None = None
+
+    @model_validator(mode="after")
+    def _requirements_depend_on_earlier_ones(self) -> SpecManifest:
+        """A requirement may only depend on one listed before it (#646).
+
+        That rules out dangling refs and cycles, and puts each dependency's task
+        on the board before the tasks that wait for it.
+        """
+        seen: set[str] = set()
+        for requirement in self.requirements:
+            for dep in requirement.depends_on:
+                if dep not in seen:
+                    raise ValueError(
+                        f"requirement {requirement.id!r} depends on {dep!r}, "
+                        "which is not a requirement listed before it"
+                    )
+            seen.add(requirement.id)
+        return self
 
 
 class RequirementTrace(_Model):

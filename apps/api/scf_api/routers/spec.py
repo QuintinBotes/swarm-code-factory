@@ -578,6 +578,8 @@ def _put_on_board(board: BoardService, tasks: list[TaskDTO]) -> list[TaskDTO]:
     if not isinstance(board, _TaskEnsurer):  # pragma: no cover - both shipped boards are
         raise TypeError(f"{type(board).__name__} cannot hold generated tasks")
     placed: list[TaskDTO] = []
+    # A dependency already on the board may hold another id than the one generated.
+    board_ids: dict[uuid.UUID | None, uuid.UUID | None] = {}
     for task in tasks:
         epic_id, project_id = task.epic_id, None
         if epic_id is not None:
@@ -585,11 +587,15 @@ def _put_on_board(board: BoardService, tasks: list[TaskDTO]) -> list[TaskDTO]:
                 project_id = board.get_epic(epic_id).project_id
             except EntityNotFoundError:
                 epic_id = None
+        depends_on = [board_ids.get(dep) or dep for dep in task.depends_on]
         placed.append(
             board.ensure_task(
-                task.model_copy(update={"epic_id": epic_id, "project_id": project_id})
+                task.model_copy(
+                    update={"epic_id": epic_id, "project_id": project_id, "depends_on": depends_on}
+                )
             )
         )
+        board_ids[task.id] = placed[-1].id
     return placed
 
 

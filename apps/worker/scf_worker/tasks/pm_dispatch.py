@@ -58,6 +58,7 @@ from scf_api.services.agent_dispatch import (
     AgentEnqueueFailed,
     RepoNotConnected,
     SpendCapRefused,
+    TaskBlocked,
     TaskNotFound,
     UngovernedRunRefused,
     build_tracker_objective,
@@ -506,6 +507,9 @@ def maybe_dispatch(
         except TaskNotFound:
             # The linked task was deleted while the issue was fetched.
             return skipped("no_board_task")
+        except TaskBlocked:
+            # The board task waits on tasks that are not done (#646).
+            return skipped("task_blocked")
         except UngovernedRunRefused:
             # Outside development an issue never runs without a workflow run (#277).
             return skipped("ungoverned_run_refused")

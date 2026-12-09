@@ -51,9 +51,10 @@ from scf_contracts import (
 )
 from scf_contracts.pm import ExternalTask, RoutingFacts
 from scf_db.default_branch import with_default_branch
-from scf_db.models import AgentRun, RepositoryConnection, Task
+from scf_db.models import AgentRun, RepositoryConnection, Task, TaskDependency
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
+from scf_db.models.enums import TaskStatus as DbTaskStatus
 from scf_db.models.pm import PMConnection, PMTaskLink
 from scf_integrations.github import GitHubClient
 
@@ -122,6 +123,25 @@ class UngovernedRunRefused(GovernedRunRefused):
 
     def __init__(self, why: str) -> None:
         super().__init__(f"ungoverned_run_refused: {why}")
+
+
+class TaskBlocked(GovernedRunRefused):
+    """The task depends on tasks that are not done yet (#646)."""
+
+    def __init__(self, keys: list[str]) -> None:
+        super().__init__(f"task_blocked_by: {', '.join(keys)}")
+
+
+def refuse_blocked_task(session: Session, task: Task) -> None:
+    """Raise ``TaskBlocked`` while any task ``task`` depends on is not done (#646)."""
+    blockers = session.scalars(
+        select(Task.key)
+        .join(TaskDependency, TaskDependency.depends_on_id == Task.id)
+        .where(TaskDependency.task_id == task.id, Task.status != DbTaskStatus.DONE)
+        .order_by(Task.key)
+    ).all()
+    if blockers:
+        raise TaskBlocked(list(blockers))
 
 
 class SpendCapRefused(RuntimeError):
@@ -288,6 +308,7 @@ def create_and_enqueue_run(
         task = session.get(Task, objective.task_id)
         if task is None or task.workspace_id != workspace_id:
             raise TaskNotFound(str(objective.task_id))
+        refuse_blocked_task(session, task)
         objective = _with_task_spec(objective, task)
         project_id = task.project_id
     refuse_spent_caps(
@@ -394,6 +415,7 @@ def start_governed_run(
     task = session.get(Task, objective.task_id)
     if task is None or task.workspace_id != workspace_id:
         raise TaskNotFound(str(objective.task_id))
+    refuse_blocked_task(session, task)
     unsupported = _unsupported_settings(objective, task)
     if unsupported:
         raise GovernedRunRefused(f"governed_run_unsupported: {', '.join(unsupported)}")
@@ -591,6 +613,7 @@ __all__ = [
     "RepoNotConnected",
     "ResolvedTrackerRef",
     "SpendCapRefused",
+    "TaskBlocked",
     "TaskNotFound",
     "TrackerRefNotFound",
     "UngovernedRunRefused",
@@ -598,6 +621,7 @@ __all__ = [
     "claim_task_repository",
     "create_and_enqueue_run",
     "parse_acceptance_criteria",
+    "refuse_blocked_task",
     "refuse_spent_caps",
     "refuse_ungoverned",
     "repo_connected",

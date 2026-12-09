@@ -30,12 +30,14 @@ from scf_api.routers.spec import SpecEngineRegistry, get_spec_registry
 from scf_contracts import (
     AcceptanceCriterion,
     AgentObjective,
+    Constraint,
     EpicDTO,
     Requirement,
     UserRole,
 )
 from scf_db.base import Base
 from scf_db.models import Project, Task, Workspace
+from scf_db.models.enums import TaskStatus
 from scf_spec import spec_id_for_key, task_id_for
 
 #: conftest's test workspace, and a second one.
@@ -105,9 +107,15 @@ def client(app: FastAPI) -> Iterator[TestClient]:
 
 
 def _approved_spec(
-    client: TestClient, specs: SpecEngineRegistry, workspace: uuid.UUID = WORKSPACE_A
+    client: TestClient,
+    specs: SpecEngineRegistry,
+    workspace: uuid.UUID = WORKSPACE_A,
+    **fields: object,
 ) -> tuple[str, dict]:
-    """An approved spec on the caller's epic in ``workspace``, naming one repository."""
+    """An approved spec on the caller's epic in ``workspace``, naming one repository.
+
+    ``fields`` override the manifest's own.
+    """
     epic = client.post("/board/epics", json=EpicDTO(title="Greeter").model_dump(mode="json"))
     assert epic.status_code == 201, epic.text
     engine = specs.for_workspace(workspace)
@@ -118,6 +126,8 @@ def _approved_spec(
     )
     manifest.repos = ["e2e/greeter"]
     manifest.acceptance_criteria = list(_CRITERIA)
+    for name, value in fields.items():
+        setattr(manifest, name, value)
     engine.write_manifest(manifest)
     engine.approve_spec(spec_id_for_key(manifest.id))
     return manifest.id, epic.json()
@@ -295,3 +305,78 @@ def test_tasks_generated_before_452_keep_working(
 
     assert theirs.status_code == 200, theirs.text
     assert {t["id"] for t in theirs.json()}.isdisjoint(legacy)
+
+
+# --- #646: ordered tasks, and the spec's constraints reach the run ---------- #
+
+_ORDERED = [
+    Requirement(id="R1", text="Greet by name."),
+    Requirement(id="R2", text="Refuse blanks.", depends_on=["R1"]),
+]
+_RULES = [Constraint(id="C1", text="Never open a pull request into main.")]
+
+
+def test_a_task_waits_for_the_task_it_depends_on(
+    client: TestClient,
+    specs: SpecEngineRegistry,
+    factory: sessionmaker[Session],
+    enqueued: list[AgentObjective],
+) -> None:
+    key, _ = _approved_spec(client, specs, requirements=_ORDERED, constraints=_RULES)
+    first, second = client.post(f"/spec/specs/{key}/tasks").json()
+    assert client.get(f"/board/tasks/{second['id']}").json()["depends_on"] == [first["id"]]
+
+    blocked = client.post("/agent/runs", json={"objective": "Go", "task_id": second["id"]})
+
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["detail"] == f"task_blocked_by: {first['key']}"
+    assert enqueued == []
+    with factory() as session:
+        done = session.get(Task, uuid.UUID(first["id"]))
+        assert done is not None
+        done.status = TaskStatus.DONE
+        session.commit()
+    unblocked = client.post("/agent/runs", json={"objective": "Go", "task_id": second["id"]})
+    assert unblocked.status_code == 202, unblocked.text
+
+
+def test_the_specs_constraints_reach_the_runs_prompt(
+    client: TestClient, specs: SpecEngineRegistry, enqueued: list[AgentObjective]
+) -> None:
+    """A run started from a spec's task saw none of the spec's constraints."""
+    key, _ = _approved_spec(client, specs, constraints=_RULES)
+    task = client.post(f"/spec/specs/{key}/tasks").json()[1]
+
+    run = client.post("/agent/runs", json={"objective": "Build it", "task_id": task["id"]})
+
+    assert run.status_code == 202, run.text
+    [objective] = enqueued
+    prompt = build_system_prompt(objective, context=objective.context)
+    assert "C1: Never open a pull request into main." in prompt
+
+
+def test_a_dependency_already_on_the_board_is_linked_under_its_board_id(
+    client: TestClient, specs: SpecEngineRegistry, factory: sessionmaker[Session]
+) -> None:
+    """Regeneration draws a new id for a pre-#452 task; its board copy keeps the old one."""
+    key, _ = _approved_spec(client, specs, requirements=_ORDERED)
+    specs.for_workspace(WORKSPACE_A).spec_tasks(spec_id_for_key(key))
+    _to_key_derived_ids(specs, WORKSPACE_A, key)
+    legacy = task_id_for(key, f"{key}-T1")
+    with factory() as session:
+        project = session.scalars(select(Project).where(Project.workspace_id == WORKSPACE_A))
+        session.add(
+            Task(
+                id=legacy,
+                workspace_id=WORKSPACE_A,
+                project_id=project.first().id,  # type: ignore[union-attr]
+                key=f"{key}-T1",
+                title="legacy",
+                spec_id=spec_id_for_key(key),
+            )
+        )
+        session.commit()
+
+    _, second = client.post(f"/spec/specs/{key}/tasks").json()
+
+    assert second["depends_on"] == [str(legacy)]
