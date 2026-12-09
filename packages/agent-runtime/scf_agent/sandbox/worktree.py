@@ -215,7 +215,7 @@ class WorktreeSandbox:
         if self.worktree_path is not None:
             raise SandboxError("sandbox already created")
         self.branch = branch or f"{self.branch_prefix}/{uuid.uuid4().hex[:8]}"
-        self._holder = Path(tempfile.mkdtemp(prefix="forge-wt-", dir=self.root))
+        self._holder = Path(tempfile.mkdtemp(prefix="scf-wt-", dir=self.root))
         target = self._holder / "tree"
         try:
             _git(

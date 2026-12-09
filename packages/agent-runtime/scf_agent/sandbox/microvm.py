@@ -26,15 +26,19 @@ from typing import Any
 
 from scf_agent.sandbox.base import SandboxRuntimeUnavailable
 from scf_agent.sandbox.container import (
-    SANDBOX_LABEL,
     ContainerSandboxProvider,
     ContainerSandboxSession,
+    list_sandbox_containers,
+    sandbox_run_id,
 )
 from scf_agent.sandbox.runtime import detect_registered_runtimes
 from scf_contracts import SandboxKind, SandboxSpec
 
 DEFAULT_MICROVM_RUNTIME = "kata-fc"
-DEFAULT_JAILER_ROOT = "/var/lib/forge/jailer"
+DEFAULT_JAILER_ROOT = "/var/lib/scf/jailer"
+#: The default before the rename (#595 follow-up): still swept, so chroots a run
+#: left there before an upgrade are not leaked; drop in 0.2.0.
+LEGACY_JAILER_ROOT = "/var/lib/forge/jailer"
 DEFAULT_KVM_DEVICE = "/dev/kvm"
 
 #: Kata annotation keys for per-sandbox hypervisor sizing.
@@ -160,16 +164,17 @@ class MicroVMSandboxProvider(ContainerSandboxProvider):
         # longer has a live sandbox container (crashed runs can leak them).
         with contextlib.suppress(Exception):
             live = self._live_run_ids()
-            sweep_orphaned_jailer_chroots(self._jailer_root, live_run_ids=live)
+            for root in dict.fromkeys((self._jailer_root, LEGACY_JAILER_ROOT)):
+                sweep_orphaned_jailer_chroots(root, live_run_ids=live)
         return removed
 
     def _live_run_ids(self) -> set[str]:
         client = self._ensure_client()
-        containers = client.containers.list(all=True, filters={"label": f"{SANDBOX_LABEL}=true"})
+        containers = list_sandbox_containers(client)
         ids: set[str] = set()
         for container in containers:
             labels = (getattr(container, "attrs", {}) or {}).get("Config", {}).get("Labels", {})
-            run_id = (labels or {}).get("forge.agent_run_id")
+            run_id = sandbox_run_id(labels)
             if run_id:
                 ids.add(str(run_id))
         return ids

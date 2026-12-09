@@ -71,7 +71,7 @@ def test_worker_env_reflects_values_sandbox() -> None:
     assert data["SCF_SANDBOX_GVISOR_PLATFORM"] == "kvm"
     assert data["SCF_SANDBOX_MICROVM_RUNTIME"] == "kata-fc"
     assert data["SCF_SANDBOX_REQUIRE_KVM"] == "true"
-    assert data["SCF_SANDBOX_JAILER_ROOT"] == "/var/lib/forge/jailer"
+    assert data["SCF_SANDBOX_JAILER_ROOT"] == "/var/lib/scf/jailer"
 
 
 def test_default_sandbox_kind_is_container() -> None:

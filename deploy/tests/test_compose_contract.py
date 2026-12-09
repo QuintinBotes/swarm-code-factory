@@ -225,8 +225,8 @@ def test_the_server_keeps_the_existing_cluster_settings() -> None:
     env = _service("temporal")["environment"]
     assert env["NUM_HISTORY_SHARDS"] == "4"
     assert (env["DBNAME"], env["VISIBILITY_DBNAME"]) == ("temporal", "temporal_visibility")
-    assert env["DYNAMIC_CONFIG_FILE_PATH"] == "/etc/forge/temporal/dynamicconfig.yaml"
-    assert "./temporal:/etc/forge/temporal:ro" in _service("temporal")["volumes"]
+    assert env["DYNAMIC_CONFIG_FILE_PATH"] == "/etc/scf/temporal/dynamicconfig.yaml"
+    assert "./temporal:/etc/scf/temporal:ro" in _service("temporal")["volumes"]
     assert (TEMPORAL_DIR / "dynamicconfig.yaml").is_file()
 
 

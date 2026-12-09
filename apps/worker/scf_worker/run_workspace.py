@@ -170,7 +170,8 @@ def remove_run_worktrees(
             if fields.get("branch", "").endswith(suffixes):
                 path = Path(fields["worktree"])
                 git(repo, "worktree", "remove", "--force", str(path))
-                if path.parent.name.startswith("forge-wt-"):  # WorktreeSandbox's temp holder
+                # WorktreeSandbox's temp holder; forge-wt- is its name before the rename.
+                if path.parent.name.startswith(("scf-wt-", "forge-wt-")):
                     shutil.rmtree(path.parent, ignore_errors=True)
                 removed.append(path)
         git(repo, "worktree", "prune")

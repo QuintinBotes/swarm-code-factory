@@ -53,6 +53,7 @@ services:
     image: pgvector/pgvector:pg16@sha256:ad2e18408bf447f62092a8a5259e7df10505c5a0360bd1a1853ac8b8b0763da2
     restart: unless-stopped
     environment:
+      # kept: persistent name, renaming would orphan existing data
       POSTGRES_USER: ${POSTGRES_USER:-forge}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forge}
       POSTGRES_DB: ${POSTGRES_DB:-forge}
@@ -118,6 +119,7 @@ services:
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
+      # kept: persistent name, renaming would orphan existing data
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-forge}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-forge-change-me}
     volumes:
@@ -177,6 +179,7 @@ services:
       # run without it is refused.
       WORKFLOW_ENGINE_BACKEND: ${WORKFLOW_ENGINE_BACKEND:-temporal}
       TEMPORAL_HOST: ${TEMPORAL_HOST:-temporal:7233}
+      # kept: persistent name, renaming would orphan existing data
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
       TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
       TEMPORAL_CODEC_KEY: ${TEMPORAL_CODEC_KEY:-}
@@ -381,6 +384,7 @@ services:
       SCF_SANDBOX_IMAGE_GO: ${SCF_SANDBOX_IMAGE_GO:-${FORGE_SANDBOX_IMAGE_GO:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-go:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
       SCF_SANDBOX_ALLOWED_IMAGES: ${SCF_SANDBOX_ALLOWED_IMAGES:-${FORGE_SANDBOX_ALLOWED_IMAGES:-}}
       SCF_SANDBOX_NETWORK: ${SCF_SANDBOX_NETWORK:-${FORGE_SANDBOX_NETWORK:-none}}
+      # kept: persistent name, renaming would orphan existing data
       SCF_SANDBOX_EGRESS_NETWORK: forge_sandbox_egress
       SCF_SANDBOX_EGRESS_ALLOWLIST: ${SCF_SANDBOX_EGRESS_ALLOWLIST:-${FORGE_SANDBOX_EGRESS_ALLOWLIST:-pypi.org,files.pythonhosted.org,registry.npmjs.org}}
       SCF_SANDBOX_REAP_INTERVAL_SECONDS: ${SCF_SANDBOX_REAP_INTERVAL_SECONDS:-${FORGE_SANDBOX_REAP_INTERVAL_SECONDS:-300}}
@@ -395,7 +399,7 @@ services:
       SCF_SANDBOX_MICROVM_VCPUS: ${SCF_SANDBOX_MICROVM_VCPUS:-${FORGE_SANDBOX_MICROVM_VCPUS:-}}
       SCF_SANDBOX_MICROVM_MEMORY_MB: ${SCF_SANDBOX_MICROVM_MEMORY_MB:-${FORGE_SANDBOX_MICROVM_MEMORY_MB:-}}
       SCF_SANDBOX_REQUIRE_KVM: ${SCF_SANDBOX_REQUIRE_KVM:-${FORGE_SANDBOX_REQUIRE_KVM:-true}}
-      SCF_SANDBOX_JAILER_ROOT: ${SCF_SANDBOX_JAILER_ROOT:-${FORGE_SANDBOX_JAILER_ROOT:-/var/lib/forge/jailer}}
+      SCF_SANDBOX_JAILER_ROOT: ${SCF_SANDBOX_JAILER_ROOT:-${FORGE_SANDBOX_JAILER_ROOT:-/var/lib/scf/jailer}}
     volumes:
       # Worktrees live on a named volume so sibling sandbox containers can mount
       # only their run's subpath (volume-subpath; Docker Engine >= 26.1).
@@ -704,14 +708,14 @@ services:
   temporal-schema:
     image: temporalio/admin-tools:1.32.2@sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754
     restart: "no"
-    entrypoint: ["/bin/sh", "/etc/forge/temporal/setup-schema.sh"]
+    entrypoint: ["/bin/sh", "/etc/scf/temporal/setup-schema.sh"]
     environment:
       POSTGRES_SEEDS: db
       DB_PORT: "5432"
       POSTGRES_USER: ${POSTGRES_USER:-forge}
       SQL_PASSWORD: ${POSTGRES_PASSWORD:-forge}
     volumes:
-      - ./temporal:/etc/forge/temporal:ro
+      - ./temporal:/etc/scf/temporal:ro
     depends_on:
       db:
         condition: service_healthy
@@ -742,9 +746,9 @@ services:
       # Fixed when the cluster is created: never change it on an existing stack.
       NUM_HISTORY_SHARDS: "4"
       BIND_ON_IP: 0.0.0.0
-      DYNAMIC_CONFIG_FILE_PATH: /etc/forge/temporal/dynamicconfig.yaml
+      DYNAMIC_CONFIG_FILE_PATH: /etc/scf/temporal/dynamicconfig.yaml
     volumes:
-      - ./temporal:/etc/forge/temporal:ro
+      - ./temporal:/etc/scf/temporal:ro
     depends_on:
       temporal-schema:
         condition: service_completed_successfully
@@ -774,13 +778,13 @@ services:
   temporal-namespace:
     image: temporalio/admin-tools:1.32.2@sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754
     restart: "no"
-    entrypoint: ["/bin/sh", "/etc/forge/temporal/register-namespace.sh"]
+    entrypoint: ["/bin/sh", "/etc/scf/temporal/register-namespace.sh"]
     environment:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
       TEMPORAL_RETENTION: ${TEMPORAL_RETENTION:-30d}
     volumes:
-      - ./temporal:/etc/forge/temporal:ro
+      - ./temporal:/etc/scf/temporal:ro
     depends_on:
       temporal:
         condition: service_healthy
@@ -1132,11 +1136,13 @@ volumes:
   caddy-config:
   # Worktrees, mounted by the worker and (subpath) by sandbox containers. Named
   # explicitly: the workers pass this name to the daemon, which knows no project prefix.
+  # kept: persistent name, renaming would orphan existing data
   forge_repos:
     name: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-forge_repos}}
   # Spec-engine documents. Shared by api + worker: the engine is filesystem
   # backed, so without a volume each container keeps its own copy and loses
   # every spec on redeploy.
+  # kept: persistent name, renaming would orphan existing data
   forge-specs:
   # HARD-10 observability stateful stores.
   prometheus-data:
