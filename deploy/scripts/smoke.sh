@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # HARD-07 — production-compose smoke: build artifacts must actually RUN.
 #
-#   up -d (distinct project) -> alembic upgrade head -> wait for every
-#   healthchecked service to report healthy -> hit /health on api +
-#   mcp-gateway (+ / on web) -> down -v.
+#   up -d (distinct project; the one-shot `migrate` service applies the
+#   migrations before the api starts) -> wait for every healthchecked service
+#   to report healthy -> hit /health on api + mcp-gateway (+ / on web) -> down -v.
 #
 # The production compose publishes NO app ports (only Caddy is on the edge),
 # so the /health probes exec inside the containers with the same stdlib
@@ -57,19 +57,17 @@ wait_healthy() {
   done
 }
 
-echo "== 1/5 data tier up (db redis minio) =="
+echo "== 1/4 data tier up (db redis minio) =="
 "${DC[@]}" up -d --wait db redis minio
 
-echo "== 2/5 migrations (alembic upgrade head) =="
-"${DC[@]}" run --rm --no-deps api alembic -c packages/db/alembic.ini upgrade head
-
-echo "== 3/5 full stack up =="
+# `up` fails here when the migrate one-shot exits non-zero: the api waits on it.
+echo "== 2/4 full stack up (migrate runs first) =="
 "${DC[@]}" up -d
 
-echo "== 4/5 waiting for healthy =="
+echo "== 3/4 waiting for healthy =="
 wait_healthy
 
-echo "== 5/5 /health probes =="
+echo "== 4/4 /health probes =="
 "${DC[@]}" exec -T api python -c '
 import sys
 import urllib.request

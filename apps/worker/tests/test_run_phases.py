@@ -1206,3 +1206,62 @@ def test_a_supervised_run_over_its_cap_calls_no_model_inline_or_in_its_own_unit(
     assert _handoff(factory, process_id).status is not RunStatus.SUCCEEDED
     assert "GET spend-cap" in wire.calls()
     assert [r.agent_run_id for r in _costs(factory)] == [None]  # only the seeded spend
+
+
+def _wip(mirror: Path, run_id: uuid.UUID) -> tuple[str, str]:
+    """The run branch's last commit message and its ``health.py``."""
+    branch = run_branch("scf", run_id)
+    return _git(mirror, "log", "-1", "--format=%B", branch), _git(
+        mirror, "show", f"{branch}:health.py"
+    )
+
+
+def test_an_escalated_run_keeps_what_it_never_committed(
+    factory, mirror, scripted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#648: an unfinished run's uncommitted work is committed to its branch, marked WIP."""
+    real = agent_runner_module.run_objective
+
+    def escalated(runner: Any, objective: AgentObjective) -> AgentRunResult:
+        result = real(runner, objective)
+        result.status = RunStatus.ESCALATED  # as a spent budget or a low confidence leaves it
+        return result
+
+    monkeypatch.setattr(agent_runner_module, "run_objective", escalated)
+    run_id, inputs = _seed(factory)
+    run, _ = prepare_run(AgentObjective.model_validate(inputs))
+
+    result = execute_run(run)
+
+    message, content = _wip(mirror, run_id)
+    assert message.startswith("WIP: work left uncommitted when the run ended escalated")
+    assert f"Forge-Run: {run_id}" in message
+    assert content == "ok = True"
+    head = _git(mirror, "rev-parse", run_branch("scf", run_id))
+    assert result.artifacts["wip_commit"] == result.artifacts["head_commit"] == head
+    [change] = result.repo_change_sets
+    assert change.changed_files == ["health.py"]
+
+
+def test_a_run_stopped_by_its_time_limit_keeps_what_it_never_committed(
+    factory, mirror, scripted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#648: the work is kept before the worktree goes, when the loop is interrupted too."""
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    real = agent_runner_module.run_objective
+
+    def stopped(runner: Any, objective: AgentObjective) -> AgentRunResult:
+        real(runner, objective)
+        raise SoftTimeLimitExceeded()
+
+    monkeypatch.setattr(agent_runner_module, "run_objective", stopped)
+    run_id, inputs = _seed(factory)
+    run, _ = prepare_run(AgentObjective.model_validate(inputs))
+
+    with pytest.raises(SoftTimeLimitExceeded):
+        execute_run(run)
+
+    message, content = _wip(mirror, run_id)
+    assert message.startswith("WIP: work left uncommitted when the run ended interrupted")
+    assert content == "ok = True"

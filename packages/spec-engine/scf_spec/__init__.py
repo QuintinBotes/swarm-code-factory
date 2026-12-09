@@ -65,7 +65,12 @@ from scf_spec.engine import (
     DEFAULT_PRINCIPLES,
     FileSpecEngine,
 )
-from scf_spec.errors import SpecKeyError, SpecNotFoundError, SpecReconcileWarning
+from scf_spec.errors import (
+    SpecIdMismatchError,
+    SpecKeyError,
+    SpecNotFoundError,
+    SpecReconcileWarning,
+)
 from scf_spec.gates import IMPLEMENTABLE_STATUSES, check_implementation_gate
 from scf_spec.ids import (
     DEFAULT_SPEC_PREFIX,
@@ -125,6 +130,7 @@ __all__ = [
     "ProjectionRepository",
     "ScalarFieldChange",
     "SpecEngineService",
+    "SpecIdMismatchError",
     "SpecKeyError",
     "SpecNotFoundError",
     "SpecParseError",

@@ -122,7 +122,9 @@ def test_no_key_is_minted_unless_asked_for(
 
     out = capsys.readouterr().out
     assert "forge_" not in out
-    assert "FORGE_SEED_ADMIN_KEY=1" in out  # says how to get one
+    # Points to the supported sign-in, not to minting an admin key (#656).
+    assert "scf-cli admin sign-in-link --workspace demo --email admin@forge.local" in out
+    assert "SEED_ADMIN_KEY" not in out
 
 
 @pytest.mark.parametrize("flag", ["1", "true", "TRUE", "yes", "on"])
