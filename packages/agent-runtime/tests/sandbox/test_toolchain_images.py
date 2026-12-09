@@ -84,7 +84,10 @@ async def test_the_image_runs_its_tools_as_10001_read_only_and_offline(
     toolchain: str, real_docker, run_volume, tmp_path: Path
 ) -> None:
     image = _image(toolchain)
-    (tmp_path / "run").chmod(0o777)  # the sandbox's uid builds here
+    # Not empty, as a checkout never is: Docker gives an empty volume directory the
+    # image's root-owned /workspace mode on first mount, and the sandbox uid builds here.
+    (tmp_path / "run" / "README").write_text("x\n")
+    (tmp_path / "run").chmod(0o777)
     client, created = real_docker
     spec = _spec(image, run_volume)
     session = await ContainerSandboxProvider(client=client).create(spec)
