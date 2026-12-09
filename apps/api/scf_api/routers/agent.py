@@ -11,6 +11,7 @@ from datetime import datetime
 from functools import lru_cache
 from typing import Annotated, Any
 
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
@@ -31,7 +32,7 @@ from scf_api.deps import Principal, SettingsDep, get_current_principal
 from scf_api.enqueue import celery_app
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
-from scf_api.routers.policy import _policy_path
+from scf_api.routers.policy import _refused, _repo_dir
 from scf_api.schemas.fork import ForkRunRequest, ForkRunResponse
 from scf_api.schemas.replay import (
     ReplayCallDiffOut,
@@ -79,6 +80,7 @@ from scf_policy import (
     enforce_skill_profile_allowed,
     load_policy,
 )
+from scf_policy.loader import PolicyFileRefused
 
 logger = logging.getLogger("scf_api.routers.agent")
 
@@ -349,16 +351,19 @@ def _enforce_skill_profiles(
     """Hard-enforce ``policy.skill_profiles.allowed`` before a run is admitted.
 
     The policy is loaded from ``context['repo_root']`` when supplied, resolved
-    inside the workspace's directory like the ``/policy`` routes (403 outside it);
-    a run that requests a profile the repo policy does not allow is rejected with
-    HTTP 422 (fail-closed governance). No policy file means no restriction to apply.
+    inside the workspace's directory like the ``/policy`` routes (403 outside it or
+    through a link, 422 not a directory); a run that requests a profile the repo
+    policy does not allow is rejected with HTTP 422 (fail-closed governance). No
+    policy file means no restriction to apply.
     """
     repo_root = objective.context.get("repo_root")
     if not isinstance(repo_root, str) or not repo_root:
         return
     try:
-        policy = load_policy(_policy_path(settings, principal, repo_root))
-    except (FileNotFoundError, ValueError, ValidationError):
+        policy = load_policy(_repo_dir(settings, principal, repo_root))
+    except PolicyFileRefused as exc:
+        raise _refused() from exc
+    except (FileNotFoundError, ValueError, ValidationError, yaml.YAMLError):
         return
     names = _requested_skill_profiles(objective)
     requested: list[str | None] = list(names) if names else [None]

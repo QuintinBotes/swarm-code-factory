@@ -2,8 +2,10 @@
 
 Exercises the real handlers wired to a :class:`~scf_policy.RepoPolicyEvaluator`:
 loading ``.forge/policy.yaml`` from a repo root and evaluating a tool call against
-an inline or loaded policy. Errors map: missing policy -> 404; no policy/repo
--> 422; a repo root outside the workspace's directory -> 403.
+an inline or loaded policy. Errors map: missing policy -> 404; no policy/repo, a
+repo root that is not a directory or an invalid policy -> 422; a repo root outside
+the workspace's directory or a linked policy file -> 403. Error details carry no
+file content and no server path.
 """
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ def _write_policy(root: Path) -> None:
 
 def test_load_policy_from_repo_root(client: TestClient, repo: Path) -> None:
     _write_policy(repo)
-    for repo_root in (str(repo), "repo", "repo/.forge/policy.yaml"):
+    for repo_root in (str(repo), "repo"):
         resp = client.get("/policy", params={"repo_root": repo_root})
         assert resp.status_code == 200, (repo_root, resp.text)
         body = resp.json()
@@ -62,9 +64,55 @@ def test_load_policy_from_repo_root(client: TestClient, repo: Path) -> None:
         assert body["write_rules"]["allow"] == ["app/**"]
 
 
+def test_a_file_named_as_repo_root_is_refused(client: TestClient, repo: Path) -> None:
+    _write_policy(repo)
+    (repo / "notes.yaml").write_text("repo_id: notes\nname: Notes\n", encoding="utf-8")
+    for repo_root in ("repo/.forge/policy.yaml", "repo/notes.yaml"):
+        resp = client.get("/policy", params={"repo_root": repo_root})
+        assert resp.status_code == 422, (repo_root, resp.text)
+        assert resp.json() == {"detail": "repo_root must name a repository directory"}
+
+
 def test_load_policy_missing_is_404(client: TestClient, repo: Path) -> None:
     resp = client.get("/policy", params={"repo_root": str(repo)})
     assert resp.status_code == 404
+    assert resp.json() == {"detail": "the repository has no policy file"}
+    assert str(repo.parent) not in resp.text
+
+
+def test_a_linked_policy_file_is_refused(client: TestClient, repo: Path) -> None:
+    _write_policy(repo / "elsewhere")
+    (repo / ".forge").mkdir()
+    (repo / ".forge" / "policy.yaml").symlink_to(repo / "elsewhere" / ".forge" / "policy.yaml")
+    resp = client.get("/policy", params={"repo_root": "repo"})
+    assert resp.status_code == 403, resp.text
+    assert resp.json() == {"detail": "policy file is not a regular file in the repository"}
+
+
+def test_an_invalid_policy_names_fields_but_not_content(client: TestClient, repo: Path) -> None:
+    (repo / ".forge").mkdir()
+    (repo / ".forge" / "policy.yaml").write_text(
+        "database:\n  password: fake-pass-0000\n", encoding="utf-8"
+    )
+    action = {"tool": "write_file", "action": "write_file", "path": "app/x"}
+    for resp in (
+        client.get("/policy", params={"repo_root": "repo"}),
+        client.post("/policy/evaluate", json={"action": action, "repo_root": "repo"}),
+    ):
+        assert resp.status_code == 422, resp.text
+        assert "fake-pass-0000" not in resp.text
+        assert "password" not in resp.text
+        assert "input" not in resp.text
+        assert str(repo) not in resp.text
+        assert all(set(e) == {"loc", "type"} for e in resp.json()["detail"])
+
+
+def test_a_policy_that_is_not_yaml_is_422_without_content(client: TestClient, repo: Path) -> None:
+    (repo / ".forge").mkdir()
+    (repo / ".forge" / "policy.yaml").write_text("key: [fake-pass-0000\n", encoding="utf-8")
+    resp = client.get("/policy", params={"repo_root": "repo"})
+    assert resp.status_code == 422, resp.text
+    assert resp.json() == {"detail": "policy file is not a valid YAML mapping"}
 
 
 def test_a_repo_root_is_refused_when_no_directory_is_configured(
@@ -112,6 +160,21 @@ def test_a_suite_linked_out_of_the_workspace_directory_is_refused(
     (repo / ".forge" / "policy.tests.yaml").symlink_to(tmp_path / "suite.yaml")
     resp = client.post("/policy/test", json={"repo_root": "repo"})
     assert resp.status_code == 403, resp.text
+
+
+def test_suite_errors_carry_no_path_or_content(client: TestClient, repo: Path) -> None:
+    _write_policy(repo)
+    resp = client.post("/policy/test", json={"repo_root": "repo"})
+    assert resp.status_code == 404, resp.text
+    assert resp.json() == {"detail": "the repository has no policy test suite"}
+    (repo / ".forge" / "policy.tests.yaml").write_text(
+        "cases:\n  password: fake-pass-0000\n", encoding="utf-8"
+    )
+    resp = client.post("/policy/test", json={"repo_root": "repo"})
+    assert resp.status_code == 422, resp.text
+    assert "fake-pass-0000" not in resp.text
+    assert "password" not in resp.text
+    assert str(repo) not in resp.text
 
 
 def test_evaluate_with_inline_policy_allows_app_write(client: TestClient) -> None:

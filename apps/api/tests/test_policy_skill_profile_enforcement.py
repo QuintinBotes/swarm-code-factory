@@ -114,3 +114,10 @@ def test_a_repo_root_outside_the_workspace_directory_is_refused(
     ):
         resp = client.post("/agent/runs", json=_objective(repo_root, "security-review"))
         assert resp.status_code == 403, (repo_root, resp.text)
+
+
+def test_a_policy_file_named_as_repo_root_is_refused(client: TestClient, repo: Path) -> None:
+    _write_policy(repo)
+    resp = client.post("/agent/runs", json=_objective("repo/.forge/policy.yaml", "security-review"))
+    assert resp.status_code == 422, resp.text
+    assert resp.json() == {"detail": "repo_root must name a repository directory"}
