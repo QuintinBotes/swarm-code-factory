@@ -1,6 +1,6 @@
 # 0005. Machines propose; people decide
 
-**Status:** Accepted
+**Status:** Accepted. Superseded in part by ADR-0021 (autonomy is earned per repository and risk tier).
 **Date:** 2026-11-07
 
 ## Context
