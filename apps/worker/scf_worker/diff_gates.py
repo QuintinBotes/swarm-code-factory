@@ -87,7 +87,16 @@ _GIT_TIMEOUT = 60.0
 def _git(repo: Path, *args: str) -> str:
     """Git's output, with bytes that are not UTF-8 replaced: a binary file is content."""
     done = subprocess.run(
-        ["git", "-C", str(repo), "-c", "core.quotepath=false", *args],
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+            str(repo),
+            "-c",
+            "core.quotepath=false",
+            *args,
+        ],
         check=True,
         capture_output=True,
         timeout=_GIT_TIMEOUT,

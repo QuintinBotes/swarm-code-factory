@@ -223,7 +223,11 @@ def _git(
     repo_root: Path, *args: str, git_dir: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
     """``git`` in ``repo_root``; ``git_dir`` names its repository when it is a run checkout."""
-    argv = checkout_git(repo_root, git_dir) if git_dir else ["git", "-C", str(repo_root)]
+    argv = (
+        checkout_git(repo_root, git_dir)
+        if git_dir
+        else ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo_root)]
+    )
     try:
         return subprocess.run(
             [*argv, *args],

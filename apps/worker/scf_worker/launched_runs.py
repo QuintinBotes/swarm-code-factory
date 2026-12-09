@@ -8,6 +8,7 @@ task ``agent.close_out_run``) delivers, records the outcome and writes back from
 handoff, then removes the unit. The reconciler (``agent.reconcile_launched_runs``, on
 beat) closes out exited units, fails a run whose unit is lost with ``executor_lost``,
 and stops a unit past the wall-clock limit plus a grace period, escalating its run.
+Each pass then reaps units no open run records (:func:`reap_orphan_units`, FR-020).
 
 Close-out happens once (FR-018): it is claimed under the run's row lock and is done
 once the outcome is recorded. A claim is a lease, not a final mark: one whose worker
@@ -53,9 +54,16 @@ from scf_worker.agent_runner import (
 from scf_worker.beat import RUN_RECONCILE_TASK, STALE_INLINE_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import RepositoryUnavailable
-from scf_worker.run_executor import RunExecutor, build_executor, run_deadline_seconds
+from scf_worker.run_executor import (
+    INLINE,
+    RunExecutor,
+    build_executor,
+    configured_executor,
+    run_deadline_seconds,
+)
 from scf_worker.run_main import RUN_PROCESS_ALLOWED_ENV, RUN_TOKEN_ENV, existing_mirror
 from scf_worker.run_record import EXECUTOR_KEY, HANDOFF_KEY
+from scf_worker.run_workspace import REVISION_BRANCH_KEY, run_branch
 from scf_worker.tasks.audit import AUDIT_RECORD_TASK
 
 __all__ = [
@@ -68,6 +76,7 @@ __all__ = [
     "close_out_launched_run",
     "close_out_task",
     "launch_run",
+    "reap_orphan_units",
     "reconcile_launched_runs",
     "reconcile_task",
     "sweep_stale_inline_runs",
@@ -257,6 +266,14 @@ def _claim_close_out(
     return record, objective, result, reason
 
 
+def _runs_branch(run: PreparedRun, branch: str) -> bool:
+    """Whether ``branch`` is one this run may have worked on: its own, or its revision's."""
+    revision = run.objective.context.get(REVISION_BRANCH_KEY)
+    if isinstance(revision, dict) and revision.get("branch") == branch:
+        return True
+    return branch.endswith(run_branch("", run.run_id))
+
+
 def _finish(run: PreparedRun, result: AgentRunResult, record: dict[str, Any]) -> str | None:
     """The claimed close-out: delivery, terminal events, outcome and write-back; then the unit.
 
@@ -267,6 +284,16 @@ def _finish(run: PreparedRun, result: AgentRunResult, record: dict[str, Any]) ->
             revoke_run_token(session, run_id=run.run_id, workspace_id=run.workspace_id)
     except Exception:  # recording the outcome removes the token too
         logger.exception("could not revoke the run process's access for run %s", run.run_id)
+    branch = result.artifacts.get("branch")
+    if record.get("unit") and branch and _runs_branch(run, str(branch)):
+        try:  # a unit that worked on its own clone: its branch comes back before delivery
+            collect = getattr(build_executor(record["name"]), "collect", None)
+            if collect is not None:
+                repo_path = run.objective.context.get("repo_path")
+                head = result.artifacts.get("head_commit")
+                collect(run.run_id, repo_path, str(branch), str(head) if head else None)
+        except Exception:  # delivery then finds no branch and fails the run
+            logger.exception("could not fetch the branch of run %s", run.run_id)
     try:
         close_out_run(run, result, reuse_existing=True)
     except Exception:  # recorded as failed before raising, unless that write failed too
@@ -341,6 +368,36 @@ def _reconcile(
     return closed["reason"] if closed["closed_out"] else None
 
 
+def reap_orphan_units(executor: RunExecutor, *, now: datetime | None = None) -> int:
+    """Remove units no open run records as its own; how many (FR-020).
+
+    A unit is kept while its run is open and either names it or is still launching
+    (its claim is held): a launch whose record was never stored leaves an orphan.
+    """
+    now = now or datetime.now(UTC)
+    units = executor.list_units()
+    if not units:
+        return 0
+    with create_session_factory()() as session:
+        rows = session.execute(
+            select(AgentRun.id, AgentRun.output).where(
+                AgentRun.id.in_(set(units.values())), AgentRun.completed_at.is_(None)
+            )
+        )
+        records = {run_id: (output or {}).get(EXECUTOR_KEY) for run_id, output in rows}
+    reaped = 0
+    for unit, run_id in units.items():
+        record = records.get(run_id)
+        if record and (record.get("unit") == unit or _claim_held(record, now)):
+            continue
+        try:
+            executor.remove(unit)
+            reaped += 1
+        except Exception:
+            logger.exception("could not reap orphaned unit %s of run %s", unit, run_id)
+    return reaped
+
+
 def sweep_stale_inline_runs(*, now: datetime | None = None) -> int:
     """Fail inline runs still pending or running past the staleness timeout; how many.
 
@@ -406,8 +463,16 @@ def close_out_task(run_id: str, workspace_id: str) -> dict[str, Any]:
 
 @celery_app.task(name=RUN_RECONCILE_TASK)
 def reconcile_task() -> dict[str, int]:
-    """Beat entrypoint: one reconciliation pass over launched runs."""
-    return reconcile_launched_runs()
+    """Beat entrypoint: one reconciliation pass over launched runs, then the reaping."""
+    closed = reconcile_launched_runs()
+    name = configured_executor()
+    if name != INLINE:
+        try:
+            if reaped := reap_orphan_units(build_executor(name)):
+                closed["orphaned_unit_reaped"] = reaped
+        except Exception:  # an unreachable runtime reaps nothing; the next pass retries
+            logger.exception("could not list the %s executor's units", name)
+    return closed
 
 
 @celery_app.task(name=STALE_INLINE_SWEEP_TASK)

@@ -57,7 +57,10 @@ def _mirror_for(
 
 def _git(mirror: Path, *args: str) -> bytes:
     return subprocess.run(
-        ["git", "-C", str(mirror), *args], check=True, capture_output=True, timeout=10
+        ["git", "-c", "core.hooksPath=/dev/null", "-C", str(mirror), *args],
+        check=True,
+        capture_output=True,
+        timeout=10,
     ).stdout
 
 

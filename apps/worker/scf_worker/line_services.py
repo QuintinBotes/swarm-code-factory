@@ -259,7 +259,17 @@ def line_services(
             holder = Path(tempfile.mkdtemp(prefix="forge-wt-"))
             tree = str(holder / "tree")
             exists = not subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
-                ["git", "-C", str(run.mirror), "rev-parse", "-q", "--verify", run.branch],
+                [
+                    "git",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-C",
+                    str(run.mirror),
+                    "rev-parse",
+                    "-q",
+                    "--verify",
+                    run.branch,
+                ],
                 capture_output=True,
             ).returncode
             args = [tree, run.branch] if exists else ["-b", run.branch, tree, run.base]

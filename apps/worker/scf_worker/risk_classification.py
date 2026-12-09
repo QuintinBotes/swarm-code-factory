@@ -53,6 +53,8 @@ def signals_from_diff(repo: Path, base: str, head: str) -> ChangeSignals:
         output = subprocess.run(
             [
                 "git",
+                "-c",
+                "core.hooksPath=/dev/null",
                 "-C",
                 str(repo),
                 "diff",

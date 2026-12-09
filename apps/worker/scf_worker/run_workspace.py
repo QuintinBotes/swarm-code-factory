@@ -186,7 +186,11 @@ _GIT_TIMEOUT = 60.0
 
 def _git_out(repo: Path, *args: str, timeout: float = _GIT_TIMEOUT) -> str:
     return subprocess.run(
-        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, timeout=timeout
+        ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
     ).stdout
 
 

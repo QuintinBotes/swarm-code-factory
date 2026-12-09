@@ -594,3 +594,60 @@ def test_docker_proxy_verbs_unchanged_by_f34() -> None:
     assert {verb for verb in expected if env.get(verb) == "1"} == expected
     for denied in ("NETWORKS", "VOLUMES", "SWARM", "SERVICES", "SECRETS", "BUILD"):
         assert env[denied] == "0"
+
+
+# --------------------------------------------------------------------------- #
+# #240: one container per agent run                                           #
+# --------------------------------------------------------------------------- #
+
+
+def _on_network(network: str) -> set[str]:
+    services = _compose()["services"]
+    return {name for name, svc in services.items() if network in svc.get("networks", [])}
+
+
+def test_the_worker_runs_each_run_in_its_own_container_unless_inline_is_set() -> None:
+    """#240 AC6: docker is the default; inline only when FORGE_RUN_EXECUTOR says so."""
+    worker = _service("worker")
+    env = worker["environment"]
+    assert env["FORGE_RUN_EXECUTOR"] == "${FORGE_RUN_EXECUTOR:-docker}"
+    # The run image is the worker image: it holds the one-run entry point.
+    assert env["FORGE_RUN_IMAGE"] == f"${{FORGE_RUN_IMAGE:-{worker['image']}}}"
+    assert env["FORGE_RUN_API_URL"] == "http://api:8000"
+    assert env["FORGE_RUN_NETWORK"] == "${FORGE_RUN_NETWORK:-scf_run_units}"
+    assert env["FORGE_RUN_UNIT_DOCKER_HOST"] == "tcp://run-docker-proxy:2375"
+    for name, default in (
+        ("FORGE_RUN_TIME_LIMIT", "3600"),
+        ("FORGE_RUN_CPUS", "2.0"),
+        ("FORGE_RUN_MEMORY_MB", "2048"),
+        ("FORGE_RUN_PIDS_LIMIT", "512"),
+        ("FORGE_RUN_TMPFS_MB", "512"),
+    ):
+        assert env[name] == f"${{{name}:-{default}}}", name
+    assert "run-docker-proxy" in worker["depends_on"]
+
+
+def test_run_containers_reach_only_the_api_and_their_own_daemon_endpoint() -> None:
+    """#240 AC3: one named network, shared with the API and the unit proxy alone."""
+    network = _compose()["networks"]["run_units"]
+    assert network["name"] == "${FORGE_RUN_NETWORK:-scf_run_units}"
+    assert not network.get("internal"), "a run reaches its model provider"
+    # Not the worker, docker-proxy, the database or the broker.
+    assert _on_network("run_units") == {"api", "run-docker-proxy"}
+
+
+def test_run_containers_get_a_daemon_endpoint_that_serves_only_sandboxes() -> None:
+    """#240: docker-proxy allows exec into the worker; units get the filter instead."""
+    proxy = _service("run-docker-proxy")
+    assert proxy["image"] == _service("worker")["image"]  # no new image
+    assert proxy["command"] == ["python", "-m", "scf_worker.run_unit_proxy"]
+    assert proxy["environment"]["FORGE_SANDBOX_DOCKER_HOST"] == "tcp://docker-proxy:2375"
+    assert set(proxy["networks"]) == {"sandbox_ctl", "run_units"}
+    assert proxy["user"] == "1000:1000" and proxy["read_only"] is True
+    assert proxy["cap_drop"] == ["ALL"]
+    assert proxy["security_opt"] == ["no-new-privileges:true"]
+    assert "ports" not in proxy and "volumes" not in proxy
+    assert "healthcheck" in proxy and "limits" in proxy["deploy"]["resources"]
+    worker = _service("worker")["environment"]
+    for name in ("FORGE_SANDBOX_WORKTREE_VOLUME", "FORGE_SANDBOX_IMAGE_PYTHON"):
+        assert proxy["environment"][name] == worker[name], name

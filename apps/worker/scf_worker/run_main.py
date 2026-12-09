@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import subprocess
 import sys
 import threading
 import uuid
@@ -46,6 +47,7 @@ from scf_worker.run_record import RecordUsageSink, RunRecord
 
 __all__ = [
     "RUN_API_URL_ENV",
+    "RUN_BUNDLE_ENV",
     "RUN_PROCESS_ALLOWED_ENV",
     "RUN_PROCESS_DENIED_ENV",
     "RUN_TIME_LIMIT_ENV",
@@ -54,6 +56,7 @@ __all__ = [
     "execute",
     "existing_mirror",
     "main",
+    "write_branch_bundle",
 ]
 
 #: The run's wall-clock limit in seconds. A run process has no Celery time limit.
@@ -62,6 +65,8 @@ DEFAULT_RUN_TIME_LIMIT = 3600.0
 #: The run's own token (issued per unit at launch) and the API address it is used against.
 RUN_TOKEN_ENV = "FORGE_RUN_TOKEN"
 RUN_API_URL_ENV = "FORGE_RUN_API_URL"
+#: Where a run unit leaves its branch's new commits for the worker (``git bundle``).
+RUN_BUNDLE_ENV = "FORGE_RUN_BUNDLE"
 
 #: What a run process may receive: model access, its run record, the loop's own
 #: settings, the sandbox backend and the mirrors the worker prepared (FR-011).
@@ -74,6 +79,7 @@ RUN_PROCESS_ALLOWED_ENV = frozenset(
         RUN_TIME_LIMIT_ENV,
         RUN_TOKEN_ENV,
         RUN_API_URL_ENV,
+        RUN_BUNDLE_ENV,
         "FORGE_REPO_MIRRORS_DIR",
         "FORGE_AGENT_RUN_TOKEN_BUDGET",
         "FORGE_ALLOW_SCRIPTED_AGENT",
@@ -120,6 +126,7 @@ RUN_PROCESS_ALLOWED_ENV = frozenset(
         "FORGE_SANDBOX_RUN_GID",
         "FORGE_SANDBOX_RUN_UID",
         "FORGE_SANDBOX_TMPFS_MB",
+        "FORGE_SANDBOX_WORKTREE_ROOT",
         "FORGE_SANDBOX_WORKTREE_VOLUME",
         "MULTI_AGENT_CONFIDENCE_THRESHOLD",
         "MULTI_AGENT_ENABLED",
@@ -230,6 +237,35 @@ def existing_mirror(objective: AgentObjective) -> AgentObjective:
     return objective.model_copy(update={"context": {**context, "repo_path": str(path)}})
 
 
+def write_branch_bundle(objective: AgentObjective, result: AgentRunResult, path: str) -> None:
+    """Bundle the commits the run added to its branch at ``path``, for the worker.
+
+    The worker reads the run's branch from this one file, never from the run's
+    repository. Nothing is written when the run added no commit.
+    """
+    branch, base, head = (result.artifacts.get(k) for k in ("branch", "base_commit", "head_commit"))
+    repo = objective.context.get("repo_path")
+    if not (repo and branch and base and head) or base == head:
+        return
+    subprocess.run(  # nosec B603 B607  # fixed argv, no shell
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            f"--git-dir={repo}",
+            "bundle",
+            "create",
+            "--quiet",
+            path,
+            f"refs/heads/{branch}",
+            f"^{base}",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=300,
+    )
+
+
 def execute(
     record: RunRecord, run_id: uuid.UUID, workspace_id: uuid.UUID, *, time_limit: float
 ) -> AgentRunResult:
@@ -266,9 +302,15 @@ def execute(
                 )
             run = PreparedRun(existing_mirror(objective), run_id, workspace_id, True, record)
             # Recordings are stored through the database, which this process never reaches.
-            return execute_run(
+            result = execute_run(
                 run, persist_recording=False, spend_cap=spend_cap, cost_scope=cost_scope
             )
+        if bundle := os.environ.get(RUN_BUNDLE_ENV):
+            try:
+                write_branch_bundle(run.objective, result, bundle)
+            except subprocess.SubprocessError as exc:  # the worker then has no new commits
+                result.artifacts["bundle_error"] = str(exc)
+        return result
     except RunTimeLimitExceeded:  # the same marker as the Celery path's soft time limit
         return failure_result(run_id, task_id, SoftTimeLimitExceeded())
     except RepositoryUnavailable as exc:
