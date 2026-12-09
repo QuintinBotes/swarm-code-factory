@@ -127,6 +127,7 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Dispatch due scheduled (cron) automation rules | every minute | none |
 | Reap orphaned sandbox containers | 300s | `FORGE_SANDBOX_REAP_INTERVAL_SECONDS` |
 | Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
+| Fail knowledge sync runs that reported no progress for `FORGE_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
 | Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `FORGE_SLACK_DIGEST_INTERVAL_SECONDS` |
 | Purge expired role grants | 300s | `FORGE_AUTHZ_PURGE_INTERVAL_SECONDS` |
 | Re-enqueue tracker deliveries left unprocessed (older than `FORGE_PM_REPROCESS_AFTER_SECONDS`, default 300; at most `FORGE_PM_REPROCESS_BATCH`, default 100) | 300s | `FORGE_PM_REPROCESS_INTERVAL_SECONDS` |

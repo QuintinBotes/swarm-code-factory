@@ -12,19 +12,29 @@ without Celery or a live database:
   connection, never a credential of its own.
 * :func:`sync_source_task` — the thin Celery task that builds the default service
   from configuration and delegates to the pure helpers.
+* :func:`sweep_abandoned_sync_runs` — on beat, fails the sync runs a dead worker
+  left open (#560).
 """
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
 import uuid
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, cast
+
+from pydantic import ValidationError
+from sqlalchemy import CursorResult, select, update
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import IndexResult
 from scf_contracts.enums import SyncMode
 from scf_db.models import KnowledgeSource, KnowledgeSyncRun
 from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
+from scf_db.session import create_session_factory
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient, RetryPolicy
 from scf_knowledge import KnowledgeService, full_sync, sync_source
 from scf_knowledge.sync import (
@@ -35,6 +45,7 @@ from scf_knowledge.sync import (
     sync_tracker,
     tracker_repo,
 )
+from scf_worker.beat import SYNC_RUN_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
 from scf_worker.reliability import ScfTask
@@ -43,9 +54,12 @@ if TYPE_CHECKING:
     from scf_api.services.pm_service import PMConnectionService
 
 __all__ = [
+    "ABANDONED",
+    "SYNC_RUN_STALE_ENV",
     "TRACKER_NOT_CONNECTED",
     "TrackerNotConnectedError",
     "github_tracker_client",
+    "sweep_abandoned_sync_runs",
     "sync_files",
     "sync_repo",
     "sync_source_task",
@@ -54,6 +68,13 @@ __all__ = [
 
 #: Error code of a tracker sync whose workspace has no GitHub Issues connection.
 TRACKER_NOT_CONNECTED = "tracker_not_connected"
+
+#: The error of a sync run the sweep ended: it reported no progress within the timeout.
+ABANDONED = "abandoned: no progress reported before the staleness timeout"
+#: Seconds a pending or running sync run may go without progress (#560).
+SYNC_RUN_STALE_ENV = "FORGE_KNOWLEDGE_SYNC_STALE_SECONDS"
+#: An absolute path in git's stderr; a ref such as ``origin/main`` is left alone.
+_ABSOLUTE_PATH = re.compile(r"(?<![\w.~-])/[^\s'\"]+")
 
 #: Builds the paginated GitHub reader for one tracker source.
 TrackerClientFactory = Callable[[KnowledgeSource], PageClient]
@@ -180,6 +201,51 @@ def _update_run(store: KnowledgeService, run_id: str | None, **fields: Any) -> N
             session.commit()
 
 
+def _start_run(store: KnowledgeService, run_id: str | None) -> uuid.UUID | None:
+    """Mark the run running, or fail it while another run of its source runs; that run's id."""
+    if run_id is None:
+        return None
+    now = datetime.now(UTC)
+    with store.session_factory() as session:
+        run = session.get(KnowledgeSyncRun, uuid.UUID(run_id))
+        if run is None:
+            return None
+        # The source row lock serialises two workers starting runs of one source.
+        session.execute(
+            select(KnowledgeSource.id)
+            .where(KnowledgeSource.id == run.knowledge_source_id)
+            .with_for_update()
+        )
+        other = session.scalars(
+            select(KnowledgeSyncRun.id).where(
+                KnowledgeSyncRun.knowledge_source_id == run.knowledge_source_id,
+                KnowledgeSyncRun.status == RunStatus.RUNNING,
+                KnowledgeSyncRun.id != run.id,
+            )
+        ).first()
+        if other is None:
+            run.status, run.started_at = RunStatus.RUNNING, now
+        else:
+            run.status, run.finished_at = RunStatus.FAILED, now
+            run.error = f"sync run {other} of this source is already running"
+        session.commit()
+    return other
+
+
+def _failure(exc: Exception) -> str:
+    """A failed run's error: its cause, without server paths or file contents (#569)."""
+    if isinstance(exc, subprocess.CalledProcessError):
+        lines = [line.strip() for line in str(exc.stderr or "").splitlines() if line.strip()]
+        if not lines:
+            return f"git exited with status {exc.returncode}"
+        return "git failed: " + _ABSOLUTE_PATH.sub("<path>", lines[0])[:300]
+    # A ValueError is the caller's input (a bad ref) or a fixed policy message; a
+    # ValidationError quotes the values it refused, and others may name server paths.
+    if isinstance(exc, ValueError) and not isinstance(exc, ValidationError):
+        return str(exc)
+    return type(exc).__name__
+
+
 def _counts(result: IndexResult) -> dict[str, int]:
     return {
         "chunks_indexed": result.indexed,
@@ -220,16 +286,17 @@ def sync_source_task(
     if self.is_duplicate(idempotency_key):
         return {"deduplicated": True, "idempotency_key": idempotency_key}
     service = build_knowledge_service()
-    _update_run(service, sync_run_id, status=RunStatus.RUNNING, started_at=datetime.now(UTC))
+    if (running := _start_run(service, sync_run_id)) is not None:
+        return {"refused": True, "running_sync_run_id": str(running)}
     try:
         result = _sync(
             service, source_id, files, root, SyncMode(mode), base_ref, head_ref, prune, sync_run_id
         )
     except Exception as exc:
-        # A ValueError is the caller's input (a bad ref); others may name server paths.
-        error = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
         now = datetime.now(UTC)
-        _update_run(service, sync_run_id, status=RunStatus.FAILED, error=error, finished_at=now)
+        _update_run(
+            service, sync_run_id, status=RunStatus.FAILED, error=_failure(exc), finished_at=now
+        )
         raise
     _update_run(
         service,
@@ -278,3 +345,31 @@ def _sync(
     if not result.errors:  # a sync that raised or reported errors is not fresh
         _record_sync(service, source_id)
     return result
+
+
+def sweep_abandoned_sync_runs(
+    session_factory: sessionmaker[Session] | None = None, *, now: datetime | None = None
+) -> int:
+    """Fail pending or running sync runs with no progress past the timeout; how many.
+
+    Every progress report moves a run's ``updated_at``, so its age is the signal.
+    """
+    now = now or datetime.now(UTC)
+    stale_before = now - timedelta(seconds=float(os.environ.get(SYNC_RUN_STALE_ENV, "3600")))
+    with (session_factory or create_session_factory())() as session:
+        result = session.execute(
+            update(KnowledgeSyncRun)
+            .where(
+                KnowledgeSyncRun.status.in_((RunStatus.PENDING, RunStatus.RUNNING)),
+                KnowledgeSyncRun.updated_at < stale_before,
+            )
+            .values(status=RunStatus.FAILED, error=ABANDONED, finished_at=now)
+        )
+        session.commit()
+    return int(cast("CursorResult[Any]", result).rowcount or 0)
+
+
+@celery_app.task(name=SYNC_RUN_SWEEP_TASK)
+def sweep_abandoned_sync_runs_task() -> int:
+    """Beat entrypoint: one sweep over abandoned sync runs."""
+    return sweep_abandoned_sync_runs()

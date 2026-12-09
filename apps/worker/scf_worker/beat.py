@@ -54,6 +54,8 @@ PM_POLL_TASK = "forge.pm.poll_connections"
 STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 # #195: resume every automatic integration queue with an active entry (default 5m).
 INTEGRATION_SWEEP_TASK = "forge.integration.sweep_queues"
+# #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
+SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
 
 
 def reap_interval_seconds() -> float:
@@ -223,6 +225,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": INTEGRATION_SWEEP_TASK,
             "schedule": 300.0,
         },
+        "knowledge-sweep-abandoned-sync-runs": {
+            "task": SYNC_RUN_SWEEP_TASK,
+            "schedule": 300.0,
+        },
     }
     existing = dict(getattr(app.conf, "beat_schedule", {}) or {})  # type: ignore[attr-defined]
     existing.update(schedule)
@@ -254,6 +260,7 @@ __all__ = [
     "SSO_METADATA_REFRESH_TASK",
     "SSO_REPLAY_CLEANUP_TASK",
     "STALE_INLINE_SWEEP_TASK",
+    "SYNC_RUN_SWEEP_TASK",
     "approval_expire_seconds",
     "audit_verify_seconds",
     "auth_purge_keys_seconds",
