@@ -28,6 +28,7 @@ from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.auth.rbac import Permission
 from scf_api.db import get_db
 from scf_api.deps import Principal, SettingsDep, get_current_principal
+from scf_api.enqueue import celery_app
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.policy import _policy_path
@@ -254,14 +255,7 @@ def get_agent_store(session: SessionDep) -> AgentRunStore:
     return AgentRunStore(session)
 
 
-@lru_cache(maxsize=1)
-def _celery_app() -> Any:
-    from celery import Celery
-
-    from scf_api.settings import redis_url_from_env
-
-    url = redis_url_from_env()
-    return Celery("forge-api-enqueue", broker=url, backend=url)
+_celery_app = celery_app  # the seam tests monkeypatch
 
 
 def enqueue_agent_run(objective: AgentObjective) -> None:

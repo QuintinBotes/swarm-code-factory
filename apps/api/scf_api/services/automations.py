@@ -15,12 +15,12 @@ from __future__ import annotations
 import builtins
 import uuid
 from datetime import datetime
-from functools import lru_cache
 
 from pydantic import TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.enqueue import celery_app
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.schemas.automations import (
     AutomationExecutionRead,
@@ -68,14 +68,7 @@ _WORKFLOW_TRIGGERS = frozenset({"workflow_state_changed"})
 _EVALUATE_TRIGGER_TASK = "forge.automations.evaluate_trigger"
 
 
-@lru_cache(maxsize=1)
-def _celery_app() -> object:
-    from celery import Celery
-
-    from scf_api.settings import redis_url_from_env
-
-    url = redis_url_from_env()
-    return Celery("forge-api-enqueue", broker=url, backend=url)
+_celery_app = celery_app  # the seam tests monkeypatch
 
 
 class ApiAutomationDispatcher:
@@ -89,9 +82,7 @@ class ApiAutomationDispatcher:
     """
 
     def dispatch(self, envelope: AutomationTriggerEnvelope) -> None:
-        _celery_app().send_task(  # type: ignore[attr-defined]
-            _EVALUATE_TRIGGER_TASK, args=[envelope.model_dump(mode="json")]
-        )
+        _celery_app().send_task(_EVALUATE_TRIGGER_TASK, args=[envelope.model_dump(mode="json")])
 
 
 class RuleNotFound(LookupError):
