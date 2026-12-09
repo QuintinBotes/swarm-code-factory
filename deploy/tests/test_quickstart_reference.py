@@ -182,6 +182,13 @@ def test_quickstart_pastes_no_admin_key() -> None:
     assert "sign-in-link" in page
 
 
+def test_quickstart_has_no_manual_migration_step() -> None:
+    """#657: the compose file's `migrate` one-shot applies the migrations on `up`."""
+    page = QUICKSTART.read_text(encoding="utf-8")
+    assert "alembic" not in page
+    assert "`migrate`" in page
+
+
 def test_checker_reports_each_kind_of_missing_name() -> None:
     page = """
 Set `FORGE_NO_SUCH_VARIABLE` and read [the guide](no-such-page.md).
