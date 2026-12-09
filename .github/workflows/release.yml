@@ -226,7 +226,7 @@ jobs:
       - name: Build, push and sign (amd64 + arm64, BuildKit provenance)
         run: |
           set -euo pipefail
-          for img in base python node go; do
+          for img in base python node go rust dotnet polyglot; do
             ref="${REGISTRY}/sandbox-${img}"
             docker buildx build --platform linux/amd64,linux/arm64 --push \
               --provenance=mode=max \
