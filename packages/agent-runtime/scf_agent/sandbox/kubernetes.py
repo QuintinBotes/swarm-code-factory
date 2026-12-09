@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import shlex
 import time
 from collections.abc import Callable, Mapping
@@ -41,6 +42,8 @@ from scf_agent.sandbox.container import (
     _validate_subpath,
 )
 from scf_contracts import SandboxKind, SandboxSpec
+
+logger = logging.getLogger(__name__)
 
 #: Pod phases after which the sandbox can run nothing more.
 _ENDED_PHASES = frozenset({"Succeeded", "Failed"})
@@ -406,8 +409,10 @@ class KubernetesSandboxProvider:
                         pod.metadata.name, self._namespace, grace_period_seconds=0
                     )
                     removed += 1
-                except Exception:
-                    continue
+                except Exception:  # one pod's failure must not stop the sweep
+                    logger.warning(
+                        "could not reap sandbox pod %s", pod.metadata.name, exc_info=True
+                    )
             return removed
 
         return await asyncio.to_thread(_reap)
