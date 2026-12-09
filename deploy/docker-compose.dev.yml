@@ -240,6 +240,8 @@ services:
       # Run checkouts and repository mirrors, on a volume the image makes writable.
       FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
       FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      # Knowledge sync: the same value as the api's; the worker checks the root again.
+      # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - forge-specs:/srv/forge/specs
       - dev-worktrees:/srv/forge/worktrees

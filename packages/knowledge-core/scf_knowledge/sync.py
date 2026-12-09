@@ -72,6 +72,7 @@ __all__ = [
     "SYNC_BATCH_CHARS",
     "SYNC_BATCH_FILES",
     "ChangeSet",
+    "OutsideSyncRootError",
     "SyncProgress",
     "SyncStore",
     "check_ref",
@@ -86,6 +87,7 @@ __all__ = [
     "iter_source_files",
     "knowledge_rules",
     "read_repo_files",
+    "resolve_sync_root",
     "sync_source",
     "sync_tracker",
     "tracker_repo",
@@ -279,6 +281,36 @@ def _decode(data: bytes) -> tuple[str | None, str | None]:
     if "\0" in text:
         return None, "nul"
     return text.replace("\r\n", "\n").replace("\r", "\n"), None
+
+
+class OutsideSyncRootError(ValueError):
+    """A sync root that resolves outside its workspace's sync directory."""
+
+
+def _contains(base: str, path: str) -> bool:
+    # realpath then a plain prefix check: the guard form code scanners recognise.
+    if not path.startswith(base):
+        return False
+    # Not a sibling such as <base>0; a base of "/" already ends with the separator.
+    return path == base or base.endswith(os.sep) or path[len(base)] == os.sep
+
+
+def resolve_sync_root(sync_root: str, workspace_id: object, root: str) -> str:
+    """``root`` resolved inside the workspace's sync directory, ``<sync_root>/<workspace_id>``.
+
+    A relative ``root`` is taken from that directory. Links and ``..`` are
+    resolved before the containment checks, so neither can reach a path outside
+    it, and the directory itself must resolve inside ``sync_root``. Raises
+    :class:`OutsideSyncRootError` otherwise (``ValueError`` for a NUL byte). The
+    API checks a request's root with it, and the worker checks it again just
+    before the walk, so a link swapped in between is refused.
+    """
+    top = os.path.realpath(sync_root)
+    base = os.path.realpath(os.path.join(top, str(workspace_id)))
+    path = os.path.realpath(os.path.join(base, root))
+    if not (_contains(top, base) and _contains(base, path)):
+        raise OutsideSyncRootError("path is outside the workspace's sync directory")
+    return path
 
 
 def _open_no_follow(path: str, flags: int) -> int:

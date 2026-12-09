@@ -307,6 +307,9 @@ services:
       FORGE_ENVIRONMENT: production
       FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
       FORGE_REDIS_URL: redis://redis:6379/0
+      # Knowledge sync: the same value as the api's; the worker checks the root again
+      # before it reads it. Unset here, a sync of a checkout fails.
+      # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       # #277/#377: the API and the Celery worker see the engine the Temporal worker

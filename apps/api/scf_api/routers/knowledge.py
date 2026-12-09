@@ -87,12 +87,14 @@ from scf_knowledge import (
     full_sync,
 )
 from scf_knowledge.sync import (
+    OutsideSyncRootError,
     check_ref,
     commit_limit,
     embed_backlog,
     freshness_sla_minutes,
     is_stale,
     is_tracker_source,
+    resolve_sync_root,
 )
 from scf_knowledge.text import strip_uri_credentials
 
@@ -243,7 +245,8 @@ def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> s
     """``root`` resolved inside the workspace's sync directory (403 otherwise).
 
     The directory is ``<FORGE_KNOWLEDGE_SYNC_ROOT>/<workspace_id>``; a relative
-    ``root`` is taken from it. Links are resolved before the containment check,
+    ``root`` is taken from it. Links are resolved before the containment check
+    (:func:`~scf_knowledge.sync.resolve_sync_root`, which the worker repeats),
     so neither ``..`` nor a link can reach a path outside it.
     """
     if not settings.knowledge_sync_root:
@@ -251,18 +254,10 @@ def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> s
             status_code=status.HTTP_403_FORBIDDEN,
             detail="reading a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
         )
-    base = os.path.realpath(os.path.join(settings.knowledge_sync_root, str(workspace_id)))
-    path = os.path.realpath(os.path.join(base, root))
-    outside = HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="path is outside the workspace's sync directory",
-    )
-    # realpath then a plain prefix check: the guard form code scanners recognise.
-    if not path.startswith(base):
-        raise outside
-    if path != base and path[len(base)] != os.sep:  # a sibling such as <base>0
-        raise outside
-    return path
+    try:
+        return resolve_sync_root(settings.knowledge_sync_root, workspace_id, root)
+    except OutsideSyncRootError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
 # --------------------------------------------------------------------------- #

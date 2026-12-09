@@ -20,6 +20,7 @@ network, no live services.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import uuid
 from collections.abc import Iterator, Mapping
@@ -42,6 +43,7 @@ from scf_knowledge.sync import (
     DEFAULT_MAX_COMMITS,
     MAX_COMMITS,
     ChangeSet,
+    OutsideSyncRootError,
     commit_limit,
     full_sync,
     git_changed_files,
@@ -49,6 +51,7 @@ from scf_knowledge.sync import (
     incremental_sync,
     iter_source_files,
     read_repo_files,
+    resolve_sync_root,
     sync_source,
     sync_tracker,
 )
@@ -1609,3 +1612,28 @@ def test_a_linked_policy_refuses_the_sync_without_reading_it(
     with pytest.raises(ValueError, match=r"^policy file is not a regular file") as info:
         sync_source(store, str(source_id), repo, mode=SyncMode.FULL)
     assert _PLANTED not in str(info.value)
+
+
+def test_resolve_sync_root_keeps_a_root_inside_the_workspace_directory(tmp_path: Path) -> None:
+    top = tmp_path / "sync"
+    (top / "ws" / "repo").mkdir(parents=True)
+    (top / "other").mkdir()
+    (top / "ws0").mkdir()  # shares the workspace directory's prefix
+    (top / "ws" / "out").symlink_to(top / "other", target_is_directory=True)
+    repo = os.path.realpath(top / "ws" / "repo")
+    assert resolve_sync_root(str(top), "ws", "repo") == repo
+    assert resolve_sync_root(str(top), "ws", repo) == repo
+    for root in ("..", "../other", "out", str(top / "ws0"), "/"):
+        with pytest.raises(OutsideSyncRootError):
+            resolve_sync_root(str(top), "ws", root)
+
+
+def test_resolve_sync_root_refuses_a_workspace_directory_linked_out_of_the_sync_root(
+    tmp_path: Path,
+) -> None:
+    top = tmp_path / "sync"
+    top.mkdir()
+    (tmp_path / "elsewhere" / "repo").mkdir(parents=True)
+    (top / "ws").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    with pytest.raises(OutsideSyncRootError):
+        resolve_sync_root(str(top), "ws", "repo")
