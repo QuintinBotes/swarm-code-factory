@@ -352,7 +352,7 @@ def test_a_member_mints_a_personal_token_bound_to_themselves(
 
     assert resp.status_code == 201, resp.text
     body = resp.json()
-    assert body["token"].startswith("forge_")
+    assert body["token"].startswith("scf_")
     # Stored as a viewer: code that ignores scopes fails closed.
     assert (body["user_id"], body["role"]) == (str(MEMBER), "viewer")
     assert (body["scopes"], body["surface"]) == (["approvals:decide", "read"], "tervin")

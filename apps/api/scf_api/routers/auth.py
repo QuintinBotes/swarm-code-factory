@@ -8,7 +8,7 @@ cookie carries), and so is ``GET /sign-in-link``, which redeems a one-time link
 ``POST /device/code`` and ``POST /device/token``, a device sign-in's start and
 poll, which issue a token only for a request a person approved; every other route
 authenticates via ``Authorization: Bearer <api_key>`` (or ``X-API-Key``, or the
-``forge_session`` cookie a browser sign-in set) and is gated by the caller's role
+``scf_session`` cookie a browser sign-in set) and is gated by the caller's role
 permissions. All responses are redacted — no plaintext secret or usable token is
 ever returned except the one-time mint token.
 """
@@ -22,7 +22,6 @@ from typing import Annotated
 
 from fastapi import (
     APIRouter,
-    Cookie,
     Depends,
     Header,
     HTTPException,
@@ -69,7 +68,14 @@ from scf_api.auth.service import (
     require_permission,
 )
 from scf_api.auth.vault import SecretExpiredError, SecretInfo, SecretNotFoundError
-from scf_api.deps import SESSION_COOKIE, DbSession, Principal, SettingsDep
+from scf_api.deps import (
+    LEGACY_SESSION_COOKIE,
+    SESSION_COOKIE,
+    DbSession,
+    Principal,
+    SettingsDep,
+    request_session_cookie,
+)
 from scf_api.routers.saml import start_session
 from scf_api.services.approval_service import owner_role
 from scf_auth.rbac import has_at_least
@@ -143,7 +149,7 @@ async def oauth_callback(body: OAuthCallbackRequest, service: AuthServiceDep) ->
 def logout(
     service: AuthServiceDep,
     settings: SettingsDep,
-    session_cookie: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
+    session_cookie: Annotated[str | None, Depends(request_session_cookie)] = None,
     origin: Annotated[str | None, Header()] = None,
     sec_fetch_site: Annotated[str | None, Header()] = None,
 ) -> Response:
@@ -173,12 +179,13 @@ def logout(
             target_type="platform_api_key",
             target_id=principal.credential_id,
         )
-    response.delete_cookie(
-        SESSION_COOKIE,
-        httponly=True,
-        secure=settings.public_url.startswith("https://"),
-        samesite="lax",
-    )
+    for name in (SESSION_COOKIE, LEGACY_SESSION_COOKIE):
+        response.delete_cookie(
+            name,
+            httponly=True,
+            secure=settings.public_url.startswith("https://"),
+            samesite="lax",
+        )
     return response
 
 

@@ -15,9 +15,9 @@ from scf_auth.keys import (
 from scf_contracts.auth import PlatformKeyKind
 
 EXPECTED_PREFIX = {
-    PlatformKeyKind.PERSONAL: "forge_pat",
-    PlatformKeyKind.SERVICE: "forge_svc",
-    PlatformKeyKind.AGENT_RUNNER: "forge_agt",
+    PlatformKeyKind.PERSONAL: "scf_pat",
+    PlatformKeyKind.SERVICE: "scf_svc",
+    PlatformKeyKind.AGENT_RUNNER: "scf_agt",
 }
 
 
@@ -39,6 +39,13 @@ def test_parse_round_trip(kind: PlatformKeyKind) -> None:
     assert parse_token(token) == (kind, key_id, secret)
 
 
+@pytest.mark.parametrize("kind", list(PlatformKeyKind))
+def test_a_key_issued_before_the_rename_still_parses(kind: PlatformKeyKind) -> None:
+    token, key_id, secret, _ = generate_api_key(kind)
+    old = token.replace("scf_", "forge_", 1)
+    assert parse_token(old) == (kind, key_id, secret)
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -48,6 +55,8 @@ def test_parse_round_trip(kind: PlatformKeyKind) -> None:
         "forge_xxx_abcd1234_secret",  # unknown kind prefix
         "forge_svc_ABCD1234_secret",  # key_id outside alphabet
         "forge_svc_abcd1234_",  # empty secret
+        "scf_xxx_abcd1234_secret",  # unknown kind prefix
+        "scf_svc_abcd1234_",  # empty secret
         "notaforgekey",
         "sk-ant-api03-whatever",
     ],

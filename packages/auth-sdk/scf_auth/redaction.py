@@ -35,12 +35,13 @@ _PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=\-]{8,}"),
     # JSON Web Tokens (three base64url segments).
     re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),
-    # AWS access key id + provider-style keys (sk-..., forge_..., ghp_...).
+    # AWS access key id + provider-style keys (sk-..., scf_..., ghp_...).
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\b[a-z]{2}-(?:[a-z]+-)?[A-Za-z0-9]{16,}"),
     re.compile(r"\bgh[poursa]_[A-Za-z0-9]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"\bforge_(?:pat|svc|agt|int)_[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"\bscf_(?:pat|svc|agt|int|scim|system)_[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"\bforge_(?:pat|svc|agt|int|scim|system)_[A-Za-z0-9_\-]{8,}"),  # before the rename
 )
 
 #: Candidate tokens for the entropy heuristic: long, unbroken, secret-alphabet.

@@ -5,7 +5,7 @@
 // enforces p95 latency + error-rate thresholds from deploy/load/budgets.toml.
 //
 // Usage (full run, manual/nightly):
-//   k6 run -e BASE_URL=http://localhost:8000 -e API_KEY=forge_xxx \
+//   k6 run -e BASE_URL=http://localhost:8000 -e API_KEY=scf_xxx \
 //          deploy/load/k6/api_hotpaths.js
 // Usage (CI smoke, non-blocking — see `make load-smoke`):
 //   k6 run -e SMOKE=1 deploy/load/k6/api_hotpaths.js

@@ -80,8 +80,10 @@ kept, and a later change will need a migration or a staged rollout.
 - Database tables, columns, indexes, constraints and enum values, including columns such as
   `forge_task_id`. Alembic revision identifiers and existing migrations: only their first-party
   import lines changed, and the revision chain is the same.
-- Prefixes of issued credentials (`forge_system_`, `forge_svc_`, `forge_pat_`, `forge_scim_`, ...)
-  and the key-derivation labels behind stored secrets.
+- The key-derivation and MAC labels behind stored secrets and issued tokens
+  (`forge-secret-enc-v1`, `forge-internal-service-token-v1`, ...). Credentials are now issued
+  with `scf_` prefixes, and those issued before still work: see
+  [Wire names and credentials](#wire-names-and-credentials).
 - Marketplace manifest fields (`min_forge_version`) and the `forge-package.yaml` file name
   inside signed packages. The `forge-swe` benchmark suite and the `forge-official` registry slug.
 - Fields that are persisted or on the wire, and the Python attributes that carry them (none has
@@ -101,8 +103,8 @@ kept, and a later change will need a migration or a staged rollout.
 
 **Wire names**
 
-- HTTP routes, the `X-Forge-Signature` and `X-Forge-PM-Secret` headers, the `forge_session`
-  cookie and the `forge.*` browser storage keys.
+- HTTP routes and the `forge.*` browser storage keys. The headers, the session cookie and
+  credential prefixes changed later: see [Wire names and credentials](#wire-names-and-credentials).
 - MCP tool names and the MCP server and client names.
 - Webhook payload fields and the `/forge` Slack command.
 - ctxbench: the `forge` arm (`--arms none,forge`), the MCP server name `forge` and the
@@ -365,6 +367,28 @@ under an old name logs `<old> is deprecated, use <new> (removed in 0.2.0)` once 
 | Commit trailer, commit author | `Forge-Run:`, `forge-agent <agent@forge.local>` | `Scf-Run:`, `scf-agent <agent@scf.local>` |
 | Demo admin the seed creates | `admin@forge.local` | `admin@scf.local`; an existing `admin@forge.local` stays the admin and is not duplicated |
 
+## Wire names and credentials
+
+Headers, the session cookie, credential prefixes and the Vault path changed from `forge` to
+`scf`. SCF writes the new names and still accepts the old ones until 0.2.0, so signed-in
+browsers, issued keys and configured webhooks keep working through the upgrade.
+
+| What | Before | Now | Until 0.2.0 |
+|---|---|---|---|
+| Browser session cookie | `forge_session` | `scf_session` | a browser that signed in before stays signed in; sign-out clears both |
+| Jira and monday.com webhook secret header | `X-Forge-PM-Secret` | `X-Scf-PM-Secret` | both are accepted; the new one wins |
+| Deploy webhook secret header (no `secret_header` configured) | `X-Forge-Signature` | `X-Scf-Signature` | SCF sends both |
+| API key, personal, service and agent key prefixes | `forge_<kind>_`, `forge_pat_`, `forge_svc_`, `forge_agt_` | `scf_...` | keys issued before keep working; they are looked up by their stored prefix |
+| SCIM token prefix | `forge_scim_` | `scf_scim_` | tokens issued before keep working |
+| Internal service token prefix | `forge_int_` | `scf_int_` | a service not yet upgraded is still let in |
+| Vault KV path (`SCF_VAULT_PATH` unset) | `forge` | `scf` | `forge` is read when `scf` cannot be |
+
+**What to do.** Change the header in your Jira automation or monday.com integration to
+`X-Scf-PM-Secret`, and a deploy receiver to check `X-Scf-Signature`. Move your Vault secrets
+to `secret/scf`, or set `SCF_VAULT_PATH=forge`. Keys and tokens need nothing: rotate them
+when you would anyway. The key-derivation labels did not change, so nothing stored is
+re-encrypted.
+
 ## Queue and workflow names
 
 Celery tasks, the worker queue and the Temporal namespace, task queue, workflow and activity
@@ -423,6 +447,9 @@ its database.
 | The `/srv/forge` link to `/srv/scf` in the images, and the `/var/lib/forge/mirrors` default while only it exists | 0.1.0 | 0.2.0 | Set paths under `/srv/scf`; move the mirrors directory |
 | The `/etc/forge` link to `/etc/scf` in the api and worker images | 0.1.0 | 0.2.0 | Set `config.githubAppPrivateKeyPath` and other paths under `/etc/scf` |
 | The Helm `forge:` values block, read when set | 0.1.0 | 0.2.0 | Rename it to `scf:` |
+| The `forge_session` cookie, the `X-Forge-PM-Secret` header, and `X-Forge-Signature` sent next to `X-Scf-Signature` | 0.1.0 | 0.2.0 | Change the header in your trackers and deploy receivers; browsers sign in again |
+| Credentials issued with `forge_` prefixes | 0.1.0 | 0.2.0 | Rotate keys and SCIM tokens issued before the rename |
+| The `forge` Vault path, read when `scf` cannot be | 0.1.0 | 0.2.0 | Move the secrets to `secret/scf`, or set `SCF_VAULT_PATH=forge` |
 | The `forge-sandbox` namespace and `forge-gvisor` / `forge-kata-fc` RuntimeClasses, used while only they exist, and the `forge.dev/sandbox-runtime` toleration | 0.1.0 | 0.2.0 | Create the `scf-*` objects, label nodes `scf.dev/sandbox-runtime`, and retaint them |
 
 **`FORGE_*` environment variables (#595).** Every setting is read as `SCF_X` first, then as

@@ -41,7 +41,7 @@ compose() {
 # read it back out of the container log rather than re-derive it.
 seed_api_key() {
   compose logs --no-log-prefix seed 2>/dev/null \
-    | grep -oE 'forge_[a-z_]+_[A-Za-z0-9_-]{20,}' \
+    | grep -oE '(scf|forge)_[a-z_]+_[A-Za-z0-9_-]{20,}' \
     | tail -n 1
 }
 

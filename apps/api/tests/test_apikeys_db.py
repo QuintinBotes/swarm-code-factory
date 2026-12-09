@@ -203,7 +203,7 @@ def test_add_unknown_workspace_rejected(backend: DbAPIKeyBackend) -> None:
 
 
 def test_by_prefix_returns_only_matching(backend: DbAPIKeyBackend, ws: uuid.UUID) -> None:
-    tok_a = generate_api_token(APIKeyKind.SYSTEM)  # prefix "forge_sy"
+    tok_a = generate_api_token(APIKeyKind.SYSTEM)  # prefix "scf_syst"
     tok_b = generate_api_token(APIKeyKind.MCP_TOKEN)  # distinct prefix "forge_mc"
     a = _record(ws, token=tok_a)
     backend.add(a)
@@ -214,7 +214,7 @@ def test_by_prefix_returns_only_matching(backend: DbAPIKeyBackend, ws: uuid.UUID
 
 
 def test_by_prefix_returns_all_sharing_a_prefix(backend: DbAPIKeyBackend, ws: uuid.UUID) -> None:
-    # Every SYSTEM token shares the display prefix "forge_sy" — the exact case the
+    # Every SYSTEM token shares the display prefix "scf_syst" — the exact case the
     # store's constant-time verify fans out over.
     records = [_record(ws) for _ in range(3)]
     prefix = records[0].key_prefix

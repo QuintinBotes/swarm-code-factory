@@ -81,7 +81,15 @@ def test_empty_secret_fails_closed() -> None:
 
 def test_service_token_round_trip() -> None:
     token = make_service_token(secret=SECRET)
-    assert token.startswith("forge_int_")
+    assert token.startswith("scf_int_")
     assert verify_service_token(token, secret=SECRET)
     assert not verify_service_token(token, secret="other")
     assert not verify_service_token("forge_int_bogus", secret=SECRET)
+
+
+def test_a_service_token_from_before_the_rename_still_verifies() -> None:
+    # A service not yet upgraded sends forge_int_<mac>: the same MAC, the old prefix.
+    old = make_service_token(secret=SECRET).replace("scf_int_", "forge_int_", 1)
+    assert verify_service_token(old, secret=SECRET)
+    assert not verify_service_token(old, secret="other")
+    assert not verify_service_token(old.replace("forge_int_", "other_int_"), secret=SECRET)

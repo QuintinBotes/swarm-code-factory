@@ -175,8 +175,12 @@ class WebhookCommandProvider:
         method = cfg.get("method", "POST")
         headers = dict(cfg.get("headers", {}))
         secret = cfg.get("secret")
-        if secret:
-            headers[cfg.get("secret_header", "X-Forge-Signature")] = secret
+        if secret and "secret_header" in cfg:
+            headers[cfg["secret_header"]] = secret
+        elif secret:
+            # Also under the header's name before the rename, for receivers that check it,
+            # until 0.2.0.
+            headers["X-Scf-Signature"] = headers["X-Forge-Signature"] = secret
         body = {
             "deployment_id": str(req.deployment_id),
             "repo_id": req.repo_id,
