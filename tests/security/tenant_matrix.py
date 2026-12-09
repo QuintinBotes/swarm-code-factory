@@ -40,6 +40,9 @@ _RULE = {
     "actions": [{"type": "send_workflow_event", "event": "close"}],
 }
 
+#: A board route's rule, sent to the caller's own repository connection.
+_ROUTE = {"priority": 0, "targets": [{"repository_connection_id": "{RepositoryConnection}"}]}
+
 #: How workspace A's instance of each resource type is made, in order: a create route
 #: called by A's admin (the id is read from the response's ``id``), or a model whose row
 #: is inserted with these columns. ``"{Type}"`` stands for A's instance of that type.
@@ -106,6 +109,17 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         "ApprovalRequest",
         {"gate": "spec", "workflow_run_id": "{WorkflowRun}", "project_id": "{Project}"},
     ),
+    ("ChangeAudit", "ChangeAudit", {"workflow_run_id": "{WorkflowRun}", "reason": "sampled"}),
+    (
+        "LinePathClaim",
+        "LinePathClaim",
+        {
+            "workflow_run_id": "{WorkflowRun}",
+            "repo": "acme/a",
+            "path": "a.py",
+            "lease_expires_at": datetime(2999, 1, 1, tzinfo=UTC),
+        },
+    ),
     (
         "RedTeamRecord",
         "RedTeamRecord",
@@ -151,7 +165,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ),
     # A spec's id derives from its key, which each workspace numbers from SPEC-1.
     ("Spec", f"={spec_id_for_key('SPEC-1')}", {}),
-    # A spec's generated task: its id derives from the spec's key and the task's ordinal.
+    # A spec's generated task, under the key-derived id it had before #452 (still resolved).
     ("SpecTask", f"={task_id_for('SPEC-1', 'SPEC-1-T1')}", {}),
     ("Constitution", "POST /spec/constitution", {"project_id": "{Project}"}),
     ("AgentRunLive", "AgentRun", {"status": "running"}),
@@ -237,6 +251,8 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("RepositoryConnection", "RepositoryConnection", {"repo_id": "a/repo", "name": "a-repo"}),
+    ("BoardRoute", "POST /integration/routes", {"pm_connection_id": "{PMConnection}", **_ROUTE}),
+    ("PolicyProfile", "PolicyProfile", {"name": "a-policy"}),
     (
         "Attestation",
         "Attestation",
@@ -498,7 +514,19 @@ ROUTES: dict[str, tuple[str, ...]] = {
         # A version names a release of the suite the slug names, not a resource.
         ("SuiteSlug", "=1.0"),
     ),
-    "POST /integration/github/repos/{connection_id}/sync": ("RepositoryConnection",),
+    **dict.fromkeys(
+        [
+            "POST /integration/github/repos/{connection_id}/sync",
+            "GET /integration/repositories/{connection_id}",
+            "PATCH /integration/repositories/{connection_id}",
+            "DELETE /integration/repositories/{connection_id}",
+        ],
+        ("RepositoryConnection",),
+    ),
+    **dict.fromkeys(
+        ["PATCH /integration/routes/{route_id}", "DELETE /integration/routes/{route_id}"],
+        ("BoardRoute",),
+    ),
     **dict.fromkeys(
         [
             "POST /integration/slack/approvals/{approval_id}/notify",
@@ -510,6 +538,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ],
         ("ApprovalRequest",),
     ),
+    "PUT /change-audits/{audit_id}": ("ChangeAudit",),
     "GET /cost/changes/{change_id}": ("ChangeOutcome",),
     "GET /attestations/{attestation_id}": ("Attestation",),
     "GET /attestations/{attestation_id}/envelope": ("Attestation",),
@@ -594,6 +623,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         [
             "GET /deployments/{deployment_id}",
             "GET /deployments/{deployment_id}/gate",
+            "GET /deployments/{deployment_id}/rollout",
             "POST /deployments/{deployment_id}/decision",
             "POST /deployments/{deployment_id}/cancel",
             "POST /deployments/{deployment_id}/rollback",
@@ -631,6 +661,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "PATCH /teams/{team_id}/members/{user_id}": ("Team", "User"),
     "DELETE /teams/{team_id}/members/{user_id}": ("Team", "User"),
     "DELETE /access/grants/{grant_id}": ("RoleGrant",),
+    "GET /knowledge/sources/{source_id}/sync": ("KnowledgeSource",),
     "PUT /ao/role-config/{role}": ("=coder",),
     "DELETE /ao/role-config/{role}": ("=coder",),
     **dict.fromkeys(
@@ -683,6 +714,7 @@ NAMED: dict[str, str] = {
     "POST /spec/specs epic_id": "Epic",
     "POST /knowledge/index source_id": "KnowledgeSource",
     "POST /knowledge/sync source_id": "KnowledgeSource",
+    "POST /knowledge/sources repository_connection_id": "RepositoryConnection",
     "GET /knowledge/document source": "KnowledgeSource",
     "POST /world/facts subject_id": "WorldEntity",
     "POST /world/facts object_id": "WorldEntity",
@@ -704,6 +736,7 @@ NAMED: dict[str, str] = {
     "PATCH /board/tasks/{task_id} milestone_id": "Milestone",
     "PATCH /board/tasks/{task_id} project_id": "Project",
     "PATCH /board/tasks/{task_id} sprint_id": "Sprint",
+    "PATCH /integration/repositories/{connection_id} policy_profile_id": "PolicyProfile",
     "PATCH /board/epics/{epic_id} project_id": "Project",
     "PATCH /board/sprints/{sprint_id} project_id": "Project",
     "PATCH /board/sprints/{sprint_id} task_ids": "Task",
@@ -765,6 +798,12 @@ NAMED: dict[str, str] = {
     "PUT /ao/role-config/{role} project_id": "Project",
     "DELETE /ao/role-config/{role} project_id": "Project",
     "POST /mcp/connections id": "MCPConnection",
+    "POST /integration/routes pm_connection_id": "PMConnection",
+    "POST /integration/routes project_id": "Project",
+    "POST /integration/routes targets[].repository_connection_id": "RepositoryConnection",
+    "PATCH /integration/routes/{route_id} targets[].repository_connection_id": (
+        "RepositoryConnection"
+    ),
     "POST /access/grants principal.id": "User",
     "POST /access/grants scope.id": "Project",
     "PUT /projects/{project_id}/pipeline environments[].gate_config.approver_user_ids": "User",
@@ -776,6 +815,8 @@ NAMED: dict[str, str] = {
 #: Routes listing the caller's resources, and the types whose instances they list.
 LISTS: dict[str, tuple[str, ...]] = {
     "GET /auth/api-keys": ("PlatformAPIKey",),
+    "GET /integration/repositories": ("RepositoryConnection",),
+    "GET /integration/routes/map": ("BoardRoute",),
     "GET /auth/secrets": ("Secret",),
     "GET /board/tasks": ("Task",),
     "GET /board/epics": ("Epic",),
@@ -783,12 +824,14 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /board/milestones": ("Milestone",),
     "GET /board/incidents": ("Incident",),
     "GET /knowledge/sources": ("KnowledgeSource",),
+    "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
     "GET /world/ontology/relations": ("WorldRelation",),
     "GET /workflow/editor/definitions": ("WorkflowDefinition",),
+    "GET /workflow/claims": ("LinePathClaim",),
     "GET /policy/rule-evaluations": ("PolicyRuleEvaluation",),
     "GET /mcp/connections": ("MCPConnection",),
     "GET /marketplace/registries": ("MarketplaceRegistry",),
@@ -796,6 +839,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /marketplace/installations": ("MarketplaceInstallation",),
     "GET /marketplace/audit": ("MarketplaceAuditLog",),
     "GET /approvals": ("ApprovalRequest",),
+    "GET /change-audits": ("ChangeAudit",),
     "GET /attestations": ("Attestation",),
     "GET /cost/changes": ("ChangeOutcome",),
     "GET /audit": ("AuditLog",),
@@ -821,6 +865,16 @@ LISTS: dict[str, tuple[str, ...]] = {
 #: A key ``"METHOD /path param"`` gives the body for naming ``param`` there.
 BODIES: dict[str, Any] = {
     "POST /board/tasks/bulk": [{"task_id": "{Task}"}],
+    **dict.fromkeys(
+        ["POST /integration/routes pm_connection_id", "POST /integration/routes project_id"],
+        _ROUTE,
+    ),
+    "POST /integration/routes targets[].repository_connection_id": {
+        "pm_connection_id": "{PMConnection}",
+        "priority": 0,
+        "targets": [{}],
+    },
+    "PATCH /integration/routes/{route_id} targets[].repository_connection_id": {"targets": [{}]},
     "POST /world/facts subject_id": {"phrase": "x", "value": "x"},
     "POST /world/facts object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /world/facts/{fact_id}/supersede subject_id": {"phrase": "x", "value": "x"},
@@ -934,12 +988,16 @@ B_SEEDS = {
     "RunRecording",
     "WorkflowRun",
     "Pipeline",
+    "RepositoryConnection",
+    "PMConnection",
+    "BoardRoute",
 }
 
 #: Models the API serves only under a parent's identifier (swept in :data:`ROUTES`) or for
 #: the caller's own workspace with no identifier at all, and the routes that serve them.
 SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "AoWorkspaceSettings": ("GET /ao/settings", "PUT /ao/settings"),
+    "SlackDigestSetting": ("GET /integration/slack/digest", "PUT /integration/slack/digest"),
     "AgentRoleConfig": ("PUT /ao/role-config/{role}", "DELETE /ao/role-config/{role}"),
     "AgentRunEvent": ("GET /agent/runs/{run_id}/events",),
     "ApprovalDecision": ("GET /approvals/{approval_id}/decisions",),
@@ -959,7 +1017,10 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "SsoConfiguration": ("GET /workspaces/{workspace_id}/sso",),
     "SsoDomain": ("GET /workspaces/{workspace_id}/sso",),
     "OidcConfiguration": ("GET /workspaces/{workspace_id}/oidc",),
-    "KnowledgeSyncRun": ("GET /mcp/connections/{connection_id}/index",),
+    "KnowledgeSyncRun": (
+        "GET /mcp/connections/{connection_id}/index",
+        "GET /knowledge/sources/{source_id}/sync",
+    ),
     "MCPIndexedResource": ("GET /mcp/connections/{connection_id}/index",),
     "RetrievalChunk": ("POST /knowledge/search", "GET /knowledge/document"),
     "RetrievalTermStat": ("POST /knowledge/search",),
@@ -987,12 +1048,21 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorldFactFeedback": ("GET /world/facts",),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
-    "ChangeOutcome": ("GET /observability/analytics/factory",),
+    "ChangeOutcome": (
+        "GET /observability/analytics/factory",
+        "GET /observability/analytics/lead-time",
+        "GET /observability/analytics/outcomes",
+    ),
+    "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
+    # The caller's own marks, for the caller's own workspace and user (no identifier taken).
+    "InboxItemState": ("GET /inbox", "GET /inbox/count", "PUT /inbox/items/{item_id}/state"),
 }
 
 #: Workspace-scoped models with no API surface, each with the reviewed reason.
 NO_API_SURFACE: dict[str, str] = {
+    "LineIntegrationSlot": "Taken and given up only by a line run's update_branch service "
+    "body, for its own run's repository; no route serves it",
     "HeldAutomationAction": "Read only by the release hook of its approval request, in that "
     "request's workspace (swept as ApprovalRequest); no route serves it",
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
@@ -1003,7 +1073,7 @@ NO_API_SURFACE: dict[str, str] = {
         "(IncidentServiceRegistry), swept as DeclaredIncident; no API code reads this table",
     ),
     **dict.fromkeys(
-        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument", "PolicyProfile"],
+        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument"],
         "No code outside its model and migrations reads or writes this table",
     ),
     "APIKey": "No code reads or writes this table; the API keeps its keys in platform_api_key",
@@ -1015,6 +1085,8 @@ NO_API_SURFACE: dict[str, str] = {
     "route names it",
     "SignInLink": "Redeemed by its one-time secret (GET /auth/sign-in-link), never by an id",
     "SubAgentRun": "Written and read only by the multi-agent coordinator inside a run",
+    "SlackDigestDelivery": "The once-a-day key of the Slack digest, written and read only by "
+    "the worker's slack.post_daily_digests task; no route reads it or takes its identifier",
     **dict.fromkeys(
         ["TraceabilityCriterionLink", "TraceabilitySpecRollup"],
         "The traceability projection: written and read by the projection and attestation "
@@ -1024,6 +1096,9 @@ NO_API_SURFACE: dict[str, str] = {
 
 #: Routes taking a path parameter that the matrix does not sweep, each with why.
 NOT_AN_IDENTIFIER: dict[str, str] = {
+    "PUT /inbox/items/{item_id}/state": "An inbox item id (``approval:<id>``, "
+    "``run:<id>:<n>``, ``review:<id>``) is looked up only among the caller's own "
+    "workspace's waiting items; any other id is 404 and nothing is stored",
     "WS /ws/spec/{spec_id}": "A WebSocket: the spec room resolves the spec in the caller's own "
     "spec root, as the spec routes swept here do",
     "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "
@@ -1041,6 +1116,7 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
             "POST /agent/runs/{run_id}/record/events",
             "POST /agent/runs/{run_id}/record/handoff",
             "POST /agent/runs/{run_id}/record/usage",
+            "GET /agent/runs/{run_id}/record/spend-cap",
         ],
         "Run token only (require_run_token): every credential but the live token of the run "
         "in the path gets the same 401, so B's admin is refused whatever it names; "
@@ -1376,10 +1452,8 @@ def tenants() -> Iterator[Tenants]:
     from scf_api.routers.agent import get_agent_enqueue
     from scf_api.routers.integration import (
         ApprovalStore,
-        RepoConnectionStore,
         get_approval_store,
         get_github_client,
-        get_repo_connection_store,
         get_slack_notifier,
     )
     from scf_api.routers.mcp import get_mcp_manager
@@ -1445,11 +1519,8 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
-                    # The Slack and repository-sync routes resolve ids in these stores.
-                    world.stores = {"repos": RepoConnectionStore(), "approvals": ApprovalStore()}
-                    app.dependency_overrides[get_repo_connection_store] = lambda: world.stores[
-                        "repos"
-                    ]
+                    # The Slack approval routes resolve ids in this store.
+                    world.stores = {"approvals": ApprovalStore()}
                     app.dependency_overrides[get_approval_store] = lambda: world.stores["approvals"]
                     notifier = mock.Mock()
                     notifier.notify_approval.return_value = SlackDeliveryResult(ok=False)
@@ -1584,12 +1655,10 @@ def seed(world: Tenants, workspace: uuid.UUID, names: set[str] | None = None) ->
 
 
 def seed_stores(world: Tenants, workspace: uuid.UUID) -> None:
-    """Put ``workspace``'s repository connection and gate in the routes' in-memory stores."""
-    from scf_contracts import ApprovalGate, ApprovalRequest, RepositoryConnection
+    """Put ``workspace``'s gate in the approval routes' in-memory store."""
+    from scf_contracts import ApprovalGate, ApprovalRequest
 
     ids = world.ids[workspace]
-    connection = RepositoryConnection(id=ids["RepositoryConnection"], full_name="a/repo")
-    world.stores["repos"].register(workspace, connection)
     gate = ApprovalRequest(id=ids["ApprovalRequest"], gate=ApprovalGate.SPEC)
     world.stores["approvals"].create(gate, workspace_id=workspace)
 

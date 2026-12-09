@@ -127,7 +127,11 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Dispatch due scheduled (cron) automation rules | every minute | none |
 | Reap orphaned sandbox containers | 300s | `FORGE_SANDBOX_REAP_INTERVAL_SECONDS` |
 | Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
+| Fail knowledge sync runs that reported no progress for `FORGE_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
+| Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `FORGE_SLACK_DIGEST_INTERVAL_SECONDS` |
 | Purge expired role grants | 300s | `FORGE_AUTHZ_PURGE_INTERVAL_SECONDS` |
+| Re-enqueue tracker deliveries left unprocessed (older than `FORGE_PM_REPROCESS_AFTER_SECONDS`, default 300; at most `FORGE_PM_REPROCESS_BATCH`, default 100) | 300s | `FORGE_PM_REPROCESS_INTERVAL_SECONDS` |
+| Poll tracker boards for items changed since the last poll | 900s | `FORGE_PM_POLL_INTERVAL_SECONDS` |
 | Revoke expired platform API keys | 900s | `FORGE_AUTH_PURGE_KEYS_INTERVAL_SECONDS` |
 | Evict expired SAML replay ids | 900s | `FORGE_SSO_REPLAY_CLEANUP_SECONDS` |
 | Sample the MCP freshness-lag gauge | 60s | `FORGE_OBS_FRESHNESS_INTERVAL_SECONDS` |
@@ -164,6 +168,26 @@ check on cookie writes and to decide whether the session cookie is `Secure`.
   use plus the path prefix under which that proxy forwards to the API. The
   proxy must strip that prefix, as Caddy does. For example,
   `https://scf.example.com/api` when it forwards `/api/*` to `api:8000` as `/*`.
+
+## Run checkouts and repository mirrors
+
+The `worker` mounts the `forge_repos` volume at `/srv/forge/worktrees`. Each run's
+checkout is a directory of its own under `FORGE_SANDBOX_WORKTREE_ROOT`
+(`/srv/forge/worktrees`), and repository mirrors are under `FORGE_REPO_MIRRORS_DIR`
+(`/srv/forge/worktrees/mirrors`). A container sandbox mounts only its run's
+directory of that volume, which needs Docker Engine 26.1 or newer (volume
+subpath mounts); an older engine fails at preflight. Git metadata is not
+available inside the sandbox: the checkout's `.git` points at the mirror, which
+is not mounted, so a declared command that runs git fails.
+
+The worker image creates `/srv/forge/worktrees` owned by the worker user, and
+Docker copies that ownership into the volume when it is first created. A
+`forge_repos` volume created by an older release can be owned by root; give it
+to the worker once:
+
+```bash
+docker compose -f deploy/docker-compose.yml run --rm --user root --entrypoint chown worker 1000:1000 /srv/forge/worktrees
+```
 
 ## Known follow-ups
 

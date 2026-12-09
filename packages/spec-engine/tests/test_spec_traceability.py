@@ -58,6 +58,7 @@ def _spec_with_acceptance(engine: FileSpecEngine):
     """Create a spec and give it acceptance criteria, as an author would."""
     manifest = engine.spec_create(uuid.uuid4(), "Customer endpoint", _requirements())
     manifest.acceptance_criteria = _acceptance()
+    manifest.repos = ["acme/api"]
     engine.write_manifest(manifest)
     return spec_id_for_key(manifest.id), manifest
 
@@ -117,6 +118,7 @@ def test_validate_marks_unsatisfied_requirement_without_acceptance(engine) -> No
     spec_id = spec_id_for_key(manifest.id)
     # R1 is covered, R2 deliberately is not.
     manifest.acceptance_criteria = [a for a in _acceptance() if "R2" not in a.req_refs]
+    manifest.repos = ["acme/api"]
     engine.write_manifest(manifest)
     engine.approve_spec(spec_id)
 

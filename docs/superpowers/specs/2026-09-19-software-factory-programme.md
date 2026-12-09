@@ -40,7 +40,7 @@ Measured against the model's ten capabilities, at commit `6b9e3d3`.
 | 5 | Execution | Strong | worktree / container / gVisor / Firecracker sandbox tiers, audit records |
 | 6 | Quality evidence | Strong | 436 test files, self-eval gate, red-team gate, attested changesets |
 | 7 | Progressive delivery | **Partial** | `deploy-core` FSM, gate, freeze windows, rollback — but no risk classification, no flags, no canary |
-| 8 | Outcome measurement | **Partial** | DORA, incidents, observability — but lead time is a proxy, no experimentation, no semantic layer |
+| 8 | Outcome measurement | **Partial** | DORA, incidents, observability — but no experimentation, no semantic layer (lead time is commit-to-production since #227) |
 | 9 | Governance | Strong | policy-as-code, audit log, RBAC, SSO/SCIM, envelope secrets, attestation |
 | 10 | Economics | **Partial** | cost meter, budgets, FX — but no cost per delivered change, no spend-vs-value |
 
@@ -67,7 +67,8 @@ Each returned zero matches across `packages/`, `apps/`, `docs/`:
 > proxy — documented here rather than silently approximated."*
 
 That is inner-loop instrumentation wearing an outer-loop label. The honesty is commendable; the
-gap is real. Sub-project **C** closes it.
+gap is real. Sub-project **C** closes it. (Closed for lead time by #227: `dora.py` now reports
+first commit to production and no longer carries this note.)
 
 ### Not a gap: Kubernetes and Docker
 

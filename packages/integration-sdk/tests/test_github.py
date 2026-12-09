@@ -404,8 +404,16 @@ def test_list_comments_for_review_reads_one_reviews_inline_comments() -> None:
 @pytest.mark.parametrize(
     ("status", "body", "expected"),
     [
-        (200, {"permission": "write", "role_name": "maintain"}, "write"),
+        (200, {"permission": "write", "role_name": "maintain"}, "maintain"),
+        (200, {"permission": "read", "role_name": "triage"}, "triage"),
+        (200, {"permission": "admin", "role_name": "admin"}, "admin"),
+        (200, {"permission": "write", "role_name": "write"}, "write"),
         (200, {"permission": "read"}, "read"),
+        # A custom role reads as the base role GitHub reports for it.
+        (200, {"permission": "write", "role_name": "release-manager"}, "write"),
+        (200, {"permission": "none", "role_name": "none"}, "none"),
+        (200, {"permission": "superuser"}, "none"),
+        (200, {}, "none"),
         (404, {"message": "Not Found"}, "none"),
     ],
 )
@@ -433,3 +441,49 @@ def test_create_issue_comment_posts_the_body() -> None:
     _client(handler).create_issue_comment("org/api", 7, "done")
     assert rec.last.url.path == "/repos/org/api/issues/7/comments"
     assert json.loads(rec.last.content) == {"body": "done"}
+
+
+# --------------------------------------------------------------------------- #
+# mark_pr_ready (#181)                                                         #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("base_url", "graphql"),
+    [
+        ("https://api.github.com", "https://api.github.com/graphql"),
+        ("https://ghe.example/api/v3", "https://ghe.example/api/graphql"),
+    ],
+)
+@pytest.mark.parametrize("draft", [True, False])
+def test_mark_pr_ready_uses_graphql_only_for_a_draft(
+    base_url: str, graphql: str, draft: bool
+) -> None:
+    rec = RequestRecorder()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rec.record(request)
+        if request.method == "GET":
+            return httpx.Response(200, json={"number": 7, "node_id": "PR_n7", "draft": draft})
+        return httpx.Response(200, json={"data": {"markPullRequestReadyForReview": {}}})
+
+    client = GitHubClient(token="t", base_url=base_url, transport=make_transport(handler))
+    client.mark_pr_ready("acme/widgets", 7)
+
+    assert rec.requests[0].url.path.endswith("/repos/acme/widgets/pulls/7")
+    if not draft:
+        assert len(rec.requests) == 1  # already ready: nothing to change
+        return
+    sent = rec.requests[1]
+    assert (sent.method, str(sent.url)) == ("POST", graphql)
+    assert json.loads(sent.content)["variables"] == {"id": "PR_n7"}
+
+
+def test_mark_pr_ready_raises_on_a_graphql_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"node_id": "PR_n7", "draft": True})
+        return httpx.Response(200, json={"errors": [{"message": "not permitted"}]})
+
+    with pytest.raises(GitHubError, match="not permitted"):
+        _client(handler).mark_pr_ready("acme/widgets", 7)

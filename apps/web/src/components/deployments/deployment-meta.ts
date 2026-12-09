@@ -95,6 +95,7 @@ const STATE_META: Record<DeploymentState, StateMeta> = {
   approved: { label: "Approved", tone: "info", icon: ShieldCheck, attention: 5, active: false },
   deploying: { label: "Deploying", tone: "info", icon: Loader, attention: 5, active: true },
   verifying: { label: "Verifying", tone: "info", icon: Stethoscope, attention: 5, active: true },
+  canary: { label: "Canary", tone: "info", icon: Stethoscope, attention: 5, active: true },
   succeeded: { label: "Succeeded", tone: "success", icon: CheckCircle2, attention: 1, active: false },
   failed: { label: "Failed", tone: "danger", icon: XCircle, attention: 2, active: false },
   gate_rejected: { label: "Gate rejected", tone: "danger", icon: ShieldX, attention: 2, active: false },

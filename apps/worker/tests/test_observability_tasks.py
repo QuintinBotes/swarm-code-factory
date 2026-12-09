@@ -12,18 +12,29 @@ from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_db.base import Base
-from scf_db.models import AuditLog, KnowledgeSource, MCPConnection, Workspace
+from scf_db.models import (
+    AgentRun,
+    AuditLog,
+    ChangeOutcome,
+    ChangeVerdict,
+    KnowledgeSource,
+    MCPConnection,
+    Project,
+    Workspace,
+)
 from scf_db.models.cost import CostEvent
 from scf_db.models.cost import ModelPrice as ModelPriceRow
+from scf_db.models.deployment import Deployment, Environment, EnvironmentPipeline
 from scf_db.models.enums import CostEventKind, KnowledgeSourceKind
 from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.repository import SqlCostLedger
 from scf_obs.metrics import RecordingMetrics
-from scf_worker.beat import BEAT_SCHEDULE, OBS_FRESHNESS_TASK
+from scf_worker.beat import BEAT_SCHEDULE, OBS_FRESHNESS_TASK, OUTCOME_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.tasks.observability import (
     FRESHNESS_TASK,
     REPRICE_TASK,
+    run_outcome_sweep,
     run_refresh_freshness,
     run_reprice,
 )
@@ -57,6 +68,67 @@ def test_tasks_registered_and_beat_scheduled() -> None:
     assert FRESHNESS_TASK in celery_app.tasks
     entry = BEAT_SCHEDULE["obs-refresh-freshness-gauges"]
     assert entry["task"] == OBS_FRESHNESS_TASK == FRESHNESS_TASK
+
+
+def test_the_verdict_sweep_closes_a_window_once(factory, workspace_id) -> None:
+    """#228: the periodic sweep turns a pending verdict into worked when its window
+    closes, keeps the pending one in history, and a re-run changes nothing."""
+    assert OUTCOME_SWEEP_TASK in celery_app.tasks
+    assert BEAT_SCHEDULE["obs-sweep-change-verdicts"]["task"] == OUTCOME_SWEEP_TASK
+    with factory() as session:
+        project = Project(workspace_id=workspace_id, name="P", key="OUT")
+        run = AgentRun(workspace_id=workspace_id)
+        session.add_all([project, run])
+        session.flush()
+        pipeline = EnvironmentPipeline(
+            workspace_id=workspace_id, project_id=project.id, repo_id="o/r"
+        )
+        session.add(pipeline)
+        session.flush()
+        env = Environment(
+            workspace_id=workspace_id,
+            pipeline_id=pipeline.id,
+            name="prod",
+            rank=0,
+            health_check={"kind": "http", "url": "https://example.test/health"},
+        )
+        session.add(env)
+        session.flush()
+        session.add_all(
+            [
+                ChangeOutcome(
+                    workspace_id=workspace_id,
+                    agent_run_id=run.id,
+                    repo_full_name="o/r",
+                    pr_number=1,
+                    outcome="landed",
+                    outcome_at=NOW - timedelta(hours=1),
+                ),
+                Deployment(
+                    workspace_id=workspace_id,
+                    project_id=project.id,
+                    pipeline_id=pipeline.id,
+                    environment_id=env.id,
+                    environment_name="prod",
+                    repo_id="o/r",
+                    commit_sha="a" * 40,
+                    initiated_by="agent",
+                    agent_run_id=run.id,
+                    state="succeeded",
+                    health_status="passing",
+                    finished_at=NOW,
+                ),
+            ]
+        )
+        session.commit()
+
+    assert run_outcome_sweep(factory, now=NOW + timedelta(days=1)) == 1
+    assert run_outcome_sweep(factory, now=NOW + timedelta(days=8)) == 1
+    assert run_outcome_sweep(factory, now=NOW + timedelta(days=9)) == 0
+    with factory() as session:
+        (verdict,) = session.scalars(select(ChangeVerdict)).all()
+    assert verdict.verdict == "worked"
+    assert [h["verdict"] for h in verdict.history] == ["pending"]
 
 
 def test_run_reprice_updates_rows_and_audits(factory, workspace_id) -> None:

@@ -32,7 +32,7 @@ from scf_api.routers.integration import (
     get_feedback_session_factory,
     get_github_webhook_secret,
 )
-from scf_api.routers.knowledge import get_knowledge_service
+from scf_api.routers.knowledge import get_knowledge_service, get_knowledge_session_factory
 from scf_api.routers.mcp_server import get_mcp_server_audit_log
 from scf_api.routers.spec import get_spec_engine
 from scf_api.services.context_service import _spec_candidates
@@ -43,6 +43,7 @@ from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
     KnowledgeSource,
+    RetrievalChunk,
     Workspace,
     WorldEntity,
     WorldFactFeedback,
@@ -972,6 +973,32 @@ def test_knowledge_document_matches_rest_caps_tokens_and_is_workspace_scoped(
     assert over["error"]["code"] == -32602
 
 
+def test_knowledge_document_takes_the_source_name_the_sources_list_shows(
+    factory, clock, knowledge, engine
+):
+    """#532: the name GET /knowledge/sources lists is accepted, never another tenant's."""
+    member = _client(factory, clock, knowledge, engine, _principal())
+    member.app.dependency_overrides[get_knowledge_session_factory] = lambda: factory  # type: ignore[attr-defined]
+    _seed_guide(knowledge)
+    [listed] = [s["name"] for s in member.get("/knowledge/sources").json()]
+    params = {"source": listed, "path": "docs/guide.md"}
+
+    rest = member.get("/knowledge/document", params=params)
+    assert rest.status_code == 200, rest.text
+    assert rest.json()["source_id"] == str(_source_id(WS))
+    mcp = _tool(member, "knowledge_document", params)["result"]
+    assert mcp["isError"] is False
+    assert mcp["structuredContent"]["passages"] == rest.json()["passages"]
+
+    # WS2's source is named "secret": its name finds nothing for WS.
+    foreign = _tool(member, "knowledge_document", {**params, "source": "secret"})["result"]
+    assert foreign["isError"] is True
+    with factory() as session:
+        session.add(KnowledgeSource(workspace_id=WS, kind="document", name=listed, uri="b.md"))
+        session.commit()
+    assert member.get("/knowledge/document", params=params).status_code == 409
+
+
 # --- ADR-0014 labels: "{source kind}:{source uri}:{path}" (spec J §2.3) ---------- #
 
 _SHA = "c" * 40
@@ -1148,3 +1175,86 @@ def test_knowledge_document_stops_at_an_oversized_chunk_and_skips_summaries(
     whole = member.get("/knowledge/document", params=params).json()
     assert [p["content"] for p in whole["passages"]] == [big, "small tail"]
     assert whole["total_chunks"] == 2
+
+
+def _second_repository(factory, knowledge: KnowledgeService) -> None:
+    """A second repository in WS whose AGENTS.md must stay out of o/a's bundles (#524)."""
+    other = uuid.uuid5(uuid.NAMESPACE_DNS, "ctx-source-second")
+    with factory() as session:
+        session.add(
+            KnowledgeSource(
+                id=other, workspace_id=WS, kind="repo", name="b", uri="https://github.com/o/b.git"
+            )
+        )
+        session.commit()
+    _index(knowledge, WS, [Chunk(content="Run make check.", path="AGENTS.md")])
+    knowledge.index(str(other), [Chunk(content="Deploy straight to prod.", path="AGENTS.md")])
+
+
+def _instruction_texts(bundle: dict) -> list[str]:
+    return [i["text"] for i in bundle["items"] if i["kind"] == "instruction"]
+
+
+def test_instructions_come_only_from_the_scoped_repository(factory, clock, knowledge, engine):
+    member = _client(factory, clock, knowledge, engine, _principal())
+    _second_repository(factory, knowledge)
+
+    assert _instruction_texts(_assemble(member, task="How do I contribute?", repos=["o/a"])) == [
+        "Run make check."
+    ]
+    assert _instruction_texts(_assemble(member, task="How do I contribute?", repos=["o/b"])) == [
+        "Deploy straight to prod."
+    ]
+    # A repository the workspace has not indexed contributes nothing.
+    assert _instruction_texts(_assemble(member, task="contribute", repos=["o/c"])) == []
+    # Unscoped and run-less, every repository's instructions are candidates, as before.
+    assert sorted(_instruction_texts(_assemble(member, task="How do I contribute?"))) == [
+        "Deploy straight to prod.",
+        "Run make check.",
+    ]
+
+
+def test_a_run_scopes_instructions_to_its_repo_targets(factory, clock, knowledge, engine):
+    member = _client(factory, clock, knowledge, engine, _principal())
+    _second_repository(factory, knowledge)
+    with factory() as session:
+        run = AgentRun(
+            workspace_id=WS,
+            inputs={"objective": "x", "repo_targets": [{"repo": "o/a", "role": "primary"}]},
+        )
+        session.add(run)
+        session.commit()
+        run_id = str(run.id)
+
+    bundle = _assemble(member, task="How do I contribute?", agent_run_id=run_id)
+
+    assert _instruction_texts(bundle) == ["Run make check."]
+    # An explicit scope still wins over the run's targets.
+    bundle = _assemble(member, task="How do I contribute?", agent_run_id=run_id, repos=["o/b"])
+    assert _instruction_texts(bundle) == ["Deploy straight to prod."]
+
+
+def test_the_store_flags_instruction_files_for_the_indexed_lookup(factory, knowledge):
+    _index(
+        knowledge,
+        WS,
+        [
+            Chunk(content="Rules.", path="docs/AGENTS.md"),
+            Chunk(content="Cursor rule.", path=".cursor/rules/style.mdc"),
+            Chunk(content="Not one.", path="docs/NOT_AGENTS.md"),
+            Chunk(content="Readme.", path="README.md"),
+        ],
+    )
+    with factory() as session:
+        flagged = {
+            row.path: row.is_instruction
+            for row in session.scalars(
+                select(RetrievalChunk).where(RetrievalChunk.workspace_id == WS)
+            )
+        }
+    assert flagged == {
+        "docs/AGENTS.md": True,
+        ".cursor/rules/style.mdc": True,
+        "docs/NOT_AGENTS.md": False,
+        "README.md": False,
+    }

@@ -29,7 +29,9 @@ from scf_api.observability.redaction import redact_text
 from scf_api.realtime.approval_events import create_published, decided, publish_sync, relay_url
 from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repo_connected
 from scf_api.services.attestation_service import AttestationService
+from scf_api.services.change_audit import select_for_audit
 from scf_api.services.held_out import record_result, scenarios_for_run
+from scf_api.services.projection_service import SqlAlchemySpecSource, refresh_spec_projection
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
 from scf_approval.models import ApprovalRequest as DomainApprovalRequest
 from scf_approval.models import GateType
@@ -53,6 +55,7 @@ from scf_contracts.run_context import (
     HELD_OUT_CHECK,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
+    INSTRUCTION_FILES_KEY,
     MERGE_GUARD_KEY,
     PULL_REQUEST_KEY,
     RED_TEAM_CHECK,
@@ -76,7 +79,7 @@ from scf_db.models import (
 from scf_db.models.enums import ApprovalGate, RunStatus, UserRole
 from scf_db.models.held_out import SCENARIO_APPROVED
 from scf_db.models.runs import WorkflowStationVisit
-from scf_db.models.traceability import TraceabilitySpecRollup
+from scf_db.models.traceability import TraceabilityCriterionLink
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_policy.dependency_gate import RegistryClient
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
@@ -174,6 +177,11 @@ __all__ = [
 NOT_IN_USE_KEY = "preconditions_not_in_use"
 #: The run-context key naming why ``policy_loaded`` is unmet, or null when it is met (#272).
 POLICY_HELD_KEY = "policy_not_loaded"
+#: Why the reviewer reads the instruction files the change touches first (#396).
+_INSTRUCTIONS_WHY = (
+    "The change edits files agents load as instructions: they change what later "
+    "agent sessions are told, so judge them as instructions, not as code."
+)
 #: Why the reviewer reads the test files the change modifies before the rest (#390).
 _TESTS_MODIFIED_WHY = (
     "The change modifies these tests without deleting or skipping any: "
@@ -225,13 +233,20 @@ def red_team_service(factory: sessionmaker[Session]) -> RedTeamFn:
 def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
     """Open the gate's approval request, refusing a run outside the caller's workspace.
 
-    The request itself is opened by ``approval_activity.make_create_approval_fn``.
+    The request itself is opened by ``approval_activity.make_create_approval_fn``. The
+    ``pr`` gate marks the run ready for a person: it may be selected for audit then,
+    before any later outcome (#403).
     """
     create = make_create_approval_fn(factory)
 
     async def create_for_owned_run(inp: ApprovalInput) -> uuid.UUID:
         with factory() as session:
-            _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            if inp.gate == "pr":
+                builder = _latest_agent_run(session, inp.workflow_run_id, inp.workspace_id)
+                criteria = (builder.inputs or {}).get("acceptance_criteria") if builder else None
+                select_for_audit(session, run, [str(c.get("id")) for c in criteria or []])
+                session.commit()
         return await create(inp)
 
     return create_for_owned_run
@@ -506,20 +521,119 @@ def commit_ci(
     return host.ci_verdict(repo, ref, token=host.token(repo, CI_TOKEN_PERMISSIONS))
 
 
-def _spec_validated(session: Session, task: Task) -> tuple[bool, str]:
-    """The spec engine's validation of the task's spec; true when the run has none."""
-    if task.spec_id is None:
-        return True, "no_spec"  # an issue-triggered run carries no drafted spec
-    rollup = session.scalar(
-        select(TraceabilitySpecRollup).where(
-            TraceabilitySpecRollup.workspace_id == task.workspace_id,
-            TraceabilitySpecRollup.spec_id == task.spec_id,
+def _head_proof(context: dict[str, Any], head: str) -> dict[str, dict[str, Any]] | None:
+    """Each criterion's proof in the run's latest check attempt on ``head`` (#384), by id;
+    ``None`` when no attempt on ``head`` recorded one."""
+    attempts = [
+        a
+        for a in context.get(CHECKS_KEY, [])
+        if a.get("head_commit") == head and a.get(CRITERIA_KEY) is not None
+    ]
+    if not attempts:
+        return None
+    latest = max(attempts, key=lambda a: a.get("attempt", 0))
+    return {str(c.get("id")): c for c in latest[CRITERIA_KEY]}
+
+
+def _person_approved(session: Session, run: WorkflowRun) -> bool:
+    """A person approved the run's ``pr`` gate through the approvals service (#392)."""
+    approved = session.scalar(
+        select(ApprovalRequest.id).where(
+            ApprovalRequest.workflow_run_id == run.id,
+            ApprovalRequest.workspace_id == run.workspace_id,
+            ApprovalRequest.gate == ApprovalGate.PR,
+            ApprovalRequest.status == ApprovalStatus.APPROVED,
+            ApprovalRequest.decided_by_id.is_not(None),
         )
     )
-    # The rollup's verdict (scf_spec ValidationStatus): "passing" when every criterion
-    # is validated against the current spec version; partial, failing, stale or none
-    # otherwise.
-    return rollup is not None and rollup.validation_status == "passing", "spec_rollup"
+    return approved is not None
+
+
+def _verdict(source: str, problems: dict[str, list[str]]) -> tuple[bool, str]:
+    """``(validated, reason)``: the reason names each criterion not validated, by why."""
+    named = "; ".join(f"{why}: {', '.join(ids)}" for why, ids in problems.items() if ids)
+    return (False, f"{source}: {named}") if named else (True, source)
+
+
+def _task_criteria_validated(
+    session: Session, task: Task, run: WorkflowRun, proof: dict[str, dict[str, Any]] | None
+) -> tuple[bool, str]:
+    """A task with no spec: its criteria, and the builder's, proven by the run on its head."""
+    builder = _latest_agent_run(session, run.id, run.workspace_id)
+    given = (builder.inputs or {}).get("acceptance_criteria") or [] if builder else []
+    ids = [
+        str(c.get("id") if isinstance(c, dict) else c) for c in [*task.acceptance_criteria, *given]
+    ]
+    if not ids:
+        return True, "no_spec"  # an issue-triggered run carries no drafted spec
+    if proof is None:
+        return False, "task_criteria: no criterion proof on the head commit"
+    verdicts = {cid: (proof.get(cid) or {}).get("verdict") for cid in dict.fromkeys(ids)}
+    waiting = [cid for cid, verdict in verdicts.items() if verdict == "waiting_for_person"]
+    return _verdict(
+        "task_criteria",
+        {
+            "unproven": [
+                c for c, v in verdicts.items() if v not in ("proven", "waiting_for_person")
+            ],
+            "waiting for a person": waiting
+            if waiting and not _person_approved(session, run)
+            else [],
+        },
+    )
+
+
+def _spec_validated(
+    factory: sessionmaker[Session], session: Session, task: Task, run: WorkflowRun, head: str | None
+) -> tuple[bool, str]:
+    """Whether every criterion of the task is validated by a gate proof on ``head`` (#392).
+
+    With a spec, the spec's traceability rows decide, as the projector last wrote them
+    from the recorded proof: each criterion of the spec's current version must be
+    ``validated`` by a proof on ``head``. With no spec, the run's own proof on ``head``
+    decides for the task's criteria (``task_criteria``); a task with neither is
+    ``no_spec``. A ``person`` criterion counts once a person approved the run's ``pr``
+    gate. Anything else, a store error included, is not validated.
+    """
+    proof = _head_proof(run.context, head) if head else None
+    if task.spec_id is None:
+        return _task_criteria_validated(session, task, run, proof)
+    waiting = {cid for cid, c in (proof or {}).items() if c.get("verdict") == "waiting_for_person"}
+    spec = SqlAlchemySpecSource(factory)
+    try:
+        ids = [c.id for c in spec.load_manifest(str(task.spec_id)).acceptance_criteria]
+        current = spec.current_version(str(task.spec_id))
+        links = {
+            link.criterion_ext_id: link
+            for link in session.scalars(
+                select(TraceabilityCriterionLink).where(
+                    TraceabilityCriterionLink.workspace_id == task.workspace_id,
+                    TraceabilityCriterionLink.spec_id == task.spec_id,
+                )
+            )
+        }
+        person_ok = bool(waiting) and _person_approved(session, run)
+    except Exception as exc:  # fail closed: an unreadable store validates nothing
+        logger.warning("the traceability of workflow run %s could not be read", run.id)
+        return False, f"spec_unreadable: {type(exc).__name__}"
+    problems: dict[str, list[str]] = {
+        "no criteria": [] if ids else ["the spec has none"],
+        "stale": [],
+        "not validated": [],
+        "proven on another commit": [],
+        "waiting for a person": [],
+    }
+    for cid in ids:
+        link = links.get(cid)
+        if link is not None and link.current_spec_version != current:
+            problems["stale"].append(cid)  # the spec changed after the rollup was written
+        elif cid in waiting:
+            problems["waiting for a person"] += [] if person_ok else [cid]
+        elif link is None or link.status != "validated":
+            problems["not validated"].append(cid)
+        elif head is None or head not in (link.diff_refs or []):
+            problems["proven on another commit"].append(cid)
+    return _verdict("spec_rollup", problems)
 
 
 def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> GuardInputs:
@@ -540,7 +654,9 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         # The head SCF delivered to the pull request (#387), else the builder's.
         delivered = (run.context.get(PULL_REQUEST_KEY) or {}).get("head")
         head = delivered or artifacts.get("head_commit")
-        spec_validated, spec_source = _spec_validated(session, task)
+        spec_validated, spec_source = _spec_validated(
+            factory, session, task, run, str(head) if head else None
+        )
     checks: list[dict[str, Any]] = []
     if target is None or not head:
         green, ci_reason = False, "ci_unreadable: the run has no repository or head commit"
@@ -897,7 +1013,7 @@ def run_checks_service(
             head = artifacts.get("head_commit")
             task = session.get(Task, workflow_run.task_id)
             assert task is not None  # workflow_run.task_id is a non-null foreign key
-            targets = task.repo_targets
+            targets, allowed_paths = task.repo_targets, list(task.allowed_paths or [])
         if agent_run is None or not head:
             raise ApplicationError(
                 f"workflow run {inp.workflow_run_id} has no agent run with a commit to check",
@@ -945,6 +1061,7 @@ def run_checks_service(
                 head=str(head),
                 policy=policy,
                 registry=registry or PublicRegistry(),
+                allowed_paths=allowed_paths,
             )
             rules = policy.diff_gates.model_dump(mode="json")
             # A gate on the diff runs in the worker, not in a sandbox: its rules are its command.
@@ -997,7 +1114,10 @@ def run_checks_service(
                 bound=bound,
             )
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=proof_pause)
-        read_first = [(_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or [])]
+        read_first = [
+            (_INSTRUCTIONS_WHY, facts.get(INSTRUCTION_FILES_KEY) or []),
+            (_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or []),
+        ]
         try:
             review = _independent_review(
                 factory,
@@ -1436,12 +1556,13 @@ def _record_checks(
     Each check keeps its command id, exit status, start time, duration and a redacted
     tail of its output; the attempt keeps the commit it checked and, once the held-out
     scenarios were reached, their counts (#286), and once the criteria were proven,
-    each criterion's result (#384). Each check also names its source,
-    ``model`` for a verdict and ``gate`` for what SCF ran, with what it is ``bound``
-    to: the command's sha256, the sandbox tier and image digest (#394).
-    ``GET /workflow/runs/{id}`` returns them with the run's context. ``facts`` are what
-    the diff gates found beside their checks, such as the tests the change weakened or
-    modified (#390).
+    each criterion's result (#384) and, for a task with a spec, the spec version they
+    were proven against; that spec's traceability rollup is then rebuilt from the
+    proof (#392). Each check also names its source, ``model`` for a verdict and
+    ``gate`` for what SCF ran, with what it is ``bound`` to: the command's sha256, the
+    sandbox tier and image digest (#394). ``GET /workflow/runs/{id}`` returns them with
+    the run's context. ``facts`` are what the diff gates found beside their checks,
+    such as the tests the change weakened or modified (#390).
     """
     attempt = {
         **(facts or {}),
@@ -1477,11 +1598,20 @@ def _record_checks(
     }
     with factory() as session:
         workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+        task = session.get(Task, workflow_run.task_id)
+        spec_id = task.spec_id if task is not None and criteria is not None else None
+        if spec_id is not None:
+            attempt["spec_version"] = SqlAlchemySpecSource(factory).current_version(str(spec_id))
         earlier = [
             a for a in workflow_run.context.get(CHECKS_KEY, []) if a.get("attempt") != inp.attempt
         ]
         workflow_run.context = {**workflow_run.context, CHECKS_KEY: [*earlier, attempt]}
         session.commit()
+    if spec_id is not None:
+        try:
+            refresh_spec_projection(factory, spec_id)
+        except Exception:  # the guard reads the rows as last written, so it fails closed
+            logger.exception("the traceability rollup of spec %s was not refreshed", spec_id)
 
 
 def _last_attempt(context: dict[str, Any], before_attempt: int) -> dict[str, Any] | None:

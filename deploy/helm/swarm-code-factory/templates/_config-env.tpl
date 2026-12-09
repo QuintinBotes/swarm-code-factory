@@ -20,6 +20,10 @@ FORGE_SECRET_BACKEND: "db"
 FORGE_REALTIME_BACKEND: "redis"
 # The spec engine's store: the shared spec-store volume (templates/pvc-specs.yaml).
 FORGE_SPEC_ROOT: "/srv/forge/specs"
+# Knowledge sync from checkouts: a sync's root must lie in <root>/<workspace_id>/.
+# Uncomment with the knowledge-sync mount in the api and worker deployments
+# (docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
+# FORGE_KNOWLEDGE_SYNC_ROOT: "/srv/forge/knowledge"
 LOG_LEVEL: {{ .Values.forge.logLevel | quote }}
 FORGE_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
 # --- BYOK model provider. FORGE_MODEL_PROVIDER is the master switch; the key
@@ -58,6 +62,8 @@ FORGE_SANDBOX_JAILER_ROOT: {{ .Values.sandbox.jailerRoot | quote }}
 # request). The root filesystem is read-only, so they live on the workers'
 # worktrees volume, not the app default /var/lib/forge/mirrors.
 FORGE_REPO_MIRRORS_DIR: "/srv/forge/worktrees/mirrors"
+# Run checkouts, one directory each, on the same volume.
+FORGE_SANDBOX_WORKTREE_ROOT: "/srv/forge/worktrees"
 # --- Postgres connection components (password is in the Secret) ---
 POSTGRES_HOST: {{ include "swarm-code-factory.postgresHost" . | quote }}
 {{- if .Values.postgresql.enabled }}

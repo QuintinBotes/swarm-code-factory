@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_api.schemas.context import (
@@ -43,7 +43,7 @@ from scf_db.models import (
     RunStatus,
 )
 from scf_knowledge import KnowledgeService
-from scf_knowledge.text import strip_uri_credentials
+from scf_knowledge.text import is_instruction_path, strip_uri_credentials
 from scf_spec import FileSpecEngine, SpecNotFoundError, is_spec_key, spec_id_for_key
 from scf_world import (
     KNOWN_AS_KEY,
@@ -106,17 +106,6 @@ AgentRunFinishedError = RunFinishedError
 def count_tokens(text: str) -> int:
     """The bundle's one token estimate: ``ceil(len(text) / 4)``."""
     return math.ceil(len(text) / 4)
-
-
-def is_instruction_path(path: str | None) -> bool:
-    """True for repo instruction files: AGENTS.md, CLAUDE.md, .cursor/rules/*."""
-    if not path:
-        return False
-    normalised = path.replace("\\", "/")
-    basename = normalised.rsplit("/", 1)[-1]
-    if basename in {"AGENTS.md", "CLAUDE.md"}:
-        return True
-    return "/.cursor/rules/" in f"/{normalised}"
 
 
 @dataclass(frozen=True)
@@ -355,38 +344,71 @@ def _chunk_id(chunk: RetrievedChunk) -> str:
     return f"{chunk.source_id}:{chunk.path}:{chunk.start_line}"
 
 
+def _source_is_repo(source: KnowledgeSource, repo: str) -> bool:
+    """``source`` indexes ``repo`` (``owner/name``): by name, or its uri's tail."""
+    wanted = repo.strip().strip("/").removesuffix(".git").lower()
+    uri = strip_uri_credentials(source.uri).rstrip("/").removesuffix(".git").lower()
+    return bool(wanted) and (
+        source.name.lower() == wanted or uri == wanted or uri.endswith(("/" + wanted, ":" + wanted))
+    )
+
+
+def _run_repos(run: AgentRun) -> list[str] | None:
+    """The repositories a run targets (its ``repo_targets``), else ``None``."""
+    inputs = run.inputs if isinstance(run.inputs, Mapping) else {}
+    targets = inputs.get("repo_targets")
+    repos = [
+        target["repo"]
+        for target in (targets if isinstance(targets, list) else ())
+        if isinstance(target, Mapping) and isinstance(target.get("repo"), str)
+    ]
+    if not repos and (repo := _run_repo(run)):
+        repos = [repo]
+    return repos or None
+
+
 def _instruction_candidates(
-    session: Session, workspace_id: uuid.UUID, *, seen_ids: set[str]
+    session: Session,
+    workspace_id: uuid.UUID,
+    *,
+    repos: Sequence[str] | None,
+    seen_ids: set[str],
 ) -> list[_Candidate]:
     """Instruction files from ``repo`` knowledge sources only, by path.
 
     Anything else with an instruction-like path (a ``url``/``document``/
     ``mcp`` chunk named ``AGENTS.md``) is never an instruction; it stays a
-    plain knowledge chunk (ADR-0014). Each item is labelled with its
-    origin as ``"<source uri>:<path>"`` so policies can key on it.
+    plain knowledge chunk (ADR-0014). With ``repos``, only those
+    repositories' sources count, so one repository's ``AGENTS.md`` never
+    instructs work on another (#524). Rows are found through the stored
+    ``is_instruction`` flag and its partial index, not a path scan. Each item
+    is labelled with its origin as ``"<source uri>:<path>"`` so policies can
+    key on it.
     """
-    path = RetrievalChunk.path
-    rows = session.execute(
-        select(RetrievalChunk, KnowledgeSource)
-        .join(
-            KnowledgeSource,
-            RetrievalChunk.knowledge_source_id == KnowledgeSource.id,
+    sources = {
+        source.id: source
+        for source in session.scalars(
+            select(KnowledgeSource).where(
+                KnowledgeSource.workspace_id == workspace_id,
+                KnowledgeSource.kind == KnowledgeSourceKind.REPO,
+            )
         )
+        if repos is None or any(_source_is_repo(source, repo) for repo in repos)
+    }
+    if not sources:
+        return []
+    rows = session.scalars(
+        select(RetrievalChunk)
         .where(
             RetrievalChunk.workspace_id == workspace_id,
-            KnowledgeSource.workspace_id == workspace_id,
-            KnowledgeSource.kind == KnowledgeSourceKind.REPO,
-            path.is_not(None),
-            or_(
-                path.ilike("%AGENTS.md"),
-                path.ilike("%CLAUDE.md"),
-                path.ilike("%.cursor/rules/%"),
-            ),
+            RetrievalChunk.knowledge_source_id.in_(list(sources)),
+            RetrievalChunk.is_instruction.is_(True),
         )
         .order_by(RetrievalChunk.path, RetrievalChunk.start_line, RetrievalChunk.id)
     ).all()
     candidates: list[_Candidate] = []
-    for row, source_row in rows:
+    for row in rows:
+        source_row = sources[row.knowledge_source_id]
         if not is_instruction_path(row.path) or str(row.id) in seen_ids:
             continue
         seen_ids.add(str(row.id))
@@ -593,8 +615,13 @@ def assemble_context(
     agent_run_id: uuid.UUID | None = None,
     entities: Sequence[str] | None = None,
     spec_ids: Sequence[str] | None = None,
+    repos: Sequence[str] | None = None,
 ) -> AssembleOut:
     """Build the bundle; with ``agent_run_id``, record ``context_refs`` on it.
+
+    ``repos`` scopes instruction files to those repositories; left out, a
+    run's own ``repo_targets`` scope them, and with neither every repository
+    in the workspace contributes.
 
     Workspace-scoped throughout: a foreign run raises
     :class:`AgentRunNotFoundError`; foreign entities, facts and chunks
@@ -622,7 +649,9 @@ def assemble_context(
     # with their origin). A search hit is an instruction only when its id
     # is in that set; anything else with an instruction-like path stays a
     # plain chunk in the knowledge section.
-    instructions = _instruction_candidates(session, workspace_id, seen_ids=set())
+    if repos is None and run is not None:
+        repos = _run_repos(run)
+    instructions = _instruction_candidates(session, workspace_id, repos=repos, seen_ids=set())
     instruction_by_id = {candidate.id: candidate for candidate in instructions}
     scope = KnowledgeScope(workspace_id=workspace_id)
     retrieved = knowledge.search(task[:MAX_QUERY_CHARS], scope, k=KNOWLEDGE_K)

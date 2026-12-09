@@ -27,11 +27,12 @@ from scf_agent.replay import RunCassette
 from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.auth.rbac import Permission
 from scf_api.db import get_db
-from scf_api.deps import Principal, get_current_principal
+from scf_api.deps import Principal, SettingsDep, get_current_principal
+from scf_api.enqueue import celery_app
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
+from scf_api.routers.policy import _policy_path
 from scf_api.schemas.fork import ForkRunRequest, ForkRunResponse
-from scf_api.schemas.pm import PMDispatchConfig
 from scf_api.schemas.replay import (
     ReplayCallDiffOut,
     ReplayDivergenceOut,
@@ -50,8 +51,10 @@ from scf_api.services.agent_dispatch import (
     build_tracker_objective,
     create_and_enqueue_run,
     resolve_tracker_ref,
+    route_task_run,
     start_governed_run,
 )
+from scf_api.services.board_routes import NotRouted, board_repositories, routed_target
 from scf_api.services.fork_service import (
     PromptOverrideModelClient,
     fork_recording,
@@ -66,11 +69,10 @@ from scf_api.services.pull_request_status import (
 )
 from scf_api.services.replay_service import replay_recording
 from scf_api.services.workflow_engine import resolve_backend
-from scf_api.settings import get_settings
+from scf_api.settings import Settings, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
 from scf_db.models import AgentRun, RunRecording
 from scf_db.models.enums import RunStatus as DbRunStatus
-from scf_integrations.github import GitHubClient
 from scf_integrations.pm.errors import ExternalNotFound
 from scf_policy import (
     SkillProfileNotAllowedError,
@@ -253,14 +255,7 @@ def get_agent_store(session: SessionDep) -> AgentRunStore:
     return AgentRunStore(session)
 
 
-@lru_cache(maxsize=1)
-def _celery_app() -> Any:
-    from celery import Celery
-
-    from scf_api.settings import redis_url_from_env
-
-    url = redis_url_from_env()
-    return Celery("forge-api-enqueue", broker=url, backend=url)
+_celery_app = celery_app  # the seam tests monkeypatch
 
 
 def enqueue_agent_run(objective: AgentObjective) -> None:
@@ -348,18 +343,21 @@ def _requested_skill_profiles(objective: AgentObjective) -> list[str]:
     return list(names)
 
 
-def _enforce_skill_profiles(objective: AgentObjective) -> None:
+def _enforce_skill_profiles(
+    objective: AgentObjective, settings: Settings, principal: Principal
+) -> None:
     """Hard-enforce ``policy.skill_profiles.allowed`` before a run is admitted.
 
-    The policy is loaded from ``context['repo_root']`` when supplied; a run that
-    requests a profile the repo policy does not allow is rejected with HTTP 422
-    (fail-closed governance). No resolvable policy means no restriction to apply.
+    The policy is loaded from ``context['repo_root']`` when supplied, resolved
+    inside the workspace's directory like the ``/policy`` routes (403 outside it);
+    a run that requests a profile the repo policy does not allow is rejected with
+    HTTP 422 (fail-closed governance). No policy file means no restriction to apply.
     """
     repo_root = objective.context.get("repo_root")
     if not isinstance(repo_root, str) or not repo_root:
         return
     try:
-        policy = load_policy(repo_root)
+        policy = load_policy(_policy_path(settings, principal, repo_root))
     except (FileNotFoundError, ValueError, ValidationError):
         return
     names = _requested_skill_profiles(objective)
@@ -441,23 +439,31 @@ def _objective_from_tracker_ref(
             status_code=status.HTTP_404_NOT_FOUND, detail="tracker ref not found"
         ) from exc
 
-    dispatch_cfg = PMDispatchConfig()
-    raw_dispatch = (resolved.connection.config or {}).get("dispatch")
-    if raw_dispatch:
+    # The board's routes choose the repository (#374); a caller may pick another of
+    # the board's targets, never a repository outside them.
+    board = resolved.connection.id
+    if body.repo_targets:
+        allowed = board_repositories(store.session, principal.workspace_id, pm_connection_id=board)
+        outside = [t.repo for t in body.repo_targets if t.repo.lower() not in allowed]
+        if outside:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"repository {outside[0]!r} is not a target of this board's routes",
+            )
+        repo_target = body.primary_repo_target
+    else:
         try:
-            dispatch_cfg = PMDispatchConfig.model_validate(raw_dispatch)
-        except ValidationError:
-            dispatch_cfg = PMDispatchConfig()
-    repository = dispatch_cfg.repository
-    if repository is None and body.primary_repo_target is not None:
-        repository = body.primary_repo_target.repo
-    if repository is None:
-        key = GitHubClient.owner_repo(resolved.connection.external_project_key)
-        repository = key if "/" in key else None
+            repo_target = routed_target(
+                store.session, principal.workspace_id, external.routing, pm_connection_id=board
+            )
+        except NotRouted as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from None
     return build_tracker_objective(
         external,
         connection_id=resolved.connection.id,
-        repository=repository,
+        repo_target=repo_target,
         actor=f"user:{principal.user_id}",
         task_id=resolved.task_id,
     )
@@ -470,6 +476,7 @@ def run(
     store: StoreDep,
     enqueue: EnqueueDep,
     tracker_adapters: TrackerAdapterFactoryDep,
+    settings: SettingsDep,
     body: CreateRunRequest,
 ) -> AgentRunResult:
     """Admit a run only when a provider is available, then dispatch it.
@@ -490,8 +497,17 @@ def run(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="objective is required when tracker_ref is not given",
             )
-        objective = AgentObjective.model_validate(body.model_dump(exclude={"tracker_ref"}))
-        _enforce_skill_profiles(objective)
+        # Unset fields stay unset, so admission can tell a base branch nobody named (#515).
+        objective = AgentObjective.model_validate(
+            body.model_dump(exclude={"tracker_ref"}, exclude_unset=True)
+        )
+        _enforce_skill_profiles(objective, settings, principal)
+        try:
+            objective = route_task_run(store.session, principal.workspace_id, objective)
+        except NotRouted as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from None
     governable = (
         objective.primary_repo_target is not None
         # A supervised run stays on its direct path (ADR-0007), governed nowhere (#277).

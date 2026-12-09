@@ -202,8 +202,12 @@ services:
     environment:
       <<: *python-env
       FORGE_CORS_ORIGINS: '["http://localhost:3000","http://localhost:8080"]'
+      # Knowledge sync from host checkouts (docs/self-hosting/knowledge-sync.md).
+      # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - forge-specs:/srv/forge/specs
+      # Same path in the worker: the api resolves it, the worker reads it.
+      # - /srv/scf/knowledge:/srv/forge/knowledge:ro
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -228,10 +232,19 @@ services:
       dockerfile: deploy/docker/worker.Dockerfile
     image: swarm-code-factory/worker:dev
     # `-B` (#346): the one worker also runs the stack's one beat scheduler. Do not scale it.
-    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info"]
-    environment: *python-env
+    # Prefork processes: Celery defaults to one per host CPU, which on a large host
+    # holds gigabytes at idle; raise FORGE_WORKER_CONCURRENCY to run more tasks at once (#533).
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${FORGE_WORKER_CONCURRENCY:-2}"]
+    environment:
+      <<: *python-env
+      # Run checkouts and repository mirrors, on a volume the image makes writable.
+      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
     volumes:
       - forge-specs:/srv/forge/specs
+      - dev-worktrees:/srv/forge/worktrees
+      # Knowledge sync checkouts, at the same path as in the api service.
+      # - /srv/scf/knowledge:/srv/forge/knowledge:ro
     depends_on:
       db:
         condition: service_healthy
@@ -333,6 +346,7 @@ services:
 
 volumes:
   forge-specs:
+  dev-worktrees:
   dev-db-data:
   dev-redis-data:
   dev-minio-data:

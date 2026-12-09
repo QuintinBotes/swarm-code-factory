@@ -90,6 +90,7 @@ re-queued and re-run without a double effect.
 | Env var | Default | Purpose |
 |---|---|---|
 | `FORGE_WORKER_PREFETCH_MULTIPLIER` | `1` | bounded in-flight work (fair dispatch) |
+| `FORGE_WORKER_CONCURRENCY` | `2` | prefork processes per worker (compose; the chart's `worker.concurrency`); Celery's own default is one per host CPU |
 | `FORGE_WORKER_MAX_TASKS_PER_CHILD` | `200` | bounds worker memory growth |
 | `FORGE_TASK_SOFT_TIME_LIMIT` / `FORGE_TASK_TIME_LIMIT` | `300` / `360` | runaway-task limits (s) |
 | `FORGE_TASK_MAX_RETRIES` | `3` | transient-error retry budget (exp. backoff + jitter) |

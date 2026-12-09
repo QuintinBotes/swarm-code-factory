@@ -123,6 +123,11 @@ class IndexResult(_Model):
     deleted: int = 0
     skipped: int = 0
     errors: list[str] = Field(default_factory=list)
+    #: Files a filesystem sync left out, counted by reason (``too_large``,
+    #: ``not_text``, ``encoding``, ``nul``).
+    files_skipped: dict[str, int] = Field(default_factory=dict)
+    #: A bounded sample of those files, as ``"<path> (<reason>)"``.
+    files_skipped_sample: list[str] = Field(default_factory=list)
 
 
 class RerankResult(_Model):
@@ -924,6 +929,9 @@ class TaskDTO(_Model):
     acceptance_criteria: list[AcceptanceCriterion] = Field(default_factory=list)
     allowed_actions: list[str] = Field(default_factory=list)
     restricted_actions: list[str] = Field(default_factory=list)
+    #: Globs of the paths the change may touch, matched as ``write_rules`` are; a change
+    #: outside them pauses for a person. Empty: undeclared (#396).
+    allowed_paths: list[str] = Field(default_factory=list)
     requires_approval: ApprovalPolicy = Field(default_factory=ApprovalPolicy)
     knowledge_scope: KnowledgeScope | None = None
     subagent_policy: SubAgentPolicy = Field(default_factory=SubAgentPolicy)

@@ -136,3 +136,15 @@ knowledge determinism tests; the SSRF/rate-limit/body-limit/docs-lockdown/
 principal-default fixes each have a dedicated matrix row; the semgrep rules and
 waiver-expiry logic have positive+negative fixtures. A regression re-introduces
 a red test or a red scanner, not a silent hole.
+
+PT-02 (agent sandbox) has standing automated evidence, not a closed finding. The
+`sandbox-containment` matrix row runs the hermetic layer of the escape suite
+(#185, #190) for every container-backed tier; the `sandbox-escape` CI job runs
+every PT-02 and PT-03 attempt class against a live `container` session; and
+`tests/security/test_sandbox_containment.py` fails if the shipped default tier is
+weaker than `container` or has a PT-02 class recorded `not_contained` in
+`docs/security/evidence/isolation-levels.yaml`. Only a real runtime can prove the
+`gvisor` and `microvm` classes, and CI has neither runtime, so they are
+`not_tested`. The residual for a human tester (kernel-level escapes, the egress
+proxy posture, the two kernel-boundary tiers) is listed under PT-02 in
+`docs/security/pentest-punch-list.md`.

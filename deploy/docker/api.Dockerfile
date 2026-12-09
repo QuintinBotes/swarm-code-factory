@@ -8,6 +8,12 @@ ENV UV_COMPILE_BYTECODE=1 \
     PATH="/app/.venv/bin:$PATH"
 WORKDIR /app
 
+# git: an incremental knowledge sync diffs refs and commit-history indexing reads
+# git log, both in the request (#520).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
 # Workspace metadata first for layer caching, then sources.
 COPY pyproject.toml uv.lock README.md ./
 COPY packages ./packages

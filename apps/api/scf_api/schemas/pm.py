@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from scf_contracts.pm import StatusCategory
 from scf_db.models.enums import (
@@ -71,16 +71,32 @@ class PMDispatchConfig(BaseModel):
     Persisted at ``PMConnection.config["dispatch"]`` and validated here at the
     API boundary (create + patch); the worker re-validates the stored copy and
     fails closed on anything invalid (ADR-0007). ``enabled`` alone is not
-    enough to start a run: ``repository`` must be set and connected, and the
-    webhook sender must be listed in ``allowed_senders``.
+    enough to start a run: the board's routes must give the issue one connected
+    repository (``/integration/routes``, #374), and the webhook sender must be
+    listed in ``allowed_senders``. On GitHub Issues the sender must also hold at
+    least ``min_sender_permission`` on that repository, as GitHub reports it at
+    dispatch time, and an empty ``allowed_senders`` lets that permission alone
+    decide (#391). For other trackers an empty list allows nobody.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
     label: str = Field(default="forge:run", min_length=1, max_length=100)
-    repository: str | None = None
-    allowed_senders: list[str] = Field(default_factory=list)
+    allowed_senders: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Who may start a run with the label. On GitHub Issues an empty list lets "
+            "min_sender_permission alone decide; on other trackers it allows nobody."
+        ),
+    )
+    min_sender_permission: Literal["write", "maintain", "admin"] = Field(
+        default="write",
+        description=(
+            "GitHub Issues: the least the label's sender must hold on the run's "
+            "repository, as GitHub reports it when the label is added."
+        ),
+    )
     max_active_runs: int = Field(default=2, ge=1, le=10)
     #: An issue labelled ``<prefix><n>`` waits in the dispatch queue at priority
     #: ``n`` (lower first); an issue without one waits behind every prioritised one.
@@ -91,20 +107,23 @@ class PMDispatchConfig(BaseModel):
     status_on_pr_opened: StatusCategory | None = None
     triage: PMTriageConfig = Field(default_factory=PMTriageConfig)
 
-    @field_validator("repository")
+    @model_validator(mode="before")
     @classmethod
-    def _repository_is_owner_name(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        owner, sep, name = value.partition("/")
-        if not sep or not owner or not name or "/" in name:
-            raise ValueError("repository must be 'owner/name'")
-        return value
+    def _no_repository(cls, data: object) -> object:
+        if isinstance(data, dict) and "repository" in data:
+            raise ValueError(
+                "dispatch.repository was replaced by board routes: "
+                "add a route with POST /integration/routes"
+            )
+        return data
 
-    def sender_allowed(self, sender_login: str | None) -> bool:
-        """Case-insensitive allow-list check; an empty list allows nobody."""
+    def sender_allowed(self, sender_login: str | None, *, empty_allows: bool = False) -> bool:
+        """Case-insensitive allow-list check; an empty list allows nobody unless
+        ``empty_allows`` (GitHub Issues, where repository permission decides)."""
         if not sender_login:
             return False
+        if not self.allowed_senders:
+            return empty_allows
         return sender_login.lower() in {s.lower() for s in self.allowed_senders}
 
 
@@ -140,6 +159,15 @@ class PMConnectionResponse(BaseModel):
 
 class PMConnectionDetail(PMConnectionResponse):
     link_counts: dict[str, int] = {}
+    # #380 connection health: when the latest webhook arrived and the board
+    # was last polled; degraded when no webhook came within the window.
+    last_webhook_at: datetime | None = None
+    last_polled_at: datetime | None = None
+    webhook_degraded: bool = False
+    webhook_window_minutes: int
+    # Trigger labels polling found that no delivery or run answered. Shown to
+    # a person, never acted on.
+    missed_triggers: list[dict] = []
 
 
 class PMConnectionPatch(BaseModel):
@@ -153,6 +181,7 @@ class PMConnectionPatch(BaseModel):
     conflict_policy: PMConflictPolicy | None = None
     dispatch: PMDispatchConfig | None = None
     enabled: bool | None = None
+    webhook_window_minutes: int | None = Field(default=None, ge=5, le=60 * 24 * 30)
 
 
 class PMLinkResponse(BaseModel):

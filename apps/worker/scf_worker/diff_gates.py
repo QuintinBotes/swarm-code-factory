@@ -1,10 +1,12 @@
-"""The gates on a governed run's diff, beside its declared checks (#187, #316, #390).
+"""The gates on a governed run's diff, beside its declared checks (#187, #316, #390, #396).
 
 ``forge.run_checks`` judges the change from the merge base with the base branch to
 the head commit: ``secret_scan``, ``dependency_check`` and ``sast`` (``scf_policy``'s
-secret, dependency and SAST gates), and ``test_integrity``, which finds tests the
-change deletes, skips or hooks into. Each is one check, failed on a finding or when
-it could not verify, and recorded with the run as the declared checks are. The
+secret, dependency and SAST gates), ``test_integrity``, which finds tests the change
+deletes, skips or hooks into, and ``scope``, which holds every changed path to the
+default branch's ``write_rules`` and the task's ``allowed_paths``. Each is one check,
+failed on a finding or when it could not verify, and recorded with the run as the
+declared checks are. The
 secret scan reads every commit and commit message, as the pull request carries them
 all. What the gates allow comes from the default branch's policy, so a change cannot
 loosen its own gates. They read the diff and the files; nothing from the change runs.
@@ -15,17 +17,22 @@ from __future__ import annotations
 import re
 import subprocess
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
 from scf_contracts import Policy
-from scf_contracts.dtos import DiffGateRules
-from scf_contracts.run_context import TEST_INTEGRITY_KEY, TESTS_MODIFIED_KEY
+from scf_contracts.dtos import DiffGateRules, WriteRules
+from scf_contracts.run_context import (
+    INSTRUCTION_FILES_KEY,
+    SCOPE_KEY,
+    TEST_INTEGRITY_KEY,
+    TESTS_MODIFIED_KEY,
+)
 from scf_policy.dependency_gate import (
     DEPENDENCY_CHECK,
     Ecosystem,
@@ -40,17 +47,39 @@ from scf_policy.diff_gate import (
     gate_result,
     is_test_file,
 )
+from scf_policy.evaluator import first_match
 from scf_policy.sast_gate import SAST_CHECK, SAST_SUFFIXES, run_sast
 from scf_policy.secret_gate import SECRET_SCAN_CHECK, scan_secrets
 from scf_worker.held_out_check import changed_test_hooks
 from scf_worker.run_workspace import CheckRun
 
-__all__ = ["TESTS_WEAKENED", "TEST_INTEGRITY_CHECK", "PublicRegistry", "diff_gate_checks"]
+__all__ = [
+    "OUT_OF_SCOPE",
+    "SCOPE_CHECK",
+    "TESTS_WEAKENED",
+    "TEST_INTEGRITY_CHECK",
+    "PublicRegistry",
+    "diff_gate_checks",
+]
 
 #: The check that finds tests a change deletes, skips or hooks into (#390).
 TEST_INTEGRITY_CHECK = "test_integrity"
 #: The pause reason when it finds any and the policy holds the run.
 TESTS_WEAKENED = "tests_weakened"
+#: The check of every changed path against ``write_rules`` and the task's paths (#396).
+SCOPE_CHECK = "scope"
+#: The pause reason when the change touches a path outside the task's ``allowed_paths``.
+OUT_OF_SCOPE = "out_of_scope"
+#: Files agents load as instructions, matched lower-cased (#396): a change to one
+#: changes what later sessions are told, so the reviewer reads it first.
+_INSTRUCTION_FILES = (
+    "**/agents.md",
+    "**/claude.md",
+    "**/gemini.md",
+    ".claude/**",
+    ".cursor/rules/**",
+    ".github/copilot-instructions.md",
+)
 
 _GIT_TIMEOUT = 60.0
 
@@ -182,14 +211,23 @@ def _masked(text: str, paths: set[str]) -> str:
 
 
 def diff_gate_checks(
-    mirror: Path, *, base: str, head: str, policy: Policy, registry: RegistryClient
+    mirror: Path,
+    *,
+    base: str,
+    head: str,
+    policy: Policy,
+    registry: RegistryClient,
+    allowed_paths: Sequence[str] = (),
 ) -> tuple[list[CheckRun], str | None, dict[str, Any]]:
     """Run the gates on ``base...head`` in ``mirror``, one check each.
 
     Also returns why to pause for a person, and what the check attempt records beside
     the checks. A gate the worker could not run (no analyser, no registry) is no fault
     of the builder's. Weakened tests pause too, unless ``diff_gates.test_integrity`` is
-    ``report``: a builder that loosened its own tests is not asked to try again.
+    ``report``: a builder that loosened its own tests is not asked to try again. So
+    does a path outside the task's ``allowed_paths`` (#396): the builder cannot widen
+    its own scope. The instruction files the change touches are recorded for the
+    reviewer to read first.
     """
     rules = policy.diff_gates
     fork = _git(mirror, "merge-base", base, head).strip()
@@ -210,6 +248,7 @@ def diff_gate_checks(
     masked: set[str] = set()
     weakened, modified = _test_integrity(mirror, fork, head, raw, list(policy.commands.values()))
     hold = rules.test_integrity == "hold"
+    scope, outside = _scope(list(raw), policy.write_rules, allowed_paths)
     gates: dict[str, Callable[[], GateResult]] = {
         SECRET_SCAN_CHECK: lambda: _secret_scan(mirror, fork, head, rules, masked),
         DEPENDENCY_CHECK: lambda: check_dependencies(
@@ -232,6 +271,7 @@ def diff_gate_checks(
         TEST_INTEGRITY_CHECK: lambda: (
             gate_result(weakened) if hold else gate_result([], allowed=weakened)
         ),
+        SCOPE_CHECK: lambda: scope,
     }
     checks = []
     pause = None
@@ -251,19 +291,49 @@ def diff_gate_checks(
         if result.unavailable and pause is None:
             pause = _masked(f"{name} could not verify: {'; '.join(result.unavailable)}", masked)
     if weakened and hold:
-        files = list(dict.fromkeys(f.file for f in weakened))
-        named = ", ".join(files[:10]) + (f" and {len(files) - 10} more" if len(files) > 10 else "")
-        pause = _masked(f"{TESTS_WEAKENED}: {named}", masked)
+        pause = _masked(f"{TESTS_WEAKENED}: {_named(f.file for f in weakened)}", masked)
+    if outside:
+        pause = _masked(f"{OUT_OF_SCOPE}: {_named(outside)}", masked)
     counts = Counter(f.rule for f in weakened)
     verdict = "passed" if not weakened else "held" if hold else "reported"
+    in_scope = "passed" if allowed_paths else "undeclared"  # undeclared: write_rules alone
+    instructions = [
+        p for p in raw if any(PurePosixPath(p.lower()).full_match(g) for g in _INSTRUCTION_FILES)
+    ]
     return (
         checks,
         pause,
         {
             TEST_INTEGRITY_KEY: {"verdict": verdict, **{k: counts[k] for k in _RULES}},
             TESTS_MODIFIED_KEY: [_masked(p, masked) for p in modified],
+            SCOPE_KEY: OUT_OF_SCOPE if outside else in_scope if scope.passed else scope.status,
+            INSTRUCTION_FILES_KEY: [_masked(p, masked) for p in instructions],
         },
     )
+
+
+def _named(files: Iterable[str]) -> str:
+    """At most ten of ``files``, once each, and how many more."""
+    unique = list(dict.fromkeys(files))
+    return ", ".join(unique[:10]) + (f" and {len(unique) - 10} more" if len(unique) > 10 else "")
+
+
+def _scope(
+    paths: list[str], rules: WriteRules, allowed_paths: Sequence[str]
+) -> tuple[GateResult, list[str]]:
+    """Each changed path against the default branch's ``write_rules`` (deny, then allow,
+    else denied; no allow rules at all allows every path not denied) and, when the task
+    declares them, its ``allowed_paths``; and the paths outside the latter. A builder
+    cannot widen its own scope, so those go to a person."""
+    findings = []
+    for path in paths:
+        if denied := first_match(path, rules.deny):
+            findings.append(GateFinding(file=path, line=0, rule=f"write_rules.deny:{denied}"))
+        elif rules.allow and first_match(path, rules.allow) is None:
+            findings.append(GateFinding(file=path, line=0, rule="write_rules.default_deny"))
+    outside = [p for p in paths if allowed_paths and first_match(p, allowed_paths) is None]
+    findings += [GateFinding(file=p, line=0, rule=OUT_OF_SCOPE) for p in outside]
+    return gate_result(findings), outside
 
 
 class PublicRegistry:

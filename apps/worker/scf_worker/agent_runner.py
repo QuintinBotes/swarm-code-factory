@@ -34,7 +34,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -44,6 +44,7 @@ from sqlalchemy.orm import Session
 
 from scf_agent import AgentRunner
 from scf_agent.budget import DEFAULT_RUN_TOKEN_BUDGET, BudgetedModelClient
+from scf_agent.multi_repo import _diff_stat
 from scf_agent.providers import (
     LocalCliBridgeClient,
     LocalCliModelClient,
@@ -66,19 +67,23 @@ from scf_contracts import (
     AgentRunResult,
     ExecutionMode,
     ModelClient,
+    RepoChangeSet,
     RunEventDraft,
     RunEventType,
     RunStatus,
     Step,
 )
+from scf_contracts.run_context import CRITERIA_KEY
 from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import SandboxKind as DbSandboxKind
 from scf_db.session import create_session_factory
 from scf_obs.genai import agent_span
 from scf_worker.celery_app import celery_app
+from scf_worker.criterion_proof import NO_TESTS_COMMAND, PROVEN, proof_summary, prove_criteria
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.finalizer import push_and_open_pr, workspace_credentials
+from scf_worker.held_out_check import changed_test_hooks
 from scf_worker.observability import process_usage_meter
 from scf_worker.observability.cost import MeteredModelClient, RunCostScope
 from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
@@ -88,7 +93,7 @@ from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
-from scf_worker.run_workspace import prepared_workspace
+from scf_worker.run_workspace import ToolchainMissing, prepared_workspace, run_declared_checks
 
 if TYPE_CHECKING:
     from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -96,6 +101,7 @@ if TYPE_CHECKING:
 __all__ = [
     "PreparedRun",
     "build_agent_runner",
+    "cached_spend_cap",
     "close_out_run",
     "execute_run",
     "persist_run_recording",
@@ -107,6 +113,13 @@ __all__ = [
 ]
 
 logger = logging.getLogger("forge.agent_runner")
+
+#: Tries at the outcome write, with a linear backoff between them (#514).
+OUTCOME_WRITE_ATTEMPTS = 3
+OUTCOME_RETRY_DELAY_S = 1.0
+
+#: The most characters of an exception message a run's error keeps (#529).
+_ERROR_TEXT_CAP = 500
 
 #: Cap (bytes) beyond which a recorded tool-call output is truncated inline and
 #: offloaded to the ``ArtifactStore`` (mirrors ``FORGE_SANDBOX_OUTPUT_CAP_BYTES``).
@@ -195,10 +208,30 @@ def spend_cap_guard(
 ) -> Callable[[], str | None]:
     """A check of the hard caps over a run's workspace and project, cached for ``ttl``.
 
-    One ledger read per ``ttl`` at most, however fast the loop calls the model; a
-    spent cap stays spent for the rest of the run. A known hard cap whose ledger cannot
-    be read stops the run; a budget store that cannot be read shows no cap, so a
-    workspace with no hard cap never fails a run here (admission refused it already).
+    A known hard cap whose ledger cannot be read stops the run; a budget store that
+    cannot be read shows no cap, so a workspace with no hard cap never fails a run here
+    (admission refused it already).
+    """
+
+    def read() -> str | None:
+        refusal = caps.hard_cap_refusal(
+            workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+        )
+        return refusal.reason if refusal is not None else None
+
+    return cached_spend_cap(read, ttl=ttl, clock=clock)
+
+
+def cached_spend_cap(
+    read: Callable[[], str | None],
+    *,
+    ttl: float = SPEND_CAP_TTL_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> Callable[[], str | None]:
+    """``read`` (why a hard cap is spent, or ``None``) at most once per ``ttl``.
+
+    One read per ``ttl`` at most, however fast the loop calls the model; a spent cap
+    stays spent for the rest of the run.
     """
     read_at: float | None = None
     reason: str | None = None
@@ -208,10 +241,7 @@ def spend_cap_guard(
         now = clock()
         if reason is None and (read_at is None or now - read_at >= ttl):
             read_at = now
-            refusal = caps.hard_cap_refusal(
-                workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
-            )
-            reason = refusal.reason if refusal is not None else None
+            reason = read()
         return reason
 
     return check
@@ -691,7 +721,8 @@ def execute_run(
 
     ``spend_cap`` checks the hard caps over the run's scope before each model call
     (#230), and ``cost_scope`` records each model call in the cost ledger (#467); a
-    run process, which holds no database credential, passes neither.
+    run process, which holds no database credential, passes both over its run record
+    (#472).
 
     Needs model access, the run's event stream and the sandbox, never source-control
     application credentials. The agent works in a per-run worktree of the resolved
@@ -736,6 +767,27 @@ def execute_run(
             head = _git(workspace.path, "rev-parse", "HEAD").stdout.strip()
             result.artifacts["head_commit"] = head
             result.artifacts["base_commit"] = workspace.base_commit
+            if head != workspace.base_commit:  # the run committed: record what (#533)
+                diff = f"{workspace.base_commit}..{head}"
+                result.repo_change_sets = [
+                    RepoChangeSet(
+                        repo=str(parsed.context.get("repo_full_name") or ""),
+                        branch_name=workspace.branch,
+                        base_commit_sha=workspace.base_commit,
+                        head_commit_sha=head,
+                        changed_files=_git(
+                            workspace.path, "diff", "--name-only", diff
+                        ).stdout.splitlines(),
+                        diff_stat=_diff_stat(workspace.path, workspace.base_commit),
+                        has_changes=True,
+                    )
+                ]
+            # When the change's first commit was authored: the start of its lead time (#227).
+            authored = _git(
+                workspace.path, "log", "--reverse", "--format=%aI", f"{workspace.base_commit}..HEAD"
+            ).stdout.split()
+            if authored:
+                result.artifacts["first_commit_at"] = authored[0]
             if workspace.sandbox_kind is not None:  # recorded on the run's row (#184)
                 result.artifacts["sandbox_kind"] = workspace.sandbox_kind.value
     if persist_recording:
@@ -773,7 +825,9 @@ def close_out_run(
     close-out that may be a retry.
     """
     if deliver:  # a workflow run (deliver=False) is judged by its own gates
+        _prove_criteria_on_candidate(run, result)
         _escalate_unproven_work(run.objective, result)
+        _check_claimed_criteria(run, result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -818,9 +872,124 @@ def _escalate_unproven_work(objective: AgentObjective, result: AgentRunResult) -
         reason = "no acceptance criterion proven"
     else:
         return
+    _escalate(result, reason)
+
+
+def _escalate(result: AgentRunResult, reason: str) -> None:
     result.status = RunStatus.ESCALATED
     result.needs_human = True
     result.error = reason
+
+
+def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> None:
+    """Prove a development-path run's criteria with the repository's declared tests (#444).
+
+    No workflow gate runs on this path, so close-out runs #384's proof itself: each
+    criterion's mapped tests, run with the ``tests_command`` the default branch declares
+    in the run's sandbox, must fail on the base and pass on the candidate. Each result
+    is recorded in ``artifacts["criteria"]``, and the proven ids replace the agent's own
+    claim. Any unproven criterion, or no ``tests_command`` to prove one with, escalates
+    the run as #434 does, unless the policy declares checks: those then judge the
+    agent's claim (#527). A run that changed nothing is left to #434's check.
+    """
+    objective = run.objective
+    base, head = result.artifacts.get("base_commit"), result.artifacts.get("head_commit")
+    repo_path = objective.context.get("repo_path")
+    if (
+        result.status != RunStatus.SUCCEEDED
+        or not objective.acceptance_criteria
+        or not (repo_path and base and head)
+        or head == base
+    ):
+        return
+    repo, base, head = Path(str(repo_path)), str(base), str(head)
+    try:
+        policy = default_branch_policy(repo)
+    except (ValueError, yaml.YAMLError):
+        policy = None  # an unreadable policy declares nothing
+    if policy is None or not policy.tests_command:
+        if policy is None or not policy.commands:  # else #527's declared checks judge the claim
+            _escalate(
+                result, f"{NO_TESTS_COMMAND}: the repository's policy declares no tests_command"
+            )
+        return
+    hooks = changed_test_hooks(repo, base, head, [policy.tests_command])
+    if hooks:  # a hook could make any mapped test pass or fail
+        _escalate(result, f"could_not_verify: the change touches test hooks: {', '.join(hooks)}")
+        return
+    proofs = prove_criteria(
+        repo,
+        base=base,
+        head=head,
+        criteria=[c.id for c in objective.acceptance_criteria],
+        proof_map=result.artifacts.get("criterion_proof"),
+        policy=policy,
+        passed_checks=(),  # this path runs no declared check, so a `check` entry is unproven
+        run_id=run.run_id,
+        workspace_id=run.workspace_id,
+    )
+    result.artifacts[CRITERIA_KEY] = [asdict(p) for p in proofs]
+    result.acceptance_criteria_satisfied = [p.id for p in proofs if p.verdict == PROVEN]
+    if len(result.acceptance_criteria_satisfied) < len(proofs):
+        _escalate(result, proof_summary(proofs))
+
+
+def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
+    """Prove the agent's claimed criteria with the declared checks, or say they are only claimed.
+
+    With no workflow run nothing else checks the work, so the criteria the agent
+    reports met are its own claim (#527). The repository's declared checks run on
+    the head commit: when every one passes the claimed criteria are recorded as
+    proven, a failing one escalates the run, and with none declared (or none run)
+    they stay claimed. ``artifacts["criteria"]`` and the summary say which. Criteria
+    the declared tests already proved one by one (#444) keep that record; a failing
+    declared check still escalates the run.
+    """
+    claimed = list(result.acceptance_criteria_satisfied)
+    if not claimed:
+        return
+    tested = isinstance(result.artifacts.get(CRITERIA_KEY), list)
+    repo_path = run.objective.context.get("repo_path")
+    head = result.artifacts.get("head_commit")
+    runs = []
+    if result.status == RunStatus.SUCCEEDED and repo_path and head:
+        mirror = Path(str(repo_path))
+        try:
+            policy = default_branch_policy(mirror)
+        except (ValueError, yaml.YAMLError):
+            policy = None  # an unreadable policy declares no command
+        runs = run_declared_checks(
+            mirror, str(head), policy, run_id=run.run_id, workspace_id=run.workspace_id
+        )
+    failed = [r.id for r in runs if not r.passed]
+    if runs:
+        result.artifacts["declared_checks"] = {r.id: r.outcome for r in runs}
+    if not tested:
+        proven = claimed if runs and not failed else []
+        result.acceptance_criteria_satisfied = proven  # only proven criteria are satisfied (#568)
+        result.artifacts["criteria"] = {
+            "proven": proven,
+            "claimed": [c for c in claimed if c not in proven],
+        }
+        if proven:
+            checks = ", ".join(r.id for r in runs)
+            note = (
+                f"Acceptance criteria proven by the declared checks ({checks} passed on the head): "
+                f"{', '.join(proven)}."
+            )
+        else:
+            why = (
+                f"declared checks failed: {', '.join(failed)}"
+                if failed
+                else "no declared check ran to prove them"
+            )
+            note = f"Acceptance criteria only claimed by the agent, not proven ({why}): "
+            note += f"{', '.join(claimed)}."
+        result.summary = f"{result.summary}\n\n{note}" if result.summary else note
+    if failed:
+        result.status = RunStatus.ESCALATED
+        result.needs_human = True
+        result.error = f"declared checks failed: {', '.join(failed)}"
 
 
 def failure_result(
@@ -840,9 +1009,19 @@ def failure_result(
             error="soft_time_limit_exceeded",
         )
     error = (
-        ModelCreditExhausted.reason if isinstance(exc, ModelCreditExhausted) else type(exc).__name__
+        exc.reason if isinstance(exc, ModelCreditExhausted | ToolchainMissing) else _error_text(exc)
     )
     return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
+
+
+def _error_text(exc: BaseException) -> str:
+    """The class name and a redacted, bounded message, so a run says why it failed (#529)."""
+    message = str(exc).strip()
+    if not message:
+        return type(exc).__name__
+    # Both redactors, as on delivery: the shared one knows no PEM block (#186).
+    text = SecretRedactor().redact(_default_redactor()(f"{type(exc).__name__}: {message}"))
+    return text if len(text) <= _ERROR_TEXT_CAP else text[: _ERROR_TEXT_CAP - 1] + "…"
 
 
 @contextmanager
@@ -931,36 +1110,54 @@ def _record_run_outcome(
     """Write a run's terminal state onto the ``agent_run`` row the API created.
 
     Scoped to the row's own workspace, so a forged id from another tenant is a no-op.
-    A failure is logged, not raised: the result is still returned to the broker.
+    The write is retried (#514); a final failure is logged, not raised: the result is
+    still returned to the broker, and the stale-run sweeper fails the run later.
     """
-    try:
-        factory = session_factory or create_session_factory()
-        with factory() as session:
-            row = session.get(AgentRun, run_id, with_for_update=True)
-            if row is None or row.workspace_id != workspace_id:
+    for attempt in range(1, OUTCOME_WRITE_ATTEMPTS + 1):
+        try:
+            _write_run_outcome(run_id, workspace_id, result, session_factory)
+            return
+        except Exception:
+            if attempt == OUTCOME_WRITE_ATTEMPTS:
+                logger.exception(
+                    "failed to record the outcome of agent run %s after %d attempts",
+                    run_id,
+                    attempt,
+                )
                 return
-            if row.context_refs:
-                # The bundle's refs travel with the recorded outcome (spec J §2.5).
-                result.artifacts["context_refs"] = list(row.context_refs)
-            row.status = DbRunStatus(result.status.value)
-            row.steps = [step.model_dump(mode="json") for step in result.steps]
-            # Preserve the write-back and executor claims: replacing output wholesale
-            # would erase their at-most-once guards on a redelivery.
-            previous = row.output or {}
-            row.output = result.model_dump(mode="json") | {
-                key: previous[key]
-                for key in ("tracker_writeback", EXECUTOR_KEY)
-                if previous.get(key)
-            }
-            row.confidence = result.confidence
-            # The tier the run's commands ran in (#184); an unknown value never fails the record.
-            sandbox_kind = result.artifacts.get("sandbox_kind")
-            if isinstance(sandbox_kind, str) and sandbox_kind in DbSandboxKind.__members__.values():
-                row.sandbox_kind = DbSandboxKind(sandbox_kind)
-            row.completed_at = datetime.now(UTC)
-            session.commit()
-    except Exception:
-        logger.exception("failed to record the outcome of agent run %s", run_id)
+            logger.warning("retrying the outcome write of agent run %s", run_id, exc_info=True)
+            time.sleep(OUTCOME_RETRY_DELAY_S * attempt)
+
+
+def _write_run_outcome(
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    result: AgentRunResult,
+    session_factory: Callable[[], Session] | None,
+) -> None:
+    factory = session_factory or create_session_factory()
+    with factory() as session:
+        row = session.get(AgentRun, run_id, with_for_update=True)
+        if row is None or row.workspace_id != workspace_id:
+            return
+        if row.context_refs:
+            # The bundle's refs travel with the recorded outcome (spec J §2.5).
+            result.artifacts["context_refs"] = list(row.context_refs)
+        row.status = DbRunStatus(result.status.value)
+        row.steps = [step.model_dump(mode="json") for step in result.steps]
+        # Preserve the write-back and executor claims: replacing output wholesale
+        # would erase their at-most-once guards on a redelivery.
+        previous = row.output or {}
+        row.output = result.model_dump(mode="json") | {
+            key: previous[key] for key in ("tracker_writeback", EXECUTOR_KEY) if previous.get(key)
+        }
+        row.confidence = result.confidence
+        # The tier the run's commands ran in (#184); an unknown value never fails the record.
+        sandbox_kind = result.artifacts.get("sandbox_kind")
+        if isinstance(sandbox_kind, str) and sandbox_kind in DbSandboxKind.__members__.values():
+            row.sandbox_kind = DbSandboxKind(sandbox_kind)
+        row.completed_at = datetime.now(UTC)
+        session.commit()
 
 
 def _maybe_tracker_writeback(

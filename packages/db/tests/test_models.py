@@ -79,6 +79,8 @@ EXPECTED_MODELS = [
     "SandboxInstance",
     # F20 MCP sync-and-index tables.
     "KnowledgeSyncRun",
+    "LineIntegrationSlot",
+    "LinePathClaim",
     "MCPIndexedResource",
     # F21 automation tables.
     "AutomationRule",
@@ -205,7 +207,15 @@ EXPECTED_MODELS = [
     "DeviceAuthorization",
     # #196: the factory metrics' change outcomes and interventions from GitHub.
     "ChangeOutcome",
+    "ChangeVerdict",
     "RunIntervention",
+    # #373: board routes and the repository connections they target.
+    "BoardRoute",
+    "BoardRouteTarget",
+    # #389: a member's done or dismissed mark on an inbox item.
+    "InboxItemState",
+    # #403: delivered changes sampled for a person's audit, and their verdicts.
+    "ChangeAudit",
     # J retrieval (ADR-0017): incrementally maintained BM25 corpus statistics —
     # per-workspace document frequencies + per-workspace corpus totals.
     "RetrievalTermStat",
@@ -225,6 +235,9 @@ EXPECTED_MODELS = [
     # J outcome feedback (spec J §2.5): one append-only reinforced/weakened
     # row per (run, fact) a closed PR produced.
     "WorldFactFeedback",
+    # #395: the daily Slack digest's setting and its once-a-day delivery key.
+    "SlackDigestSetting",
+    "SlackDigestDelivery",
 ]
 
 # Tables that are NOT the tenant root and therefore must carry a workspace FK.
@@ -241,6 +254,8 @@ NON_WORKSPACE_SCOPED = {
     "attestation_signing_key",
     "pm_webhook_delivery",
     "marketplace_listing_version",
+    # #373: scoped through its parent ``board_route``, like the listing version above.
+    "board_route_target",
     "saml_replay",
     # The observability audit store is a *global* (cross-workspace) hash chain,
     # mirroring the in-memory store: the entry carries only an optional, un-FK'd

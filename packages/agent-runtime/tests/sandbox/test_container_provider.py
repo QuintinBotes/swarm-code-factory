@@ -47,6 +47,27 @@ async def test_create_args_hardening(fake_docker_client: FakeDockerClient, conta
     assert fake_docker_client.created[0].started is True
 
 
+async def test_an_empty_subpath_is_refused_before_any_container(
+    fake_docker_client: FakeDockerClient, container_spec
+) -> None:
+    """#237 — never mount the whole worktree volume (every run's checkout)."""
+    provider = ContainerSandboxProvider(client=fake_docker_client)
+    with pytest.raises(SandboxStartupError, match="FORGE_SANDBOX_WORKTREE_ROOT"):
+        await provider.create(container_spec.model_copy(update={"worktree_subpath": ""}))
+    assert fake_docker_client.created == []
+
+
+@pytest.mark.parametrize(("api", "ok"), [("1.44", False), ("", False), ("1.45", True)])
+async def test_preflight_needs_an_engine_that_mounts_volume_subpaths(api: str, ok: bool) -> None:
+    """#237 — Engine 26.1 (API 1.45) is the first to honour a volume subpath."""
+    preflight = ContainerSandboxProvider(client=FakeDockerClient(api_version=api)).preflight()
+    if ok:
+        await preflight
+    else:
+        with pytest.raises(SandboxStartupError, match=r"26\.1"):
+            await preflight
+
+
 async def test_run_command_shape_and_timeout(
     fake_docker_client: FakeDockerClient, container_spec
 ) -> None:
@@ -57,7 +78,7 @@ async def test_run_command_shape_and_timeout(
 
     out = await session.run("pytest -q", cwd="/workspace", timeout_s=30)
     call = fake_docker_client.exec_create_calls[0]
-    quoted = shlex.quote("pytest -q")
+    quoted = shlex.quote("umask 0000; pytest -q")
     assert call["cmd"] == [
         "/bin/sh",
         "-lc",

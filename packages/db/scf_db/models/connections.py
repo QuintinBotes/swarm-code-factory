@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import ForeignKey, String, Uuid
+from sqlalchemy import ForeignKey, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from scf_db.base import WorkspaceScopedModel, enum_type, json_type
@@ -19,12 +19,28 @@ from scf_db.models.enums import (
 
 
 class RepositoryConnection(WorkspaceScopedModel):
-    """A connected source repository (e.g. a GitHub App installation)."""
+    """A connected source repository (e.g. a GitHub App installation).
+
+    ``name`` is the repository's path on its host (``owner/name`` on GitHub), the
+    display path the rest of the code compares with; ``repo_id`` is the host's own id.
+    """
 
     __tablename__ = "repository_connection"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "provider",
+            "host",
+            "name",
+            name="uq_repository_connection_workspace_provider_host_name",
+        ),
+    )
 
     provider: Mapped[RepoProvider] = mapped_column(
         enum_type(RepoProvider), default=RepoProvider.GITHUB, nullable=False
+    )
+    host: Mapped[str] = mapped_column(
+        String(255), default="github.com", server_default="github.com", nullable=False
     )
     repo_id: Mapped[str] = mapped_column(String(512), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)

@@ -9,7 +9,6 @@ default offline gate skips them — parked, never faked).
 
 from __future__ import annotations
 
-import contextlib
 import os
 import uuid
 
@@ -33,21 +32,6 @@ skip_unless_docker = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def real_docker():
-    docker = pytest.importorskip("docker")
-    client = docker.from_env()
-    try:
-        client.ping()
-    except Exception as exc:  # daemon down -> skip the integration tier
-        pytest.skip(f"docker daemon unreachable: {exc}")
-    created: list[str] = []
-    yield client, created
-    for name in created:
-        with contextlib.suppress(Exception):
-            client.containers.get(name).remove(force=True)
-
-
 def _spec(volume: str, subpath: str) -> SandboxSpec:
     return SandboxSpec(
         agent_run_id=uuid.uuid4(),
@@ -61,11 +45,11 @@ def _spec(volume: str, subpath: str) -> SandboxSpec:
 
 
 @skip_unless_docker
-async def test_container_inspect_hardening(real_docker) -> None:
+async def test_container_inspect_hardening(real_docker, run_volume) -> None:
     """AC3 — inspect shows the hardening matrix on a real container."""
     client, created = real_docker
     provider = ContainerSandboxProvider(client=client)
-    spec = _spec("forge_repos", "")
+    spec = _spec(run_volume, "run")
     session = await provider.create(spec)
     created.append(f"forge-sbx-{spec.agent_run_id}")
     info = client.containers.get(session.sandbox_id).attrs
@@ -79,11 +63,11 @@ async def test_container_inspect_hardening(real_docker) -> None:
 
 
 @skip_unless_docker
-async def test_network_none_blocks_egress(real_docker) -> None:
+async def test_network_none_blocks_egress(real_docker, run_volume) -> None:
     """AC5 — with network=none, outbound DNS/egress fails inside the container."""
     client, created = real_docker
     provider = ContainerSandboxProvider(client=client)
-    spec = _spec("forge_repos", "")
+    spec = _spec(run_volume, "run")
     session = await provider.create(spec)
     created.append(f"forge-sbx-{spec.agent_run_id}")
     out = await session.run("getent hosts pypi.org", cwd="/workspace", timeout_s=20)
@@ -105,15 +89,15 @@ _REACH_OUTSIDE = (
 
 
 @skip_unless_docker
-async def test_network_none_keeps_loopback_and_nothing_else(real_docker) -> None:
+async def test_network_none_keeps_loopback_and_nothing_else(real_docker, run_volume) -> None:
     """#404 criterion 5: the e2e check's posture reaches a local port, not the outside."""
     client, created = real_docker
     provider = ContainerSandboxProvider(client=client)
-    spec = _spec("forge_repos", "")
+    spec = _spec(run_volume, "run")
     session = await provider.create(spec)
     created.append(f"forge-sbx-{spec.agent_run_id}")
-    local = await session.run(_REACH_LOOPBACK, cwd="/tmp", timeout_s=20)
-    outside = await session.run(_REACH_OUTSIDE, cwd="/tmp", timeout_s=20)
+    local = await session.run(_REACH_LOOPBACK, cwd="/workspace", timeout_s=20)
+    outside = await session.run(_REACH_OUTSIDE, cwd="/workspace", timeout_s=20)
     assert local.exit_code == 0, local.stderr
     assert outside.exit_code != 0
     await session.teardown(reason="completed")
@@ -125,4 +109,4 @@ def test_unreachable_daemon_is_loud() -> None:
 
     provider = ContainerSandboxProvider(docker_host="tcp://127.0.0.1:1")
     with pytest.raises(SandboxStartupError):
-        asyncio.run(provider.create(_spec("forge_repos", "")))
+        asyncio.run(provider.create(_spec("forge_repos", "run")))

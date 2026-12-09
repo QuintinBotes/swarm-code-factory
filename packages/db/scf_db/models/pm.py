@@ -103,6 +103,15 @@ class PMConnection(WorkspaceScopedModel):
         DateTime(timezone=True), nullable=True
     )
     config: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
+    # #380 polling: when the board was last polled, the provider ``updated_at``
+    # it has been polled up to, when a rate limit lets it be polled again, and
+    # trigger labels polling found that no delivery or run ever answered.
+    last_polled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    poll_cursor_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    poll_blocked_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    missed_triggers: Mapped[list[dict[str, Any]] | None] = mapped_column(json_type(), nullable=True)
 
 
 class PMTaskLink(WorkspaceScopedModel):
@@ -150,6 +159,8 @@ class PMWebhookDelivery(ScfModel):
     __table_args__ = (
         UniqueConstraint("delivery_id", name="uq_pm_webhook_delivery_delivery_id"),
         Index("ix_pm_webhook_delivery_conn_received", "connection_id", "received_at"),
+        # #380: the reprocess sweep finds old ``received`` rows through this.
+        Index("ix_pm_webhook_delivery_status_received", "status", "received_at"),
     )
 
     provider: Mapped[PMProvider] = mapped_column(enum_type(PMProvider), nullable=False)
@@ -169,6 +180,10 @@ class PMWebhookDelivery(ScfModel):
         enum_type(PMDeliveryStatus), default=PMDeliveryStatus.RECEIVED, nullable=False
     )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # #380: the parsed, secret-free webhook hint (label / sender / repository),
+    # so a reprocessed row can still dispatch; and when a worker claimed it.
+    hint: Mapped[dict[str, Any] | None] = mapped_column(json_type(), nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class PMDispatchQueueEntry(WorkspaceScopedModel):

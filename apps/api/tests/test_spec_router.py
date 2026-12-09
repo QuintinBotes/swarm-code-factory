@@ -19,7 +19,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.db import get_db
 from scf_api.main import create_app
-from scf_api.routers.spec import get_spec_engine
+from scf_api.routers.spec import SpecEngineRegistry, get_spec_engine, get_spec_registry
+from scf_contracts import Requirement
 from scf_db.base import Base
 from scf_db.models import Project, Workspace
 from scf_spec import FileSpecEngine, spec_id_for_key
@@ -84,6 +85,16 @@ def _create_spec(client: TestClient) -> dict:
     return resp.json()
 
 
+def _approvable_spec(client: TestClient) -> dict:
+    """A spec naming the repository and acceptance criteria approval requires (#531)."""
+    manifest = _create_spec(client)
+    manifest["repos"] = ["acme/api"]
+    manifest["acceptance_criteria"] = [{"id": "A1", "req_refs": ["R1"], "text": "Finds by name."}]
+    resp = client.put(f"/spec/specs/{manifest['id']}", json=manifest)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
 def test_constitution_init(client: TestClient) -> None:
     resp = client.post("/spec/constitution", json={"project_id": str(_PROJECT_ID)})
     assert resp.status_code == 201, resp.text
@@ -97,6 +108,36 @@ def test_create_and_read_manifest(client: TestClient) -> None:
     fetched = client.get(f"/spec/specs/{spec_uuid}")
     assert fetched.status_code == 200
     assert fetched.json()["name"] == "Customer search"
+
+
+def test_list_specs_pages_the_workspace_specs(client: TestClient) -> None:
+    """GET /spec/specs lists the caller's specs, a page at a time (#532)."""
+    assert client.get("/spec/specs").json() == []
+    keys = [_create_spec(client)["id"] for _ in range(3)]
+
+    everything = client.get("/spec/specs")
+    assert everything.status_code == 200, everything.text
+    assert sorted(m["id"] for m in everything.json()) == sorted(keys)
+    first = client.get("/spec/specs", params={"limit": 2}).json()
+    rest = client.get("/spec/specs", params={"limit": 2, "offset": 2}).json()
+    assert len(first) == 2
+    assert [m["id"] for m in first + rest] == [m["id"] for m in everything.json()]
+    assert client.get("/spec/specs", params={"limit": 0}).status_code == 422
+
+
+def test_list_specs_never_shows_another_workspaces_specs(
+    tmp_path: Path, authenticate_app: Callable[..., FastAPI]
+) -> None:
+    registry = SpecEngineRegistry(tmp_path / "specs")
+    registry.for_workspace(uuid.uuid4()).spec_create(
+        uuid.uuid4(), "Theirs", [Requirement(id="R1", text="x")]
+    )
+    app = authenticate_app(create_app())
+    app.dependency_overrides[get_spec_registry] = lambda: registry
+    with TestClient(app) as mine:
+        resp = mine.get("/spec/specs")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == []
 
 
 def test_read_missing_manifest_is_404(client: TestClient) -> None:
@@ -269,7 +310,7 @@ def test_request_changes_persists_status_and_note(client: TestClient) -> None:
 
 
 def test_reject_after_approval_is_409(client: TestClient) -> None:
-    manifest = _create_spec(client)
+    manifest = _approvable_spec(client)
     spec_uuid = spec_id_for_key(manifest["id"])
     assert client.post(f"/spec/specs/{spec_uuid}/approve").status_code == 200
 
@@ -281,7 +322,7 @@ def test_reject_after_approval_is_409(client: TestClient) -> None:
 
 
 def test_request_changes_after_approval_is_409(client: TestClient) -> None:
-    manifest = _create_spec(client)
+    manifest = _approvable_spec(client)
     spec_uuid = spec_id_for_key(manifest["id"])
     assert client.post(f"/spec/specs/{spec_uuid}/approve").status_code == 200
 
@@ -306,7 +347,7 @@ def test_rejected_spec_cannot_generate_tasks(client: TestClient) -> None:
 
 
 def test_lifecycle_clarify_plan_approve_tasks(client: TestClient) -> None:
-    manifest = _create_spec(client)
+    manifest = _approvable_spec(client)
     spec_uuid = spec_id_for_key(manifest["id"])
 
     assert client.post(f"/spec/specs/{spec_uuid}/clarify").status_code == 200
@@ -320,3 +361,22 @@ def test_lifecycle_clarify_plan_approve_tasks(client: TestClient) -> None:
     assert tasks.status_code == 200, tasks.text
     assert isinstance(tasks.json(), list)
     assert len(tasks.json()) >= 1
+
+
+@pytest.mark.parametrize(
+    ("field", "named"),
+    [("repos", "repositories"), ("acceptance_criteria", "acceptance criteria")],
+)
+def test_approve_refuses_a_spec_missing_repos_or_criteria(
+    client: TestClient, field: str, named: str
+) -> None:
+    manifest = _approvable_spec(client)
+    manifest[field] = []
+    assert client.put(f"/spec/specs/{manifest['id']}", json=manifest).status_code == 200
+
+    resp = client.post(f"/spec/specs/{manifest['id']}/approve")
+
+    assert resp.status_code == 409
+    assert named in resp.json()["detail"]
+    assert client.get(f"/spec/specs/{manifest['id']}").json()["status"] == "draft"
+    assert client.post(f"/spec/specs/{manifest['id']}/tasks").status_code == 409

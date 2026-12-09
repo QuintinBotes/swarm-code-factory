@@ -8,7 +8,10 @@ permissive — per the spec, every task must know its policy before execution.
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -32,6 +35,13 @@ class PolicyLoadError(ScfError):
         super().__init__(f"failed to load policy for repo {repo!r}: {cause}")
 
 
+class PolicyFileRefused(ValueError):
+    """The policy path is a link, a special file, or lies outside the repository."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"policy file is not a regular file in the repository: {path}")
+
+
 def resolve_policy_path(repo_root: str | Path) -> Path:
     """Return the policy-file path for ``repo_root``.
 
@@ -45,27 +55,58 @@ def resolve_policy_path(repo_root: str | Path) -> Path:
     return path / POLICY_RELATIVE_PATH
 
 
-def load_policy(repo_root: str | Path) -> Policy:
-    """Load and validate the policy for ``repo_root``.
+def _read_policy_bytes(repo_root: str | Path) -> tuple[Path, bytes]:
+    """The policy file's path and bytes; never through a link or out of the repository.
+
+    For a repository directory, the file's directory must resolve inside it. The
+    file itself must be a regular file: ``O_NOFOLLOW`` refuses a link, even one
+    swapped in after the check, and ``O_NONBLOCK`` keeps a FIFO from blocking.
+    """
+    root = Path(repo_root)
+    path = resolve_policy_path(root)
+    if path != root and not path.parent.resolve().is_relative_to(root.resolve()):
+        raise PolicyFileRefused(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except (FileNotFoundError, NotADirectoryError):
+        raise FileNotFoundError(f"No policy file found at {path}") from None
+    except OSError:
+        raise PolicyFileRefused(path) from None
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise PolicyFileRefused(path)
+        return path, fh.read()
+
+
+def load_policy_mapping(repo_root: str | Path) -> dict[str, Any]:
+    """The policy file for ``repo_root`` parsed to a mapping, not yet validated.
 
     Raises:
         FileNotFoundError: if no policy file exists.
+        PolicyFileRefused: if the file is a link, a special file, or outside the repo.
         ValueError: if the file is empty or does not parse to a YAML mapping.
-        pydantic.ValidationError: if the contents violate the ``Policy`` schema.
     """
-    path = resolve_policy_path(repo_root)
-    if not path.is_file():
-        raise FileNotFoundError(f"No policy file found at {path}")
-
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    path, data = _read_policy_bytes(repo_root)
+    raw = yaml.safe_load(data.decode("utf-8"))
     if raw is None:
         raise ValueError(f"Policy file is empty: {path}")
     if not isinstance(raw, dict):
         raise ValueError(
             f"Policy file must contain a YAML mapping, got {type(raw).__name__}: {path}"
         )
+    return raw
 
-    return Policy.model_validate(raw)
+
+def load_policy(repo_root: str | Path) -> Policy:
+    """Load and validate the policy for ``repo_root``.
+
+    Raises:
+        FileNotFoundError: if no policy file exists.
+        PolicyFileRefused: if the file is a link, a special file, or outside the repo.
+        ValueError: if the file is empty or does not parse to a YAML mapping.
+        pydantic.ValidationError: if the contents violate the ``Policy`` schema.
+    """
+    return Policy.model_validate(load_policy_mapping(repo_root))
 
 
 def load_policies(worktree_roots: dict[str, str | Path]) -> dict[str, Policy]:
@@ -89,8 +130,10 @@ def load_policies(worktree_roots: dict[str, str | Path]) -> dict[str, Policy]:
 
 __all__ = [
     "POLICY_RELATIVE_PATH",
+    "PolicyFileRefused",
     "PolicyLoadError",
     "load_policies",
     "load_policy",
+    "load_policy_mapping",
     "resolve_policy_path",
 ]

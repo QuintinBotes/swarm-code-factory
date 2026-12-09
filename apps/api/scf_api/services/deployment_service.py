@@ -141,6 +141,14 @@ class DeploymentService:
             security=self._security,
             clock=self._clock,
             risk=DbRiskReader(session),
+            audit=lambda action, dep, metadata: self._audit.record(
+                category=AuditCategory.SYSTEM,
+                action=action,
+                actor="system",
+                workspace_id=ws,
+                target=f"deployment:{dep.id}",
+                metadata=metadata,
+            ),
         )
 
     @staticmethod
@@ -468,6 +476,21 @@ class DeploymentService:
             detail["gate"] = None
             detail["diff_since"] = None
             return detail
+
+    def get_rollout(self, *, ws: uuid.UUID, deployment_id: uuid.UUID) -> dict:
+        """The deployment's live rollout (#226); a direct promotion has no evaluations."""
+        with self._sf() as session:
+            dep = self._repo(session, ws).get_or_404(deployment_id)
+            rollout = dep.rollout or {}
+            return {
+                "deployment_id": dep.id,
+                "strategy": rollout.get("strategy", "direct"),
+                "stage": dep.state,
+                "started_at": rollout.get("started_at"),
+                "evaluations": rollout.get("evaluations", []),
+                "decision": rollout.get("decision"),
+                "breach": rollout.get("breach"),
+            }
 
     def get_gate(self, *, ws: uuid.UUID, deployment_id: uuid.UUID) -> GateEvaluation:
         with self._sf() as session:

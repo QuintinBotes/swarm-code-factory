@@ -447,7 +447,21 @@ ran in as `agent_run.sandbox_kind`.
   scratch, and CPU/memory/PID limits.
 - **No cross-task filesystem access.** A container mounts **only** its run's
   worktree subpath at `/workspace` (`volume-subpath`, Docker Engine >= 26.1 —
-  `preflight.sh` gates this). No other task's worktree or host path is mounted.
+  `preflight.sh` and the worker's sandbox preflight refuse an older engine). No
+  other task's worktree or host path is mounted.
+- **Where checkouts and mirrors live.** Each run's checkout is a directory of its
+  own under `FORGE_SANDBOX_WORKTREE_ROOT`, the path where the worker mounts the
+  worktree volume (`/srv/forge/worktrees` in Compose and Helm). Repository mirrors
+  live on the same volume, under `FORGE_REPO_MIRRORS_DIR`
+  (`/srv/forge/worktrees/mirrors`), and are never mounted into a sandbox. With a
+  container tier, a run whose checkout root is unset, or whose checkout is not
+  under it, fails before any container is created; SCF never mounts the whole
+  volume. The worker opens only that run's checkout to the sandbox user (uid
+  10001); the run's directory around it stays private to the worker.
+- **No git metadata inside the sandbox.** A checkout's `.git` file points at the
+  mirror by an absolute path that is not mounted, so git commands fail inside the
+  sandbox. A declared command that needs repository history fails visibly. The
+  worker reads and commits the result outside the sandbox.
 - **No network by default.** `FORGE_SANDBOX_NETWORK=none`. `egress` mode routes
   the container's only path out through an allow-listing forward proxy
   (`sandbox-proxy`) on the `internal` `sandbox_egress` network, with a domain
@@ -483,6 +497,9 @@ adds two **kernel-boundary** tiers behind the same `SandboxProvider` seam:
 | `container` | `runc` | `namespace` | shared host kernel (default) |
 | `gvisor` | `runsc` | `userspace_kernel` | gVisor application kernel services the guest's syscalls in userspace |
 | `microvm` | `kata-fc` | `microvm` | Firecracker microVM with its **own guest kernel** (Kata Containers) |
+
+What each tier contains, per PT-02 and PT-03 attempt class and as proven by the
+escape suite, is published in [Sandbox isolation levels](../security/isolation-levels.md).
 
 - **Monotonic isolation lattice.** `worktree < container < gvisor < microvm`.
   `FORGE_SANDBOX_KIND` is the workspace **minimum**; a repo's
@@ -748,6 +765,7 @@ Kubernetes pod is still open (FR-013).
 | `POST /agent/runs/{run_id}/record/events` | Appends one event (`type`, `summary`, `payload`). SCF numbers it, redacts and truncates its text as the worker does, and sets its provenance (`enforcement`, `observed_by`, `enforceable`); the caller's claims are ignored. A type outside the event vocabulary gets `422`. A retry with the same `Idempotency-Key` stores one event. |
 | `POST /agent/runs/{run_id}/record/handoff` | Records the run's result for close-out, once: a second attempt gets `409` and the first is kept. |
 | `POST /agent/runs/{run_id}/record/usage` | Records one model call (`request_id`, `provider`, `model`, `kind`, `prompt_tokens`, `completion_tokens`) in the cost ledger, priced. SCF sets the workspace, run, task, project and time; the caller's claims are ignored. A retry with the same `request_id` stores one row; a ledger failure gets `503`. |
+| `GET /agent/runs/{run_id}/record/spend-cap` | Why a hard spend cap over the run's workspace or project stops it (`reason`), or `null`. The run asks before its model calls and stops as an in-process run does; a cap whose ledger cannot be read stops it, and caps that cannot be read at all stop nothing, since admission checked them. |
 
 - **Its own run, nothing else.** These routes accept only the live run token of
   the run in the path, read from `Authorization: Bearer`. Every other

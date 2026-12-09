@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict
 # Enums (DB-persisted; mirrored into scf_db.models.enums)                    #
 # --------------------------------------------------------------------------- #
 class DeploymentState(enum.StrEnum):
-    """The 12 states of the deployment promotion FSM."""
+    """The 13 states of the deployment promotion FSM."""
 
     REQUESTED = "requested"
     GATE_EVALUATING = "gate_evaluating"
@@ -28,6 +28,8 @@ class DeploymentState(enum.StrEnum):
     APPROVED = "approved"
     DEPLOYING = "deploying"
     VERIFYING = "verifying"
+    #: A gated rollout's health-gated stage before full promotion (#226).
+    CANARY = "canary"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     GATE_REJECTED = "gate_rejected"
@@ -61,6 +63,8 @@ class DeploymentEventType(enum.StrEnum):
     DEPLOY_FAILED = "deploy_failed"
     HEALTH_PASSED = "health_passed"
     HEALTH_FAILED = "health_failed"
+    CANARY_PROMOTED = "canary_promoted"
+    CANARY_BREACHED = "canary_breached"
     ROLLBACK_SUCCEEDED = "rollback_succeeded"
     ROLLBACK_FAILED = "rollback_failed"
     CANCEL = "cancel"

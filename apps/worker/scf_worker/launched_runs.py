@@ -15,6 +15,10 @@ was killed, or whose outcome was not recorded, expires after the hard task time
 limit and the reconciler takes it again. A retry delivers to the pull request the
 first attempt may have opened; terminal events a killed attempt already stored can
 then appear twice.
+
+Inline runs have no unit to reconcile: :func:`sweep_stale_inline_runs` (task
+``agent.sweep_stale_inline_runs``, on beat) fails one left open past a staleness
+timeout, as when its worker died or could not record its outcome (#514).
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ from scf_auth.redaction import SecretRedactor
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
 from scf_contracts.audit import AuditEvent
 from scf_db.models import AgentRun
+from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
 from scf_worker.agent_runner import (
     PreparedRun,
@@ -45,7 +50,7 @@ from scf_worker.agent_runner import (
     close_out_run,
     prepare_run,
 )
-from scf_worker.beat import RUN_RECONCILE_TASK
+from scf_worker.beat import RUN_RECONCILE_TASK, STALE_INLINE_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import RepositoryUnavailable
 from scf_worker.run_executor import RunExecutor, build_executor, run_deadline_seconds
@@ -58,12 +63,15 @@ __all__ = [
     "EXECUTOR_LOST",
     "EXECUTOR_UNREACHABLE",
     "RUN_RECORD_UNREADABLE",
+    "STALE_INLINE_RUN",
     "WALL_CLOCK_EXCEEDED",
     "close_out_launched_run",
     "close_out_task",
     "launch_run",
     "reconcile_launched_runs",
     "reconcile_task",
+    "sweep_stale_inline_runs",
+    "sweep_stale_inline_runs_task",
     "unit_environment",
 ]
 
@@ -74,6 +82,9 @@ EXECUTOR_LOST = "executor_lost"
 WALL_CLOCK_EXCEEDED = "wall_clock_limit_exceeded"
 EXECUTOR_UNREACHABLE = "executor_unreachable: the unit may still exist"
 RUN_RECORD_UNREADABLE = "run_record_unreadable"
+STALE_INLINE_RUN = "stale_inline_run: no outcome recorded before the staleness timeout"
+#: How long an inline run may stay open: past any task time limit (#514).
+INLINE_RUN_STALE_ENV = "FORGE_INLINE_RUN_STALE_SECONDS"
 
 
 def unit_environment(run_token: str, env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -330,6 +341,38 @@ def _reconcile(
     return closed["reason"] if closed["closed_out"] else None
 
 
+def sweep_stale_inline_runs(*, now: datetime | None = None) -> int:
+    """Fail inline runs still pending or running past the staleness timeout; how many.
+
+    An inline run has no unit and no heartbeat, so its age is the staleness signal.
+    Launched runs (an executor record) are the reconciler's.
+    """
+    now = now or datetime.now(UTC)
+    stale_before = now - timedelta(seconds=float(os.environ.get(INLINE_RUN_STALE_ENV, "14400")))
+    swept = 0
+    with create_session_factory()() as session:
+        rows = session.scalars(
+            select(AgentRun)
+            .where(
+                AgentRun.completed_at.is_(None),
+                AgentRun.status.in_((DbRunStatus.PENDING, DbRunStatus.RUNNING)),
+                AgentRun.created_at < stale_before,
+            )
+            .with_for_update(skip_locked=True)
+        )
+        for row in rows:
+            if EXECUTOR_KEY in (row.output or {}):
+                continue
+            failed = AgentRunResult(run_id=row.id, status=RunStatus.FAILED, error=STALE_INLINE_RUN)
+            row.status = DbRunStatus.FAILED
+            row.output = (row.output or {}) | failed.model_dump(mode="json")
+            row.completed_at = now
+            swept += 1
+            logger.warning("failed stale inline agent run %s", row.id)
+        session.commit()
+    return swept
+
+
 def _audit(action: str, run: PreparedRun, record: dict[str, Any], outcome: str) -> None:
     """One event on the audit chain through ``audit.record`` (FR-023); never fails the run.
 
@@ -365,3 +408,9 @@ def close_out_task(run_id: str, workspace_id: str) -> dict[str, Any]:
 def reconcile_task() -> dict[str, int]:
     """Beat entrypoint: one reconciliation pass over launched runs."""
     return reconcile_launched_runs()
+
+
+@celery_app.task(name=STALE_INLINE_SWEEP_TASK)
+def sweep_stale_inline_runs_task() -> int:
+    """Beat entrypoint: one sweep over stale inline runs."""
+    return sweep_stale_inline_runs()

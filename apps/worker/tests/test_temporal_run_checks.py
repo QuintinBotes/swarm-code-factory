@@ -47,11 +47,18 @@ from scf_workflow.temporal.payloads import ChecksResult, NotifyInput, RunChecksI
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000a7")
 REPO = "acme/app"
 BRANCH = "scf/run-0123456789ab"
+WRITE_ANYWHERE = 'write_rules:\n  allow: ["*"]\n'
 POLICY = (
     'repo_id: app\ntests_command: "sh"\ncommands:\n  marker: "test -f MARKER"\n  lint: "true"\n'
 )
 #: The gates on the diff (#187) beside the declared checks, passing on this change.
-GATES = {"secret_scan": True, "dependency_check": True, "sast": True, "test_integrity": True}
+GATES = {
+    "secret_scan": True,
+    "dependency_check": True,
+    "sast": True,
+    "test_integrity": True,
+    "scope": True,
+}
 
 
 @pytest.fixture
@@ -345,7 +352,7 @@ def _recorded(factory: sessionmaker[Session], run_id: uuid.UUID) -> list[dict[st
 
 def _set_policy(work: Path, mirror: Path, policy: str) -> None:
     _git(work, "checkout", "-q", "main")
-    (work / ".forge" / "policy.yaml").write_text(policy)
+    (work / ".forge" / "policy.yaml").write_text(policy + WRITE_ANYWHERE)
     _git(work, "commit", "-q", "-am", "policy")
     _git(work, "push", "-q", str(mirror), "main")
 
@@ -1380,6 +1387,7 @@ async def test_the_adversarys_sandbox_is_resolved_like_the_checks_on_a_container
     repo: tuple[Path, Path],
     adversary: Adversary,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     fault: bool,
 ) -> None:
     """Review of #283: on a container tier the adversary's test gets the checks' sandbox
@@ -1407,6 +1415,8 @@ async def test_the_adversarys_sandbox_is_resolved_like_the_checks_on_a_container
     monkeypatch.setattr(ContainerSandboxProvider, "preflight", no_preflight)
     monkeypatch.setattr(ContainerSandboxProvider, "create", create)
     monkeypatch.setenv("FORGE_SANDBOX_KIND", "container")
+    # A container tier mounts one run's checkout from the worktree volume (#237).
+    monkeypatch.setenv("FORGE_SANDBOX_WORKTREE_ROOT", str(tmp_path))
     _, mirror = repo
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
     _configure_review(factory, run_id, adversary_model=ADVERSARY)

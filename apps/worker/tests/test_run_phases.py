@@ -13,7 +13,8 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,7 +51,9 @@ from scf_contracts import (
 )
 from scf_db.base import Base
 from scf_db.models import AgentRun, AgentRunEvent, AuditLog, CostEvent, Project, Task, Workspace
+from scf_db.models.enums import BudgetScope, CostEventKind
 from scf_db.models.enums import RunStatus as DbRunStatus
+from scf_db.models.obs_analytics import Budget
 from scf_obs.cost.models import ModelUsage
 from scf_worker.agent_runner import close_out_run, execute_run, prepare_run, run_agent_task
 from scf_worker.api_run_record import ATTEMPTS, ApiRunRecord
@@ -261,12 +264,42 @@ def test_execute_runs_the_loop_and_leaves_the_run_open(factory, mirror, scripted
     assert result.status is RunStatus.SUCCEEDED
     assert result.artifacts["branch"] == run_branch("scf", run_id)
     assert result.artifacts["head_commit"] == result.artifacts["base_commit"]
+    assert result.repo_change_sets == []  # no commit, no change set
     types = _types(factory, run_id)
     assert types[0] == "thread.started"
     assert "tool.completed" in types
     assert not {"thread.completed", "thread.failed"} & set(types)
     row = _row(factory, run_id)
     assert row.status is DbRunStatus.PENDING and row.completed_at is None
+
+
+def test_a_run_that_commits_records_its_change_set(
+    factory, mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#533: the commit a run made is on its result, not only in its artifacts."""
+    monkeypatch.setattr(
+        agent_runner_module,
+        "_scripted_client",
+        lambda: ScriptedModelClient(
+            responses=[
+                tool_response("write_file", {"path": "health.py", "content": "ok = True\n"}),
+                tool_response("git_commit", {"message": "Add health.py"}),
+                finish_response("Added health.py", confidence=0.8),
+            ],
+            default=finish_response("Done", confidence=0.8),
+        ),
+    )
+    run_id, inputs = _seed(factory)
+    run, _ = prepare_run(AgentObjective.model_validate(inputs))
+
+    result = execute_run(run)
+
+    [change] = result.repo_change_sets
+    assert change.repo == REPO and change.branch_name == run_branch("scf", run_id)
+    assert change.base_commit_sha == result.artifacts["base_commit"]
+    assert change.head_commit_sha == result.artifacts["head_commit"] != change.base_commit_sha
+    assert change.changed_files == ["health.py"] and change.has_changes
+    assert change.diff_stat == {"insertions": 1, "deletions": 0}
 
 
 def test_close_out_delivers_then_records_the_outcome_then_writes_back(
@@ -327,7 +360,7 @@ def test_a_failed_loop_is_still_handed_off(
     assert _run_process(factory, run_id) == 0
 
     handoff = _handoff(factory, run_id)
-    assert (handoff.status, handoff.error) == (RunStatus.FAILED, "RuntimeError")
+    assert (handoff.status, handoff.error) == (RunStatus.FAILED, "RuntimeError: upstream 503")
     assert _row(factory, run_id).status is DbRunStatus.PENDING
 
 
@@ -976,7 +1009,7 @@ def _with_task(factory: sessionmaker[Session], run_id: uuid.UUID) -> tuple[uuid.
         project = Project(workspace_id=WS, name="Core", key=f"C{uuid.uuid4().hex[:5]}")
         s.add(project)
         s.flush()
-        task = Task(workspace_id=WS, project_id=project.id, key="CORE-1", title="t")
+        task = Task(workspace_id=WS, project_id=project.id, key=f"{project.key}-1", title="t")
         s.add(task)
         s.flush()
         row = s.get(AgentRun, run_id)
@@ -1071,3 +1104,105 @@ def test_each_role_call_of_a_supervised_run_is_the_parent_runs_spend(
     assert [r.agent_run_id for r in rows].count(celery_id) == in_worker
     assert [r.agent_run_id for r in rows].count(process_id) == provider.calls - in_worker
     assert wire.calls().count("POST usage") == provider.calls - in_worker > 0
+
+
+# --------------------------------------------------------------------------- #
+# #472 AC-3: the hard spend caps of #230 stop a run in its own unit           #
+# --------------------------------------------------------------------------- #
+
+
+def _spent_cap(factory: sessionmaker[Session], project_id: uuid.UUID | None = None) -> uuid.UUID:
+    """A hard cap another run has already spent, after this run was admitted."""
+    with factory() as s:
+        cap = Budget(
+            workspace_id=WS,
+            project_id=project_id,
+            scope=BudgetScope.PROJECT if project_id else BudgetScope.WORKSPACE,
+            name="Team cap",
+            amount=Decimal("5"),
+            hard_cap=True,
+        )
+        s.add(cap)
+        s.add(
+            CostEvent(
+                workspace_id=WS,
+                project_id=project_id,
+                kind=CostEventKind.COMPLETION,
+                provider="anthropic",
+                model=MODEL,
+                cost_usd=Decimal("5"),
+                request_id=uuid.uuid4().hex,
+                occurred_at=datetime.now(UTC) - timedelta(hours=1),
+            )
+        )
+        s.commit()
+        return cap.id
+
+
+def test_a_run_in_its_own_unit_over_its_cap_stops_as_an_inline_run_does(
+    factory, mirror, scripted, provider, wire
+) -> None:
+    cap_id = _spent_cap(factory)
+    _, inline_inputs = _seed(factory)
+    inline = AgentRunResult.model_validate(run_agent_task(inline_inputs))
+    process_id, _ = _seed(factory)
+
+    assert _through_api(factory, wire, process_id) == 0
+
+    handoff = _handoff(factory, process_id)
+    assert provider.calls == 0, "neither run reached the provider"
+    assert handoff.status is inline.status is RunStatus.FAILED
+    assert handoff.error == inline.error
+    assert str(cap_id) in (handoff.error or "") and "spend_cap_reached" in (handoff.error or "")
+    assert "GET spend-cap" in wire.calls() and "POST usage" not in wire.calls()
+
+
+def test_a_project_cap_stops_only_the_runs_of_its_project_through_the_api(factory, wire) -> None:
+    run_id, _ = _seed(factory, repo=False)
+    other_id, _ = _seed(factory, repo=False)
+    _, project_id = _with_task(factory, run_id)
+    _with_task(factory, other_id)
+    cap_id = _spent_cap(factory, project_id)
+
+    assert str(cap_id) in (_api_record(wire, run_id, _token(factory, run_id)).spend_cap() or "")
+    assert _api_record(wire, other_id, _token(factory, other_id)).spend_cap() is None
+
+
+def test_unreadable_caps_never_stop_a_run_in_its_own_unit(factory, wire) -> None:
+    """Admission checked them; as in the worker, caps it cannot read now stop nothing."""
+    run_id, _ = _seed(factory, repo=False)
+    _spent_cap(factory)
+    token = _token(factory, run_id)
+    assert _api_record(wire, run_id, "junk").spend_cap() is None
+
+    wire.unreachable = True
+    assert _api_record(wire, run_id, token).spend_cap() is None
+
+
+def test_a_supervised_run_over_its_cap_calls_no_model_inline_or_in_its_own_unit(
+    factory, provider, monkeypatch: pytest.MonkeyPatch, wire
+) -> None:
+    monkeypatch.setenv("MULTI_AGENT_ENABLED", "1")
+    monkeypatch.setattr(multi_agent, "create_session_factory", lambda: factory)
+    monkeypatch.setattr(
+        agent_runner_module, "process_usage_meter", lambda: build_usage_meter(factory)
+    )
+    _spent_cap(factory)
+    set_dedup_backend(InMemoryDedupBackend())
+    try:
+        celery_id = uuid.uuid4()
+        payload = _supervised(celery_id)
+        payload["context"]["workspace_id"] = str(WS)
+        celery = run_agent_task({"objective": "Add a health endpoint", **payload})
+    finally:
+        set_dedup_backend(None)
+    process_id = uuid.uuid4()
+    _seed(factory, repo=False, run_id=process_id, **_supervised(process_id))
+
+    assert _through_api(factory, wire, process_id) == 0
+
+    assert provider.calls == 0
+    assert celery["status"] != "succeeded"
+    assert _handoff(factory, process_id).status is not RunStatus.SUCCEEDED
+    assert "GET spend-cap" in wire.calls()
+    assert [r.agent_run_id for r in _costs(factory)] == [None]  # only the seeded spend
