@@ -113,7 +113,7 @@ def _add_worktree(repo_path: str, base_commit: str) -> Path:
     ``git worktree add`` must create the leaf itself, so the checkout goes in a
     ``wt`` subdir of a throwaway parent (removed wholesale by ``_remove_worktree``).
     """
-    parent = Path(tempfile.mkdtemp(prefix="forge-selfeval-"))
+    parent = Path(tempfile.mkdtemp(prefix="scf-selfeval-"))
     worktree = parent / "wt"
     _git(repo_path, "worktree", "add", "--detach", str(worktree), base_commit)
     return worktree
