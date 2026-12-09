@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
+    Boolean,
     Float,
     ForeignKey,
     Index,
@@ -25,6 +26,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     text,
 )
 from sqlalchemy.dialects.postgresql import TSVECTOR
@@ -93,6 +95,13 @@ class RetrievalChunk(WorkspaceScopedModel):
         Index("ix_retrieval_chunk_source", "knowledge_source_id"),
         # GIN over the tsvector on Postgres (a plain index elsewhere).
         Index("ix_retrieval_chunk_tsv", "tsv", postgresql_using="gin"),
+        # Context assembly's instruction lookup (#524): only flagged rows.
+        Index(
+            "ix_retrieval_chunk_instruction",
+            "knowledge_source_id",
+            postgresql_where=text("is_instruction"),
+            sqlite_where=text("is_instruction"),
+        ),
     )
 
     knowledge_source_id: Mapped[uuid.UUID] = mapped_column(
@@ -127,6 +136,12 @@ class RetrievalChunk(WorkspaceScopedModel):
     # Feeds exact Okapi BM25 document-length normalisation.
     token_count: Mapped[int] = mapped_column(
         Integer, default=0, server_default=text("0"), nullable=False
+    )
+    #: A repository instruction file (``AGENTS.md``, ``CLAUDE.md``,
+    #: ``.cursor/rules/*``) by path, set by the store on write (#524) so
+    #: context assembly finds them through an index, not a path scan.
+    is_instruction: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
     )
 
     source: Mapped[KnowledgeSource] = relationship(back_populates="chunks")
