@@ -19,6 +19,7 @@ from typing import Any
 from scf_agent.context import build_system_prompt
 from scf_agent.graph import END, CompiledGraph, StateGraph
 from scf_agent.policy_gate import ActionPolicyGate, PolicyGate
+from scf_agent.providers.usage import estimate_usage
 from scf_agent.sandbox import SandboxError, WorktreeSandbox, load_agents_md
 from scf_agent.state import AgentState
 from scf_agent.tools import FINISH_TOOL, FINISH_TOOL_SCHEMA, ToolRegistry
@@ -169,8 +170,13 @@ class AgentRunner:
         )
         response: ModelResponse = self._model.complete(request)
         # HARD-02: fold per-turn token usage and remember the real model id the
-        # provider reported (used to price the run in ``_to_result``).
-        state.usage.add(response.usage)
+        # provider reported (used to price the run in ``_to_result``). A turn that
+        # reached a provider reporting no usage counts an unpriced estimate (#637).
+        failed = _is_refusal(response.stop_reason) or _is_provider_failure(response.stop_reason)
+        if response.usage is None and not failed:
+            state.usage.add(estimate_usage(request, response), estimated=True)
+        else:
+            state.usage.add(response.usage)
         if response.model:
             state.model_name = response.model
         # HARD-02: a provider safety stop escalates to a human and stops — no

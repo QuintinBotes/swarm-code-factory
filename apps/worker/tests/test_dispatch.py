@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from scf_contracts import ExecutionMode
 from scf_db.models import Task
 from scf_worker import dispatch as dispatch_module
-from scf_worker.dispatch import ensure_mirror, objective_for_task
+from scf_worker.dispatch import MirrorFetchFailed, ensure_mirror, objective_for_task
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -66,7 +69,9 @@ def test_mirror_token_reaches_git_through_env_only(
 ) -> None:
     calls: list[tuple[list[str], dict[str, str]]] = []
     monkeypatch.setattr(
-        dispatch_module.subprocess, "run", lambda argv, **kw: calls.append((argv, kw["env"]))
+        dispatch_module.subprocess,
+        "run",
+        lambda argv, **kw: calls.append((argv, kw["env"])) or subprocess.CompletedProcess(argv, 0),
     )
     ensure_mirror(
         "acme/widgets", root=tmp_path, remote_url="https://x/acme/widgets.git", token="ghs_SECRET"
@@ -232,3 +237,101 @@ def test_a_repository_whose_default_branch_is_not_main_runs_from_it(tmp_path: Pa
         branch = workspace.branch
     assert result.status == RunStatus.SUCCEEDED
     assert _git(mirror, "rev-parse", f"{branch}~1") == _git(mirror, "rev-parse", "develop")
+
+
+def _move_branches(upstream: Path, count: int) -> None:
+    """Move ``count`` upstream branches to a new commit, so a fetch updates every ref."""
+    _git(upstream, "commit", "-q", "--allow-empty", "-m", "next")
+    for i in range(count):
+        _git(upstream, "branch", "-f", f"b{i}")
+
+
+def _fetch_together(upstream: Path, root: Path, runs: int) -> list[BaseException]:
+    errors: list[BaseException] = []
+    start = threading.Barrier(runs)
+
+    def fetch() -> None:
+        start.wait()
+        try:
+            ensure_mirror("acme/widgets", root=root, remote_url=str(upstream))
+        except BaseException as exc:  # collected for the assertion
+            errors.append(exc)
+
+    threads = [threading.Thread(target=fetch) for _ in range(runs)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return errors
+
+
+def test_runs_started_together_on_one_repository_all_fetch(upstream: Path, tmp_path: Path) -> None:
+    """#643: concurrent fetches into one mirror race on its ref locks unless serialised."""
+    root = tmp_path / "mirrors"
+    _move_branches(upstream, 200)
+    ensure_mirror("acme/widgets", root=root, remote_url=str(upstream))
+    for _ in range(3):
+        _move_branches(upstream, 200)
+        assert _fetch_together(upstream, root, runs=6) == []
+    path = root / "acme" / "widgets"
+    assert _git(path, "rev-parse", "b199") == _git(upstream, "rev-parse", "main")
+
+
+def test_one_clone_or_fetch_of_a_mirror_runs_at_a_time(
+    upstream: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#643: the second run's git waits for the first's, the clone included."""
+    real, running, peak, guard = subprocess.run, [0], [0], threading.Lock()
+
+    def slow(argv: list[str], **kwargs: Any) -> Any:
+        if not {"clone", "fetch"} & set(argv):
+            return real(argv, **kwargs)
+        with guard:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.2)
+        try:
+            return real(argv, **kwargs)
+        finally:
+            with guard:
+                running[0] -= 1
+
+    monkeypatch.setattr(dispatch_module.subprocess, "run", slow)
+    assert _fetch_together(upstream, tmp_path / "mirrors", runs=4) == []
+    assert peak[0] == 1
+
+
+def test_a_failed_fetch_says_why_without_the_token(upstream: Path, tmp_path: Path) -> None:
+    """#643: git's stderr is kept in the error, with the token redacted."""
+    root = tmp_path / "mirrors"
+    ensure_mirror("acme/widgets", root=root, remote_url=str(upstream))
+    token = "ghs_" + "Q" * 36
+    with pytest.raises(MirrorFetchFailed) as caught:
+        ensure_mirror(
+            "acme/widgets", root=root, remote_url=str(tmp_path / f"gone-{token}"), token=token
+        )
+    assert isinstance(caught.value, subprocess.CalledProcessError)  # callers catch this
+    assert "does not appear to be a git repository" in str(caught.value)
+    assert token not in str(caught.value)
+
+
+def test_fetch_leaves_run_branches_of_any_prefix_and_checked_out_branches(
+    upstream: Path, tmp_path: Path
+) -> None:
+    """#643: run branches of every prefix, and branches a worktree holds, are not fetched."""
+    root = tmp_path / "mirrors"
+    run = "scf/ENG-7/run-0123456789ab"
+    for branch in (run, "feature"):
+        _git(upstream, "branch", branch, "main")
+    path = ensure_mirror("acme/widgets", root=root, remote_url=str(upstream))
+    _git(path, "worktree", "add", "-q", str(tmp_path / "wt"), "feature")
+    kept = _git(path, "rev-parse", "main")
+    _git(upstream, "commit", "-q", "--allow-empty", "-m", "moved")
+    for branch in (run, "feature"):
+        _git(upstream, "branch", "-f", branch, "main")
+
+    ensure_mirror("acme/widgets", root=root, remote_url=str(upstream))
+
+    assert _git(path, "rev-parse", run) == kept  # only ever pushed from here
+    assert _git(path, "rev-parse", "feature") == kept  # checked out: git refuses that fetch
+    assert _git(path, "rev-parse", "main") == _git(upstream, "rev-parse", "main") != kept

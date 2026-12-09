@@ -36,10 +36,12 @@ compose() {
 
 # The admin API key the `seed` one-shot minted, recovered from its log. The
 # token is printed exactly once and is unrecoverable afterwards, so `up` has to
-# read it back out of the container log rather than re-derive it.
+# read it back out of the container log rather than re-derive it. The pattern has
+# no bounded repeat: ugrep, which many macOS users alias as grep, rejects
+# `[a-z_]+_[A-Za-z0-9_-]{20,}` as too complex (#651).
 seed_api_key() {
   compose logs --no-log-prefix seed 2>/dev/null \
-    | grep -oE 'forge_[a-z_]+_[A-Za-z0-9_-]{20,}' \
+    | grep -oE 'forge_[a-z]+_[A-Za-z0-9_-]+' \
     | tail -n 1
 }
 

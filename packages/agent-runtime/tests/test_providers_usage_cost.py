@@ -97,3 +97,40 @@ def test_per_run_aggregation_sums_tokens_and_counts_turns() -> None:
     assert usage["output_tokens"] == 12
     assert usage["calls"] == 2  # one model turn per plan/observe call
     assert usage["cost_usd"] == cost_usd(_MODEL, TokenUsage(input_tokens=30, output_tokens=12))
+    assert usage["estimated_calls"] == 0
+
+
+def test_a_provider_reporting_no_usage_shows_its_estimated_tokens_unpriced() -> None:
+    """#637: ``model_usage`` shows the tokens the budget counts, never as zero."""
+    registry = ToolRegistry()
+    registry.add("echo", lambda _a: ToolResult(ok=True, output="e" * 400))
+    client = _UsageClient(
+        [
+            # A priced model id: an estimate is still never priced.
+            ModelResponse(
+                content="x" * 40,
+                model=_MODEL,
+                tool_calls=[ModelToolCall(name="echo", arguments={})],
+            ),
+            ModelResponse(
+                model=_MODEL,
+                tool_calls=[ModelToolCall(name=FINISH_TOOL, arguments={"output": "done"})],
+                usage=TokenUsage(input_tokens=200, output_tokens=10),
+            ),
+        ]
+    )
+    result = AgentRunner(client, tools=registry).run(AgentObjective(objective="estimate usage"))
+
+    usage = result.artifacts["model_usage"]
+    assert usage["estimated_calls"] == 1 and usage["calls"] == 2
+    assert usage["input_tokens"] > 200 and usage["output_tokens"] == 10 + 10
+    assert usage["cost_usd"] == cost_usd(_MODEL, TokenUsage(input_tokens=200, output_tokens=10))
+
+
+def test_a_failed_turn_is_not_estimated() -> None:
+    client = _UsageClient([ModelResponse(stop_reason="budget_exhausted", content="spent")])
+    result = AgentRunner(client).run(AgentObjective(objective="stop at once"))
+
+    usage = result.artifacts["model_usage"]
+    assert result.status == RunStatus.FAILED
+    assert usage["input_tokens"] == 0 and usage["estimated_calls"] == 0
