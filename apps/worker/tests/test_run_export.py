@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from scf_worker.run_export import export_branch
+from scf_worker.run_export import export_branch, export_branch_task
 
 WS = uuid.uuid4()
 BRANCH = "forge/run-1"
@@ -89,3 +89,13 @@ def test_another_workspaces_mirror_is_never_read(mirror: tuple[Path, str, str]) 
     _, base, head = mirror
     answer = export_branch(str(uuid.uuid4()), "acme/widgets", BRANCH, head, base)
     assert "no mirror" in answer["error"]
+
+
+def test_the_worker_log_never_shows_the_bundle() -> None:
+    """Celery logs each return value: only the key may show, never the code."""
+    from celery.utils.saferepr import saferepr
+
+    shown = saferepr(
+        {"bundle": "IyB2MiBnaXQgYnVuZGxl" * 100}, export_branch_task.resultrepr_maxsize
+    )
+    assert "IyB2" not in shown

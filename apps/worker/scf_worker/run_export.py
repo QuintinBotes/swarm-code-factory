@@ -64,7 +64,12 @@ def export_branch(
         return {"bundle": base64.b64encode(out.read_bytes()).decode("ascii")}
 
 
-@celery_app.task(name=EXPORT_BRANCH_TASK)
+#: Celery logs a task's return value; at this size it shows ``{'bundle', ...}`` and
+#: never the repository's code.
+RESULT_LOG_CHARS = 8
+
+
+@celery_app.task(name=EXPORT_BRANCH_TASK, resultrepr_maxsize=RESULT_LOG_CHARS)
 def export_branch_task(
     workspace_id: str, repo: str, branch: str, head: str, base: str | None = None
 ) -> dict[str, Any]:
