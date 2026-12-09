@@ -100,10 +100,19 @@ def remotes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path / "remotes"
 
 
-def _seed(factory: sessionmaker[Session]) -> uuid.UUID:
+def _seed(
+    factory: sessionmaker[Session],
+    *,
+    target: dict[str, str] | None = None,
+    default_branch: str = "main",
+) -> uuid.UUID:
     with factory() as s:
         s.add(Workspace(id=WS, name="Acme", slug="acme"))
-        s.add(RepositoryConnection(workspace_id=WS, repo_id=REPO, name=REPO))
+        s.add(
+            RepositoryConnection(
+                workspace_id=WS, repo_id=REPO, name=REPO, default_branch=default_branch
+            )
+        )
         s.flush()
         project = Project(workspace_id=WS, name="Core", key="CORE")
         s.add(project)
@@ -113,7 +122,7 @@ def _seed(factory: sessionmaker[Session]) -> uuid.UUID:
             project_id=project.id,
             key="CORE-12",
             title="Add a health endpoint",
-            repo_targets=[{"repo": REPO, "base_branch": "main"}],
+            repo_targets=[target or {"repo": REPO, "base_branch": "main"}],
         )
         s.add(task)
         s.flush()
@@ -220,6 +229,22 @@ async def test_a_repeated_call_returns_the_same_pull_request_and_creates_one(
     assert _git(remotes / "acme" / "app.git", "rev-parse", f"refs/heads/{BRANCH}")
     # #175 criterion 4: the retry found the attestation; it did not store a second.
     assert len(_attestations(factory, run_id)) == 1
+
+
+async def test_a_task_naming_no_base_opens_its_pull_request_against_the_default_branch(
+    factory: sessionmaker[Session], remotes: Path, pem: str, tmp_path: Path
+) -> None:
+    """#681: no base given, the pull request targets the connection's default branch."""
+    mirror = tmp_path / "mirrors" / str(WS) / "acme" / "app"
+    _git(mirror, "branch", "dev", "main")
+    run_id = _seed(factory, target={"repo": REPO}, default_branch="dev")
+    github = FakeGitHub()
+
+    await ActivityEnvironment().run(
+        _activities(factory, remotes, pem, github).open_pr_with_spec_traceability, _input(run_id)
+    )
+
+    assert [(c["head"], c["base"]) for c in github.created] == [(BRANCH, "dev")]
 
 
 async def test_the_run_records_the_pull_request_it_opened(

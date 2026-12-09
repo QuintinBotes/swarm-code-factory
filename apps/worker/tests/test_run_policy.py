@@ -9,11 +9,20 @@ from __future__ import annotations
 import subprocess
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
+import scf_api.services.agent_dispatch as agent_dispatch
+import scf_api.services.workflow_engine as workflow_engine
+import scf_worker.agent_runner as agent_runner
 from scf_agent.sandbox.settings import SandboxSettings
-from scf_contracts import AcceptanceCriterion, AgentObjective, SandboxKind
+from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
+from scf_contracts import AcceptanceCriterion, AgentObjective, RepoTarget, SandboxKind
+from scf_db.base import Base
+from scf_db.models import RepositoryConnection, Workspace
 from scf_worker.agent_runner import with_tests_command
 from scf_worker.review_rules import POLICY_COMMIT_KEY, pin_policy_commit, policy_at, policy_ref
 from scf_worker.run_workspace import REVISION_BRANCH_KEY, ToolchainMissing, prepared_workspace
@@ -100,3 +109,84 @@ def test_the_preflight_checks_the_base_branchs_policy_not_a_revisions(repo: Path
         ),
     ):
         pytest.fail("the base branch's policy declares a missing tool")
+
+
+# --------------------------------------------------------------------------- #
+# The base branch itself: the registered default when none is given           #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_direct_run_with_no_base_checks_out_and_opens_its_pr_against_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A direct run naming no base, on a repository registered with ``dev``."""
+    ws = uuid.uuid4()
+    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("FORGE_ALLOW_SCRIPTED_AGENT", "1")
+    for name in ("FORGE_MODEL_PROVIDER", "FORGE_RECORD_RUNS", "FORGE_GITHUB_APP_ID"):
+        monkeypatch.delenv(name, raising=False)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "README.md").write_text("app\n")
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "init")
+    _git(work, "checkout", "-q", "-b", "dev")
+    (work / "DEV").write_text("only on dev\n")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "dev moves ahead of main")
+    mirror = tmp_path / "mirrors" / str(ws) / "acme" / "app"
+    mirror.parent.mkdir(parents=True)
+    _git(tmp_path, "clone", "-q", "--bare", str(work), str(mirror))
+
+    # The API's dispatch resolves the base from the registered connection.
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(Workspace(id=ws, name="Acme", slug="acme"))
+        session.flush()
+        session.add(
+            RepositoryConnection(
+                workspace_id=ws, repo_id="acme/app", name="acme/app", default_branch="dev"
+            )
+        )
+        session.commit()
+        objective = agent_dispatch.with_default_branches(
+            session,
+            ws,
+            AgentObjective(
+                objective="add a file",
+                repo_targets=[RepoTarget(repo="acme/app", branch_prefix="scf")],
+                context={"repo_full_name": "acme/app", "workspace_id": str(ws)},
+            ),
+        )
+    script = [
+        tool_response("write_file", {"path": "done.txt", "content": "yes\n"}),
+        tool_response("git_commit", {"message": "Add done.txt"}),
+        finish_response("done", confidence=0.9),
+    ]
+    monkeypatch.setattr(
+        agent_runner, "_scripted_client", lambda: ScriptedModelClient(responses=list(script))
+    )
+    opened: list[dict[str, object]] = []
+
+    def _open(**kwargs: object) -> SimpleNamespace:
+        opened.append(kwargs)
+        return SimpleNamespace(number=1, url="https://example.invalid/pull/1")
+
+    monkeypatch.setattr(agent_dispatch, "ungoverned_runs_allowed", lambda: True)
+    monkeypatch.setattr(workflow_engine, "resolve_backend", lambda *_: "celery")
+    monkeypatch.setattr(agent_runner, "workspace_credentials", lambda *_: object())
+    monkeypatch.setattr(agent_runner, "push_and_open_pr", _open)
+
+    run, refused = agent_runner.prepare_run(objective)
+    assert refused is None
+    result = agent_runner.execute_run(run, persist_recording=False)
+    agent_runner._finalize(
+        run.objective, result, branch=str(result.artifacts["branch"]), run_id=run.run_id
+    )
+
+    dev = _git(mirror, "rev-parse", "refs/heads/dev")
+    assert result.artifacts["base_commit"] == result.artifacts[POLICY_COMMIT_KEY] == dev
+    assert [o["base_branch"] for o in opened] == ["dev"]

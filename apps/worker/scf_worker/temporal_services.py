@@ -63,6 +63,7 @@ from scf_contracts.run_context import (
     TESTS_MODIFIED_KEY,
 )
 from scf_contracts.run_events import RunEventDraft, RunEventType
+from scf_db.default_branch import resolve_task_bases
 from scf_db.models import (
     AgentRun,
     AgentRunEvent,
@@ -298,6 +299,8 @@ def open_station_gate_service(factory: sessionmaker[Session]) -> StationGateFn:
                 return StationGateResult(row.id, row.status.value)
             task = session.get(Task, run.task_id)
             task_id, project_id = run.task_id, task.project_id if task is not None else None
+            if task is not None and resolve_task_bases(session, inp.workspace_id, task):
+                session.commit()
             targets = task.repo_targets if task is not None else []
         payload: dict[str, Any] = {
             "run": str(inp.workflow_run_id),
@@ -647,6 +650,8 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         run = _owned_run(session, req.workflow_run_id, req.workspace_id)
         task = session.get(Task, run.task_id)
         assert task is not None  # workflow_run.task_id is a non-null foreign key
+        if resolve_task_bases(session, req.workspace_id, task):
+            session.commit()
         target = AgentObjective(
             objective="merge guard", repo_targets=task.repo_targets
         ).primary_repo_target
@@ -727,6 +732,8 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
                     )
                 )
             )
+            if task is not None and resolve_task_bases(session, req.workspace_id, task):
+                session.commit()  # the base every later step of the run uses (#681)
             targets = task.repo_targets if task is not None else []
             skill_profile = task.skill_profile if task is not None else None
             target = AgentObjective(
@@ -823,6 +830,8 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                 return _workflow_result(agent_run_id, recorded)
             task = session.get(Task, workflow_run.task_id)
             assert task is not None  # workflow_run.task_id is a non-null foreign key
+            if resolve_task_bases(session, inp.workspace_id, task):
+                session.commit()
             kept = _kept_objective(workflow_run.context)
             target = AgentObjective(
                 objective=task.title, repo_targets=task.repo_targets
@@ -1017,6 +1026,8 @@ def run_checks_service(
             head = artifacts.get("head_commit")
             task = session.get(Task, workflow_run.task_id)
             assert task is not None  # workflow_run.task_id is a non-null foreign key
+            if resolve_task_bases(session, inp.workspace_id, task):
+                session.commit()
             targets, allowed_paths = task.repo_targets, list(task.allowed_paths or [])
         if agent_run is None or not head:
             raise ApplicationError(
@@ -1717,6 +1728,8 @@ def open_pr_service(
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             task = session.get(Task, workflow_run.task_id)
+            if task is not None and resolve_task_bases(session, inp.workspace_id, task):
+                session.commit()
             agent_run = _attempt_agent_run(
                 session, inp.workflow_run_id, inp.workspace_id, inp.attempt
             )

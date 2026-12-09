@@ -33,6 +33,7 @@ from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective
 from scf_contracts.lines import SERVICE_CATALOG, OpenPrParams
+from scf_db.default_branch import resolve_task_bases
 from scf_db.line_claims import claim_paths, release_slot, take_slot
 from scf_db.models import Task
 from scf_db.models.pm import PMTaskLink
@@ -163,6 +164,8 @@ def line_services(
             run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             task = session.get(Task, run.task_id)
             assert task is not None  # workflow_run.task_id is a non-null foreign key
+            if resolve_task_bases(session, inp.workspace_id, task):
+                session.commit()  # the base every later station uses (#681)
             target = AgentObjective(
                 objective=task.title, repo_targets=task.repo_targets
             ).primary_repo_target

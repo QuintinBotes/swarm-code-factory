@@ -194,6 +194,41 @@ def test_task_without_a_base_branch_takes_the_connections_default(
     assert [t.base_branch for t in stored.repo_targets] == ["develop", "release", "main"]
 
 
+def test_a_base_left_unresolved_is_resolved_once_the_repository_is_registered(
+    svc: SqlAlchemyBoardService, factory: sessionmaker[Session], seed: dict[str, uuid.UUID]
+) -> None:
+    """#681: a task made before its repository was registered does not keep ``main``."""
+    from scf_db.default_branch import resolve_task_bases
+    from scf_db.models import RepositoryConnection, Task
+
+    task = _task(
+        svc,
+        seed["proj_a"],
+        repo_targets=[
+            RepoTarget(repo="acme/later"),
+            RepoTarget(repo="acme/later", base_branch="x"),
+        ],
+    )
+    with factory() as session:
+        row = session.get(Task, task.id)
+        assert row is not None
+        assert "base_branch" not in row.repo_targets[0]  # nobody chose it: not stored as main
+        assert resolve_task_bases(session, seed["ws"], row) is False  # still unregistered
+        session.add(
+            RepositoryConnection(
+                workspace_id=seed["ws"],
+                repo_id="acme/later",
+                name="acme/later",
+                default_branch="dev",
+            )
+        )
+        session.flush()
+        assert resolve_task_bases(session, seed["ws"], row) is True
+        session.commit()
+    stored = svc.get_task(task.id)
+    assert [t.base_branch for t in stored.repo_targets] == ["dev", "x"]  # a chosen base wins
+
+
 def test_get_missing_task_raises(svc: SqlAlchemyBoardService) -> None:
     with pytest.raises(EntityNotFoundError):
         svc.get_task(uuid.uuid4())
