@@ -4216,6 +4216,9 @@ dev = [
     { name = "pyyaml" },
     { name = "ruff" },
 ]
+sast = [
+    { name = "bandit", extra = ["sarif"] },
+]
 
 [package.metadata]
 requires-dist = [
@@ -4262,6 +4265,7 @@ dev = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", specifier = ">=0.15.21" },
 ]
+sast = [{ name = "bandit", extras = ["sarif"], specifier = ">=1.9.4" }]
 
 [[package]]
 name = "sympy"
