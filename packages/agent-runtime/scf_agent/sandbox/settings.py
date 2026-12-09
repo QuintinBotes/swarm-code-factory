@@ -11,6 +11,7 @@ boundary) must be set explicitly, and only in a development environment (#184).
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict
 
@@ -23,6 +24,9 @@ from scf_contracts import env as scf_env
 DEFAULT_IMAGE_PYTHON = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0"
 DEFAULT_IMAGE_NODE = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-node:0.1.0"
 DEFAULT_IMAGE_GO = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-go:0.1.0"
+
+#: Where the container-backed tiers run (``SCF_SANDBOX_BACKEND``).
+SandboxBackend = Literal["docker", "kubernetes"]
 
 DEFAULT_EGRESS_ALLOWLIST = ("pypi.org", "files.pythonhosted.org", "registry.npmjs.org")
 
@@ -67,6 +71,9 @@ class SandboxSettings(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     kind: SandboxKind = SandboxKind.CONTAINER
+    #: Where the container-backed tiers run: a Docker daemon or Kubernetes pods (#233).
+    #: The kind still names the isolation class; ``worktree`` ignores the backend.
+    backend: SandboxBackend = "docker"
     docker_host: str = "tcp://docker-proxy:2375"
     image_python: str = DEFAULT_IMAGE_PYTHON
     image_node: str = DEFAULT_IMAGE_NODE
@@ -97,6 +104,11 @@ class SandboxSettings(BaseModel):
     microvm_memory_mb: int | None = None  # None => derive from limits.memory_mb
     require_kvm: bool = True
     jailer_root: str = "/var/lib/forge/jailer"
+    # --- Kubernetes pod backend (#233); ``worktree_volume`` names the PVC there ---
+    k8s_namespace: str = "forge-sandbox"
+    k8s_gvisor_runtime_class: str = "forge-gvisor"
+    k8s_microvm_runtime_class: str = "forge-kata-fc"
+    k8s_pod_start_timeout_seconds: int = 120
 
     def resolved_allowed_images(self) -> tuple[str, ...]:
         """The allowlist, defaulting to the three per-language images."""
@@ -126,6 +138,8 @@ class SandboxSettings(BaseModel):
         defaults = cls()
         settings = cls(
             kind=SandboxKind(e.get("SCF_SANDBOX_KIND", defaults.kind.value)),
+            # pydantic refuses any other value, so the worker refuses to start.
+            backend=cast(SandboxBackend, e.get("SCF_SANDBOX_BACKEND") or defaults.backend),
             docker_host=e.get("SCF_SANDBOX_DOCKER_HOST", defaults.docker_host),
             image_python=e.get("SCF_SANDBOX_IMAGE_PYTHON", defaults.image_python),
             image_node=e.get("SCF_SANDBOX_IMAGE_NODE", defaults.image_node),
@@ -165,6 +179,19 @@ class SandboxSettings(BaseModel):
             ),
             require_kvm=_env_bool(e.get("SCF_SANDBOX_REQUIRE_KVM"), defaults.require_kvm),
             jailer_root=e.get("SCF_SANDBOX_JAILER_ROOT", defaults.jailer_root),
+            k8s_namespace=e.get("SCF_SANDBOX_K8S_NAMESPACE", defaults.k8s_namespace),
+            k8s_gvisor_runtime_class=e.get(
+                "SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS", defaults.k8s_gvisor_runtime_class
+            ),
+            k8s_microvm_runtime_class=e.get(
+                "SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS", defaults.k8s_microvm_runtime_class
+            ),
+            k8s_pod_start_timeout_seconds=int(
+                e.get(
+                    "SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS",
+                    defaults.k8s_pod_start_timeout_seconds,
+                )
+            ),
         )
         check_tier_allowed(settings.kind, e)
         return settings
@@ -179,4 +206,4 @@ class SandboxSettings(BaseModel):
         }
 
 
-__all__ = ["DEV_ENVIRONMENTS", "SandboxSettings", "check_tier_allowed"]
+__all__ = ["DEV_ENVIRONMENTS", "SandboxBackend", "SandboxSettings", "check_tier_allowed"]

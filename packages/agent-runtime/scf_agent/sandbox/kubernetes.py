@@ -1,0 +1,465 @@
+"""Kubernetes pod sandbox provider (#233, spec 011 FR-001, FR-004, FR-006, FR-007, FR-010).
+
+With ``SCF_SANDBOX_BACKEND=kubernetes`` the container-backed kinds (``container``,
+``gvisor``, ``microvm``) run as one pod per sandbox session in a configured namespace,
+so a cluster install gets an isolation boundary without a container daemon. The kind
+still names the isolation class: ``gvisor`` and ``microvm`` select a configured
+``runtimeClassName``; ``container`` uses the cluster's default runtime.
+
+The pod carries the container provider's hardening, mapped to the pod spec: no service
+account token, non-root uid/gid, a read-only root filesystem with in-memory scratch,
+all capabilities dropped, no privilege escalation, CPU and memory limits, and labels
+that carry the run. The run's checkout reaches the pod by mounting its subpath of the
+shared worktree volume (``SCF_SANDBOX_WORKTREE_VOLUME`` names the claim), as the
+Docker backend mounts a volume subpath: no clone in the pod, so no credential in it.
+
+Commands run through the pod exec API with the same wrapper, output capping and
+timeout semantics as :class:`ContainerSandboxSession`. The ``kubernetes`` client is
+an optional extra (``scf-agent[kubernetes]``), imported lazily; tests inject fakes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import shlex
+import time
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from typing import Any
+
+from scf_agent.sandbox.base import (
+    ArtifactStore,
+    SandboxRuntimeUnavailable,
+    SandboxStartupError,
+)
+from scf_agent.sandbox.container import (
+    _MAX_ARTIFACT_BYTES,
+    SANDBOX_LABEL,
+    ContainerSandboxSession,
+    _container_name,
+    _validate_subpath,
+)
+from scf_contracts import SandboxKind, SandboxSpec
+
+logger = logging.getLogger(__name__)
+
+#: Pod phases after which the sandbox can run nothing more.
+_ENDED_PHASES = frozenset({"Succeeded", "Failed"})
+#: Waiting reasons that will not resolve by waiting longer.
+_FATAL_WAIT_REASONS = frozenset(
+    {
+        "ErrImagePull",
+        "ImagePullBackOff",
+        "InvalidImageName",
+        "CreateContainerConfigError",
+        "CreateContainerError",
+    }
+)
+_CONTAINER = "sandbox"
+
+
+def _load_kubernetes() -> tuple[Any, Any, Callable[..., Any]]:
+    """CoreV1Api, NodeV1Api and a pod exec function, from in-cluster or kubeconfig credentials."""
+    try:
+        from kubernetes import client, config
+        from kubernetes.stream import stream
+    except ModuleNotFoundError as exc:
+        raise SandboxStartupError(
+            "SCF_SANDBOX_BACKEND=kubernetes needs the kubernetes client: "
+            "install scf-agent[kubernetes]"
+        ) from exc
+    try:
+        try:
+            config.load_incluster_config()
+        except config.ConfigException:
+            config.load_kube_config()
+    except Exception as exc:
+        raise SandboxStartupError(f"Kubernetes API is not configured: {exc}") from exc
+
+    def pod_exec(name: str, namespace: str, **kwargs: Any) -> Any:
+        # stream() swaps its ApiClient's transport while it connects, so each exec gets
+        # a private one and concurrent calls on the shared client stay plain HTTP.
+        api = client.CoreV1Api(client.ApiClient())
+        return stream(api.connect_get_namespaced_pod_exec, name, namespace, **kwargs)
+
+    return client.CoreV1Api(), client.NodeV1Api(), pod_exec
+
+
+def _status(exc: Exception) -> int | None:
+    """The HTTP status of a client ``ApiException``; ``None`` when the API was not reached."""
+    status = getattr(exc, "status", None)
+    return status if isinstance(status, int) and status else None
+
+
+def build_pod_body(spec: SandboxSpec, *, namespace: str, runtime_class: str | None) -> dict:
+    """The pod manifest for one sandbox session (the hardening matrix)."""
+    subpath = _validate_subpath(spec)
+    if not spec.worktree_volume:
+        raise SandboxStartupError(
+            "the kubernetes backend mounts the run's checkout from the worktree claim: "
+            "set SCF_SANDBOX_WORKTREE_VOLUME to its PersistentVolumeClaim name"
+        )
+    # Same quantity for request and limit: the scheduler reserves what the sandbox may use.
+    resources = {"cpu": str(spec.limits.cpus), "memory": f"{spec.limits.memory_mb}Mi"}
+    user = {"runAsNonRoot": True, "runAsUser": spec.run_as_uid, "runAsGroup": spec.run_as_gid}
+    pod_spec: dict[str, Any] = {
+        "automountServiceAccountToken": False,
+        "enableServiceLinks": False,  # no injected service addresses in the environment
+        "restartPolicy": "Never",
+        "securityContext": {**user, "seccompProfile": {"type": "RuntimeDefault"}},
+        "containers": [
+            {
+                "name": _CONTAINER,
+                "image": spec.image,
+                "command": ["tini", "--", "sleep", "infinity"],
+                "workingDir": "/workspace",
+                "env": [{"name": k, "value": v} for k, v in spec.env.items()],
+                "securityContext": {
+                    **user,
+                    "privileged": False,
+                    "allowPrivilegeEscalation": False,
+                    "readOnlyRootFilesystem": True,
+                    "capabilities": {"drop": ["ALL"]},
+                },
+                "resources": {"limits": resources, "requests": resources},
+                "volumeMounts": [
+                    {"name": "workspace", "mountPath": "/workspace", "subPath": subpath},
+                    {"name": "tmp", "mountPath": "/tmp"},  # nosec B108  # pod-private tmpfs
+                    {"name": "home", "mountPath": "/home/forge"},
+                ],
+            }
+        ],
+        "volumes": [
+            {"name": "workspace", "persistentVolumeClaim": {"claimName": spec.worktree_volume}},
+            {
+                "name": "tmp",
+                "emptyDir": {"medium": "Memory", "sizeLimit": f"{spec.limits.tmpfs_mb}Mi"},
+            },
+            {"name": "home", "emptyDir": {"medium": "Memory", "sizeLimit": "64Mi"}},
+        ],
+    }
+    if runtime_class:
+        pod_spec["runtimeClassName"] = runtime_class
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": _container_name(spec.agent_run_id),
+            "namespace": namespace,
+            "labels": {
+                SANDBOX_LABEL: "true",
+                "forge.agent_run_id": str(spec.agent_run_id),
+                "forge.workspace_id": str(spec.workspace_id),
+                # A network policy (#234) selects on this to deny or allow egress.
+                "forge.sandbox_network": spec.network.value,
+            },
+        },
+        "spec": pod_spec,
+    }
+
+
+class KubernetesSandboxSession(ContainerSandboxSession):
+    """One sandbox pod; reuses the container session's run, capping and timeout contract."""
+
+    def __init__(
+        self,
+        spec: SandboxSpec,
+        *,
+        core_api: Any,
+        pod_exec: Callable[..., Any],
+        namespace: str,
+        pod_name: str,
+        runtime_class: str | None,
+        artifact_store: ArtifactStore | None = None,
+        output_cap_bytes: int = 262144,
+    ) -> None:
+        super().__init__(
+            spec,
+            client=core_api,
+            container=None,
+            artifact_store=artifact_store,
+            output_cap_bytes=output_cap_bytes,
+        )
+        self._pod_exec = pod_exec
+        self._namespace = namespace
+        self.sandbox_id = pod_name
+        self.runtime = runtime_class
+
+    async def teardown(self, *, reason: str = "completed") -> None:
+        await asyncio.to_thread(self._kill)
+
+    def _exec_sync(
+        self, exec_cmd: list[str], cwd: str, env: Mapping[str, str] | None
+    ) -> dict[str, Any]:
+        # Pod exec has no working directory or environment: set both in the shell.
+        prefix = (
+            "env " + " ".join(shlex.quote(f"{k}={v}") for k, v in env.items()) + " " if env else ""
+        )
+        command = [*exec_cmd[:-1], f"cd {shlex.quote(cwd)} && {prefix}{exec_cmd[-1]}"]
+        ws = self._pod_exec(
+            self.sandbox_id,
+            self._namespace,
+            container=_CONTAINER,
+            command=command,
+            stderr=True,
+            stdin=False,
+            stdout=True,
+            tty=False,
+            binary=True,
+            _preload_content=False,
+        )
+        # Keep only what can be returned or offloaded, as the container session does.
+        keep = _MAX_ARTIFACT_BYTES if self._artifact_store else self._output_cap_bytes + 1
+        stdout_b, stderr_b = bytearray(), bytearray()
+        try:
+            while ws.is_open():
+                ws.update(timeout=1)
+                if ws.peek_stdout():
+                    stdout_b += ws.read_stdout()[: max(0, keep - len(stdout_b))]
+                if ws.peek_stderr():
+                    stderr_b += ws.read_stderr()[: max(0, keep - len(stderr_b))]
+            exit_code = ws.returncode
+        finally:
+            ws.close()
+        return {
+            "exit_code": 0 if exit_code is None else int(exit_code),
+            "stdout": bytes(stdout_b),
+            "stderr": bytes(stderr_b),
+            "timed_out": False,
+        }
+
+    def _read_oom(self) -> bool:
+        try:
+            pod = self._client.read_namespaced_pod(self.sandbox_id, self._namespace)
+            for status in pod.status.container_statuses or []:
+                for state in (status.state, status.last_state):
+                    terminated = getattr(state, "terminated", None)
+                    if terminated is not None and terminated.reason == "OOMKilled":
+                        return True
+        except Exception:
+            return False
+        return False
+
+    def _kill(self) -> None:
+        # Best-effort; the reaper backstops any pod that survives.
+        with contextlib.suppress(Exception):
+            self._client.delete_namespaced_pod(
+                self.sandbox_id, self._namespace, grace_period_seconds=0
+            )
+
+
+class KubernetesSandboxProvider:
+    """Builds and reaps sandbox pods for one container-backed kind."""
+
+    def __init__(
+        self,
+        *,
+        kind: SandboxKind,
+        namespace: str,
+        runtime_classes: Mapping[SandboxKind, str],
+        core_api: Any = None,
+        node_api: Any = None,
+        pod_exec: Callable[..., Any] | None = None,
+        artifact_store: ArtifactStore | None = None,
+        output_cap_bytes: int = 262144,
+        max_ttl_seconds: int = 21600,
+        pod_start_timeout_seconds: int = 120,
+        poll_seconds: float = 1.0,
+    ) -> None:
+        if kind is SandboxKind.WORKTREE:
+            raise ValueError("the worktree tier runs no pod")
+        self.kind = kind
+        self._namespace = namespace
+        self._runtime_classes = dict(runtime_classes)
+        self._core_api = core_api
+        self._node_api = node_api
+        self._pod_exec = pod_exec
+        self._artifact_store = artifact_store
+        self._output_cap_bytes = output_cap_bytes
+        self._max_ttl_seconds = max_ttl_seconds
+        self._pod_start_timeout_seconds = pod_start_timeout_seconds
+        self._poll_seconds = poll_seconds
+
+    def _apis(self) -> tuple[Any, Any, Callable[..., Any]]:
+        if self._core_api is None or self._node_api is None or self._pod_exec is None:
+            self._core_api, self._node_api, self._pod_exec = _load_kubernetes()
+        return self._core_api, self._node_api, self._pod_exec
+
+    def _runtime_class(self, kind: SandboxKind) -> str | None:
+        if kind in (SandboxKind.GVISOR, SandboxKind.MICROVM):
+            name = self._runtime_classes.get(kind)
+            if not name:
+                raise SandboxRuntimeUnavailable(
+                    f"no RuntimeClass is configured for the {kind} tier"
+                )
+            return name
+        return None
+
+    def preflight_check(self, kind: SandboxKind | None = None) -> None:
+        """Require a reachable API, the namespace and the kind's RuntimeClass; never downgrade."""
+        core, node, _ = self._apis()
+        try:
+            core.read_namespace(self._namespace)
+        except Exception as exc:
+            status = _status(exc)
+            if status is None:
+                raise SandboxStartupError(f"Kubernetes API unreachable: {exc}") from exc
+            if status == 404:
+                raise SandboxStartupError(
+                    f"sandbox namespace {self._namespace!r} does not exist "
+                    "(SCF_SANDBOX_K8S_NAMESPACE)"
+                ) from exc
+            raise SandboxStartupError(
+                f"cannot read sandbox namespace {self._namespace!r}: HTTP {status}"
+            ) from exc
+        runtime_class = self._runtime_class(kind or self.kind)
+        if runtime_class is None:
+            return
+        try:
+            node.read_runtime_class(runtime_class)
+        except Exception as exc:
+            status = _status(exc)
+            if status == 404:
+                raise SandboxRuntimeUnavailable(
+                    f"the {kind or self.kind} tier needs RuntimeClass {runtime_class!r}, "
+                    "which does not exist in the cluster"
+                ) from exc
+            raise SandboxRuntimeUnavailable(
+                f"cannot verify RuntimeClass {runtime_class!r}: "
+                f"{f'HTTP {status}' if status else exc}"
+            ) from exc
+
+    async def preflight(self) -> None:
+        await asyncio.to_thread(self.preflight_check)
+
+    async def create(self, spec: SandboxSpec) -> KubernetesSandboxSession:
+        if spec.image is None:
+            raise SandboxStartupError("pod sandbox requires an image")
+        if spec.kind is SandboxKind.WORKTREE:
+            raise SandboxStartupError("the worktree tier runs no pod")
+        runtime_class = self._runtime_class(spec.kind)
+        body = build_pod_body(spec, namespace=self._namespace, runtime_class=runtime_class)
+        name = body["metadata"]["name"]
+        core, _, pod_exec = self._apis()
+        if runtime_class is not None:
+            await asyncio.to_thread(self.preflight_check, spec.kind)
+
+        def _create_and_wait() -> None:
+            core.create_namespaced_pod(self._namespace, body)
+            try:
+                self._wait_running(core, name)
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    core.delete_namespaced_pod(name, self._namespace, grace_period_seconds=0)
+                raise
+
+        try:
+            await asyncio.to_thread(_create_and_wait)
+        except SandboxStartupError:
+            raise
+        except Exception as exc:
+            raise SandboxStartupError(f"failed to start sandbox pod: {exc}") from exc
+
+        session = KubernetesSandboxSession(
+            spec,
+            core_api=core,
+            pod_exec=pod_exec,
+            namespace=self._namespace,
+            pod_name=name,
+            runtime_class=runtime_class,
+            artifact_store=self._artifact_store,
+            output_cap_bytes=self._output_cap_bytes,
+        )
+        await session.setup()
+        return session
+
+    def _wait_running(self, core: Any, name: str) -> None:
+        """Wait for the pod to run; fail with the scheduler's or kubelet's reason."""
+        deadline = time.monotonic() + self._pod_start_timeout_seconds
+        while True:
+            pod = core.read_namespaced_pod(name, self._namespace)
+            phase = pod.status.phase
+            if phase == "Running":
+                return
+            reason, fatal = _pending_reason(pod)
+            if phase in _ENDED_PHASES or fatal or time.monotonic() >= deadline:
+                raise SandboxStartupError(
+                    f"sandbox pod {name} did not start: {reason or f'phase {phase}'}"
+                )
+            time.sleep(self._poll_seconds)
+
+    async def reap_orphans(self, *, terminal_run_ids: set[str] | None = None) -> int:
+        core, _, _ = self._apis()
+
+        def _reap() -> int:
+            pods = core.list_namespaced_pod(
+                self._namespace, label_selector=f"{SANDBOX_LABEL}=true"
+            ).items
+            removed = 0
+            for pod in select_orphan_pods(
+                pods,
+                now=datetime.now(UTC),
+                max_ttl_seconds=self._max_ttl_seconds,
+                terminal_run_ids=terminal_run_ids or set(),
+            ):
+                try:
+                    core.delete_namespaced_pod(
+                        pod.metadata.name, self._namespace, grace_period_seconds=0
+                    )
+                    removed += 1
+                except Exception:  # one pod's failure must not stop the sweep
+                    logger.warning(
+                        "could not reap sandbox pod %s", pod.metadata.name, exc_info=True
+                    )
+            return removed
+
+        return await asyncio.to_thread(_reap)
+
+
+def _pending_reason(pod: Any) -> tuple[str, bool]:
+    """Why a pod is not running yet, and whether waiting longer cannot help."""
+    for status in pod.status.container_statuses or []:
+        waiting = getattr(status.state, "waiting", None)
+        if waiting is not None and waiting.reason:
+            text = f"{waiting.reason}: {waiting.message or ''}".rstrip(": ")
+            return text, waiting.reason in _FATAL_WAIT_REASONS
+    for condition in pod.status.conditions or []:
+        if condition.type == "PodScheduled" and condition.status == "False":
+            return f"{condition.reason}: {condition.message or ''}".rstrip(": "), False
+    return "", False
+
+
+def select_orphan_pods(
+    pods: list[Any],
+    *,
+    now: datetime,
+    max_ttl_seconds: int,
+    terminal_run_ids: set[str],
+) -> list[Any]:
+    """Pure selection: which labelled sandbox pods to delete.
+
+    Only pods labelled ``forge.sandbox=true`` are candidates. One is an orphan when it
+    has ended, its run is terminal, it names no run (its run is unknown), or it is
+    older than the TTL. A pod of a live run inside the TTL is left alone.
+    """
+    orphans: list[Any] = []
+    for pod in pods:
+        labels = pod.metadata.labels or {}
+        if labels.get(SANDBOX_LABEL) != "true":
+            continue
+        run_id = labels.get("forge.agent_run_id")
+        created = pod.metadata.creation_timestamp
+        expired = created is not None and (now - created).total_seconds() > max_ttl_seconds
+        if pod.status.phase in _ENDED_PHASES or not run_id or run_id in terminal_run_ids or expired:
+            orphans.append(pod)
+    return orphans
+
+
+__all__ = [
+    "KubernetesSandboxProvider",
+    "KubernetesSandboxSession",
+    "build_pod_body",
+    "select_orphan_pods",
+]

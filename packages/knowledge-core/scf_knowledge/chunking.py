@@ -83,7 +83,7 @@ _MAX_STATUS_CHARS = 120
 
 #: Bumped whenever chunk output changes, so syncs that skip unchanged
 #: resources (the MCP ledger) re-chunk each of them once.
-CHUNKER_VERSION = 3
+CHUNKER_VERSION = 4
 
 # File extensions treated as source code for path classification.
 _CODE_EXTENSIONS: frozenset[str] = frozenset(
@@ -114,8 +114,25 @@ _CODE_EXTENSIONS: frozenset[str] = frozenset(
     }
 )
 
-#: Code with no tree-sitter grammar installed, chunked by blank-line blocks (#571).
-_BLOCK_LANGUAGES: dict[str, str] = {".cs": "csharp"}
+#: Code with no tree-sitter grammar installed, chunked by blank-line blocks (#571, #586).
+_BLOCK_LANGUAGES: dict[str, str] = {
+    ".rs": "rust",
+    ".java": "java",
+    ".c": "c",
+    ".h": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".cs": "csharp",
+    ".rb": "ruby",
+    ".php": "php",
+    ".scala": "scala",
+    ".kt": "kotlin",
+    ".swift": "swift",
+    ".sh": "shell",
+    ".bash": "shell",
+    ".sql": "sql",
+}
 #: A C# type declaration: at a line start or after ``{ } ; ]``, then modifiers.
 _CSHARP_TYPE_RE = re.compile(
     r"(?:^|[{};\]])[ \t]*(?:(?:public|private|protected|internal|static|sealed|abstract"
@@ -250,18 +267,16 @@ def _cap_code(chunks: list[Chunk], max_chars: int) -> list[Chunk]:
             capped.append(chunk)
             continue
         start = chunk.start_line or 1
-        for text, first, last in _split_long_block(chunk.content.splitlines(), start, max_chars):
-            for i in range(0, len(text), max_chars):
-                part = text[i : i + max_chars]
-                update = {"content": part, "start_line": first, "end_line": last}
-                capped.append(chunk.model_copy(update={**update, "content_hash": _hash(part)}))
+        for part, first, last in _split_long_block(chunk.content.splitlines(), start, max_chars):
+            update = {"content": part, "start_line": first, "end_line": last}
+            capped.append(chunk.model_copy(update={**update, "content_hash": _hash(part)}))
     return capped
 
 
 def _chunk_blocks(path: str, src: str, language: str, max_chars: int) -> list[Chunk]:
     """Code without a grammar: blank-line blocks packed up to ``max_chars``.
 
-    A chunk's symbol is the first C# type it declares, so a class still earns
+    A C# chunk's symbol is the first type it declares, so a class still earns
     the definition boost; methods and properties need a grammar (#571).
     """
     lines = src.splitlines()
@@ -269,7 +284,7 @@ def _chunk_blocks(path: str, src: str, language: str, max_chars: int) -> list[Ch
     chunks = []
     for text, start, end in _pack(lines, _split_markdown_blocks(lines), budget, budget):
         if text.strip():
-            match = _CSHARP_TYPE_RE.search(text)
+            match = _CSHARP_TYPE_RE.search(text) if language == "csharp" else None
             symbol = match.group(1) if match else None
             chunks.append(_code_chunk(path, text, start + 1, end + 1, symbol, language))
     return chunks
@@ -285,9 +300,10 @@ def chunk_code(path: str, src: str, *, language: str = "python") -> list[Chunk]:
 
     The tree-sitter backend (:mod:`scf_knowledge.treesitter_chunking`) is tried
     first for any supported ``language`` (Python, JavaScript/JSX, TypeScript/TSX,
-    Go). When tree-sitter or the grammar is unavailable, or the parse errors,
-    Python falls back to the stdlib ``ast`` chunker and other languages to a
-    single whole-file chunk.
+    Go). A parse error falls back only around the error (#587). When
+    tree-sitter or the grammar is unavailable, or nothing parsed, Python falls
+    back to the stdlib ``ast`` chunker and other languages to a single
+    whole-file chunk.
 
     Top-level statements that are not functions/classes (module docstring,
     imports, constants, ``__main__`` guard) are grouped into contiguous
@@ -405,24 +421,28 @@ def _split_markdown_blocks(lines: list[str]) -> list[tuple[int, int]]:
 def _split_long_block(
     block_lines: list[str], base_line: int, max_chars: int
 ) -> list[tuple[str, int, int]]:
-    """Split an over-long block on line boundaries into ``(content, start, end)``."""
+    """Split an over-long block on line boundaries into ``(content, start, end)``.
+
+    A single line longer than ``max_chars`` (minified code, one-line JSON) is cut
+    by characters, every piece keeping that line's number (#570, #586).
+    """
     pieces: list[tuple[str, int, int]] = []
     buffer: list[str] = []
-    buf_start = base_line
     length = 0
-    for offset, line in enumerate(block_lines):
-        addition = len(line) + (1 if buffer else 0)
-        if buffer and length + addition > max_chars:
-            end = base_line + offset - 1
-            pieces.append(("\n".join(buffer), buf_start, end))
+    for line_no, line in enumerate(block_lines, base_line):
+        if buffer and length + 1 + len(line) > max_chars:
+            pieces.append(("\n".join(buffer), line_no - len(buffer), line_no - 1))
             buffer = []
-            buf_start = base_line + offset
-            length = 0
-            addition = len(line)
+        if len(line) > max_chars:
+            pieces.extend(
+                (line[i : i + max_chars], line_no, line_no) for i in range(0, len(line), max_chars)
+            )
+            continue
+        length = len(line) + (length + 1 if buffer else 0)
         buffer.append(line)
-        length += addition
     if buffer:
-        pieces.append(("\n".join(buffer), buf_start, base_line + len(block_lines) - 1))
+        end = base_line + len(block_lines) - 1
+        pieces.append(("\n".join(buffer), end - len(buffer) + 1, end))
     return pieces
 
 
@@ -611,7 +631,8 @@ def _pack(
     """Group whole units into pieces of at most ``budget`` chars (``(text, start, end)``).
 
     A unit (a list, fence or paragraph) over the budget stays one piece up to
-    ``limit`` chars; only a unit longer than that is cut, on line boundaries.
+    ``limit`` chars; only a unit longer than that is cut, on line boundaries,
+    and a line over the budget by characters (#586).
     With ``heading_first``, ``units[0]`` is a heading that joins the unit
     after it rather than standing alone.
     """
@@ -637,8 +658,8 @@ def _pack(
             pieces.append((text(start, end), start, end))
         else:
             cut = _split_long_block(lines[unit_start : end + 1], unit_start, budget)
-            first_end = cut[0][2]
-            cut[0] = (text(start, first_end), start, first_end)
+            first, _, first_end = cut[0]  # a carried heading leads the first piece
+            cut[0] = ("\n".join([*lines[start:unit_start], first]), start, first_end)
             pieces.extend(cut)
     if current is not None:
         pieces.append((text(*current), *current))
@@ -775,15 +796,15 @@ def chunk_file(path: str, src: str, *, max_chars: int = DEFAULT_MAX_CHARS) -> li
     Python files always go through :func:`chunk_code` (tree-sitter primary, stdlib
     ``ast`` fallback). Other code files with a tree-sitter grammar available
     (JavaScript/JSX, TypeScript/TSX, Go) also go through :func:`chunk_code`.
-    C# (no grammar installed) is split into blank-line blocks labelled
-    ``csharp``. Code chunks over ``max_chars`` are cut into parts that keep
-    their symbol. Everything else — markdown, docs, policy/spec YAML, and code
-    files with no available grammar — goes through the paragraph/text chunker.
+    Code with no grammar available (C#, SQL, shell, …) is split into
+    blank-line blocks labelled with its language. Code chunks over
+    ``max_chars`` are cut into parts that keep their symbol. Everything else —
+    markdown, docs, policy/spec YAML, JSON — goes through the section chunker.
     """
     language = language_for_path(path)
     if language == "python" or (language is not None and treesitter_available(language)):
         return _cap_code(chunk_code(path, src, language=language), max_chars)
-    block_language = _BLOCK_LANGUAGES.get(os.path.splitext(path)[1].lower())
+    block_language = language or _BLOCK_LANGUAGES.get(os.path.splitext(path)[1].lower())
     if block_language is not None:
         return _cap_code(_chunk_blocks(path, src, block_language, max_chars), max_chars)
     return chunk_markdown(path, src, max_chars=max_chars)

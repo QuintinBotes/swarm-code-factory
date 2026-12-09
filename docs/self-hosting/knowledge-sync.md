@@ -2,19 +2,26 @@
 
 The knowledge index can be filled from a repository checkout that already sits
 on the server. This page covers the one setting that turns it on, the
-directory layout both the `api` and `worker` containers must share, and the
-three calls that create a source, start a sync and follow its progress.
+directory layout both the `api` and `worker` containers must share, the three
+calls that create a source, start a sync and follow its progress, and what a
+sync reads.
 
 Inline content (`files` in the request body) and GitHub tracker sources need
 none of this: only a sync that reads a server path (`root`) does.
 
-## The setting
+## The settings
 
 | Variable | Default | Read by | Meaning |
 | --- | --- | --- | --- |
 | `SCF_KNOWLEDGE_SYNC_ROOT` | unset | `api` | Base directory of the checkouts a sync may read. Unset, any request with a `root` is refused with `403` (`reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)`). |
+| `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` | `3600` | `worker` | How long a sync run may go without progress before the sweep fails it (see [Stuck runs](#stuck-runs)). |
 
 The same directory also bounds the `repo_root` the `/policy` routes accept.
+
+A sync task has its own time limit, `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` (read by
+`worker`, default `3600` seconds), in place of the worker-wide 300 second one; the
+hard limit is 300 seconds later. A sync cut off by it ends `failed` with
+`time limit exceeded after N files`.
 
 ## Directory layout
 
@@ -39,14 +46,26 @@ symlinks to somewhere else.
 The API resolves the path, records a pending run and hands the **absolute**
 path to the worker, which reads the files. Nothing is copied between them, so
 the directory must be mounted at the same path in the `api` and `worker`
-containers. The API cannot tell when the worker lacks the mount: it accepts
-the request, and the worker finds no files. A full sync then ends
-`succeeded` with `resources_seen: 0`, and with `prune` (the default) it
-removes the chunks the source already had. Check the mount before the first
-sync:
+containers. The API checks the path only in its own container. When the
+worker lacks the mount, the API accepts the request and the run fails with
+`the sync root is missing or not a directory`.
+
+When the worker sees the directory but it is empty, the sync reads no files.
+For a source that already has chunks, the run fails with `the sync read no
+files, so the source's indexed chunks were kept` and deletes nothing. For a
+source with no chunks yet, the run ends `succeeded` with `resources_seen: 0`.
+
+Check the mount before the first sync. On the production stack:
 
 ```bash
 docker compose -f deploy/docker-compose.yml exec worker \
+  ls /srv/forge/knowledge/00000000-0000-0000-0000-000000000001
+```
+
+On the dev stack:
+
+```bash
+docker compose -p forge-dev -f deploy/docker-compose.dev.yml exec worker \
   ls /srv/forge/knowledge/00000000-0000-0000-0000-000000000001
 ```
 
@@ -81,10 +100,15 @@ store does; replace `knowledge-sync` with your own claim name.
 
 ## The calls
 
-Paths below are relative to the API; `$SCF_API` is its base URL (for example
-`http://localhost:8080/api` behind the bundled proxy) and `$KEY` an API key
-whose role may write. The example uses workspace
-`00000000-0000-0000-0000-000000000001` and a checkout of `example-app` at
+Paths below are relative to the API. `$SCF_API` is its base URL and `$KEY` an
+API key whose role may write. The base URL depends on the stack:
+
+- Production stack: `https://<DOMAIN>/api`, through the bundled proxy.
+- Dev stack with the proxy (`caddy`) up: `http://localhost:8080/api`.
+- Dev stack with only `api` and `worker` up: `http://localhost:8000`.
+
+The example uses workspace `00000000-0000-0000-0000-000000000001` and a
+checkout of `example-app` at
 `/srv/forge/knowledge/00000000-0000-0000-0000-000000000001/example-app`.
 
 ### 1. `POST /knowledge/sources`: create the source
@@ -129,8 +153,17 @@ A sync with a `root` returns `202` and runs in the worker:
 {"status": "enqueued", "source_id": "00000000-0000-0000-0000-0000000000b1", "sync_run_id": "00000000-0000-0000-0000-0000000000c1"}
 ```
 
-A full sync with neither `files` nor `root`, or an incremental one without
-`root` and `base_ref`, is refused with `422`.
+A request is refused with `422` when:
+
+- the `root` is missing or not a directory (`root is missing or not a
+  directory`), as the API container sees it;
+- a full sync has neither `files` nor `root`;
+- an incremental sync has no `root` or no `base_ref`.
+
+A source has one open sync run at a time. While a run is `pending` or
+`running`, every other sync of that source is refused with `409`
+(`sync run <id> of this source is pending`, or `running`), inline `files`
+included. Wait for the run to end, then sync again.
 
 ### 3. `GET /knowledge/sources/{id}/sync`: follow it
 
@@ -142,7 +175,9 @@ curl -fsS "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1/sync"
 It returns the source's latest enqueued run (`null` before the first one).
 `status` moves from `pending` to `running` to `succeeded` or `failed`. While
 it runs, `resources_seen` (files read and written) and the chunk counts grow
-batch by batch; `resources_skipped` is set when it ends.
+batch by batch; `resources_skipped` is set when it ends, with `files_skipped`
+counting those files per reason and `files_skipped_sample` listing up to 20 of
+them as `"<path> (<reason>)"`.
 
 ```json
 {
@@ -151,6 +186,8 @@ batch by batch; `resources_skipped` is set when it ends.
   "status": "running",
   "resources_seen": 1200,
   "resources_skipped": 0,
+  "files_skipped": {},
+  "files_skipped_sample": [],
   "chunks_indexed": 5400,
   "chunks_skipped": 0,
   "chunks_deleted": 0,
@@ -161,7 +198,65 @@ batch by batch; `resources_skipped` is set when it ends.
 }
 ```
 
-A failed run carries the reason in `error`. An error that may name a server
-path is reported by its type only (for example `CalledProcessError` when git
-fails). A run that ends `succeeded` with `resources_seen: 0` read nothing:
-check the worker's mount (see above).
+`resources_skipped` counts files left out because they are too large, are not
+text, or sit under an excluded directory (see
+[What a sync reads](#what-a-sync-reads)). It is one total: the run does not
+record which reason applied to which file.
+
+A failed run carries the reason in `error`. A git failure reads `git failed:`
+followed by git's first error line, with server paths replaced by `<path>`.
+Other errors that may name a server path are reported by their type only. A
+run that ends `succeeded` with `resources_seen: 0` read nothing: check the
+worker's mount (see above).
+
+## Time limit
+
+A sync runs under the worker's task time limits, `SCF_TASK_SOFT_TIME_LIMIT`
+(300 s) and `SCF_TASK_TIME_LIMIT` (360 s), the same for every worker task
+(see [reliability.md](reliability.md)). A sync still going at the soft limit is
+stopped. Its run fails, or stays `running` until the sweep below ends it.
+
+## Stuck runs
+
+A worker that crashes or is killed mid-sync leaves its run `pending` or
+`running`. Until that run ends, every new sync of the source is refused with
+`409`.
+
+A sweep on the beat schedule ends such runs. Every 5 minutes it fails each
+`pending` or `running` run whose progress has not moved for
+`SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600). Its error reads
+`abandoned: no progress reported before the staleness timeout`. A sync of the
+source is accepted again after that. A run that is still working but writes no
+batch for that long is failed too, so raise the setting for very large trees.
+
+## What a sync reads
+
+A sync leaves out these directories at any depth:
+
+```text
+.git .hg .svn node_modules __pycache__ .venv venv .mypy_cache .pytest_cache
+.ruff_cache .tox .idea .vscode dist build .next .turbo target bin obj generated
+```
+
+It also leaves out binary, media and archive files, lock files, `*.min.js`,
+`*.g.cs`, `*.designer.cs`, files over 1 MB, and files that are not UTF-8 or
+UTF-16 text. In a git checkout it reads only the files git lists, so
+everything git's ignore rules leave out stays out.
+
+A repository can narrow the sync with a `knowledge_rules` block in
+`.forge/policy.yaml` at the sync root. A policy file that does not parse fails
+the run with `policy file is not valid`.
+
+```yaml
+knowledge_rules:
+  index_paths: [src/**, docs/**]
+  exclude_paths: [docs/archive/**]
+```
+
+- `index_paths`: when given, only files that match one of these globs are read.
+- `exclude_paths`: files that match one of these globs are left out.
+
+An `index_paths` glob that names an excluded directory as a path segment, such
+as `generated/**`, brings that directory back. `.git`, `.hg` and `.svn` never
+come back. A directory left out this way counts in `resources_skipped`: in a
+git checkout as the files git lists under it, elsewhere as one entry.

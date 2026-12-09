@@ -18,6 +18,7 @@ without Celery or a live database:
 
 from __future__ import annotations
 
+import logging
 import re
 import subprocess  # nosec B404  # only to read a failed git call's stderr; nothing is run here
 import uuid
@@ -25,6 +26,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
+from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import ValidationError
 from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -48,7 +50,7 @@ from scf_knowledge.sync import (
 from scf_worker.beat import SYNC_RUN_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
-from scf_worker.reliability import ScfTask
+from scf_worker.reliability import ScfTask, _env_int
 
 if TYPE_CHECKING:
     from scf_api.services.pm_service import PMConnectionService
@@ -56,6 +58,7 @@ if TYPE_CHECKING:
 __all__ = [
     "ABANDONED",
     "SYNC_RUN_STALE_ENV",
+    "SYNC_TIME_LIMIT_ENV",
     "TRACKER_NOT_CONNECTED",
     "TrackerNotConnectedError",
     "github_tracker_client",
@@ -73,11 +76,16 @@ TRACKER_NOT_CONNECTED = "tracker_not_connected"
 ABANDONED = "abandoned: no progress reported before the staleness timeout"
 #: Seconds a pending or running sync run may go without progress (#560).
 SYNC_RUN_STALE_ENV = "SCF_KNOWLEDGE_SYNC_STALE_SECONDS"
+#: Seconds a sync task runs before its soft time limit; the hard limit is 300 s later (#585).
+SYNC_TIME_LIMIT_ENV = "SCF_KNOWLEDGE_SYNC_TIME_LIMIT"
+SYNC_TIME_LIMIT = _env_int(SYNC_TIME_LIMIT_ENV, 3600)
 #: An absolute path in git's stderr; a ref such as ``origin/main`` is left alone.
 _ABSOLUTE_PATH = re.compile(r"(?<![\w.~-])/[^\s'\"]+")
 
 #: Builds the paginated GitHub reader for one tracker source.
 TrackerClientFactory = Callable[[KnowledgeSource], PageClient]
+
+logger = logging.getLogger(__name__)
 
 
 class TrackerNotConnectedError(LookupError):
@@ -201,8 +209,13 @@ def _update_run(store: KnowledgeService, run_id: str | None, **fields: Any) -> N
             session.commit()
 
 
-def _start_run(store: KnowledgeService, run_id: str | None) -> uuid.UUID | None:
-    """Mark the run running, or fail it while another run of its source runs; that run's id."""
+def _start_run(store: KnowledgeService, run_id: str | None) -> dict[str, Any] | None:
+    """Mark a pending run running; the task's refusal when it may not run.
+
+    It is refused when the run is no longer pending (a redelivered task must not
+    reopen a run the sweep or another worker ended, #585) and, failing the run,
+    while another run of its source runs.
+    """
     if run_id is None:
         return None
     now = datetime.now(UTC)
@@ -216,6 +229,9 @@ def _start_run(store: KnowledgeService, run_id: str | None) -> uuid.UUID | None:
             .where(KnowledgeSource.id == run.knowledge_source_id)
             .with_for_update()
         )
+        session.refresh(run)  # its status as of the lock, not of the first read
+        if run.status != RunStatus.PENDING:
+            return {"refused": True, "sync_run_status": run.status.value}
         other = session.scalars(
             select(KnowledgeSyncRun.id).where(
                 KnowledgeSyncRun.knowledge_source_id == run.knowledge_source_id,
@@ -229,7 +245,42 @@ def _start_run(store: KnowledgeService, run_id: str | None) -> uuid.UUID | None:
             run.status, run.finished_at = RunStatus.FAILED, now
             run.error = f"sync run {other} of this source is already running"
         session.commit()
-    return other
+    return None if other is None else {"refused": True, "running_sync_run_id": str(other)}
+
+
+def _timed_out(exc: BaseException | None) -> bool:
+    """The soft time limit fired, also when an error raised while unwinding masks it."""
+    while exc is not None:
+        if isinstance(exc, SoftTimeLimitExceeded):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _fail_run(store: KnowledgeService, run_id: str | None, exc: Exception) -> None:
+    """Mark the run failed with ``exc``'s cause, on a fresh connection if needed (#585)."""
+    if run_id is None:
+        return
+    for attempt in range(2):
+        try:
+            with store.session_factory() as session:
+                run = session.get(KnowledgeSyncRun, uuid.UUID(run_id))
+                if run is not None:
+                    run.status, run.finished_at = RunStatus.FAILED, datetime.now(UTC)
+                    run.error = (
+                        f"time limit exceeded after {run.resources_seen} files"
+                        if _timed_out(exc)
+                        else _failure(exc)
+                    )
+                    session.commit()
+            return
+        except Exception:
+            if attempt:
+                logger.exception("could not record the failure of sync run %s", run_id)
+                return
+            # A query the time limit interrupted can leave its pooled connection mid-command;
+            # drop the pool so the retry opens a fresh connection.
+            cast("sessionmaker[Session]", store.session_factory).kw["bind"].dispose()
 
 
 def _failure(exc: Exception) -> str:
@@ -258,7 +309,14 @@ def _counts(result: IndexResult) -> dict[str, int]:
 tracker_client_factory: TrackerClientFactory = _github_tracker_client
 
 
-@celery_app.task(bind=True, base=ScfTask, name="forge.knowledge.sync_source")
+@celery_app.task(
+    bind=True,
+    base=ScfTask,
+    name="forge.knowledge.sync_source",
+    soft_time_limit=SYNC_TIME_LIMIT,
+    time_limit=SYNC_TIME_LIMIT + 300,
+    throws=(ValueError,),  # a bad ref or a refused policy: logged without a traceback
+)
 def sync_source_task(
     self: ScfTask,
     source_id: str,
@@ -281,32 +339,32 @@ def sync_source_task(
     (``POST /knowledge/sync`` enqueues it). The optional ``idempotency_key``
     collapses a re-delivered enqueue to a single run. ``sync_run_id`` is the
     run ``POST /knowledge/sync`` recorded: it is marked running, its counts move
-    after every written batch, and it ends succeeded or failed.
+    after every written batch, and it ends succeeded or failed (also on the time
+    limit, :data:`SYNC_TIME_LIMIT_ENV`). A run that is no longer pending is refused.
     """
     if self.is_duplicate(idempotency_key):
         return {"deduplicated": True, "idempotency_key": idempotency_key}
     service = build_knowledge_service()
-    if (running := _start_run(service, sync_run_id)) is not None:
-        return {"refused": True, "running_sync_run_id": str(running)}
+    if (refusal := _start_run(service, sync_run_id)) is not None:
+        return refusal
     try:
         result = _sync(
             service, source_id, files, root, SyncMode(mode), base_ref, head_ref, prune, sync_run_id
         )
-    except Exception as exc:
-        now = datetime.now(UTC)
         _update_run(
-            service, sync_run_id, status=RunStatus.FAILED, error=_failure(exc), finished_at=now
+            service,
+            sync_run_id,
+            status=RunStatus.FAILED if result.errors else RunStatus.SUCCEEDED,
+            error="; ".join(result.errors[:5]) or None,
+            resources_skipped=sum(result.files_skipped.values()),
+            files_skipped=result.files_skipped,
+            files_skipped_sample=result.files_skipped_sample,
+            finished_at=datetime.now(UTC),
+            **_counts(result),
         )
+    except Exception as exc:  # the soft time limit too: no exception leaves the run running
+        _fail_run(service, sync_run_id, exc)
         raise
-    _update_run(
-        service,
-        sync_run_id,
-        status=RunStatus.FAILED if result.errors else RunStatus.SUCCEEDED,
-        error="; ".join(result.errors[:5]) or None,
-        resources_skipped=sum(result.files_skipped.values()),
-        finished_at=datetime.now(UTC),
-        **_counts(result),
-    )
     return result.model_dump()
 
 

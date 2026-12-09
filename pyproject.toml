@@ -46,8 +46,8 @@ dev = [
     # Validates the Helm chart values files against deploy/helm/swarm-code-factory/values.schema.json (F24).
     "jsonschema>=4.0",
     "pyyaml>=6.0",
-    # The `sarif` extra backs the CI step `bandit -f sarif` (no longer bundled).
-    "bandit[sarif]>=1.9.4",
+    # bandit lives in `sast` so the worker image can ship it without the rest of dev (#311).
+    { include-group = "sast" },
     "pip-audit>=2.10.1",
     "cyclonedx-bom>=7.3.0",
     # semgrep is not here: it pins mcp and opentelemetry exactly, which held
@@ -57,6 +57,11 @@ dev = [
     # SemVer bump + CHANGELOG generation. `uv run cz …` works with no global
     # install. Drives `make bump` / `make changelog` / the CI commit-lint step.
     "commitizen>=3.29",
+]
+# The SAST analyser the worker's SAST gate runs (#187); the worker image syncs it.
+sast = [
+    # The `sarif` extra backs the CI step `bandit -f sarif` (no longer bundled).
+    "bandit[sarif]>=1.9.4",
 ]
 
 # The workspace root is a virtual project: its dependencies (every member) are

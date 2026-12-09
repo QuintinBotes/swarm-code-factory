@@ -16,6 +16,9 @@ F34 additions: kernel-boundary isolation behind the same seam — gVisor
 (:class:`SandboxRuntimeUnavailable`, never a silent downgrade), and the
 VM-artifact sweep.
 
+#233 adds a backend setting: with ``SCF_SANDBOX_BACKEND=kubernetes`` the
+container-backed kinds run as pods (:class:`KubernetesSandboxProvider`).
+
 ``subprocess`` is re-exported so the legacy worktree test can monkeypatch
 ``scf_agent.sandbox.subprocess.run``.
 """
@@ -49,6 +52,7 @@ from scf_agent.sandbox.container import (
 from scf_agent.sandbox.factory import KERNEL_BOUNDARY_KINDS, build_sandbox_provider
 from scf_agent.sandbox.gvisor import GvisorSandboxProvider
 from scf_agent.sandbox.images import resolve_image
+from scf_agent.sandbox.kubernetes import KubernetesSandboxProvider, KubernetesSandboxSession
 from scf_agent.sandbox.local import LocalSandboxProvider, LocalSandboxSession
 from scf_agent.sandbox.microvm import (
     MicroVMSandboxProvider,
@@ -78,6 +82,8 @@ __all__ = [
     "ContainerSandboxProvider",
     "ContainerSandboxSession",
     "GvisorSandboxProvider",
+    "KubernetesSandboxProvider",
+    "KubernetesSandboxSession",
     "LocalSandboxProvider",
     "LocalSandboxSession",
     "MicroVMSandboxProvider",
