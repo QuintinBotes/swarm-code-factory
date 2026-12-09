@@ -1,116 +1,163 @@
 # Swarm Code Factory self-hosting quickstart
 
-Stand up a complete SCF instance on a single machine with Docker Compose. This
-is the fastest path from a clone to a running board, knowledge pipeline, and
-API. For the production hardening details see
-[docker-compose.md](docker-compose.md); for the edge proxy (Caddy by default,
-nginx alternative) see [reverse-proxy.md](reverse-proxy.md); for day-2
-operations see [backup.md](backup.md), [restore.md](restore.md),
-[upgrade.md](upgrade.md), [security.md](security.md), and
-[troubleshooting.md](troubleshooting.md).
+One page from a clone to a signed-in board on one machine with Docker Compose.
+It runs the full production stack, [`deploy/docker-compose.yml`](../../deploy/docker-compose.yml),
+behind the Caddy edge at `https://localhost`. Agent commands run in the
+container sandbox tier, the default (`FORGE_SANDBOX_KIND=container`). You sign
+in with a single-use link that a command on the server prints. No step mints an
+API key or pastes one into the browser.
 
-## Prerequisites
+The aim is ten minutes on a clean machine. See [Last measured run](#last-measured-run)
+for what has been measured so far.
 
-- Docker Engine 24+ and the Docker Compose v2 plugin (`docker compose version`).
-- 4 CPU cores and 8 GB RAM available to Docker (the default resource limits in
-  the production compose file assume roughly this).
-- For local development from source instead of images: Python 3.14 with
-  [uv](https://docs.astral.sh/uv/), Node 22 with `pnpm`, and `make`.
+This page is checked by `deploy/tests/test_quickstart_reference.py`: every
+compose file, service, script and variable it names must exist in the
+repository.
 
-## 1. Clone and configure
+## Before you start
+
+- Docker Engine 26.1 or newer with the Docker Compose v2 plugin. The container
+  sandbox mounts volume subpaths, which needs 26.1.
+- `git`, `openssl` and `python3` on the host.
+- 4 CPU cores and 8 GB of memory available to Docker, and about 10 GB of free
+  disk. The images built here take about 8 GB.
+- Ports 80 and 443 free on the host. Caddy publishes them.
+- A network connection. The first start downloads base images and dependencies
+  and builds four images from source, because no release images are published
+  yet.
+
+## Steps
+
+1. **Clone the repository.**
+
+   ```bash
+   git clone https://github.com/QuintinBotes/swarm-code-factory.git
+   cd swarm-code-factory
+   ```
+
+   Run every later command from this directory.
+
+2. **Check the host.**
+
+   ```bash
+   deploy/scripts/preflight.sh
+   ```
+
+   It fails when the Docker Engine is older than 26.1.
+
+3. **Write the secrets file.**
+
+   ```bash
+   umask 077
+   [ -e deploy/.env ] || printf 'FORGE_SECRET_KEY=%s\nPOSTGRES_PASSWORD=%s\nMINIO_ROOT_PASSWORD=%s\nDOMAIN=localhost\nFORGE_PUBLIC_URL=https://localhost/api\n' \
+     "$(openssl rand -hex 32)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > deploy/.env
+   ```
+
+   Compose reads `deploy/.env` because the compose file is in `deploy/`; a
+   `.env` in the repository root is not read by these commands. The command
+   writes the file only when it does not exist, so running it again never
+   replaces the secrets of a stack in use. Git ignores the file. Keep it:
+   `FORGE_SECRET_KEY` encrypts stored credentials, and `POSTGRES_PASSWORD` is
+   fixed when the database volume is first created.
+
+   `FORGE_PUBLIC_URL` is the address at which the browser reaches the API
+   through Caddy, with the `/api` prefix. For a real host name, set `DOMAIN` to
+   it and `FORGE_PUBLIC_URL` to `https://<DOMAIN>/api` before the first start.
+   [`.env.example`](../../.env.example) documents the other variables.
+
+4. **Build and start the stack.**
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml up -d --build
+   ```
+
+   This builds the `api`, `worker`, `mcp-gateway` and `web` images, then starts
+   them with Postgres (pgvector), Redis, MinIO, the Temporal server and its
+   worker, the Docker socket proxy and the sandbox egress proxy for the
+   container sandbox, the Caddy edge and the autoheal sidecar. Most of the time
+   goes to the first build.
+
+5. **Apply the database migrations.**
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml exec api alembic -c packages/db/alembic.ini upgrade head
+   ```
+
+6. **Verify the stack.**
+
+   ```bash
+   python3 deploy/scripts/verify_stack.py --wait 600
+   ```
+
+   It checks that every service Compose started is healthy, then that the web
+   app, the API and the MCP gateway answer through the edge at
+   `https://localhost`. It keeps checking for up to 600 seconds, prints `OK`
+   and exits 0 when everything passes, and otherwise exits 1 and names the
+   first failing service. For another address, pass `--url https://<DOMAIN>`.
+
+7. **Create the workspace.**
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml exec api python -m scf_api.scripts.seed
+   ```
+
+   This creates the workspace `demo`, its administrator `admin@forge.local` and
+   a demo project. Its last line says no API key was minted and suggests
+   minting one. You do not need one: the next step signs you in.
+
+8. **Sign in.**
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml exec api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+   ```
+
+   The command prints a link and the time it expires (15 minutes). Open the
+   link in your browser. With `DOMAIN=localhost`, Caddy serves a certificate
+   from its own local authority, which the browser does not know, so it shows
+   a warning first: accept it for `localhost`. The link sets a session cookie
+   and takes you to the app. Open the board at <https://localhost/board>. The
+   top bar shows `admin` and a **Sign out** control.
+
+   The link works once. To sign in again, run the command again. See
+   [the sign-in link](security.md#first-administrator-a-sign-in-link-from-the-cli)
+   for how it works, and [signing in](security.md#signing-in-to-the-web-app) for
+   sign-in through your identity provider once one is configured.
+
+## Stop and start
 
 ```bash
-git clone https://github.com/QuintinBotes/swarm-code-factory.git
-cd swarm-code-factory
-cp .env.example .env
+docker compose -f deploy/docker-compose.yml down
+docker compose -f deploy/docker-compose.yml up -d
 ```
 
-Edit `.env` and set, at minimum:
-
-- `FORGE_SECRET_KEY` and `AUTH_SECRET` — long random strings (e.g.
-  `openssl rand -hex 32`). (`SECRET_KEY` is a deprecated alias that is
-  detected and warned about — see `apps/api/scf_api/cli_secrets.py`.)
-- `POSTGRES_PASSWORD` and `MINIO_ROOT_PASSWORD` — strong unique secrets.
-- `DOMAIN` — the hostname Caddy will serve (use `localhost` for a local trial).
-- `FORGE_PUBLIC_URL` — `https://<DOMAIN>/api`, the address at which the browser
-  reaches the API through Caddy (see
-  [docker-compose.md](docker-compose.md#configuration)).
-- `FORGE_MODEL_PROVIDER` (`anthropic`|`openai`) plus a BYOK key
-  (`FORGE_MODEL_API_KEY`, or `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) — SCF is
-  provider agnostic; leave `FORGE_MODEL_PROVIDER` unset to run the platform on the
-  offline scripted model (no live model calls).
-
-The full set of variables is documented inline in
-[../../.env.example](../../.env.example).
-
-## 2. Bring the stack up
-
-```bash
-docker compose -f deploy/docker-compose.yml up -d --remove-orphans
-```
-
-This starts Postgres (pgvector), Redis, MinIO, the API, the worker, the MCP
-gateway, the web UI, the Caddy edge proxy, and the autoheal sidecar. Watch
-services become healthy:
-
-```bash
-docker compose -f deploy/docker-compose.yml ps
-```
-
-## 3. Run database migrations
-
-Apply the schema once the database is healthy:
-
-```bash
-docker compose -f deploy/docker-compose.yml exec api \
-  alembic -c packages/db/alembic.ini upgrade head
-```
-
-## 4. Verify
-
-```bash
-curl -fsS http://localhost:8000/health
-```
-
-A `200` response means the API is up. Open SCF at `https://$DOMAIN` — the
-Caddy edge, which serves the UI and `/api/*` from one origin. The web
-container's own port is an implementation detail; a browser sent there has no
-`/api` to talk to.
-
-Every route is authenticated and there is no password login yet, so you need an
-API key to get past the Connect screen. Mint one against the running stack:
-
-```bash
-docker compose -f deploy/docker-compose.yml exec -e FORGE_SEED_ADMIN_KEY=1 api \
-  python -m scf_api.scripts.seed
-```
-
-The token is printed once. It is a full workspace admin credential and it lands
-in your shell history and the container log — treat it accordingly, and revoke
-it (`DELETE /auth/api-keys/{id}`) once you have minted per-person keys.
-
-## Local development (from source)
-
-To iterate on the code instead of running published images, use the dev stack
-and the `Makefile` targets defined in [../../Makefile](../../Makefile):
-
-```bash
-make setup    # uv sync + pnpm install
-make migrate  # alembic upgrade head
-make dev      # docker compose -f deploy/docker-compose.dev.yml up
-```
-
-Then run the test suite and linters:
-
-```bash
-make test     # uv run pytest
-make lint     # ruff check + format --check
-```
+`down` removes the containers and keeps the data in the named volumes. Add `-v`
+to `down` to delete the data as well.
 
 ## Next steps
 
-- Add a repo policy: copy an example from
-  [../../examples/policies/](../../examples/policies) to your repo's
-  `.forge/policy.yaml`.
-- Connect an MCP source: see [../../examples/mcp-connectors/](../../examples/mcp-connectors).
-- Schedule backups before you put real data in: [backup.md](backup.md).
+- **Run agents.** Without a model provider, the API refuses agent runs with
+  HTTP 503. Add `FORGE_MODEL_PROVIDER` (`anthropic` or `openai`) and
+  `FORGE_MODEL_API_KEY` to `deploy/.env`, then run step 4 again. Keys are
+  bring-your-own; see [security.md](security.md).
+- **Add your identity provider** so people sign in through it: see
+  [security.md](security.md#signing-in-to-the-web-app).
+- **Schedule backups** before you put real data in: [backup.md](backup.md).
+- **Operate the stack:** [docker-compose.md](docker-compose.md),
+  [reverse-proxy.md](reverse-proxy.md), [upgrade.md](upgrade.md) and
+  [troubleshooting.md](troubleshooting.md).
+
+Other ways to run SCF:
+
+- [single-user.md](single-user.md): the single-user profile runs the API, the
+  worker and their data stores only, for one person and a desktop client. It
+  has no web app, so it has no board.
+- [CONTRIBUTING.md](../../CONTRIBUTING.md#running-the-local-stack): the
+  development stack (`make dev`) for working on the code.
+
+## Last measured run
+
+The time runs from the first command of step 1 to the signed-in board in step 8.
+
+| Run | Date | Commit | Machine | Network | Minutes |
+|---|---|---|---|---|---|
+| Clean machine (4 cores, 8 GB, nothing cached) | not yet measured | | | | not yet measured |

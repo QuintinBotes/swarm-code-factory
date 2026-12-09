@@ -41,21 +41,9 @@ wait_healthy() {
   local deadline remaining
   deadline=$(( $(date +%s) + TIMEOUT ))
   while :; do
-    remaining="$("${DC[@]}" ps --format json | python3 -c '
-import json, sys
-
-want = set(sys.argv[1:])
-state = {}
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    obj = json.loads(line)
-    state[obj.get("Service")] = obj.get("Health") or obj.get("State") or ""
-missing = [svc + "=" + (state.get(svc) or "absent")
-           for svc in sorted(want) if state.get(svc) != "healthy"]
-print(" ".join(missing))
-' "${WAIT_SERVICES[@]}")"
+    # The readiness check operators run too (deploy/scripts/verify_stack.py, #224).
+    remaining="$("${DC[@]}" ps --format json \
+      | python3 "$REPO_ROOT/deploy/scripts/verify_stack.py" --unhealthy "${WAIT_SERVICES[@]}")"
     if [[ -z "$remaining" ]]; then
       echo "all services healthy: ${WAIT_SERVICES[*]}"
       return 0

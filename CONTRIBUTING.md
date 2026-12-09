@@ -58,6 +58,10 @@ workspace ([`pnpm-workspace.yaml`](./pnpm-workspace.yaml)).
 
 ## Running the local stack
 
+This is the development stack, for working on the code. To run SCF for use
+(the production stack at `https://localhost`, signed in with a single-use link),
+follow the [self-hosting quickstart](./docs/self-hosting/quickstart.md) instead.
+
 The whole stack runs in Docker Compose. The one-command path builds the images,
 starts every service, applies migrations, seeds a demo workspace, and waits for
 health:
