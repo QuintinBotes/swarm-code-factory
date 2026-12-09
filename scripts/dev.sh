@@ -43,6 +43,15 @@ seed_api_key() {
     | tail -n 1
 }
 
+# The demo admin the seed reported: admin@scf.local, or the admin@forge.local a seed
+# made before the rename, which stays the admin.
+seed_admin_email() {
+  local email
+  email="$(compose logs --no-log-prefix seed 2>/dev/null \
+    | grep -oE "admin='[^']+'" | tail -n 1 | cut -d"'" -f2)"
+  printf '%s' "${email:-admin@scf.local}"
+}
+
 # The same truthy spellings the API accepts for its boolean settings.
 is_true() {
   case "$(printf '%s' "${1}" | tr '[:upper:]' '[:lower:]')" in
@@ -52,8 +61,9 @@ is_true() {
 }
 
 print_urls() {
-  local key
+  local key admin
   key="$(seed_api_key)"
+  admin="$(seed_admin_email)"
 
   cat <<EOF
 
@@ -65,7 +75,7 @@ origin, so the browser needs no CORS and no separate API host:
   (direct, bypasses the proxy: web http://localhost:${WEB_PORT} ·
    API http://localhost:${API_PORT} · docs http://localhost:${API_PORT}/docs)
 
-Demo workspace seeded: slug=demo  admin=admin@forge.local
+Demo workspace seeded: slug=demo  admin=${admin}
 EOF
 
   # The stack is fully healthy without a model provider, and gives no other
@@ -117,7 +127,7 @@ EOF
 
 Admin API key (dev only — shown once by the seed, full admin on the demo
 workspace), for curl and scripts. The web app signs in by sign-in link or SSO:
-  docker compose -f deploy/docker-compose.dev.yml exec api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+  docker compose -f deploy/docker-compose.dev.yml exec api scf-cli admin sign-in-link --workspace demo --email ${admin}
 
   ${key}
 

@@ -1,6 +1,6 @@
 """PR gates carry the repository's review rules (spec K §4.11).
 
-The rules come from ``.forge/policy.yaml`` at the default branch's HEAD of the
+The rules come from ``.scf/policy.yaml`` at the default branch's HEAD of the
 workspace's repository mirror, never the run's branch, so an agent cannot
 loosen its own gate. They are stamped in the shape the approval authorizer
 reads (``gate_payload["review_rules"]``), which can only add requirements: the
@@ -27,8 +27,9 @@ import yaml
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import AgentObjective, Policy
+from scf_contracts.legacy_names import warn_once
 from scf_db.models import Task
-from scf_policy.loader import POLICY_RELATIVE_PATH, load_policy
+from scf_policy.loader import LEGACY_POLICY_RELATIVE_PATH, POLICY_RELATIVE_PATH, load_policy
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
 
 logger = logging.getLogger(__name__)
@@ -64,10 +65,12 @@ def _git(mirror: Path, *args: str) -> bytes:
 def _default_branch_policy(mirror: Path) -> bytes | None:
     """The policy file at the default branch's HEAD, undecoded; ``None`` when HEAD has none."""
     # A bare mirror's HEAD is the remote's default branch; run branches never move it.
-    path = POLICY_RELATIVE_PATH.as_posix()
-    if not _git(mirror, "ls-tree", "--name-only", "HEAD", "--", path).strip():
-        return None
-    return _git(mirror, "show", f"HEAD:{path}")
+    for path in (POLICY_RELATIVE_PATH, LEGACY_POLICY_RELATIVE_PATH):
+        if _git(mirror, "ls-tree", "--name-only", "HEAD", "--", path.as_posix()).strip():
+            if path is LEGACY_POLICY_RELATIVE_PATH:
+                warn_once(path.as_posix(), POLICY_RELATIVE_PATH.as_posix())
+            return _git(mirror, "show", f"HEAD:{path.as_posix()}")
+    return None
 
 
 def default_branch_policy(mirror: Path) -> Policy | None:

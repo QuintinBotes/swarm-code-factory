@@ -988,7 +988,7 @@ def run_checks_service(
 
     The commit is the head the attempt's agent run recorded, so a retry checks the same
     code even if the run branch moved. The commands come from the default branch's
-    ``.forge/policy.yaml``, as the pull-request gate's review rules do, so an agent
+    ``.scf/policy.yaml``, as the pull-request gate's review rules do, so an agent
     cannot change its own checks. A repository that declares none fails. Beside them
     run the gates on the diff (#187): ``secret_scan``, ``dependency_check`` (asking
     ``registry``, PyPI and npm by default, about added dependencies) and ``sast``.

@@ -68,7 +68,7 @@ individual screens mark in-progress areas inline.
 - **Hybrid knowledge / RAG** — pgvector cosine search + Postgres full-text
   (BM25-style) fused with Reciprocal Rank Fusion (k=60) and a reranker.
 - **Native project board** — a board core for tracking runs and work items.
-- **Policy, skill, integration & MCP SDKs** — declarative `.forge/policy.yaml`,
+- **Policy, skill, integration & MCP SDKs** — declarative `.scf/policy.yaml`,
   skill profiles, integration definitions, and an MCP gateway for tool sources.
 - **Integration marketplace** — browse, install, and publish integrations
   from the in-app UI (the offline `scf marketplace package` CLI works too).
@@ -115,7 +115,7 @@ open it in the browser:
 
 ```bash
 docker compose -f deploy/docker-compose.dev.yml exec \
-  api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+  api scf-cli admin sign-in-link --workspace demo --email admin@scf.local
 ```
 
 `make dev` also prints a development admin API key, for `curl` and scripts only.

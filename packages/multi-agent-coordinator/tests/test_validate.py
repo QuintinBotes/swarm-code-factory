@@ -8,14 +8,14 @@ from scf_coordinator import aggregate_confidence, validate_acceptance
 
 def test_ac_unsatisfied_when_merged_tree_lacks_evidence() -> None:
     criteria = [AcceptanceCriterion(id="ac1", text="adds endpoint", spec_ref="app/api.py")]
-    merge = MergeResult(integration_branch="forge/int", changed_files=["app/other.py"])
+    merge = MergeResult(integration_branch="scf/int", changed_files=["app/other.py"])
     checks = validate_acceptance(criteria=criteria, merge=merge, reviewer_ok=True)
     assert checks[0].satisfied is False  # even if subagents self-reported success
 
 
 def test_ac_satisfied_when_expected_path_present() -> None:
     criteria = [AcceptanceCriterion(id="ac1", text="adds endpoint", spec_ref="app/api.py")]
-    merge = MergeResult(integration_branch="forge/int", changed_files=["app/api.py"])
+    merge = MergeResult(integration_branch="scf/int", changed_files=["app/api.py"])
     checks = validate_acceptance(criteria=criteria, merge=merge, reviewer_ok=True)
     assert checks[0].satisfied is True
     assert checks[0].evidence == "app/api.py"

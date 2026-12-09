@@ -91,7 +91,7 @@ def _slack_principal(ws_id):
         user_id=_uuid.UUID("00000000-0000-0000-0000-0000000000e8"),
         workspace_id=ws_id,
         role=UserRole.ADMIN,
-        email="slack-router-test@forge.local",
+        email="slack-router-test@scf.local",
         auth_method="test",
         scopes=["*"],
     )

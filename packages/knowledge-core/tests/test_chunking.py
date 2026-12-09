@@ -407,7 +407,8 @@ def test_classify_path_rules() -> None:
     assert classify_path("README.md") is ChunkType.README
     assert classify_path("docs/README.rst") is ChunkType.README
     assert classify_path("AGENTS.md") is ChunkType.POLICY
-    assert classify_path(".forge/policy.yaml") is ChunkType.POLICY
+    assert classify_path(".scf/policy.yaml") is ChunkType.POLICY
+    assert classify_path(".forge/policy.tests.yaml") is ChunkType.POLICY  # pre-rename repos
     assert classify_path("specs/SPEC-1/spec.md") is ChunkType.SPEC
     assert classify_path("docs/plan.md") is ChunkType.SPEC
     assert classify_path("docs/guide.md") is ChunkType.MARKDOWN

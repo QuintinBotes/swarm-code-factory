@@ -48,17 +48,17 @@ def _mirror(mirrors: Path, tmp_path: Path, default_policy: str | bytes | None) -
     """A bare mirror whose default branch carries ``default_policy`` and whose
     run branch (an agent's) carries a laxer one, committed later."""
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
+    (work / ".scf").mkdir(parents=True)
     (work / "README.md").write_text("app\n")
     if isinstance(default_policy, bytes):
-        (work / ".forge" / "policy.yaml").write_bytes(default_policy)
+        (work / ".scf" / "policy.yaml").write_bytes(default_policy)
     elif default_policy is not None:
-        (work / ".forge" / "policy.yaml").write_text(default_policy)
+        (work / ".scf" / "policy.yaml").write_text(default_policy)
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", "init")
-    _git(work, "checkout", "-q", "-b", f"forge/run-{uuid.uuid4().hex[:12]}")
-    (work / ".forge" / "policy.yaml").write_text(_policy(1))
+    _git(work, "checkout", "-q", "-b", f"scf/run-{uuid.uuid4().hex[:12]}")
+    (work / ".scf" / "policy.yaml").write_text(_policy(1))
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", "agent loosens its gate")
     _git(work, "checkout", "-q", "main")  # the remote's HEAD is its default branch
@@ -228,3 +228,19 @@ async def test_only_pr_gates_are_stamped(
     assert "review_rules" not in request.gate_payload
     assert "review_rules_source" not in request.gate_payload
     assert request.required_approvals == 1
+
+
+def test_a_default_branch_policy_under_the_old_directory_is_still_read(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    (work / ".forge").mkdir(parents=True)
+    (work / ".forge" / "policy.yaml").write_text(_policy(3))
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "init")
+    mirror = tmp_path / "mirror.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(work), str(mirror))
+
+    policy = review_rules.default_branch_policy(mirror)
+
+    assert policy is not None
+    assert policy.review_rules.min_approvals == 3

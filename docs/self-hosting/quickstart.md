@@ -111,6 +111,6 @@ make lint     # ruff check + format --check
 
 - Add a repo policy: copy an example from
   [../../examples/policies/](../../examples/policies) to your repo's
-  `.forge/policy.yaml`.
+  `.scf/policy.yaml`.
 - Connect an MCP source: see [../../examples/mcp-connectors/](../../examples/mcp-connectors).
 - Schedule backups before you put real data in: [backup.md](backup.md).

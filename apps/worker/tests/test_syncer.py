@@ -238,15 +238,15 @@ def _linked_outside(tmp_path: Path) -> Path:
     outside = tmp_path / "outside.txt"
     outside.write_text(f"{_PLANTED}\n", encoding="utf-8")
     repo = tmp_path / "repo"
-    (repo / ".forge").mkdir(parents=True)
-    (repo / ".forge" / "policy.yaml").symlink_to(outside)
+    (repo / ".scf").mkdir(parents=True)
+    (repo / ".scf" / "policy.yaml").symlink_to(outside)
     return repo
 
 
 def _invalid(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
-    (repo / ".forge").mkdir(parents=True)
-    (repo / ".forge" / "policy.yaml").write_text(
+    (repo / ".scf").mkdir(parents=True)
+    (repo / ".scf" / "policy.yaml").write_text(
         f"knowledge_rules: {{index_paths: {{{_PLANTED}: 1}}}}\n", encoding="utf-8"
     )
     return repo

@@ -47,12 +47,14 @@ def test_mirror_is_cloned_then_fetched(upstream: Path, tmp_path: Path) -> None:
     assert _git(path, "rev-parse", "main") == _git(upstream, "rev-parse", "main") != first
 
 
-def test_fetch_keeps_unpushed_run_branches(upstream: Path, tmp_path: Path) -> None:
+# forge/: a run branch made before the rename, still left alone until 0.2.0.
+@pytest.mark.parametrize("prefix", ["scf", "forge"])
+def test_fetch_keeps_unpushed_run_branches(upstream: Path, tmp_path: Path, prefix: str) -> None:
     root = tmp_path / "mirrors"
     path = ensure_mirror("acme/widgets", root=root, remote_url=str(upstream))
-    _git(path, "branch", "forge/run-unpushed", "main")
+    _git(path, "branch", f"{prefix}/run-unpushed", "main")
     ensure_mirror("acme/widgets", root=root, remote_url=str(upstream))
-    assert _git(path, "branch", "--list", "forge/run-unpushed")
+    assert _git(path, "branch", "--list", f"{prefix}/run-unpushed")
 
 
 @pytest.mark.parametrize("name", ["widgets", "acme/", "/widgets", "../x", "acme/.."])

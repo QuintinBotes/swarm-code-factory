@@ -410,7 +410,7 @@ than weaken them:
   writes disabled.
 - **MCP token binding (RFC 8707).** Tokens are bound to the specific MCP resource
   they were issued for, so a token cannot be replayed against another server.
-- **Repo policy is deny-by-default.** `.forge/policy.yaml` governs what an agent
+- **Repo policy is deny-by-default.** `.scf/policy.yaml` governs what an agent
   may touch; a `deny` glob beats an `allow` glob and unknown actions are denied.
   See the examples in [../../examples/policies](../../examples/policies).
 - **RBAC.** Roles are `admin`, `member`, `viewer`, and `agent-runner`; viewers
@@ -504,7 +504,7 @@ escape suite, is published in [Sandbox isolation levels](../security/isolation-l
 
 - **Monotonic isolation lattice.** `worktree < container < gvisor < microvm`.
   `SCF_SANDBOX_KIND` is the workspace **minimum**; a repo's
-  `.forge/policy.yaml` `sandbox.isolation` may *strengthen* it but never weaken
+  `.scf/policy.yaml` `sandbox.isolation` may *strengthen* it but never weaken
   it. An operator mandate of `microvm` cannot be undercut by a repo policy.
 - **No silent downgrade — ever.** If the resolved kind's runtime is not
   registered (or `/dev/kvm` is missing for `microvm`), worker boot and the run

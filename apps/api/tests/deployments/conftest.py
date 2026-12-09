@@ -143,7 +143,7 @@ def client_factory(
             user_id=user_id or _ROLE_USER.get(role, MEMBER_ID),
             workspace_id=workspace_id,
             role=role,
-            email="deploy-test@forge.local",
+            email="deploy-test@scf.local",
             auth_method="test",
             scopes=["*"],
         )

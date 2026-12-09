@@ -20,6 +20,7 @@ from typing import Any
 
 from scf_contracts import AgentObjective, CodeHost
 from scf_contracts.env import getenv
+from scf_contracts.legacy_names import BRANCH_PREFIX, LEGACY_BRANCH_PREFIX
 from scf_db.models import Task
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_integrations.code_hosts.github import git_env as github_git_env
@@ -32,7 +33,10 @@ MIRROR_TOKEN_PERMISSIONS: dict[str, str] = {"contents": "read"}
 #: keeps its branch checked out in a worktree of the mirror, and git refuses a fetch
 #: into a checked-out branch, so fetching them would fail every fetch of the repository
 #: (#181). A negative refspec needs git 2.29 or later.
-RUN_BRANCHES_UNFETCHED = "^refs/heads/forge/run-*"
+RUN_BRANCHES_UNFETCHED = (
+    f"^refs/heads/{BRANCH_PREFIX}/run-*",
+    f"^refs/heads/{LEGACY_BRANCH_PREFIX}/run-*",  # made before the rename, until 0.2.0
+)
 
 TokenMinter = Callable[[str], str]
 
@@ -156,7 +160,7 @@ def ensure_mirror(
                 "--quiet",
                 remote_url,
                 "+refs/heads/*:refs/heads/*",
-                RUN_BRANCHES_UNFETCHED,
+                *RUN_BRANCHES_UNFETCHED,
             ],
             cwd=path,
             env=_git_env(token, git_env),

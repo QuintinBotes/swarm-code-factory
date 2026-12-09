@@ -37,6 +37,7 @@ from scf_contracts import (
     StepKind,
     ToolCall,
 )
+from scf_contracts.legacy_names import BRANCH_PREFIX
 
 __all__ = ["AgentRunner"]
 
@@ -446,4 +447,4 @@ def _branch_name(objective: AgentObjective) -> str:
         if target.worktree and target.branch_prefix:
             return f"{target.branch_prefix}-{uuid.uuid4().hex[:6]}"
     key = objective.key or "task"
-    return f"forge/{key}-{uuid.uuid4().hex[:6]}"
+    return f"{BRANCH_PREFIX}/{key}-{uuid.uuid4().hex[:6]}"

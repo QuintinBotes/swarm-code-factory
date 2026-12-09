@@ -643,7 +643,7 @@ def _missed_triggers(
         return []
     known = {m.get("external_id") for m in connection.missed_triggers or []}
     labelled = {
-        i.external_id: i for i in items if config.label in i.labels and i.external_id not in known
+        i.external_id: i for i in items if config.label_in(i.labels) and i.external_id not in known
     }
     if not labelled:
         return []
@@ -658,7 +658,7 @@ def _missed_triggers(
                 select(PMWebhookDelivery.external_id).where(
                     PMWebhookDelivery.connection_id == connection.id,
                     PMWebhookDelivery.external_id.in_(ids),
-                    PMWebhookDelivery.hint["label"].as_string() == config.label,
+                    PMWebhookDelivery.hint["label"].as_string().in_(config.labels),
                 )
             )
         )
