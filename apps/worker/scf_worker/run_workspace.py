@@ -34,6 +34,7 @@ from scf_agent.sandbox import (
     SandboxError,
     SandboxStartupError,
     WorktreeSandbox,
+    _git,
     build_sandbox_provider,
     resolve_sandbox_settings,
 )
@@ -62,6 +63,9 @@ class RunWorkspace:
     base_commit: str = ""
     #: The tier the run's commands execute in, recorded on its ``agent_run`` row (#184).
     sandbox_kind: SandboxKind | None = None
+    #: The checkout's repository, recorded when the worktree was made: git calls on the
+    #: checkout name it, since the sandbox can rewrite the checkout's ``.git`` file.
+    git_dir: Path | None = None
 
 
 #: Server-owned objective context: the pull request branch and pushed head a revision
@@ -237,8 +241,10 @@ def prepared_workspace(
         root=settings.worktree_root or None,
     )
     worktree = worktree_sandbox.create(branch=branch, reset=branch != fresh)
+    git_dir = worktree_sandbox.git_dir
+    assert git_dir is not None  # set by create()
     try:
-        base_commit = _git_out(worktree, "rev-parse", "HEAD").strip()
+        base_commit = _git(worktree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
         policy = _repo_policy(worktree)
         with _sandbox_commands(
             worktree, policy, run_id=run_id, workspace_id=workspace_id, settings=settings
@@ -250,6 +256,7 @@ def prepared_workspace(
                 model=model,
                 commands=policy.commands if policy else None,
                 run_command=run_command,
+                git_dir=git_dir,
             )
             assert worktree_sandbox.branch is not None  # set by create()
             yield RunWorkspace(
@@ -258,6 +265,7 @@ def prepared_workspace(
                 tools=tools,
                 base_commit=base_commit,
                 sandbox_kind=sandbox_kind,
+                git_dir=git_dir,
             )
     finally:
         worktree_sandbox.cleanup()
@@ -313,6 +321,9 @@ def resolve_sandbox(
         subprocess.run(  # nosec B603 B607  # fixed argv, no shell
             ["chmod", "-R", "a+rwX", str(worktree)], check=True, capture_output=True
         )
+        # Except its .git file, which worker git calls never read: it stays as git made it.
+        if (gitfile := worktree / ".git").is_file():
+            gitfile.chmod(0o644)
     provider = build_sandbox_provider(resolved_settings.model_copy(update={"kind": spec.kind}))
     # The provider union widens ``create``'s result; every provider is a SandboxProvider.
     return spec, cast(SandboxProvider, provider)

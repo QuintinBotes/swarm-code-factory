@@ -238,18 +238,19 @@ class _SubAgentRuntime:
             ExitStack() as stack,
         ):
             # The coordinator only provisions worktrees for code-producing roles.
+            git_dir: Path | None = None
             if root is None and self.repo_root is not None:
-                root = stack.enter_context(
-                    WorktreeSandbox(
-                        self.repo_root, base_branch=target.base_branch if target else "main"
-                    )
+                sandbox = WorktreeSandbox(
+                    self.repo_root, base_branch=target.base_branch if target else "main"
                 )
+                root = stack.enter_context(sandbox)
+                git_dir = sandbox.git_dir
             if root is None:
                 tools = _traced(ToolRegistry())
                 result = AgentRunner(self._traced_model(), tools=tools).run(objective)
                 result.run_id = run_id
                 return result
-            return self._run_in_worktree(objective, Path(root), allowed, run_id)
+            return self._run_in_worktree(objective, Path(root), allowed, run_id, git_dir)
 
     def _traced_model(self) -> ModelClient:
         # Local import, as in run_supervised_objective: agent_runner imports this module.
@@ -262,7 +263,12 @@ class _SubAgentRuntime:
         return traced_model_client(metered, self.model_client)
 
     def _run_in_worktree(
-        self, objective: AgentObjective, root: Path, allowed: frozenset[str], run_id: uuid.UUID
+        self,
+        objective: AgentObjective,
+        root: Path,
+        allowed: frozenset[str],
+        run_id: uuid.UUID,
+        git_dir: Path | None = None,
     ) -> AgentRunResult:
         from scf_worker.agent_runner import assisted_model
 
@@ -297,6 +303,7 @@ class _SubAgentRuntime:
                     model=assisted_model(self.model_client, objective.model),
                     commands=policy.commands if policy else None,
                     run_command=run_command,
+                    git_dir=git_dir,
                 )
                 tools = ToolRegistry()
                 for name in belt.names():

@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from scf_agent.sandbox.worktree import checkout_git, stage_all
 from scf_contracts import CommandOutput
 from scf_contracts.attestation import AssistanceIdentity
 
@@ -308,6 +309,14 @@ def _tail(text: str, lines: int = _OUTPUT_TAIL_LINES) -> str:
     return "\n".join(text.splitlines()[-lines:])
 
 
+def _repository(root: Path) -> Path | None:
+    """The repository ``root`` is a checkout of, or ``None`` when it is none."""
+    found = subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
+        ["git", "-C", str(root), "rev-parse", "--absolute-git-dir"], capture_output=True, text=True
+    )
+    return Path(found.stdout.strip()) if found.returncode == 0 else None
+
+
 def agent_tool_belt(
     root: str | Path,
     *,
@@ -317,6 +326,7 @@ def agent_tool_belt(
     run_command: CommandRunner | None = None,
     ci_client: GitHubCIClient | None = None,
     ci_repo: str | None = None,
+    git_dir: str | Path | None = None,
 ) -> ToolRegistry:
     """The tools a code-changing agent gets on the main paths (spec G §3.2).
 
@@ -328,9 +338,12 @@ def agent_tool_belt(
     and ``model``, the agent alone when the model is unknown) and ``Forge-Run:``
     trailers, and never ``Signed-off-by`` (#214). Optional CI reads use a host-side
     integration client bound to one repository; no client or credentials enter the
-    sandbox.
+    sandbox. ``git_commit`` names ``git_dir``, the checkout's repository recorded when
+    the worktree was made; without one it is the repository ``root`` names now, before
+    any tool runs.
     """
     base = Path(root)
+    repository = Path(git_dir) if git_dir else _repository(base)
     registry = default_tool_registry(base)
 
     def search_code(args: dict[str, Any]) -> ToolResult:
@@ -419,27 +432,28 @@ def agent_tool_belt(
                 error="a line starting with '---' ends a commit message for git, which would "
                 "hide its trailers: remove that line or rewrite it, then commit again",
             )
+        if repository is None:
+            return ToolResult(ok=False, error=f"{base} is not a git checkout")
         git = [
-            "git",
-            "-c", "core.hooksPath=/dev/null",
+            *checkout_git(base, repository),
             "-c", "user.name=forge-agent",
             "-c", "user.email=agent@forge.local",
         ]  # fmt: skip
-        subprocess.run([*git, "add", "-A"], cwd=base, check=True, capture_output=True)
+        stage_all(base, repository)
+        # Index against HEAD only: a new submodule commit counts, and no submodule is examined.
         staged = subprocess.run(
-            [*git, "diff", "--cached", "--quiet"], cwd=base, capture_output=True
+            [*git, "diff", "--cached", "--quiet", "--ignore-submodules=none"], capture_output=True
         )
         if staged.returncode == 0:
             return ToolResult(ok=False, error="nothing to commit")
         trailers = f"Assisted-by: {assistance}\nForge-Run: {run_id}"
         subprocess.run(
             [*git, "commit", "--no-verify", "-m", f"{message}\n\n{trailers}"],
-            cwd=base,
             check=True,
             capture_output=True,
         )
         sha = subprocess.run(
-            [*git, "rev-parse", "HEAD"], cwd=base, check=True, capture_output=True, text=True
+            [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
         ).stdout.strip()
         output = f"committed {sha}"
         if removed:

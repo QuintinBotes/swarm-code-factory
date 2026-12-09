@@ -28,6 +28,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 
+from scf_agent.sandbox import checkout_git, worktree_git_dir
 from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective
@@ -453,7 +454,7 @@ def line_services(
                     remote_url=f"{creds.git_base_url}/{run.repo}.git",
                     token=token(inp, creds, run, MIRROR_TOKEN_PERMISSIONS),
                 )
-            tree = ["git", "-C", str(worktree)]
+            tree = checkout_git(worktree, worktree_git_dir(run.mirror, worktree))
             merge = subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
                 [*tree, *MERGE_IDENTITY, "merge", "--no-edit", f"refs/heads/{run.base}"],
                 capture_output=True,

@@ -104,7 +104,7 @@ class KnowledgeSourceSummary(BaseModel):
     ``stale`` is true past ``freshness_sla_minutes`` (or when never synced): an
     MCP source without its own SLA is held to 30 minutes, any other source only
     to an explicit one. ``syncable`` says ``POST /knowledge/sync`` can sync it
-    from its id alone (a GitHub tracker source). ``embedded_chunk_count`` of
+    from its id alone (a GitHub tracker or a local checkout source). ``embedded_chunk_count`` of
     ``chunk_count`` is the embedding coverage (ADR-0018: chunks without vectors
     are shown, not hidden).
     """

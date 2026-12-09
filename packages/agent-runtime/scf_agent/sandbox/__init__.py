@@ -71,8 +71,11 @@ from scf_agent.sandbox.settings import SandboxSettings, check_tier_allowed
 from scf_agent.sandbox.worktree import (
     WorktreeSandbox,
     _git,
+    checkout_git,
     discover_agents_md,
     load_agents_md,
+    stage_all,
+    worktree_git_dir,
 )
 
 __all__ = [
@@ -106,6 +109,7 @@ __all__ = [
     "_git",
     "build_sandbox_provider",
     "check_tier_allowed",
+    "checkout_git",
     "detect_registered_runtimes",
     "discover_agents_md",
     "isolation_class_for",
@@ -116,6 +120,8 @@ __all__ = [
     "resolve_sandbox_kind",
     "resolve_sandbox_settings",
     "select_orphans",
+    "stage_all",
     "sweep_jailer_chroots",
     "sweep_orphaned_jailer_chroots",
+    "worktree_git_dir",
 ]
