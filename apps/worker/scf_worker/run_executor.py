@@ -68,18 +68,29 @@ class RunExecutor(Protocol):
         """Raise :class:`ExecutorUnavailable` when no unit can be launched."""
         ...
 
-    def launch(self, run_id: uuid.UUID, workspace_id: uuid.UUID, *, env: Mapping[str, str]) -> str:
+    def launch(
+        self,
+        run_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        *,
+        env: Mapping[str, str],
+        repository: str | None = None,
+    ) -> str:
         """Start the unit that runs one run's loop and return its identifier at once.
 
         ``env`` is the unit's whole environment, and the one place per-unit
-        credentials go; the database credential is never in it.
+        credentials go; the database credential is never in it. ``repository``
+        (``owner/name``) is the run's, the only one the unit is given.
         """
         ...
 
     def state(self, unit: str) -> UnitState: ...
 
-    def remove(self, unit: str) -> None:
-        """Stop and remove the unit; a missing unit is already removed."""
+    def remove(self, unit: str, run_id: uuid.UUID) -> None:
+        """Stop and remove the unit and whatever it left for ``run_id``.
+
+        A missing unit is already removed; what its run left is removed all the same.
+        """
         ...
 
     def list_units(self) -> dict[str, uuid.UUID]:
@@ -96,13 +107,20 @@ class UnavailableExecutor:
     def preflight(self) -> NoReturn:
         raise ExecutorUnavailable(f"the {self.name} run executor is not available in this release")
 
-    def launch(self, run_id: uuid.UUID, workspace_id: uuid.UUID, *, env: Mapping[str, str]) -> str:
+    def launch(
+        self,
+        run_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        *,
+        env: Mapping[str, str],
+        repository: str | None = None,
+    ) -> str:
         self.preflight()
 
     def state(self, unit: str) -> UnitState:
         self.preflight()
 
-    def remove(self, unit: str) -> None:
+    def remove(self, unit: str, run_id: uuid.UUID) -> None:
         self.preflight()
 
     def list_units(self) -> dict[str, uuid.UUID]:

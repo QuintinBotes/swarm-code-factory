@@ -708,6 +708,8 @@ services:
       FORGE_SANDBOX_ALLOWED_IMAGES: ${FORGE_SANDBOX_ALLOWED_IMAGES:-}
       FORGE_SANDBOX_GVISOR_RUNTIME: ${FORGE_SANDBOX_GVISOR_RUNTIME:-runsc}
       FORGE_SANDBOX_MICROVM_RUNTIME: ${FORGE_SANDBOX_MICROVM_RUNTIME:-kata-fc}
+      # A caller is served only as the run unit at its address on this network.
+      FORGE_RUN_NETWORK: ${FORGE_RUN_NETWORK:-scf_run_units}
     depends_on:
       docker-proxy:
         condition: service_started
@@ -715,9 +717,10 @@ services:
       - sandbox_ctl
       - run_units
     healthcheck:
+      # Only that it listens: it refuses every request from an address no run unit has.
       test:
         - "CMD-SHELL"
-        - "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:2375/_ping')\" || exit 1"
+        - "python -c \"import socket; socket.create_connection(('localhost', 2375), 5)\" || exit 1"
       interval: 30s
       timeout: 5s
       retries: 5

@@ -8,7 +8,8 @@ task ``agent.close_out_run``) delivers, records the outcome and writes back from
 handoff, then removes the unit. The reconciler (``agent.reconcile_launched_runs``, on
 beat) closes out exited units, fails a run whose unit is lost with ``executor_lost``,
 and stops a unit past the wall-clock limit plus a grace period, escalating its run.
-Each pass then reaps units no open run records (:func:`reap_orphan_units`, FR-020).
+Each pass then reaps units no open run records (:func:`reap_orphan_units`, FR-020)
+and the areas runs left that no run needs any more (:func:`sweep_run_areas`).
 
 Close-out happens once (FR-018): it is claimed under the run's row lock and is done
 once the outcome is recorded. A claim is a lease, not a final mark: one whose worker
@@ -79,6 +80,7 @@ __all__ = [
     "reap_orphan_units",
     "reconcile_launched_runs",
     "reconcile_task",
+    "sweep_run_areas",
     "sweep_stale_inline_runs",
     "sweep_stale_inline_runs_task",
     "unit_environment",
@@ -177,8 +179,12 @@ def _launch_once(run: PreparedRun, executor: RunExecutor) -> dict[str, Any] | No
                 workspace_id=run.workspace_id,
                 run_deadline_seconds=run_deadline_seconds(),
             ).token
+            repository = run.objective.context.get("repo_full_name")
             record["unit"] = executor.launch(
-                run.run_id, run.workspace_id, env=unit_environment(token)
+                run.run_id,
+                run.workspace_id,
+                env=unit_environment(token),
+                repository=str(repository) if repository else None,
             )
         except Exception as exc:
             session.rollback()  # a failed flush or commit while issuing leaves it unusable
@@ -306,7 +312,7 @@ def _finish(run: PreparedRun, result: AgentRunResult, record: dict[str, Any]) ->
         return None
     if record.get("unit"):
         try:
-            build_executor(record["name"]).remove(record["unit"])
+            build_executor(record["name"]).remove(record["unit"], run.run_id)
         except Exception:
             logger.exception("could not remove unit %s of run %s", record["unit"], run.run_id)
     _audit("agent_run.closed_out", run, record, status)
@@ -359,7 +365,7 @@ def _reconcile(
         if phase == "running":
             if not overdue:
                 return None
-            executor.remove(unit)  # stopped before its run is recorded
+            executor.remove(unit, run_id)  # stopped before its run is recorded
             status, error = RunStatus.ESCALATED, WALL_CLOCK_EXCEEDED
         elif phase == "unreachable":
             status, error = RunStatus.ESCALATED, EXECUTOR_UNREACHABLE
@@ -391,11 +397,41 @@ def reap_orphan_units(executor: RunExecutor, *, now: datetime | None = None) -> 
         if record and (record.get("unit") == unit or _claim_held(record, now)):
             continue
         try:
-            executor.remove(unit)
+            executor.remove(unit, run_id)
             reaped += 1
         except Exception:
             logger.exception("could not reap orphaned unit %s of run %s", unit, run_id)
     return reaped
+
+
+def sweep_run_areas(executor: RunExecutor, *, now: datetime | None = None) -> int:
+    """Delete what runs left on the executor's volume that no run still needs; how many.
+
+    An area is kept while its run is open or its close-out claim is held, and while it
+    changed within the close-out lease. Only an executor with areas has any to sweep.
+    """
+    areas, remove_area = (getattr(executor, name, None) for name in ("run_areas", "remove_area"))
+    if areas is None or remove_area is None:
+        return 0
+    now = now or datetime.now(UTC)
+    changed_before = (now - _close_out_lease()).timestamp()
+    stale = {run_id for run_id, changed in areas().items() if changed < changed_before}
+    if not stale:
+        return 0
+    with create_session_factory()() as session:
+        rows = session.execute(
+            select(AgentRun.id, AgentRun.completed_at, AgentRun.output).where(
+                AgentRun.id.in_(stale)
+            )
+        )
+        needed = {
+            run_id
+            for run_id, completed_at, output in rows
+            if completed_at is None or _claim_held((output or {}).get(EXECUTOR_KEY) or {}, now)
+        }
+    for run_id in stale - needed:
+        remove_area(run_id)
+    return len(stale - needed)
 
 
 def sweep_stale_inline_runs(*, now: datetime | None = None) -> int:
@@ -468,10 +504,13 @@ def reconcile_task() -> dict[str, int]:
     name = configured_executor()
     if name != INLINE:
         try:
-            if reaped := reap_orphan_units(build_executor(name)):
+            executor = build_executor(name)
+            if reaped := reap_orphan_units(executor):
                 closed["orphaned_unit_reaped"] = reaped
+            if swept := sweep_run_areas(executor):
+                closed["run_area_swept"] = swept
         except Exception:  # an unreachable runtime reaps nothing; the next pass retries
-            logger.exception("could not list the %s executor's units", name)
+            logger.exception("could not reap the %s executor's units and run areas", name)
     return closed
 
 

@@ -224,18 +224,22 @@ default `scf_run_units`), which reaches the `api` service, `run-docker-proxy` an
 the internet (for the model provider).
 
 **What it mounts.** Two directories of the `forge_repos` volume, at the paths
-`worker` sees them: its run's own area, `runs/<run>`, read-write, and its
-workspace's repository mirrors, read-only. Before the container starts, `worker`
-clones each of the workspace's mirrors into the run's area (`git clone --shared`,
-so the objects stay in the mirror), and the run creates its branch and checkout
-there. When it finishes, the run writes the commits it added to its branch to one
+`worker` sees them: its run's own area, `runs/<run>`, read-write, and the mirror
+of its run's repository, `mirrors/<workspace>/<owner>/<name>`, read-only (a run
+without a repository mounts no mirror). Before the container starts, `worker`
+clears any area left from an earlier launch of the run and clones that one mirror
+into it (`git clone --shared`, so the objects stay in the mirror), and the run
+creates its branch and checkout there. When it finishes, the run writes the commits it added to its branch to one
 `git bundle` file in its area (`FORGE_RUN_BUNDLE`). At close-out, before delivery,
 `worker` copies that file out (a plain file only, at most 1 GiB), verifies it
 against its mirror and fetches the run's own branch from the copy, fast-forward
 only. It never reads the repositories in the area. A run that added no commit gets
-its branch at a commit the mirror already has. Removing the container removes the
-area. A run container cannot write a mirror, another run's area or another
-workspace's files, and every git call a run makes disables repository hooks.
+its branch at a commit the mirror already has. Close-out removes the area, also
+when the container is already gone, and each reconciliation pass deletes areas
+that belong to no open run (and no launch in progress) once they are older than
+the close-out lease. A run container cannot write a mirror, read another
+repository's mirror, or reach another run's area or another workspace's files,
+and every git call a run makes disables repository hooks.
 
 | Variable | Default | Bounds |
 |---|---|---|
@@ -256,25 +260,26 @@ key, the source-control application key or webhook secrets, and it cannot reach
 
 **Its daemon endpoint.** A run creates its sandbox containers through
 `run-docker-proxy`, never `docker-proxy`, which allows exec into any container,
-`worker` included. `run-docker-proxy` allows only: creating a container that
-carries the sandbox label, from an allowed sandbox image, as a non-root user,
-with no network, a read-only root, every capability dropped, no new privileges,
-resource limits and only directories of its run's area of `forge_repos` mounted;
-and inspect, start, stop, kill, wait, remove and non-root, unprivileged exec on
-containers that carry the sandbox label (an exec without a user runs as the
-container's, which must not be root). It reads each request body strictly: a key
+`worker` included. `run-docker-proxy` binds each caller to its own run: it serves
+a connection only when its source address is the `run_units` address of a running
+run container, which it looks up through `docker-proxy`, and takes the run from
+that container's `forge.agent_run_id` label. Run containers drop every
+capability, so none can send from another's address; any other caller is
+refused. For that run it allows only: creating a container named
+`forge-sbx-<run>` that carries the sandbox label and the run, from an allowed
+sandbox image, as a non-root user, with no network, a read-only root, every
+capability dropped, no new privileges, resource limits and only directories of
+the run's area of `forge_repos` mounted; and inspect, start, stop, kill, wait,
+remove and non-root, unprivileged exec on sandbox containers labelled with the
+run (an exec without a user runs as the container's, which must not be root). A
+container or exec is named only by its full 64-hex ID, or the run's sandbox by
+its exact name, never by an ID prefix. It reads each request body strictly: a key
 repeated, or repeated with different case, is refused, every field must be one the
 sandbox providers send, and what it forwards is the checked document serialised
 again, never the bytes it received. Everything else gets `403`.
 
 **What it does not isolate.**
 
-- It reads its own workspace's mirrors (read-only), every repository of the
-  workspace, not only its run's.
-- It can reach the daemon proxy: through `run-docker-proxy` it can act on any
-  run's sandbox containers, not only its own, and can create a sandbox that names
-  another run, which mounts that run's area. Telling the caller's run apart needs
-  its network address, which the proxy does not check yet.
 - Environment values in a container create request, the run token and model
   keys included, are visible to anything that can inspect containers on the
   daemon (`worker`, and through `docker-proxy` anything on `sandbox_ctl`). Agent

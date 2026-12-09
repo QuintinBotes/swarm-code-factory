@@ -36,6 +36,7 @@ from scf_worker.run_main import (
 RUN = uuid.UUID("00000000-0000-0000-0000-0000000002a0")
 WS = uuid.UUID("00000000-0000-0000-0000-000000000240")
 IMAGE = "registry.example/scf/worker:1.2.3"
+REPO = "owner/repo"
 #: Built in parts so the secret scanner does not take this fake for a real credential.
 DATABASE_URL = "postgresql://scf:" + "db-password-must-not-leak" + "@db/scf"
 ENV = {
@@ -287,10 +288,15 @@ def test_the_unit_never_gets_the_workers_daemon_endpoint() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_the_unit_mounts_its_runs_area_and_its_workspaces_mirrors_read_only(root: Path) -> None:
+def test_the_unit_mounts_its_runs_area_and_only_its_repositorys_mirror_read_only(
+    root: Path,
+) -> None:
+    mirror = _mirror(root)
+    other = mirror.parent / "other"  # another repository of the same workspace
+    _git(root, "clone", "-q", "--bare", str(mirror), str(other))
     client = FakeClient()
 
-    _executor(client).launch(RUN, WS, env=_unit_env())
+    _executor(client).launch(RUN, WS, env=_unit_env(), repository=REPO)
 
     request = client.created[0]
     area, mirrors = request["mounts"]
@@ -299,13 +305,41 @@ def test_the_unit_mounts_its_runs_area_and_its_workspaces_mirrors_read_only(root
     # At the worker's paths, so the clones' links to the mirrors' objects resolve.
     assert area["Target"] == str(root / "runs" / str(RUN)) and not area["ReadOnly"]
     assert area["VolumeOptions"] == {"Subpath": f"runs/{RUN}"}
-    assert mirrors["Target"] == str(root / "mirrors" / str(WS)) and mirrors["ReadOnly"]
-    assert mirrors["VolumeOptions"] == {"Subpath": f"mirrors/{WS}"}
+    assert mirrors["Target"] == str(mirror) and mirrors["ReadOnly"]
+    assert mirrors["VolumeOptions"] == {"Subpath": f"mirrors/{WS}/owner/repo"}
+    # Only the run's repository is cloned into its area, sharing the mirror's objects.
+    clones = root / "runs" / str(RUN) / "mirrors" / str(WS)
+    assert sorted(p.relative_to(clones).as_posix() for p in clones.glob("*/*")) == [REPO]
+    alternates = (clones / REPO / "objects" / "info" / "alternates").read_text()
+    assert alternates.strip() == str(mirror / "objects")
     environment = request["environment"]
     assert environment["FORGE_SANDBOX_WORKTREE_ROOT"] == area["Target"]
     assert environment["FORGE_REPO_MIRRORS_DIR"] == f"{area['Target']}/mirrors"
     assert not {"volumes", "volumes_from", "devices", "network", "networking_config"} & set(request)
     assert request["network_mode"] == "scf_run_units"
+
+
+def test_a_run_without_a_repository_mounts_no_mirror(root: Path) -> None:
+    _mirror(root)
+    client = FakeClient()
+
+    _executor(client).launch(RUN, WS, env=_unit_env())
+
+    [area] = client.created[0]["mounts"]
+    assert area["VolumeOptions"] == {"Subpath": f"runs/{RUN}"}
+    assert list((root / "runs" / str(RUN) / "mirrors").iterdir()) == []
+
+
+@pytest.mark.parametrize("repository", ["../x", "owner/../../etc", "owner", "a/b/c", "/abs"])
+def test_a_repository_name_that_is_not_owner_and_name_launches_nothing(
+    root: Path, repository: str
+) -> None:
+    client = FakeClient()
+
+    with pytest.raises(ValueError, match="owner/name"):
+        _executor(client).launch(RUN, WS, env=_unit_env(), repository=repository)
+
+    assert client.created == [] and not (root / "runs" / str(RUN)).exists()
 
 
 CLONE = ("mirrors", str(WS), "owner", "repo")
@@ -336,14 +370,14 @@ def _unit_commits(root: Path, branch: str = "scf/run-1") -> tuple[Path, str, str
 def test_the_unit_works_on_its_own_clone_and_the_worker_fetches_its_bundle(root: Path) -> None:
     mirror = _mirror(root)
     executor = _executor(FakeClient())
-    unit = executor.launch(RUN, WS, env=_unit_env())
+    unit = executor.launch(RUN, WS, env=_unit_env(), repository=REPO)
     _clone, _base, head = _unit_commits(root)
     assert _git(mirror, "branch", "--list", "scf/run-1") == ""
 
     executor.collect(RUN, str(mirror), "scf/run-1", head)
 
     assert _git(mirror, "rev-parse", "scf/run-1") == head
-    executor.remove(unit)
+    executor.remove(unit, RUN)
     assert not (root / "runs" / str(RUN)).exists() and mirror.is_dir()
 
 
@@ -351,7 +385,7 @@ def test_the_worker_never_reads_the_areas_object_store(root: Path) -> None:
     """The unit can point its clone's objects anywhere; close-out reads only the bundle."""
     mirror = _mirror(root)
     executor = _executor(FakeClient())
-    executor.launch(RUN, WS, env=_unit_env())
+    executor.launch(RUN, WS, env=_unit_env(), repository=REPO)
     clone, _base, head = _unit_commits(root)
     # Another workspace's mirror, with a commit this one must never receive.
     other = root / "other-source"
@@ -381,7 +415,7 @@ def test_a_bundle_that_is_not_a_plain_small_file_is_refused(
 ) -> None:
     mirror = _mirror(root)
     executor = _executor(FakeClient())
-    executor.launch(RUN, WS, env=_unit_env())
+    executor.launch(RUN, WS, env=_unit_env(), repository=REPO)
     _clone, _base, head = _unit_commits(root)
     bundle = root / "runs" / str(RUN) / "branch.bundle"
     if kind == "symlink":
@@ -402,7 +436,7 @@ def test_a_bundle_that_is_not_a_plain_small_file_is_refused(
 def test_a_run_with_no_new_commit_gets_its_branch_at_a_commit_the_mirror_has(root: Path) -> None:
     mirror = _mirror(root)
     executor = _executor(FakeClient())
-    executor.launch(RUN, WS, env=_unit_env())
+    executor.launch(RUN, WS, env=_unit_env(), repository=REPO)
     base = _git(mirror, "rev-parse", "main")
 
     executor.collect(RUN, str(mirror), "scf/run-1", base)
@@ -441,7 +475,7 @@ def test_a_unit_that_added_no_commit_writes_no_bundle(root: Path) -> None:
 def test_the_worker_never_forces_a_branch_the_mirror_has(root: Path) -> None:
     mirror = _mirror(root)
     executor = _executor(FakeClient())
-    executor.launch(RUN, WS, env=_unit_env())
+    executor.launch(RUN, WS, env=_unit_env(), repository=REPO)
     before = _git(mirror, "rev-parse", "main")
     _clone, _base, head = _unit_commits(root, branch="main")
     moved = _git(root, "--git-dir", str(mirror), "commit-tree", "-m", "m", f"{before}^{{tree}}")
@@ -471,7 +505,7 @@ def test_no_worker_git_call_looks_for_a_repository_where_it_runs(
 
     monkeypatch.setattr(docker_executor.subprocess, "run", recording)
     executor = _executor(FakeClient())
-    executor.launch(RUN, WS, env=_unit_env())
+    executor.launch(RUN, WS, env=_unit_env(), repository=REPO)
     monkeypatch.setattr(docker_executor.subprocess, "run", real)
     _clone, _base, head = _unit_commits(root)
     monkeypatch.setattr(docker_executor.subprocess, "run", recording)
@@ -501,10 +535,56 @@ def test_unit_state_maps_running_exited_with_its_code_and_missing() -> None:
     assert executor.state(unit) == UnitState("exited", 3)
     client.store[unit].attrs["State"] = {"Status": "dead", "ExitCode": 137}
     assert executor.state(unit) == UnitState("exited", 137)
-    executor.remove(unit)
+    executor.remove(unit, RUN)
     assert executor.state(unit) == UnitState("missing")
     assert client.removed == [unit]
-    executor.remove(unit)  # a missing unit is already removed
+    executor.remove(unit, RUN)  # a missing unit is already removed
+
+
+def test_removing_a_unit_already_gone_still_removes_its_runs_area(root: Path) -> None:
+    _mirror(root)
+    client = FakeClient()
+    executor = _executor(client)
+    unit = executor.launch(RUN, WS, env=_unit_env(), repository=REPO)
+    client.store.pop(unit)  # the unit vanished; the area it worked in did not
+
+    executor.remove(unit, RUN)
+
+    assert not (root / "runs" / str(RUN)).exists() and client.removed == []
+
+
+def test_a_relaunch_of_a_run_replaces_the_area_an_earlier_launch_left(root: Path) -> None:
+    _mirror(root)
+    area = root / "runs" / str(RUN)
+    (area / "mirrors" / str(WS) / "owner" / "repo").mkdir(parents=True)
+    (area / "branch.bundle").write_text("left by an earlier launch")
+    client = FakeClient()
+
+    _executor(client).launch(RUN, WS, env=_unit_env(), repository=REPO)
+
+    assert not (area / "branch.bundle").exists()
+    assert (area / "mirrors" / str(WS) / "owner" / "repo" / "HEAD").is_file()
+    assert len(client.created) == 1
+
+
+def test_run_areas_lists_each_runs_area_and_nothing_else(root: Path) -> None:
+    other = uuid.uuid4()
+    for run in (RUN, other):
+        (root / "runs" / str(run)).mkdir(parents=True)
+    (root / "runs" / "not-a-run").mkdir()
+    (root / "runs" / str(uuid.uuid4())).write_text("a file")
+    (root / "runs" / str(uuid.uuid4())).symlink_to(root)
+    (root / "runs" / str(uuid.uuid4()).upper()).mkdir()
+    executor = _executor(FakeClient())
+
+    assert set(executor.run_areas()) == {RUN, other}
+
+    executor.remove_area(other)
+    assert set(executor.run_areas()) == {RUN}
+
+
+def test_run_areas_is_empty_before_any_run(root: Path) -> None:
+    assert _executor(FakeClient()).run_areas() == {}
 
 
 def test_a_sandbox_of_the_same_run_is_never_listed_stated_or_removed_as_a_unit() -> None:
@@ -515,7 +595,7 @@ def test_a_sandbox_of_the_same_run_is_never_listed_stated_or_removed_as_a_unit()
 
     assert executor.list_units() == {unit: RUN}
     assert executor.state(sandbox.id) == UnitState("missing")
-    executor.remove(sandbox.id)
+    executor.remove(sandbox.id, RUN)
     assert sandbox.id in client.store and client.removed == []
 
 

@@ -6,14 +6,24 @@ worker's proxy allows create, exec and inspect on every container, the worker's
 own included; a run unit reaches the daemon only through this one, which allows:
 
 - ``/_ping``, ``/version`` and ``/info``;
-- creating a container that carries the sandbox label and a run, from an allowed
-  sandbox image, as a numeric non-root user, with no network, a read-only root,
-  every capability dropped, no new privileges, resource limits and only
-  directories of its run's own area of the worktree volume mounted, and nothing
-  else in its settings;
+- creating a container named ``forge-sbx-<run>`` that carries the sandbox label
+  and its run, from an allowed sandbox image, as a numeric non-root user, with no
+  network, a read-only root, every capability dropped, no new privileges, resource
+  limits and only directories of its run's own area of the worktree volume
+  mounted, and nothing else in its settings;
 - inspecting, starting, stopping, killing, waiting on, removing and exec'ing into a
-  container that carries the sandbox label (and not the run-unit label), without a
-  privileged or root exec, and starting or inspecting such an exec.
+  container that carries the sandbox label and its run (and not the run-unit
+  label), without a privileged or root exec, and starting or inspecting such an
+  exec.
+
+Each unit is bound to its own run. The caller is the run unit whose address on the
+run units' network (``FORGE_RUN_NETWORK``) is the connection's source address, as
+the daemon lists it; its run is that unit's ``forge.agent_run_id`` label. Units drop
+every capability, so none can send from another's address. A caller that is no
+running unit is refused everything. "Its run" above is the caller's: a unit creates
+only its own run's sandbox, reaches only containers labelled with its run, and names
+a container or exec only by its full 64-hex ID, or a container by the exact name
+``forge-sbx-<run>``; never by an ID prefix the daemon would resolve.
 
 A request body is parsed strictly (no repeated key, also when only its case
 differs, at any level) and checked against an exact list of the fields the sandbox
@@ -23,9 +33,7 @@ the bytes received. A sandbox's mount subpath is rewritten into its run's area,
 
 Everything else is refused with ``403``. Each connection carries one request: the
 request is forwarded with ``Connection: close``, and only an exec start the daemon
-upgrades carries further bytes (the exec's input). shortcut: a unit could label a
-sandbox with another run and reach that run's area; matching the caller to its run
-would need its network address.
+upgrades carries further bytes (the exec's input).
 """
 
 from __future__ import annotations
@@ -45,11 +53,13 @@ from urllib.parse import parse_qs, urlsplit
 from scf_agent.sandbox import SandboxSettings
 from scf_agent.sandbox.container import SANDBOX_LABEL
 
-__all__ = ["PORT_ENV", "Decision", "Inspect", "UnitPolicy", "main", "serve"]
+__all__ = ["NETWORK_ENV", "PORT_ENV", "Decision", "Inspect", "UnitPolicy", "main", "serve"]
 
 logger = logging.getLogger("scf_worker.run_unit_proxy")
 
 PORT_ENV = "FORGE_RUN_UNIT_PROXY_PORT"
+#: The run units' network (``scf_worker.docker_executor.DockerExecutorSettings.network``).
+NETWORK_ENV = "FORGE_RUN_NETWORK"
 #: The run-unit label (``scf_worker.docker_executor.RUN_UNIT_LABEL``), kept import-light.
 RUN_UNIT_LABEL = "forge.run_unit"
 RUN_LABEL = "forge.agent_run_id"
@@ -61,10 +71,13 @@ MAX_HEAD_BYTES = 64 * 1024
 MAX_BODY_BYTES = 1024 * 1024
 HEAD_TIMEOUT_SECONDS = 30.0
 
-#: ``(kind, ref)`` to the daemon's inspect document, ``None`` when there is none.
+#: ``(kind, ref)`` to the daemon's inspect document, ``None`` when there is none. Kind
+#: ``unit`` takes a source address: the running unit at that address on the network.
 Inspect = Callable[[str, str], dict[str, Any] | None]
 
 _REF = r"([A-Za-z0-9][A-Za-z0-9_.-]{0,127})"
+#: A full container or exec ID: the daemon would resolve anything shorter as a prefix.
+_FULL_ID = re.compile(r"[0-9a-f]{64}")
 _VERSION = re.compile(r"^/v\d+(?:\.\d+)?(?=/)")
 #: An origin-form target: a plain path, then any query without spaces or a fragment.
 _TARGET = re.compile(r"/[A-Za-z0-9_./-]*(?:\?[^\s#]*)?")
@@ -217,8 +230,11 @@ class UnitPolicy:
         self._settings = settings
         self._inspect = inspect
 
-    def decide(self, method: str, target: str, body: bytes) -> Decision | str:
-        """The decision for one request, or the reason it is refused."""
+    def decide(self, method: str, target: str, body: bytes, caller: str) -> Decision | str:
+        """The decision for one request from the address ``caller``, or why it is refused."""
+        run = self._caller_run(caller)
+        if run is None:
+            return f"{caller or 'the caller'} is not a running run unit"
         if _TARGET.fullmatch(target) is None:
             return "unusable request target"
         target_path, _, query = target.partition("?")
@@ -230,7 +246,7 @@ class UnitPolicy:
             ref = match.groups()[0] if match.groups() else ""
             try:
                 document = _document(body) if has_body else None
-                refused = self._refusal(kind, ref, document, query)
+                refused = self._refusal(run, kind, ref, document, query)
             except _Refused as exc:
                 refused = str(exc)
             except (AttributeError, TypeError, ValueError):  # a field of the wrong JSON type
@@ -241,17 +257,31 @@ class UnitPolicy:
             return Decision(forwarded, upgrade=kind == "exec_start")
         return f"{method} {path} is not a sandbox operation"
 
+    def _caller_run(self, caller: str) -> str | None:
+        """The run of the running unit at ``caller``; ``None`` when no unit is there."""
+        unit = self._inspect("unit", caller) if caller else None
+        labels = ((unit or {}).get("Config") or {}).get("Labels") or {}
+        if labels.get(RUN_UNIT_LABEL) != "true":
+            return None
+        try:
+            return str(uuid.UUID(str(labels.get(RUN_LABEL))))
+        except ValueError:
+            return None
+
     def _refusal(
-        self, kind: str, ref: str, document: dict[str, Any] | None, query: str
+        self, run: str, kind: str, ref: str, document: dict[str, Any] | None, query: str
     ) -> str | None:
         if kind == "open":
             return None
+        own_name = SANDBOX_NAME_PREFIX + run
         if kind == "create":
             assert document is not None
-            names = parse_qs(query).get("name", [])
-            if any(not name.startswith(SANDBOX_NAME_PREFIX) for name in names):
-                return f"a sandbox container's name starts with {SANDBOX_NAME_PREFIX}"
-            return self._create_refusal(document)
+            if parse_qs(query).get("name") != [own_name]:
+                return f"a unit's sandbox container is named {own_name}"
+            return self._create_refusal(run, document)
+        names_container = kind in ("container", "exec_create")
+        if _FULL_ID.fullmatch(ref) is None and not (names_container and ref == own_name):
+            return f"name a container or exec by its full ID, or the unit's sandbox {own_name}"
         if kind == "exec_create":
             assert document is not None
             refused = _unknown(document, _EXEC_KEYS)
@@ -276,12 +306,14 @@ class UnitPolicy:
         labels = config.get("Labels") or {}
         if labels.get(SANDBOX_LABEL) != "true" or RUN_UNIT_LABEL in labels:
             return f"container {ref} is not a sandbox container"
+        if labels.get(RUN_LABEL) != run:
+            return f"container {ref} is not a sandbox of the unit's run"
         execs_as_container = kind == "exec_create" and not (document or {}).get("User")
         if execs_as_container and not _non_root(config.get("User")):
             return "an exec without a user runs as its container's, which is not non-root"
         return None
 
-    def _create_refusal(self, config: dict[str, Any]) -> str | None:
+    def _create_refusal(self, run: str, config: dict[str, Any]) -> str | None:
         settings = self._settings
         refused = _unknown(config, _CONFIG_KEYS)
         if refused is not None:
@@ -289,10 +321,8 @@ class UnitPolicy:
         labels = config.get("Labels") or {}
         if labels.get(SANDBOX_LABEL) != "true" or RUN_UNIT_LABEL in labels:
             return "only sandbox containers may be created"
-        try:
-            run = uuid.UUID(str(labels.get(RUN_LABEL)))
-        except ValueError:
-            return f"a sandbox names its run in {RUN_LABEL}"
+        if labels.get(RUN_LABEL) != run:
+            return f"a unit's sandbox names the unit's run in {RUN_LABEL}"
         image = config.get("Image")
         if image not in settings.resolved_allowed_images():
             return f"image {image!r} is not an allowed sandbox image"
@@ -420,8 +450,9 @@ async def handle(
             await _refuse(writer, "400 Bad Request", "unusable Content-Length")
             return
         body = await reader.readexactly(length)
+        caller = str((writer.get_extra_info("peername") or ("",))[0])
         try:
-            decision = await asyncio.to_thread(policy.decide, method, target, body)
+            decision = await asyncio.to_thread(policy.decide, method, target, body, caller)
         except Exception:  # the daemon could not answer an inspect: decide nothing
             logger.exception("could not decide %s %s", method, target)
             await _refuse(writer, "502 Bad Gateway", "the daemon could not be asked")
@@ -457,15 +488,26 @@ async def handle(
             writer.close()
 
 
-def daemon_inspect(upstream: str) -> Inspect:
-    """Inspect through the worker's proxy with the docker SDK."""
+def daemon_inspect(upstream: str, network: str) -> Inspect:
+    """Inspect through the worker's proxy with the docker SDK.
+
+    A ``unit`` is the one running run unit whose address on ``network`` is the ref.
+    """
     import docker
     from docker.errors import NotFound
 
     client = docker.APIClient(base_url=upstream)
 
+    def address(unit: dict[str, Any]) -> str:
+        networks = (unit.get("NetworkSettings") or {}).get("Networks") or {}
+        return str((networks.get(network) or {}).get("IPAddress") or "")
+
     def inspect(kind: str, ref: str) -> dict[str, Any] | None:
         try:
+            if kind == "unit":
+                units = client.containers(filters={"label": f"{RUN_UNIT_LABEL}=true"})
+                ids = [unit["Id"] for unit in units if ref and address(unit) == ref]
+                return dict(client.inspect_container(ids[0])) if len(ids) == 1 else None
             if kind == "exec":
                 return dict(client.exec_inspect(ref))
             return dict(client.inspect_container(ref))
@@ -476,7 +518,8 @@ def daemon_inspect(upstream: str) -> Inspect:
 
 
 async def serve(settings: SandboxSettings, port: int, *, inspect: Inspect | None = None) -> None:
-    policy = UnitPolicy(settings, inspect or daemon_inspect(settings.docker_host))
+    network = os.environ.get(NETWORK_ENV, "").strip() or "scf_run_units"
+    policy = UnitPolicy(settings, inspect or daemon_inspect(settings.docker_host, network))
     server = await asyncio.start_server(
         lambda r, w: handle(policy, settings.docker_host, r, w),
         host="0.0.0.0",  # the run units' network is the only one it listens on

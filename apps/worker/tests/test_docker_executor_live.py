@@ -4,15 +4,17 @@ Opt in with ``FORGE_SANDBOX_DOCKER_TESTS=1``, a worker image with the one-run en
 point in ``FORGE_RUN_IMAGE`` (``deploy/docker/worker.Dockerfile``) and a sandbox
 image in ``FORGE_SANDBOX_IMAGE_PYTHON`` (``deploy/sandbox/base.Dockerfile``).
 
-The test plays the worker: SQLite holds the run, SCF's API serves the run-record
-routes from this process, and the run units' daemon proxy runs here too. The unit
-reaches both at ``FORGE_RUN_TEST_HOST`` (default ``host.docker.internal``; on Linux
-use the test network's gateway address). The model is the offline scripted client.
+The test plays the worker: SQLite holds the run and SCF's API serves the run-record
+routes from this process. The unit reaches the API at ``FORGE_RUN_TEST_HOST``
+(default ``host.docker.internal``; on Linux use the test network's gateway address).
+The run units' daemon proxy runs from ``FORGE_RUN_IMAGE`` on the units' network, as
+in Compose, since it tells its callers apart by their address there; it reaches the
+daemon through the socket at ``/var/run/docker.sock`` on the daemon's host. The
+model is the offline scripted client.
 """
 
 from __future__ import annotations
 
-import asyncio
 import os
 import socket
 import subprocess
@@ -24,12 +26,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from docker.errors import ContainerError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_worker.agent_runner as agent_runner_module
 import scf_worker.launched_runs as launched_runs
-from scf_agent.sandbox import SandboxSettings
 from scf_agent.sandbox.container import SANDBOX_LABEL
 from scf_contracts import AgentObjective
 from scf_db.base import Base
@@ -37,7 +39,6 @@ from scf_db.models import AgentRun, AgentRunEvent, Workspace
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_worker.agent_runner import run_agent_task
 from scf_worker.run_executor import build_executor
-from scf_worker.run_unit_proxy import serve
 
 pytestmark = pytest.mark.docker
 
@@ -153,25 +154,41 @@ def _daemon_url() -> str:
 
 
 @pytest.fixture
-def unit_proxy(daemon: Any, worktrees: tuple[str, Path]) -> Iterator[str]:
-    """The run units' daemon endpoint, on this host."""
-    settings = SandboxSettings(
-        docker_host=_daemon_url(), worktree_volume=worktrees[0], image_python=SANDBOX_IMAGE
+def network(daemon: Any) -> Iterator[Any]:
+    """The run units' network."""
+    created = daemon.networks.create(f"scf-test-run-{uuid.uuid4().hex[:8]}", driver="bridge")
+    yield created
+    created.remove()
+
+
+@pytest.fixture
+def unit_proxy(daemon: Any, worktrees: tuple[str, Path], network: Any) -> Iterator[str]:
+    """The run units' daemon endpoint, on their network as in Compose."""
+    name = f"scf-test-run-proxy-{uuid.uuid4().hex[:8]}"
+    proxy = daemon.containers.run(
+        RUN_IMAGE,
+        ["python", "-m", "scf_worker.run_unit_proxy"],
+        name=name,
+        user="0",  # to open the daemon's socket, which Compose reaches through docker-proxy
+        environment={
+            "FORGE_SANDBOX_DOCKER_HOST": "unix:///var/run/docker.sock",
+            "FORGE_SANDBOX_WORKTREE_VOLUME": worktrees[0],
+            "FORGE_SANDBOX_IMAGE_PYTHON": SANDBOX_IMAGE,
+            "FORGE_RUN_NETWORK": network.name,
+        },
+        volumes={"/var/run/docker.sock": {"bind": "/var/run/docker.sock", "mode": "rw"}},
+        network=network.name,
+        detach=True,
     )
-    port = _port()
-    loop = asyncio.new_event_loop()
-    serving = loop.create_task(serve(settings, port))
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    yield f"tcp://{HOST}:{port}"
-
-    def stop() -> None:
-        serving.add_done_callback(lambda _task: loop.stop())
-        serving.cancel()
-
-    loop.call_soon_threadsafe(stop)
-    thread.join(10)
-    loop.close()
+    try:
+        probe = ["python", "-c", "import socket; socket.create_connection(('localhost', 2375), 1)"]
+        deadline = time.monotonic() + 30
+        while proxy.exec_run(probe).exit_code != 0:
+            assert time.monotonic() < deadline, proxy.logs().decode(errors="replace")
+            time.sleep(0.2)
+        yield f"tcp://{name}:2375"
+    finally:
+        proxy.remove(force=True)
 
 
 def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_behind(
@@ -179,11 +196,11 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
     worktrees: tuple[str, Path],
     database: sessionmaker[Session],
     api: str,
+    network: Any,
     unit_proxy: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     volume, root = worktrees
-    network = daemon.networks.create(f"scf-test-run-{uuid.uuid4().hex[:8]}", driver="bridge")
     for name in ("FORGE_MODEL_PROVIDER", "FORGE_RECORD_RUNS", "FORGE_DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
     for name, value in {
@@ -231,6 +248,16 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
         sandboxes = [a for a in attributes if a.get("forge.agent_run_id") == str(run_id)]
         logs = daemon.containers.get(unit).logs().decode(errors="replace")
         assert state.exit_code == 0, logs
+        # The unit saw its run's area and its repository's mirror, no other.
+        mounted = {m["Destination"] for m in daemon.containers.get(unit).attrs["Mounts"]}
+        mirror = root / "mirrors" / str(WS) / "acme" / "app"
+        assert mounted == {str(root / "runs" / str(run_id)), str(mirror)}
+        # A container on the units' network that is no run unit is refused everything.
+        ping = f"import urllib.request as u; u.urlopen('http://{unit_proxy[6:]}/_ping')"
+        with pytest.raises(ContainerError, match="403"):
+            daemon.containers.run(
+                RUN_IMAGE, ["python", "-c", ping], network=network.name, remove=True
+            )
 
         assert launched_runs.reconcile_launched_runs() == {"handoff": 1}
 
@@ -244,7 +271,6 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
         left = daemon.containers.list(all=True, filters={"label": f"forge.agent_run_id={run_id}"})
         assert left == [], [c.labels for c in left]
         # The unit worked on its own clone: its branch came back, its area is gone.
-        mirror = root / "mirrors" / str(WS) / "acme" / "app"
         branches = subprocess.run(
             ["git", "-C", str(mirror), "branch", "--list", f"scf/run-{run_id.hex[:12]}"],
             check=True,
@@ -258,4 +284,3 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
             all=True, filters={"label": f"forge.agent_run_id={run_id}"}
         ):
             container.remove(force=True)
-        network.remove()

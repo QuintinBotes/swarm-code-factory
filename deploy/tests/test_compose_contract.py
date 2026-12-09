@@ -649,5 +649,9 @@ def test_run_containers_get_a_daemon_endpoint_that_serves_only_sandboxes() -> No
     assert "ports" not in proxy and "volumes" not in proxy
     assert "healthcheck" in proxy and "limits" in proxy["deploy"]["resources"]
     worker = _service("worker")["environment"]
-    for name in ("FORGE_SANDBOX_WORKTREE_VOLUME", "FORGE_SANDBOX_IMAGE_PYTHON"):
+    for name in (
+        "FORGE_SANDBOX_WORKTREE_VOLUME",
+        "FORGE_SANDBOX_IMAGE_PYTHON",
+        "FORGE_RUN_NETWORK",
+    ):
         assert proxy["environment"][name] == worker[name], name

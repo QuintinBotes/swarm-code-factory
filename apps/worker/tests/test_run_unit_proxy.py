@@ -30,28 +30,78 @@ from scf_worker.run_unit_proxy import Decision, UnitPolicy, handle
 
 IMAGE = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0"
 SETTINGS = SandboxSettings(worktree_volume="scf_repos", docker_host="tcp://127.0.0.1:1")
+#: The calling unit's run and workspace, and its address on the run units' network.
+RUN = uuid.UUID("00000000-0000-0000-0000-0000000002f0")
+WS = uuid.UUID("00000000-0000-0000-0000-0000000002f1")
+OTHER_RUN = uuid.UUID("00000000-0000-0000-0000-0000000002f2")
+UNIT_IP = "172.30.0.5"
+OTHER_UNIT_IP = "172.30.0.6"
+OTHER_RUN_UNIT_IP = "172.30.0.7"
+
+
+def _id(name: str) -> str:
+    """A full 64-hex container or exec ID, distinct per ``name``."""
+    return uuid.uuid5(uuid.NAMESPACE_DNS, name).hex * 2
+
+
+def _sandbox(run: uuid.UUID | None, *, ws: uuid.UUID = WS, user: str = "10001:10001") -> Any:
+    labels = {SANDBOX_LABEL: "true", "forge.workspace_id": str(ws)}
+    labels |= {"forge.agent_run_id": str(run)} if run else {}
+    return {"Config": {"Labels": labels, "User": user}}
+
+
+SBX, ROOT_SBX, UID0_SBX = _id("sbx"), _id("root-sbx"), _id("uid0-sbx")
+WORKER, UNIT, BOTH = _id("worker"), _id("unit"), _id("both")
+OTHER_RUN_SBX, OTHER_WS_SBX = _id("other-run-sbx"), _id("other-ws-sbx")
+WORKER_SBX, UNLABELLED_SBX = _id("worker-sbx"), _id("unlabelled-sbx")
+IN_SBX, IN_WORKER, IN_OTHER = _id("in-sbx"), _id("in-worker"), _id("in-other")
+OWN_NAME = f"forge-sbx-{RUN}"
 CONTAINERS = {
-    "sbx": {"Config": {"Labels": {SANDBOX_LABEL: "true"}, "User": "10001:10001"}},
-    "root-sbx": {"Config": {"Labels": {SANDBOX_LABEL: "true"}, "User": ""}},
-    "uid0-sbx": {"Config": {"Labels": {SANDBOX_LABEL: "true"}, "User": "0:10001"}},
-    "worker": {"Config": {"Labels": {"com.docker.compose.service": "worker"}}},
-    "unit": {"Config": {"Labels": {RUN_UNIT_LABEL: "true"}}},
-    "both": {"Config": {"Labels": {SANDBOX_LABEL: "true", RUN_UNIT_LABEL: "true"}}},
+    SBX: _sandbox(RUN),
+    OWN_NAME: _sandbox(RUN),
+    ROOT_SBX: _sandbox(RUN, user=""),
+    UID0_SBX: _sandbox(RUN, user="0:10001"),
+    WORKER: {"Config": {"Labels": {"com.docker.compose.service": "worker"}}},
+    UNIT: {"Config": {"Labels": {RUN_UNIT_LABEL: "true", "forge.agent_run_id": str(RUN)}}},
+    BOTH: {"Config": {"Labels": {**_sandbox(RUN)["Config"]["Labels"], RUN_UNIT_LABEL: "true"}}},
+    # Another run's sandbox, in this workspace and in another one.
+    OTHER_RUN_SBX: _sandbox(OTHER_RUN),
+    f"forge-sbx-{OTHER_RUN}": _sandbox(OTHER_RUN),
+    OTHER_WS_SBX: _sandbox(uuid.uuid4(), ws=uuid.uuid4()),
+    # The worker's own sandboxes (inline runs): another run, or none named.
+    WORKER_SBX: _sandbox(uuid.uuid4()),
+    UNLABELLED_SBX: _sandbox(None),
 }
-EXECS = {"in-sbx": {"ContainerID": "sbx"}, "in-worker": {"ContainerID": "worker"}}
+EXECS = {
+    IN_SBX: {"ContainerID": SBX},
+    IN_WORKER: {"ContainerID": WORKER},
+    IN_OTHER: {"ContainerID": OTHER_RUN_SBX},
+}
+UNITS = {
+    UNIT_IP: CONTAINERS[UNIT],
+    OTHER_RUN_UNIT_IP: {
+        "Config": {"Labels": {RUN_UNIT_LABEL: "true", "forge.agent_run_id": str(OTHER_RUN)}}
+    },
+    # A unit with no usable run label is bound to no run.
+    OTHER_UNIT_IP: {"Config": {"Labels": {RUN_UNIT_LABEL: "true", "forge.agent_run_id": "x"}}},
+}
 
 
 def _inspect(kind: str, ref: str) -> dict[str, Any] | None:
-    return (EXECS if kind == "exec" else CONTAINERS).get(ref)
+    return {"exec": EXECS, "unit": UNITS}.get(kind, CONTAINERS).get(ref)
 
 
 POLICY = UnitPolicy(SETTINGS, _inspect)
 
 
-def _spec(kind: SandboxKind = SandboxKind.CONTAINER) -> SandboxSpec:
+def _decide(method: str, target: str, body: bytes, caller: str = UNIT_IP) -> Decision | str:
+    return POLICY.decide(method, target, body, caller)
+
+
+def _spec(kind: SandboxKind = SandboxKind.CONTAINER, run: uuid.UUID = RUN) -> SandboxSpec:
     return SandboxSpec(
-        agent_run_id=uuid.uuid4(),
-        workspace_id=uuid.uuid4(),
+        agent_run_id=run,
+        workspace_id=WS,
         kind=kind,
         host_worktree_path="/srv/worktrees/runA/tree",
         worktree_volume="scf_repos",
@@ -77,9 +127,7 @@ def _wire_body(provider: ContainerSandboxProvider, spec: SandboxSpec) -> dict[st
 
 
 def _create(body: dict[str, Any]) -> Decision | str:
-    return POLICY.decide(
-        "POST", "/v1.45/containers/create?name=forge-sbx-x", json.dumps(body).encode()
-    )
+    return _decide("POST", f"/v1.45/containers/create?name={OWN_NAME}", json.dumps(body).encode())
 
 
 def _sandbox_body() -> dict[str, Any]:
@@ -161,7 +209,7 @@ def _set(path: str, value: Any) -> Any:
             ),
             "of the worktree volume",
         ),
-        (_set("Labels", {SANDBOX_LABEL: "true", "forge.agent_run_id": "../x"}), "names its run"),
+        (_set("Labels", {SANDBOX_LABEL: "true", "forge.agent_run_id": "../x"}), "the unit's run"),
         (_set("Privileged", True), "Privileged"),
     ],
 )
@@ -195,7 +243,7 @@ def _with_first(body: dict[str, Any], prefix: str) -> bytes:
 def test_a_create_body_with_a_repeated_or_case_variant_key_is_refused(prefix: str) -> None:
     raw = _with_first(_sandbox_body(), prefix)
 
-    decided = POLICY.decide("POST", "/v1.45/containers/create?name=forge-sbx-x", raw)
+    decided = _decide("POST", f"/v1.45/containers/create?name={OWN_NAME}", raw)
 
     assert isinstance(decided, str) and "more than once" in decided
 
@@ -210,7 +258,7 @@ def test_a_repeated_key_inside_a_nested_object_is_refused() -> None:
 
 
 def _create_raw(raw: bytes) -> Decision | str:
-    return POLICY.decide("POST", "/containers/create?name=forge-sbx-x", raw)
+    return _decide("POST", f"/containers/create?name={OWN_NAME}", raw)
 
 
 @pytest.mark.parametrize(
@@ -225,27 +273,27 @@ def _create_raw(raw: bytes) -> Decision | str:
     ],
 )
 def test_an_exec_body_with_a_repeated_or_case_variant_key_is_refused(raw: bytes) -> None:
-    assert isinstance(POLICY.decide("POST", "/containers/sbx/exec", raw), str)
+    assert isinstance(_decide("POST", f"/containers/{SBX}/exec", raw), str)
 
 
-@pytest.mark.parametrize("container", ["root-sbx", "uid0-sbx"])
+@pytest.mark.parametrize("container", [ROOT_SBX, UID0_SBX])
 def test_an_exec_without_a_user_runs_as_its_containers_which_must_not_be_root(
     container: str,
 ) -> None:
     for body in (b'{"Cmd": ["sh"]}', b'{"Cmd": ["sh"], "User": ""}'):
-        decided = POLICY.decide("POST", f"/containers/{container}/exec", body)
+        decided = _decide("POST", f"/containers/{container}/exec", body)
 
         assert isinstance(decided, str) and "non-root" in decided
 
 
 def test_an_exec_without_a_user_in_a_non_root_sandbox_is_allowed() -> None:
-    assert isinstance(POLICY.decide("POST", "/containers/sbx/exec", b'{"Cmd": ["ls"]}'), Decision)
+    assert isinstance(_decide("POST", f"/containers/{SBX}/exec", b'{"Cmd": ["ls"]}'), Decision)
 
 
 def test_what_is_forwarded_is_the_checked_document_not_the_bytes_received() -> None:
     raw = b'{ "Cmd" : ["ls"],\n "User":"10001:10001", "Unused": null }'
 
-    decided = POLICY.decide("POST", "/containers/sbx/exec", raw)
+    decided = _decide("POST", f"/containers/{SBX}/exec", raw)
 
     assert isinstance(decided, Decision)
     assert decided.body == b'{"Cmd": ["ls"], "User": "10001:10001"}'
@@ -262,21 +310,24 @@ def test_the_sdks_own_exec_requests_are_allowed() -> None:
 
     api._post_json = post_json  # type: ignore[method-assign]
     for call in (
-        lambda: api.exec_create("sbx", ["ls"], user="10001:10001", workdir="/workspace"),
-        lambda: api.exec_start("in-sbx"),
+        lambda: api.exec_create(SBX, ["ls"], user="10001:10001", workdir="/workspace"),
+        lambda: api.exec_start(IN_SBX),
     ):
         with contextlib.suppress(ConnectionError):
             call()
 
-    assert [path for path, _ in sent] == ["/v1.45/containers/sbx/exec", "/v1.45/exec/in-sbx/start"]
+    assert [path for path, _ in sent] == [
+        f"/v1.45/containers/{SBX}/exec",
+        f"/v1.45/exec/{IN_SBX}/start",
+    ]
     for path, body in sent:
-        assert isinstance(POLICY.decide("POST", path, body), Decision), body
+        assert isinstance(_decide("POST", path, body), Decision), body
 
 
 def test_a_sandbox_is_named_as_the_providers_name_it_never_like_a_run_unit() -> None:
     body = json.dumps(_sandbox_body()).encode()
 
-    decided = POLICY.decide("POST", "/containers/create?name=scf-run-x", body)
+    decided = _decide("POST", "/containers/create?name=scf-run-x", body)
 
     assert isinstance(decided, str) and "forge-sbx-" in decided
 
@@ -296,62 +347,213 @@ def test_a_sandbox_mounts_only_one_directory_inside_the_worktree_volume(subpath:
         ("HEAD", "/_ping", b""),
         ("GET", "/v1.45/version", b""),
         ("GET", "/info", b""),
-        ("GET", "/v1.45/containers/sbx/json", b""),
-        ("POST", "/v1.45/containers/sbx/start", b""),
-        ("POST", "/containers/sbx/kill", b""),
-        ("DELETE", "/v1.45/containers/sbx?force=True&v=False", b""),
-        ("POST", "/containers/sbx/exec", b'{"Cmd": ["ls"], "User": "10001:10001"}'),
-        ("POST", "/v1.45/exec/in-sbx/start", b'{"Tty": false, "Detach": false}'),
-        ("GET", "/v1.45/exec/in-sbx/json", b""),
+        ("GET", f"/v1.45/containers/{SBX}/json", b""),
+        ("POST", f"/v1.45/containers/{SBX}/start", b""),
+        ("POST", f"/containers/{SBX}/kill", b""),
+        ("DELETE", f"/v1.45/containers/{SBX}?force=True&v=False", b""),
+        ("POST", f"/containers/{SBX}/exec", b'{"Cmd": ["ls"], "User": "10001:10001"}'),
+        ("POST", f"/v1.45/exec/{IN_SBX}/start", b'{"Tty": false, "Detach": false}'),
+        ("GET", f"/v1.45/exec/{IN_SBX}/json", b""),
     ],
 )
 def test_a_unit_may_drive_its_sandbox_containers(method: str, target: str, body: bytes) -> None:
-    assert isinstance(POLICY.decide(method, target, body), Decision)
+    assert isinstance(_decide(method, target, body), Decision)
 
 
 @pytest.mark.parametrize(
     ("method", "target", "body"),
     [
         # The worker, a run unit and anything not labelled a sandbox are out of reach.
-        ("POST", "/v1.45/containers/worker/exec", b'{"Cmd": ["env"]}'),
-        ("GET", "/containers/worker/json", b""),
-        ("POST", "/containers/worker/kill", b""),
-        ("DELETE", "/containers/unit", b""),
-        ("POST", "/containers/both/exec", b'{"Cmd": ["env"]}'),
-        ("GET", "/containers/nonexistent/json", b""),
-        ("POST", "/v1.45/exec/in-worker/start", b'{"Detach": false}'),
-        ("GET", "/exec/in-worker/json", b""),
-        ("POST", "/exec/nonexistent/start", b"{}"),
+        ("POST", f"/v1.45/containers/{WORKER}/exec", b'{"Cmd": ["env"]}'),
+        ("GET", f"/containers/{WORKER}/json", b""),
+        ("POST", f"/containers/{WORKER}/kill", b""),
+        ("DELETE", f"/containers/{UNIT}", b""),
+        ("POST", f"/containers/{BOTH}/exec", b'{"Cmd": ["env"]}'),
+        ("GET", f"/containers/{_id('nonexistent')}/json", b""),
+        ("POST", f"/v1.45/exec/{IN_WORKER}/start", b'{"Detach": false}'),
+        ("GET", f"/exec/{IN_WORKER}/json", b""),
+        ("POST", f"/exec/{_id('nonexistent')}/start", b"{}"),
         # No privileged or root exec, even in a sandbox.
-        ("POST", "/containers/sbx/exec", b'{"Cmd": ["sh"], "Privileged": true}'),
-        ("POST", "/containers/sbx/exec", b'{"Cmd": ["sh"], "User": "0"}'),
-        ("POST", "/containers/sbx/exec", b'{"Cmd": ["sh"], "User": "root:root"}'),
-        ("POST", "/containers/sbx/exec", b'{"Cmd": ["sh"], "User": "10001"}'),  # group 0 by default
-        ("POST", "/containers/sbx/exec", b'{"Cmd": ["sh"], "User": "10001:0"}'),
-        ("POST", "/containers/sbx/exec", b"not json"),
-        ("POST", "/containers/sbx/exec", b'{"User": 0, "Privileged": ["x"]}'),
-        ("POST", "/exec/in-sbx/start", b"POST /containers/worker/exec HTTP/1.1\r\n"),
+        ("POST", f"/containers/{SBX}/exec", b'{"Cmd": ["sh"], "Privileged": true}'),
+        ("POST", f"/containers/{SBX}/exec", b'{"Cmd": ["sh"], "User": "0"}'),
+        ("POST", f"/containers/{SBX}/exec", b'{"Cmd": ["sh"], "User": "root:root"}'),
+        (
+            "POST",
+            f"/containers/{SBX}/exec",
+            b'{"Cmd": ["sh"], "User": "10001"}',
+        ),  # group 0 by default
+        ("POST", f"/containers/{SBX}/exec", b'{"Cmd": ["sh"], "User": "10001:0"}'),
+        ("POST", f"/containers/{SBX}/exec", b"not json"),
+        ("POST", f"/containers/{SBX}/exec", b'{"User": 0, "Privileged": ["x"]}'),
+        ("POST", f"/exec/{IN_SBX}/start", b"POST /containers/worker/exec HTTP/1.1\r\n"),
         # Routes a unit never needs.
         ("GET", "/containers/json?all=1", b""),
-        ("PUT", "/containers/sbx/archive?path=/", b""),
-        ("GET", "/containers/sbx/archive?path=/", b""),
-        ("POST", "/containers/sbx/update", b'{"Memory": 0}'),
-        ("POST", "/containers/sbx/rename?name=worker", b""),
+        ("PUT", f"/containers/{SBX}/archive?path=/", b""),
+        ("GET", f"/containers/{SBX}/archive?path=/", b""),
+        ("POST", f"/containers/{SBX}/update", b'{"Memory": 0}'),
+        ("POST", f"/containers/{SBX}/rename?name=worker", b""),
         ("POST", "/images/create?fromImage=evil", b""),
         ("POST", "/networks/scf_run_units/connect", b"{}"),
         ("POST", "/build", b""),
         ("POST", "/volumes/create", b"{}"),
         # Path tricks.
-        ("GET", "/v1.45/containers/../containers/worker/json", b""),
-        ("GET", "/containers/sbx/json/../../worker/json", b""),
+        ("GET", f"/v1.45/containers/../containers/{WORKER}/json", b""),
+        ("GET", f"/containers/{SBX}/json/../../worker/json", b""),
         ("GET", "/containers/sbx%2F..%2Fworker/json", b""),
-        ("GET", "//containers/sbx/json", b""),
-        ("GET", "http://docker/containers/worker/json", b""),
-        ("GET", "/containers/sbx/json#frag", b""),
+        ("GET", f"//containers/{SBX}/json", b""),
+        ("GET", f"http://docker/containers/{WORKER}/json", b""),
+        ("GET", f"/containers/{SBX}/json#frag", b""),
     ],
 )
 def test_everything_else_is_refused(method: str, target: str, body: bytes) -> None:
-    assert isinstance(POLICY.decide(method, target, body), str)
+    assert isinstance(_decide(method, target, body), str)
+
+
+# --------------------------------------------------------------------------- #
+# Each unit is bound to its own run                                           #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_unit_may_name_its_own_sandbox_by_its_exact_name() -> None:
+    assert isinstance(_decide("GET", f"/containers/{OWN_NAME}/json", b""), Decision)
+    assert isinstance(_decide("POST", f"/containers/{OWN_NAME}/exec", b'{"Cmd": ["ls"]}'), Decision)
+
+
+def test_a_unit_cannot_create_a_sandbox_for_another_run() -> None:
+    other = _wire_body(ContainerSandboxProvider(), _spec(run=OTHER_RUN))
+    own = _sandbox_body()
+
+    for target, body in [
+        (f"/containers/create?name=forge-sbx-{OTHER_RUN}", other),  # another run, its own name
+        (f"/containers/create?name={OWN_NAME}", other),  # the unit's name, another run's label
+        (f"/containers/create?name=forge-sbx-{OTHER_RUN}", own),  # its label, another's name
+        ("/containers/create", own),  # no name: the daemon would pick one
+        (f"/containers/create?name={OWN_NAME}&name=forge-sbx-{OTHER_RUN}", own),
+    ]:
+        decided = _decide("POST", target, json.dumps(body).encode())
+
+        assert isinstance(decided, str), target
+    # The other run's unit may not create this one's sandbox, nor reach it.
+    assert isinstance(_create(own), Decision)
+    raw = json.dumps(own).encode()
+    target = f"/containers/create?name={OWN_NAME}"
+    assert isinstance(_decide("POST", target, raw, OTHER_RUN_UNIT_IP), str)
+    assert isinstance(_decide("GET", f"/containers/{SBX}/json", b"", OTHER_RUN_UNIT_IP), str)
+    assert isinstance(
+        _decide("GET", f"/containers/{OTHER_RUN_SBX}/json", b"", OTHER_RUN_UNIT_IP), Decision
+    )
+
+
+@pytest.mark.parametrize(
+    "container",
+    [OTHER_RUN_SBX, f"forge-sbx-{OTHER_RUN}", OTHER_WS_SBX, WORKER_SBX, UNLABELLED_SBX],
+    ids=["other-run", "other-run-by-name", "other-workspace", "worker-created", "no-run-label"],
+)
+@pytest.mark.parametrize(
+    ("method", "route", "body"),
+    [
+        ("GET", "/containers/{}/json", b""),
+        ("POST", "/containers/{}/exec", b'{"Cmd": ["ls"], "User": "10001:10001"}'),
+        ("POST", "/containers/{}/stop", b""),
+        ("POST", "/containers/{}/kill", b""),
+        ("DELETE", "/containers/{}?force=True", b""),
+    ],
+    ids=["inspect", "exec", "stop", "kill", "remove"],
+)
+def test_a_unit_cannot_reach_a_sandbox_that_is_not_its_runs(
+    container: str, method: str, route: str, body: bytes
+) -> None:
+    assert isinstance(_decide(method, route.format(container), body), str)
+
+
+def test_a_unit_cannot_start_or_inspect_an_exec_in_another_runs_sandbox() -> None:
+    assert isinstance(_decide("POST", f"/exec/{IN_OTHER}/start", b"{}"), str)
+    assert isinstance(_decide("GET", f"/exec/{IN_OTHER}/json", b""), str)
+
+
+@pytest.mark.parametrize(
+    ("method", "target", "body"),
+    [
+        ("GET", f"/containers/{SBX[:12]}/json", b""),
+        ("GET", f"/containers/{SBX[:63]}/json", b""),
+        ("POST", f"/containers/{SBX[:12]}/exec", b'{"Cmd": ["ls"]}'),
+        ("DELETE", f"/containers/{SBX[:1]}", b""),
+        ("POST", f"/exec/{IN_SBX[:12]}/start", b"{}"),
+        ("GET", f"/exec/{IN_SBX[:12]}/json", b""),
+        ("GET", f"/containers/{SBX.upper()}/json", b""),
+        ("GET", f"/exec/{OWN_NAME}/json", b""),  # a name is a container's, never an exec's
+    ],
+)
+def test_an_id_prefix_is_refused(method: str, target: str, body: bytes) -> None:
+    def inspect(kind: str, ref: str) -> dict[str, Any] | None:
+        # As the daemon: a prefix resolves to the one container or exec it starts.
+        found = _inspect(kind, ref)
+        if found is None and kind != "unit":
+            table = EXECS if kind == "exec" else CONTAINERS
+            matches = [key for key in table if key.startswith(ref.lower())]
+            found = table[matches[0]] if len(matches) == 1 else None
+        return found
+
+    decided = UnitPolicy(SETTINGS, inspect).decide(method, target, body, UNIT_IP)
+
+    assert isinstance(decided, str) and "full ID" in decided
+
+
+@pytest.mark.parametrize("caller", ["10.0.0.9", "", OTHER_UNIT_IP, "127.0.0.1"])
+@pytest.mark.parametrize(
+    ("method", "target"),
+    [("GET", "/_ping"), ("GET", "/version"), ("GET", f"/containers/{SBX}/json")],
+)
+def test_a_caller_that_is_no_run_unit_is_refused(caller: str, method: str, target: str) -> None:
+    decided = _decide(method, target, b"", caller)
+
+    assert isinstance(decided, str) and "not a running run unit" in decided
+
+
+def test_a_container_at_the_callers_address_that_is_no_unit_is_refused() -> None:
+    sandbox_at = {"10.0.0.7": CONTAINERS[SBX], "10.0.0.8": CONTAINERS[WORKER]}
+
+    def inspect(kind: str, ref: str) -> dict[str, Any] | None:
+        return sandbox_at.get(ref) if kind == "unit" else _inspect(kind, ref)
+
+    policy = UnitPolicy(SETTINGS, inspect)
+    for caller in sandbox_at:
+        assert isinstance(policy.decide("GET", "/_ping", b"", caller), str)
+
+
+def test_the_daemon_lookup_finds_the_one_running_unit_at_the_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scf_worker import run_unit_proxy
+
+    def unit(run: uuid.UUID, ip: str, network: str = "scf_run_units") -> dict[str, Any]:
+        return {"Id": _id(str(run)), "NetworkSettings": {"Networks": {network: {"IPAddress": ip}}}}
+
+    listed = [
+        unit(RUN, UNIT_IP),
+        unit(OTHER_RUN, "10.0.0.9", network="elsewhere"),
+        unit(uuid.UUID(int=1), "10.0.0.10"),
+        unit(uuid.UUID(int=2), "10.0.0.10"),  # two at one address: neither is trusted
+    ]
+
+    class FakeAPI:
+        def __init__(self, base_url: str) -> None:
+            self.base_url = base_url
+
+        def containers(self, filters: dict[str, str]) -> list[dict[str, Any]]:
+            assert filters == {"label": f"{RUN_UNIT_LABEL}=true"}
+            return listed
+
+        def inspect_container(self, ref: str) -> dict[str, Any]:
+            return {"Id": ref}
+
+    monkeypatch.setattr(docker, "APIClient", FakeAPI)
+    inspect = run_unit_proxy.daemon_inspect("tcp://docker-proxy:2375", "scf_run_units")
+
+    assert inspect("unit", UNIT_IP) == {"Id": _id(str(RUN))}
+    assert inspect("unit", "10.0.0.9") is None  # its address on another network
+    assert inspect("unit", "10.0.0.10") is None
+    assert inspect("unit", "") is None
 
 
 # --------------------------------------------------------------------------- #
@@ -401,15 +603,23 @@ class FakeDaemon:
         writer.close()
 
 
-async def _exchange(request: bytes, *, then: bytes = b"") -> tuple[bytes, list[bytes]]:
+async def _exchange(
+    request: bytes | str, *, then: bytes = b"", unit_at_loopback: bool = True
+) -> tuple[bytes, list[bytes]]:
+    """``request`` sent to the proxy from loopback, where the run unit is unless told not."""
+    units = {"127.0.0.1": CONTAINERS[UNIT]} if unit_at_loopback else {}
+
+    def inspect(kind: str, ref: str) -> dict[str, Any] | None:
+        return units.get(ref) if kind == "unit" else _inspect(kind, ref)
+
     async with FakeDaemon() as daemon:
-        policy = UnitPolicy(SETTINGS, _inspect)
+        policy = UnitPolicy(SETTINGS, inspect)
         proxy = await asyncio.start_server(
             lambda r, w: handle(policy, daemon.url, r, w), "127.0.0.1", 0
         )
         port = proxy.sockets[0].getsockname()[1]
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        writer.write(request)
+        writer.write(request.encode() if isinstance(request, str) else request)
         await writer.drain()
         if then:
             await reader.readuntil(b"\r\n\r\n")
@@ -424,10 +634,10 @@ async def _exchange(request: bytes, *, then: bytes = b"") -> tuple[bytes, list[b
 
 def test_an_allowed_request_is_forwarded_alone_with_connection_close() -> None:
     first = (
-        b"GET /v1.45/containers/sbx/json HTTP/1.1\r\nHost: docker\r\nConnection: keep-alive\r\n\r\n"
+        f"GET /v1.45/containers/{SBX}/json HTTP/1.1\r\nHost: d\r\nConnection: keep-alive\r\n\r\n"
     )
     smuggled = (
-        b"POST /containers/worker/exec HTTP/1.1\r\nHost: docker\r\nContent-Length: 2\r\n\r\n{}"
+        f"POST /containers/{WORKER}/exec HTTP/1.1\r\nHost: d\r\nContent-Length: 2\r\n\r\n{{}}"
     )
 
     answer, received = asyncio.run(_exchange(first + smuggled))
@@ -435,11 +645,11 @@ def test_an_allowed_request_is_forwarded_alone_with_connection_close() -> None:
     assert answer.startswith(b"HTTP/1.1 200 OK") and answer.endswith(b'{"ok": true}')
     [forwarded] = received  # the pipelined request never reaches the daemon
     assert b"Connection: close" in forwarded and b"keep-alive" not in forwarded
-    assert b"/containers/worker" not in forwarded
+    assert WORKER.encode() not in forwarded
 
 
 def test_a_refused_request_never_reaches_the_daemon() -> None:
-    request = b"POST /containers/worker/exec HTTP/1.1\r\nHost: d\r\nContent-Length: 2\r\n\r\n{}"
+    request = f"POST /containers/{WORKER}/exec HTTP/1.1\r\nHost: d\r\nContent-Length: 2\r\n\r\n{{}}"
 
     answer, received = asyncio.run(_exchange(request))
 
@@ -447,28 +657,37 @@ def test_a_refused_request_never_reaches_the_daemon() -> None:
     assert received == []
 
 
+def test_a_request_from_an_address_where_no_unit_runs_never_reaches_the_daemon() -> None:
+    request = f"GET /containers/{SBX}/json HTTP/1.1\r\nHost: d\r\n\r\n"
+
+    answer, received = asyncio.run(_exchange(request, unit_at_loopback=False))
+
+    assert answer.startswith(b"HTTP/1.1 403 Forbidden") and b"not a running run unit" in answer
+    assert received == []
+
+
 @pytest.mark.parametrize(
-    "request_bytes",
+    "request_text",
     [
-        b"GET /containers/sbx/json HTTP/1.1\r\nX: a\nContent-Length: 5\r\n\r\n",
-        b"GET /containers/sbx/json HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-        b"GET /containers/sbx/json HTTP/1.1\r\nBad Header: x\r\n\r\n",
-        b"GET /containers/sbx/json HTTP/2\r\n\r\n",
+        f"GET /containers/{SBX}/json HTTP/1.1\r\nX: a\nContent-Length: 5\r\n\r\n",
+        f"GET /containers/{SBX}/json HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        f"GET /containers/{SBX}/json HTTP/1.1\r\nBad Header: x\r\n\r\n",
+        f"GET /containers/{SBX}/json HTTP/2\r\n\r\n",
     ],
 )
-def test_an_ambiguous_request_is_refused_before_the_daemon(request_bytes: bytes) -> None:
-    answer, received = asyncio.run(_exchange(request_bytes))
+def test_an_ambiguous_request_is_refused_before_the_daemon(request_text: str) -> None:
+    answer, received = asyncio.run(_exchange(request_text))
 
     assert answer.startswith((b"HTTP/1.1 400", b"HTTP/1.1 411")) and received == []
 
 
 def test_an_exec_start_the_daemon_upgrades_carries_the_execs_streams() -> None:
     body = b'{"Tty": false, "Detach": false}'
-    request = (
-        b"POST /v1.45/exec/in-sbx/start HTTP/1.1\r\nHost: d\r\nConnection: Upgrade\r\n"
-        b"Upgrade: tcp\r\nContent-Type: application/json\r\n"
-        b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+    head = (
+        f"POST /v1.45/exec/{IN_SBX}/start HTTP/1.1\r\nHost: d\r\nConnection: Upgrade\r\n"
+        f"Upgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
     )
+    request = head.encode() + body
 
     answer, received = asyncio.run(_exchange(request, then=b"stdin-bytes"))
 
@@ -479,14 +698,9 @@ def test_an_exec_start_the_daemon_upgrades_carries_the_execs_streams() -> None:
 
 def test_the_daemon_receives_the_checked_document_not_the_bytes_sent() -> None:
     body = b'{"Cmd":["ls"],  "User":"10001:10001","Unused":false}'
-    request = (
-        b"POST /containers/sbx/exec HTTP/1.1\r\nHost: d\r\nContent-Length: "
-        + str(len(body)).encode()
-        + b"\r\n\r\n"
-        + body
-    )
+    head = f"POST /containers/{SBX}/exec HTTP/1.1\r\nHost: d\r\nContent-Length: {len(body)}\r\n\r\n"
 
-    answer, received = asyncio.run(_exchange(request))
+    answer, received = asyncio.run(_exchange(head.encode() + body))
 
     assert answer.startswith(b"HTTP/1.1 200 OK")
     [forwarded] = received

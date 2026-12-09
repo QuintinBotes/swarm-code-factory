@@ -45,6 +45,7 @@ from scf_worker.run_executor import (
     RUN_EXECUTOR_ENV,
     SANDBOX_BACKEND_ENV,
     ExecutorUnavailable,
+    UnavailableExecutor,
     UnitState,
     check_run_executor,
 )
@@ -67,6 +68,8 @@ class FakeExecutor:
     units: dict[str, UnitState] = field(default_factory=dict)
     launched: list[dict[str, Any]] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
+    removed_for: list[uuid.UUID] = field(default_factory=list)  # the run each removal names
+    areas: dict[uuid.UUID, float] = field(default_factory=dict)  # run -> last changed
     collected: list[tuple[Any, ...]] = field(default_factory=list)
 
     def collect(
@@ -80,23 +83,39 @@ class FakeExecutor:
         if self.refuse == "preflight":
             raise ExecutorUnavailable("daemon unreachable")
 
-    def launch(self, run_id: uuid.UUID, workspace_id: uuid.UUID, *, env: Mapping[str, str]) -> str:
+    def launch(
+        self,
+        run_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        *,
+        env: Mapping[str, str],
+        repository: str | None = None,
+    ) -> str:
         if self.refuse == "launch":
             raise RuntimeError("image pull failed")
         unit = f"unit-{len(self.launched)}"
-        self.launched.append({"run_id": run_id, "workspace_id": workspace_id, "env": dict(env)})
+        self.launched.append(
+            {"run_id": run_id, "workspace_id": workspace_id, "env": dict(env), "repo": repository}
+        )
         self.units[unit] = UnitState("running")
         return unit
 
     def state(self, unit: str) -> UnitState:
         return self.units.get(unit, UnitState("missing"))
 
-    def remove(self, unit: str) -> None:
+    def remove(self, unit: str, run_id: uuid.UUID) -> None:
         self.removed.append(unit)
+        self.removed_for.append(run_id)
         self.units.pop(unit, None)
 
     def list_units(self) -> dict[str, uuid.UUID]:
         return {f"unit-{i}": launch["run_id"] for i, launch in enumerate(self.launched)}
+
+    def run_areas(self) -> dict[uuid.UUID, float]:
+        return dict(self.areas)
+
+    def remove_area(self, run_id: uuid.UUID) -> None:
+        del self.areas[run_id]
 
 
 @pytest.fixture
@@ -614,6 +633,8 @@ def test_a_unit_gone_without_a_handoff_fails_its_run_as_lost(
     row = _row(factory, run_id)
     assert (row.status, row.output["error"]) == (DbRunStatus.FAILED, EXECUTOR_LOST)
     assert _types(factory, run_id) == ["thread.failed"]
+    # Removal names the run, so what the run left goes even when its unit is gone.
+    assert executor.removed_for == [run_id]
 
 
 def test_a_handoff_recorded_after_the_reconcilers_scan_is_not_discarded_as_lost(
@@ -814,7 +835,65 @@ def test_the_reconcile_task_reaps_with_the_configured_executor(factory, executor
     executor.launched.append({"run_id": stray, "workspace_id": WS, "env": {}})
 
     assert launched_runs.reconcile_task() == {"orphaned_unit_reaped": 1}
-    assert executor.removed == ["unit-0"]
+    assert executor.removed == ["unit-0"] and executor.removed_for == [stray]
+
+
+def _close(factory: sessionmaker[Session], run_id: uuid.UUID, *, claim_at: datetime | None) -> None:
+    """Record ``run_id``'s outcome, its close-out claim taken at ``claim_at`` if given."""
+    with factory() as s:
+        row = s.get(AgentRun, run_id)
+        assert row is not None
+        row.status, row.completed_at = DbRunStatus.SUCCEEDED, datetime.now(UTC)
+        if claim_at is not None:
+            claim = {"name": "docker", "unit": "u", "launched_at": claim_at.isoformat()}
+            row.output = {EXECUTOR_KEY: {**claim, "closing_since": claim_at.isoformat()}}
+        s.commit()
+
+
+def test_run_areas_no_open_run_or_held_claim_needs_are_swept_past_the_lease(
+    factory, executor
+) -> None:
+    now = datetime.now(UTC)
+    old, recent = (now - timedelta(hours=1)).timestamp(), now.timestamp()
+    open_run, _ = _seed(factory)
+    done, _ = _seed(factory)
+    _close(factory, done, claim_at=None)
+    closing, _ = _seed(factory)
+    _close(factory, closing, claim_at=now)  # its close-out still holds the claim
+    done_recently, _ = _seed(factory)
+    _close(factory, done_recently, claim_at=None)
+    unknown = uuid.uuid4()  # a launch whose run is gone
+    executor.areas = {open_run: old, done: old, closing: old, done_recently: recent, unknown: old}
+
+    assert launched_runs.sweep_run_areas(executor, now=now) == 2
+
+    assert set(executor.areas) == {open_run, closing, done_recently}
+    later = now + timedelta(hours=2)
+    assert launched_runs.sweep_run_areas(executor, now=later) == 2  # the claim expired
+    assert set(executor.areas) == {open_run}
+
+
+def test_the_reconcile_task_sweeps_run_areas_and_an_executor_without_areas_has_none(
+    factory, executor
+) -> None:
+    executor.areas = {uuid.uuid4(): 0.0}
+
+    assert launched_runs.reconcile_task() == {"run_area_swept": 1}
+    assert executor.areas == {}
+    assert launched_runs.sweep_run_areas(UnavailableExecutor("kubernetes")) == 0
+
+
+def test_the_launch_is_given_the_runs_repository_alone(
+    factory, executor, no_loop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agent_runner_module, "resolve_run_repository", lambda objective: objective)
+    run_id, inputs = _seed(factory)
+    inputs["context"]["repo_full_name"] = "acme/app"
+
+    run_agent_task(inputs)
+
+    [launch] = executor.launched
+    assert launch["run_id"] == run_id and launch["repo"] == "acme/app"
 
 
 # --------------------------------------------------------------------------- #
@@ -987,11 +1066,13 @@ def test_a_launch_error_that_quotes_the_units_environment_stores_no_token(
     caplog.set_level(logging.DEBUG)
     launch = executor.launch
 
-    def leaky(run_id: uuid.UUID, workspace_id: uuid.UUID, *, env: Mapping[str, str]) -> str:
+    def quotes_env(
+        run_id: uuid.UUID, workspace_id: uuid.UUID, *, env: Mapping[str, str], **_kw: Any
+    ) -> str:
         launch(run_id, workspace_id, env=env)
         raise RuntimeError(f"container create failed: {dict(env)}")
 
-    monkeypatch.setattr(executor, "launch", leaky)
+    monkeypatch.setattr(executor, "launch", quotes_env)
     run_id, inputs = _seed(factory)
 
     returned = run_agent_task(inputs)
