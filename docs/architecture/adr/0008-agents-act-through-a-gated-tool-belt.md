@@ -1,6 +1,6 @@
 # 0008. Agents act through a policy-gated tool belt with scoped credentials and enforced budgets
 
-**Status:** Accepted
+**Status:** Accepted. Superseded in part by ADR-0021 (human approval before merge).
 **Date:** 2026-11-07
 
 ## Context

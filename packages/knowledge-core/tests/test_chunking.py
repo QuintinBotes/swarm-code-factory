@@ -145,8 +145,16 @@ def test_chunk_code_returns_contract_chunks() -> None:
         assert Chunk.model_validate(c.model_dump()) == c
 
 
-def test_chunk_code_syntax_error_falls_back_to_whole_file() -> None:
+def test_chunk_code_syntax_error_keeps_the_definition_tree_sitter_recovered() -> None:
+    # #587: an error inside a definition no longer drops its symbol.
     bad = "def broken(:\n    pass\n"
+    [chunk] = chunk_code("app/broken.py", bad)
+    assert (chunk.content, chunk.symbol) == (bad.rstrip("\n"), "broken")
+    assert chunk.chunk_type is ChunkType.CODE
+
+
+def test_chunk_code_unparseable_source_falls_back_to_whole_file() -> None:
+    bad = ")))(((\n"
     chunks = chunk_code("app/broken.py", bad)
     assert len(chunks) == 1
     assert chunks[0].content == bad
@@ -489,6 +497,52 @@ def test_chunk_file_chunks_csharp_as_csharp_blocks() -> None:
     assert {"WidgetFactoryBuilder", "Size"} <= {c.symbol for c in chunks}
     lines = src.splitlines()
     for chunk in chunks:
+        assert chunk.content == "\n".join(lines[chunk.start_line - 1 : chunk.end_line])
+
+
+def _crumb_free(chunk: Chunk) -> str:
+    """The chunk's content without its breadcrumb line, when it has one."""
+    first, _, rest = chunk.content.partition("\n")
+    return rest if first.startswith(f"{chunk.path} ›") or first == chunk.path else chunk.content
+
+
+def test_a_one_line_json_file_is_cut_by_characters() -> None:
+    # #586: a one-line .json file was one 297,795-char chunk.
+    src = "{" + ",".join(f'"k{i}": {i}' for i in range(20000)) + "}"
+    chunks = chunk_file("data/big.json", src)
+    assert len(chunks) > 1
+    assert all(len(_crumb_free(c)) <= DEFAULT_MAX_CHARS for c in chunks)
+    assert "".join(_crumb_free(c) for c in chunks) == src
+    assert {(c.start_line, c.end_line) for c in chunks} == {(1, 1)}
+
+
+def test_a_long_line_under_a_heading_is_cut_by_characters() -> None:
+    src = "# Data\n\n" + "x" * 5000 + "\n\nafter\n"
+    chunks = chunk_file("docs/d.md", src, max_chars=300)
+    assert all(len(_crumb_free(c)) <= 300 for c in chunks)
+    assert "".join(_crumb_free(c) for c in chunks).count("x") == 5000
+
+
+def test_sql_without_a_grammar_is_labelled_sql_and_capped() -> None:
+    # #586: a one-line SQL query was one 12,912-char chunk labelled markdown.
+    src = "select " + ", ".join(f"c{i}" for i in range(2000)) + " from t;"
+    chunks = chunk_file("db/q.sql", src)
+    assert len(chunks) > 1
+    assert all(len(c.content) <= DEFAULT_MAX_CHARS for c in chunks)
+    assert {(c.language, c.chunk_type) for c in chunks} == {("sql", ChunkType.CODE)}
+    assert "".join(c.content for c in chunks) == src
+
+
+@pytest.mark.parametrize(
+    ("path", "language"), [("run.sh", "shell"), ("lib/a.rs", "rust"), ("A.java", "java")]
+)
+def test_code_without_a_grammar_gets_its_language_and_blocks(path: str, language: str) -> None:
+    src = "\n\n".join(f"# step {i}\necho {i}" for i in range(60))
+    chunks = chunk_file(path, src, max_chars=200)
+    assert len(chunks) > 1
+    assert all(c.language == language and len(c.content) <= 200 for c in chunks)
+    lines = src.splitlines()
+    for chunk in chunks:  # blank-line blocks, still verbatim line spans
         assert chunk.content == "\n".join(lines[chunk.start_line - 1 : chunk.end_line])
 
 

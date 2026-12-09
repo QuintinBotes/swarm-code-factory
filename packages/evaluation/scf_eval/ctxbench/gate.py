@@ -4,7 +4,7 @@ The live bar (spec J §2.4.1): J is accepted at score >= 0.92, hallucination
 <= 5.6% and p50 tokens <= 17.8k in two consecutive live runs
 (:data:`ACCEPTANCE`); a CI run fails under the hard floor 0.86 / 7% / 17.8k
 (:data:`FLOOR`). The figures are compared as they are, never rounded to the
-published precision: on 90 asks Utopia's 165/180 (0.9167) misses the bar and
+published precision: on 90 asks 165/180 (0.9167) misses the bar and
 166/180 meets it. A run also fails when its score falls more than ``noise``
 (0.05, lore's noise level) below a committed baseline. The proxy fails when
 any question's evidence hit goes from true to false, or when p50 bundle tokens

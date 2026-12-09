@@ -771,6 +771,37 @@ def test_the_update_merges_the_base_head_and_checks_the_result(
     assert _slot_free(factory)
 
 
+def test_the_update_ignores_a_rewritten_gitfile(
+    factory: sessionmaker[Session], make_repo: Callable[..., Path], bind: Any, tmp_path: Path
+) -> None:
+    """The merge names the worktree's repository, found from the mirror: a ``.git`` file
+    pointed elsewhere from inside the checkout is never read, and nothing it sets runs."""
+    mirror, run_id, services = make_repo(), _seed(factory), bind()
+    worktree = _prepared(services, run_id, mirror)
+    mine = _commit(worktree, {**RED, **GREEN})
+    landed = _land_on_main(tmp_path, {"later.txt": "x\n"})
+    marker, other = tmp_path / "marker", worktree / "other"
+    for sub in ("objects", "refs/heads"):
+        (other / sub).mkdir(parents=True)
+    (other / "HEAD").write_text("ref: refs/heads/main\n")
+    (other / "config").write_text(
+        f'[core]\n\trepositoryformatversion = 0\n\tfsmonitor = "touch {marker}; false"\n'
+        f'[filter "marked"]\n\tclean = "touch {marker}; cat"\n'
+    )
+    (worktree / ".gitattributes").write_text("* filter=marked\n")
+    (worktree / ".git").write_text("gitdir: other\n")
+
+    result = services["forge.update_branch"](_inp("forge.update_branch", run_id))
+
+    assert result.outcome == "succeeded", result.outputs
+    assert not marker.exists()
+    head = _git(mirror, "rev-parse", run_branch("forge", run_id))
+    for parent in (mine, landed):
+        _git(mirror, "merge-base", "--is-ancestor", parent, head)
+    assert (worktree / "later.txt").is_file()
+    assert _slot_free(factory)
+
+
 def test_a_conflicting_update_leaves_the_branch_as_it_was(
     factory: sessionmaker[Session], make_repo: Callable[..., Path], bind: Any, tmp_path: Path
 ) -> None:

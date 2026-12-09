@@ -258,6 +258,47 @@ def test_a_run_records_when_its_first_commit_was_authored(
     assert artifacts["first_commit_at"] == first.split()[0]
 
 
+def test_run_git_calls_ignore_a_rewritten_gitfile(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The run's git calls (commit, diff, log) name the repository recorded when its
+    worktree was made, so a ``.git`` file pointed elsewhere from inside the checkout is
+    never read, and no command set in that other repository's config runs."""
+    marker = tmp_path / "marker"
+    config = (
+        "[core]\n\trepositoryformatversion = 0\n"
+        f'\tfsmonitor = "touch {marker}; false"\n'
+        f'[filter "marked"]\n\tclean = "touch {marker}; cat"\n'
+    )
+    files = {
+        "done.txt": "yes\n",
+        "other/HEAD": "ref: refs/heads/main\n",
+        "other/config": config,
+        "other/objects/.keep": "",
+        "other/refs/heads/.keep": "",
+        ".gitattributes": "* filter=marked\n",
+        ".git": "gitdir: other\n",
+    }
+    script = [
+        *(tool_response("write_file", {"path": p, "content": c}) for p, c in files.items()),
+        tool_response("git_commit", {"message": "Add done.txt"}),
+        finish_response("done", confidence=0.95),
+    ]
+    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    _configure_provider(monkeypatch, _ProviderClient(script))
+
+    result = _run_in(repo)
+    artifacts = result["artifacts"]
+
+    assert not marker.exists()
+    assert isinstance(artifacts, dict)
+    assert artifacts["head_commit"] == _git(repo, "rev-parse", artifacts["branch"])
+    assert _git(repo, "show", f"{artifacts['branch']}:done.txt") == "yes"
+    assert artifacts["first_commit_at"]
+    [change] = result["repo_change_sets"]
+    assert "done.txt" in change["changed_files"]
+
+
 def test_a_run_on_the_scripted_client_names_no_model(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -566,6 +566,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "GET /incidents/{incident_id}",
             "GET /incidents/{incident_id}/timeline",
             "POST /incidents/{incident_id}/events",
+            "PUT /incidents/{incident_id}/deployment",
             "POST /incidents/{incident_id}/remediation",
             "GET /incidents/{incident_id}/remediation",
             "GET /incidents/{incident_id}/postmortem",
@@ -746,6 +747,9 @@ NAMED: dict[str, str] = {
     "POST /approvals subject_id": "Task",
     "POST /incidents commander_id": "User",
     "POST /incidents repo_id": "RepositoryConnection",
+    "POST /incidents deployment_id": "Deployment",
+    "PUT /incidents/{incident_id}/deployment deployment_id": "Deployment",
+    "POST /integrations/alerts/manual deployment_id": "Deployment",
     "POST /sprints/{sprint_id}/complete next_sprint_id": "Sprint2",
     "POST /world/facts/{fact_id}/supersede subject_id": "WorldEntity",
     "POST /world/facts/{fact_id}/supersede object_id": "WorldEntity",
@@ -889,6 +893,7 @@ BODIES: dict[str, Any] = {
     "POST /approvals": {"gate_type": "spec", "subject_type": "task"},
     # The caller's own project, so the commander and repository are what decide the answer.
     "POST /incidents": {"title": "x", "project_id": "{Project}"},
+    "POST /integrations/alerts/manual deployment_id": {"title": "x", "project_id": "{Project}"},
     "POST /projects/{project_id}/automations": _RULE,
     "POST /projects/{project_id}/team-access": {"team_id": "{Team}", "access_level": "read"},
     "POST /teams/{team_id}/members": {"user_id": "{User}"},
@@ -976,6 +981,7 @@ B_SEEDS = {
     "SprintStarted",
     "Milestone",
     "Incident",
+    "DeclaredIncident",
     "Task",
     "Team",
     "EstimationScale",
@@ -1200,6 +1206,8 @@ NOT_NAMED: dict[str, str] = {
     "GET /observability/audit connection_id": "An MCP connection's id: a name its workspace "
     "chooses, matched inside the caller's own audit trail",
     "POST /integrations/alerts/{provider}/webhook project_id": "Webhook (a non-goal of #189)",
+    "POST /integrations/alerts/{provider}/webhook deployment_id": "Webhook (a non-goal of "
+    "#189); still refused unless the workspace its secret verified holds it (#483)",
     **dict.fromkeys(
         [
             "POST /board/tasks acceptance_criteria[].id",

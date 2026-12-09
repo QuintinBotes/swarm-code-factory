@@ -105,3 +105,50 @@ def test_named_assignment_keeps_its_name_and_masks_a_whole_quoted_value() -> Non
 )
 def test_ordinary_code_is_left_alone(text: str) -> None:
     assert redact_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "interface Login { password: string; token: string }",  # type annotations
+        "password = GetPassword();",  # a call
+        "token = request.args.get('t')",
+        "API_KEY = os.environ['API_KEY']",  # member access
+        "self.password = password",  # the key's own name
+        "password: hashedPassword,",  # an identifier
+        "token: CancellationToken",
+        "DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}",  # secret-store placeholders
+        'API_TOKEN: "${{ secrets.API_TOKEN }}"',
+        "password: $DB_PASSWORD",
+        "Send a bearer token in the header.",  # prose
+        "Authorization: Bearer {token}",
+        "if password == other:",
+    ],
+)
+def test_code_and_placeholders_naming_a_secret_are_left_alone(text: str) -> None:
+    assert redact_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('password = "hunter2";', f"password = {REDACTED};"),
+        ('"password": "s3cret",', f'"password": {REDACTED},'),
+        ("api_key = changeme  # default", f"api_key = {REDACTED}  # default"),
+        ("curl --password=abc123 -X POST", f"curl --password={REDACTED} -X POST"),
+        ("Authorization: Bearer abcdef0123456789", f"Authorization: Bearer {REDACTED}"),
+    ],
+)
+def test_assignment_masks_only_the_literal_value(text: str, expected: str) -> None:
+    assert redact_secrets(text) == expected
+
+
+def test_pem_block_with_no_end_masks_the_key_lines_after_it() -> None:
+    text = (
+        "tls.key: |\n  -----BEGIN PRIVATE KEY-----\n  MIIBOgIBAAJBAKj34GkxFh\n"
+        "  fakekeymaterialfakekeymaterial\nport: 443\n"
+    )
+    out = redact_secrets(text)
+    assert "fakekeymaterial" not in out and "MIIBOg" not in out
+    assert out.endswith("port: 443\n")
+    assert out.count("\n") == text.count("\n")  # line numbers after the block hold

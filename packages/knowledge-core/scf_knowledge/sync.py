@@ -303,8 +303,9 @@ def iter_source_files(
 
     Directories in ``exclude_dirs``, files with an excluded suffix or a name matching
     :data:`DEFAULT_EXCLUDE_GLOBS`, and in a git checkout's top every file ``.gitignore``
-    ignores are left out. An ``index_paths`` glob that names an excluded directory as a
-    path segment (``generated/**``) re-includes it (VCS metadata excepted). With ``rules``,
+    ignores are left out. An ``index_paths`` glob whose leading segments match an excluded
+    directory's path from ``root`` (``generated/**`` re-includes ``generated``, not
+    ``pkg/generated``) re-includes it (VCS metadata excepted). With ``rules``,
     only files matching ``rules.index_paths`` (when given) and none of
     ``rules.exclude_paths`` are kept. An excluded directory is recorded in ``skipped``
     under ``excluded_dir``: in a checkout as the files git lists under it that the rules
@@ -336,8 +337,16 @@ def iter_source_files(
         for d in sorted(dirnames):
             if wanted is not None and prefix + d not in wanted:
                 continue
+            # Re-included only when a glob, cut after a segment naming ``d``, matches
+            # the directory's path from the root, not ``d`` at any depth (#589).
             if d not in exclude_dir_set or (
-                d not in _VCS_DIRS and any(d in glob.split("/") for glob in index_paths)
+                d not in _VCS_DIRS
+                and any(
+                    fnmatch.fnmatch(prefix + d, "/".join(parts[: i + 1]))
+                    for parts in (glob.split("/") for glob in index_paths)
+                    for i, part in enumerate(parts)
+                    if part == d
+                )
             ):
                 kept.append(d)
             elif skipped is not None:
@@ -670,7 +679,8 @@ def _chunk_files(files: Mapping[str, str], paths: Iterable[str], max_chars: int)
         src = files.get(path)
         if src is None:
             continue
-        file_chunks = chunk_file(path, src, max_chars=max_chars)
+        # Masked whole, before any cut, so no secret is split across chunks unmasked.
+        file_chunks = chunk_file(path, redact_secrets(src), max_chars=max_chars)
         chunks.extend(file_chunks)
         chunks.extend(symbol_chunks(file_chunks))
     return chunks
@@ -715,11 +725,12 @@ def full_sync(
 def _then(batches: Iterable[_Batch], extra: Sequence[Chunk]) -> Iterator[_Batch]:
     """``batches``, then ``extra`` (commit history) as a batch of its own.
 
-    Every sync's chunks pass through here, so this is where secrets are masked:
-    nothing unredacted is stored, served or sent to an embedding provider.
+    File text is masked whole before it is chunked (:func:`_chunk_files`), and
+    tracker and commit text before it is packed (:mod:`scf_knowledge.tracker`).
+    ``extra`` may come from a caller, so its chunks are masked again here: nothing
+    unredacted is stored, served or sent to an embedding provider.
     """
-    for paths, chunks in batches:
-        yield paths, _redacted(chunks)
+    yield from batches
     if extra:
         yield (), _redacted(extra)
 

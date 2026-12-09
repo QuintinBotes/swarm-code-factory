@@ -16,6 +16,9 @@ F34 additions: kernel-boundary isolation behind the same seam — gVisor
 (:class:`SandboxRuntimeUnavailable`, never a silent downgrade), and the
 VM-artifact sweep.
 
+#233 adds a backend setting: with ``FORGE_SANDBOX_BACKEND=kubernetes`` the
+container-backed kinds run as pods (:class:`KubernetesSandboxProvider`).
+
 ``subprocess`` is re-exported so the legacy worktree test can monkeypatch
 ``scf_agent.sandbox.subprocess.run``.
 """
@@ -49,6 +52,7 @@ from scf_agent.sandbox.container import (
 from scf_agent.sandbox.factory import KERNEL_BOUNDARY_KINDS, build_sandbox_provider
 from scf_agent.sandbox.gvisor import GvisorSandboxProvider
 from scf_agent.sandbox.images import resolve_image
+from scf_agent.sandbox.kubernetes import KubernetesSandboxProvider, KubernetesSandboxSession
 from scf_agent.sandbox.local import LocalSandboxProvider, LocalSandboxSession
 from scf_agent.sandbox.microvm import (
     MicroVMSandboxProvider,
@@ -67,8 +71,11 @@ from scf_agent.sandbox.settings import SandboxSettings, check_tier_allowed
 from scf_agent.sandbox.worktree import (
     WorktreeSandbox,
     _git,
+    checkout_git,
     discover_agents_md,
     load_agents_md,
+    stage_all,
+    worktree_git_dir,
 )
 
 __all__ = [
@@ -78,6 +85,8 @@ __all__ = [
     "ContainerSandboxProvider",
     "ContainerSandboxSession",
     "GvisorSandboxProvider",
+    "KubernetesSandboxProvider",
+    "KubernetesSandboxSession",
     "LocalSandboxProvider",
     "LocalSandboxSession",
     "MicroVMSandboxProvider",
@@ -100,6 +109,7 @@ __all__ = [
     "_git",
     "build_sandbox_provider",
     "check_tier_allowed",
+    "checkout_git",
     "detect_registered_runtimes",
     "discover_agents_md",
     "isolation_class_for",
@@ -110,6 +120,8 @@ __all__ = [
     "resolve_sandbox_kind",
     "resolve_sandbox_settings",
     "select_orphans",
+    "stage_all",
     "sweep_jailer_chroots",
     "sweep_orphaned_jailer_chroots",
+    "worktree_git_dir",
 ]
