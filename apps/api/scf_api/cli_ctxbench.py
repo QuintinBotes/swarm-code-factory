@@ -1,13 +1,8 @@
 """``scf-cli ctxbench``: the context benchmark on SCF (spec J §2.4, §2.4.1).
 
-The wiring that needs the database, auth or GitHub; the logic lives in
+The wiring that needs the database or auth; the logic lives in
 :mod:`scf_eval.ctxbench`. Commands:
 
-* ``record --sha S --cutoff T --out DIR``: a private bundle of a GitHub
-  repository. Its issues, pulls, issue comments and review comments as raw,
-  unfiltered JSON lines (``GitHubClient.iter_pages``), plus a ``git bundle``
-  of the pinned sha and a manifest of sha256s. No shipped suite reads one.
-* ``verify-bundle DIR``: sha256s, line counts, ``git bundle verify``, the sha.
 * ``build [--bm25-only]``: a fresh workspace holding the suite's committed
   corpus (refused when it does not match the manifest's corpus hash): its
   files and commits under a repo source, its issues and pull requests through
@@ -21,15 +16,14 @@ The wiring that needs the database, auth or GitHub; the logic lives in
   grade runs in its own directory under a temporary root, never under the run
   directory; ``asks.jsonl`` grows as the asks finish.
 
-The subject (``<owner>/<repo>``) comes only from ``FORGE_CTXBENCH_SUBJECT``,
-the GitHub token only from ``GITHUB_TOKEN`` and the benchmark key only from
-``FORGE_CTXBENCH_TOKEN``; none is ever printed or written to a run record.
+The subject (``<owner>/<repo>``) comes only from ``FORGE_CTXBENCH_SUBJECT``
+and the benchmark key only from ``FORGE_CTXBENCH_TOKEN``; neither is ever
+printed or written to a run record.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -39,11 +33,11 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from scf_eval.ctxbench.bank import (
     SUITE_DIR,
@@ -64,39 +58,19 @@ __all__ = ["GROUP", "add_parsers", "run"]
 
 GROUP = "ctxbench"
 TOKEN_ENV = "FORGE_CTXBENCH_TOKEN"
-GITHUB_TOKEN_ENV = "GITHUB_TOKEN"
 #: The live lane's only model credential (each call gets an empty HOME).
 API_KEY_ENV = "ANTHROPIC_API_KEY"
-
-#: Raw listings recorded per bundle: file -> (``/repos/{repo}/<path>``, params).
-_ITEMS = {"state": "all", "sort": "created", "direction": "asc", "per_page": "100"}
-_COMMENTS = {"sort": "created", "direction": "asc", "per_page": "100"}
-LISTINGS: dict[str, tuple[str, dict[str, str]]] = {
-    "github/issues.jsonl": ("issues", _ITEMS),
-    "github/pulls.jsonl": ("pulls", _ITEMS),
-    "github/issue_comments.jsonl": ("issues/comments", _COMMENTS),
-    "github/review_comments.jsonl": ("pulls/comments", _COMMENTS),
-}
-REPO_BUNDLE = "repo.bundle"
-BUNDLE_REF = "refs/heads/ctxbench"
 
 #: What the proxy asks ``assemble_context`` for (the MCP tool's defaults).
 PROXY_BUDGET_TOKENS = 8_000
 PROXY_TEMPLATE = "default"
 
 ARMS = ("none", "forge")
-_SHA_RE = re.compile(r"[0-9a-f]{40}")
 _QUOTE_RE = re.compile(r"^> ?", re.MULTILINE)
 
 
 class CtxbenchError(Exception):
     """A refusal with a message for the operator (exit 2)."""
-
-
-class PageClient(Protocol):
-    def iter_pages(
-        self, repo: str, path: str, params: Mapping[str, str] | None = None
-    ) -> Iterator[dict[str, Any]]: ...
 
 
 # --------------------------------------------------------------------------- #
@@ -108,12 +82,6 @@ def _session_factory() -> sessionmaker[Session]:
     from scf_db import create_db_engine, create_session_factory, get_database_url
 
     return create_session_factory(create_db_engine(get_database_url()))
-
-
-def _github_client(token: str) -> PageClient:
-    from scf_integrations.github import GitHubClient
-
-    return GitHubClient(token=token, timeout=30.0)
 
 
 def _git(args: Sequence[str], *, cwd: Path | None = None) -> str:
@@ -128,14 +96,6 @@ def _git(args: Sequence[str], *, cwd: Path | None = None) -> str:
     if proc.returncode:
         raise CtxbenchError(f"git {args[0]} failed: {proc.stderr.strip()[:300]}")
     return proc.stdout
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _jsonl(path: Path) -> list[dict[str, Any]]:
@@ -154,79 +114,6 @@ def _write_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> int:
 
 def _bank(args: argparse.Namespace, env: Mapping[str, str]) -> Bank:
     return load_bank(Path(args.suite), subject=subject_from_env(env))
-
-
-# --------------------------------------------------------------------------- #
-# record / verify-bundle                                                       #
-# --------------------------------------------------------------------------- #
-
-
-def record(
-    sha: str,
-    out: Path,
-    *,
-    subject: str,
-    client: PageClient,
-    source: str,
-    cutoff: str,
-) -> dict[str, Any]:
-    """Write the raw GitHub dump, the git bundle and the manifest; return the manifest."""
-    if not _SHA_RE.fullmatch(sha):
-        raise CtxbenchError("--sha must be a full 40-character commit sha")
-    if out.exists() and any(out.iterdir()):
-        raise CtxbenchError(f"{out} is not empty")
-    (out / "github").mkdir(parents=True, exist_ok=True)
-    counts = {
-        name: _write_jsonl(out / name, client.iter_pages(subject, path, params))
-        for name, (path, params) in LISTINGS.items()
-    }
-    with tempfile.TemporaryDirectory(prefix="ctxbench-record-") as tmp:
-        mirror = Path(tmp) / "mirror.git"
-        _git(["clone", "--bare", "--quiet", "--", source, str(mirror)])
-        _git(["cat-file", "-e", f"{sha}^{{commit}}"], cwd=mirror)
-        _git(["update-ref", BUNDLE_REF, sha], cwd=mirror)
-        _git(["bundle", "create", "-q", str((out / REPO_BUNDLE).resolve()), BUNDLE_REF], cwd=mirror)
-    files = [REPO_BUNDLE, *LISTINGS]
-    manifest = {
-        "subject_name": subject.split("/", 1)[1],
-        "sha": sha,
-        "cutoff": cutoff,
-        "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "counts": counts,
-        "files": {name: _sha256(out / name) for name in files},
-    }
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    return manifest
-
-
-def verify_bundle(bundle: Path) -> list[str]:
-    """Problems with a recorded bundle (empty when it verifies)."""
-    try:
-        manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return [f"manifest.json: {exc}"]
-    problems = []
-    for name, digest in sorted(manifest.get("files", {}).items()):
-        path = bundle / name
-        if not path.is_file():
-            problems.append(f"{name}: missing")
-        elif _sha256(path) != digest:
-            problems.append(f"{name}: sha256 mismatch")
-    for name, count in sorted(manifest.get("counts", {}).items()):
-        if (bundle / name).is_file() and len(_jsonl(bundle / name)) != count:
-            problems.append(f"{name}: {count} lines expected")
-    if problems:
-        return problems
-    with tempfile.TemporaryDirectory(prefix="ctxbench-verify-") as tmp:
-        try:
-            _git(["init", "-q"], cwd=Path(tmp))
-            _git(["bundle", "verify", "-q", str((bundle / REPO_BUNDLE).resolve())], cwd=Path(tmp))
-            heads = _git(["bundle", "list-heads", str((bundle / REPO_BUNDLE).resolve())])
-        except CtxbenchError as exc:
-            return [str(exc)]
-    if f"{manifest.get('sha')} {BUNDLE_REF}" not in heads.splitlines():
-        problems.append(f"{REPO_BUNDLE}: does not pin {manifest.get('sha')}")
-    return problems
 
 
 # --------------------------------------------------------------------------- #
@@ -802,13 +689,6 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
         p.add_argument("--concurrency", type=int, default=3)
         p.add_argument("--backoff", type=float, default=10.0, help="seconds before the one retry")
 
-    rec = csub.add_parser("record", help="record a private bundle of a GitHub repository")
-    rec.add_argument("--sha", required=True)
-    rec.add_argument("--out", required=True)
-    rec.add_argument("--cutoff", required=True, help="ISO 8601, recorded in the manifest")
-    rec.add_argument("--source", default=None, help="clone source (default: the GitHub repo)")
-    ver = csub.add_parser("verify-bundle", help="check a bundle's sha256s, counts and git bundle")
-    ver.add_argument("bundle")
     build = csub.add_parser("build", help="ingest the committed corpus + a viewer key")
     build.add_argument("--bm25-only", action="store_true")
     suite(build)
@@ -843,27 +723,6 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
 
 def _dispatch(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     command = args.command
-    if command == "record":
-        token = env.get(GITHUB_TOKEN_ENV, "")
-        if not token:
-            raise CtxbenchError(f"set {GITHUB_TOKEN_ENV}")
-        subject = subject_from_env(env)
-        manifest = record(
-            args.sha,
-            Path(args.out),
-            subject=subject,
-            client=_github_client(token),
-            source=args.source or f"https://github.com/{subject}.git",
-            cutoff=args.cutoff,
-        )
-        print(f"recorded {manifest['counts']} at {manifest['sha'][:12]}")
-        return 0
-    if command == "verify-bundle":
-        problems = verify_bundle(Path(args.bundle))
-        for problem in problems:
-            print(f"FAIL {problem}", file=sys.stderr)
-        print("bundle: " + ("invalid" if problems else "ok"))
-        return 1 if problems else 0
     if command == "build":
         return _cmd_build(args, env)
     if command == "proxy":
