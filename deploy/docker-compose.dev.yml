@@ -71,6 +71,15 @@ x-python-env: &python-env
   SCF_PUBLIC_URL: ${SCF_PUBLIC_URL:-${FORGE_PUBLIC_URL:-http://localhost:${CADDY_PORT:-8080}/api}}
   MCP_GATEWAY_URL: http://mcp-gateway:8001
   MINIO_ENDPOINT: http://minio:9000
+  # The workflow engine (#638). Off by default: a repository run here has no
+  # workflow run, reports `governance: "none"` and is delivered by the direct path.
+  # For the governed path (spec, plan, diff and scope gates, then the pr gate) set
+  # COMPOSE_PROFILES=temporal and WORKFLOW_ENGINE_BACKEND=temporal together in
+  # deploy/.env.dev: the profile starts a dev Temporal and the Temporal worker.
+  WORKFLOW_ENGINE_BACKEND: ${WORKFLOW_ENGINE_BACKEND:-postgres_fsm}
+  TEMPORAL_HOST: ${TEMPORAL_HOST:-temporal:7233}
+  TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
+  TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
   # F27 multi-agent coordinator (supervised runs); read by CoordinatorSettings.
   MULTI_AGENT_ENABLED: ${MULTI_AGENT_ENABLED:-false}
   # The spec engine's on-disk store. Absent this, `spec_root` defaults to the
@@ -290,6 +299,57 @@ services:
       retries: 15
       start_period: 20s
 
+  # --------------------------------------------------------------------- #
+  # Governed path, opt-in (#638): COMPOSE_PROFILES=temporal together with  #
+  # WORKFLOW_ENGINE_BACKEND=temporal. Temporal's single-process dev server  #
+  # (SQLite on a volume), the image the Helm chart's evaluation engine     #
+  # runs, and the Temporal worker that runs the workflow's activities.     #
+  # --------------------------------------------------------------------- #
+  temporal:
+    image: temporalio/temporal:1.10.1@sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225
+    profiles: [temporal]
+    command:
+      - server
+      - start-dev
+      - --ip=0.0.0.0
+      - --headless
+      - --db-filename=/home/temporal/temporal.db
+      - --namespace=${TEMPORAL_NAMESPACE:-forge}
+    volumes:
+      # The image's user owns its home, and an empty volume takes that ownership.
+      - dev-temporal-data:/home/temporal
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "localhost:7233"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  temporal-worker:
+    image: swarm-code-factory/worker:dev
+    profiles: [temporal]
+    command: ["python", "-m", "scf_worker.temporal_main"]
+    environment:
+      <<: *python-env
+      WORKFLOW_ENGINE_BACKEND: temporal
+      # The worker's mirrors and run checkouts: a governed run's branch is made here.
+      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+    volumes:
+      - forge-specs:/srv/forge/specs
+      - dev-worktrees:/srv/forge/worktrees
+    depends_on:
+      temporal:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import scf_worker.temporal_main' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+
   web:
     build:
       context: ..
@@ -354,3 +414,4 @@ volumes:
   dev-minio-data:
   dev-caddy-data:
   dev-caddy-config:
+  dev-temporal-data:

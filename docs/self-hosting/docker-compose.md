@@ -60,6 +60,10 @@ The production file follows the spec's "Production Docker Compose Requirements":
   work out of the box. Set `WORKFLOW_ENGINE_BACKEND=postgres_fsm` to go back to
   the in-database engine, which refuses those runs (#277). The schema and
   namespace steps are idempotent and run again on every `up`.
+  The dev stack (`docker-compose.dev.yml`) runs no engine unless you set
+  `COMPOSE_PROFILES=temporal` and `WORKFLOW_ENGINE_BACKEND=temporal` in
+  `deploy/.env.dev`; its `temporal` service is Temporal's single-process dev
+  server, as in the chart's evaluation engine (#638).
 
   `minio-data`, `forge-specs`, `forge_repos`, `caddy-data`, `caddy-config`) —
   never bind mounts. `forge-specs` is the spec engine's document store, mounted

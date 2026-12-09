@@ -203,7 +203,30 @@ manifests you can copy.
 Once a spec is `approved`, start a run against it. The **agent runtime** — a
 LangGraph plan → execute → verify loop — picks up the work inside a sandbox
 (a per-task Docker container by default; git-worktree host processes in development only), grounds itself in your codebase through
-the hybrid knowledge pipeline, and opens a pull request for the change.
+the hybrid knowledge pipeline, and commits the change to a run branch,
+`<prefix>/run-<id>` (the prefix is `forge` unless the repository target sets
+`branch_prefix`). The run's result names the branch (`artifacts.branch`) and its
+commit (`artifacts.head_commit`).
+
+Whether that branch leaves the stack as a pull request depends on the stack:
+
+| Stack | Repository runs | Delivery |
+|---|---|---|
+| Production compose (`deploy/docker-compose.yml`), and Helm with `temporal.enabled` | Governed: a workflow run with its spec, plan, diff and scope gates | A pull request, then the `pr` approval gate |
+| Dev stack (`make dev`), default | Ungoverned (`governance: "none"`): no workflow engine runs | A pull request, labelled ungoverned, if the run succeeded and the workspace holds GitHub App credentials |
+| Dev stack with `COMPOSE_PROFILES=temporal` and `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` | Governed, as in production | A pull request, then the `pr` approval gate |
+
+A pull request needs the workspace's GitHub App, installed on the repository (see
+[the live GitHub runbook](./runbooks/live-github.md)). A run that cannot open one
+says why in `artifacts.pull_request.status`: `not_configured` (no credentials),
+`no_changes`, or `ungoverned_refused` (a run outside a workflow run on a stack
+that runs the engine). A run that ended `escalated` is not delivered.
+
+To push the branch without opening a pull request, set `"delivery": "branch"` on
+the run's repository target (`repo_targets`). The run then pushes
+`<prefix>/run-<id>` with the workspace's GitHub App and records
+`artifacts.delivery` with the branch, the commit and `pushed`. This applies to
+ungoverned runs; a governed run always opens its pull request.
 
 Follow it live in the **[run-trace viewer](http://localhost:8080/runs)**: every
 step, tool call, and decision is recorded, so you can see exactly what the agent
