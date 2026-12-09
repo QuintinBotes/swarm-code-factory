@@ -949,6 +949,7 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
         result.artifacts["declared_checks"] = {r.id: r.outcome for r in runs}
     if not tested:
         proven = claimed if runs and not failed else []
+        result.acceptance_criteria_satisfied = proven  # only proven criteria are satisfied (#568)
         result.artifacts["criteria"] = {
             "proven": proven,
             "claimed": [c for c in claimed if c not in proven],
