@@ -15,10 +15,12 @@ connection), deterministic embedding, fixture reranker. No network.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -28,13 +30,17 @@ from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.main import create_app
+from scf_api.routers import knowledge as knowledge_router
 from scf_api.routers.knowledge import (
     get_knowledge_service,
     get_knowledge_session_factory,
 )
+from scf_api.settings import get_settings
 from scf_contracts import Chunk
+from scf_contracts.enums import SyncMode
 from scf_db.base import Base
-from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace
+from scf_db.models import KnowledgeSource, KnowledgeSyncRun, RetrievalChunk, Workspace
+from scf_db.models.enums import RunStatus
 from scf_db.session import create_session_factory
 from scf_knowledge import (
     DeterministicEmbeddingClient,
@@ -42,7 +48,9 @@ from scf_knowledge import (
     GracefulReranker,
     JinaRerankerClient,
     KnowledgeService,
+    sync_source,
 )
+from scf_knowledge.sync import SYNC_BATCH_FILES, commit_limit
 
 WORKSPACE_ID = "00000000-0000-0000-0000-0000000000a1"
 
@@ -95,6 +103,51 @@ def client(
     app.dependency_overrides[get_knowledge_session_factory] = lambda: session_factory
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture
+def sync_dir(client: TestClient, tmp_path: Path) -> Path:
+    """The workspace's sync directory, under a configured FORGE_KNOWLEDGE_SYNC_ROOT."""
+    settings = get_settings().model_copy(update={"knowledge_sync_root": str(tmp_path / "sync")})
+    client.app.dependency_overrides[get_settings] = lambda: settings
+    workspace = tmp_path / "sync" / WORKSPACE_ID
+    workspace.mkdir(parents=True)
+    return workspace
+
+
+@pytest.fixture
+def enqueued(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    """The syncs ``POST /knowledge/sync`` hands the worker, recorded and never run."""
+    jobs: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        knowledge_router, "enqueue_source_sync", lambda sid, **kw: jobs.append((sid, kw))
+    )
+    return jobs
+
+
+def _run_job(
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: str,
+    job: dict[str, Any],
+    **kwargs: Any,
+) -> Any:
+    """Run an enqueued tree sync as the worker's ``sync_source_task`` does."""
+    with session_factory() as session:
+        source = session.get(KnowledgeSource, uuid.UUID(source_id))
+        assert source is not None
+        config = source.config
+    return sync_source(
+        service,
+        source_id,
+        job["root"],
+        mode=SyncMode(job["mode"]),
+        base_ref=job["base_ref"],
+        head_ref=job["head_ref"],
+        prune=job["prune"],
+        max_commits=commit_limit(config),
+        **kwargs,
+    )
 
 
 def _seed_other_workspace(
@@ -242,6 +295,101 @@ def test_sync_full_requires_files_or_root(client: TestClient, source_id: uuid.UU
         json={"source_id": str(source_id), "mode": "full"},
     )
     assert resp.status_code == 422
+
+
+def test_sync_of_a_server_path_is_refused_when_no_sync_directory_is_configured(
+    client: TestClient, source_id: uuid.UUID, tmp_path: Path
+) -> None:
+    (tmp_path / "a.py").write_text("a = 1\n", encoding="utf-8")
+    resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": str(tmp_path)})
+    assert resp.status_code == 403, resp.text
+
+
+def _end_run(
+    session_factory: sessionmaker[Session], run_id: str, status: RunStatus = RunStatus.SUCCEEDED
+) -> None:
+    with session_factory() as session:
+        run = session.get(KnowledgeSyncRun, uuid.UUID(run_id))
+        assert run is not None
+        run.status = status
+        session.commit()
+
+
+def test_sync_enqueues_a_root_inside_the_workspace_sync_directory_resolved(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    sync_dir: Path,
+    enqueued: list[tuple[str, dict[str, Any]]],
+) -> None:
+    (sync_dir / "repo").mkdir()
+    (sync_dir / "repo" / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+    for root in ("repo", str(sync_dir / "repo")):
+        resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": root})
+        assert resp.status_code == 202, resp.text
+        _end_run(session_factory, resp.json()["sync_run_id"])
+    # The worker is handed the root this request resolved, never the caller's.
+    assert [job["root"] for _, job in enqueued] == [os.path.realpath(sync_dir / "repo")] * 2
+
+
+def test_a_sync_of_a_source_with_an_open_run_is_refused_naming_that_run(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    sync_dir: Path,
+    enqueued: list[tuple[str, dict[str, Any]]],
+) -> None:
+    (sync_dir / "repo").mkdir()
+    (sync_dir / "repo" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    tree = {"source_id": str(source_id), "root": "repo"}
+    run_id = client.post("/knowledge/sync", json=tree).json()["sync_run_id"]
+
+    for status in (RunStatus.PENDING, RunStatus.RUNNING):
+        _end_run(session_factory, run_id, status)
+        for body in (tree, {"source_id": str(source_id), "files": {"b.py": "b = 2\n"}}):
+            resp = client.post("/knowledge/sync", json=body)
+            assert resp.status_code == 409, resp.text
+            assert resp.json()["detail"] == f"sync run {run_id} of this source is {status.value}"
+    assert len(enqueued) == 1
+
+    _end_run(session_factory, run_id, RunStatus.FAILED)
+    assert client.post("/knowledge/sync", json=tree).status_code == 202
+
+
+@pytest.mark.parametrize("mode", ["full", "incremental"])
+def test_sync_refuses_a_root_outside_the_workspace_sync_directory(
+    client: TestClient, source_id: uuid.UUID, sync_dir: Path, mode: str
+) -> None:
+    other = sync_dir.parent / "00000000-0000-0000-0000-0000000000b2"
+    other.mkdir()
+    sibling = sync_dir.parent / f"{sync_dir.name}0"  # shares the workspace dir's prefix
+    sibling.mkdir()
+    (sync_dir / "escape").symlink_to(other, target_is_directory=True)
+    for root in ("/etc", "..", f"../{other.name}", str(other), "escape", str(sibling)):
+        resp = client.post(
+            "/knowledge/sync",
+            json={"source_id": str(source_id), "mode": mode, "root": root, "base_ref": "HEAD"},
+        )
+        assert resp.status_code == 403, (root, resp.text)
+
+
+@pytest.mark.parametrize("mode", ["full", "incremental"])
+def test_sync_refuses_a_root_that_is_missing_or_not_a_directory(
+    client: TestClient,
+    source_id: uuid.UUID,
+    sync_dir: Path,
+    enqueued: list[tuple[str, dict[str, Any]]],
+    mode: str,
+) -> None:
+    (sync_dir / "file.txt").write_text("not a directory\n", encoding="utf-8")
+    for root in ("does-not-exist", "file.txt"):
+        resp = client.post(
+            "/knowledge/sync",
+            json={"source_id": str(source_id), "mode": mode, "root": root, "base_ref": "HEAD"},
+        )
+        assert resp.status_code == 422, (root, resp.text)
+        assert "not a directory" in resp.json()["detail"]
+    assert enqueued == []  # nothing reaches the worker to prune the index
 
 
 # --------------------------------------------------------------------------- #
@@ -488,7 +636,7 @@ def test_sync_of_a_tracker_source_enqueues_the_worker_sync(
     resp = client.post("/knowledge/sync", json={"source_id": str(tracker), "mode": "full"})
 
     assert resp.status_code == 202, resp.text
-    assert resp.json() == {"status": "enqueued", "source_id": str(tracker)}
+    assert resp.json() == {"status": "enqueued", "source_id": str(tracker), "sync_run_id": None}
     assert enqueued == [str(tracker)]
     assert knowledge_router.SYNC_SOURCE_TASK == "forge.knowledge.sync_source"
 
@@ -510,9 +658,13 @@ def _git(repo: Path, *args: str) -> None:
 
 
 def test_sync_of_a_repo_source_indexes_commits_only_when_its_config_enables_them(
-    client: TestClient, session_factory: sessionmaker[Session], tmp_path: Path
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    service: KnowledgeService,
+    sync_dir: Path,
+    enqueued: list[tuple[str, dict[str, Any]]],
 ) -> None:
-    repo = tmp_path / "repo"
+    repo = sync_dir / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
     _git(repo, "config", "user.email", "scf@example.com")
@@ -533,7 +685,9 @@ def test_sync_of_a_repo_source_indexes_commits_only_when_its_config_enables_them
     )
     for source in (plain, enabled):
         resp = client.post("/knowledge/sync", json={"source_id": str(source), "root": str(repo)})
-        assert resp.status_code == 200, resp.text
+        assert resp.status_code == 202, resp.text
+    for sid, job in enqueued:
+        _run_job(service, session_factory, sid, job)
 
     def commit_paths(source: uuid.UUID) -> list[str]:
         with session_factory() as session:
@@ -544,6 +698,108 @@ def test_sync_of_a_repo_source_indexes_commits_only_when_its_config_enables_them
 
     assert commit_paths(plain) == []
     assert len(commit_paths(enabled)) == 1
+
+
+def _chunk_count(session_factory: sessionmaker[Session], source: uuid.UUID) -> int:
+    with session_factory() as session:
+        return len(
+            session.scalars(
+                select(RetrievalChunk.id).where(RetrievalChunk.knowledge_source_id == source)
+            ).all()
+        )
+
+
+def test_a_large_tree_sync_returns_before_it_runs_then_writes_in_batches(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    service: KnowledgeService,
+    source_id: uuid.UUID,
+    sync_dir: Path,
+    enqueued: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = 5 * SYNC_BATCH_FILES
+    for i in range(files):
+        module = sync_dir / "big" / f"pkg{i % 25}" / f"m{i}.py"
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text(f"def f{i}():\n    return {i}\n", encoding="utf-8")
+    assert client.get(f"/knowledge/sources/{source_id}/sync").json() is None
+
+    resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": "big"})
+
+    # The request returned before the sync ran: nothing is written and the run is pending.
+    assert resp.status_code == 202, resp.text
+    run_id = resp.json()["sync_run_id"]
+    assert _chunk_count(session_factory, source_id) == 0
+    pending = client.get(f"/knowledge/sources/{source_id}/sync").json()
+    assert (pending["id"], pending["status"], pending["mode"]) == (run_id, "pending", "full")
+    ((sid, job),) = enqueued
+    assert job["sync_run_id"] == run_id
+
+    # The worker's sync writes one batch at a time, each committed on its own.
+    writes: list[set[str | None]] = []
+    index = service.index
+
+    def counting_index(src: str, chunks: list[Chunk], **kw: Any) -> Any:
+        writes.append({c.path for c in chunks})
+        return index(src, chunks, **kw)
+
+    monkeypatch.setattr(service, "index", counting_index)
+    progress: list[int] = []
+    result = _run_job(
+        service, session_factory, sid, job, progress=lambda done, _: progress.append(done)
+    )
+
+    assert result.errors == []
+    assert len(writes) == 5 and all(len(paths) <= SYNC_BATCH_FILES for paths in writes)
+    assert progress == [SYNC_BATCH_FILES * n for n in range(1, 6)]
+    with session_factory() as session:
+        paths = set(
+            session.scalars(
+                select(RetrievalChunk.path).where(RetrievalChunk.knowledge_source_id == source_id)
+            )
+        )
+    assert len(paths) == files
+
+
+def test_a_policy_linked_outside_the_root_fails_the_run_without_its_content(
+    client: TestClient,
+    service: KnowledgeService,
+    source_id: uuid.UUID,
+    sync_dir: Path,
+    tmp_path: Path,
+    enqueued: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scf_worker.syncer import sync_source_task
+
+    planted = "planted-marker-c41d"
+    outside = tmp_path / "outside.txt"
+    outside.write_text(f"{planted}: 1\n", encoding="utf-8")
+    repo = sync_dir / "repo"
+    (repo / ".forge").mkdir(parents=True)
+    (repo / ".forge" / "policy.yaml").symlink_to(outside)
+    (repo / "app.py").write_text("app = 1\n", encoding="utf-8")
+
+    resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": "repo"})
+    assert resp.status_code == 202, resp.text
+    ((sid, job),) = enqueued
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    with pytest.raises(ValueError):
+        sync_source_task(sid, **job)
+
+    status = client.get(f"/knowledge/sources/{source_id}/sync")
+    assert status.json()["status"] == "failed"
+    assert status.json()["error"] == "policy file is not a regular file in the repository"
+    assert planted not in status.text
+
+
+def test_sync_progress_is_workspace_scoped(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    _, foreign = _seed_other_workspace(session_factory)
+    assert client.get(f"/knowledge/sources/{foreign}/sync").status_code == 404
+    assert client.get("/knowledge/sources/not-a-source/sync").status_code == 404
 
 
 # --------------------------------------------------------------------------- #
@@ -764,7 +1020,7 @@ def test_a_successful_sync_records_freshness_and_a_failed_one_never_does(
     client: TestClient,
     session_factory: sessionmaker[Session],
     source_id: uuid.UUID,
-    tmp_path: Path,
+    sync_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from scf_api.routers import knowledge as knowledge_router
@@ -776,7 +1032,7 @@ def test_a_successful_sync_records_freshness_and_a_failed_one_never_does(
         json={
             "source_id": str(source_id),
             "mode": "incremental",
-            "root": str(tmp_path),
+            "root": str(sync_dir),
             "base_ref": "--output=x",
         },
     )

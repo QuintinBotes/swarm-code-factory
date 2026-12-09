@@ -10,17 +10,12 @@ faked) when the runtime is unregistered or ``/dev/kvm`` is absent.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import uuid
 
 import pytest
 
-from scf_agent.sandbox import (
-    GvisorSandboxProvider,
-    MicroVMSandboxProvider,
-    detect_registered_runtimes,
-)
+from scf_agent.sandbox import GvisorSandboxProvider, MicroVMSandboxProvider
 from scf_contracts import SandboxKind, SandboxSpec
 
 _OPT_IN = os.environ.get("FORGE_SANDBOX_DOCKER_TESTS") == "1"
@@ -37,48 +32,14 @@ skip_unless_docker = pytest.mark.skipif(
 )
 
 
-def _live_client_or_skip(required_runtime: str):
-    docker = pytest.importorskip("docker")
-    client = docker.from_env()
-    try:
-        client.ping()
-    except Exception as exc:
-        pytest.skip(f"docker daemon unreachable: {exc}")
-    if required_runtime not in detect_registered_runtimes(client):
-        pytest.skip(f"OCI runtime {required_runtime!r} not registered with the daemon")
-    return client
-
-
-@pytest.fixture
-def real_gvisor():
-    client = _live_client_or_skip("runsc")
-    created: list[str] = []
-    yield client, created
-    for name in created:
-        with contextlib.suppress(Exception):
-            client.containers.get(name).remove(force=True)
-
-
-@pytest.fixture
-def real_firecracker():
-    client = _live_client_or_skip("kata-fc")
-    if not os.path.exists("/dev/kvm"):
-        pytest.skip("/dev/kvm absent — microvm tier needs a KVM-capable host")
-    created: list[str] = []
-    yield client, created
-    for name in created:
-        with contextlib.suppress(Exception):
-            client.containers.get(name).remove(force=True)
-
-
-def _spec(kind: SandboxKind, runtime: str, subpath: str = "") -> SandboxSpec:
+def _spec(kind: SandboxKind, runtime: str, volume: str) -> SandboxSpec:
     return SandboxSpec(
         agent_run_id=uuid.uuid4(),
         workspace_id=uuid.uuid4(),
         kind=kind,
         host_worktree_path="/workspace",
-        worktree_volume="forge_repos",
-        worktree_subpath=subpath,
+        worktree_volume=volume,
+        worktree_subpath="run",
         image=_SANDBOX_IMAGE,
         runtime=runtime,
     )
@@ -86,11 +47,11 @@ def _spec(kind: SandboxKind, runtime: str, subpath: str = "") -> SandboxSpec:
 
 @pytest.mark.gvisor
 @skip_unless_docker
-async def test_gvisor_inspect_runtime(real_gvisor) -> None:
+async def test_gvisor_inspect_runtime(real_gvisor, run_volume) -> None:
     """AC6 — HostConfig.Runtime == runsc on the live container."""
     client, created = real_gvisor
     provider = GvisorSandboxProvider(client=client)
-    spec = _spec(SandboxKind.GVISOR, "runsc")
+    spec = _spec(SandboxKind.GVISOR, "runsc", run_volume)
     session = await provider.create(spec)
     created.append(f"forge-sbx-{spec.agent_run_id}")
     info = client.containers.get(session.sandbox_id).attrs
@@ -100,11 +61,11 @@ async def test_gvisor_inspect_runtime(real_gvisor) -> None:
 
 @pytest.mark.gvisor
 @skip_unless_docker
-async def test_gvisor_kernel_boundary(real_gvisor) -> None:
+async def test_gvisor_kernel_boundary(real_gvisor, run_volume) -> None:
     """AC6 — /proc/version identifies gVisor's userspace kernel."""
     client, created = real_gvisor
     provider = GvisorSandboxProvider(client=client)
-    spec = _spec(SandboxKind.GVISOR, "runsc")
+    spec = _spec(SandboxKind.GVISOR, "runsc", run_volume)
     session = await provider.create(spec)
     created.append(f"forge-sbx-{spec.agent_run_id}")
     out = await session.run("cat /proc/version", cwd="/workspace", timeout_s=30)
@@ -115,11 +76,11 @@ async def test_gvisor_kernel_boundary(real_gvisor) -> None:
 
 @pytest.mark.firecracker
 @skip_unless_docker
-async def test_microvm_inspect_runtime(real_firecracker) -> None:
+async def test_microvm_inspect_runtime(real_firecracker, run_volume) -> None:
     """AC7 — HostConfig.Runtime == kata-fc on the live container."""
     client, created = real_firecracker
     provider = MicroVMSandboxProvider(client=client)
-    spec = _spec(SandboxKind.MICROVM, "kata-fc")
+    spec = _spec(SandboxKind.MICROVM, "kata-fc", run_volume)
     session = await provider.create(spec)
     created.append(f"forge-sbx-{spec.agent_run_id}")
     info = client.containers.get(session.sandbox_id).attrs
@@ -129,11 +90,11 @@ async def test_microvm_inspect_runtime(real_firecracker) -> None:
 
 @pytest.mark.firecracker
 @skip_unless_docker
-async def test_microvm_separate_kernel(real_firecracker) -> None:
+async def test_microvm_separate_kernel(real_firecracker, run_volume) -> None:
     """AC7 — the guest `uname -r` differs from the host kernel."""
     client, created = real_firecracker
     provider = MicroVMSandboxProvider(client=client)
-    spec = _spec(SandboxKind.MICROVM, "kata-fc")
+    spec = _spec(SandboxKind.MICROVM, "kata-fc", run_volume)
     session = await provider.create(spec)
     created.append(f"forge-sbx-{spec.agent_run_id}")
     assert session.guest_kernel_version, "guest kernel must be captured post-start"

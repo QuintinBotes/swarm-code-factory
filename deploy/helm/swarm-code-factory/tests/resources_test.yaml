@@ -23,3 +23,25 @@ tests:
           path: spec.template.spec.containers[0].resources.limits.cpu
       - isNotNull:
           path: spec.template.spec.containers[0].resources.limits.memory
+  - it: passes worker.concurrency to Celery only when set
+    template: templates/worker/deployment.yaml
+    set:
+      worker.concurrency: 3
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --concurrency=3
+  - it: bounds Celery's concurrency by default (#533)
+    template: templates/worker/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: --concurrency=2
+  - it: leaves Celery's default concurrency when worker.concurrency is empty
+    template: templates/worker/deployment.yaml
+    set:
+      worker.concurrency: ""
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers[0].command
+          count: 7

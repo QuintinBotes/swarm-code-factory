@@ -153,8 +153,8 @@ lists the entry as `github-app`, without its value.
   with the worker's privileges: they inherit the worker's environment, including
   `FORGE_SECRET_KEY` and `FORGE_DATABASE_URL`, which together open every
   workspace's stored `github-app` entry, and they can read the worker's own
-  process environment. A production install that serves more than one workspace
-  must run a container tier (#184 makes one the default). The `worktree` tier
+  process environment. A production install runs a container tier: it is the
+  default, and a worker outside development refuses `worktree` (#184). The `worktree` tier
   drops the `FORGE_GITHUB_*` variables from a command's environment; that is
   defence in depth, not isolation.
 
@@ -422,13 +422,19 @@ than weaken them:
 
 ## Container sandboxing (F19)
 
-By default SCF executes a task's verification/build commands as host
-subprocesses inside a git **worktree** (`FORGE_SANDBOX_KIND=worktree`). Worktrees
-are an isolation convenience, **not** a security boundary: untrusted repo code
-(tests, build scripts, transitive deps) runs with the worker's privileges. For
-multi-tenant deployments, opt in to **container** isolation
-(`FORGE_SANDBOX_KIND=container`) to run those commands inside a per-task,
-locked-down Docker container.
+By default SCF runs a task's verification/build commands inside a per-task,
+locked-down Docker container (`FORGE_SANDBOX_KIND=container`, the default when
+the variable is unset).
+
+The `worktree` tier (`FORGE_SANDBOX_KIND=worktree`) runs those commands as host
+subprocesses of the worker inside a git worktree. A worktree is an isolation
+convenience, **not** a security boundary: untrusted repo code (tests, build
+scripts, transitive deps) runs with the worker's privileges. It is for local
+development only. It must be set explicitly, and a worker whose
+`FORGE_ENVIRONMENT` is not a development name (unset, `development`, `dev`,
+`local`, `test`, `testing`) refuses to start with it. Building its settings or
+provider raises `SandboxTierNotAllowed`. Each run records the tier its commands
+ran in as `agent_run.sandbox_kind`.
 
 - **No raw Docker socket in the worker.** The worker reaches the daemon **only**
   through a `tecnativa/docker-socket-proxy` (`DOCKER_HOST=tcp://docker-proxy:2375`)
@@ -441,7 +447,21 @@ locked-down Docker container.
   scratch, and CPU/memory/PID limits.
 - **No cross-task filesystem access.** A container mounts **only** its run's
   worktree subpath at `/workspace` (`volume-subpath`, Docker Engine >= 26.1 —
-  `preflight.sh` gates this). No other task's worktree or host path is mounted.
+  `preflight.sh` and the worker's sandbox preflight refuse an older engine). No
+  other task's worktree or host path is mounted.
+- **Where checkouts and mirrors live.** Each run's checkout is a directory of its
+  own under `FORGE_SANDBOX_WORKTREE_ROOT`, the path where the worker mounts the
+  worktree volume (`/srv/forge/worktrees` in Compose and Helm). Repository mirrors
+  live on the same volume, under `FORGE_REPO_MIRRORS_DIR`
+  (`/srv/forge/worktrees/mirrors`), and are never mounted into a sandbox. With a
+  container tier, a run whose checkout root is unset, or whose checkout is not
+  under it, fails before any container is created; SCF never mounts the whole
+  volume. The worker opens only that run's checkout to the sandbox user (uid
+  10001); the run's directory around it stays private to the worker.
+- **No git metadata inside the sandbox.** A checkout's `.git` file points at the
+  mirror by an absolute path that is not mounted, so git commands fail inside the
+  sandbox. A declared command that needs repository history fails visibly. The
+  worker reads and commits the result outside the sandbox.
 - **No network by default.** `FORGE_SANDBOX_NETWORK=none`. `egress` mode routes
   the container's only path out through an allow-listing forward proxy
   (`sandbox-proxy`) on the `internal` `sandbox_egress` network, with a domain
@@ -473,10 +493,13 @@ adds two **kernel-boundary** tiers behind the same `SandboxProvider` seam:
 
 | `FORGE_SANDBOX_KIND` | Runtime | Isolation class | Boundary |
 |---|---|---|---|
-| `worktree` | — | `host_process` | none (V1 default) |
-| `container` | `runc` | `namespace` | shared host kernel |
+| `worktree` | — | `host_process` | none (development only, set explicitly) |
+| `container` | `runc` | `namespace` | shared host kernel (default) |
 | `gvisor` | `runsc` | `userspace_kernel` | gVisor application kernel services the guest's syscalls in userspace |
 | `microvm` | `kata-fc` | `microvm` | Firecracker microVM with its **own guest kernel** (Kata Containers) |
+
+What each tier contains, per PT-02 and PT-03 attempt class and as proven by the
+escape suite, is published in [Sandbox isolation levels](../security/isolation-levels.md).
 
 - **Monotonic isolation lattice.** `worktree < container < gvisor < microvm`.
   `FORGE_SANDBOX_KIND` is the workspace **minimum**; a repo's
@@ -532,17 +555,21 @@ it sets the same session cookie an SSO sign-in sets (12 hours) and redirects to
 the app.
 
 The link is built from `FORGE_PUBLIC_URL`: the address at which the browser
-reaches the API. The Docker Compose stacks do not set it for the API, so pass it
-to the command, or it prints a `http://localhost:8000` link that does not work.
-Behind the edge proxy the value must include the `/api` prefix the proxy serves:
+reaches the API. The Docker Compose stacks set it for the API. The full stack
+requires it, and behind the edge proxy it ends in the `/api` prefix the proxy
+serves (`https://<DOMAIN>/api`, see
+[docker-compose.md](docker-compose.md#configuration)). The single-user profile
+defaults it to `http://127.0.0.1:<SCF_API_PORT>` (port `8100` unless you changed
+it), with no `/api`, because it has no edge proxy. Run the command in the `api`
+container:
 
 ```bash
-# Full stack: the edge proxy serves the API under /api, so the value ends in /api.
-docker compose -f deploy/docker-compose.yml exec -e FORGE_PUBLIC_URL=https://<host>/api \
+# Full stack
+docker compose -f deploy/docker-compose.yml exec \
   api scf-cli admin sign-in-link --workspace <slug> --email <address>
 
-# Single-user profile: no edge proxy, the API is at http://127.0.0.1:8100 (no /api).
-docker compose -f deploy/docker-compose.single-user.yml exec -e FORGE_PUBLIC_URL=http://127.0.0.1:8100 \
+# Single-user profile
+docker compose -p scf-single-user exec \
   api scf-cli admin sign-in-link --workspace <slug> --email <address>
 ```
 
@@ -738,6 +765,7 @@ Kubernetes pod is still open (FR-013).
 | `POST /agent/runs/{run_id}/record/events` | Appends one event (`type`, `summary`, `payload`). SCF numbers it, redacts and truncates its text as the worker does, and sets its provenance (`enforcement`, `observed_by`, `enforceable`); the caller's claims are ignored. A type outside the event vocabulary gets `422`. A retry with the same `Idempotency-Key` stores one event. |
 | `POST /agent/runs/{run_id}/record/handoff` | Records the run's result for close-out, once: a second attempt gets `409` and the first is kept. |
 | `POST /agent/runs/{run_id}/record/usage` | Records one model call (`request_id`, `provider`, `model`, `kind`, `prompt_tokens`, `completion_tokens`) in the cost ledger, priced. SCF sets the workspace, run, task, project and time; the caller's claims are ignored. A retry with the same `request_id` stores one row; a ledger failure gets `503`. |
+| `GET /agent/runs/{run_id}/record/spend-cap` | Why a hard spend cap over the run's workspace or project stops it (`reason`), or `null`. The run asks before its model calls and stops as an in-process run does; a cap whose ledger cannot be read stops it, and caps that cannot be read at all stop nothing, since admission checked them. |
 
 - **Its own run, nothing else.** These routes accept only the live run token of
   the run in the path, read from `Authorization: Bearer`. Every other

@@ -17,15 +17,18 @@ Handlers delegate to a process-wide :class:`ConditionalPolicyEvaluator` /
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ValidationError
 
 from scf_api.auth.rbac import Permission
-from scf_api.deps import DbSession, Principal, get_current_principal
+from scf_api.deps import DbSession, Principal, SettingsDep, get_current_principal
 from scf_api.routers._rbac import require_permission
+from scf_api.routers.knowledge import _workspace_root
 from scf_api.schemas.policy import (
     PolicyRuleEvaluationOut,
     PolicyTestRequest,
@@ -38,6 +41,7 @@ from scf_api.schemas.policy import (
 )
 from scf_api.services.policy_audit_sink_db import build_policy_audit_sink
 from scf_api.services.policy_service import PolicyService
+from scf_api.settings import Settings
 from scf_contracts import Decision, Policy, ToolCall
 from scf_policy import (
     ConditionalPolicyEvaluator,
@@ -56,7 +60,6 @@ router = APIRouter(
 
 # Loading/evaluating a policy is read-only; simulation/testing reveal decisions
 # and are privileged (a read-only ``viewer`` is denied — F29 AC16).
-ReadGate = Depends(require_permission(Permission.READ))
 SimulateDep = Annotated[Principal, Depends(require_permission(Permission.RUN_AGENT))]
 TestDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
 ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
@@ -112,9 +115,30 @@ class EvaluateRequest(BaseModel):
     context: PolicyContext | None = None
 
 
-def _load_policy(evaluator: ConditionalPolicyEvaluator, repo_root: str) -> Policy:
+def _policy_path(
+    settings: Settings,
+    principal: Principal,
+    repo_root: str,
+    to_file: Callable[[Path], Path] = lambda path: path,
+) -> Path:
+    """``repo_root``'s policy file (or ``to_file`` of it), inside the workspace's directory.
+
+    ``repo_root`` is resolved like a knowledge sync ``root`` (403 outside the
+    directory, :func:`~scf_api.routers.knowledge._workspace_root`).
+    """
+    root = _workspace_root(settings, principal.workspace_id, repo_root)
+    # Resolved again: the file itself may be a link out of the directory.
+    path = to_file(resolve_policy_path(root))
+    return Path(_workspace_root(settings, principal.workspace_id, str(path)))
+
+
+def _load_policy(evaluator: ConditionalPolicyEvaluator, path: Path) -> Policy:
+    if not path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"no policy file found at {path}"
+        )
     try:
-        return evaluator.load(repo_root)
+        return evaluator.load(path)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (ValueError, ValidationError) as exc:
@@ -124,7 +148,11 @@ def _load_policy(evaluator: ConditionalPolicyEvaluator, repo_root: str) -> Polic
 
 
 def _resolve_policy(
-    evaluator: ConditionalPolicyEvaluator, policy: Policy | None, repo_root: str | None
+    evaluator: ConditionalPolicyEvaluator,
+    policy: Policy | None,
+    repo_root: str | None,
+    settings: Settings,
+    principal: Principal,
 ) -> Policy:
     if policy is not None:
         return policy
@@ -133,7 +161,7 @@ def _resolve_policy(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="one of 'policy' or 'repo_root' is required",
         )
-    return _load_policy(evaluator, repo_root)
+    return _load_policy(evaluator, _policy_path(settings, principal, repo_root))
 
 
 # --------------------------------------------------------------------------- #
@@ -141,23 +169,30 @@ def _resolve_policy(
 # --------------------------------------------------------------------------- #
 
 
-@router.get("", response_model=Policy, dependencies=[ReadGate])
+@router.get("", response_model=Policy)
 def load(
     evaluator: EvaluatorDep,
-    repo_root: Annotated[str, Query(description="Repo directory or policy file path.")],
+    settings: SettingsDep,
+    principal: ReaderDep,
+    repo_root: Annotated[
+        str,
+        Query(description="Repo directory or policy file path, inside the workspace's directory."),
+    ],
 ) -> Policy:
     """Load the effective repo policy from ``<repo_root>/.forge/policy.yaml``."""
-    return _load_policy(evaluator, repo_root)
+    return _load_policy(evaluator, _policy_path(settings, principal, repo_root))
 
 
-@router.post("/evaluate", response_model=Decision, dependencies=[ReadGate])
-def evaluate(evaluator: EvaluatorDep, request: EvaluateRequest) -> Decision:
+@router.post("/evaluate", response_model=Decision)
+def evaluate(
+    evaluator: EvaluatorDep, settings: SettingsDep, principal: ReaderDep, request: EvaluateRequest
+) -> Decision:
     """Evaluate a tool call against the supplied or loaded repo policy.
 
     When an F29 ``context`` is supplied the conditional layer composes on top of
     the flat F04 decision; otherwise this is the flat F04 decision (unchanged).
     """
-    policy = _resolve_policy(evaluator, request.policy, request.repo_root)
+    policy = _resolve_policy(evaluator, request.policy, request.repo_root, settings, principal)
     context = request.context or PolicyContext.empty()
     return evaluator.evaluate_in_context(request.action, policy, context)
 
@@ -166,11 +201,12 @@ def evaluate(evaluator: EvaluatorDep, request: EvaluateRequest) -> Decision:
 def simulate(
     evaluator: EvaluatorDep,
     service: ServiceDep,
+    settings: SettingsDep,
     request: SimulateRequest,
-    _principal: SimulateDep,
+    principal: SimulateDep,
 ) -> SimulationResult:
     """Dry-run a decision with a full per-rule trace (no persistence)."""
-    policy = _resolve_policy(evaluator, request.policy, request.repo_root)
+    policy = _resolve_policy(evaluator, request.policy, request.repo_root, settings, principal)
     return service.simulate(request.action, policy, request.context)
 
 
@@ -178,11 +214,12 @@ def simulate(
 def test(
     evaluator: EvaluatorDep,
     service: ServiceDep,
+    settings: SettingsDep,
     request: PolicyTestRequest,
-    _principal: TestDep,
+    principal: TestDep,
 ) -> PolicyTestResponse:
     """Run a ``.forge/policy.tests.yaml`` assertion suite against the policy."""
-    policy = _resolve_policy(evaluator, request.policy, request.repo_root)
+    policy = _resolve_policy(evaluator, request.policy, request.repo_root, settings, principal)
     suite = request.suite
     if suite is None:
         if not request.repo_root:
@@ -190,7 +227,7 @@ def test(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="one of 'suite' or 'repo_root' is required",
             )
-        suite_path = suite_path_for(resolve_policy_path(request.repo_root))
+        suite_path = _policy_path(settings, principal, request.repo_root, suite_path_for)
         if not suite_path.is_file():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

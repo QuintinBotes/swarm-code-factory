@@ -73,6 +73,7 @@ __all__ = [
     "DsseEnvelope",
     "DsseSignature",
     "HeldOutSummary",
+    "ScopeSummary",
     "StageVerdict",
     "Statement",
     "Subject",
@@ -190,11 +191,13 @@ class CheckOutcome(_Model):
     the sandbox tier and the sandbox image digest when the tier has one. A gate on
     the diff runs in the worker, not in a sandbox: its tier is ``None`` and its
     command hash is over its rules. A ``ci`` entry carries the check run's
-    ``conclusion`` as the repository host reported it.
+    ``conclusion`` as the repository host reported it. ``flaky`` when it failed and
+    then passed on a rerun of the same commit (#402); ``attempts`` counts its runs.
     """
 
     id: str
-    outcome: Literal["passed", "failed", "pending"]
+    outcome: Literal["passed", "failed", "flaky", "pending"]
+    attempts: int = 1
     #: ``None`` only in a predicate signed before #394 (v1), which did not record it.
     source: CheckSource | None = None
     command_sha256: str | None = None
@@ -274,6 +277,18 @@ class WeakenedTestsSummary(_Model):
     test_hook: int = 0
 
 
+class ScopeSummary(_Model):
+    """The ``scope`` gate's result and how many agent instruction files changed (#396).
+
+    ``verdict`` is ``passed`` within the task's ``allowed_paths``, ``undeclared`` when
+    the task declares none and ``write_rules`` passed, ``failed``, ``could_not_verify``,
+    ``out_of_scope``, or ``not_run`` when the gate was not reached.
+    """
+
+    verdict: str = "not_run"
+    instruction_files: int = 0
+
+
 class Verification(_Model):
     """What SCF verified about the change before a person reviewed it (#175).
 
@@ -296,6 +311,7 @@ class Verification(_Model):
     #: The spec engine's validation as the merge guard read it; ``None`` before then.
     spec_validated: bool | None = None
     test_integrity: WeakenedTestsSummary = Field(default_factory=WeakenedTestsSummary)
+    scope: ScopeSummary = Field(default_factory=ScopeSummary)
 
 
 #: The agent name SCF writes in each commit's ``Assisted-by:`` trailer (#214).

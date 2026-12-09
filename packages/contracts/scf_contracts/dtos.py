@@ -123,6 +123,11 @@ class IndexResult(_Model):
     deleted: int = 0
     skipped: int = 0
     errors: list[str] = Field(default_factory=list)
+    #: Files a filesystem sync left out, counted by reason (``too_large``,
+    #: ``not_text``, ``encoding``, ``nul``).
+    files_skipped: dict[str, int] = Field(default_factory=dict)
+    #: A bounded sample of those files, as ``"<path> (<reason>)"``.
+    files_skipped_sample: list[str] = Field(default_factory=list)
 
 
 class RerankResult(_Model):
@@ -695,6 +700,11 @@ class Policy(_Model):
     commands: dict[str, str] = Field(default_factory=dict)
     #: Runs one test: the criterion-proof gate appends one test path or node id (#384).
     tests_command: str | None = None
+    #: How many times a failing command reruns on the same commit, to tell a flaky
+    #: check from a failing one (#402). A check that passes only on a rerun is flaky.
+    flaky_reruns: int = Field(default=1, ge=0, le=3)
+    #: Whether a flaky check counts as passed. Off by default: luck is not a pass.
+    allow_flaky_pass: bool = False
     write_rules: WriteRules = Field(default_factory=WriteRules)
     review_rules: ReviewRules = Field(default_factory=ReviewRules)
     deploy_rules: DeployRules = Field(default_factory=DeployRules)
@@ -919,6 +929,9 @@ class TaskDTO(_Model):
     acceptance_criteria: list[AcceptanceCriterion] = Field(default_factory=list)
     allowed_actions: list[str] = Field(default_factory=list)
     restricted_actions: list[str] = Field(default_factory=list)
+    #: Globs of the paths the change may touch, matched as ``write_rules`` are; a change
+    #: outside them pauses for a person. Empty: undeclared (#396).
+    allowed_paths: list[str] = Field(default_factory=list)
     requires_approval: ApprovalPolicy = Field(default_factory=ApprovalPolicy)
     knowledge_scope: KnowledgeScope | None = None
     subagent_policy: SubAgentPolicy = Field(default_factory=SubAgentPolicy)

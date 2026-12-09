@@ -186,3 +186,16 @@ def test_an_explicit_project_still_wins_for_every_entity(
     }[entity](dto)
 
     assert created.project_id == second
+
+
+def test_a_tasks_allowed_paths_are_stored_and_updated(factory: sessionmaker[Session]) -> None:
+    """#396 criterion 2: ``allowed_paths`` is settable through the task API's service."""
+    ws, _ = _workspace(factory, "DEMO")
+    svc = SqlAlchemyBoardService(factory, ws)
+
+    task = svc.create_task(TaskDTO(title="Scoped", allowed_paths=["app/**", "docs/*.md"]))
+    assert task.id is not None
+    assert svc.get_task(task.id).allowed_paths == ["app/**", "docs/*.md"]
+
+    svc.update_task(task.id, task.model_copy(update={"allowed_paths": []}))
+    assert svc.get_task(task.id).allowed_paths == []

@@ -6,12 +6,15 @@ embedding, fixture reranker. No network, no live Redis/Celery broker.
 
 from __future__ import annotations
 
+import subprocess
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -21,8 +24,8 @@ from scf_api.observability.audit import AuditLog
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts.enums import APIKeyKind, SyncMode
 from scf_db.base import Base
-from scf_db.models import KnowledgeSource, Project, Workspace
-from scf_db.models.enums import PMConnectionStatus, PMProvider
+from scf_db.models import KnowledgeSource, KnowledgeSyncRun, Project, Workspace
+from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
 from scf_db.models.pm import PMConnection
 from scf_db.session import create_session_factory
 from scf_integrations.github import RetryPolicy
@@ -31,10 +34,16 @@ from scf_knowledge import (
     FixtureRerankerClient,
     KnowledgeService,
 )
+from scf_knowledge.sync import SYNC_BATCH_FILES
+from scf_worker import syncer
+from scf_worker.beat import BEAT_SCHEDULE, SYNC_RUN_SWEEP_TASK
+from scf_worker.celery_app import celery_app
 from scf_worker.syncer import (
+    ABANDONED,
     TRACKER_NOT_CONNECTED,
     TrackerNotConnectedError,
     github_tracker_client,
+    sweep_abandoned_sync_runs,
     sync_files,
     sync_repo,
     sync_source_task,
@@ -144,6 +153,250 @@ def test_sync_source_task_requires_files_or_root(
     monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
     with pytest.raises(ValueError, match="requires either"):
         sync_source_task(str(source_id))
+
+
+def _pending_run(session_factory: sessionmaker[Session], source_id: uuid.UUID) -> str:
+    with session_factory() as session:
+        source = session.get(KnowledgeSource, source_id)
+        assert source is not None
+        run = KnowledgeSyncRun(
+            workspace_id=source.workspace_id,
+            knowledge_source_id=source_id,
+            mode=SyncMode.FULL,
+            status=RunStatus.PENDING,
+        )
+        session.add(run)
+        session.commit()
+        return str(run.id)
+
+
+def _run(session_factory: sessionmaker[Session], run_id: str) -> KnowledgeSyncRun:
+    with session_factory() as session:
+        run = session.get(KnowledgeSyncRun, uuid.UUID(run_id))
+        assert run is not None
+        return run
+
+
+def test_sync_source_task_reports_a_tree_syncs_progress_on_its_run(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    files = 2 * SYNC_BATCH_FILES + 50
+    for i in range(files):
+        (tmp_path / f"m{i}.py").write_text(f"def f{i}():\n    return {i}\n")
+    (tmp_path / "blob.bin").write_bytes(b"\0\1")
+    (tmp_path / "data.txt").write_bytes(b"\xff\0binary")  # skipped: not text
+    run_id = _pending_run(session_factory, source_id)
+    seen: list[tuple[str, int]] = []
+    update = syncer._update_run
+
+    def spy(store: KnowledgeService, rid: str | None, **fields: Any) -> None:
+        update(store, rid, **fields)
+        seen.append((_run(session_factory, run_id).status.value, fields.get("resources_seen", -1)))
+
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    monkeypatch.setattr(syncer, "_update_run", spy)
+    sync_source_task(str(source_id), root=str(tmp_path), sync_run_id=run_id)
+
+    # Running through one update per written batch, then the end.
+    assert seen[:-1] == [("running", n) for n in (SYNC_BATCH_FILES, 2 * SYNC_BATCH_FILES, files)]
+    run = _run(session_factory, run_id)
+    assert run.status == RunStatus.SUCCEEDED and run.error is None
+    assert run.resources_seen == files and run.resources_skipped == 1
+    assert run.chunks_indexed > 0 and run.started_at and run.finished_at
+
+
+def test_sync_source_task_marks_its_run_failed_when_the_sync_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    run_id = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    with pytest.raises(ValueError, match="base_ref"):
+        sync_source_task(str(source_id), root=str(tmp_path), mode="incremental", sync_run_id=run_id)
+    run = _run(session_factory, run_id)
+    assert run.status == RunStatus.FAILED and run.finished_at is not None
+    assert "base_ref" in (run.error or "")
+
+
+_PLANTED = "planted-marker-5b8e"
+
+
+def _linked_outside(tmp_path: Path) -> Path:
+    outside = tmp_path / "outside.txt"
+    outside.write_text(f"{_PLANTED}\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    (repo / ".forge").mkdir(parents=True)
+    (repo / ".forge" / "policy.yaml").symlink_to(outside)
+    return repo
+
+
+def _invalid(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / ".forge").mkdir(parents=True)
+    (repo / ".forge" / "policy.yaml").write_text(
+        f"knowledge_rules: {{index_paths: {{{_PLANTED}: 1}}}}\n", encoding="utf-8"
+    )
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("make_repo", "reason"),
+    [
+        (_linked_outside, "policy file is not a regular file in the repository"),
+        (_invalid, "policy file is not valid"),
+    ],
+)
+def test_a_refused_policy_fails_the_run_with_a_fixed_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+    make_repo: Callable[[Path], Path],
+    reason: str,
+) -> None:
+    repo = make_repo(tmp_path)
+    (repo / "app.py").write_text("app = 1\n", encoding="utf-8")
+    run_id = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+
+    with pytest.raises(ValueError):
+        sync_source_task(str(source_id), root=str(repo), sync_run_id=run_id)
+
+    run = _run(session_factory, run_id)
+    assert run.status == RunStatus.FAILED and run.error == reason
+
+
+def test_a_validation_error_never_reaches_the_run_error(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        return TypeAdapter(int).validate_python(_PLANTED)
+
+    run_id = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    monkeypatch.setattr(syncer, "sync_repo", refuse)
+    with pytest.raises(ValidationError):
+        sync_source_task(str(source_id), root=str(tmp_path), sync_run_id=run_id)
+    assert _run(session_factory, run_id).error == "ValidationError"
+
+
+def test_a_failed_runs_error_names_gits_cause_without_server_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    root = _git_repo(tmp_path / "secret-root")
+    run_id = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    with pytest.raises(subprocess.CalledProcessError):
+        sync_source_task(
+            str(source_id),
+            root=str(root),
+            mode="incremental",
+            base_ref="no-such-ref",
+            sync_run_id=run_id,
+        )
+    error = _run(session_factory, run_id).error or ""
+    assert error.startswith("git failed: fatal:") and "no-such-ref" in error
+    assert "secret-root" not in error and str(tmp_path) not in error
+
+
+def test_a_git_errors_server_paths_are_scrubbed() -> None:
+    # A missing root is refused before git runs (#563), so feed git's stderr directly.
+    exc = subprocess.CalledProcessError(
+        128, ["git"], stderr="fatal: cannot change to '/srv/secret-root/missing': No such file\n"
+    )
+    assert syncer._failure(exc) == "git failed: fatal: cannot change to '<path>': No such file"
+
+
+def _git_repo(root: Path) -> Path:
+    root.mkdir()
+    (root / "a.py").write_text("a = 1\n")
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "init"]):
+        subprocess.run(
+            ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            check=True,
+        )
+    return root
+
+
+def test_the_worker_refuses_a_second_run_of_a_source_while_one_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+) -> None:
+    running = _pending_run(session_factory, source_id)
+    syncer._update_run(service, running, status=RunStatus.RUNNING)
+    second = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    monkeypatch.setattr(syncer, "_sync", lambda *a: pytest.fail("a second run synced"))
+
+    out = sync_source_task(str(source_id), files=FILES, sync_run_id=second)
+
+    assert out == {"refused": True, "running_sync_run_id": running}
+    refused = _run(session_factory, second)
+    assert refused.status == RunStatus.FAILED and refused.finished_at is not None
+    assert refused.error == f"sync run {running} of this source is already running"
+    assert _run(session_factory, running).status == RunStatus.RUNNING
+
+
+def _aged_run(
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    status: RunStatus,
+    updated_at: datetime,
+) -> str:
+    run_id = _pending_run(session_factory, source_id)
+    with session_factory() as session:
+        run = session.get(KnowledgeSyncRun, uuid.UUID(run_id))
+        assert run is not None
+        run.status, run.updated_at = status, updated_at
+        session.commit()
+    return run_id
+
+
+def test_the_sweep_fails_sync_runs_with_no_progress_past_a_configurable_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+) -> None:
+    now = datetime.now(UTC)
+    old, recent = now - timedelta(minutes=11), now - timedelta(minutes=9)
+    stale = [
+        _aged_run(session_factory, source_id, status, old)
+        for status in (RunStatus.PENDING, RunStatus.RUNNING)
+    ]
+    fresh = _aged_run(session_factory, source_id, RunStatus.RUNNING, recent)
+    ended = _aged_run(session_factory, source_id, RunStatus.SUCCEEDED, old)
+
+    assert sweep_abandoned_sync_runs(session_factory, now=now) == 0  # default: an hour
+    monkeypatch.setenv(syncer.SYNC_RUN_STALE_ENV, "600")
+    assert sweep_abandoned_sync_runs(session_factory, now=now) == 2
+
+    for run_id in stale:
+        run = _run(session_factory, run_id)
+        assert run.status == RunStatus.FAILED and run.error == ABANDONED
+        assert run.finished_at is not None
+    assert _run(session_factory, fresh).status == RunStatus.RUNNING
+    assert _run(session_factory, ended).status == RunStatus.SUCCEEDED
+    assert sweep_abandoned_sync_runs(session_factory, now=now) == 0
+    assert SYNC_RUN_SWEEP_TASK in celery_app.tasks
+    assert BEAT_SCHEDULE["knowledge-sweep-abandoned-sync-runs"]["task"] == SYNC_RUN_SWEEP_TASK
 
 
 # --------------------------------------------------------------------------- #
@@ -405,3 +658,30 @@ def test_a_failed_sync_never_records_freshness(
     assert reported["errors"] == ["embedding: down"]
     assert _last_synced(session_factory, tracker_id) is None
     assert _last_synced(session_factory, source_id) is None
+
+
+def test_a_tree_sync_of_a_missing_or_empty_root_fails_its_run_and_keeps_the_index(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "app.py").write_text("def app():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "empty").mkdir()
+    sync_source_task(str(source_id), root=str(tmp_path / "repo"))
+    indexed = service.source_paths(str(source_id))
+
+    missing = _pending_run(session_factory, source_id)
+    with pytest.raises(ValueError, match="missing or not a directory"):
+        sync_source_task(str(source_id), root=str(tmp_path / "gone"), sync_run_id=missing)
+    empty = _pending_run(session_factory, source_id)
+    sync_source_task(str(source_id), root=str(tmp_path / "empty"), sync_run_id=empty)
+
+    assert _run(session_factory, missing).status == RunStatus.FAILED
+    assert "missing or not a directory" in (_run(session_factory, missing).error or "")
+    assert _run(session_factory, empty).status == RunStatus.FAILED
+    assert "read no files" in (_run(session_factory, empty).error or "")
+    assert indexed and service.source_paths(str(source_id)) == indexed

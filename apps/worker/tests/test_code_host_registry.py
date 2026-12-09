@@ -53,7 +53,7 @@ def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[sessionmaker[Session]]:
 
 def test_the_registry_returns_github_and_refuses_a_provider_with_none() -> None:
     assert code_hosts.code_host_for("github") is code_hosts.CODE_HOSTS["github"]
-    for provider in ("gitlab", "bitbucket", "unknown"):
+    for provider in ("bitbucket", "unknown"):
         with pytest.raises(CodeHostUnsupported) as caught:
             code_hosts.code_host_for(provider)
         assert caught.value.provider == provider

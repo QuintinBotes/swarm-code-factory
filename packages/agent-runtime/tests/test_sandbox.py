@@ -79,6 +79,33 @@ def test_discover_agents_md_subpath_scopes_to_ancestry(tmp_path: Path) -> None:
     assert rels == ["AGENTS.md", "a/AGENTS.md", "a/b/AGENTS.md"]
 
 
+def test_load_agents_md_subpaths_load_only_their_chains(tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("root")
+    for name in ("a/b", "c", "other"):
+        (tmp_path / name).mkdir(parents=True)
+        (tmp_path / name / "AGENTS.md").write_text(f"rules-{name}")
+    merged = load_agents_md(tmp_path, subpaths=["a/b/file.py", "c", "../escape", "/etc"])
+    assert merged is not None
+    assert "rules-a/b" in merged and "rules-c" in merged
+    assert "rules-other" not in merged
+    assert load_agents_md(tmp_path, subpaths=[]) == "root"
+
+
+def test_load_agents_md_caps_size_and_names_what_was_left_out(tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("root")
+    (tmp_path / "big").mkdir()
+    (tmp_path / "big" / "AGENTS.md").write_text("y" * 5000)
+    merged = load_agents_md(tmp_path, subpaths=["big"], max_bytes=1000)
+    assert merged is not None
+    assert "root" in merged and "y" * 100 not in merged
+    assert "left out: big/AGENTS.md" in merged
+    # A root file alone over the cap keeps its head and says it was cut.
+    (tmp_path / "AGENTS.md").write_text("z" * 5000)
+    merged = load_agents_md(tmp_path, subpaths=[], max_bytes=1000)
+    assert merged is not None and merged.startswith("z" * 1000)
+    assert "left out: AGENTS.md" in merged
+
+
 def test_worktree_created_and_cleaned(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -130,6 +157,19 @@ def test_cleanup_is_idempotent(tmp_path: Path) -> None:
     # A second cleanup on an already-removed sandbox is a no-op (no raise).
     sandbox.cleanup()
     assert not worktree.exists()
+
+
+def test_a_failed_create_removes_its_holder(tmp_path: Path) -> None:
+    """#533: a worktree git refuses leaves no empty holder behind."""
+    repo, root = tmp_path / "repo", tmp_path / "root"
+    repo.mkdir()
+    root.mkdir()
+    _init_repo(repo)
+
+    sandbox = WorktreeSandbox(repo, base_branch="no-such-branch", root=root)
+    with pytest.raises(SandboxError, match="failed"):
+        sandbox.create("forge/refused")
+    assert list(root.iterdir()) == []
 
 
 def test_git_missing_binary_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Annotated, Any, Protocol, runtime_checkable
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, ValidationError
@@ -44,7 +44,7 @@ from scf_api.services import spec_version_service
 from scf_api.services.spec_draft_service import SpecDraft, draft_spec
 from scf_api.services.spec_import_service import SpecImport, SpecImportRequest, import_spec
 from scf_api.settings import get_settings
-from scf_board.exceptions import EntityNotFoundError, NoProjectError, TaskIdTakenError
+from scf_board.exceptions import EntityNotFoundError, NoProjectError
 from scf_contracts import (
     BoardFilter,
     BoardService,
@@ -396,6 +396,17 @@ def spec_create(
     return manifest
 
 
+@router.get("/specs", response_model=list[SpecManifest], dependencies=[ReadGate])
+def list_specs(
+    engine: EngineDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[SpecManifest]:
+    """One page of the caller's workspace's specs, in spec-directory order."""
+    with _spec_errors():
+        return engine.list_specs()[offset : offset + limit]
+
+
 @router.get("/specs/{spec_id}", response_model=SpecManifest, dependencies=[ReadGate])
 def read_manifest(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
     """Read a spec manifest by its deterministic uuid."""
@@ -515,7 +526,11 @@ def spec_plan(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
 
 @router.post("/specs/{spec_id}/approve", response_model=SpecManifest, dependencies=[WriteGate])
 def approve_spec(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
-    """Approve a spec (the human gate); moves it to ``approved``."""
+    """Approve a spec (the human gate); moves it to ``approved``.
+
+    409 naming what is missing when the spec has no repositories or no
+    acceptance criteria: its tasks would have nothing to run against or verify.
+    """
     with _spec_errors():
         return engine.approve_spec(spec_id)
 
@@ -582,15 +597,12 @@ def _put_on_board(board: BoardService, tasks: list[TaskDTO]) -> list[TaskDTO]:
 def spec_tasks(engine: EngineDep, board: BoardServiceDep, spec_id: SpecRef) -> list[TaskDTO]:
     """Generate implementation tasks from an approved spec (gated) and put them on the board.
 
-    Returns the board's copy of each task. 409 when another workspace already
-    holds a generated task id (the ids derive from the spec key alone).
+    Returns the board's copy of each task.
     """
     with _spec_errors():
         tasks = engine.spec_tasks(spec_id)
     try:
         return _put_on_board(board, tasks)
-    except TaskIdTakenError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except NoProjectError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)

@@ -400,7 +400,7 @@ async def test_proof_is_one_more_check_after_the_declared_ones_and_before_the_re
     assert result.all_passed
     [attempt] = _context(factory, run_id)["checks"]
     ids = [c["id"] for c in attempt["checks"]]
-    assert ids.index("criterion_proof") == ids.index("test_integrity") + 1
+    assert ids.index("criterion_proof") == ids.index("scope") + 1
     assert ids[-2:] == ["criterion_audit", "independent_review"]
     recorded = {c["id"]: c for c in attempt["criteria"]}
     assert recorded["AC-1"]["kind"] == "change"

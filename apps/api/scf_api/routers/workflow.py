@@ -8,6 +8,7 @@ Serves the FSM workflow surface over HTTP:
 * ``GET  /workflow/runs/{run_id}/red-team``  — Red-Team Gate verdict + evidence.
 * ``POST /workflow/runs/{run_id}/red-team``  — trigger a Red-Team scan for a run.
 * ``GET  /workflow/runs/{run_id}/stations``  — a line run's station visits.
+* ``GET  /workflow/claims[?repo=owner/name]`` — the active file claims of line runs.
 
 Handlers delegate to a process-wide :class:`~scf_workflow.WorkflowEngineImpl`
 backed by an in-memory run store (the SQLAlchemy-backed store is swapped in
@@ -39,7 +40,7 @@ import re
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import anyio.from_thread
@@ -55,6 +56,7 @@ from scf_api.realtime import approval_events
 from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaster
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.red_team import RedTeamGateOut, RedTeamRecordOut, RedTeamTriggerOut
+from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.approval_service import get_approval_service, to_approval_principal
 from scf_api.services.workflow_gate_hook import (
     EVENT_CANCEL,
@@ -70,6 +72,7 @@ from scf_approval import ApprovalService
 from scf_approval.models import GateStatus, GateType
 from scf_contracts import LineDefinition, WorkflowDefinition, WorkflowRun, WorkflowState
 from scf_contracts.lines import PLACEHOLDER_RE, AgentStation, validate_line
+from scf_db.line_claims import active_claims
 from scf_db.models import Task, WorkflowStationVisit
 from scf_db.redteam import RedTeamRepository
 from scf_workflow import (
@@ -84,6 +87,8 @@ from scf_workflow import (
 )
 from scf_workflow.default_workflow import DEFAULT_WORKFLOW_NAME
 from scf_workflow.editor.errors import UnknownDefinitionError
+from scf_workflow.editor.repository import DbWorkflowDefinitionRepository
+from scf_workflow.editor.store import bundled_line_text, bundled_revision_id
 from scf_workflow.engine import DEFINITION_REVISION_KEY
 from scf_workflow.red_team_gate import (
     RedTeamFn,
@@ -229,6 +234,18 @@ class StationVisitOut(BaseModel):
     priced: bool
     started_at: datetime
     finished_at: datetime | None
+
+
+class PathClaimOut(BaseModel):
+    """A path a line run changed and holds until its lease ends (#183)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    workflow_run_id: uuid.UUID
+    repo: str
+    path: str
+    lease_expires_at: datetime
 
 
 # --------------------------------------------------------------------------- #
@@ -385,16 +402,18 @@ def _admit_definition(
         raise _unparseable_definition(
             engine, session, workspace_id=workspace_id, name=name
         ) from exc
-    if isinstance(definition, LineDefinition):
+    if isinstance(definition, LineDefinition):  # published, or bundled (revision_id None)
+        if revision_id is None and DbWorkflowDefinitionRepository(session).get(workspace_id, name):
+            # An uninstalled or archived line of this name hides the bundled one (§4.4).
+            raise _unknown_definition(name)
         if isinstance(engine, WorkflowEngineImpl):
             raise _durable_engine_required()
-        if revision_id is not None:
-            if validate_line(definition):
-                raise _line_conflict("line_invalid")
-            stations = definition.stations.values()
-            if any(isinstance(s, AgentStation) and s.model is not None for s in stations):
-                raise _line_conflict("model_not_allowed")
-            return revision_id, definition
+        if validate_line(definition):
+            raise _line_conflict("line_invalid")
+        stations = definition.stations.values()
+        if any(isinstance(s, AgentStation) and s.model is not None for s in stations):
+            raise _line_conflict("model_not_allowed")
+        return revision_id, definition
     if isinstance(engine, WorkflowEngineImpl):
         if not all(
             t.from_state in WorkflowState and t.to_state in WorkflowState
@@ -480,7 +499,7 @@ def start_run(
                 raise _durable_engine_required()
         elif isinstance(engine, WorkflowEngineImpl):
             run = engine.start(request.task_id)
-        elif isinstance(definition, LineDefinition) and admitted is not None:
+        elif isinstance(definition, LineDefinition):
             run = _start_line(engine, session, task, definition, admitted, trigger)
         else:
             # default_feature on the Temporal engine (the only name it admits). The
@@ -498,7 +517,7 @@ def _start_line(
     session: Session,
     task: Task,
     line: LineDefinition,
-    revision_id: uuid.UUID,
+    revision_id: uuid.UUID | None,
     trigger: dict[str, object] | None,
 ) -> WorkflowRun:
     """Start a line as a station run on the Temporal engine (spec K §4.2).
@@ -507,11 +526,29 @@ def _start_line(
     which the engine's commit of the new run releases (409
     ``line_concurrency_exceeded``). The workflow gets the revision's text and a
     snapshot of the task; ``task.repo`` is set only for a task with one repository.
+    A bundled line (``revision_id`` None) runs its shipped text under its read-only
+    revision id (#181).
     """
     from scf_api.services.workflow_engine import active_line_runs, revision_text
 
+    if revision_id is None:
+        # shortcut: no definition row to lock, so racing starts of a bundled line can
+        # pass max_active_runs together; lock a row of its own if that matters first.
+        revision_id = bundled_revision_id(line.name, line.version)
+        dsl_yaml = bundled_line_text(line.name)
+    else:
+        dsl_yaml = revision_text(session, revision_id)
+    assert dsl_yaml is not None  # admission resolved this bundled name
+
     snapshot = {"key": task.key, "title": task.title, "description": task.description or ""}
     targets = task.repo_targets or []
+    for target in targets:  # as every run path: only repositories the workspace connected
+        repo = str(target.get("repo")) if isinstance(target, dict) else ""
+        if not repo_connected(session, task.workspace_id, repo):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"repository {repo!r} is not connected to this workspace",
+            )
     if len(targets) == 1 and isinstance(targets[0], dict) and targets[0].get("repo"):
         snapshot["repo"] = str(targets[0]["repo"])
     elif _reads_task_repo(line):  # spec K §4.1: no target or several
@@ -526,7 +563,7 @@ def _start_line(
         line.name,
         trigger=trigger,
         definition_revision_id=revision_id,
-        dsl_yaml=revision_text(session, revision_id),
+        dsl_yaml=dsl_yaml,
         task=snapshot,
     )
 
@@ -741,6 +778,15 @@ def list_run_stations(
         .order_by(WorkflowStationVisit.started_at, WorkflowStationVisit.visit)
     )
     return [StationVisitOut.model_validate(row) for row in session.scalars(stmt)]
+
+
+@router.get("/claims", response_model=list[PathClaimOut])
+def list_claims(
+    session: SessionDep, principal: ReaderDep, repo: str | None = None
+) -> list[PathClaimOut]:
+    """The active file claims of the workspace's line runs (#183), in ``repo`` if given."""
+    rows = active_claims(session, principal.workspace_id, repo, datetime.now(UTC))
+    return [PathClaimOut.model_validate(row) for row in rows]
 
 
 @router.get("/runs/{run_id}/red-team", response_model=RedTeamGateOut)

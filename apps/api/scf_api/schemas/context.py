@@ -33,6 +33,11 @@ class AssembleIn(BaseModel):
     spec_ids: list[Annotated[str, Field(max_length=200)]] | None = Field(
         default=None, max_length=50
     )
+    #: Repositories (``owner/name``) whose instruction files the bundle may
+    #: carry. Left out, a run's ``repo_targets`` decide (#524).
+    repos: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+        default=None, max_length=20
+    )
 
 
 class ContextItemOut(BaseModel):

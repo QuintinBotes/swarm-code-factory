@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.observability.audit import AuditCategory
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
     DeploymentState,
 )
+from scf_db.models.deployment import Deployment
 from scf_db.risk_repository import DbRiskReader
 from scf_deploy.errors import DeploymentConflictError
 from scf_deploy.gate import (
@@ -69,6 +72,21 @@ def _orchestrator(
         validation=validation,
         security=security,
         risk=DbRiskReader(session),
+        audit=_audit,
+    )
+
+
+def _audit(action: str, dep: Deployment, metadata: dict[str, Any]) -> None:
+    """A canary abort in the audit log, as the API's deployment service records it (#226)."""
+    from scf_api.observability.audit_db import default_audit_log
+
+    default_audit_log().record(
+        category=AuditCategory.SYSTEM,
+        action=action,
+        actor="system",
+        workspace_id=dep.workspace_id,
+        target=f"deployment:{dep.id}",
+        metadata=metadata,
     )
 
 

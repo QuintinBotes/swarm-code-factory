@@ -41,8 +41,14 @@ binds every activity except `forge.resume_agent`:
   with `no_checks_declared`. Each check is recorded on the run's context under
   `checks` (command id, exit status, commit, start time, duration and a redacted
   tail of at most 400 lines of each output stream), and the agent's next attempt
-  sees the failing ones in its prompt, as data. The check stage's time limit is
-  `CHECKS_ACTIVITY_TIMEOUT` (30 minutes by default).
+  sees the failing ones in its prompt, as data. A declared check that fails runs
+  again in the same worktree, up to the policy's `flaky_reruns` times (0 to 3,
+  default 1), while the stage's time allows (#402). One that passes only on a
+  rerun is `flaky`, with every attempt's exit status and duration recorded; it
+  counts as failed and reaches the builder marked flaky, unless the policy sets
+  `allow_flaky_pass: true`, when it counts as passed and the pull request body
+  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (30 minutes
+  by default).
 - **The diff gates** (#187, #316) run beside the declared checks, in the worker, on
   the diff from the merge base to the head commit
   (`apps/worker/scf_worker/diff_gates.py` over `scf_policy`'s `secret_gate`,
@@ -113,6 +119,20 @@ binds every activity except `forge.resume_agent`:
     the run goes on. Test files the change modifies without a finding are listed
     on the attempt as `tests_modified`, and the reviewer reads their diff first.
     The attestation counts each kind of finding.
+  - **`scope`** (#396) holds every path the change adds, changes or deletes to
+    the default branch's `write_rules`, with the tool-time matcher
+    (`scf_policy.evaluator.first_match`): deny first, then allow, anything else
+    denied. A denied path fails the check and reaches the builder's next attempt.
+    A policy whose `write_rules.allow` is empty allows nothing, so it pauses for a
+    person instead. A task's `allowed_paths` (globs, settable through the task API)
+    narrow it further: a path outside them pauses the run with `out_of_scope` and
+    the paths, and the builder is not retried. With none declared the attempt
+    records `scope: undeclared`. Generated files get no exemption. Agent
+    instruction files the change touches (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` at
+    any depth, `.claude/**`, `.cursor/rules/**`, `.github/copilot-instructions.md`,
+    case-insensitive, deletions included) are listed as `instruction_files`, and
+    the reviewer reads their diff first. The attestation records the scope result
+    and how many instruction files changed.
 - **The end-to-end check** (#404) runs a repository's declared journeys when the
   change adds, changes or removes a file matching `e2e.paths`:
 
@@ -205,10 +225,26 @@ binds every activity except `forge.resume_agent`:
   there is at least one check run and every one completed as `success`,
   `neutral` or `skipped`; none, a pending one, or any other conclusion is not
   green, and so is CI that cannot be read. The GitHub App needs the **Checks:
-  Read-only** permission for this read. `spec_validated` is the spec engine's
-  rollup for the task's spec (`passing`: every criterion validated against the
-  current spec version), or true for a run with no spec. A
-  caller's `ci_status_green` or `spec_validated` is ignored. The run's
+  Read-only** permission for this read. `spec_validated` comes from the gate's
+  own criterion proof (#384, #392):
+  - **A task with a spec:** each time a run records its proof, the worker
+    rebuilds the spec's traceability rows (`traceability_criterion_link`,
+    `traceability_spec_rollup`), recording the spec version the proof was made
+    against. A criterion is `validated` only by a passing proof at the current
+    spec version, `failed` when its latest proof failed, `stale` when the spec
+    version changed after the proof, and `claimed` when only a test reference
+    links it. `spec_validated` is true only when every criterion of the spec is
+    `validated` by a proof on the run's head commit (reason `spec_rollup`); the
+    reason names the others (`not validated`, `stale`, `proven on another
+    commit`, `waiting for a person`).
+  - **A task with no spec but with acceptance criteria:** the run's own proof on
+    its head commit decides (reason `task_criteria`). Only a task with neither is
+    true with `no_spec`.
+  - **A `person` criterion** counts once a person has approved the run's `pr`
+    gate through the approvals service; until then the reason names it.
+  - **A store error** leaves `spec_validated` false (`spec_unreadable: <error>`).
+
+  A caller's `ci_status_green` or `spec_validated` is ignored. The run's
   `merge_guard` context records the head commit, the reason (`ci_green`,
   `ci_no_check_runs`, `ci_pending: <names>`, `ci_failed: <names>`,
   `ci_unreadable: <why>`) and where `spec_validated` came from. A refused
@@ -277,6 +313,16 @@ binds every activity except `forge.resume_agent`:
   `gates/pr/sync`.
 - **A repository with no declared checks spends the agent's retries** before it
   pauses (#272, an owner decision).
+- **No .NET sandbox image ships (#528).** `deploy/sandbox` has python, node and
+  go recipes. With no `languages` in the policy, the sandbox language is
+  detected from the repository root (`package.json` gives node, `go.mod` gives
+  go, `*.sln` or `*.csproj` gives dotnet, anything else python), and dotnet
+  falls back to the python image. Before any model call, the agent's run
+  checks that the program each declared command starts exists in its sandbox,
+  and fails with `toolchain_missing: <program>` (for example
+  `toolchain_missing: dotnet`) when it does not. To run .NET checks, build an
+  image with the SDK on `sandbox-base`, list it in
+  `FORGE_SANDBOX_ALLOWED_IMAGES` and name it in the policy's `sandbox.image`.
 - **Some builders cannot be reviewed.** A scripted builder records no model,
   and a local CLI other than Claude's (`local-cli:codex`, for example) names no
   family the reviewer can be shown to differ from, so their runs pause with
@@ -286,7 +332,7 @@ binds every activity except `forge.resume_agent`:
   `forge.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
   an attempt that runs out of time runs the checks again.
 - **The checks have network on the worktree tier (#184).** Only the container
-  tiers enforce the no-network sandbox; the default `worktree` tier runs the
+  tiers enforce the no-network sandbox; the development-only `worktree` tier runs the
   commands on the worker's host with its network and environment.
 - **Held-out scenarios run with network on the worktree tier (#184, #286).**
   As for the checks, only the container tiers enforce their no-network sandbox.
@@ -534,6 +580,24 @@ sees the implementation, the diff, the plan or the builder's report.
   `criteria` summary gains `audit`: `source: model`, the passed and failed counts
   and the failed ids.
 
+### Audit sampling: how often each gate is wrong (#403)
+
+When a governed run's `pr` gate opens, the run may be selected for a person's
+audit. It is selected when a hash of its id falls under the workspace's
+`audit_sample_rate` (0 to 1, default 0.1, set with `PUT /change-audits/settings`
+by an admin), and always when a shadow-mode risk gate disagreed with what it let
+through (#194). The selection is stored only in `change_audit`, with each gate's
+outcome at that moment (`criterion_proof`, `criterion_audit`,
+`independent_review`, `red_team`, `held_out_scenarios`: passed last, failed
+before). No agent sees it. A person with write access lists the selected changes
+(`GET /change-audits`) and records one verdict per criterion (`met`, `not_met`,
+`cannot_tell`), whether they would accept the change, and a note
+(`PUT /change-audits/{id}`). `GET /change-audits/report?since&until` returns, per
+gate, the audited changes, the false accepts (the gate passed, the person found a
+criterion `not_met` or would not accept) and the false rejects (the gate failed
+earlier on the run, and the person accepted). It never names the auditor.
+`failed_outcomes` stays `unmeasured` until #228 records outcome verdicts.
+
 ---
 
 ## Automatic integration (#195)
@@ -563,10 +627,10 @@ repository's own policy must allow merging
   an eligible integration is not held; without one it is held for a person as
   every irreversible automatic action is (#191). The audit entry of each
   integration names the classification id and the authorisation id.
-- **The queue.** Every repository uses SCF's own queue today (`queue_for` in
-  `scf_worker.tasks.integration_queue`); using a host's native queue is a
-  follow-up. An eligible change becomes an `integration_queue_entry` keyed by
-  repository and target branch, and the action reports `queued`. The worker
+- **The queue.** SCF's own queue, unless the target branch requires the host's
+  (see "The host's merge queue" below). An eligible change becomes an
+  `integration_queue_entry` keyed by repository and target branch, and the
+  action reports `queued`. The worker
   takes the oldest active entry of a key under a row lock, so one entry per
   key is processed at a time, in arrival order. It brings the branch up to the
   target's head, classifies an updated head again, confirms its checks, and
@@ -579,6 +643,39 @@ repository's own policy must allow merging
 - **Tokens.** Checking a change reads with `contents`, `pull_requests` and
   `checks` read; a queue step adds `contents` and `pull_requests` write. Each is
   minted for the one repository from the workspace's own credentials (#186).
+- **The host's merge queue (#259).** Each time an eligible change is handed
+  to a queue, SCF asks the host whether the target branch's active rules
+  require its merge queue (`select_queue`; on GitHub, a `merge_queue` rule from
+  `GET /repos/{owner}/{repo}/rules/branches/{branch}`, which needs only
+  `metadata` read, granted to every installation token). If they do, the entry
+  is marked `native` and handed to the host's queue; otherwise, and for a host
+  with no such queue, SCF's own queue is used. There is no setting that
+  overrides the answer. When the host cannot be asked, the action returns an
+  error that names the cause and neither queue is chosen.
+  - *What SCF checks first.* Every eligibility precondition above, on the head
+    the check read. The queue step hands the pull request in with that head as
+    the expected head (GraphQL `enqueuePullRequest`), and that is the only
+    write SCF sends: it never updates the branch and never calls the direct
+    merge. When the host refuses because the head moved, the refusal is
+    recorded (`auto_integration.refused`) and the new head is classified
+    again; a change of class takes the entry out, otherwise it is handed in at
+    the new head. Any other refusal takes the entry out with the host's reason.
+  - *What the host checks.* The host re-runs the branch's required checks on
+    its own combined commit and integrates in its own order. SCF does not
+    classify that combined commit. **The repository owner must configure the
+    required checks to run for the merge queue** (on GitHub, workflows
+    triggered by `merge_group`); otherwise the host's queue waits on checks
+    that never start.
+  - *Following it.* The queue step reads the pull request's queue state on
+    every pass and sends nothing again for one already in the host's queue,
+    also after a worker restart. The action reports `queued` while it is
+    there, and `ok` with the commit only once the host reports it integrated;
+    a pull request a person integrated is recorded as done. One the host takes
+    out of its queue leaves with `removed_by_host: <the host's reason>`, and
+    handing in the same head again returns an error. If the repository's
+    standing authorisation is revoked meanwhile, SCF removes the entry from the
+    host's queue (`dequeuePullRequest`) and records `authorisation_revoked`.
+    Every audit entry also names the queue used (`scf` or `native`).
 
 Limits: an entry waits without a deadline for checks to start on an updated
 branch; a held `auto_merge` that a person approves runs in the API process,
@@ -698,8 +795,8 @@ Forge-Run: 6f1c...  (the agent run id)
 
 **What was verified (#175).** The predicate's `verification` block records:
 
-- **`checks`:** each check's id, outcome and `source` (#394), with a
-  `checks_verdict`. The source says who produced the result: `gate` (SCF ran it),
+- **`checks`:** each check's id, outcome (`passed`, `failed` or `flaky`, #402),
+  number of attempts and `source` (#394), with a `checks_verdict`. The source says who produced the result: `gate` (SCF ran it),
   `ci` (read from the repository host), `model` (the adversary's verdict) or
   `agent` (the builder reported it). Only `gate` and `model` entries count toward
   `checks_verdict`; an `agent` entry never does. A `gate` entry carries the sha256

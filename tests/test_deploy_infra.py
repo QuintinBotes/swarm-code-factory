@@ -37,7 +37,8 @@ NEXT_CONFIG = REPO_ROOT / "apps" / "web" / "next.config.mjs"
 BUILD_MANIFEST = DEPLOY / "build-manifest.json"
 
 # HARD-07 §4 image-reference contract: every *pulled* image is pinned by tag AND
-# immutable digest; first-party built images keep `build:` + a `swarm-code-factory/<svc>` tag.
+# immutable digest; first-party images keep `build:` + an `image:` tagged by
+# FORGE_VERSION (or `:dev`).
 PINNED_IMAGE_RE = re.compile(r"^[^:@\s]+:[^@\s]+@sha256:[0-9a-f]{64}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -229,7 +230,12 @@ def test_docker_compose_config_validates() -> None:
         pytest.skip("PARKED: docker CLI unavailable in this sandbox")
     # HARD-13: FORGE_SECRET_KEY is fail-closed (${...:?...}) in the production
     # compose, so a valid render must supply it — mirror an operator's .env.
-    env = {**os.environ, "FORGE_SECRET_KEY": "compose-config-validation-key-000"}
+    # #304: so is FORGE_PUBLIC_URL.
+    env = {
+        **os.environ,
+        "FORGE_SECRET_KEY": "compose-config-validation-key-000",
+        "FORGE_PUBLIC_URL": "https://scf.example/api",
+    }
     result = subprocess.run(
         ["docker", "compose", "-f", str(COMPOSE), "config"],
         capture_output=True,
@@ -263,8 +269,8 @@ def _pulled_images(compose_path: Path) -> dict[str, str]:
     pulled: dict[str, str] = {}
     for name, svc in services.items():
         image = svc.get("image")
-        if image is None or image.startswith("swarm-code-factory/"):
-            # First-party images are built locally (build: + swarm-code-factory/<svc> tag) —
+        if image is None or image.startswith("swarm-code-factory/") or "FORGE_VERSION" in image:
+            # First-party images (build: + a swarm-code-factory/<svc> or release tag) —
             # their digests are recorded in deploy/build-manifest.json instead.
             continue
         pulled[name] = image
@@ -370,7 +376,7 @@ def test_build_manifest_covers_every_image() -> None:
             bare = image.split("@", 1)[0]
             assert bare in recorded, f"manifest missing base image {bare} ({dockerfile})"
     for svc in ("api", "worker", "mcp-gateway", "web"):
-        matches = [r for r in recorded if r.startswith(f"swarm-code-factory/{svc}:")]
+        matches = [r for r in recorded if f"swarm-code-factory/{svc}:" in r]
         assert matches, f"manifest missing built image swarm-code-factory/{svc}:<version>"
         assert all(images[m]["kind"] == "built" for m in matches)
 
@@ -412,9 +418,34 @@ def test_prod_app_healthchecks_use_python_not_curl() -> None:
     assert "fetch(" in web_cmd, "web healthcheck must use node fetch"
 
 
-def test_worker_image_installs_git() -> None:
-    """Runs clone mirrors, add worktrees and commit; the worker image must ship git."""
-    dockerfile = (DEPLOY / "docker" / "worker.Dockerfile").read_text()
+@pytest.mark.parametrize("image", ["worker", "api"])
+def test_images_that_run_git_install_it(image: str) -> None:
+    """Runs clone mirrors, add worktrees and commit in the worker; the API runs
+    incremental knowledge syncs and commit-history indexing in the request (#520)."""
+    dockerfile = (DEPLOY / "docker" / f"{image}.Dockerfile").read_text()
     assert re.search(r"apt-get install[^\n]*\\?\n?[^\n]*\bgit\b", dockerfile), (
-        "deploy/docker/worker.Dockerfile must install git"
+        f"deploy/docker/{image}.Dockerfile must install git"
     )
+
+
+ALL_COMPOSE = [COMPOSE, COMPOSE_DEV, COMPOSE_SINGLE_USER]
+
+
+@pytest.mark.parametrize("path", ALL_COMPOSE, ids=lambda p: p.name)
+def test_worker_concurrency_is_bounded_and_overridable(path: Path) -> None:
+    """Celery's default is one prefork process per host CPU, gigabytes at idle (#533)."""
+    command = _load(path)["services"]["worker"]["command"]
+    assert "--concurrency=${FORGE_WORKER_CONCURRENCY:-2}" in command
+
+
+@pytest.mark.parametrize("path", ALL_COMPOSE, ids=lambda p: p.name)
+def test_repository_mirrors_live_on_a_named_volume(path: Path) -> None:
+    """A mirror in the container's writable layer is lost when it is recreated (#533)."""
+    compose = _load(path)
+    worker = compose["services"]["worker"]
+    mirrors = worker["environment"]["FORGE_REPO_MIRRORS_DIR"]
+    volumes = [m.split(":") for m in worker["volumes"] if isinstance(m, str)]
+    assert any(
+        name in (compose.get("volumes") or {}) and f"{mirrors}/".startswith(f"{target}/")
+        for name, target, *_ in volumes
+    ), f"{path.name}: {mirrors} is not on a named volume"

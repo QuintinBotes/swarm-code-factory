@@ -11,13 +11,14 @@ import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_db.base import Base
-from scf_db.models import Project, Workspace
+from scf_db.models import AgentRun, ChangeOutcome, Project, Workspace
 from scf_db.models.deployment import (
     Deployment,
     Environment,
     EnvironmentPipeline,
 )
 from scf_obs.analytics.dora import SqlDoraReader, compute_dora_metrics
+from scf_obs.analytics.lead_time import ChangeTimeline
 
 NOW = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)
 
@@ -32,7 +33,21 @@ class _Deployment:
     finished_at: datetime | None
 
 
+def _change(first_commit_at: datetime | None, deployed_at: datetime) -> ChangeTimeline:
+    return ChangeTimeline(
+        change_id=uuid.uuid4(),
+        repo_full_name="org/repo",
+        pr_number=1,
+        first_commit_at=first_commit_at,
+        landed_at=deployed_at,
+        deployed_at=deployed_at,
+    )
+
+
 def test_deploy_frequency_and_lead_time_over_successful_deploys() -> None:
+    """#227 changed the definition: lead time was the promotion's request-to-finish time,
+    a proxy; it is now first commit to production over the changes, and the promotion's
+    time is reported apart as ``promotion_seconds``. Both are asserted exactly."""
     deployments = [
         _Deployment("production", "succeeded", "promotion", NOW, NOW, NOW + timedelta(minutes=10)),
         _Deployment(
@@ -44,11 +59,25 @@ def test_deploy_frequency_and_lead_time_over_successful_deploys() -> None:
             NOW + timedelta(days=1, minutes=20),
         ),
     ]
-    metrics = compute_dora_metrics(deployments, window_days=2)
+    changes = [
+        _change(NOW - timedelta(hours=2), NOW + timedelta(minutes=10)),
+        _change(NOW - timedelta(hours=1), NOW + timedelta(days=1, minutes=20)),
+        _change(None, NOW),  # unmeasured: left out
+    ]
+    metrics = compute_dora_metrics(deployments, window_days=2, changes=changes)
     assert metrics.deployment_count == 2
     assert metrics.successful_count == 2
     assert metrics.deploy_frequency_per_day == pytest.approx(1.0)
-    assert metrics.lead_time_seconds == pytest.approx((600 + 1200) / 2)
+    assert metrics.lead_time_seconds == (7800 + 91200) / 2
+    assert metrics.promotion_seconds == (600 + 1200) / 2
+
+
+def test_lead_time_is_none_without_a_measured_change_never_the_promotion_time() -> None:
+    deployments = [
+        _Deployment("production", "succeeded", "promotion", NOW, NOW, NOW + timedelta(minutes=10))
+    ]
+    metrics = compute_dora_metrics(deployments, window_days=1, changes=[_change(None, NOW)])
+    assert (metrics.lead_time_seconds, metrics.promotion_seconds) == (None, 600)
     assert metrics.change_failure_rate == pytest.approx(0.0)
 
 
@@ -124,6 +153,21 @@ def test_sql_reader_scopes_by_workspace_and_window(factory) -> None:
             finished_at=NOW + timedelta(minutes=5),
         )
         session.add(deploy)
+        run = AgentRun(workspace_id=ws.id)
+        session.add(run)
+        session.flush()
+        deploy.agent_run_id = run.id
+        session.add(
+            ChangeOutcome(
+                workspace_id=ws.id,
+                agent_run_id=run.id,
+                repo_full_name="org/repo",
+                pr_number=1,
+                outcome="landed",
+                outcome_at=NOW - timedelta(minutes=30),
+                first_commit_at=NOW - timedelta(hours=2),
+            )
+        )
         session.commit()
         ws_id, project_id = ws.id, project.id
 
@@ -136,4 +180,6 @@ def test_sql_reader_scopes_by_workspace_and_window(factory) -> None:
     )
     assert metrics.deployment_count == 1
     assert metrics.successful_count == 1
-    assert metrics.lead_time_seconds == pytest.approx(300)
+    # First commit (NOW - 2h) to deployment finished (NOW + 5m); was the 300s promotion.
+    assert metrics.lead_time_seconds == 7500
+    assert metrics.promotion_seconds == 300

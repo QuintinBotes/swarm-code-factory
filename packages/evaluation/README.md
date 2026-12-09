@@ -46,6 +46,25 @@ wiring and ranking logic end-to-end with **no network and no model** — it is a
 wiring check, not a measurement of retrieval quality. It runs in the default
 hermetic suite (`uv run pytest packages/evaluation -q`).
 
+## Context benchmark — `scf_eval.ctxbench`
+
+60 questions SCF wrote about Quayline, an invented project, with the corpus they
+are asked against committed beside them and both frozen by hash
+(`scf_eval/benchmarks/ctxbench-scf/1.0.0/`). Two lanes, wired to the database by
+`scf-cli ctxbench` (`apps/api/scf_api/cli_ctxbench.py`):
+
+- **Proxy** (no network, no model): does `assemble_context` return each
+  question's evidence, and how large is the bundle? It runs in the default test
+  suite against the committed `proxy-baseline.json` and fails on a lost hit or
+  a p50 rise over 10%. Its bundles are capped at 8,000 tokens, so spec J's
+  17,800-token ceiling bounds the live lane, not this one. Baseline, after the
+  suite was hardened once before it was frozen: recall 0.9821, p50 2,086 tokens.
+- **Live** (by hand, needs `ANTHROPIC_API_KEY`): Claude Code answers through
+  SCF's MCP server and an Opus judge grades the answers. The score is a
+  measurement with no pass bar yet (#249); hallucination is held to 7%.
+
+Results and how to reproduce them: [`docs/CTXBENCH_RESULTS.md`](../../docs/CTXBENCH_RESULTS.md).
+
 ## End-to-end benchmark — `forge-factory-bench` (`scf_eval.sweval`)
 
 Each case is an issue, a small repository and held-out tests the solver never sees,
@@ -121,12 +140,64 @@ The adapter submits the issue to `POST /agent/runs` on the instance's direct run
 path, waits for the run to finish, and collects the change from the branch the run
 pushed. A run that made no commits scores not resolved.
 
-**Scoring a governed (production) instance is not supported yet.** Outside
-development the API refuses a repository-changing run that has no task (409
+### Scoring a governed (production) instance
+
+Outside development the API refuses a repository-changing run that has no task (409
 `governed_run_requires_task`, `governed_run_unsupported`, `ungoverned_run_refused`),
-and a governed run delivers its branch only after its workflow's checks and
-approvals. The adapter records such a refusal as an infrastructure error that names
-the API's reason.
+and a governed run delivers its branch only after its workflow's checks and gates.
+Pass `governed=True`:
+
+```python
+solver = ScfInstanceSolver(
+    base_url="https://scf.example.com/api/v1",
+    token=run_token,
+    repository="acme/bench",
+    clone_dir="path/to/local/clone/of/acme/bench",
+    model="the-model-id",  # the model the instance runs, checked, never sent
+    governed=True,
+    suite_version="forge-factory-bench@1.0.0",
+    approver_token=approver_token,  # omit to approve each gate yourself in SCF
+)
+```
+
+For each case the adapter finds the board task labelled
+`bench:<suite_version>:<case id>`, or creates it on the case's base branch, and starts
+a governed run on it with `POST /agent/runs`. It follows the workflow run
+(`GET /workflow/runs/{id}`), not one agent run, so a retried step is followed too.
+When the run waits at its spec or plan gate, the bench approver approves that gate.
+It never decides the pull request gate: each case ends at a pull request awaiting
+review, and nothing lands without a person (FR-018). The change is collected from
+the pull request's branch. The case's cost is the sum over every attempt's agent
+run; the model identifiers are the builder and reviewer models the run's reviews
+name. A run that parks because its agent failed or its checks spent the retry
+budget scores not resolved.
+
+A refusal, a timeout, a cancelled run (a rejected gate), a run that pauses for a
+person for any other reason, or a run on another model than `model` raises
+`ScfInstanceError`, which the harness records as an infrastructure error naming the
+reason.
+
+The instance needs:
+
+- the durable engine (`WORKFLOW_ENGINE_BACKEND=temporal`, a worker running) and the
+  database board (`FORGE_BOARD_BACKEND=db`), with a default project in the workspace
+  the bench's tasks go to;
+- the bench repository connected to the workspace, with the GitHub App able to push
+  to it and open pull requests, and each case's tree on `bench/<case id>`;
+- the builder's model set through the instance's model configuration
+  (`FORGE_MODEL_PROVIDER`, `FORGE_MODEL_NAME`), since a governed run refuses a
+  per-run `model`, and a reviewer model of another family set for the reviewer
+  role, or every run pauses before its pull request;
+- a run token (an API key) allowed to run agents and write board tasks;
+- a named bench approver: a person's API key, or a bench-only credential an explicit
+  approval policy allows to decide spec and plan gates in the bench's project. When
+  the verifier drafts held-out scenarios for a spec, a person decides them before
+  the spec gate can be approved (409 `held_out_scenarios_undecided`).
+
+A task has one active run at a time. Before a case runs again, decide the pull
+request gate of its previous run (or cancel the run); otherwise the start is refused
+with `governed_run_active`. The reviewer's own model usage is not yet returned by
+`GET /agent/runs/{id}`, so it is left out of the cost.
 
 `forge-swe` 1.0.0 (`scf_eval/benchmarks/forge-swe/`) is a **wiring fixture, not an
 agent benchmark**: it is frozen so the leaderboard, freeze and verify paths have a

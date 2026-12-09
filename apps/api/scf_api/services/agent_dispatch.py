@@ -15,6 +15,8 @@ webhook (``scf_worker.tasks.pm_dispatch``):
   it is labelled with its source in the run context and can never set a
   server-owned context key — the builder writes no tracker-derived context
   at all; provenance is returned separately as forge-set server context.
+* :func:`route_task_run` — give a native task run with no repository the one its
+  project's board routes choose (#374).
 * :func:`resolve_tracker_ref` — resolve ``provider:key`` (e.g.
   ``github_issues:acme/widgets#42``) through the PM link store / connection,
   workspace-scoped; anything unknown or foreign is simply not found.
@@ -26,11 +28,19 @@ import logging
 import re
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from scf_api.observability.audit import AuditCategory, AuditLog
+from scf_api.services.board_routes import routed_target, routes_of
+from scf_api.services.observability_analytics_service import (
+    ObservabilityAnalyticsService,
+    build_analytics_service,
+)
 from scf_api.settings import get_settings
 from scf_contracts import (
     AcceptanceCriterion,
@@ -39,7 +49,8 @@ from scf_contracts import (
     ExecutionMode,
     RepoTarget,
 )
-from scf_contracts.pm import ExternalTask
+from scf_contracts.pm import ExternalTask, RoutingFacts
+from scf_db.default_branch import with_default_branch
 from scf_db.models import AgentRun, RepositoryConnection, Task
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -113,6 +124,14 @@ class UngovernedRunRefused(GovernedRunRefused):
         super().__init__(f"ungoverned_run_refused: {why}")
 
 
+class SpendCapRefused(RuntimeError):
+    """A hard spend cap covering the run is spent or cannot be evaluated (#230)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class DurableEngineUnavailable(RuntimeError):
     """The durable engine is selected but could not start the run: never a fallback."""
 
@@ -147,6 +166,14 @@ def repo_connected(session: Session, workspace_id: uuid.UUID, repo: str) -> bool
     return row is not None
 
 
+def with_default_branches(
+    session: Session, workspace_id: uuid.UUID, objective: AgentObjective
+) -> AgentObjective:
+    """``objective`` with each target lacking a base branch based on its repository's default."""
+    targets = [with_default_branch(session, workspace_id, t) for t in objective.repo_targets]
+    return objective.model_copy(update={"repo_targets": targets})
+
+
 def _with_task_spec(objective: AgentObjective, task: Task) -> AgentObjective:
     """Fill what the caller left empty from the task, so the agent works to its spec (#433).
 
@@ -167,6 +194,70 @@ def _with_task_spec(objective: AgentObjective, task: Task) -> AgentObjective:
     return objective.model_copy(update=update)
 
 
+def route_task_run(
+    session: Session, workspace_id: uuid.UUID, objective: AgentObjective
+) -> AgentObjective:
+    """A native task run naming no repository gets its project's routed one (#374).
+
+    Only when neither the run nor its task names a repository and the project has
+    routes: a task that names one keeps it, and a project without routes runs as
+    before. ``NotRouted`` when the routes give no single repository.
+    """
+    if objective.task_id is None or objective.repo_targets:
+        return objective
+    task = session.get(Task, objective.task_id)
+    if task is None or task.workspace_id != workspace_id or task.repo_targets:
+        return objective  # an unknown task is refused (404) where the run is admitted
+    if not routes_of(session, workspace_id, project_id=task.project_id):
+        return objective
+    facts = RoutingFacts(labels=[str(label) for label in task.labels or []])
+    target = routed_target(session, workspace_id, facts, project_id=task.project_id)
+    return objective.model_copy(update={"repo_targets": [target]})
+
+
+def session_analytics(session: Session) -> ObservabilityAnalyticsService:
+    """The analytics service reading through ``session`` itself, so it never closes it."""
+    return build_analytics_service(cast(Any, lambda: nullcontext(session)))
+
+
+def refuse_spent_caps(
+    caps: ObservabilityAnalyticsService,
+    *,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    audit: AuditLog | None = None,
+) -> None:
+    """Raise ``SpendCapRefused`` when a hard cap covering the run is spent (#230).
+
+    The refusal is audited with the cap's identity, its spend and its limit.
+    """
+    refusal = caps.hard_cap_refusal(workspace_id=workspace_id, project_id=project_id)
+    if refusal is None:
+        return
+    budget, spent = refusal.budget, refusal.status
+    if audit is None:
+        from scf_api.observability.audit_db import default_audit_log
+
+        audit = default_audit_log()
+    audit.record(
+        category=AuditCategory.SYSTEM,
+        action="agent_run_refused",
+        workspace_id=workspace_id,
+        target=str(budget.id) if budget else None,
+        status="spend_cap",
+        detail=refusal.reason,
+        metadata={
+            "budget_id": str(budget.id) if budget else None,
+            "budget_name": budget.name if budget else None,
+            "spend": str(spent.spend_in_budget_currency) if spent else None,
+            "spend_usd": str(spent.spend_usd) if spent else None,
+            "limit": str(budget.amount) if budget else None,
+            "currency": budget.currency if budget else None,
+        },
+    )
+    raise SpendCapRefused(refusal.reason)
+
+
 def create_and_enqueue_run(
     session: Session,
     *,
@@ -174,6 +265,8 @@ def create_and_enqueue_run(
     objective: AgentObjective,
     enqueue: Callable[[AgentObjective], None],
     server_context: dict | None = None,
+    caps: ObservabilityAnalyticsService | None = None,
+    audit: AuditLog | None = None,
 ) -> AgentRunResult:
     """Persist an ``AgentRun`` for ``objective`` and enqueue it.
 
@@ -186,13 +279,23 @@ def create_and_enqueue_run(
 
     This is the direct path: outside development a repository-changing run is
     refused here (``UngovernedRunRefused``), before anything is persisted (#277).
+    So is a run under a spent hard spend cap (``SpendCapRefused``, #230); ``caps``
+    defaults to reading budgets and the ledger through ``session``.
     """
     refuse_ungoverned(objective)
+    project_id = None
     if objective.task_id is not None:
         task = session.get(Task, objective.task_id)
         if task is None or task.workspace_id != workspace_id:
             raise TaskNotFound(str(objective.task_id))
         objective = _with_task_spec(objective, task)
+        project_id = task.project_id
+    refuse_spent_caps(
+        caps or session_analytics(session),
+        workspace_id=workspace_id,
+        project_id=project_id,
+        audit=audit,
+    )
     run_id = uuid.uuid4()
     context = {k: v for k, v in objective.context.items() if k not in _STRIPPED_CONTEXT}
     context |= {"agent_run_id": str(run_id), "workspace_id": str(workspace_id)}
@@ -201,6 +304,7 @@ def create_and_enqueue_run(
     for target in objective.repo_targets:
         if not repo_connected(session, workspace_id, target.repo):
             raise RepoNotConnected(target.repo)
+    objective = with_default_branches(session, workspace_id, objective)
     if objective.primary_repo_target is not None:
         context["repo_full_name"] = objective.primary_repo_target.repo
     if objective.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
@@ -296,6 +400,7 @@ def start_governed_run(
     for target in objective.repo_targets:
         if not repo_connected(session, workspace_id, target.repo):
             raise RepoNotConnected(target.repo)
+    objective = with_default_branches(session, workspace_id, objective)
     if not claim_task_repository(task, objective):
         raise GovernedRunRefused("task_repository_mismatch")
     objective = _with_task_spec(objective, task)
@@ -354,7 +459,7 @@ def build_tracker_objective(
     external: ExternalTask,
     *,
     connection_id: uuid.UUID,
-    repository: str | None,
+    repo_target: RepoTarget | None,
     actor: str,
     sender_login: str | None = None,
     delivery_id: str | None = None,
@@ -376,7 +481,7 @@ def build_tracker_objective(
         key=external.external_key,
         objective=external.title,
         description=body,
-        repo_targets=[RepoTarget(repo=repository)] if repository else [],
+        repo_targets=[repo_target] if repo_target else [],
         acceptance_criteria=parse_acceptance_criteria(body),
     )
     server_context = {
@@ -485,6 +590,7 @@ __all__ = [
     "GovernedRunRefused",
     "RepoNotConnected",
     "ResolvedTrackerRef",
+    "SpendCapRefused",
     "TaskNotFound",
     "TrackerRefNotFound",
     "UngovernedRunRefused",
@@ -492,9 +598,13 @@ __all__ = [
     "claim_task_repository",
     "create_and_enqueue_run",
     "parse_acceptance_criteria",
+    "refuse_spent_caps",
     "refuse_ungoverned",
     "repo_connected",
     "resolve_tracker_ref",
+    "route_task_run",
+    "session_analytics",
     "start_governed_run",
     "ungoverned_runs_allowed",
+    "with_default_branches",
 ]

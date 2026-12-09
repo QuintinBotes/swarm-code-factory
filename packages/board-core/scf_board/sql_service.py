@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, select
 
-from scf_board.exceptions import EntityNotFoundError, NoProjectError, TaskIdTakenError
+from scf_board.exceptions import EntityNotFoundError, NoProjectError
 from scf_board.graph import has_cycle, would_create_cycle
 from scf_board.service import (
     _epic_matches,
@@ -69,6 +69,7 @@ from scf_contracts import (
 )
 from scf_contracts import enums as ce
 from scf_db.base import WorkspaceScopedModel, in_workspace
+from scf_db.default_branch import with_default_branch
 from scf_db.models import (
     Epic,
     Incident,
@@ -336,11 +337,15 @@ class SqlAlchemyBoardService:
         row.priority = dbe.Priority(data.priority.value)
         row.estimate = data.estimate
         row.execution_mode = dbe.ExecutionMode(data.execution_mode.value)
-        row.repo_targets = [m.model_dump(mode="json") for m in data.repo_targets]
+        row.repo_targets = [
+            with_default_branch(session, self._ws, m).model_dump(mode="json")
+            for m in data.repo_targets
+        ]
         row.instructions_profile = data.instructions_profile
         row.skill_profile = data.skill_profile
         row.allowed_actions = list(data.allowed_actions)
         row.restricted_actions = list(data.restricted_actions)
+        row.allowed_paths = list(data.allowed_paths)
         row.requires_approval = data.requires_approval.model_dump(mode="json")
         row.knowledge_scope = (
             data.knowledge_scope.model_dump(mode="json")
@@ -376,6 +381,7 @@ class SqlAlchemyBoardService:
             ],
             allowed_actions=list(row.allowed_actions or []),
             restricted_actions=list(row.restricted_actions or []),
+            allowed_paths=list(row.allowed_paths or []),
             requires_approval=ApprovalPolicy.model_validate(row.requires_approval or {}),
             knowledge_scope=(
                 KnowledgeScope.model_validate(row.knowledge_scope)
@@ -420,18 +426,19 @@ class SqlAlchemyBoardService:
             return self._task_to_dto(session, self._get(session, Task, task_id, "task"))
 
     def ensure_task(self, data: TaskDTO) -> TaskDTO:
-        """Store ``data`` under its own id and key unless that id is already on the board.
+        """Store ``data`` under its own id and key unless its key is already on the board.
 
         An existing task is returned unchanged, so a person's edits survive (#449).
-        Another workspace's task under the same id is never touched.
+        The (workspace, key) unique constraint keeps one task per spec requirement: a
+        generated key is the spec's key and the requirement's ordinal (#452).
         """
         if data.id is None or data.key is None:
             raise ValueError("ensure_task needs the task's id and key")
         with self._sf() as session:
-            row = session.get(Task, data.id)
+            row = session.scalar(
+                select(Task).where(Task.workspace_id == self._ws, Task.key == data.key)
+            )
             if row is not None:
-                if row.workspace_id != self._ws:
-                    raise TaskIdTakenError(data.id)
                 return self._task_to_dto(session, row)
             now = _now()
             row = Task(

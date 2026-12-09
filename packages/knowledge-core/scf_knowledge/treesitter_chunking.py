@@ -29,8 +29,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import threading
 from dataclasses import dataclass, field
-from functools import cache
 from typing import TYPE_CHECKING
 
 from scf_contracts.dtos import Chunk
@@ -68,8 +68,26 @@ class _LanguageSpec:
 
 # Node-type vocabularies per grammar (tree-sitter grammar node names).
 _PY_DEFS = frozenset({"function_definition", "class_definition"})
+#: A ``const``/``let``/``var`` counts only when it binds a definition-like value.
+_VAR_DECL_TYPES = frozenset({"lexical_declaration", "variable_declaration"})
+#: Values that make a variable declaration a definition (#565): functions, classes,
+#: calls (styled components, ``createSlice(...)``) and object literals.
+_VALUE_DEF_TYPES = frozenset(
+    {
+        "arrow_function",
+        "function_expression",
+        "function",
+        "generator_function",
+        "class",
+        "call_expression",
+        "object",
+        "as_expression",
+        "satisfies_expression",
+    }
+)
 _JS_DEFS = frozenset(
     {"function_declaration", "generator_function_declaration", "class_declaration"}
+    | _VAR_DECL_TYPES
 )
 _TS_DEFS = frozenset(
     {
@@ -83,6 +101,7 @@ _TS_DEFS = frozenset(
         "type_alias_declaration",
         "internal_module",
         "module",
+        *_VAR_DECL_TYPES,
     }
 )
 _GO_DEFS = frozenset({"function_declaration", "method_declaration", "type_declaration"})
@@ -148,9 +167,22 @@ def language_for_path(path: str | None) -> str | None:
 # --------------------------------------------------------------------------- #
 
 
-@cache
+#: Parsers of the calling thread: a tree-sitter ``Parser`` refuses a second
+#: concurrent ``parse`` ("the parser is already in use"), and sync handlers run
+#: on a thread pool.
+_thread_parsers = threading.local()
+
+
 def _load_parser(language: str) -> object | None:
-    """Build a cached tree-sitter ``Parser`` for ``language`` (or ``None``).
+    """This thread's cached tree-sitter ``Parser`` for ``language`` (or ``None``)."""
+    parsers: dict[str, object | None] = _thread_parsers.__dict__.setdefault("parsers", {})
+    if language not in parsers:
+        parsers[language] = _new_parser(language)
+    return parsers[language]
+
+
+def _new_parser(language: str) -> object | None:
+    """Build a tree-sitter ``Parser`` for ``language`` (or ``None``).
 
     Returns ``None`` — never raises — when ``tree_sitter`` or the grammar
     package is not installed, so callers fall back to the ``ast`` path.
@@ -191,16 +223,30 @@ def _unwrap(node: Node) -> Node | None:
     return node.child_by_field_name(field_name)
 
 
+def _defined_value(node: Node) -> Node | None:
+    """The first declarator of a variable declaration that binds a definition."""
+    for declarator in node.named_children:
+        name = declarator.child_by_field_name("name")
+        value = declarator.child_by_field_name("value")
+        if name is None or name.type != "identifier" or value is None:
+            continue
+        if value.type not in _VALUE_DEF_TYPES:
+            continue
+        callee = value.child_by_field_name("function")
+        if callee is not None and callee.text == b"require":
+            continue  # a CommonJS import stays in the <module> preamble
+        return declarator
+    return None
+
+
 def _is_definition(node: Node, spec: _LanguageSpec) -> bool:
     """Whether ``node`` is a top-level definition worth its own chunk."""
-    if node.type in spec.def_types:
-        return True
-    if node.type in spec.wrapper_types:
-        inner = _unwrap(node)
-        return inner is not None and (
-            inner.type in spec.def_types or inner.type in spec.wrapper_types
-        )
-    return False
+    inner = _unwrap(node) if node.type in spec.wrapper_types else node
+    if inner is None:
+        return False
+    if inner.type in _VAR_DECL_TYPES:
+        return inner.type in spec.def_types and _defined_value(inner) is not None
+    return inner.type in spec.def_types or (inner is not node and inner.type in spec.wrapper_types)
 
 
 def _symbol_of(node: Node, source: bytes) -> str | None:
@@ -212,6 +258,10 @@ def _symbol_of(node: Node, source: bytes) -> str | None:
         cur = _unwrap(cur)
     if cur is None:
         return None
+    if cur.type in _VAR_DECL_TYPES:
+        cur = _defined_value(cur)
+        if cur is None:
+            return None
     named = cur.child_by_field_name("name")
     if named is not None:
         return source[named.start_byte : named.end_byte].decode("utf-8", "replace")

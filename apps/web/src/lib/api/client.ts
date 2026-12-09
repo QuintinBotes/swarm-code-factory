@@ -17,6 +17,16 @@ import type {
   AoSettingsUpdateRequest,
   ApprovalContext,
   ApprovalCount,
+  InboxCount,
+  InboxItemState,
+  InboxPage,
+  BoardMap,
+  BoardRouteOut,
+  RepositoryConnection,
+  RepositoryCreate,
+  ResolveOut,
+  RouteCreate,
+  RoutePatch,
   ApprovalDecisionRecord,
   ApprovalDecisionRequest,
   ApprovalRequest,
@@ -85,6 +95,7 @@ import type {
   ProjectTeamAccessInput,
   ProjectVisibilityInput,
   PublicBenchmark,
+  PullRequestStatus,
   PublicLeaderboard,
   RedTeamGateOut,
   Registry,
@@ -487,6 +498,78 @@ export class ScfApiClient {
     return this.request<ApprovalRequest>(`/approvals/${approvalId}`);
   }
 
+  // --- Inbox (#389) -------------------------------------------------------- //
+
+  /** Everything waiting on the member, oldest first. */
+  listInbox(query?: RequestOptions["query"]): Promise<InboxPage> {
+    return this.request<InboxPage>("/inbox", { query });
+  }
+
+  /** The member's open inbox count, for the navigation badge. */
+  inboxCount(): Promise<InboxCount> {
+    return this.request<InboxCount>("/inbox/count");
+  }
+
+  /** Mark an inbox item done or dismissed for the member only. */
+  setInboxItemState(itemId: string, state: InboxItemState): Promise<void> {
+    return this.request<void>(
+      `/inbox/items/${encodeURIComponent(itemId)}/state`,
+      { method: "PUT", body: { state } },
+    );
+  }
+
+  // --- Repositories and board routes (#427 / #373) ----------------------- //
+
+  listRepositories(): Promise<RepositoryConnection[]> {
+    return this.request<RepositoryConnection[]>("/integration/repositories");
+  }
+
+  /** Register a repository; the host is asked for its ids, so a refusal says why. */
+  registerRepository(body: RepositoryCreate): Promise<RepositoryConnection> {
+    return this.request<RepositoryConnection>("/integration/repositories", {
+      method: "POST",
+      body,
+    });
+  }
+
+  /** Deactivate a connection; runs that name it keep their history. */
+  deactivateRepository(connectionId: string): Promise<RepositoryConnection> {
+    return this.request<RepositoryConnection>(
+      `/integration/repositories/${encodeURIComponent(connectionId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  /** Every board with its routes in the order they are tried. */
+  getRouteMap(): Promise<BoardMap[]> {
+    return this.request<BoardMap[]>("/integration/routes/map");
+  }
+
+  createRoute(body: RouteCreate): Promise<BoardRouteOut> {
+    return this.request<BoardRouteOut>("/integration/routes", { method: "POST", body });
+  }
+
+  updateRoute(routeId: string, body: RoutePatch): Promise<BoardRouteOut> {
+    return this.request<BoardRouteOut>(
+      `/integration/routes/${encodeURIComponent(routeId)}`,
+      { method: "PATCH", body },
+    );
+  }
+
+  deleteRoute(routeId: string): Promise<void> {
+    return this.request<void>(`/integration/routes/${encodeURIComponent(routeId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** Dry run: which route a tracker item (`provider:key`) would take; starts nothing. */
+  resolveRoute(trackerRef: string): Promise<ResolveOut> {
+    return this.request<ResolveOut>("/integration/routes/resolve", {
+      method: "POST",
+      body: { tracker_ref: trackerRef },
+    });
+  }
+
   /** The nine "must-show" review items, built by the gate's provider. */
   getApprovalContext(approvalId: string): Promise<ApprovalContext> {
     return this.request<ApprovalContext>(`/approvals/${approvalId}/context`);
@@ -821,6 +904,13 @@ export class ScfApiClient {
       method: "POST",
       body: { tracker_ref: trackerRef },
     });
+  }
+
+  /** The run's pull request status and first merge blocker; 404 when it opened none. */
+  getRunPullRequest(runId: string): Promise<PullRequestStatus> {
+    return this.request<PullRequestStatus>(
+      `/agent/runs/${encodeURIComponent(runId)}/pull-request`,
+    );
   }
 
   /** The run's server-sent event stream; the session cookie authenticates it. */

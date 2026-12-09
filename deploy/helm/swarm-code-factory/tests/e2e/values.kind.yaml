@@ -2,7 +2,7 @@
 #
 # Layered on top of values.yaml. It:
 #   * points every workload at the locally-built swarm-code-factory/{api,worker,web,
-#     mcp-gateway}:0.1.0 images (loaded with `kind load docker-image`), never
+#     mcp-gateway}:0.1.0 images (loaded with `kind load image-archive`), never
 #     pulling from a registry (image.pullPolicy=Never);
 #   * uses the chart's EXTERNAL-datastore path against the in-cluster official
 #     pgvector + redis stood up by datastores.yaml (the bundled Bitnami

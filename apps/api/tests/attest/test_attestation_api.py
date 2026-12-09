@@ -301,8 +301,22 @@ def test_a_pull_request_attestation_lists_as_verified_with_the_stored_key(
             "failed",
             "request_changes",
         ),
+        (
+            {
+                "checks": [
+                    {
+                        "attempt": 0,
+                        "head_commit": "a1" * 20,
+                        # #402: flaky, and the policy does not allow a flaky pass.
+                        "checks": [{"id": "t", "passed": False, "outcome": "flaky"}],
+                    }
+                ],
+            },
+            "failed",
+            "not_run",
+        ),
     ],
-    ids=["nothing ran", "no checks declared", "a check failed"],
+    ids=["nothing ran", "no checks declared", "a check failed", "a check was flaky"],
 )
 def test_a_stage_that_did_not_pass_is_never_attested_as_a_pass(
     factory, signer, context, checks_verdict, reviewer
@@ -324,6 +338,31 @@ def test_a_stage_that_did_not_pass_is_never_attested_as_a_pass(
     assert verification["reviewer"]["verdict"] == reviewer
     assert verification["red_team"]["verdict"] == "not_run"
     assert verification["test_integrity"]["verdict"] == "not_run"
+    assert verification["scope"] == {"verdict": "not_run", "instruction_files": 0}
+
+
+def test_the_attestation_records_the_scope_and_the_instruction_files(factory, signer) -> None:
+    """#396 criterion 6: the scope result and how many instruction files changed."""
+    run_id = _seed_run(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        attempt = {
+            "attempt": 0,
+            "head_commit": "a1" * 20,
+            "checks": [{"id": "scope", "passed": True}],
+            "scope": "undeclared",
+            "instruction_files": ["AGENTS.md", ".claude/settings.json"],
+        }
+        run.context = {**run.context, "checks": [attempt]}
+        s.commit()
+        row = AttestationService(s, signer=signer).attest_pull_request(
+            run_id, repository="acme/app", head_commit="a1" * 20
+        )
+        s.commit()
+        verification = decode_statement(row.envelope["payload"]).predicate["verification"]
+
+    assert verification["scope"] == {"verdict": "undeclared", "instruction_files": 2}
 
 
 def test_the_attestation_counts_each_kind_of_weakened_test(factory, signer) -> None:

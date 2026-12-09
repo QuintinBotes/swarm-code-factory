@@ -59,6 +59,7 @@ from scf_contracts.attestation import (
     CriteriaSummary,
     DigestSet,
     HeldOutSummary,
+    ScopeSummary,
     StageVerdict,
     Statement,
     Subject,
@@ -72,9 +73,11 @@ from scf_contracts.run_context import (
     CRITERIA_KEY,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
+    INSTRUCTION_FILES_KEY,
     MERGE_GUARD_KEY,
     RED_TEAM_CHECK,
     REVIEWS_KEY,
+    SCOPE_KEY,
     TEST_INTEGRITY_KEY,
 )
 from scf_contracts.sandbox import SandboxKind
@@ -442,10 +445,17 @@ class AttestationService:
         for_head = [a for a in attempts if head_commit and a.get("head_commit") == head_commit]
         chosen = for_head or attempts
         last = max(chosen, key=lambda a: a.get("attempt", 0)) if chosen else None
+        recorded = [
+            c
+            for c in (last or {}).get("checks", [])
+            if c.get("id") != INDEPENDENT_REVIEW_CHECK  # the reviewer has its own verdict
+        ]
         checks = [
             CheckOutcome(
                 id=c["id"],
-                outcome="passed" if c.get("passed") else "failed",
+                # A record from before #402 has no outcome and ran once.
+                outcome=c.get("outcome") or ("passed" if c.get("passed") else "failed"),
+                attempts=len(c.get("attempts") or [c]),
                 # Recorded since #394; SCF ran or judged every check recorded before it.
                 source=c.get("source") or ("model" if c["id"] == RED_TEAM_CHECK else "gate"),
                 command_sha256=c.get("command_sha256"),
@@ -453,16 +463,18 @@ class AttestationService:
                 sandbox_tier=c.get("sandbox_tier"),
                 image_digest=c.get("image_digest"),
             )
-            for c in (last or {}).get("checks", [])
-            if c.get("id") != INDEPENDENT_REVIEW_CHECK  # the reviewer has its own verdict
+            for c in recorded
         ]
-        counted = [c for c in checks if c.source in ("gate", "model")]
+        counted = [
+            r for r, c in zip(recorded, checks, strict=True) if c.source in ("gate", "model")
+        ]
         if last is None:
             checks_verdict = "not_run"
         elif last.get("no_checks_declared") or not counted:
             checks_verdict = "failed"
         else:
-            checks_verdict = "passed" if all(c.outcome == "passed" for c in counted) else "failed"
+            # ``passed`` already says whether a flaky check counted (allow_flaky_pass).
+            checks_verdict = "passed" if all(c.get("passed") for c in counted) else "failed"
 
         guard = context.get(MERGE_GUARD_KEY) or {}
         read = guard if head_commit and guard.get("head_commit") == head_commit else None
@@ -511,6 +523,10 @@ class AttestationService:
             spec_validated=read.get("spec_validated") if read is not None else None,
             test_integrity=WeakenedTestsSummary.model_validate(
                 (last or {}).get(TEST_INTEGRITY_KEY) or {}
+            ),
+            scope=ScopeSummary(
+                verdict=(last or {}).get(SCOPE_KEY) or "not_run",
+                instruction_files=len((last or {}).get(INSTRUCTION_FILES_KEY) or []),
             ),
         )
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -24,13 +25,14 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import cast
 
 from scf_agent.sandbox import (
     SandboxError,
+    SandboxStartupError,
     WorktreeSandbox,
     build_sandbox_provider,
     resolve_sandbox_settings,
@@ -38,9 +40,11 @@ from scf_agent.sandbox import (
 from scf_agent.sandbox.settings import SandboxSettings
 from scf_agent.tools import ToolRegistry, agent_tool_belt
 from scf_contracts import (
+    CONTAINER_BACKED_KINDS,
     AgentObjective,
     CommandOutput,
     Policy,
+    SandboxKind,
     SandboxNetwork,
     SandboxProvider,
     SandboxSession,
@@ -56,11 +60,65 @@ class RunWorkspace:
     tools: ToolRegistry
     #: The commit the run branch started from: a head equal to it means no commit (#214).
     base_commit: str = ""
+    #: The tier the run's commands execute in, recorded on its ``agent_run`` row (#184).
+    sandbox_kind: SandboxKind | None = None
 
 
 #: Server-owned objective context: the pull request branch and pushed head a revision
 #: continues from (#387).
 REVISION_BRANCH_KEY = "revision_branch"
+
+
+class ToolchainMissing(RuntimeError):
+    """A declared command's program is not in the run's sandbox (#528).
+
+    Found before any model call, so a run that could never run its own tests fails
+    with ``reason`` (``toolchain_missing: <program>``) instead of spending turns
+    on commands that exit 127.
+    """
+
+    def __init__(self, program: str) -> None:
+        self.reason = f"toolchain_missing: {program}"
+        super().__init__(self.reason)
+
+
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+
+
+def command_program(command: str) -> str | None:
+    """The program ``command`` starts: its first word after any ``NAME=value`` prefixes."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    return next((w for w in words if not _ASSIGNMENT.fullmatch(w)), None)
+
+
+def check_toolchains(policy: Policy | None, run_command: Callable[[str], CommandOutput]) -> None:
+    """Raise :class:`ToolchainMissing` for the first declared command whose program the
+    sandbox cannot find, ``tests_command`` included (#562)."""
+    commands = [*policy.commands.values(), policy.tests_command] if policy else []
+    for command in filter(None, commands):
+        program = command_program(command)
+        if program and run_command(f"command -v {shlex.quote(program)}").exit_code != 0:
+            raise ToolchainMissing(program)
+
+
+#: Repository marker files and the sandbox language they select, first match wins.
+_LANGUAGE_MARKERS = (
+    ("package.json", "node"),
+    ("go.mod", "go"),
+    ("*.sln", "dotnet"),
+    ("*.csproj", "dotnet"),
+)
+
+
+def detect_language(worktree: Path) -> str:
+    """The sandbox language a repository's root files suggest; ``python`` otherwise."""
+    for pattern, language in _LANGUAGE_MARKERS:
+        if next(worktree.glob(pattern), None) is not None:
+            return language
+    return "python"
 
 
 def branch_safe_key(key: str | None) -> str:
@@ -170,14 +228,21 @@ def prepared_workspace(
     revision = objective.context.get(REVISION_BRANCH_KEY)
     if isinstance(revision, dict) and revision.get("branch") and revision.get("head"):
         base_branch, branch = str(revision["head"]), str(revision["branch"])
-    worktree_sandbox = WorktreeSandbox(repo_path, base_branch=base_branch, branch_prefix=prefix)
+    settings = settings or SandboxSettings.from_env()
+    worktree_sandbox = WorktreeSandbox(
+        repo_path,
+        base_branch=base_branch,
+        branch_prefix=prefix,
+        root=settings.worktree_root or None,
+    )
     worktree = worktree_sandbox.create(branch=branch, reset=branch != fresh)
     try:
         base_commit = _git_out(worktree, "rev-parse", "HEAD").strip()
         policy = _repo_policy(worktree)
         with _sandbox_commands(
             worktree, policy, run_id=run_id, workspace_id=workspace_id, settings=settings
-        ) as run_command:
+        ) as (sandbox_kind, run_command):
+            check_toolchains(policy, run_command)  # before any model call (#528)
             tools = agent_tool_belt(
                 worktree,
                 run_id=str(run_id),
@@ -187,10 +252,33 @@ def prepared_workspace(
             )
             assert worktree_sandbox.branch is not None  # set by create()
             yield RunWorkspace(
-                path=worktree, branch=worktree_sandbox.branch, tools=tools, base_commit=base_commit
+                path=worktree,
+                branch=worktree_sandbox.branch,
+                tools=tools,
+                base_commit=base_commit,
+                sandbox_kind=sandbox_kind,
             )
     finally:
         worktree_sandbox.cleanup()
+
+
+def _volume_subpath(worktree: Path, root: str) -> str:
+    """``worktree`` relative to ``root``: the one directory a container sandbox mounts."""
+    if not root:
+        raise SandboxStartupError(
+            "FORGE_SANDBOX_WORKTREE_ROOT is unset: a container sandbox mounts one run's "
+            "checkout from the worktree volume, so set it to where the worker mounts that volume"
+        )
+    try:
+        subpath = worktree.resolve().relative_to(Path(root).resolve())
+    except ValueError:
+        subpath = Path()
+    if subpath == Path():
+        raise SandboxStartupError(
+            f"the checkout {worktree} is not a directory under FORGE_SANDBOX_WORKTREE_ROOT "
+            f"({root}), so a container sandbox cannot mount it alone"
+        )
+    return subpath.as_posix()
 
 
 def resolve_sandbox(
@@ -207,13 +295,23 @@ def resolve_sandbox(
     spec = resolve_sandbox_settings(
         resolved_settings,
         policy.sandbox if policy else None,
-        language=(policy.languages[0] if policy and policy.languages else "python"),
+        language=(
+            policy.languages[0] if policy and policy.languages else detect_language(worktree)
+        ),
         agent_run_id=run_id,
         workspace_id=workspace_id,
         host_worktree_path=str(worktree),
     )
     if network is not None:  # the caller's posture wins over the policy's (checks: none)
         spec = spec.model_copy(update={"network": network})
+    if spec.kind in CONTAINER_BACKED_KINDS:
+        subpath = _volume_subpath(worktree, resolved_settings.worktree_root)
+        spec = spec.model_copy(update={"worktree_subpath": subpath})
+        # The sandbox runs as another uid; open only this checkout to it. Its holder
+        # directory stays private to the worker (mkdtemp makes it 0700).
+        subprocess.run(  # nosec B603 B607  # fixed argv, no shell
+            ["chmod", "-R", "a+rwX", str(worktree)], check=True, capture_output=True
+        )
     provider = build_sandbox_provider(resolved_settings.model_copy(update={"kind": spec.kind}))
     # The provider union widens ``create``'s result; every provider is a SandboxProvider.
     return spec, cast(SandboxProvider, provider)
@@ -229,8 +327,8 @@ def _sandbox_commands(
     settings: SandboxSettings | None,
     network: SandboxNetwork | None = None,
     timeout_s: int | None = None,
-) -> Iterator[Callable[[str], CommandOutput]]:
-    """One sandbox session over ``worktree`` for the whole block, as a command runner.
+) -> Iterator[tuple[SandboxKind, Callable[[str], CommandOutput]]]:
+    """One sandbox session over ``worktree`` for the whole block: its tier and a command runner.
 
     The sandbox is the workspace settings strengthened by ``policy`` (never weakened).
     ``timeout_s`` lowers the per-command limit further, never raises it.
@@ -256,7 +354,7 @@ def _sandbox_commands(
                 live_session.run(command, cwd=live_session.workspace_dir, timeout_s=exec_timeout)
             )
 
-        yield run_command
+        yield spec.kind, run_command
     finally:
         if session is not None:
             with suppress(SandboxError):
@@ -274,7 +372,12 @@ CHECK_OUTPUT_TAIL_LINES = 400
 
 @dataclass(frozen=True)
 class CheckRun:
-    """One declared command's run on the checked commit."""
+    """One declared command's run on the checked commit.
+
+    A declared command that failed is rerun (#402): ``attempts`` holds every run, first
+    to last, and the check's own fields are its last failure, the output a builder can
+    act on. Every other check runs once and has no ``attempts``.
+    """
 
     id: str
     exit_code: int
@@ -282,19 +385,36 @@ class CheckRun:
     started_at: datetime
     duration_ms: int
     output_tail: str
+    attempts: tuple[CheckRun, ...] = ()
+    #: The policy's ``allow_flaky_pass``: whether a flaky check counts as passed.
+    allow_flaky_pass: bool = False
+
+    @property
+    def flaky(self) -> bool:
+        """Failed, then passed on a rerun of the same commit (#402)."""
+        return len(self.attempts) > 1 and self.attempts[-1].passed
 
     @property
     def passed(self) -> bool:
-        return self.exit_code == 0 and not self.timed_out
+        return (self.exit_code == 0 and not self.timed_out) or (
+            self.flaky and self.allow_flaky_pass
+        )
+
+    @property
+    def outcome(self) -> str:
+        """``flaky``, ``passed`` or ``failed``: flaky whether or not it counts as passed."""
+        return "flaky" if self.flaky else "passed" if self.passed else "failed"
 
 
 @contextmanager
-def detached_worktree(repo_path: Path, commit: str) -> Iterator[Path]:
+def detached_worktree(repo_path: Path, commit: str, *, root: str | None = None) -> Iterator[Path]:
     """A fresh, detached worktree of ``commit``, removed afterwards (#172, #173).
 
-    It holds only the commit: nothing from the agent's session.
+    It holds only the commit: nothing from the agent's session. It is made under
+    ``root`` (default ``FORGE_SANDBOX_WORKTREE_ROOT``), where a container sandbox can mount it.
     """
-    holder = Path(tempfile.mkdtemp(prefix="scf-checkout-"))
+    root = SandboxSettings.from_env().worktree_root if root is None else root
+    holder = Path(tempfile.mkdtemp(prefix="scf-checkout-", dir=root or None))
     worktree = holder / "tree"
     try:
         _git_out(repo_path, "worktree", "add", "--detach", str(worktree), commit)
@@ -321,10 +441,14 @@ def run_declared_checks(
     run_id: uuid.UUID,
     workspace_id: uuid.UUID,
     settings: SandboxSettings | None = None,
+    deadline: datetime | None = None,
 ) -> list[CheckRun]:
     """Run ``policy.commands`` in a sandbox on a fresh, detached worktree of ``commit``.
 
-    One run per command, passing when it exited 0 within its time limit. The sandbox
+    One run per command, passing when it exited 0 within its time limit. A command
+    that failed runs again in the same worktree and sandbox, up to
+    ``policy.flaky_reruns`` times, until it passes (#402); a rerun that would not end
+    by ``deadline`` (judged by the last run's duration) is not started. The sandbox
     is asked for no network, whatever the policy asks for; the container tiers
     enforce that, the worktree tier cannot (it is not a sandbox, #184). The worktree
     holds only the commit (nothing from the agent's session) and is removed
@@ -334,8 +458,9 @@ def run_declared_checks(
     commands = policy.commands if policy else {}
     if not commands:
         return []
+    settings = settings or SandboxSettings.from_env()
     with (
-        detached_worktree(repo_path, commit) as worktree,
+        detached_worktree(repo_path, commit, root=settings.worktree_root) as worktree,
         _sandbox_commands(
             worktree,
             policy,
@@ -343,9 +468,26 @@ def run_declared_checks(
             workspace_id=workspace_id,
             settings=_check_settings(settings),
             network=SandboxNetwork.NONE,
-        ) as run_command,
+        ) as (_, run_command),
     ):
-        return [_check_run(run_command, name, command) for name, command in commands.items()]
+        assert policy is not None  # it declared the commands
+
+        def fits(last: CheckRun) -> bool:
+            if deadline is None:
+                return True
+            return datetime.now(UTC) + timedelta(milliseconds=last.duration_ms) < deadline
+
+        runs: list[CheckRun] = []
+        for name, command in commands.items():
+            tries = [_check_run(run_command, name, command)]
+            while not tries[-1].passed and len(tries) <= policy.flaky_reruns and fits(tries[-1]):
+                tries.append(_check_run(run_command, name, command))
+            failures = [t for t in tries if not t.passed]
+            shown = failures[-1] if failures else tries[0]
+            runs.append(
+                replace(shown, attempts=tuple(tries), allow_flaky_pass=policy.allow_flaky_pass)
+            )
+        return runs
 
 
 def _check_settings(settings: SandboxSettings | None) -> SandboxSettings:
@@ -409,8 +551,9 @@ def run_e2e_check(
     lowers the sandbox's per-command limit, never raises it.
     """
     assert policy.e2e is not None  # the caller asked e2e_not_run_reason first
+    settings = settings or SandboxSettings.from_env()
     with (
-        detached_worktree(repo_path, commit) as worktree,
+        detached_worktree(repo_path, commit, root=settings.worktree_root) as worktree,
         _sandbox_commands(
             worktree,
             policy,
@@ -419,7 +562,7 @@ def run_e2e_check(
             settings=_check_settings(settings),
             network=SandboxNetwork.NONE,
             timeout_s=policy.e2e.timeout_seconds,
-        ) as run_command,
+        ) as (_, run_command),
     ):
         return _check_run(run_command, E2E_CHECK, policy.e2e.command)
 
@@ -433,7 +576,11 @@ __all__ = [
     "REVISION_BRANCH_KEY",
     "CheckRun",
     "RunWorkspace",
+    "ToolchainMissing",
+    "check_toolchains",
+    "command_program",
     "detached_worktree",
+    "detect_language",
     "e2e_not_run_reason",
     "file_at",
     "prepared_workspace",

@@ -15,6 +15,10 @@ scoped and idempotent on redelivery. Enqueueing is fail-open: a broker outage
 logs a loud warning and the webhook still returns 202 (the persisted delivery
 row is the durable record for reprocessing).
 
+A delivery whose enqueue failed stays ``received`` with its parsed hint on the
+row; the worker's reprocess sweep re-enqueues it, and the worker's poll keeps
+boards whose webhooks go quiet in step (#380).
+
 Still parked (unchanged scope): OAuth code exchange, historical backfill,
 manual conflict-resolve execution, external delete propagation, and the
 outbound ``activity_events`` scan.
@@ -30,13 +34,13 @@ import secrets
 import time
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
-from functools import lru_cache
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.vault import SecretNotFoundError, SecretVault
+from scf_api.enqueue import celery_app
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig, check_sender_ids
 from scf_contracts.enums import APIKeyKind
@@ -87,15 +91,12 @@ PROCESS_WEBHOOK_TASK = "forge.pm.process_webhook"
 #: The worker task that starts a workspace's queued issues after a resume (#393).
 RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
 
+#: A connection with no webhook for this long is degraded unless its config
+#: sets ``webhook_window_minutes`` (#380).
+DEFAULT_WEBHOOK_WINDOW_MINUTES = 24 * 60
 
-@lru_cache(maxsize=1)
-def _celery_app() -> object:  # pragma: no cover - prod seam
-    from celery import Celery
 
-    from scf_api.settings import redis_url_from_env
-
-    url = redis_url_from_env()
-    return Celery("forge-api-enqueue", broker=url, backend=url)
+_celery_app = celery_app  # the seam tests monkeypatch
 
 
 def enqueue_process_webhook(
@@ -109,13 +110,11 @@ def enqueue_process_webhook(
     it, so already-queued messages without the kwarg stay consumable.
     """
     kwargs = {"payload": payload} if payload is not None else {}
-    _celery_app().send_task(  # type: ignore[attr-defined]
-        PROCESS_WEBHOOK_TASK, args=[str(delivery_row_id)], kwargs=kwargs
-    )
+    _celery_app().send_task(PROCESS_WEBHOOK_TASK, args=[str(delivery_row_id)], kwargs=kwargs)
 
 
 def enqueue_resume_dispatch(workspace_id: uuid.UUID) -> None:  # pragma: no cover - prod seam
-    _celery_app().send_task(RESUME_DISPATCH_TASK, args=[str(workspace_id)])  # type: ignore[attr-defined]
+    _celery_app().send_task(RESUME_DISPATCH_TASK, args=[str(workspace_id)])
 
 
 class PMConnectionNotFound(LookupError):
@@ -303,6 +302,37 @@ class PMConnectionService:
             session.expunge(conn)
             return conn
 
+    def last_webhook_at(self, connection_id: uuid.UUID) -> datetime | None:
+        """When the connection's latest webhook arrived (any outcome), if ever."""
+        with self._sf() as session:
+            return session.scalar(
+                select(func.max(PMWebhookDelivery.received_at)).where(
+                    PMWebhookDelivery.connection_id == connection_id
+                )
+            )
+
+    @staticmethod
+    def webhook_degraded(
+        connection: PMConnection, last_webhook_at: datetime | None, *, now: datetime | None = None
+    ) -> bool:
+        """No webhook within the connection's window while it should receive them.
+
+        A connection that never received one is measured from its creation.
+        """
+        if (
+            connection.status == PMConnectionStatus.DISABLED
+            or connection.sync_direction == PMSyncDirection.OUTBOUND_ONLY
+        ):
+            return False
+        minutes = int(
+            (connection.config or {}).get("webhook_window_minutes")
+            or DEFAULT_WEBHOOK_WINDOW_MINUTES
+        )
+        since = last_webhook_at or connection.created_at
+        if since.tzinfo is None:  # SQLite reads timestamps back naive
+            since = since.replace(tzinfo=UTC)
+        return (now or _now()) - since > timedelta(minutes=minutes)
+
     def link_counts(self, connection_id: uuid.UUID) -> dict[str, int]:
         with self._sf() as session:
             links = (
@@ -328,6 +358,7 @@ class PMConnectionService:
         conflict_policy: PMConflictPolicy | None = None,
         dispatch: PMDispatchConfig | None = None,
         enabled: bool | None = None,
+        webhook_window_minutes: int | None = None,
     ) -> PMConnection:
         with self._sf() as session:
             conn = self._load(session, workspace_id, connection_id)
@@ -346,6 +377,11 @@ class PMConnectionService:
             if dispatch is not None:
                 check_sender_ids(conn.provider, dispatch)
                 conn.config = {**(conn.config or {}), "dispatch": dispatch.model_dump(mode="json")}
+            if webhook_window_minutes is not None:
+                conn.config = {
+                    **(conn.config or {}),
+                    "webhook_window_minutes": webhook_window_minutes,
+                }
             if enabled is not None:
                 conn.status = (
                     PMConnectionStatus.CONNECTED if enabled else PMConnectionStatus.DISABLED
@@ -480,6 +516,9 @@ class PMConnectionService:
                 signature_valid=True,
                 received_at=_now(),
                 status=status,
+                # Dispatch reads the hint from the row, so a delivery the
+                # reprocess sweep re-enqueues can still dispatch (#380).
+                hint=event.payload or None,
             )
             session.add(delivery)
             session.commit()

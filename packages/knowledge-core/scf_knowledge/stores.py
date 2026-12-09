@@ -17,7 +17,8 @@ combines them lands in Task 1.3):
   on **both** dialects (spec J §2.5, ADR-0017): on Postgres an OR ``tsquery``
   (``'simple'`` config over the shared tokeniser's output, never raw content —
   so dotted/code lexemes match the rescorer exactly) picks up to 200
-  candidates by ``ts_rank_cd`` (candidate-then-rescore) and the
+  candidates by the summed IDF of the query terms each holds, then
+  ``ts_rank_cd`` (candidate-then-rescore), and the
   shared pure :func:`bm25_score` rescores them with corpus statistics that
   indexing maintains incrementally (``retrieval_term_stats``,
   ``retrieval_chunk.token_count``, ``retrieval_workspace_stats``); on SQLite
@@ -46,6 +47,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from sqlalchemy import (
+    Float,
     Select,
     bindparam,
     case,
@@ -60,6 +62,7 @@ from sqlalchemy import cast as cast_
 from sqlalchemy.dialects.postgresql import TSQUERY, TSVECTOR
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 if TYPE_CHECKING:
@@ -74,10 +77,12 @@ from scf_db.models import (
     RetrievalTermStat,
     RetrievalWorkspaceStat,
 )
+from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.text import (
+    chunk_tokens,
     identifier_terms,
+    is_instruction_path,
     strip_uri_credentials,
-    tokenize,
     tsquery_literal,
     tsvector_literal,
 )
@@ -193,8 +198,7 @@ def bm25_score(
         freq = term_freq.get(term, 0)
         if freq == 0:
             continue
-        doc_freq = df.get(term, 0)
-        idf = math.log(1 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
+        idf = _idf(df.get(term, 0), n_docs)
         denom = freq + k1 * (1 - b + b * doc_len / mean_len)
         score += idf * (freq * (k1 + 1)) / denom
         if term == symbol:
@@ -202,11 +206,22 @@ def bm25_score(
     return score
 
 
+def _idf(doc_freq: int, n_docs: int) -> float:
+    """BM25's non-negative IDF, ``log(1 + (N - df + 0.5) / (df + 0.5))``."""
+    return math.log(1 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
+
+
 def _defined_symbol(row: RetrievalChunk, identifiers: frozenset[str]) -> str | None:
     """The query identifier ``row`` defines (its class or function name), if any."""
     symbol = (row.chunk_metadata or {}).get("symbol")
     term = symbol.lower() if isinstance(symbol, str) else None
     return term if term in identifiers else None
+
+
+def _defines_identifier(row: RetrievalChunk, identifiers: frozenset[str]) -> bool:
+    """Whether ``row`` defines a query identifier, or is the file named by one."""
+    stem = (row.path or "").replace("\\", "/").rsplit("/", 1)[-1].split(".", 1)[0].lower()
+    return _defined_symbol(row, identifiers) is not None or (bool(stem) and stem in identifiers)
 
 
 def _hash(text: str) -> str:
@@ -227,7 +242,17 @@ def _scope_filter(stmt: Select, scope: KnowledgeScope | None) -> Select:
     if scope.source_types:
         stmt = stmt.where(KnowledgeSource.kind.in_(list(scope.source_types)))
     if scope.repos:
-        repo_match = [KnowledgeSource.uri.contains(repo) for repo in scope.repos]
+        # The whole repository, never a prefix: ``org/api`` matches a uri equal
+        # to it or ending in ``/org/api`` (``.git`` optional), not ``org/api-v2``.
+        repo_match = [
+            match
+            for repo in scope.repos
+            for name in (repo, f"{repo}.git")
+            for match in (
+                KnowledgeSource.uri == name,
+                KnowledgeSource.uri.endswith(f"/{name}", autoescape=True),
+            )
+        ]
         repo_match.append(KnowledgeSource.name.in_(list(scope.repos)))
         stmt = stmt.where(or_(*repo_match))
     if scope.namespaces:
@@ -383,7 +408,7 @@ def rebuild_bm25_stats(session: Session, workspace_id: uuid.UUID) -> int:
     total_tokens = 0
     last_id: uuid.UUID | None = None
     while True:
-        stmt = select(RetrievalChunk.id, RetrievalChunk.content).where(
+        stmt = select(RetrievalChunk.id, RetrievalChunk.content, RetrievalChunk.path).where(
             RetrievalChunk.workspace_id == workspace_id
         )
         if last_id is not None:
@@ -393,7 +418,7 @@ def rebuild_bm25_stats(session: Session, workspace_id: uuid.UUID) -> int:
             break
         updates: list[dict[str, Any]] = []
         for row in rows:
-            tokens = tokenize(row.content or "")
+            tokens = chunk_tokens(row.content or "", row.path)
             chunk_count += 1
             total_tokens += len(tokens)
             doc_freq.update({t for t in set(tokens) if len(t) <= _TERM_MAX_LEN})
@@ -460,54 +485,106 @@ class PgVectorStore:
     def index(
         self, source_id: str, chunks: list[Chunk], *, defer_embedding: bool = False
     ) -> IndexResult:
-        """Embed and persist ``chunks`` for ``source_id`` (idempotent by hash).
+        """Embed and persist ``chunks`` for ``source_id`` (idempotent by path and hash).
 
-        ``defer_embedding`` writes the rows without calling the provider; the
-        embedding backlog (:meth:`embed_missing`) fills them in.
+        A chunk already stored at its path with the same content hash is
+        skipped; identical content at another path is stored again (every
+        file stays retrievable by its path) with the stored vector, not a new
+        provider call. ``defer_embedding`` writes the rows without calling
+        the provider; the embedding backlog (:meth:`embed_missing`) fills
+        them in. Rows commit in batches of :data:`_EMBED_BATCH`: a batch the
+        database refuses is rolled back and reported in ``errors``, and the
+        other batches are kept; when it refuses every batch, the error is raised.
         """
         source_uuid = uuid.UUID(str(source_id))
         with self._session_factory() as session:
             source = session.get(KnowledgeSource, source_uuid)
             if source is None:
                 raise KnowledgeSourceNotFoundError(source_id)
+            workspace_id = source.workspace_id
+            is_postgres = session.get_bind().dialect.name == "postgresql"
 
-            existing = set(
-                session.scalars(
-                    select(RetrievalChunk.content_hash).where(
-                        RetrievalChunk.knowledge_source_id == source_uuid
-                    )
-                )
+            # Only the paths being written: a sync writing batch by batch never
+            # reads the whole source's rows once per batch.
+            paths = sorted({c.path for c in chunks if c.path is not None})
+            by_path = select(RetrievalChunk.path, RetrievalChunk.content_hash).where(
+                RetrievalChunk.knowledge_source_id == source_uuid
             )
+            queries = [
+                by_path.where(RetrievalChunk.path.in_(list(p))) for p in _pages(paths, _IN_PAGE)
+            ]
+            if any(c.path is None for c in chunks):
+                queries.append(by_path.where(RetrievalChunk.path.is_(None)))
+            existing = {(path, h) for query in queries for path, h in session.execute(query)}
 
             pending: list[tuple[Chunk, str]] = []
-            seen: set[str] = set()
+            seen: set[tuple[str | None, str]] = set()
             skipped = 0
             for chunk in chunks:
-                content_hash = chunk.content_hash or _hash(chunk.content)
-                if content_hash in existing or content_hash in seen:
+                key = (chunk.path, chunk.content_hash or _hash(chunk.content))
+                if key in existing or key in seen:
                     skipped += 1
                     continue
-                seen.add(content_hash)
-                pending.append((chunk, content_hash))
+                seen.add(key)
+                pending.append((chunk, key[1]))
 
+            # Vectors already stored for this content (a copy or a rename).
+            stored_hashes = sorted({h for _, h in pending})
+            known: dict[str, list[float]] = {}
+            for page in _pages(stored_hashes, _IN_PAGE):
+                for content_hash, vector in session.execute(
+                    select(RetrievalChunk.content_hash, RetrievalChunk.embedding)
+                    .where(RetrievalChunk.knowledge_source_id == source_uuid)
+                    .where(RetrievalChunk.content_hash.in_(list(page)))
+                    .where(RetrievalChunk.embedding.isnot(None))
+                ):
+                    known.setdefault(content_hash, list(cast("list[float]", vector)))
+
+        indexed = 0
+        errors: list[str] = []
+        refused: SQLAlchemyError | None = None
+        for batch in _pages(pending, _EMBED_BATCH):
             # No embedder configured (ADR-0018): chunks are stored without
             # embeddings so BM25-only search still works — never faked vectors.
-            # Embedded before any statistics row is locked, in bounded batches.
-            vectors: list[list[float] | None]
-            if self._embedding is not None and not defer_embedding:
-                vectors = []
-                for batch in _pages(pending, _EMBED_BATCH):
-                    vectors.extend(
-                        list(v) for v in self._embedding.embed([c.content for c, _ in batch])
-                    )
-            else:
-                vectors = [None] * len(pending)
+            # Embedded before any statistics row is locked.
+            vectors: dict[str, list[float] | None] = {h: known.get(h) for _, h in batch}
+            missing = {h: c.content for c, h in batch if vectors[h] is None}
+            if self._embedding is not None and not defer_embedding and missing:
+                embedded = self._embedding.embed(list(missing.values()))
+                for content_hash, vector in zip(missing, embedded, strict=True):
+                    vectors[content_hash] = list(vector)
+            try:
+                self._write_batch(source_uuid, workspace_id, batch, vectors, is_postgres)
+            except SQLAlchemyError as exc:
+                refused = exc
+                paths = sorted({c.path or "" for c, _ in batch})
+                shown = ", ".join(paths[:5]) + (", ..." if len(paths) > 5 else "")
+                errors.append(
+                    f"write of {len(batch)} chunks failed ({shown}): {type(exc).__name__}"
+                )
+                continue
+            indexed += len(batch)
+        if refused is not None and indexed == 0:
+            raise refused  # every batch refused: the store is misconfigured, not one bad row
 
-            is_postgres = session.get_bind().dialect.name == "postgresql"
+        return IndexResult(
+            source_id=str(source_id), indexed=indexed, skipped=skipped, errors=errors
+        )
+
+    def _write_batch(
+        self,
+        source_uuid: uuid.UUID,
+        workspace_id: uuid.UUID,
+        batch: Sequence[tuple[Chunk, str]],
+        vectors: Mapping[str, list[float] | None],
+        is_postgres: bool,
+    ) -> None:
+        """Insert one batch of rows and move the BM25 statistics with them, in one transaction."""
+        with self._session_factory() as session:
             df_delta: Counter[str] = Counter()
             tokens_total = 0
-            for (chunk, content_hash), vector in zip(pending, vectors, strict=True):
-                tokens = tokenize(chunk.content)
+            for chunk, content_hash in batch:
+                tokens = chunk_tokens(chunk.content, chunk.path)
                 tokens_total += len(tokens)
                 df_delta.update(set(tokens))
                 metadata = dict(chunk.metadata)
@@ -515,7 +592,7 @@ class PgVectorStore:
                     # The tree-sitter symbol, else lost at the store (D-c).
                     metadata.setdefault("symbol", chunk.symbol)
                 row = RetrievalChunk(
-                    workspace_id=source.workspace_id,
+                    workspace_id=workspace_id,
                     knowledge_source_id=source_uuid,
                     chunk_type=chunk.chunk_type.value,
                     weight=chunk.weight,
@@ -526,8 +603,9 @@ class PgVectorStore:
                     language=chunk.language,
                     content_hash=content_hash,
                     chunk_metadata=metadata,
-                    embedding=vector,
+                    embedding=vectors[content_hash],
                     token_count=len(tokens),
+                    is_instruction=is_instruction_path(chunk.path),
                 )
                 if is_postgres:
                     # The tokens themselves as lexemes, written without any
@@ -537,17 +615,11 @@ class PgVectorStore:
                 session.add(row)
 
             # BM25 statistics move in the same transaction as the chunk writes.
-            _bump_term_stats(session, source.workspace_id, df_delta, sign=+1)
+            _bump_term_stats(session, workspace_id, df_delta, sign=+1)
             _bump_workspace_stat(
-                session,
-                source.workspace_id,
-                chunks_delta=len(pending),
-                tokens_delta=tokens_total,
+                session, workspace_id, chunks_delta=len(batch), tokens_delta=tokens_total
             )
-
             session.commit()
-
-        return IndexResult(source_id=str(source_id), indexed=len(pending), skipped=skipped)
 
     def embed_missing(self, source_id: str) -> tuple[int, list[str]]:
         """Embed this source's ``embedding IS NULL`` rows; ``(embedded, errors)``.
@@ -671,12 +743,13 @@ class PgVectorStore:
                     .returning(
                         RetrievalChunk.workspace_id,
                         RetrievalChunk.content,
+                        RetrievalChunk.path,
                         RetrievalChunk.token_count,
                     )
                 ).all()
                 removed += len(rows)
                 for row in rows:
-                    tokens = tokenize(row.content)
+                    tokens = chunk_tokens(row.content, row.path)
                     df_by_workspace.setdefault(row.workspace_id, Counter()).update(set(tokens))
                     chunks_n, tokens_n = totals_by_workspace.get(row.workspace_id, (0, 0))
                     totals_by_workspace[row.workspace_id] = (
@@ -752,9 +825,10 @@ class Bm25Store:
     """Lexical retrieval: exact Okapi BM25 on both dialects (ADR-0017).
 
     Postgres runs *candidate-then-rescore* — an OR ``tsquery`` over the query
-    terms selects up to 200 candidates by ``ts_rank_cd`` (workspace/scope
-    filtered), then :func:`bm25_score` rescores them with the incrementally
-    maintained corpus statistics. SQLite scores every in-scope chunk with the
+    terms selects up to 200 candidates by the summed IDF of the terms each
+    holds, then ``ts_rank_cd`` (workspace/scope filtered), then
+    :func:`bm25_score` rescores them with the incrementally maintained corpus
+    statistics. SQLite scores every in-scope chunk with the
     same function and statistics, so both dialects rank identically. A code
     chunk whose stored symbol the query writes as an identifier
     (:func:`~scf_knowledge.text.identifier_terms`) gets the definition boost of
@@ -774,8 +848,11 @@ class Bm25Store:
         # Only a symbol among the scored query terms can earn the definition boost.
         identifiers = identifier_terms(query).intersection(query_terms)
         with self._session_factory() as session:
+            df, n_docs, avg_len = self._load_stats(session, scope, query_terms)
             if session.get_bind().dialect.name == "postgresql":
-                candidates = self._candidates_postgres(session, query_terms, scope, identifiers)
+                candidates = self._candidates_postgres(
+                    session, query_terms, scope, identifiers, df, n_docs
+                )
                 corpus: list[RetrievalChunk] | None = None
             else:
                 candidates = list(session.scalars(_scope_filter(select(RetrievalChunk), scope)))
@@ -783,7 +860,6 @@ class Bm25Store:
             if not candidates:
                 return []
 
-            df, n_docs, avg_len = self._load_stats(session, scope, query_terms)
             if n_docs <= 0:
                 # No maintained statistics (rows written outside the store, or
                 # a pre-migration index): derive them from the visible corpus
@@ -798,7 +874,7 @@ class Bm25Store:
                 (
                     bm25_score(
                         query_terms,
-                        tokenize(row.content),
+                        chunk_tokens(row.content, row.path),
                         df,
                         n_docs,
                         avg_len,
@@ -812,7 +888,13 @@ class Bm25Store:
             # Deterministic across dialects, ties included: chunk ids are
             # random UUIDs, so they must never break a tie.
             ranked.sort(key=lambda item: (-item[0], item[1].path or "", item[1].content))
-            return [_to_retrieved(row, score=score) for score, row in ranked[:k]]
+            results = []
+            for score, row in ranked[:k]:
+                hit = _to_retrieved(row, score=score)
+                # Set last so stored chunk metadata cannot claim it.
+                hit.metadata[DEFINES_QUERY_IDENTIFIER] = _defines_identifier(row, identifiers)
+                results.append(hit)
+            return results
 
     def _candidates_postgres(
         self,
@@ -820,6 +902,8 @@ class Bm25Store:
         query_terms: list[str],
         scope: KnowledgeScope,
         identifiers: frozenset[str],
+        df: Mapping[str, int],
+        n_docs: int,
     ) -> list[RetrievalChunk]:
         # OR semantics keep BM25's recall (``plainto_tsquery`` ANDs and loses
         # it). The query is the exact tokens as quoted lexemes, matching the
@@ -834,18 +918,34 @@ class Bm25Store:
         # row by migration 0042, so query it directly — the GIN index
         # ``ix_retrieval_chunk_tsv`` is usable (a ``coalesce`` wrapper was not).
         rank = func.ts_rank_cd(RetrievalChunk.tsv, ts_query)
+        # ``ts_rank_cd`` has no IDF: chunks dense in a common term (a file
+        # extension) filled the pool and pushed out the one holding the rare
+        # term (#564). Rank first by the summed IDF of the terms a chunk holds.
+        idf_held = sum(
+            (
+                case(
+                    (
+                        RetrievalChunk.tsv.op("@@")(cast_(tsquery_literal([term]), TSQUERY)),
+                        _idf(df.get(term, 0), n_docs),
+                    ),
+                    else_=0.0,
+                )
+                for term in query_terms
+            ),
+            start=cast_(0.0, Float),
+        )
         stmt: Select = select(RetrievalChunk).where(RetrievalChunk.tsv.op("@@")(ts_query))
-        # Ties at the cut break on a stable key (never the random chunk id), so
-        # the same index always yields the same candidates (spec J §2.4.1).
+        # Ties at either cut break on a stable key, so every index of the same
+        # corpus yields the same candidates (spec J §2.4.1). Never a random id:
+        # chunk and source ids are minted per ingest.
         stable_key = (
-            RetrievalChunk.knowledge_source_id,
             RetrievalChunk.path,
             RetrievalChunk.start_line,
             RetrievalChunk.content_hash,
         )
         stmt = (
             _scope_filter(stmt, scope)
-            .order_by(rank.desc(), *stable_key)
+            .order_by(idf_held.desc(), rank.desc(), *stable_key)
             .limit(_BM25_CANDIDATE_LIMIT)
         )
         pool = {row.id: row for row in session.scalars(stmt)}
@@ -943,7 +1043,7 @@ class Bm25Store:
         doc_freq: Counter[str] = Counter()
         total_tokens = 0
         for row in corpus:
-            tokens = tokenize(row.content)
+            tokens = chunk_tokens(row.content, row.path)
             total_tokens += len(tokens)
             doc_freq.update(set(tokens) & wanted)
         n_docs = len(corpus)

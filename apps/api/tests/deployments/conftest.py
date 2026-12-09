@@ -175,7 +175,8 @@ def pipeline_body(version: int = 1) -> dict:
                 "requires_approval": False,
                 "gate_config": {"required_checks": ["ci_green"]},
                 "provider_config": {"provider": "null"},
-                "health_check": {"kind": "none"},
+                # Checked, so a change whose class requires a canary can deploy here (#226).
+                "health_check": {"kind": "http", "url": "http://dev.test/health"},
             },
             {
                 "name": "staging",

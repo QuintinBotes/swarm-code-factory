@@ -37,13 +37,25 @@ SSO_REPLAY_CLEANUP_TASK = "sso.cleanup_saml_replay"
 APPROVAL_EXPIRE_TASK = "approvals.expire_pending"
 # F38: sample the MCP freshness-lag gauge per connection (default 60s).
 OBS_FRESHNESS_TASK = "obs.refresh_freshness_gauges"
+#: #228: close outcome windows and decide change verdicts.
+OUTCOME_SWEEP_TASK = "obs.sweep_change_verdicts"
 # F39: daily re-walk of every workspace's audit hash chain (tamper detection;
 # a break records a critical ``audit.chain_broken`` event).
 AUDIT_VERIFY_TASK = "audit.verify_chain_all"
 # #239: close out, fail or stop runs launched to a non-inline executor (default 60s).
 RUN_RECONCILE_TASK = "agent.reconcile_launched_runs"
+# #395: post each workspace's daily Slack digest once its local time has passed
+# (default every 5m; the once-a-day key lives in the database, not the beat).
+SLACK_DIGEST_TASK = "slack.post_daily_digests"
+# #380: re-enqueue stuck tracker deliveries; poll boards whose webhooks go quiet.
+PM_REPROCESS_TASK = "forge.pm.reprocess_stuck_deliveries"
+PM_POLL_TASK = "forge.pm.poll_connections"
+# #514: fail inline runs left open past a staleness timeout (every 5m).
+STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 # #195: resume every automatic integration queue with an active entry (default 5m).
 INTEGRATION_SWEEP_TASK = "forge.integration.sweep_queues"
+# #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
+SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
 
 
 def reap_interval_seconds() -> float:
@@ -90,6 +102,11 @@ def obs_freshness_seconds() -> float:
     return float(os.environ.get("FORGE_OBS_FRESHNESS_INTERVAL_SECONDS", "60"))
 
 
+def outcome_sweep_seconds() -> float:
+    """Beat cadence for the change-verdict sweep (default hourly)."""
+    return float(os.environ.get("FORGE_OUTCOME_SWEEP_INTERVAL_SECONDS", "3600"))
+
+
 def audit_verify_seconds() -> float:
     """Beat cadence for the F39 audit chain verifier (default daily)."""
     return float(os.environ.get("FORGE_AUDIT_VERIFY_INTERVAL_SECONDS", str(24 * 3600)))
@@ -98,6 +115,21 @@ def audit_verify_seconds() -> float:
 def run_reconcile_seconds() -> float:
     """Beat cadence for the launched-run reconciler (default 60s)."""
     return float(os.environ.get("FORGE_RUN_RECONCILE_INTERVAL_SECONDS", "60"))
+
+
+def slack_digest_seconds() -> float:
+    """Beat cadence for the #395 daily-digest check (default 5m)."""
+    return float(os.environ.get("FORGE_SLACK_DIGEST_INTERVAL_SECONDS", "300"))
+
+
+def pm_reprocess_seconds() -> float:
+    """Beat cadence for the stuck tracker delivery sweep (default 5m)."""
+    return float(os.environ.get("FORGE_PM_REPROCESS_INTERVAL_SECONDS", "300"))
+
+
+def pm_poll_seconds() -> float:
+    """Beat cadence for the tracker board poll (default 15m)."""
+    return float(os.environ.get("FORGE_PM_POLL_INTERVAL_SECONDS", "900"))
 
 
 def configure_beat(app: object) -> dict[str, object]:
@@ -160,6 +192,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": OBS_FRESHNESS_TASK,
             "schedule": obs_freshness_seconds(),
         },
+        "obs-sweep-change-verdicts": {
+            "task": OUTCOME_SWEEP_TASK,
+            "schedule": outcome_sweep_seconds(),
+        },
         # F39: daily audit hash-chain integrity re-walk (tamper detection).
         "audit-verify-chain-all": {
             "task": AUDIT_VERIFY_TASK,
@@ -169,8 +205,28 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": RUN_RECONCILE_TASK,
             "schedule": run_reconcile_seconds(),
         },
+        "slack-post-daily-digests": {
+            "task": SLACK_DIGEST_TASK,
+            "schedule": slack_digest_seconds(),
+        },
+        "pm-reprocess-stuck-deliveries": {
+            "task": PM_REPROCESS_TASK,
+            "schedule": pm_reprocess_seconds(),
+        },
+        "pm-poll-connections": {
+            "task": PM_POLL_TASK,
+            "schedule": pm_poll_seconds(),
+        },
+        "agent-sweep-stale-inline-runs": {
+            "task": STALE_INLINE_SWEEP_TASK,
+            "schedule": 300.0,
+        },
         "integration-sweep-queues": {
             "task": INTEGRATION_SWEEP_TASK,
+            "schedule": 300.0,
+        },
+        "knowledge-sweep-abandoned-sync-runs": {
+            "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
         },
     }
@@ -194,11 +250,17 @@ __all__ = [
     "MARKETPLACE_SYNC_TASK",
     "MCP_REFRESH_TASK",
     "OBS_FRESHNESS_TASK",
+    "OUTCOME_SWEEP_TASK",
+    "PM_POLL_TASK",
+    "PM_REPROCESS_TASK",
     "RUN_RECONCILE_TASK",
     "SANDBOX_REAP_TASK",
+    "SLACK_DIGEST_TASK",
     "SPRINT_SNAPSHOT_TASK",
     "SSO_METADATA_REFRESH_TASK",
     "SSO_REPLAY_CLEANUP_TASK",
+    "STALE_INLINE_SWEEP_TASK",
+    "SYNC_RUN_SWEEP_TASK",
     "approval_expire_seconds",
     "audit_verify_seconds",
     "auth_purge_keys_seconds",
@@ -207,8 +269,12 @@ __all__ = [
     "marketplace_sync_seconds",
     "mcp_index_poll_seconds",
     "obs_freshness_seconds",
+    "outcome_sweep_seconds",
+    "pm_poll_seconds",
+    "pm_reprocess_seconds",
     "reap_interval_seconds",
     "run_reconcile_seconds",
+    "slack_digest_seconds",
     "sso_metadata_refresh_seconds",
     "sso_replay_cleanup_seconds",
 ]

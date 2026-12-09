@@ -77,6 +77,7 @@ from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.pm import PMConnection, PMWebhookDelivery
 from scf_db.models.role_config import AgentRoleConfig
+from scf_db.models.routing import BoardRoute, BoardRouteTarget
 from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_worker.finalizer import GitHubAppCredentials
 from scf_worker.tasks import pm_dispatch
@@ -540,18 +541,38 @@ class FakeCodeHost:
         raise AssertionError("nothing deletes the branch")
 
 
-async def test_a_fake_code_host_takes_a_governed_run_to_the_pr_gate_with_no_github_call(
+class FakeGitLabApi:
+    """GitLab's REST API for project 42: merge request lookup and creation."""
+
+    def __init__(self) -> None:
+        self.mrs: list[dict[str, Any]] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.path.startswith("/api/v4/projects/42/merge_requests")
+        if request.method == "GET":
+            branch = request.url.params["source_branch"]
+            return httpx.Response(200, json=[m for m in self.mrs if m["source_branch"] == branch])
+        body = json.loads(request.content)
+        self.mrs.append({**body, "iid": len(self.mrs) + 1, "state": "opened"})
+        return httpx.Response(201, json=self.mrs[-1])
+
+
+@pytest.mark.parametrize("provider", ["bitbucket", "gitlab"])
+async def test_a_code_host_takes_a_governed_run_to_the_pr_gate_with_no_github_call(
     time_skip_env: Any,
     factory: sessionmaker[Session],
     remotes: Path,
     committing_agent: None,
     independent_reviewer: None,
     monkeypatch: pytest.MonkeyPatch,
+    provider: str,
 ) -> None:
-    """#375 criterion 5: the connection's provider picks a registered fake, which fetches
-    the mirror and opens the one pull request; GitHub is never reached."""
+    """The connection's provider picks the code host, which fetches the mirror and opens
+    the one pull request; GitHub is never reached. #375 criterion 5 with a registered
+    fake; #376 criterion 7 with GitLab's host over a fake GitLab transport."""
     from scf_contracts.enums import APIKeyKind
     from scf_db.models.enums import RepoProvider
+    from scf_integrations.code_hosts.gitlab import GitLabCodeHost, GitLabCredentials
     from scf_integrations.github import GitHubClient
     from scf_worker import code_hosts, finalizer
 
@@ -560,17 +581,25 @@ async def test_a_fake_code_host_takes_a_governed_run_to_the_pr_gate_with_no_gith
 
     monkeypatch.setattr(GitHubClient, "__init__", no_github)
     monkeypatch.setattr(finalizer, "InstallationTokenProvider", no_github)
-    host = FakeCodeHost(remotes)
-    monkeypatch.setitem(code_hosts.CODE_HOSTS, RepoProvider.BITBUCKET.value, lambda *_a, **_k: host)
+    fake, gitlab = FakeCodeHost(remotes), FakeGitLabApi()
+    credentials = GitLabCredentials(
+        token="glpat-e2e", project_id="42", git_base_url=remotes.as_uri()
+    )
+    host = (
+        fake
+        if provider == "bitbucket"
+        else GitLabCodeHost(credentials, transport=httpx.MockTransport(gitlab.handler))
+    )
+    monkeypatch.setitem(code_hosts.CODE_HOSTS, provider, lambda *_a, **_k: host)
     vault = SecretVault(cipher=HmacAeadCipher(b"f" * 32))
     vault.put_secret(
-        workspace_id=WS, name="bitbucket-token", secret="t", kind=APIKeyKind.INTEGRATION_TOKEN
+        workspace_id=WS, name="host-token", secret="t", kind=APIKeyKind.INTEGRATION_TOKEN
     )
     monkeypatch.setattr(finalizer, "_workspace_vault", lambda: vault)
     monkeypatch.setattr(finalizer, "create_session_factory", lambda: factory)
     task_id = _seed(factory)
     with factory() as s:
-        s.scalars(select(RepositoryConnection)).one().provider = RepoProvider.BITBUCKET
+        s.scalars(select(RepositoryConnection)).one().provider = RepoProvider(provider)
         s.commit()
     activities = tm.build_activities(factory)
     approver = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
@@ -599,10 +628,10 @@ async def test_a_fake_code_host_takes_a_governed_run_to_the_pr_gate_with_no_gith
 
             [pr] = await _pending(factory, GateType.PR)
             assert pr.workflow_run_id == run.id
-            [opened] = host.created
-            assert opened.head is not None and opened.head.startswith("scf/")
-            assert _git(remotes / "acme" / "app.git", "ls-tree", "--name-only", opened.head)
-            assert {"contents": "write", "pull_requests": "write"} in host.tokens
+            heads = [pr.head for pr in fake.created] + [m["source_branch"] for m in gitlab.mrs]
+            [head] = heads  # one pull request (merge request), on the run branch
+            assert head is not None and head.startswith("scf/")
+            assert _git(remotes / "acme" / "app.git", "ls-tree", "--name-only", head)
             with factory() as fresh:
                 waiting = SqlAlchemyWorkflowStore(fresh, workspace_id=WS).get(run.id)
                 assert waiting.current_state == "awaiting_review"
@@ -843,7 +872,6 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
                 "dispatch": {
                     "enabled": True,
                     "label": "forge:run",
-                    "repository": REPO,
                     "allowed_senders": ["octocat"],
                     "status_on_pr_opened": "started",
                 }
@@ -852,6 +880,20 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
         )
         s.add(connection)
         s.flush()
+        repo = s.scalars(
+            select(RepositoryConnection).where(RepositoryConnection.name == REPO)
+        ).one()
+        s.add(  # the board's default route sends every issue to REPO (#374)
+            BoardRoute(
+                workspace_id=WS,
+                pm_connection_id=connection.id,
+                priority=1000,
+                match={},
+                targets=[
+                    BoardRouteTarget(repository_connection_id=repo.id, role="primary", position=0)
+                ],
+            )
+        )
         delivery = PMWebhookDelivery(
             provider=DbPMProvider.GITHUB_ISSUES,
             connection_id=connection.id,

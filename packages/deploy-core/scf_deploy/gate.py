@@ -15,7 +15,15 @@ import re
 import uuid
 from typing import Protocol, runtime_checkable
 
-from scf_contracts import GatedChange, RiskReader, RiskRules, gate_decision, tighten_deploy
+from scf_contracts import (
+    ClassifiedChange,
+    GatedChange,
+    RiskGate,
+    RiskReader,
+    RiskRules,
+    gate_decision,
+    tighten_deploy,
+)
 from scf_contracts.dtos import DeployRules
 from scf_db.models.deployment import Environment
 from scf_deploy.errors import GateBlockedError
@@ -70,6 +78,24 @@ class ValidationReader(Protocol):
 @runtime_checkable
 class SecurityReader(Protocol):
     def critical_findings(self, repo_id: str, commit_sha: str) -> int | None: ...
+
+
+class _SeenRisk:
+    """A risk reader that keeps the classification it found, so one lookup decides both
+    the deploy gate and the rollout strategy."""
+
+    def __init__(self, inner: RiskReader) -> None:
+        self._inner = inner
+        self.found: ClassifiedChange | None = None
+
+    def risk_for(self, change: GatedChange) -> ClassifiedChange | None:
+        self.found = self._inner.risk_for(change)
+        return self.found
+
+    def observe(
+        self, risk: ClassifiedChange, *, gate: RiskGate, actual: str, risk_decision: str
+    ) -> None:
+        self._inner.observe(risk, gate=gate, actual=actual, risk_decision=risk_decision)
 
 
 class _NullPolicyReader:
@@ -174,14 +200,22 @@ class DeploymentGateEvaluator:
             agent_run_id=dep.agent_run_id,
             workflow_run_id=dep.workflow_run_id,
         )
+        risk = _SeenRisk(self.risk) if self.risk is not None else None
         mode = gate_decision(
-            self.risk,
+            risk,
             change,
             "deploy",
             "gated" if requires_human_approval else "auto",
             lambda own, req: tighten_deploy(own, req.deploy_mode),
         )
         requires_human_approval = mode == "gated"
+        found = risk.found if risk is not None else None
+        # An enforced class that requires a gated rollout deploys as a canary (#226).
+        canary = (
+            found is not None
+            and found.enforcement == "enforcing"
+            and found.requirements.deploy_mode == "gated"
+        )
         can_proceed = all(c.status != GateCheckStatus.FAILED for c in checks)
         blocking = [c.detail for c in checks if c.status == GateCheckStatus.FAILED]
 
@@ -202,6 +236,7 @@ class DeploymentGateEvaluator:
             requires_human_approval=requires_human_approval,
             checks=checks,
             blocking_reasons=blocking,
+            rollout_strategy="canary" if canary else "direct",
         )
 
     # ----------------------------------------------------------- check impls
