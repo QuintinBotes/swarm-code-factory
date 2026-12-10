@@ -1223,6 +1223,7 @@ NOT_NAMED: dict[str, str] = {
             "POST /agent/runs acceptance_criteria[].id",
             "POST /agent/runs/{run_id}/replay objective.acceptance_criteria[].id",
             "POST /agent/runs/{run_id}/fork objective.acceptance_criteria[].id",
+            "POST /agent/runs/{run_id}/record/handoff unmet_criteria[].id",
             "POST /spec/specs requirements[].id",
             *(
                 f"PUT /spec/specs/{{spec_id}} {part}[].id"
