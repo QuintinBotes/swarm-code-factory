@@ -70,14 +70,14 @@ Check the mount before the first sync. On the production stack:
 
 ```bash
 docker compose -f deploy/docker-compose.yml exec worker \
-  ls /srv/forge/knowledge/00000000-0000-0000-0000-000000000001
+  ls /srv/scf/knowledge/00000000-0000-0000-0000-000000000001
 ```
 
 On the dev stack:
 
 ```bash
 docker compose -p forge-dev -f deploy/docker-compose.dev.yml exec worker \
-  ls /srv/forge/knowledge/00000000-0000-0000-0000-000000000001
+  ls /srv/scf/knowledge/00000000-0000-0000-0000-000000000001
 ```
 
 - Both images run as uid 1000. The checkouts must be readable by it. Git
@@ -95,14 +95,14 @@ setting and the mount on both `api` and `worker`:
 services:
   api:
     environment:
-      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
     volumes:
-      - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      - /srv/scf/knowledge:/srv/scf/knowledge:ro
   worker:
     environment:
-      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
     volumes:
-      - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      - /srv/scf/knowledge:/srv/scf/knowledge:ro
 ```
 
 **Helm.** The chart carries the same lines commented out in
@@ -122,7 +122,7 @@ API key whose role may write. The base URL depends on the stack:
 
 The example uses workspace `00000000-0000-0000-0000-000000000001` and a
 checkout of `example-app` at
-`/srv/forge/knowledge/00000000-0000-0000-0000-000000000001/example-app`.
+`/srv/scf/knowledge/00000000-0000-0000-0000-000000000001/example-app`.
 
 ### 1. `POST /knowledge/sources`: create the source
 

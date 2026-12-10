@@ -40,7 +40,7 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], Non
             # Production refuses in-memory stores at load (#366); the app's are already built.
             for store in DURABLE_STORE_BACKENDS:
                 monkeypatch.setenv(f"SCF_{store.upper()}", "db")
-            monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
+            monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/scf/specs")
         get_settings.cache_clear()
 
     yield _set
