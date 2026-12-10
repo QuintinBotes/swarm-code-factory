@@ -1,8 +1,7 @@
 """Incident router (F17) — the incident-workflow surface over HTTP.
 
 Serves declare/list/get/timeline/event/remediation/postmortem. Handlers delegate
-to a process-wide per-workspace :class:`IncidentService` (Phase-1 in-memory; the
-DB-backed implementation swaps in behind the same dependency). Tenant isolation
+to the caller's workspace's :class:`IncidentService`. Tenant isolation
 is per-workspace (a foreign id is 404, no existence leak). RBAC: reads need READ
 (any role); declaring an incident and driving FSM events need WRITE (member /
 admin) — so the read-only ``viewer`` and the ``agent-runner`` (which lacks WRITE)
@@ -12,9 +11,8 @@ can never approve a remediation, preserving the human-in-the-loop guarantee.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from functools import lru_cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -25,6 +23,7 @@ from scf_api.auth.rbac import Permission
 from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaster
 from scf_api.routers._rbac import require_permission
+from scf_api.routers.board import BoardServiceRegistry, get_board_registry
 from scf_api.schemas.incidents import (
     DeploymentLinkRequest,
     IncidentDeclareRequest,
@@ -37,17 +36,31 @@ from scf_api.schemas.incidents import (
     RemediationPlanView,
     RemediationStepView,
 )
-from scf_api.services.incident_service import IncidentRecord, IncidentService
+from scf_api.services.incident_service import (
+    IncidentService,
+    action_item_task_keys,
+    lifecycle,
+    plan_steps,
+    utc,
+)
 from scf_board.incidents.errors import (
     BlastRadiusExceeded,
     IncidentNotFound,
 )
 from scf_contracts import RealtimeEvent, RealtimeEventType
+from scf_contracts.enums import IncidentSeverity, IncidentState
+from scf_contracts.incident import BlastRadius
 from scf_db.base import in_workspace
-from scf_db.models import Project, RepositoryConnection, User
+from scf_db.models import (
+    Incident,
+    Postmortem,
+    Project,
+    RemediationPlan,
+    RepositoryConnection,
+    User,
+)
 from scf_db.models import enums as db_enums
 from scf_db.models.deployment import Deployment
-from scf_db.models.planning import Incident
 from scf_obs.analytics.incidents import IncidentReliabilityMetrics
 from scf_workflow import InvalidTransitionError
 
@@ -61,41 +74,26 @@ ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
 
 
-# --------------------------------------------------------------------------- #
-# Per-workspace service registry                                               #
-# --------------------------------------------------------------------------- #
+#: Vends a workspace's :class:`IncidentService`.
+IncidentServices = Callable[[uuid.UUID], IncidentService]
 
 
-class IncidentServiceRegistry:
-    """Vends an :class:`IncidentService` per workspace (tenant isolation)."""
+def get_incident_services(
+    session: DbSession, boards: Annotated[BoardServiceRegistry, Depends(get_board_registry)]
+) -> IncidentServices:
+    """The incident service of any workspace, for a route that takes no principal.
 
-    def __init__(self) -> None:
-        self._services: dict[uuid.UUID, IncidentService] = {}
-
-    def for_workspace(self, workspace_id: uuid.UUID) -> IncidentService:
-        service = self._services.get(workspace_id)
-        if service is None:
-            service = IncidentService()
-            self._services[workspace_id] = service
-        return service
-
-
-@lru_cache(maxsize=1)
-def _incident_registry_singleton() -> IncidentServiceRegistry:
-    return IncidentServiceRegistry()
-
-
-def get_incident_registry() -> IncidentServiceRegistry:
-    """Return the process-wide incident registry (override in tests via DI)."""
-    return _incident_registry_singleton()
+    A postmortem's action items go to the board that workspace's ``/board`` routes serve.
+    """
+    return lambda ws: IncidentService(session, ws, board=boards.for_workspace(ws))
 
 
 def get_incident_service(
     principal: Annotated[Principal, Depends(get_current_principal)],
-    registry: Annotated[IncidentServiceRegistry, Depends(get_incident_registry)],
+    services: Annotated[IncidentServices, Depends(get_incident_services)],
 ) -> IncidentService:
     """Return the incident service scoped to the caller's workspace."""
-    return registry.for_workspace(principal.workspace_id)
+    return services(principal.workspace_id)
 
 
 ServiceDep = Annotated[IncidentService, Depends(get_incident_service)]
@@ -105,14 +103,14 @@ BroadcasterDep = Annotated[Broadcaster, Depends(get_broadcaster)]
 
 
 def _incident_event(
-    principal: Principal, record: IncidentRecord, event_type: RealtimeEventType
+    principal: Principal, record: Incident, event_type: RealtimeEventType
 ) -> RealtimeEvent:
     """Build the realtime envelope for an incident lifecycle change."""
     return RealtimeEvent(
         type=event_type,
         workspace_id=principal.workspace_id,
         incident_id=record.id,
-        payload={"state": record.state.value, "lifecycle_state": record.lifecycle_state},
+        payload={"state": record.state.value, "lifecycle_state": lifecycle(record)},
     )
 
 
@@ -136,10 +134,7 @@ def _incident_errors() -> Iterator[None]:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
-def _plan_view(service: IncidentService, record: IncidentRecord) -> RemediationPlanView | None:
-    plan = record.plans[-1] if record.plans else None
-    if plan is None:
-        return None
+def _plan_view(plan: RemediationPlan) -> RemediationPlanView:
     steps = [
         RemediationStepView(
             id=s.id,
@@ -151,50 +146,62 @@ def _plan_view(service: IncidentService, record: IncidentRecord) -> RemediationP
             status=s.status,
             blocked=s.id in plan.offending_step_ids,
         )
-        for s in plan.steps
+        for s in plan_steps(plan)
     ]
     return RemediationPlanView(
         id=plan.id,
-        incident_id=record.id,
+        incident_id=plan.incident_id,
         attempt=plan.attempt,
-        max_blast_radius=plan.max_blast_radius,
+        max_blast_radius=BlastRadius(plan.max_blast_radius),
         status=plan.status,
         steps=steps,
         offending_step_ids=plan.offending_step_ids,
     )
 
 
-def _view(service: IncidentService, record: IncidentRecord) -> IncidentView:
+def _postmortem_view(postmortem: Postmortem) -> PostmortemView:
+    return PostmortemView(
+        id=postmortem.id,
+        incident_id=postmortem.incident_id,
+        status=postmortem.status,
+        content_md=postmortem.content_md,
+        root_cause=postmortem.root_cause,
+        action_item_task_keys=action_item_task_keys(postmortem),
+    )
+
+
+def _view(service: IncidentService, record: Incident) -> IncidentView:
     return IncidentView(
         id=record.id,
         key=record.key,
         project_id=record.project_id,
         title=record.title,
         description=record.description,
-        severity=record.severity,
-        state=record.state,
-        lifecycle_state=record.lifecycle_state,
+        severity=IncidentSeverity(record.severity.value),
+        state=IncidentState(record.state.value),
+        lifecycle_state=lifecycle(record),
         source=record.source,
         dedup_key=record.dedup_key,
         commander_id=record.commander_id,
         blast_radius=record.blast_radius,
         impact_summary=record.impact_summary,
         created_at=record.created_at,
-        detected_at=record.detected_at,
-        acknowledged_at=record.acknowledged_at,
-        resolved_at=record.resolved_at,
+        detected_at=utc(record.detected_at),
+        acknowledged_at=utc(record.acknowledged_at),
+        resolved_at=utc(record.resolved_at),
         deployment_id=record.deployment_id,
         deployment_inferred=record.deployment_inferred,
         allowed_events=service.allowed_events(record),
     )
 
 
-def _detail(service: IncidentService, record: IncidentRecord) -> IncidentDetailView:
+def _detail(service: IncidentService, record: Incident) -> IncidentDetailView:
     base = _view(service, record).model_dump()
+    plan = service.latest_plan(record.id)
     return IncidentDetailView(
         **base,
-        remediation_plan=_plan_view(service, record),
-        event_count=len(record.events),
+        remediation_plan=_plan_view(plan) if plan is not None else None,
+        event_count=len(service.timeline(record.id)),
     )
 
 
@@ -253,36 +260,6 @@ def infer_deployment(
     )
 
 
-def store_deployment_link(
-    session: Session, workspace_id: uuid.UUID, record: IncidentRecord
-) -> None:
-    """Write the incident's deployment link to its ``incident`` row, which the sweep reads."""
-    row = session.get(Incident, record.id)
-    if row is None:
-        if record.deployment_id is None:
-            return
-        # shortcut: incidents live in the in-memory service, so this row holds the incident
-        # only as it was when linked; store every change once incidents are persisted.
-        row = Incident(
-            id=record.id,
-            workspace_id=workspace_id,
-            project_id=record.project_id,
-            # The in-memory key restarts with the process, so the row's key adds the id.
-            key=f"{record.key}:{record.id.hex}",
-            title=record.title[:512],
-            description=record.description,
-            severity=db_enums.IncidentSeverity(record.severity.value),
-            state=db_enums.IncidentState(record.state.value),
-            lifecycle_state=record.lifecycle_state,
-            source=record.source,
-            detected_at=record.detected_at,
-            acknowledged_at=record.acknowledged_at,
-        )
-        session.add(row)
-    row.deployment_id, row.deployment_inferred = record.deployment_id, record.deployment_inferred
-    session.commit()
-
-
 # --------------------------------------------------------------------------- #
 # Routes                                                                      #
 # --------------------------------------------------------------------------- #
@@ -316,7 +293,6 @@ async def declare_incident(
     )
     if body.deployment_id is not None:
         service.link_deployment(record.id, body.deployment_id, actor=f"user:{principal.user_id}")
-        store_deployment_link(session, ws, record)
     await emit_event(
         broadcaster, _incident_event(principal, record, RealtimeEventType.INCIDENT_CREATED)
     )
@@ -331,8 +307,6 @@ def list_incidents(
     state: Annotated[str | None, Query()] = None,
     severity: Annotated[str | None, Query()] = None,
 ) -> list[IncidentView]:
-    from scf_contracts.enums import IncidentSeverity
-
     sev = IncidentSeverity(severity) if severity else None
     records = service.list(project_id=project_id, state=state, severity=sev)
     return [_view(service, r) for r in records]
@@ -423,7 +397,6 @@ def link_incident_deployment(
     record = service.link_deployment(
         incident_id, body.deployment_id, actor=f"user:{principal.user_id}"
     )
-    store_deployment_link(session, principal.workspace_id, record)
     return _view(service, record)
 
 
@@ -436,12 +409,10 @@ def propose_remediation(
 ) -> RemediationPlanView:
     """Propose a remediation runbook (validated against the blast-radius posture)."""
     with _incident_errors():
-        service.propose_remediation(
+        plan = service.propose_remediation(
             incident_id, steps=body.steps, actor=f"user:{principal.user_id}"
         )
-        plan = _plan_view(service, service.get(incident_id))
-    assert plan is not None
-    return plan
+    return _plan_view(plan)
 
 
 @router.get("/{incident_id}/remediation", response_model=RemediationPlanView)
@@ -449,11 +420,10 @@ def get_remediation_plan(
     service: ServiceDep, principal: ReaderDep, incident_id: uuid.UUID
 ) -> RemediationPlanView:
     with _incident_errors():
-        record = service.get(incident_id)
-    plan = _plan_view(service, record)
+        plan = service.latest_plan(incident_id)
     if plan is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no remediation plan")
-    return plan
+    return _plan_view(plan)
 
 
 @router.get("/{incident_id}/postmortem", response_model=PostmortemView)
@@ -461,19 +431,10 @@ def get_postmortem(
     service: ServiceDep, principal: ReaderDep, incident_id: uuid.UUID
 ) -> PostmortemView:
     with _incident_errors():
-        record = service.get(incident_id)
-    if record.postmortem is None:
+        postmortem = service.postmortem(incident_id)
+    if postmortem is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no postmortem")
-    from scf_board.incidents import render_postmortem_md
-
-    return PostmortemView(
-        id=record.id,
-        incident_id=record.id,
-        status=record.postmortem_status,
-        content_md=render_postmortem_md(record.postmortem),
-        root_cause=record.postmortem.root_cause,
-        action_item_task_keys=record.action_item_task_keys,
-    )
+    return _postmortem_view(postmortem)
 
 
 @router.post("/{incident_id}/postmortem/publish", response_model=PostmortemView)
@@ -481,23 +442,12 @@ def publish_postmortem(
     service: ServiceDep, principal: WriterDep, incident_id: uuid.UUID
 ) -> PostmortemView:
     with _incident_errors():
-        record = service.publish_postmortem(incident_id)
-    from scf_board.incidents import render_postmortem_md
-
-    assert record.postmortem is not None
-    return PostmortemView(
-        id=record.id,
-        incident_id=record.id,
-        status=record.postmortem_status,
-        content_md=render_postmortem_md(record.postmortem),
-        root_cause=record.postmortem.root_cause,
-        action_item_task_keys=record.action_item_task_keys,
-    )
+        return _postmortem_view(service.publish_postmortem(incident_id))
 
 
 __all__ = [
-    "IncidentServiceRegistry",
-    "get_incident_registry",
+    "IncidentServices",
     "get_incident_service",
+    "get_incident_services",
     "router",
 ]

@@ -352,7 +352,7 @@ def run_incident_diagnosis_task(incident_id: str) -> str:
 def register_incident_queue() -> None:
     """Register the incident task on the dedicated ``incident`` Celery queue."""
     celery_app.task(
-        name="forge_worker.tasks.incident.run_incident_diagnosis",
+        name="scf_worker.tasks.incident.run_incident_diagnosis",
         queue=INCIDENT_QUEUE,
     )(run_incident_diagnosis_task)
 

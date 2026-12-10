@@ -1,4 +1,4 @@
-"""Worker board-write path for PM webhooks (``forge.pm.process_webhook``).
+"""Worker board-write path for PM webhooks (``scf.pm.process_webhook``).
 
 The webhook intake (``pm_service.receive_webhook``) verifies, dedupes, and
 persists a delivery, then enqueues this task with the delivery row id. These
@@ -492,7 +492,7 @@ def test_transport_error_fetch_failure_is_retried_by_reliability_base(
 
 
 def test_task_registered_in_celery_app() -> None:
-    assert PM_SYNC_TASK == "forge.pm.process_webhook"
+    assert PM_SYNC_TASK == "scf.pm.process_webhook"
     assert PM_SYNC_TASK in celery_app.tasks
     assert "scf_worker.tasks.pm_sync" in celery_app.conf.include
     # Registered on the reliability base: acks_late + auto-retry of TransientError

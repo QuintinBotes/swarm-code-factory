@@ -8,6 +8,7 @@ one that refuses.
 
 from __future__ import annotations
 
+import ast
 import time
 import uuid
 from collections.abc import Iterator
@@ -409,6 +410,36 @@ def test_minting_refuses_surfaces_a_personal_token_cannot_name(
 ) -> None:
     resp = mint_personal(client, session_jwt(MEMBER, UserRole.MEMBER), surface=surface)
     assert resp.status_code == 422
+
+
+def test_an_api_key_is_never_a_web_session(client: TestClient) -> None:
+    admin = bearer(session_jwt(ADMIN, UserRole.ADMIN))
+    resp = client.post("/auth/api-keys", headers=admin, json={"name": "k", "surface": "web"})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["surface"] is None
+
+
+def test_only_a_browser_sign_in_mints_a_key_on_the_web_surface() -> None:
+    """Every call that names a key's surface, in the API, its CLI commands and the worker."""
+    minted: set[tuple[str, str]] = set()
+    root = Path(__file__).parents[3]
+    for path in [*root.glob("apps/*/scf_*/**/*.py"), *root.glob("packages/*/scf_*/**/*.py")]:
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr in {"mint", "bootstrap_key"}:
+                minted |= {
+                    (path.name, ast.unparse(keyword.value))
+                    for keyword in node.keywords
+                    if keyword.arg in {"surface", None}
+                }
+    assert minted == {
+        ("saml.py", "'web'"),  # start_session, the one browser sign-in
+        ("auth.py", "body.surface"),  # a personal token's: never web (the test above)
+        ("device_code.py", "'cli'"),
+        ("service.py", "AGENT_SURFACE"),
+        ("service.py", "surface"),  # bootstrap_key passing its own argument on
+    }
 
 
 @pytest.mark.parametrize("days", [0, 366])

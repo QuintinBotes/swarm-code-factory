@@ -2,7 +2,7 @@
 
 Through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset, on a local
 bare mirror and the worktree sandbox (tests only). The builder's run is seeded as
-``forge.run_agent`` records it; an independent reviewer of another family approves
+``scf.run_agent`` records it; an independent reviewer of another family approves
 and the red-team scan is turned off, so the held-out scenarios are the last check.
 """
 

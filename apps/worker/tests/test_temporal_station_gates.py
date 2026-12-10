@@ -1,7 +1,7 @@
 """The worker's human-station gate activities (spec K §4.2, ADR-0020; #180).
 
-``forge.open_station_gate`` opens one ``step`` approval request per visit, and a retry
-finds it in any status. ``forge.read_station_gate`` takes an outcome only from a
+``scf.open_station_gate`` opens one ``step`` approval request per visit, and a retry
+finds it in any status. ``scf.read_station_gate`` takes an outcome only from a
 decision Postgres holds for the same workspace, run, state and visit, made by a user
 of the workspace; past the deadline it expires a pending gate with a conditional
 update. End to end on the time-skipping server, the resolution hook's Signal wakes

@@ -112,6 +112,14 @@ def _admit(session: Session, task: Task | None = None, **kwargs: Any) -> list[Ag
     return sent
 
 
+def test_a_runs_row_names_its_task(agent_session: Session) -> None:
+    """#652: the board links a task to its runs, and a run moves its task."""
+    task = _task(agent_session)
+    _admit(agent_session, task)
+    _admit(agent_session)
+    assert {run.task_id for run in agent_session.scalars(select(AgentRun))} == {task.id, None}
+
+
 def test_a_spent_hard_cap_refuses_the_run_with_402_naming_the_cap(
     client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
 ) -> None:

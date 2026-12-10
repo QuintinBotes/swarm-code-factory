@@ -162,8 +162,8 @@ def test_build_agent_runner_blank_bridge_token_really_raises_from_the_factory(
 def test_celery_task_is_registered() -> None:
     from scf_worker.celery_app import celery_app
 
-    assert "forge.agent.run" in celery_app.tasks
-    assert run_agent_task.name == "forge.agent.run"
+    assert "scf.agent.run" in celery_app.tasks
+    assert run_agent_task.name == "scf.agent.run"
 
 
 def test_run_agent_task_executes_and_serializes() -> None:
