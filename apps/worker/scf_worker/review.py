@@ -82,7 +82,7 @@ class HomogeneousReviewerError(ReviewerRefused):
 
 
 #: The worker's model settings, under both prefixes (``scf_contracts.env``).
-_MODEL_PREFIXES = tuple(sorted(scf_env.aliases(["FORGE_MODEL_"])))
+_MODEL_PREFIXES = tuple(sorted(scf_env.aliases(["SCF_MODEL_"])))
 
 
 def reviewer_model(session: Session, *, workspace_id: uuid.UUID, project_id: uuid.UUID) -> str:
@@ -125,7 +125,7 @@ def reviewer_client(model: str) -> ModelClient:
     env = {k: v for k, v in os.environ.items() if not k.startswith(_MODEL_PREFIXES)}
     family = provider_family(model)
     config = ModelClientConfig.from_env(
-        {**env, "FORGE_MODEL_PROVIDER": family.value, "FORGE_MODEL_NAME": model}
+        {**env, "SCF_MODEL_PROVIDER": family.value, "SCF_MODEL_NAME": model}
     )
     if config is None:
         raise ReviewerRefused(

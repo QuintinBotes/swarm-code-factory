@@ -25,25 +25,25 @@
 # process and loses all of it on restart. The compose files are the composition
 # root, so they select the durable Postgres-backed backend explicitly here.
 #
-# Each var is still overridable (``FORGE_BOARD_BACKEND=memory docker compose up``)
+# Each var is still overridable (``SCF_BOARD_BACKEND=memory docker compose up``)
 # for a deliberately ephemeral stack.
 x-persistence-env: &persistence-env
-  FORGE_APIKEY_BACKEND: ${FORGE_APIKEY_BACKEND:-db}
-  FORGE_APPROVAL_BACKEND: ${FORGE_APPROVAL_BACKEND:-db}
-  FORGE_AUDIT_BACKEND: ${FORGE_AUDIT_BACKEND:-db}
-  FORGE_BOARD_BACKEND: ${FORGE_BOARD_BACKEND:-db}
-  FORGE_OVERRIDE_GRANT_BACKEND: ${FORGE_OVERRIDE_GRANT_BACKEND:-db}
-  FORGE_PM_LINK_BACKEND: ${FORGE_PM_LINK_BACKEND:-db}
-  FORGE_POLICY_AUDIT_BACKEND: ${FORGE_POLICY_AUDIT_BACKEND:-db}
-  FORGE_PROJECTION_BACKEND: ${FORGE_PROJECTION_BACKEND:-db}
-  FORGE_SECRET_BACKEND: ${FORGE_SECRET_BACKEND:-db}
+  SCF_APIKEY_BACKEND: ${SCF_APIKEY_BACKEND:-${FORGE_APIKEY_BACKEND:-db}}
+  SCF_APPROVAL_BACKEND: ${SCF_APPROVAL_BACKEND:-${FORGE_APPROVAL_BACKEND:-db}}
+  SCF_AUDIT_BACKEND: ${SCF_AUDIT_BACKEND:-${FORGE_AUDIT_BACKEND:-db}}
+  SCF_BOARD_BACKEND: ${SCF_BOARD_BACKEND:-${FORGE_BOARD_BACKEND:-db}}
+  SCF_OVERRIDE_GRANT_BACKEND: ${SCF_OVERRIDE_GRANT_BACKEND:-${FORGE_OVERRIDE_GRANT_BACKEND:-db}}
+  SCF_PM_LINK_BACKEND: ${SCF_PM_LINK_BACKEND:-${FORGE_PM_LINK_BACKEND:-db}}
+  SCF_POLICY_AUDIT_BACKEND: ${SCF_POLICY_AUDIT_BACKEND:-${FORGE_POLICY_AUDIT_BACKEND:-db}}
+  SCF_PROJECTION_BACKEND: ${SCF_PROJECTION_BACKEND:-${FORGE_PROJECTION_BACKEND:-db}}
+  SCF_SECRET_BACKEND: ${SCF_SECRET_BACKEND:-${FORGE_SECRET_BACKEND:-db}}
   # /ws fan-out through Redis: worker, Temporal and SLA-sweep approval events
   # reach live clients, and every API worker's sockets (spec L §6a).
-  FORGE_REALTIME_BACKEND: ${FORGE_REALTIME_BACKEND:-redis}
+  SCF_REALTIME_BACKEND: ${SCF_REALTIME_BACKEND:-${FORGE_REALTIME_BACKEND:-redis}}
   # The spec engine's on-disk store. Without it `spec_root` is the relative
   # path `specs` on each container's own writable layer: specs do not survive
   # a redeploy, and the API and worker cannot see each other's.
-  FORGE_SPEC_ROOT: /srv/forge/specs
+  SCF_SPEC_ROOT: /srv/forge/specs
 
 services:
   # --------------------------------------------------------------------- #
@@ -151,12 +151,12 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/api:${FORGE_VERSION:-0.1.0}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     restart: "no"
     user: "1000:1000"
     command: ["alembic", "-c", "packages/db/alembic.ini", "upgrade", "head"]
     environment:
-      FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
     depends_on:
       db:
         condition: service_healthy
@@ -177,27 +177,27 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/api:${FORGE_VERSION:-0.1.0}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     restart: unless-stopped
     user: "1000:1000"
     # HARD-11: give the API time to drain in-flight requests on SIGTERM before
-    # Docker sends SIGKILL. Must be >= FORGE_SHUTDOWN_DRAIN_SECONDS + slack so the
+    # Docker sends SIGKILL. Must be >= SCF_SHUTDOWN_DRAIN_SECONDS + slack so the
     # lifespan can flip readiness to 503, drain, and dispose pools cleanly.
     stop_grace_period: 45s
     environment:
       <<: *persistence-env
-      FORGE_ENVIRONMENT: production
-      FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
-      FORGE_REDIS_URL: redis://redis:6379/0
+      SCF_ENVIRONMENT: production
+      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      SCF_REDIS_URL: redis://redis:6379/0
       # HARD-11 reliability primitives (defaults shown; tune per deployment).
-      FORGE_SHUTDOWN_DRAIN_SECONDS: ${FORGE_SHUTDOWN_DRAIN_SECONDS:-30}
-      FORGE_RATE_LIMIT_ENABLED: ${FORGE_RATE_LIMIT_ENABLED:-true}
-      FORGE_IDEMPOTENCY_ENABLED: ${FORGE_IDEMPOTENCY_ENABLED:-true}
-      FORGE_READINESS_REQUIRE_DEPS: ${FORGE_READINESS_REQUIRE_DEPS:-true}
+      SCF_SHUTDOWN_DRAIN_SECONDS: ${SCF_SHUTDOWN_DRAIN_SECONDS:-${FORGE_SHUTDOWN_DRAIN_SECONDS:-30}}
+      SCF_RATE_LIMIT_ENABLED: ${SCF_RATE_LIMIT_ENABLED:-${FORGE_RATE_LIMIT_ENABLED:-true}}
+      SCF_IDEMPOTENCY_ENABLED: ${SCF_IDEMPOTENCY_ENABLED:-${FORGE_IDEMPOTENCY_ENABLED:-true}}
+      SCF_READINESS_REQUIRE_DEPS: ${SCF_READINESS_REQUIRE_DEPS:-${FORGE_READINESS_REQUIRE_DEPS:-true}}
       # Knowledge sync from checkouts on this host: a sync's `root` must lie in
       # <root>/<workspace_id>/. Mount the same path in the worker (see volumes;
       # docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
-      # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       # #277/#377: the API and the Celery worker see the engine the Temporal worker
@@ -211,60 +211,60 @@ services:
       # HARD-13: the instance master KEK. ``:?`` fails the ``up`` when unset, so a
       # production stack can never boot with an ephemeral key (fail-closed at the
       # orchestration layer, mirroring the app + CI check-config gate). Prefer the
-      # mounted Docker secret below (FORGE_SECRET_KEY_FILE) over an inline value.
-      FORGE_SECRET_KEY: ${FORGE_SECRET_KEY:?set a stable FORGE_SECRET_KEY (see deploy/.env.production.example)}
-      FORGE_SECRET_KEY_FILE: /run/secrets/forge_secret_key
+      # mounted Docker secret below (SCF_SECRET_KEY_FILE) over an inline value.
+      SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
+      SCF_SECRET_KEY_FILE: /run/secrets/forge_secret_key
       # #304: the address browsers reach the API at, including the /api prefix Caddy
       # strips. SSO, SAML and SCIM addresses, the CLI sign-in link, the cookie-write
       # origin check and the cookie's Secure flag are built from it.
-      FORGE_PUBLIC_URL: ${FORGE_PUBLIC_URL:?set FORGE_PUBLIC_URL to the API address browsers use, e.g. https://<DOMAIN>/api (see docs/self-hosting/docker-compose.md)}
+      SCF_PUBLIC_URL: ${SCF_PUBLIC_URL:-${FORGE_PUBLIC_URL:?set SCF_PUBLIC_URL to the API address browsers use, e.g. https://<DOMAIN>/api (see docs/self-hosting/docker-compose.md)}}
       # Two-tier envelope encryption for BYOK secrets (rotatable, versioned KEK).
-      FORGE_ENVELOPE_ENCRYPTION: ${FORGE_ENVELOPE_ENCRYPTION:-true}
+      SCF_ENVELOPE_ENCRYPTION: ${SCF_ENVELOPE_ENCRYPTION:-${FORGE_ENVELOPE_ENCRYPTION:-true}}
       # HARD-02 BYOK model provider. The API resolves a per-workspace model client
       # via AuthService.resolve_model_client -> ModelClientConfig.from_env(), whose
       # env fallback (no vault secret_id) reads these same vars — so they must reach
       # the api, not just the worker. Empty-default == unset == offline scripted
       # client (from_env strips/falsy-checks them). Passed explicitly: this service
       # uses an `environment:` map with no env_file (a root .env only fills ${VAR}).
-      FORGE_MODEL_PROVIDER: ${FORGE_MODEL_PROVIDER:-}
-      FORGE_MODEL_NAME: ${FORGE_MODEL_NAME:-}
-      FORGE_MODEL_API_KEY: ${FORGE_MODEL_API_KEY:-}
+      SCF_MODEL_PROVIDER: ${SCF_MODEL_PROVIDER:-${FORGE_MODEL_PROVIDER:-}}
+      SCF_MODEL_NAME: ${SCF_MODEL_NAME:-${FORGE_MODEL_NAME:-}}
+      SCF_MODEL_API_KEY: ${SCF_MODEL_API_KEY:-${FORGE_MODEL_API_KEY:-}}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # Spec J production embedder (ADR-0018). Empty/unset -> honest BM25-only
       # search. MUST match the worker's values, or stored vectors and query
       # vectors come from different models. An empty DIMENSION parses to None,
       # which openai-compatible refuses at startup — set it with the provider.
-      FORGE_EMBEDDING_PROVIDER: ${FORGE_EMBEDDING_PROVIDER:-}
-      FORGE_EMBEDDING_MODEL: ${FORGE_EMBEDDING_MODEL:-}
-      FORGE_EMBEDDING_BASE_URL: ${FORGE_EMBEDDING_BASE_URL:-}
-      FORGE_EMBEDDING_DIMENSION: ${FORGE_EMBEDDING_DIMENSION:-}
-      FORGE_EMBEDDING_API_KEY: ${FORGE_EMBEDDING_API_KEY:-}
+      SCF_EMBEDDING_PROVIDER: ${SCF_EMBEDDING_PROVIDER:-${FORGE_EMBEDDING_PROVIDER:-}}
+      SCF_EMBEDDING_MODEL: ${SCF_EMBEDDING_MODEL:-${FORGE_EMBEDDING_MODEL:-}}
+      SCF_EMBEDDING_BASE_URL: ${SCF_EMBEDDING_BASE_URL:-${FORGE_EMBEDDING_BASE_URL:-}}
+      SCF_EMBEDDING_DIMENSION: ${SCF_EMBEDDING_DIMENSION:-${FORGE_EMBEDDING_DIMENSION:-}}
+      SCF_EMBEDDING_API_KEY: ${SCF_EMBEDDING_API_KEY:-${FORGE_EMBEDDING_API_KEY:-}}
       # Incident alert webhook signing secrets (F17); absent -> 501 fail-closed.
-      FORGE_PAGERDUTY_WEBHOOK_SECRET: ${FORGE_PAGERDUTY_WEBHOOK_SECRET:-}
-      FORGE_DATADOG_WEBHOOK_SECRET: ${FORGE_DATADOG_WEBHOOK_SECRET:-}
-      FORGE_SENTRY_WEBHOOK_SECRET: ${FORGE_SENTRY_WEBHOOK_SECRET:-}
-      FORGE_GRAFANA_WEBHOOK_SECRET: ${FORGE_GRAFANA_WEBHOOK_SECRET:-}
+      SCF_PAGERDUTY_WEBHOOK_SECRET: ${SCF_PAGERDUTY_WEBHOOK_SECRET:-${FORGE_PAGERDUTY_WEBHOOK_SECRET:-}}
+      SCF_DATADOG_WEBHOOK_SECRET: ${SCF_DATADOG_WEBHOOK_SECRET:-${FORGE_DATADOG_WEBHOOK_SECRET:-}}
+      SCF_SENTRY_WEBHOOK_SECRET: ${SCF_SENTRY_WEBHOOK_SECRET:-${FORGE_SENTRY_WEBHOOK_SECRET:-}}
+      SCF_GRAFANA_WEBHOOK_SECRET: ${SCF_GRAFANA_WEBHOOK_SECRET:-${FORGE_GRAFANA_WEBHOOK_SECRET:-}}
       # HARD-01 live GitHub App auth. The private key is a FILE MOUNT (below),
       # never an env value; unset ids -> integration routes fail closed.
-      FORGE_GITHUB_APP_ID: ${FORGE_GITHUB_APP_ID:-}
-      FORGE_GITHUB_INSTALLATION_ID: ${FORGE_GITHUB_INSTALLATION_ID:-}
-      FORGE_GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github-app.pem
-      FORGE_GITHUB_WEBHOOK_SECRET: ${FORGE_GITHUB_WEBHOOK_SECRET:-}
-      FORGE_GITHUB_API_URL: ${FORGE_GITHUB_API_URL:-https://api.github.com}
+      SCF_GITHUB_APP_ID: ${SCF_GITHUB_APP_ID:-${FORGE_GITHUB_APP_ID:-}}
+      SCF_GITHUB_INSTALLATION_ID: ${SCF_GITHUB_INSTALLATION_ID:-${FORGE_GITHUB_INSTALLATION_ID:-}}
+      SCF_GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github-app.pem
+      SCF_GITHUB_WEBHOOK_SECRET: ${SCF_GITHUB_WEBHOOK_SECRET:-${FORGE_GITHUB_WEBHOOK_SECRET:-}}
+      SCF_GITHUB_API_URL: ${SCF_GITHUB_API_URL:-${FORGE_GITHUB_API_URL:-https://api.github.com}}
       # HARD-06 live Slack integration. The bot token + signing secret are
       # secrets (never committed). Unset signing secret -> the inbound
       # /integration/slack/{commands,interactions} routes fail closed (501).
-      FORGE_SLACK_TOKEN: ${FORGE_SLACK_TOKEN:-}
-      FORGE_SLACK_SIGNING_SECRET: ${FORGE_SLACK_SIGNING_SECRET:-}
-      FORGE_SLACK_DEFAULT_CHANNEL: ${FORGE_SLACK_DEFAULT_CHANNEL:-}
+      SCF_SLACK_TOKEN: ${SCF_SLACK_TOKEN:-${FORGE_SLACK_TOKEN:-}}
+      SCF_SLACK_SIGNING_SECRET: ${SCF_SLACK_SIGNING_SECRET:-${FORGE_SLACK_SIGNING_SECRET:-}}
+      SCF_SLACK_DEFAULT_CHANNEL: ${SCF_SLACK_DEFAULT_CHANNEL:-${FORGE_SLACK_DEFAULT_CHANNEL:-}}
       # F35 public benchmark leaderboard — DISABLED by default (self-hosted
       # privacy: /public/* 404s until an operator explicitly opts in).
-      FORGE_PUBLIC_LEADERBOARD_ENABLED: ${FORGE_PUBLIC_LEADERBOARD_ENABLED:-false}
-      FORGE_BENCHMARK_VERIFY_EPSILON: ${FORGE_BENCHMARK_VERIFY_EPSILON:-0.005}
-      FORGE_LEADERBOARD_PUBLIC_RATE_LIMIT: ${FORGE_LEADERBOARD_PUBLIC_RATE_LIMIT:-60}
-      FORGE_LEADERBOARD_CACHE_TTL_SECONDS: ${FORGE_LEADERBOARD_CACHE_TTL_SECONDS:-60}
-      FORGE_BENCHMARK_SUBMISSION_MAX_BYTES: ${FORGE_BENCHMARK_SUBMISSION_MAX_BYTES:-52428800}
+      SCF_PUBLIC_LEADERBOARD_ENABLED: ${SCF_PUBLIC_LEADERBOARD_ENABLED:-${FORGE_PUBLIC_LEADERBOARD_ENABLED:-false}}
+      SCF_BENCHMARK_VERIFY_EPSILON: ${SCF_BENCHMARK_VERIFY_EPSILON:-${FORGE_BENCHMARK_VERIFY_EPSILON:-0.005}}
+      SCF_LEADERBOARD_PUBLIC_RATE_LIMIT: ${SCF_LEADERBOARD_PUBLIC_RATE_LIMIT:-${FORGE_LEADERBOARD_PUBLIC_RATE_LIMIT:-60}}
+      SCF_LEADERBOARD_CACHE_TTL_SECONDS: ${SCF_LEADERBOARD_CACHE_TTL_SECONDS:-${FORGE_LEADERBOARD_CACHE_TTL_SECONDS:-60}}
+      SCF_BENCHMARK_SUBMISSION_MAX_BYTES: ${SCF_BENCHMARK_SUBMISSION_MAX_BYTES:-${FORGE_BENCHMARK_SUBMISSION_MAX_BYTES:-52428800}}
     volumes:
       # HARD-01: the GitHub App private key is a read-only FILE MOUNT, never an
       # env value. The dir (deploy/secrets/) is tracked only via its README; the
@@ -272,7 +272,7 @@ services:
       - ./secrets:/run/secrets:ro
       # Spec-engine store, shared with the worker so both see the same specs.
       - forge-specs:/srv/forge/specs
-      # Knowledge sync checkouts (FORGE_KNOWLEDGE_SYNC_ROOT), at the same path in the worker.
+      # Knowledge sync checkouts (SCF_KNOWLEDGE_SYNC_ROOT), at the same path in the worker.
       # - /srv/scf/knowledge:/srv/forge/knowledge:ro
     depends_on:
       db:
@@ -314,7 +314,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/worker:${FORGE_VERSION:-0.1.0}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     restart: unless-stopped
     user: "1000:1000"
     # HARD-11: warm (graceful) shutdown. Celery traps SIGTERM, stops prefetching,
@@ -330,16 +330,16 @@ services:
     # scheduler (approval SLA sweep, run reconciler, scheduled automations...).
     # Do not scale this service: every replica would schedule each job again.
     # Prefork processes: Celery defaults to one per host CPU, which on a large host
-    # holds gigabytes at idle; raise FORGE_WORKER_CONCURRENCY to run more tasks at once (#533).
-    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${FORGE_WORKER_CONCURRENCY:-2}", "-Q", "forge,incident"]
+    # holds gigabytes at idle; raise SCF_WORKER_CONCURRENCY to run more tasks at once (#533).
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${SCF_WORKER_CONCURRENCY:-${FORGE_WORKER_CONCURRENCY:-2}}", "-Q", "forge,incident"]
     environment:
       <<: *persistence-env
-      FORGE_ENVIRONMENT: production
-      FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
-      FORGE_REDIS_URL: redis://redis:6379/0
+      SCF_ENVIRONMENT: production
+      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      SCF_REDIS_URL: redis://redis:6379/0
       # Knowledge sync: the same value as the api's; the worker checks the root again
       # before it reads it. Unset here, a sync of a checkout fails.
-      # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       # #277/#377: the API and the Celery worker see the engine the Temporal worker
@@ -352,25 +352,25 @@ services:
       TEMPORAL_CODEC_KEY: ${TEMPORAL_CODEC_KEY:-}
       # HARD-11 worker reliability (acks_late re-queues an interrupted task; fair
       # prefetch + per-child cap bound memory; soft/hard limits stop runaways).
-      FORGE_WORKER_PREFETCH_MULTIPLIER: ${FORGE_WORKER_PREFETCH_MULTIPLIER:-1}
-      FORGE_WORKER_MAX_TASKS_PER_CHILD: ${FORGE_WORKER_MAX_TASKS_PER_CHILD:-200}
-      FORGE_TASK_SOFT_TIME_LIMIT: ${FORGE_TASK_SOFT_TIME_LIMIT:-300}
-      FORGE_TASK_TIME_LIMIT: ${FORGE_TASK_TIME_LIMIT:-360}
-      FORGE_TASK_MAX_RETRIES: ${FORGE_TASK_MAX_RETRIES:-3}
+      SCF_WORKER_PREFETCH_MULTIPLIER: ${SCF_WORKER_PREFETCH_MULTIPLIER:-${FORGE_WORKER_PREFETCH_MULTIPLIER:-1}}
+      SCF_WORKER_MAX_TASKS_PER_CHILD: ${SCF_WORKER_MAX_TASKS_PER_CHILD:-${FORGE_WORKER_MAX_TASKS_PER_CHILD:-200}}
+      SCF_TASK_SOFT_TIME_LIMIT: ${SCF_TASK_SOFT_TIME_LIMIT:-${FORGE_TASK_SOFT_TIME_LIMIT:-300}}
+      SCF_TASK_TIME_LIMIT: ${SCF_TASK_TIME_LIMIT:-${FORGE_TASK_TIME_LIMIT:-360}}
+      SCF_TASK_MAX_RETRIES: ${SCF_TASK_MAX_RETRIES:-${FORGE_TASK_MAX_RETRIES:-3}}
       # HARD-13: the worker resolves BYOK secrets through the same master KEK as
       # the API; fail-closed if unset (no ephemeral key in production).
-      FORGE_SECRET_KEY: ${FORGE_SECRET_KEY:?set a stable FORGE_SECRET_KEY (see deploy/.env.production.example)}
-      FORGE_ENVELOPE_ENCRYPTION: ${FORGE_ENVELOPE_ENCRYPTION:-true}
-      # HARD-02 BYOK model provider. FORGE_MODEL_PROVIDER (anthropic|openai) is the
+      SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
+      SCF_ENVELOPE_ENCRYPTION: ${SCF_ENVELOPE_ENCRYPTION:-${FORGE_ENVELOPE_ENCRYPTION:-true}}
+      # HARD-02 BYOK model provider. SCF_MODEL_PROVIDER (anthropic|openai) is the
       # master switch; unset OR empty -> the offline deterministic scripted client
       # (ModelClientConfig.from_env strips/falsy-checks these, so the empty-default
       # form below is unset-equivalent). The key is BYOK: provider-native
-      # ANTHROPIC_API_KEY / OPENAI_API_KEY win, FORGE_MODEL_API_KEY is the
+      # ANTHROPIC_API_KEY / OPENAI_API_KEY win, SCF_MODEL_API_KEY is the
       # provider-agnostic fallback. Passed explicitly because this service uses an
       # `environment:` map with no env_file, so a root .env only reaches ${VAR} refs.
-      FORGE_MODEL_PROVIDER: ${FORGE_MODEL_PROVIDER:-}
-      FORGE_MODEL_NAME: ${FORGE_MODEL_NAME:-}
-      FORGE_MODEL_API_KEY: ${FORGE_MODEL_API_KEY:-}
+      SCF_MODEL_PROVIDER: ${SCF_MODEL_PROVIDER:-${FORGE_MODEL_PROVIDER:-}}
+      SCF_MODEL_NAME: ${SCF_MODEL_NAME:-${FORGE_MODEL_NAME:-}}
+      SCF_MODEL_API_KEY: ${SCF_MODEL_API_KEY:-${FORGE_MODEL_API_KEY:-}}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # Spec J production embedder (ADR-0018). Empty/unset -> chunks indexed
@@ -378,57 +378,57 @@ services:
       # values, or stored vectors and query vectors come from different
       # models. An empty DIMENSION parses to None, which openai-compatible
       # refuses at worker startup — set it with the provider.
-      FORGE_EMBEDDING_PROVIDER: ${FORGE_EMBEDDING_PROVIDER:-}
-      FORGE_EMBEDDING_MODEL: ${FORGE_EMBEDDING_MODEL:-}
-      FORGE_EMBEDDING_BASE_URL: ${FORGE_EMBEDDING_BASE_URL:-}
-      FORGE_EMBEDDING_DIMENSION: ${FORGE_EMBEDDING_DIMENSION:-}
-      FORGE_EMBEDDING_API_KEY: ${FORGE_EMBEDDING_API_KEY:-}
+      SCF_EMBEDDING_PROVIDER: ${SCF_EMBEDDING_PROVIDER:-${FORGE_EMBEDDING_PROVIDER:-}}
+      SCF_EMBEDDING_MODEL: ${SCF_EMBEDDING_MODEL:-${FORGE_EMBEDDING_MODEL:-}}
+      SCF_EMBEDDING_BASE_URL: ${SCF_EMBEDDING_BASE_URL:-${FORGE_EMBEDDING_BASE_URL:-}}
+      SCF_EMBEDDING_DIMENSION: ${SCF_EMBEDDING_DIMENSION:-${FORGE_EMBEDDING_DIMENSION:-}}
+      SCF_EMBEDDING_API_KEY: ${SCF_EMBEDDING_API_KEY:-${FORGE_EMBEDDING_API_KEY:-}}
       # F27 multi-agent coordinator (supervised runs). Read by scf_coordinator's
       # CoordinatorSettings (MULTI_AGENT_ENABLED); "false"/unset keeps supervised
       # runs single-agent (escalate with reason `multi_agent_disabled`).
       MULTI_AGENT_ENABLED: ${MULTI_AGENT_ENABLED:-false}
-      FORGE_PAGERDUTY_WEBHOOK_SECRET: ${FORGE_PAGERDUTY_WEBHOOK_SECRET:-}
-      FORGE_DATADOG_WEBHOOK_SECRET: ${FORGE_DATADOG_WEBHOOK_SECRET:-}
-      FORGE_SENTRY_WEBHOOK_SECRET: ${FORGE_SENTRY_WEBHOOK_SECRET:-}
-      FORGE_GRAFANA_WEBHOOK_SECRET: ${FORGE_GRAFANA_WEBHOOK_SECRET:-}
+      SCF_PAGERDUTY_WEBHOOK_SECRET: ${SCF_PAGERDUTY_WEBHOOK_SECRET:-${FORGE_PAGERDUTY_WEBHOOK_SECRET:-}}
+      SCF_DATADOG_WEBHOOK_SECRET: ${SCF_DATADOG_WEBHOOK_SECRET:-${FORGE_DATADOG_WEBHOOK_SECRET:-}}
+      SCF_SENTRY_WEBHOOK_SECRET: ${SCF_SENTRY_WEBHOOK_SECRET:-${FORGE_SENTRY_WEBHOOK_SECRET:-}}
+      SCF_GRAFANA_WEBHOOK_SECRET: ${SCF_GRAFANA_WEBHOOK_SECRET:-${FORGE_GRAFANA_WEBHOOK_SECRET:-}}
       # HARD-01 live GitHub App auth (same file mount + env as the api service);
       # the worker's PR-open / knowledge-sync flows inherit App auth transparently.
-      FORGE_GITHUB_APP_ID: ${FORGE_GITHUB_APP_ID:-}
-      FORGE_GITHUB_INSTALLATION_ID: ${FORGE_GITHUB_INSTALLATION_ID:-}
-      FORGE_GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github-app.pem
-      FORGE_GITHUB_WEBHOOK_SECRET: ${FORGE_GITHUB_WEBHOOK_SECRET:-}
-      FORGE_GITHUB_API_URL: ${FORGE_GITHUB_API_URL:-https://api.github.com}
+      SCF_GITHUB_APP_ID: ${SCF_GITHUB_APP_ID:-${FORGE_GITHUB_APP_ID:-}}
+      SCF_GITHUB_INSTALLATION_ID: ${SCF_GITHUB_INSTALLATION_ID:-${FORGE_GITHUB_INSTALLATION_ID:-}}
+      SCF_GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github-app.pem
+      SCF_GITHUB_WEBHOOK_SECRET: ${SCF_GITHUB_WEBHOOK_SECRET:-${FORGE_GITHUB_WEBHOOK_SECRET:-}}
+      SCF_GITHUB_API_URL: ${SCF_GITHUB_API_URL:-${FORGE_GITHUB_API_URL:-https://api.github.com}}
       # F19 container sandboxing — the worker reaches the daemon ONLY via the
       # socket-proxy (never the raw socket); a per-task container mounts only the
       # run's subpath of the worktree volume. `worktree` (host processes, no
       # boundary) is development-only: this production worker refuses it (#184).
-      FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-container}
+      SCF_SANDBOX_KIND: ${SCF_SANDBOX_KIND:-${FORGE_SANDBOX_KIND:-container}}
       DOCKER_HOST: tcp://docker-proxy:2375
-      FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
-      FORGE_SANDBOX_WORKTREE_VOLUME: ${FORGE_WORKTREE_VOLUME:-forge_repos}
+      SCF_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
+      SCF_SANDBOX_WORKTREE_VOLUME: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-forge_repos}}
       # Run checkouts and repository mirrors live on that volume (mounted below).
-      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
-      FORGE_SANDBOX_IMAGE_PYTHON: ${FORGE_SANDBOX_IMAGE_PYTHON:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-python:${FORGE_VERSION:-0.1.0}}
-      FORGE_SANDBOX_IMAGE_NODE: ${FORGE_SANDBOX_IMAGE_NODE:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-node:${FORGE_VERSION:-0.1.0}}
-      FORGE_SANDBOX_IMAGE_GO: ${FORGE_SANDBOX_IMAGE_GO:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/sandbox-go:${FORGE_VERSION:-0.1.0}}
-      FORGE_SANDBOX_ALLOWED_IMAGES: ${FORGE_SANDBOX_ALLOWED_IMAGES:-}
-      FORGE_SANDBOX_NETWORK: ${FORGE_SANDBOX_NETWORK:-none}
-      FORGE_SANDBOX_EGRESS_NETWORK: forge_sandbox_egress
-      FORGE_SANDBOX_EGRESS_ALLOWLIST: ${FORGE_SANDBOX_EGRESS_ALLOWLIST:-pypi.org,files.pythonhosted.org,registry.npmjs.org}
-      FORGE_SANDBOX_REAP_INTERVAL_SECONDS: ${FORGE_SANDBOX_REAP_INTERVAL_SECONDS:-300}
-      FORGE_SANDBOX_MAX_TTL_SECONDS: ${FORGE_SANDBOX_MAX_TTL_SECONDS:-21600}
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_IMAGE_PYTHON: ${SCF_SANDBOX_IMAGE_PYTHON:-${FORGE_SANDBOX_IMAGE_PYTHON:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-python:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
+      SCF_SANDBOX_IMAGE_NODE: ${SCF_SANDBOX_IMAGE_NODE:-${FORGE_SANDBOX_IMAGE_NODE:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-node:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
+      SCF_SANDBOX_IMAGE_GO: ${SCF_SANDBOX_IMAGE_GO:-${FORGE_SANDBOX_IMAGE_GO:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-go:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
+      SCF_SANDBOX_ALLOWED_IMAGES: ${SCF_SANDBOX_ALLOWED_IMAGES:-${FORGE_SANDBOX_ALLOWED_IMAGES:-}}
+      SCF_SANDBOX_NETWORK: ${SCF_SANDBOX_NETWORK:-${FORGE_SANDBOX_NETWORK:-none}}
+      SCF_SANDBOX_EGRESS_NETWORK: forge_sandbox_egress
+      SCF_SANDBOX_EGRESS_ALLOWLIST: ${SCF_SANDBOX_EGRESS_ALLOWLIST:-${FORGE_SANDBOX_EGRESS_ALLOWLIST:-pypi.org,files.pythonhosted.org,registry.npmjs.org}}
+      SCF_SANDBOX_REAP_INTERVAL_SECONDS: ${SCF_SANDBOX_REAP_INTERVAL_SECONDS:-${FORGE_SANDBOX_REAP_INTERVAL_SECONDS:-300}}
+      SCF_SANDBOX_MAX_TTL_SECONDS: ${SCF_SANDBOX_MAX_TTL_SECONDS:-${FORGE_SANDBOX_MAX_TTL_SECONDS:-21600}}
       # F34 kernel-boundary sandboxing — gvisor (runsc) / microvm (kata-fc).
       # Selecting a runtime is part of `POST /containers/create` (no new proxy
       # verbs); the HOST daemon needs the runtime registered (install-runtimes.sh)
       # and /dev/kvm for microvm — never a silent downgrade (preflight.sh gates).
-      FORGE_SANDBOX_GVISOR_RUNTIME: ${FORGE_SANDBOX_GVISOR_RUNTIME:-runsc}
-      FORGE_SANDBOX_GVISOR_PLATFORM: ${FORGE_SANDBOX_GVISOR_PLATFORM:-systrap}
-      FORGE_SANDBOX_MICROVM_RUNTIME: ${FORGE_SANDBOX_MICROVM_RUNTIME:-kata-fc}
-      FORGE_SANDBOX_MICROVM_VCPUS: ${FORGE_SANDBOX_MICROVM_VCPUS:-}
-      FORGE_SANDBOX_MICROVM_MEMORY_MB: ${FORGE_SANDBOX_MICROVM_MEMORY_MB:-}
-      FORGE_SANDBOX_REQUIRE_KVM: ${FORGE_SANDBOX_REQUIRE_KVM:-true}
-      FORGE_SANDBOX_JAILER_ROOT: ${FORGE_SANDBOX_JAILER_ROOT:-/var/lib/forge/jailer}
+      SCF_SANDBOX_GVISOR_RUNTIME: ${SCF_SANDBOX_GVISOR_RUNTIME:-${FORGE_SANDBOX_GVISOR_RUNTIME:-runsc}}
+      SCF_SANDBOX_GVISOR_PLATFORM: ${SCF_SANDBOX_GVISOR_PLATFORM:-${FORGE_SANDBOX_GVISOR_PLATFORM:-systrap}}
+      SCF_SANDBOX_MICROVM_RUNTIME: ${SCF_SANDBOX_MICROVM_RUNTIME:-${FORGE_SANDBOX_MICROVM_RUNTIME:-kata-fc}}
+      SCF_SANDBOX_MICROVM_VCPUS: ${SCF_SANDBOX_MICROVM_VCPUS:-${FORGE_SANDBOX_MICROVM_VCPUS:-}}
+      SCF_SANDBOX_MICROVM_MEMORY_MB: ${SCF_SANDBOX_MICROVM_MEMORY_MB:-${FORGE_SANDBOX_MICROVM_MEMORY_MB:-}}
+      SCF_SANDBOX_REQUIRE_KVM: ${SCF_SANDBOX_REQUIRE_KVM:-${FORGE_SANDBOX_REQUIRE_KVM:-true}}
+      SCF_SANDBOX_JAILER_ROOT: ${SCF_SANDBOX_JAILER_ROOT:-${FORGE_SANDBOX_JAILER_ROOT:-/var/lib/forge/jailer}}
     volumes:
       # Worktrees live on a named volume so sibling sandbox containers can mount
       # only their run's subpath (volume-subpath; Docker Engine >= 26.1).
@@ -477,16 +477,16 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/mcp-gateway.Dockerfile
-    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/mcp-gateway:${FORGE_VERSION:-0.1.0}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/mcp-gateway:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     restart: unless-stopped
     user: "1000:1000"
     environment:
       <<: *persistence-env
-      FORGE_ENVIRONMENT: production
-      FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      SCF_ENVIRONMENT: production
+      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
       # HARD-13: fail-closed master KEK (same key as api/worker).
-      FORGE_SECRET_KEY: ${FORGE_SECRET_KEY:?set a stable FORGE_SECRET_KEY (see deploy/.env.production.example)}
-      FORGE_ENVELOPE_ENCRYPTION: ${FORGE_ENVELOPE_ENCRYPTION:-true}
+      SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
+      SCF_ENVELOPE_ENCRYPTION: ${SCF_ENVELOPE_ENCRYPTION:-${FORGE_ENVELOPE_ENCRYPTION:-true}}
       # HARD-05: live MCP transport is opt-in. Unset/false -> NullTransport (503
       # on any live op). Set true to drive real MCP servers over real HTTP/stdio.
       MCP_LIVE_TRANSPORT: ${MCP_LIVE_TRANSPORT:-false}
@@ -497,7 +497,7 @@ services:
       MCP_TOKEN: ${MCP_TOKEN:-}
     volumes:
       # Spec-engine store, shared with api + worker (the gateway resolves the
-      # same FORGE_SPEC_ROOT, so give it the same documents rather than an
+      # same SCF_SPEC_ROOT, so give it the same documents rather than an
       # empty directory that silently answers "no such spec").
       - forge-specs:/srv/forge/specs
     depends_on:
@@ -540,7 +540,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/web.Dockerfile
-    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/web:${FORGE_VERSION:-0.1.0}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/web:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     restart: unless-stopped
     user: "1000:1000"
     environment:
@@ -871,15 +871,15 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/worker:${FORGE_VERSION:-0.1.0}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     restart: unless-stopped
     user: "1000:1000"
     command: ["python", "-m", "scf_worker.temporal_main"]
     environment:
       <<: *persistence-env
-      FORGE_ENVIRONMENT: production
-      FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
-      FORGE_REDIS_URL: redis://redis:6379/0
+      SCF_ENVIRONMENT: production
+      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      SCF_REDIS_URL: redis://redis:6379/0
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       WORKFLOW_ENGINE_BACKEND: temporal
       TEMPORAL_HOST: ${TEMPORAL_HOST:-temporal:7233}
@@ -888,15 +888,15 @@ services:
       TEMPORAL_CODEC_KEY: ${TEMPORAL_CODEC_KEY:-}
       AGENT_ACTIVITY_TIMEOUT: ${AGENT_ACTIVITY_TIMEOUT:-7200}
       # Its agent runs and checks use the same sandbox tier as the worker (#184).
-      FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-container}
+      SCF_SANDBOX_KIND: ${SCF_SANDBOX_KIND:-${FORGE_SANDBOX_KIND:-container}}
       DOCKER_HOST: tcp://docker-proxy:2375
-      FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
-      FORGE_SANDBOX_WORKTREE_VOLUME: ${FORGE_WORKTREE_VOLUME:-forge_repos}
-      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
+      SCF_SANDBOX_WORKTREE_VOLUME: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-forge_repos}}
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
       # #175: the worker signs each pull request's attestation with the stored key,
       # which is encrypted under the same master KEK as the API's; fail-closed if unset.
-      FORGE_SECRET_KEY: ${FORGE_SECRET_KEY:?set a stable FORGE_SECRET_KEY (see deploy/.env.production.example)}
+      SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
     volumes:
       - forge_repos:/srv/forge/worktrees
     depends_on:
@@ -1172,7 +1172,7 @@ volumes:
   # Worktrees, mounted by the worker and (subpath) by sandbox containers. Named
   # explicitly: the workers pass this name to the daemon, which knows no project prefix.
   forge_repos:
-    name: ${FORGE_WORKTREE_VOLUME:-forge_repos}
+    name: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-forge_repos}}
   # Spec-engine documents. Shared by api + worker: the engine is filesystem
   # backed, so without a volume each container keeps its own copy and loses
   # every spec on redeploy.

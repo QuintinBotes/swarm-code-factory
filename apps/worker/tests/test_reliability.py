@@ -43,13 +43,13 @@ def _fresh_dedup_backend() -> None:
 
 def test_settings_from_env_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in [
-        "FORGE_WORKER_PREFETCH_MULTIPLIER",
-        "FORGE_WORKER_MAX_TASKS_PER_CHILD",
-        "FORGE_TASK_SOFT_TIME_LIMIT",
-        "FORGE_TASK_TIME_LIMIT",
-        "FORGE_TASK_MAX_RETRIES",
-        "FORGE_TASK_RETRY_BACKOFF",
-        "FORGE_TASK_ACKS_LATE",
+        "SCF_WORKER_PREFETCH_MULTIPLIER",
+        "SCF_WORKER_MAX_TASKS_PER_CHILD",
+        "SCF_TASK_SOFT_TIME_LIMIT",
+        "SCF_TASK_TIME_LIMIT",
+        "SCF_TASK_MAX_RETRIES",
+        "SCF_TASK_RETRY_BACKOFF",
+        "SCF_TASK_ACKS_LATE",
     ]:
         monkeypatch.delenv(var, raising=False)
     cfg = WorkerReliabilitySettings.from_env()
@@ -63,13 +63,13 @@ def test_settings_from_env_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_settings_from_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_WORKER_PREFETCH_MULTIPLIER", "4")
-    monkeypatch.setenv("FORGE_WORKER_MAX_TASKS_PER_CHILD", "50")
-    monkeypatch.setenv("FORGE_TASK_SOFT_TIME_LIMIT", "10")
-    monkeypatch.setenv("FORGE_TASK_TIME_LIMIT", "20")
-    monkeypatch.setenv("FORGE_TASK_MAX_RETRIES", "7")
-    monkeypatch.setenv("FORGE_TASK_RETRY_BACKOFF", "false")
-    monkeypatch.setenv("FORGE_TASK_ACKS_LATE", "no")
+    monkeypatch.setenv("SCF_WORKER_PREFETCH_MULTIPLIER", "4")
+    monkeypatch.setenv("SCF_WORKER_MAX_TASKS_PER_CHILD", "50")
+    monkeypatch.setenv("SCF_TASK_SOFT_TIME_LIMIT", "10")
+    monkeypatch.setenv("SCF_TASK_TIME_LIMIT", "20")
+    monkeypatch.setenv("SCF_TASK_MAX_RETRIES", "7")
+    monkeypatch.setenv("SCF_TASK_RETRY_BACKOFF", "false")
+    monkeypatch.setenv("SCF_TASK_ACKS_LATE", "no")
     cfg = WorkerReliabilitySettings.from_env()
     assert cfg.prefetch_multiplier == 4
     assert cfg.max_tasks_per_child == 50
@@ -81,8 +81,8 @@ def test_settings_from_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_settings_from_env_bad_int_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_TASK_MAX_RETRIES", "not-a-number")
-    monkeypatch.setenv("FORGE_TASK_SOFT_TIME_LIMIT", "")
+    monkeypatch.setenv("SCF_TASK_MAX_RETRIES", "not-a-number")
+    monkeypatch.setenv("SCF_TASK_SOFT_TIME_LIMIT", "")
     cfg = WorkerReliabilitySettings.from_env()
     assert cfg.max_retries == 3
     assert cfg.task_soft_time_limit == 300
@@ -113,7 +113,7 @@ def test_configure_reliability_applies_celery_knobs() -> None:
 def test_configure_reliability_reads_env_when_no_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("FORGE_WORKER_PREFETCH_MULTIPLIER", "3")
+    monkeypatch.setenv("SCF_WORKER_PREFETCH_MULTIPLIER", "3")
     app = Celery("t2")
     configure_reliability(app)
     assert app.conf.worker_prefetch_multiplier == 3
@@ -222,7 +222,7 @@ def test_in_memory_dedup_ttl_eviction() -> None:
 
 def test_resolve_dedup_backend_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     set_dedup_backend(None)
-    monkeypatch.setenv("FORGE_TASK_DEDUP_BACKEND", "memory")
+    monkeypatch.setenv("SCF_TASK_DEDUP_BACKEND", "memory")
     backend = resolve_dedup_backend()
     assert isinstance(backend, InMemoryDedupBackend)
     # Cached: a second resolve returns the same instance.
@@ -230,7 +230,7 @@ def test_resolve_dedup_backend_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_build_dedup_backend_redis_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_TASK_DEDUP_BACKEND", raising=False)
+    monkeypatch.delenv("SCF_TASK_DEDUP_BACKEND", raising=False)
 
     class _FakeRedisModule:
         class Redis:
@@ -244,7 +244,7 @@ def test_build_dedup_backend_redis_path(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_build_dedup_backend_falls_back_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_TASK_DEDUP_BACKEND", raising=False)
+    monkeypatch.delenv("SCF_TASK_DEDUP_BACKEND", raising=False)
 
     class _BoomModule:
         class Redis:

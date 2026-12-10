@@ -1,7 +1,7 @@
 """Sandbox image resolution + allowlist enforcement (F19).
 
 A repo's ``policy.sandbox.image`` may pin a specific curated image, but only if it
-is a member of the workspace ``FORGE_SANDBOX_ALLOWED_IMAGES`` allowlist — a repo
+is a member of the workspace ``SCF_SANDBOX_ALLOWED_IMAGES`` allowlist — a repo
 can never point the sandbox at an arbitrary/malicious image. When no image is
 requested, the per-language default from settings is used.
 """

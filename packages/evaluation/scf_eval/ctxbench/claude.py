@@ -55,8 +55,8 @@ DEFAULT_TIMEOUT_S = 600
 MAX_BUDGET_USD = 1.0
 #: The only variables a call inherits.
 PASSED_ENV = ("PATH", "ANTHROPIC_API_KEY")
-FORGE_SERVER = "forge"
-FORGE_TOOL_PREFIX = f"mcp__{FORGE_SERVER}__"
+SCF_SERVER = "forge"
+SCF_TOOL_PREFIX = f"mcp__{SCF_SERVER}__"
 #: Result subtypes of a run the CLI stopped at ``--max-budget-usd`` or its turn limit.
 # shortcut: names read from the installed CLI's (2.1.319) strings, never seen in a live
 # stream; recheck them when the CLI is upgraded.
@@ -118,7 +118,7 @@ def mcp_config(mcp_url: str | None, token: str | None) -> dict[str, Any]:
     if mcp_url is None:
         return {}
     return {
-        FORGE_SERVER: {
+        SCF_SERVER: {
             "type": "http",
             "url": mcp_url,
             "headers": {"Authorization": f"Bearer {token or ''}"},
@@ -204,9 +204,7 @@ def _apply(event: dict[str, Any], out: dict[str, Any], names: dict[str, str]) ->
             elif block.get("type") == "tool_result":
                 text = _text_of(block.get("content"))
                 name = names.get(str(block.get("tool_use_id")), "")
-                if name.startswith(FORGE_TOOL_PREFIX) and (
-                    block.get("is_error") or _scf_error(text)
-                ):
+                if name.startswith(SCF_TOOL_PREFIX) and (block.get("is_error") or _scf_error(text)):
                     out["tool_errors"].append(f"{name}: {' '.join(text.split())[:200]}")
                 envelope = _envelope(text)
                 if envelope is not None:
@@ -361,12 +359,12 @@ def ask_problems(
     problems = [result.error] if result.error else []
     problems += [f"parse warning: {warning}" for warning in result.warnings]
     problems += [f"forge tool error: {error}" for error in result.tool_errors]
-    stray = [t for t in result.tools if not (expect_forge and t.startswith(FORGE_TOOL_PREFIX))]
+    stray = [t for t in result.tools if not (expect_forge and t.startswith(SCF_TOOL_PREFIX))]
     if stray:
         problems.append(f"unexpected tools {stray}")
     servers = result.mcp_servers
-    if expect_forge and servers.get(FORGE_SERVER) != "connected":
-        problems.append(f"mcp server {FORGE_SERVER} {servers.get(FORGE_SERVER, 'missing')}")
+    if expect_forge and servers.get(SCF_SERVER) != "connected":
+        problems.append(f"mcp server {SCF_SERVER} {servers.get(SCF_SERVER, 'missing')}")
     if not expect_forge and servers:
         problems.append(f"unexpected mcp servers {sorted(servers)}")
     for envelope in result.envelopes:

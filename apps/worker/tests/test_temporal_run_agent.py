@@ -1,6 +1,6 @@
 """``forge.run_agent`` and ``forge.pause_and_notify`` for a workflow run (#250 criteria 3, 5, 6).
 
-Through ``build_activities`` with ``FORGE_ALLOW_FAKE_ACTIVITIES`` unset, on a local
+Through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset, on a local
 bare mirror, the worktree sandbox and the offline scripted model (tests only).
 """
 
@@ -71,15 +71,15 @@ def _git(cwd: Path, *args: str) -> str:
 @pytest.fixture
 def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    monkeypatch.setenv("FORGE_ALLOW_SCRIPTED_AGENT", "1")
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_ALLOW_SCRIPTED_AGENT", "1")
     for name in (
-        "FORGE_ALLOW_FAKE_ACTIVITIES",
-        "FORGE_MODEL_PROVIDER",
-        "FORGE_RECORD_RUNS",
-        "FORGE_GITHUB_APP_ID",
-        "FORGE_GITHUB_INSTALLATION_ID",
+        "SCF_ALLOW_FAKE_ACTIVITIES",
+        "SCF_MODEL_PROVIDER",
+        "SCF_RECORD_RUNS",
+        "SCF_GITHUB_APP_ID",
+        "SCF_GITHUB_INSTALLATION_ID",
     ):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"

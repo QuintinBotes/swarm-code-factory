@@ -1,7 +1,7 @@
 """Each acceptance criterion is proven by a test that fails before and passes after (#384).
 
 On local git repositories and the worktree sandbox (tests only). The run-level tests go
-through ``build_activities`` with ``FORGE_ALLOW_FAKE_ACTIVITIES`` unset; the builder's
+through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset; the builder's
 run is seeded as ``forge.run_agent`` records it, with its ``criterion_proof`` map. Each
 test is a shell script the repository's ``tests_command`` (``sh``) runs.
 """
@@ -82,8 +82,8 @@ def _git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture(autouse=True)
 def sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    for name in ("FORGE_ALLOW_FAKE_ACTIVITIES", "FORGE_GITHUB_APP_ID", "FORGE_RECORD_RUNS"):
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    for name in ("SCF_ALLOW_FAKE_ACTIVITIES", "SCF_GITHUB_APP_ID", "SCF_RECORD_RUNS"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -244,7 +244,7 @@ def test_tests_that_cannot_run_leave_the_criterion_unproven_never_proven(
 ) -> None:
     work = _work(tmp_path)
     many = {"tests": ["tests/health_ok.sh"] * 11}
-    monkeypatch.setenv("FORGE_CRITERION_PROOF_BUDGET_SECONDS", "0")
+    monkeypatch.setenv("SCF_CRITERION_PROOF_BUDGET_SECONDS", "0")
 
     results = _prove(
         work,
@@ -314,7 +314,7 @@ def reviews(monkeypatch: pytest.MonkeyPatch, verifier: Verifier) -> list[str]:
 
 def _mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kw: Any) -> Path:
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
     work = _work(tmp_path, **kw)
     mirror = root / str(WS) / "acme" / "app"
     mirror.parent.mkdir(parents=True)

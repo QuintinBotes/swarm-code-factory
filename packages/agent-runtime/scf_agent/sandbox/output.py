@@ -1,6 +1,6 @@
 """Command-output capping + artifact offload (F19 AC10).
 
-``stdout``/``stderr`` are capped at ``FORGE_SANDBOX_OUTPUT_CAP_BYTES`` before being
+``stdout``/``stderr`` are capped at ``SCF_SANDBOX_OUTPUT_CAP_BYTES`` before being
 returned in a :class:`~scf_contracts.CommandOutput`. When the full output
 exceeds the cap and an :class:`ArtifactStore` is available, the complete bytes are
 stored (e.g. MinIO) and referenced via ``*_artifact_ref``; the inline field keeps

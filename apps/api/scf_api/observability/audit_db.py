@@ -4,10 +4,10 @@
 :class:`~scf_api.observability.audit.InMemoryAuditStore` that satisfies the
 **same** :class:`~scf_api.observability.audit.AuditStore` protocol
 (``append`` / ``all`` / ``query`` / ``verify_integrity``) — so the composition
-root swaps it in behind ``FORGE_AUDIT_BACKEND=db`` with no behavioural change.
+root swaps it in behind ``SCF_AUDIT_BACKEND=db`` with no behavioural change.
 The default stays ``memory`` and the in-memory store remains the unit-test
 default; this is the sink the MCP db-path
-(``FORGE_MCP_AUDIT_BACKEND=db`` → ``MCPAuditSink(AuditLog())``) forwards to, so
+(``SCF_MCP_AUDIT_BACKEND=db`` → ``MCPAuditSink(AuditLog())``) forwards to, so
 with both flags set every live MCP call finally lands in durable Postgres.
 
 Behaviour parity is exact and *intentional*:
@@ -240,7 +240,7 @@ class DbAuditStore:
 
 
 def build_audit_store() -> AuditStore:
-    """Return the process-wide audit store selected by ``FORGE_AUDIT_BACKEND``.
+    """Return the process-wide audit store selected by ``SCF_AUDIT_BACKEND``.
 
     ``memory`` (default) → the hermetic :class:`InMemoryAuditStore` (unit-test
     default, no Postgres); ``db`` → the durable :class:`DbAuditStore` bound to the

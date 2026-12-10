@@ -108,7 +108,7 @@ in steps 4–6.
 - **AuthN/Z**: API keys (peppered), agent tokens with a TTL, SAML SSO + SCIM
   provisioning, and multi-team RBAC (`scf_authz`).
 - **Network hardening**: outbound allowlist, SSRF protections, request-body
-  limits, and rate limiting are configured through `FORGE_*` env vars.
+  limits, and rate limiting are configured through `SCF_*` env vars.
 - **Supply chain**: digest-pinned images, per-image SBOMs, and a wired
   enforcement-matrix regression suite. See the
   [threat model](./security/threat-model.md) and
@@ -124,7 +124,7 @@ lives in **[Trust layer](./trust-layer.md)**.
 | Feature | Where it lives | Hooks into |
 |---------|----------------|------------|
 | **Attested Changesets** | `scf_contracts.attestation` (DSSE + in-toto contract), `scf_obs.attest.signing` (Ed25519 signer/verifier), `scf_api` `attestation_service` + `scf-verify` CLI, `attestation` table (`scf_db`) | Minted on `pr` approval (step 5); chained into the audit log (step 6) |
-| **Time-Travel Runs** | `scf_agent.replay` (record/replay), `scf_worker.agent_runner` (recorder sink), `scf_api` replay/fork endpoints + `scf-replay` CLI, `run_recording` table | Records the agent run (step 3) behind `FORGE_RECORD_RUNS=1` |
+| **Time-Travel Runs** | `scf_agent.replay` (record/replay), `scf_worker.agent_runner` (recorder sink), `scf_api` replay/fork endpoints + `scf-replay` CLI, `run_recording` table | Records the agent run (step 3) behind `SCF_RECORD_RUNS=1` |
 | **Red-Team Gate** | `scf_coordinator.red_team` (adversary harness), `scf_workflow` Temporal workflow + activity, `red_team_record` table | Runs inside the workflow (step 2), before the human spec-approval gate |
 | **Self-Eval Gate** | `scf_eval.sweval` (gate + scorer), `scf_api` `self_eval_gate`/`self_eval_service` + `/ao` config API, `scf_worker` mint/run tasks, `self_eval_baseline` table | Gates Adaptive Orchestration config changes; baselines minted from merged PRs |
 

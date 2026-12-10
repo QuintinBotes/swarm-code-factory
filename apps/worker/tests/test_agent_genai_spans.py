@@ -294,7 +294,7 @@ def test_each_role_span_carries_its_role_runs_id(
     in_worktree: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")  # host processes, no daemon
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")  # host processes, no daemon
     context = {"role": "implementer", **({"worktree_path": str(tmp_path)} if in_worktree else {})}
     model = ScriptedModelClient([], default=finish_response("done", confidence=0.9))
 
@@ -316,7 +316,7 @@ def _tree(exporter: InMemorySpanExporter) -> list[tuple[str, str | None]]:
 def test_a_replayed_run_produces_the_live_run_span_tree(
     monkeypatch: pytest.MonkeyPatch, exported: InMemorySpanExporter
 ) -> None:
-    monkeypatch.setenv("FORGE_RECORD_RUNS", "1")
+    monkeypatch.setenv("SCF_RECORD_RUNS", "1")
     objective = AgentObjective(objective="Do the work", model=PRICED)
     live = build_agent_runner(
         model_client=ScriptedModelClient(_script()),
@@ -346,7 +346,7 @@ def test_a_replayed_run_produces_the_live_run_span_tree(
 def test_a_budget_refusal_is_a_failed_model_call(
     monkeypatch: pytest.MonkeyPatch, exported: InMemorySpanExporter
 ) -> None:
-    monkeypatch.setenv("FORGE_AGENT_RUN_TOKEN_BUDGET", "50")
+    monkeypatch.setenv("SCF_AGENT_RUN_TOKEN_BUDGET", "50")
     _run_celery(monkeypatch, _script())
 
     chats = _operation(exported.get_finished_spans(), "chat")

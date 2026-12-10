@@ -48,10 +48,10 @@ def _session_factory(database_url: str | None) -> sessionmaker[Session] | None:
 
     from scf_db.session import create_db_engine, create_session_factory
 
-    url = database_url or getenv("FORGE_DATABASE_URL")
+    url = database_url or getenv("SCF_DATABASE_URL")
     if not url:
         print(
-            "no database configured: pass --database-url or set FORGE_DATABASE_URL",
+            "no database configured: pass --database-url or set SCF_DATABASE_URL",
             file=sys.stderr,
         )
         return None
@@ -132,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--database-url",
         dest="database_url",
-        help="database URL to load the recording from (else FORGE_DATABASE_URL)",
+        help="database URL to load the recording from (else SCF_DATABASE_URL)",
     )
     parser.add_argument("--workspace", help="workspace UUID to scope the lookup")
     parser.add_argument(

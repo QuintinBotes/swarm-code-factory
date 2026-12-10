@@ -63,7 +63,7 @@ EXPIRE_APPROVALS_TASK = "approvals.expire_pending"
 CONSUME_OVERRIDE_GRANT_TASK = "approvals.consume_override_grant"
 
 #: Default fraction of a gate's SLA window after which it escalates (before the
-#: hard expiry deadline). Tunable via ``FORGE_APPROVAL_ESCALATE_RATIO``.
+#: hard expiry deadline). Tunable via ``SCF_APPROVAL_ESCALATE_RATIO``.
 _DEFAULT_ESCALATE_RATIO = 0.75
 
 
@@ -358,9 +358,9 @@ def run_consume_grant(
 
 
 def _escalate_ratio() -> float:
-    """Escalation threshold fraction from ``FORGE_APPROVAL_ESCALATE_RATIO``."""
+    """Escalation threshold fraction from ``SCF_APPROVAL_ESCALATE_RATIO``."""
     try:
-        return float(getenv("FORGE_APPROVAL_ESCALATE_RATIO", str(_DEFAULT_ESCALATE_RATIO)))
+        return float(getenv("SCF_APPROVAL_ESCALATE_RATIO", str(_DEFAULT_ESCALATE_RATIO)))
     except ValueError:
         return _DEFAULT_ESCALATE_RATIO
 

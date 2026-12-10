@@ -3,7 +3,7 @@
 Once a day, after a local time a workspace admin sets, SCF posts a digest of the
 last 24 hours to one Slack channel, so a team that does not open SCF every day
 still sees what the factory did and what waits on them. It uses the Slack bot SCF
-already posts with (`FORGE_SLACK_TOKEN`), so the bot must be a member of the
+already posts with (`SCF_SLACK_TOKEN`), so the bot must be a member of the
 channel. The worker posts the digest, so the worker needs that variable as well
 as the API.
 
@@ -41,14 +41,14 @@ workspace the digest is for.
 ## When it posts
 
 The beat job `slack.post_daily_digests` checks every five minutes
-(`FORGE_SLACK_DIGEST_INTERVAL_SECONDS`). After a workspace's local time has
+(`SCF_SLACK_DIGEST_INTERVAL_SECONDS`). After a workspace's local time has
 passed, the first check claims that local day in the database
 (`slack_digest_delivery`, unique per workspace and day) and posts. A second beat
 process or a restarted worker finds the day claimed and posts nothing, so the
 digest posts at most once per workspace and day.
 
 A Slack failure is retried inside the notifier under its usual rules
-(`FORGE_SLACK_MAX_RETRIES`, honouring `Retry-After`). If it still fails, the day
+(`SCF_SLACK_MAX_RETRIES`, honouring `Retry-After`). If it still fails, the day
 is recorded as `failed` with the error and tried again on the next check that
 day. A worker that stops in the middle of posting leaves the day claimed and it
 is not posted again: the digest can be missed, but never posted twice.

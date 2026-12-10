@@ -86,7 +86,7 @@ spec:
             {{- include "swarm-code-factory.dbCaVolumeMount" . | nindent 12 }}
             - name: specs
               mountPath: /srv/forge/specs
-            # Knowledge sync checkouts (FORGE_KNOWLEDGE_SYNC_ROOT): same path in api and worker.
+            # Knowledge sync checkouts (SCF_KNOWLEDGE_SYNC_ROOT): same path in api and worker.
             # - name: knowledge-sync
             #   mountPath: /srv/forge/knowledge
             #   readOnly: true

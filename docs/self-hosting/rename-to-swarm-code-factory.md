@@ -68,7 +68,8 @@ kept, and a later change will need a migration or a staged rollout.
 
 **Configuration**
 
-- Every `FORGE_*` environment variable, in `.env` files and CI secrets.
+- Every `FORGE_*` environment variable was kept at first. They are now `SCF_*`, and the old
+  names are still read until 0.2.0: see [Compatibility aliases due for removal](#compatibility-aliases-due-for-removal).
 - The Compose defaults for the database name, user and volumes (`forge`, `forge_repos`,
   `forge-specs`), the paths inside the images (`/srv/forge`, `/etc/forge`, `/var/lib/forge`)
   and the unix user `forge`.
@@ -158,7 +159,8 @@ kept, and a later change will need a migration or a staged rollout.
 6. **Log queries.** Queries or alerts that filter on a logger name starting with `forge_`
    need `scf_`.
 
-Leave your `.env`, your database, your GitHub secrets and your dashboards as they are.
+Leave your database, your GitHub secrets and your dashboards as they are. Your `.env` keeps
+working until 0.2.0; rename its keys before then (see below).
 
 ### Helm
 
@@ -173,7 +175,9 @@ informational `helm.sh/chart` label. If you override `nameOverride` yourself, ke
 1. **Rename the repository** to `QuintinBotes/swarm-code-factory` once this change is on
    `main` and CI is green. Update branch protection, required check names and any webhook or
    GitHub App that names the repository.
-2. **GitHub secrets and variables.** None need renaming: the `FORGE_*` names are kept.
+2. **GitHub secrets and variables.** The workflows still set `FORGE_*` variables, which the
+   code reads as fallbacks until 0.2.0. Rename them to `SCF_*` in `.github/workflows/` (and
+   any repository secret or variable of that name) before 0.2.0.
 3. **Container registry.** The defaults now point at `ghcr.io/quintinbotes/swarm-code-factory`.
    Publish every image there (`api`, `worker`, `web`, `mcp-gateway`, `sandbox-python`,
    `sandbox-node`, `sandbox-go`) before this change reaches a release, pin the production
@@ -226,5 +230,32 @@ scripts (`scripts/lib/scf-env.sh`).
 - `scf-cli admin migrate-env <file>` renames an env file's `FORGE_*` keys to `SCF_*` in
   place. It copies the file to `<file>.bak` first, changes no value, leaves comments alone,
   and refuses a file that already sets both names of one variable.
+
+### Moving to the `SCF_*` names
+
+The code, the Compose files, the Helm chart, the example env files and the docs now use the
+`SCF_*` names. Nothing has to change on the day you upgrade; do these before 0.2.0.
+
+1. **Docker Compose.** Run `scf-cli admin migrate-env deploy/.env` (and on any other env file
+   you pass with `--env-file`). Until then the Compose files read `${SCF_X:-${FORGE_X:-default}}`,
+   so an old `.env` keeps working. Image build arguments are read the same way.
+2. **Helm, values.** A `secrets.data.FORGE_X` key in your values file or `--set` is written to
+   the Secret as `SCF_X` and wins over the chart's default, so an old values file keeps working.
+   Rename the keys when convenient.
+3. **Helm, `secrets.existingSecret`.** Rename the keys of your own Secret to `SCF_*` **before**
+   upgrading the chart. The chart's ConfigMap now sets `SCF_*` names (`SCF_DATABASE_URL`,
+   `SCF_REDIS_URL`, the backend selectors, ...); a Secret that still carries the old name of one
+   of them with a different value is a conflict, and the pods refuse to start, naming the
+   variable.
+4. **Shell, systemd units and CI.** Rename exported variables. The repository's scripts accept
+   either name until 0.2.0.
+5. **Hosts provisioned by the Hetzner module.** The `/etc/forge/bootstrap.env` marker on new
+   hosts uses `SCF_REPO_URL`, `SCF_REPO_REF`, `SCF_COMPOSE_FILE` and `SCF_BOOTSTRAP_AT`.
+   Existing hosts keep their file (the module ignores `user_data` changes); update any tooling
+   of yours that reads it.
+
+**Names that stay.** `TERVIN_FORGE_TOKEN` belongs to the tervin client and is not renamed;
+`scf-cli --token-env TERVIN_FORGE_TOKEN` still reads it. Lower-case Terraform variables
+(`forge_repo_url`, ...) are not environment names and are unchanged.
 
 Release 0.2.0 stops reading the old names. Migrate before upgrading to it.

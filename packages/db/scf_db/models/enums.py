@@ -357,7 +357,7 @@ class PMSyncDirection(enum.StrEnum):
 
 
 class PMConflictPolicy(enum.StrEnum):
-    FORGE_WINS = "forge_wins"
+    SCF_WINS = "forge_wins"
     EXTERNAL_WINS = "external_wins"
     NEWEST_WINS = "newest_wins"
     MANUAL = "manual"

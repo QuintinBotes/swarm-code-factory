@@ -84,9 +84,9 @@ SCRIPT = [
 def test_worker_refuses_without_a_model_unless_scripted_is_allowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
-    monkeypatch.delenv("FORGE_ALLOW_SCRIPTED_AGENT", raising=False)
-    with pytest.raises(ModelClientUnavailable, match="FORGE_ALLOW_SCRIPTED_AGENT"):
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_ALLOW_SCRIPTED_AGENT", raising=False)
+    with pytest.raises(ModelClientUnavailable, match="SCF_ALLOW_SCRIPTED_AGENT"):
         build_agent_runner()
 
 
@@ -157,7 +157,7 @@ def test_policy_gate_blocks_tools_outside_allowed_actions(repo: Path) -> None:
 def test_celery_task_runs_in_a_workspace_and_reports_the_branch(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     scripted = ScriptedModelClient(responses=list(SCRIPT))
     real_build = agent_runner_module.build_agent_runner
     monkeypatch.setattr(
@@ -201,9 +201,9 @@ class _LocalCli(LocalCliModelClient):
 def _configure_provider(monkeypatch: pytest.MonkeyPatch, client: ModelClient | None) -> None:
     """A provider configured with ``claude-sonnet-5`` whose client builds as ``client``,
     or fails to build when ``client`` is ``None``."""
-    monkeypatch.setenv("FORGE_MODEL_PROVIDER", "anthropic")
+    monkeypatch.setenv("SCF_MODEL_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder")
-    monkeypatch.setenv("FORGE_MODEL_NAME", "claude-sonnet-5")
+    monkeypatch.setenv("SCF_MODEL_NAME", "claude-sonnet-5")
 
     def build(config: object, **_: object) -> ModelClient:
         if client is None:
@@ -232,7 +232,7 @@ def test_a_run_commits_with_its_model_and_records_its_base_commit(
 ) -> None:
     """#214: the commit names the model the run used; the base lets the attestation tell
     a run that committed from one that did not."""
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     _configure_provider(monkeypatch, _ProviderClient(list(SCRIPT)))
     base = _git(repo, "rev-parse", "main")
 
@@ -248,7 +248,7 @@ def test_a_run_records_when_its_first_commit_was_authored(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#227: lead time starts at the change's first commit, which the run reports."""
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     _configure_provider(monkeypatch, _ProviderClient(list(SCRIPT)))
 
     artifacts = _run_in(repo)["artifacts"]
@@ -284,7 +284,7 @@ def test_run_git_calls_ignore_a_rewritten_gitfile(
         tool_response("git_commit", {"message": "Add done.txt"}),
         finish_response("done", confidence=0.95),
     ]
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     _configure_provider(monkeypatch, _ProviderClient(script))
 
     result = _run_in(repo)
@@ -304,7 +304,7 @@ def test_a_run_on_the_scripted_client_names_no_model(
 ) -> None:
     """A configured client that fails to build falls back to the scripted one (with the
     development opt-in): no model ran, so the trailer names none."""
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     _configure_provider(monkeypatch, None)
     monkeypatch.setattr(
         agent_runner_module, "_scripted_client", lambda: ScriptedModelClient(list(SCRIPT))
@@ -320,7 +320,7 @@ def test_a_run_on_a_local_cli_names_the_cli_not_a_pinned_model(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A local CLI runs its own model whatever the objective pins."""
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     monkeypatch.setattr(
         agent_runner_module, "_resolve_model_client", lambda _: _LocalCli(list(SCRIPT))
     )
@@ -362,7 +362,7 @@ def test_a_subagent_commits_with_the_model_it_actually_runs(
 ) -> None:
     """#214: the supervised path names the model the same way: the routed model on a
     provider's client, the CLI on a local CLI, nothing on the scripted client."""
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
 
     assert (
         _subagent_commit(repo, _ProviderClient(list(_SUBAGENT_SCRIPT)), "claude-haiku-5")

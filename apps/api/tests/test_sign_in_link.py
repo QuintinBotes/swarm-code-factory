@@ -206,7 +206,7 @@ def test_the_command_prints_a_link_from_the_public_url_and_when_it_expires(
 def test_the_link_keeps_the_path_prefix_of_the_public_url(
     cli: Callable[..., tuple[int, str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_PUBLIC_URL", "https://scf.example/api/")
+    monkeypatch.setenv("SCF_PUBLIC_URL", "https://scf.example/api/")
     get_settings.cache_clear()
     try:
         code, out, err = cli()
@@ -419,7 +419,7 @@ def test_the_lifetime_is_fifteen_minutes_by_default_and_at_most_an_hour(
         Settings(sign_in_link_ttl_seconds=3601)
     with pytest.raises(ValidationError):
         Settings(sign_in_link_ttl_seconds=0)
-    monkeypatch.setenv("FORGE_SIGN_IN_LINK_TTL_SECONDS", "7200")
+    monkeypatch.setenv("SCF_SIGN_IN_LINK_TTL_SECONDS", "7200")
     with pytest.raises(ValidationError):
         Settings()
 

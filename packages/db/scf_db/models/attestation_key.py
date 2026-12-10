@@ -3,7 +3,7 @@
 One row, written once: the first process that needs a key and finds none stores
 one, and every process after it (the API, the worker, a restart) signs and
 verifies with that key. The private key is stored encrypted under a subkey of
-the instance master key (``FORGE_SECRET_KEY``), never in the clear.
+the instance master key (``SCF_SECRET_KEY``), never in the clear.
 """
 
 from __future__ import annotations

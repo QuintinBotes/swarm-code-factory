@@ -1,5 +1,5 @@
 # SCF sandbox base image (F19) — the locked-down rootfs every per-task
-# container runs as. Non-root uid/gid 10001 (must match FORGE_SANDBOX_RUN_UID/GID
+# container runs as. Non-root uid/gid 10001 (must match SCF_SANDBOX_RUN_UID/GID
 # and the worktree ownership), tini as PID 1, coreutils for `timeout`, git +
 # ca-certificates. Deliberately minimal: NO docker client, NO build tooling
 # beyond what a language image adds on top.

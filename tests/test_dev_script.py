@@ -53,7 +53,7 @@ def _up(tmp_path: Path, docker: str = FAKE_DOCKER, **env: str) -> str:
 
 
 def test_scripted_model_is_reported_not_refused(tmp_path: Path) -> None:
-    out = _up(tmp_path, FORGE_ALLOW_SCRIPTED_AGENT="1")
+    out = _up(tmp_path, SCF_ALLOW_SCRIPTED_AGENT="1")
     assert "offline scripted model" in out
     assert REFUSED not in out
 
@@ -61,9 +61,9 @@ def test_scripted_model_is_reported_not_refused(tmp_path: Path) -> None:
 def test_local_cli_bridge_is_reported_with_its_url(tmp_path: Path) -> None:
     out = _up(
         tmp_path,
-        FORGE_LOCAL_CLI_ENABLED="true",
-        FORGE_CLI_BRIDGE_URL="http://host.docker.internal:8099",
-        FORGE_CLI_BRIDGE_TOKEN="tok",
+        SCF_LOCAL_CLI_ENABLED="true",
+        SCF_CLI_BRIDGE_URL="http://host.docker.internal:8099",
+        SCF_CLI_BRIDGE_TOKEN="tok",
     )
     assert "local CLI bridge at http://host.docker.internal:8099" in out
     assert REFUSED not in out
@@ -80,8 +80,8 @@ def test_bridge_without_token_still_warns(tmp_path: Path) -> None:
     # The API refuses a bridge with a blank token, so the notice must not claim it works.
     out = _up(
         tmp_path,
-        FORGE_LOCAL_CLI_ENABLED="1",
-        FORGE_CLI_BRIDGE_URL="http://host.docker.internal:8099",
+        SCF_LOCAL_CLI_ENABLED="1",
+        SCF_CLI_BRIDGE_URL="http://host.docker.internal:8099",
     )
     assert REFUSED in out
 

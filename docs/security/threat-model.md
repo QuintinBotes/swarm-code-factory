@@ -51,7 +51,7 @@ scope; the human pentest should probe role-confusion across workspace switches
 | **I** | Secret readable at rest | Encrypt-at-rest via `FernetCipher` (AES-128-CBC + HMAC-SHA256); ciphertext ≠ plaintext ✅. |
 | **T** | Tampered ciphertext decrypts to attacker data | Fernet MAC verified in constant time → `InvalidTokenError`, no padding oracle ✅. |
 | **E** | Cross-tenant secret read | Vault reads filter by `workspace_id` ✅ (`tenant-isolation`). |
-| **S** | Ephemeral key silently used in prod (secrets vanish on restart / weak key) | `FORGE_SECRET_KEY` required outside development; no silent ephemeral fallback ✅ (`secret-key-required-prod`). HARD-10 owns the deeper key-rotation seam. |
+| **S** | Ephemeral key silently used in prod (secrets vanish on restart / weak key) | `SCF_SECRET_KEY` required outside development; no silent ephemeral fallback ✅ (`secret-key-required-prod`). HARD-10 owns the deeper key-rotation seam. |
 
 **Residual:** external KMS/Vault/SOPS backends are future work; key rotation is
 operator-driven (see rotation runbook).
@@ -72,7 +72,7 @@ operator's trust decision); pentest should fuzz tool-arg injection (**PT-04**).
 
 | STRIDE | Threat | Control |
 |---|---|---|
-| **I/E** | Admin/member sets an embedder/reranker/MCP/OAuth URL to `169.254.169.254`, loopback, or an internal host → metadata theft / internal port scan | `assert_safe_url` rejects metadata, loopback, RFC1918, link-local, ULA, `0.0.0.0`, and non-http(s) schemes; injected (DI) into the leaf HTTP clients ✅ (`ssrf-guard`). `FORGE_OUTBOUND_ALLOWLIST` / `FORGE_SSRF_ALLOW_PRIVATE` for intentional internal hosts (metadata stays blocked even then). |
+| **I/E** | Admin/member sets an embedder/reranker/MCP/OAuth URL to `169.254.169.254`, loopback, or an internal host → metadata theft / internal port scan | `assert_safe_url` rejects metadata, loopback, RFC1918, link-local, ULA, `0.0.0.0`, and non-http(s) schemes; injected (DI) into the leaf HTTP clients ✅ (`ssrf-guard`). `SCF_OUTBOUND_ALLOWLIST` / `SCF_SSRF_ALLOW_PRIVATE` for intentional internal hosts (metadata stays blocked even then). |
 | **I** | DNS-rebinding to slip past the check | Guard resolves and classifies **every** A/AAAA answer, fails closed on resolve error. |
 
 **Residual:** the guard validates at construction/config time; time-of-check/
@@ -122,7 +122,7 @@ limiter is future work. A WAF / L7 protection is the operator's edge control.
 
 | STRIDE | Threat | Control |
 |---|---|---|
-| **I** | OpenAPI schema exposed in prod aids recon | `/docs` `/redoc` `/openapi.json` return 404 in production unless `FORGE_DOCS_ENABLED` is explicit ✅ (`docs-lockdown-prod`). |
+| **I** | OpenAPI schema exposed in prod aids recon | `/docs` `/redoc` `/openapi.json` return 404 in production unless `SCF_DOCS_ENABLED` is explicit ✅ (`docs-lockdown-prod`). |
 | **I** | Missing hardening headers (clickjacking/sniffing) | HSTS, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, deny-all CSP on JSON ✅ (`security-headers`); mirrored in `apps/web/next.config`. |
 
 ## S9 — Audit integrity & repudiation

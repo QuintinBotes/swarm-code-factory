@@ -174,7 +174,7 @@ async def test_the_spec_request_names_the_drafted_scenarios_by_id_and_title(
 async def test_the_worker_wires_create_approval_without_fakes(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("FORGE_ALLOW_FAKE_ACTIVITIES", raising=False)
+    monkeypatch.delenv("SCF_ALLOW_FAKE_ACTIVITIES", raising=False)
     task_id, run_id = _seed_run(factory)
 
     request_id = await tm.build_activities(factory).create_approval(_input(task_id, run_id))

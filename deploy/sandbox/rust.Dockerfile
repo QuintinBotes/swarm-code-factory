@@ -1,11 +1,12 @@
 # SCF sandbox image — Rust (#598). Stable rustc and cargo (with rustfmt and clippy)
 # from the official image, on the locked-down base. Pinned in env as
-# FORGE_SANDBOX_IMAGE_RUST.
+# SCF_SANDBOX_IMAGE_RUST.
 ARG FORGE_SANDBOX_BASE=swarm-code-factory/sandbox-base:latest
+ARG SCF_SANDBOX_BASE=${FORGE_SANDBOX_BASE}
 FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS rust
 RUN rustup component add rustfmt clippy
 
-FROM ${FORGE_SANDBOX_BASE}
+FROM ${SCF_SANDBOX_BASE}
 USER root
 # cc links what rustc compiles.
 RUN apt-get update \

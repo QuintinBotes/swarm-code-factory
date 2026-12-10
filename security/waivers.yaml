@@ -68,13 +68,13 @@ waivers:
     tool: gitleaks
     rule: generic-api-key
     location: deploy/.env.dev:22
-    finding: FORGE_SECRET_KEY committed in the dev compose env file.
+    finding: SCF_SECRET_KEY committed in the dev compose env file.
     justification: >
       Deliberate DEV-ONLY default so the one-command dev bring-up works with
       zero setup; the file header states it must never be used in production
       and the production compose/helm paths require an operator-provided
       secret (the API refuses to boot in non-development environments without
-      FORGE_SECRET_KEY — see tests/security/test_crypto_defaults.py).
+      SCF_SECRET_KEY — see tests/security/test_crypto_defaults.py).
     owner: forge-security
     created: 2026-07-04
     expires: 2027-01-04
@@ -105,7 +105,7 @@ waivers:
       credential path: the UI has no password login, OIDC has not landed, and
       only the token's HMAC is stored, so the plaintext is unrecoverable after
       the mint — it must be shown once or it is lost. The print is gated behind
-      FORGE_SEED_ADMIN_KEY, which is unset by default and set only by
+      SCF_SEED_ADMIN_KEY, which is unset by default and set only by
       deploy/docker-compose.dev.yml; a production seed emits nothing unless an
       operator opts in explicitly. The emitted text says the key is
       local-development only, docs/self-hosting/quickstart.md tells operators to

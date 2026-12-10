@@ -1,6 +1,6 @@
 """A real container sandbox on the main run path sees one run's checkout (#237).
 
-Opt in with ``FORGE_SANDBOX_DOCKER_TESTS=1`` and a curated ``FORGE_SANDBOX_IMAGE_PYTHON``
+Opt in with ``SCF_SANDBOX_DOCKER_TESTS=1`` and a curated ``SCF_SANDBOX_IMAGE_PYTHON``
 (any image with a POSIX shell, ``find`` and ``tini`` that runs as uid 10001, such as
 ``deploy/sandbox/base.Dockerfile``). The worktree volume is a local volume bound to a
 temporary directory, so this test plays the worker that mounts it.
@@ -22,7 +22,7 @@ from scf_worker.run_workspace import prepared_workspace
 
 pytestmark = pytest.mark.docker
 
-_IMAGE = getenv("FORGE_SANDBOX_IMAGE_PYTHON", "")
+_IMAGE = getenv("SCF_SANDBOX_IMAGE_PYTHON", "")
 
 POLICY = """\
 repo_id: sample
@@ -36,8 +36,8 @@ commands:
 
 @pytest.fixture
 def docker_volume(tmp_path: Path):
-    if not (getenv("FORGE_SANDBOX_DOCKER_TESTS") == "1" and _IMAGE):
-        pytest.skip("needs FORGE_SANDBOX_DOCKER_TESTS=1 and FORGE_SANDBOX_IMAGE_PYTHON")
+    if not (getenv("SCF_SANDBOX_DOCKER_TESTS") == "1" and _IMAGE):
+        pytest.skip("needs SCF_SANDBOX_DOCKER_TESTS=1 and SCF_SANDBOX_IMAGE_PYTHON")
     docker = pytest.importorskip("docker")
     try:
         client = docker.from_env()

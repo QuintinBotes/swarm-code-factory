@@ -8,7 +8,7 @@ worker starts. Air-gapped operators mirror this list; the release attaches it as
 
     python3 deploy/scripts/images_txt.py [--version X] [--resolve] > images.txt
 
-``--version`` sets ``FORGE_VERSION`` for the compose references. ``--resolve`` pins
+``--version`` sets ``SCF_VERSION`` for the compose references. ``--resolve`` pins
 every reference without a digest to the digest its tag points at now; one that does
 not resolve stays in the list without a digest and is named on stderr. Needs
 ``helm`` with the chart dependencies built.
@@ -73,7 +73,7 @@ def chart_images(helm: str = "helm", args: list[str] = CHART_ARGS) -> set[str]:
 
 
 def compose_images(env: Mapping[str, str]) -> set[str]:
-    """Every ``image:`` and ``FORGE_SANDBOX_IMAGE_*`` default, with ``${VAR:-default}``
+    """Every ``image:`` and ``SCF_SANDBOX_IMAGE_*`` default, with ``${VAR:-default}``
     expanded from ``env``."""
 
     def expand(text: str) -> str:
@@ -118,12 +118,12 @@ def resolve(ref: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--version", help="FORGE_VERSION for the compose references")
+    parser.add_argument("--version", help="SCF_VERSION for the compose references")
     parser.add_argument("--resolve", action="store_true", help="pin each tag to its digest")
     args = parser.parse_args(argv)
     env = dict(os.environ)
     if args.version:
-        env["FORGE_VERSION"] = args.version
+        env["SCF_VERSION"] = args.version
     refs = collect(env)
     for ref in refs:
         print(resolve(ref) if args.resolve else ref)

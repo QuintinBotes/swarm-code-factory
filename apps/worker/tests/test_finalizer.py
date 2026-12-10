@@ -15,8 +15,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from scf_contracts import AgentObjective, AgentRunResult, PullRequest, RunStatus
+from scf_contracts import AgentObjective, AgentRunResult, PullRequest, RepoTarget, RunStatus
 from scf_db.base import Base
+from scf_integrations.errors import GitHubError
 from scf_worker import agent_runner as agent_runner_module
 from scf_worker import finalizer as finalizer_module
 from scf_worker.finalizer import (
@@ -24,6 +25,7 @@ from scf_worker.finalizer import (
     GitHubAppCredentials,
     git_push,
     push_and_open_pr,
+    push_branch,
 )
 
 TOKEN = "ghs_" + "t" * 36
@@ -143,13 +145,13 @@ def test_credentials_from_env_require_all_three(tmp_path: Path, pem: str) -> Non
     key = tmp_path / "app.pem"
     key.write_text(pem)
     env = {
-        "FORGE_GITHUB_APP_ID": "1",
-        "FORGE_GITHUB_INSTALLATION_ID": "2",
-        "FORGE_GITHUB_APP_PRIVATE_KEY_PATH": str(key),
+        "SCF_GITHUB_APP_ID": "1",
+        "SCF_GITHUB_INSTALLATION_ID": "2",
+        "SCF_GITHUB_APP_PRIVATE_KEY_PATH": str(key),
     }
     assert GitHubAppCredentials.from_env(env) is not None
-    assert GitHubAppCredentials.from_env({**env, "FORGE_GITHUB_APP_ID": ""}) is None
-    missing_key = {**env, "FORGE_GITHUB_APP_PRIVATE_KEY_PATH": str(tmp_path / "x")}
+    assert GitHubAppCredentials.from_env({**env, "SCF_GITHUB_APP_ID": ""}) is None
+    missing_key = {**env, "SCF_GITHUB_APP_PRIVATE_KEY_PATH": str(tmp_path / "x")}
     assert GitHubAppCredentials.from_env(missing_key) is None
 
 
@@ -233,6 +235,143 @@ def test_finalize_failure_fails_the_run_and_redacts(
     assert TOKEN not in (result.error or "") and TOKEN not in str(result.artifacts)
 
 
+def _branch_only(repo: Path) -> AgentObjective:
+    objective = _objective(repo)
+    return objective.model_copy(
+        update={"repo_targets": [RepoTarget(repo="acme/widgets", delivery="branch")]}
+    )
+
+
+def test_a_target_defaults_to_delivering_a_pull_request() -> None:
+    assert RepoTarget(repo="acme/widgets").delivery == "pull_request"
+    with pytest.raises(ValueError):
+        RepoTarget(repo="acme/widgets", delivery="merge")
+
+
+def test_branch_delivery_pushes_the_branch_and_opens_no_pr(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, pem: str
+) -> None:
+    creds = GitHubAppCredentials(app_id="1", installation_id="2", private_key_pem=pem)
+    monkeypatch.setattr(GitHubAppCredentials, "from_env", classmethod(lambda cls: creds))
+    monkeypatch.setattr(agent_runner_module, "push_and_open_pr", _never_open)
+    pushed: dict[str, Any] = {}
+    monkeypatch.setattr(agent_runner_module, "push_branch", lambda **kw: pushed.update(kw))
+    result = _succeeded()
+    result.artifacts["head_commit"] = "abc123"
+
+    agent_runner_module._finalize(
+        _branch_only(repo), result, branch="forge/run-1", run_id=uuid.uuid4()
+    )
+
+    assert result.status == RunStatus.SUCCEEDED
+    assert result.artifacts["delivery"] == {
+        "mode": "branch",
+        "branch": "forge/run-1",
+        "commit": "abc123",
+        "status": "pushed",
+    }
+    assert "pull_request" not in result.artifacts
+    assert (pushed["branch"], pushed["repo_full_name"]) == ("forge/run-1", "acme/widgets")
+
+
+def test_branch_delivery_without_credentials_keeps_the_run_and_says_so(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(GitHubAppCredentials, "from_env", classmethod(lambda cls: None))
+    result = _succeeded()
+
+    agent_runner_module._finalize(
+        _branch_only(repo), result, branch="forge/run-1", run_id=uuid.uuid4()
+    )
+
+    assert result.status == RunStatus.SUCCEEDED
+    assert result.artifacts["delivery"]["status"] == "not_configured"
+
+
+def test_a_failed_branch_push_fails_the_run_and_redacts(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, pem: str
+) -> None:
+    creds = GitHubAppCredentials(app_id="1", installation_id="2", private_key_pem=pem)
+    monkeypatch.setattr(GitHubAppCredentials, "from_env", classmethod(lambda cls: creds))
+
+    def boom(**_: Any) -> None:
+        raise RuntimeError(f"push rejected for {TOKEN}")
+
+    monkeypatch.setattr(agent_runner_module, "push_branch", boom)
+    result = _succeeded()
+
+    agent_runner_module._finalize(
+        _branch_only(repo), result, branch="forge/run-1", run_id=uuid.uuid4()
+    )
+
+    assert result.status == RunStatus.FAILED
+    assert result.artifacts["delivery"]["status"] == "failed"
+    assert TOKEN not in (result.error or "") and TOKEN not in str(result.artifacts)
+
+
+def test_push_branch_mints_a_contents_only_token_and_pushes(repo: Path, pem: str) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json={"token": TOKEN, "expires_at": "2099-01-01T00:00:00Z"})
+
+    pushed: list[tuple[Any, ...]] = []
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    push_branch(
+        repo_path=repo,
+        branch="forge/run-1",
+        repo_full_name="acme/widgets",
+        workspace_id=uuid.uuid4(),
+        credentials=GitHubAppCredentials(app_id="1", installation_id="2", private_key_pem=pem),
+        session_factory=sessionmaker(bind=engine),
+        transport=httpx.MockTransport(handler),
+        push=lambda *args: pushed.append(args),
+    )
+
+    assert len(seen) == 1  # the mint, and no pull request call
+    assert json.loads(seen[0].content)["permissions"] == {"contents": "write"}
+    assert pushed == [(repo, "forge/run-1", "https://github.com/acme/widgets.git", TOKEN)]
+
+
+@pytest.mark.parametrize("status", [404, 422])
+def test_a_mint_the_installation_refuses_names_the_fix(pem: str, status: int) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"message": "not accessible to the installation."})
+
+    creds = GitHubAppCredentials(app_id="1", installation_id="42", private_key_pem=pem)
+    with pytest.raises(GitHubError) as caught:
+        finalizer_module.mint_token(
+            creds,
+            "acme/widgets",
+            {"contents": "read"},
+            workspace_id=uuid.uuid4(),
+            transport=httpx.MockTransport(handler),
+        )
+
+    message = str(caught.value)
+    assert caught.value.status_code == status
+    assert "not accessible to the installation. The workspace's" in message
+    assert "https://github.com/settings/installations/42" in message
+    assert "https://github.com/organizations/acme/settings/installations/42" in message
+
+
+def test_any_other_mint_failure_is_raised_unchanged(pem: str) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"message": "Bad credentials"})
+
+    creds = GitHubAppCredentials(app_id="1", installation_id="42", private_key_pem=pem)
+    with pytest.raises(GitHubError, match=r"^GitHub API error 401: Bad credentials$"):
+        finalizer_module.mint_token(
+            creds,
+            "acme/widgets",
+            {"contents": "read"},
+            workspace_id=uuid.uuid4(),
+            transport=httpx.MockTransport(handler),
+        )
+
+
 # --------------------------------------------------------------------------- #
 # Ungoverned runs (#277)                                                      #
 # --------------------------------------------------------------------------- #
@@ -243,11 +382,11 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Any:
     from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
 
     def _set(name: str, backend: str = "postgres_fsm") -> None:
-        monkeypatch.setenv("FORGE_ENVIRONMENT", name)
+        monkeypatch.setenv("SCF_ENVIRONMENT", name)
         if name == "production":  # production refuses in-memory stores at load (#366)
             for store in DURABLE_STORE_BACKENDS:
-                monkeypatch.setenv(f"FORGE_{store.upper()}", "db")
-            monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
+                monkeypatch.setenv(f"SCF_{store.upper()}", "db")
+            monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
         monkeypatch.setenv("WORKFLOW_ENGINE_BACKEND", backend)
         get_settings.cache_clear()
 

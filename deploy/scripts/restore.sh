@@ -7,7 +7,7 @@
 # This is destructive (it drops and recreates database objects); it requires an
 # explicit confirmation before proceeding.
 set -euo pipefail
-# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# SCF_* names, with the deprecated old-prefix names as fallbacks (#595).
 # shellcheck source=scripts/lib/scf-env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/scf-env.sh"
 scf_env_compat
@@ -16,7 +16,7 @@ COMPOSE_FILE="${COMPOSE_FILE:-deploy/docker-compose.yml}"
 SRC="${1:-}"
 POSTGRES_USER="${POSTGRES_USER:-forge}"
 POSTGRES_DB="${POSTGRES_DB:-forge}"
-FORGE_SPEC_ROOT="${FORGE_SPEC_ROOT:-/srv/forge/specs}"
+SCF_SPEC_ROOT="${SCF_SPEC_ROOT:-/srv/forge/specs}"
 
 if [[ -z "${SRC}" || ! -d "${SRC}" ]]; then
 	echo "usage: $0 <backup_dir>" >&2
@@ -43,12 +43,12 @@ docker compose -f "${COMPOSE_FILE}" exec -T db \
 # file. Restoring only the database leaves a stack whose specs all 404, and whose
 # key allocator starts over at SPEC-1 and reissues keys that are already in use.
 if [[ -d "${SRC}/specs" ]]; then
-	echo "==> Restoring spec documents to ${FORGE_SPEC_ROOT}"
+	echo "==> Restoring spec documents to ${SCF_SPEC_ROOT}"
 	# A one-off api container, not `compose cp`: restore.md restores before the
 	# application tier is up, so there is no api container to copy into yet.
 	tar -C "${SRC}/specs" -cf - . |
 		docker compose -f "${COMPOSE_FILE}" run --rm --no-deps -T --entrypoint tar api \
-			-xf - --no-same-owner -C "${FORGE_SPEC_ROOT}"
+			-xf - --no-same-owner -C "${SCF_SPEC_ROOT}"
 else
 	echo "==> No spec documents in ${SRC} (nothing to restore)"
 fi

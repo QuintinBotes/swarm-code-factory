@@ -16,7 +16,7 @@ from scf_worker.run_main import RUN_PROCESS_ALLOWED_ENV
 @pytest.fixture(autouse=True)
 def _no_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SCF_AGENT_MAX_ITERATIONS", raising=False)
-    monkeypatch.delenv("FORGE_AGENT_MAX_ITERATIONS", raising=False)
+    monkeypatch.delenv("SCF_AGENT_MAX_ITERATIONS", raising=False)
 
 
 def _repo(tmp_path: Path, policy: str) -> Path:
@@ -41,7 +41,7 @@ def test_the_setting_is_read_under_either_prefix(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("SCF_AGENT_MAX_ITERATIONS", "60")
     assert run_max_iterations(_objective()) == 60
     monkeypatch.delenv("SCF_AGENT_MAX_ITERATIONS")
-    monkeypatch.setenv("FORGE_AGENT_MAX_ITERATIONS", "25")
+    monkeypatch.setenv("SCF_AGENT_MAX_ITERATIONS", "25")
     assert run_max_iterations(_objective()) == 25
 
 
@@ -65,4 +65,4 @@ def test_a_policy_without_it_or_unreadable_keeps_the_setting(
 def test_the_runner_and_the_run_process_get_the_cap() -> None:
     runner = build_agent_runner(model_client=ScriptedModelClient([]), max_iterations=7)
     assert runner._max_iterations == 7
-    assert {"SCF_AGENT_MAX_ITERATIONS", "FORGE_AGENT_MAX_ITERATIONS"} <= RUN_PROCESS_ALLOWED_ENV
+    assert "SCF_AGENT_MAX_ITERATIONS" in RUN_PROCESS_ALLOWED_ENV

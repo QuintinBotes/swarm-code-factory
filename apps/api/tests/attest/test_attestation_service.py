@@ -7,7 +7,7 @@ provenance off a workflow run, building + Ed25519-signing an in-toto Statement,
 inserting the attestation row, and chaining a ``changeset.attested`` audit event
 whose ``seq`` is recorded back on the row. Also drives it through a real
 ``pr``-gate resolution so the F36 hook wiring is exercised, not just the
-service. Skips (parked) without Postgres — runs under FORGE_TEST_DATABASE_URL.
+service. Skips (parked) without Postgres — runs under SCF_TEST_DATABASE_URL.
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def factory(pg_engine) -> Iterator[sessionmaker[Session]]:
 
 @pytest.fixture
 def signer() -> DsseSigner:
-    return DsseSigner(EnvSigningKeyProvider(environ={"FORGE_ATTEST_SIGNING_KEY": _SEED_B64}))
+    return DsseSigner(EnvSigningKeyProvider(environ={"SCF_ATTEST_SIGNING_KEY": _SEED_B64}))
 
 
 class _Seed:

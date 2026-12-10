@@ -150,11 +150,11 @@ def test_the_reviewer_model_comes_from_the_role_configuration(session: Session) 
 def test_the_builders_model_is_the_one_its_environment_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in ("FORGE_MODEL_PROVIDER", "FORGE_MODEL_NAME", "FORGE_LOCAL_CLI_ENABLED"):
+    for name in ("SCF_MODEL_PROVIDER", "SCF_MODEL_NAME", "SCF_LOCAL_CLI_ENABLED"):
         monkeypatch.delenv(name, raising=False)
     assert configured_model() is None
 
-    monkeypatch.setenv("FORGE_MODEL_PROVIDER", "openai")
+    monkeypatch.setenv("SCF_MODEL_PROVIDER", "openai")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("FORGE_MODEL_NAME", "gpt-6-astra")
+    monkeypatch.setenv("SCF_MODEL_NAME", "gpt-6-astra")
     assert configured_model() == "gpt-6-astra"

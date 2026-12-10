@@ -16,7 +16,7 @@ the caller's workspace on the row itself (the red-team surface's convention).
 ``verified`` is computed per record by the exact seam ``scf-verify --run``
 uses (:func:`scf_api.cli_verify.verify_stored_attestation`): re-derive
 ``payload_hash`` from the envelope's PAE and Ed25519-verify against the
-deployment's verification key (the public half of ``FORGE_ATTEST_SIGNING_KEY``,
+deployment's verification key (the public half of ``SCF_ATTEST_SIGNING_KEY``,
 resolved once per request). Signature verification is never re-implemented
 here, so the REST answer and the CLI's exit code can never disagree.
 

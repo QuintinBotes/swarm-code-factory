@@ -178,7 +178,7 @@ def test_quickstart_names_only_things_that_exist() -> None:
 def test_quickstart_pastes_no_admin_key() -> None:
     """Criterion 1: sign-in is the single-use link, never a minted admin key."""
     page = QUICKSTART.read_text(encoding="utf-8")
-    assert "FORGE_SEED_ADMIN_KEY" not in page
+    assert "SCF_SEED_ADMIN_KEY" not in page
     assert "sign-in-link" in page
 
 
@@ -191,7 +191,7 @@ def test_quickstart_has_no_manual_migration_step() -> None:
 
 def test_checker_reports_each_kind_of_missing_name() -> None:
     page = """
-Set `FORGE_NO_SUCH_VARIABLE` and read [the guide](no-such-page.md).
+Set `SCF_NO_SUCH_VARIABLE` and read [the guide](no-such-page.md).
 
 ```bash
 docker compose -f deploy/docker-compose.nope.yml up -d
@@ -211,7 +211,7 @@ NOT_A_REAL_VAR=1 docker compose -f deploy/docker-compose.yml ps
         "make target no-such-target does not exist",
         "path deploy/scripts/no_such_script.py does not exist",
         "link no-such-page.md does not exist",
-        "environment variable FORGE_NO_SUCH_VARIABLE does not exist",
+        "environment variable SCF_NO_SUCH_VARIABLE does not exist",
         "environment variable NOT_A_REAL_VAR does not exist",
     ]
     for item in expected:
@@ -222,11 +222,11 @@ def test_checker_accepts_names_that_exist() -> None:
     page = """
 ```bash
 docker compose -f deploy/docker-compose.yml --profile observability up -d api worker
-docker compose -f deploy/docker-compose.yml exec -T -e FORGE_SANDBOX_KIND=container api true
+docker compose -f deploy/docker-compose.yml exec -T -e SCF_SANDBOX_KIND=container api true
 docker compose -f deploy/docker-compose.yml cp caddy:/data/root.crt .
 make smoke
 deploy/scripts/preflight.sh
 ```
-See [the single-user profile](single-user.md) and `FORGE_PUBLIC_URL`.
+See [the single-user profile](single-user.md) and `SCF_PUBLIC_URL`.
 """
     assert problems_in(page) == []

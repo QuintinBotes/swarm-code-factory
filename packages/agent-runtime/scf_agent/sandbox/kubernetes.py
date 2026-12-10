@@ -1,6 +1,6 @@
 """Kubernetes pod sandbox provider (#233, spec 011 FR-001, FR-004, FR-006, FR-007, FR-010).
 
-With ``FORGE_SANDBOX_BACKEND=kubernetes`` the container-backed kinds (``container``,
+With ``SCF_SANDBOX_BACKEND=kubernetes`` the container-backed kinds (``container``,
 ``gvisor``, ``microvm``) run as one pod per sandbox session in a configured namespace,
 so a cluster install gets an isolation boundary without a container daemon. The kind
 still names the isolation class: ``gvisor`` and ``microvm`` select a configured
@@ -10,7 +10,7 @@ The pod carries the container provider's hardening, mapped to the pod spec: no s
 account token, non-root uid/gid, a read-only root filesystem with in-memory scratch,
 all capabilities dropped, no privilege escalation, CPU and memory limits, and labels
 that carry the run. The run's checkout reaches the pod by mounting its subpath of the
-shared worktree volume (``FORGE_SANDBOX_WORKTREE_VOLUME`` names the claim), as the
+shared worktree volume (``SCF_SANDBOX_WORKTREE_VOLUME`` names the claim), as the
 Docker backend mounts a volume subpath: no clone in the pod, so no credential in it.
 
 Commands run through the pod exec API with the same wrapper, output capping and
@@ -67,7 +67,7 @@ def _load_kubernetes() -> tuple[Any, Any, Callable[..., Any]]:
         from kubernetes.stream import stream
     except ModuleNotFoundError as exc:
         raise SandboxStartupError(
-            "FORGE_SANDBOX_BACKEND=kubernetes needs the kubernetes client: "
+            "SCF_SANDBOX_BACKEND=kubernetes needs the kubernetes client: "
             "install scf-agent[kubernetes]"
         ) from exc
     try:
@@ -99,7 +99,7 @@ def build_pod_body(spec: SandboxSpec, *, namespace: str, runtime_class: str | No
     if not spec.worktree_volume:
         raise SandboxStartupError(
             "the kubernetes backend mounts the run's checkout from the worktree claim: "
-            "set FORGE_SANDBOX_WORKTREE_VOLUME to its PersistentVolumeClaim name"
+            "set SCF_SANDBOX_WORKTREE_VOLUME to its PersistentVolumeClaim name"
         )
     # Same quantity for request and limit: the scheduler reserves what the sandbox may use.
     resources = {"cpu": str(spec.limits.cpus), "memory": f"{spec.limits.memory_mb}Mi"}
@@ -309,7 +309,7 @@ class KubernetesSandboxProvider:
             if status == 404:
                 raise SandboxStartupError(
                     f"sandbox namespace {self._namespace!r} does not exist "
-                    "(FORGE_SANDBOX_K8S_NAMESPACE)"
+                    "(SCF_SANDBOX_K8S_NAMESPACE)"
                 ) from exc
             raise SandboxStartupError(
                 f"cannot read sandbox namespace {self._namespace!r}: HTTP {status}"

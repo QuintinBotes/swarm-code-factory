@@ -58,12 +58,12 @@ def _seed(session: Session) -> uuid.UUID:
 
 
 # --------------------------------------------------------------------------- #
-# build_agent_runner — FORGE_RECORD_RUNS gating                               #
+# build_agent_runner — SCF_RECORD_RUNS gating                               #
 # --------------------------------------------------------------------------- #
 
 
 def test_recording_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_RECORD_RUNS", raising=False)
+    monkeypatch.delenv("SCF_RECORD_RUNS", raising=False)
     injected = ScriptedModelClient(responses=[finish_response("done", confidence=0.9)])
     runner = build_agent_runner(model_client=injected)
     assert runner.cassette is None
@@ -74,7 +74,7 @@ def test_recording_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_recording_enabled_wraps_boundaries_and_captures_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("FORGE_RECORD_RUNS", "1")
+    monkeypatch.setenv("SCF_RECORD_RUNS", "1")
     injected = ScriptedModelClient(responses=[finish_response("done", confidence=0.9)])
     runner = build_agent_runner(model_client=injected)
 
@@ -90,7 +90,7 @@ def test_recording_enabled_wraps_boundaries_and_captures_calls(
 
 
 def test_recording_env_snapshot_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_RECORD_RUNS", "1")
+    monkeypatch.setenv("SCF_RECORD_RUNS", "1")
     monkeypatch.setenv("SOME_API_KEY", "sk-supersecrettoken1234567890")
     runner = build_agent_runner(model_client=ScriptedModelClient(responses=[]))
     assert runner.cassette is not None
@@ -236,7 +236,7 @@ def test_run_recording_is_append_only_by_convention(sqlite_session: Session) -> 
 def test_run_agent_task_skips_persist_without_workspace_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("FORGE_RECORD_RUNS", "1")
+    monkeypatch.setenv("SCF_RECORD_RUNS", "1")
     # No context.workspace_id supplied -> the recorder sink is a documented
     # no-op (never raises, never fabricates a workspace).
     result = run_agent_task({"objective": "do the thing"})
@@ -247,7 +247,7 @@ def test_run_agent_task_skips_persist_without_workspace_context(
 def test_run_agent_task_still_works_when_recording_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("FORGE_RECORD_RUNS", raising=False)
+    monkeypatch.delenv("SCF_RECORD_RUNS", raising=False)
     result = run_agent_task({"objective": "do the thing 2"})
     assert isinstance(result, dict)
     assert "status" in result

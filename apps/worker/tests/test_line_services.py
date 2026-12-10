@@ -125,9 +125,9 @@ def factory() -> Iterator[sessionmaker[Session]]:
 @pytest.fixture
 def make_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Path]:
     """A remote of ``REPO`` with ``files`` on main, and the workspace's bare mirror of it."""
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    monkeypatch.delenv("FORGE_ALLOW_FAKE_ACTIVITIES", raising=False)
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.delenv("SCF_ALLOW_FAKE_ACTIVITIES", raising=False)
 
     def make(policy: str = POLICY, files: dict[str, str] | None = None) -> Path:
         work = tmp_path / "work"

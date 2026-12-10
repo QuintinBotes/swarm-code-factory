@@ -392,8 +392,8 @@ def test_outside_development_a_workspace_without_an_app_reads_nothing(
     agent_session: Session, vault_service: AuthService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # staging: outside development, without production's durable-store requirement
-    monkeypatch.setenv("FORGE_ENVIRONMENT", "staging")
-    monkeypatch.setenv("FORGE_GITHUB_APP_ID", "1")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "staging")
+    monkeypatch.setenv("SCF_GITHUB_APP_ID", "1")
     from scf_api.settings import get_settings
 
     get_settings.cache_clear()

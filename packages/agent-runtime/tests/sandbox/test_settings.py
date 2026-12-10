@@ -1,4 +1,4 @@
-"""Settings env-binding (FORGE_SANDBOX_*)."""
+"""Settings env-binding (SCF_SANDBOX_*)."""
 
 from __future__ import annotations
 
@@ -34,15 +34,15 @@ def test_defaults() -> None:
 
 def test_from_env_overrides() -> None:
     env = {
-        "FORGE_SANDBOX_KIND": "container",
-        "FORGE_SANDBOX_DOCKER_HOST": "tcp://docker-proxy:2375",
-        "FORGE_SANDBOX_MEMORY_MB": "8192",
-        "FORGE_SANDBOX_CPUS": "4.0",
-        "FORGE_SANDBOX_NETWORK": "egress",
-        "FORGE_SANDBOX_ALLOWED_IMAGES": "a:1,b:2",
-        "FORGE_SANDBOX_EGRESS_ALLOWLIST": "pypi.org,files.pythonhosted.org",
-        "FORGE_SANDBOX_OUTPUT_CAP_BYTES": "1024",
-        "FORGE_SANDBOX_MAX_TTL_SECONDS": "60",
+        "SCF_SANDBOX_KIND": "container",
+        "SCF_SANDBOX_DOCKER_HOST": "tcp://docker-proxy:2375",
+        "SCF_SANDBOX_MEMORY_MB": "8192",
+        "SCF_SANDBOX_CPUS": "4.0",
+        "SCF_SANDBOX_NETWORK": "egress",
+        "SCF_SANDBOX_ALLOWED_IMAGES": "a:1,b:2",
+        "SCF_SANDBOX_EGRESS_ALLOWLIST": "pypi.org,files.pythonhosted.org",
+        "SCF_SANDBOX_OUTPUT_CAP_BYTES": "1024",
+        "SCF_SANDBOX_MAX_TTL_SECONDS": "60",
     }
     s = SandboxSettings.from_env(env)
     assert s.kind is SandboxKind.CONTAINER
@@ -58,19 +58,19 @@ def test_from_env_overrides() -> None:
 @pytest.mark.parametrize("environment", ["production", "staging", "Production"])
 def test_worktree_outside_development_is_refused(monkeypatch, environment: str) -> None:
     """#184: settings and the provider both refuse the host-process tier."""
-    env = {"FORGE_SANDBOX_KIND": "worktree", "FORGE_ENVIRONMENT": environment}
+    env = {"SCF_SANDBOX_KIND": "worktree", "SCF_ENVIRONMENT": environment}
     with pytest.raises(
-        SandboxTierNotAllowed, match="FORGE_SANDBOX_KIND=worktree is development-only"
+        SandboxTierNotAllowed, match="SCF_SANDBOX_KIND=worktree is development-only"
     ):
         SandboxSettings.from_env(env)
-    monkeypatch.setenv("FORGE_ENVIRONMENT", environment)
-    with pytest.raises(SandboxTierNotAllowed, match="FORGE_SANDBOX_KIND"):
+    monkeypatch.setenv("SCF_ENVIRONMENT", environment)
+    with pytest.raises(SandboxTierNotAllowed, match="SCF_SANDBOX_KIND"):
         build_sandbox_provider(SandboxSettings(kind=SandboxKind.WORKTREE))
     assert issubclass(SandboxTierNotAllowed, SandboxError)
 
 
 def test_the_deprecated_environment_alias_is_honoured() -> None:
-    env = {"FORGE_SANDBOX_KIND": "worktree", "FORGE_ENV": "production"}
+    env = {"SCF_SANDBOX_KIND": "worktree", "SCF_ENV": "production"}
     with pytest.raises(SandboxTierNotAllowed):
         SandboxSettings.from_env(env)
 
@@ -79,13 +79,13 @@ def test_the_deprecated_environment_alias_is_honoured() -> None:
 def test_worktree_set_explicitly_in_development_is_allowed(
     monkeypatch, environment: str | None
 ) -> None:
-    env = {"FORGE_SANDBOX_KIND": "worktree"}
+    env = {"SCF_SANDBOX_KIND": "worktree"}
     if environment is None:
-        monkeypatch.delenv("FORGE_ENVIRONMENT", raising=False)
+        monkeypatch.delenv("SCF_ENVIRONMENT", raising=False)
     else:
-        env["FORGE_ENVIRONMENT"] = environment
-        monkeypatch.setenv("FORGE_ENVIRONMENT", environment)
-    monkeypatch.delenv("FORGE_ENV", raising=False)
+        env["SCF_ENVIRONMENT"] = environment
+        monkeypatch.setenv("SCF_ENVIRONMENT", environment)
+    monkeypatch.delenv("SCF_ENV", raising=False)
     settings = SandboxSettings.from_env(env)
     assert settings.kind is SandboxKind.WORKTREE
     assert isinstance(build_sandbox_provider(settings), LocalSandboxProvider)
@@ -93,13 +93,13 @@ def test_worktree_set_explicitly_in_development_is_allowed(
 
 def test_container_tiers_are_allowed_in_production() -> None:
     for kind in ("container", "gvisor", "microvm"):
-        env = {"FORGE_SANDBOX_KIND": kind, "FORGE_ENVIRONMENT": "production"}
+        env = {"SCF_SANDBOX_KIND": kind, "SCF_ENVIRONMENT": "production"}
         assert SandboxSettings.from_env(env).kind.value == kind
 
 
 def test_an_unknown_tier_fails_at_settings_construction() -> None:
     with pytest.raises(ValueError, match="bogus"):
-        SandboxSettings.from_env({"FORGE_SANDBOX_KIND": "bogus"})
+        SandboxSettings.from_env({"SCF_SANDBOX_KIND": "bogus"})
 
 
 def test_the_development_names_match_the_api() -> None:
@@ -109,7 +109,7 @@ def test_the_development_names_match_the_api() -> None:
 
 def test_the_default_tier_with_an_unreachable_daemon_is_loud() -> None:
     """#184 criterion 3: the new default never yields the host-process provider."""
-    settings = SandboxSettings.from_env({"FORGE_SANDBOX_DOCKER_HOST": "tcp://127.0.0.1:1"})
+    settings = SandboxSettings.from_env({"SCF_SANDBOX_DOCKER_HOST": "tcp://127.0.0.1:1"})
     provider = build_sandbox_provider(settings)
     assert isinstance(provider, ContainerSandboxProvider)
     spec = resolve_sandbox_settings(

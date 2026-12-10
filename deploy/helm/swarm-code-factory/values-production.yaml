@@ -18,12 +18,12 @@ image:
   pullPolicy: IfNotPresent
 
 # Operator-managed Secret carrying every boot-critical + integration key
-# (FORGE_SECRET_KEY, AUTH_SECRET, FORGE_VAULT_KEYS, API_KEY_PEPPER,
+# (SCF_SECRET_KEY, AUTH_SECRET, SCF_VAULT_KEYS, API_KEY_PEPPER,
 # INTERNAL_SERVICE_TOKEN, POSTGRES_PASSWORD, REDIS_PASSWORD, object-store creds,
-# GITHUB_*/SLACK_*, TEMPORAL_CODEC_KEY, plus the OPTIONAL BYOK FORGE_MODEL_API_KEY —
+# GITHUB_*/SLACK_*, TEMPORAL_CODEC_KEY, plus the OPTIONAL BYOK SCF_MODEL_API_KEY —
 # blank runs the offline scripted model). The chart renders NO Secret of its own.
-# It builds the datastore URLs itself (#405); a FORGE_DATABASE_URL or
-# FORGE_REDIS_URL left in this Secret from an earlier install still wins.
+# It builds the datastore URLs itself (#405); a SCF_DATABASE_URL or
+# SCF_REDIS_URL left in this Secret from an earlier install still wins.
 # Without TEMPORAL_CODEC_KEY in it, the api and both worker pods refuse to start;
 # a blank value is not caught (the chart cannot read this Secret).
 secrets:
