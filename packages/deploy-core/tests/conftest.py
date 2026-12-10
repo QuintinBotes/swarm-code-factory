@@ -26,6 +26,7 @@ from scf_db.models.deployment import (
     EnvironmentPipeline,
 )
 from scf_deploy.freeze import FakeClock
+from scf_deploy.repository import DeploymentRepository
 from scf_deploy.schemas import (
     DeployProviderConfig,
     EnvironmentSpec,
@@ -206,6 +207,16 @@ def make_deployment(
     )
     session.add(dep)
     session.flush()
+    return dep
+
+
+def make_approved(session: Session, env: Environment, commit: str) -> Deployment:
+    """A deployment that waited and was approved, of a commit the stage before it runs."""
+    repo = DeploymentRepository(session, workspace_id=WS_ID)
+    if (before := repo.predecessor(env)) is not None:
+        make_deployment(session, before, commit, state=DeploymentState.SUCCEEDED)
+    dep = make_deployment(session, env, commit, state=DeploymentState.APPROVED)
+    repo.add_approval(dep.id, approver_user_id=APPROVER_ID, decision="approve")
     return dep
 
 

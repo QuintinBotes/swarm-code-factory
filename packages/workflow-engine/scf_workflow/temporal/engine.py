@@ -57,6 +57,7 @@ from scf_workflow.temporal.config import DEFAULT_TASK_QUEUE
 from scf_workflow.temporal.ids import workflow_id
 from scf_workflow.temporal.payloads import (
     EVENT_CANCEL,
+    ChangeIntegrated,
     EscalationPolicyDTO,
     RetryPolicyDTO,
     StationParams,
@@ -322,6 +323,28 @@ class TemporalWorkflowEngine:
             StationWorkflow.station_gate_changed, str(approval_request_id)
         )
 
+    async def achange_integrated(self, run_id: uuid.UUID, change: ChangeIntegrated) -> bool:
+        """Tell a run its pull request was integrated (#614); False when it cannot hear.
+
+        A line run has no ``pr`` gate of its own, and a finished run's workflow is gone.
+        """
+        from temporalio.service import RPCError, RPCStatusCode
+
+        run = self._store.get(run_id)  # a run outside this workspace is not found
+        if run.context.get("dsl_version") == "2":
+            return False
+        wf_id = run.context.get("temporal_workflow_id") or workflow_id(run_id)
+        client = await self._get_client()
+        try:
+            await client.get_workflow_handle(wf_id).signal(
+                FeatureWorkflow.change_integrated, change
+            )
+        except RPCError as exc:
+            if exc.status is RPCStatusCode.NOT_FOUND:
+                return False
+            raise
+        return True
+
     async def aget_run(self, run_id: uuid.UUID) -> WorkflowRun:
         return self._store.get(run_id)
 
@@ -355,6 +378,9 @@ class TemporalWorkflowEngine:
         self, run_id: uuid.UUID, event: str, *, actor: str = "system", **payload: Any
     ) -> WorkflowState | str:
         return self._runner(self.atransition(run_id, event, actor=actor, **payload))
+
+    def change_integrated(self, run_id: uuid.UUID, change: ChangeIntegrated) -> bool:
+        return self._runner(self.achange_integrated(run_id, change))
 
     def load_definition(self, source: str | Path) -> WorkflowDefinition:
         if not isinstance(source, str | Path):

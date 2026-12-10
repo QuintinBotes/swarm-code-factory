@@ -46,6 +46,8 @@ export const approvalKeys = {
     ["approvals", "red-team", workflowRunId] as const,
   attestation: (approvalId: string) =>
     ["approvals", "attestation", approvalId] as const,
+  heldOut: (approvalId: string) =>
+    ["approvals", "held-out", approvalId] as const,
 } as const;
 
 export type ApprovalFilters = Record<

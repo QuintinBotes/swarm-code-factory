@@ -110,6 +110,16 @@ describe("InboxScreen", () => {
     expect(screen.queryByTestId("decision-bar")).not.toBeInTheDocument();
   });
 
+  it("opens the change of a run, and of a run's gate", async () => {
+    await renderScreen(
+      makeClient(ITEMS, () => Promise.resolve({ run_trace_ref: { workflow_run_id: "w9" } })),
+    );
+    const change = () => screen.getByRole("link", { name: "Show the change" });
+    expect(change()).toHaveAttribute("href", expect.stringMatching(/\?change=w9$/));
+    fireEvent.click(rows()[2]);
+    expect(change()).toHaveAttribute("href", expect.stringMatching(/\?change=r1$/));
+  });
+
   it("moves with j and k, and opens with Enter", async () => {
     await renderScreen();
     press("k");
@@ -206,6 +216,21 @@ describe("InboxScreen", () => {
       "“Merge auth”: You don't have permission to decide this gate.",
     );
     expect(rows()).toHaveLength(3);
+  });
+
+  it("says when held-out scenarios need a decision first (#822)", async () => {
+    const client = makeClient();
+    client.decideApproval.mockRejectedValueOnce(
+      new ApiError(409, "conflict", {
+        detail: { error: "held_out_scenarios_undecided", scenario_ids: ["s1"] },
+      }),
+    );
+    await renderScreen(client);
+    press("a");
+    await settle(UNDO_MS);
+    expect(screen.getByTestId("toast")).toHaveTextContent(
+      "“Merge auth”: Its held-out scenarios need a decision first, on the Approvals page.",
+    );
   });
 
   it("decides nothing on a held-down key, before the details load, or off an approval", async () => {

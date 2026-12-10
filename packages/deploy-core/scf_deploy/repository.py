@@ -24,7 +24,7 @@ from scf_db.models.deployment import (
     EnvironmentPipeline,
 )
 from scf_deploy.errors import DeploymentNotFoundError
-from scf_deploy.states import DeploymentState, GateCheckName, GateCheckStatus
+from scf_deploy.states import DeploymentKind, DeploymentState, GateCheckName, GateCheckStatus
 
 
 def _utcnow() -> datetime:
@@ -54,7 +54,12 @@ class DeploymentRepository:
         return row
 
     def lock(self, deployment_id: uuid.UUID) -> Deployment:
-        stmt = select(Deployment).where(Deployment.id == deployment_id)
+        # Read again: another process may have moved it on while this one waited for the lock.
+        stmt = (
+            select(Deployment)
+            .where(Deployment.id == deployment_id)
+            .execution_options(populate_existing=True)
+        )
         if self._supports_for_update:
             stmt = stmt.with_for_update()
         row = self.session.execute(stmt).scalar_one_or_none()
@@ -130,6 +135,19 @@ class DeploymentRepository:
         if exclude_id is not None:
             stmt = stmt.where(Deployment.id != exclude_id)
         return self.session.execute(stmt.limit(1)).scalars().first()
+
+    def rollback_for(self, deployment_id: uuid.UUID) -> Deployment | None:
+        """The newest rollback made of a deployment."""
+        stmt = (
+            select(Deployment)
+            .where(
+                Deployment.rollback_of == deployment_id,
+                Deployment.kind == DeploymentKind.ROLLBACK,
+            )
+            .order_by(Deployment.requested_at.desc())
+            .limit(1)
+        )
+        return self.session.execute(stmt).scalars().first()
 
     def predecessor_succeeded_for(
         self, environment: Environment, commit_sha: str

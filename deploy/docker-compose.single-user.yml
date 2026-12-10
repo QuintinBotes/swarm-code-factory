@@ -27,6 +27,8 @@
 name: scf-single-user
 
 x-python-env: &python-env
+  # Private hosts SCF may call, as a JSON list (docs/self-hosting/security.md, #813).
+  SCF_OUTBOUND_ALLOWLIST: ${SCF_OUTBOUND_ALLOWLIST:-[]}
   SCF_ENVIRONMENT: production
   SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set SCF_SECRET_KEY in deploy/.env.single-user (see docs/self-hosting/single-user.md)}}
   SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.single-user}@db:5432/${POSTGRES_DB:-scf}

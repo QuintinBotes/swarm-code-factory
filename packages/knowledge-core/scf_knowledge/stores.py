@@ -796,10 +796,26 @@ class PgVectorStore:
     ) -> int:
         """Delete ``source_id``, its chunks and its sync history; how many chunks (#673).
 
+        Stopped part-way, the source stays and the next call carries on.
+        ``progress`` gets the chunks deleted so far.
+        """
+        removed = self.delete_chunks(source_id, progress=progress)
+        with self._session_factory() as session:
+            # The database cascades to the source's sync runs and resource ledger.
+            session.execute(
+                delete(KnowledgeSource).where(KnowledgeSource.id == uuid.UUID(str(source_id)))
+            )
+            session.commit()
+        return removed
+
+    def delete_chunks(
+        self, source_id: str, *, progress: Callable[[int], None] | None = None
+    ) -> int:
+        """Delete every chunk of ``source_id`` and keep the source; how many.
+
         A page of chunks at a time, each page its own transaction that backs its
         BM25 statistics out, so a large source never holds the workspace's
-        statistics locked for long. Stopped part-way, the source stays and the
-        next call carries on. ``progress`` gets the chunks deleted so far.
+        statistics locked for long.
         """
         source_uuid = uuid.UUID(str(source_id))
         removed = 0
@@ -815,10 +831,6 @@ class PgVectorStore:
             removed += self._delete_in(source_uuid, RetrievalChunk.id, page)
             if progress is not None:
                 progress(removed)
-        with self._session_factory() as session:
-            # The database cascades to the source's sync runs and resource ledger.
-            session.execute(delete(KnowledgeSource).where(KnowledgeSource.id == source_uuid))
-            session.commit()
         return removed
 
     def _delete_in(self, source_uuid: uuid.UUID, column: Any, values: Iterable[Any]) -> int:
