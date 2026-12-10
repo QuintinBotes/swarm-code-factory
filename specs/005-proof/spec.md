@@ -108,7 +108,7 @@ The owner labels an open roadmap issue `scf:run`. SCF starts a run from the issu
 - A run produces no pull request. It counts as a settled attempt with outcome "no change", and its cost counts toward cost per merged change.
 - A pull request is closed and later reopened and landed. The final outcome wins and the attempt is counted once.
 - A change is reverted and the revert is itself reverted. The original change stays counted as reverted.
-- A person approves a required gate. This is governance, not an intervention, and does not lower autonomous merge rate. A rejection or a request for changes is an intervention.
+- A person approves a required gate. This is governance, not an intervention, and does not lower autonomous merge rate. A rejection or a request for changes is an intervention. Human touch rate (`docs/metrics/factory-metrics.md`) counts the approval.
 - Sub-agent runs of a supervised run. They contribute cost to their parent attempt and are never counted as attempts.
 - A cost event has no price. The metric is reported with the count of unpriced events, not silently lowered.
 - A benchmark case's setup command fails. The case is reported as an infrastructure error, separately from "not resolved".
