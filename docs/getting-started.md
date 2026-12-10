@@ -248,7 +248,7 @@ curl -fsS -D headers.txt -o run.bundle \
 grep -i '^x-scf-' headers.txt        # X-SCF-Branch and X-SCF-Commit name what you got
 
 # In your clone of the repository, with the run's base commit fetched:
-git fetch run.bundle "forge/run-<id>:forge/run-<id>"
+git fetch run.bundle "scf/run-<id>:scf/run-<id>"
 ```
 
 The bundle holds the run's commits only, so `git fetch` needs the commit the run
