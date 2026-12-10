@@ -141,7 +141,7 @@ def test_db_price_book_prefers_workspace_override_and_dates(factory, seeded) -> 
 
 def test_meter_end_to_end_ledger_counters_and_generated_column(factory, seeded) -> None:
     """AC5 + AC8 core: one row, counters match ledger, total_tokens generated."""
-    metrics = RecordingMetrics(service="forge-worker")
+    metrics = RecordingMetrics(service="scf-worker")
     meter = UsageMeter(
         ledger=SqlCostLedger(factory), price_book=DbPriceBook(factory), metrics=metrics
     )
@@ -162,8 +162,8 @@ def test_meter_end_to_end_ledger_counters_and_generated_column(factory, seeded) 
         assert row.price_id == seeded["override"]
 
     # Ledger total == Prometheus counter total (no double count on replay).
-    assert metrics.counter_value("forge_model_cost_usd_total") == pytest.approx(0.0045)
-    assert metrics.counter_value("forge_model_tokens_total", token_kind="prompt") == 2000
+    assert metrics.counter_value("scf_model_cost_usd_total") == pytest.approx(0.0045)
+    assert metrics.counter_value("scf_model_tokens_total", token_kind="prompt") == 2000
 
 
 def test_sql_reader_summary_and_timeseries_agree(factory, seeded) -> None:

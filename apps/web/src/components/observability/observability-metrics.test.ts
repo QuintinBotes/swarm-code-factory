@@ -21,32 +21,32 @@ import {
 
 // A slice of the exact `render_prometheus` exposition shape (count/sum for
 // histograms, bare series for counters/gauges).
-const EXPOSITION = `# TYPE forge_retrieval_requests_total counter
-forge_retrieval_requests_total{hit="false"} 8
-forge_retrieval_requests_total{hit="true"} 42
-# TYPE forge_mcp_freshness_lag_seconds gauge
-forge_mcp_freshness_lag_seconds{connection="github"} 120
-forge_mcp_freshness_lag_seconds{connection="notion"} 3600
-# TYPE forge_reranker_delta histogram
-forge_reranker_delta_count 10
-forge_reranker_delta_sum 2.5
-# TYPE forge_retrieval_latency_seconds histogram
-forge_retrieval_latency_seconds_count{stage="semantic"} 50
-forge_retrieval_latency_seconds_sum{stage="semantic"} 1.5
-forge_retrieval_latency_seconds_count{stage="total"} 50
-forge_retrieval_latency_seconds_sum{stage="total"} 6
+const EXPOSITION = `# TYPE scf_retrieval_requests_total counter
+scf_retrieval_requests_total{hit="false"} 8
+scf_retrieval_requests_total{hit="true"} 42
+# TYPE scf_mcp_freshness_lag_seconds gauge
+scf_mcp_freshness_lag_seconds{connection="github"} 120
+scf_mcp_freshness_lag_seconds{connection="notion"} 3600
+# TYPE scf_reranker_delta histogram
+scf_reranker_delta_count 10
+scf_reranker_delta_sum 2.5
+# TYPE scf_retrieval_latency_seconds histogram
+scf_retrieval_latency_seconds_count{stage="semantic"} 50
+scf_retrieval_latency_seconds_sum{stage="semantic"} 1.5
+scf_retrieval_latency_seconds_count{stage="total"} 50
+scf_retrieval_latency_seconds_sum{stage="total"} 6
 `;
 
 describe("parsePrometheus", () => {
   it("parses names, labels and values, skipping # comment lines", () => {
     const samples = parsePrometheus(EXPOSITION);
     const hitTrue = samples.find(
-      (s) => s.name === "forge_retrieval_requests_total" && s.labels.hit === "true",
+      (s) => s.name === "scf_retrieval_requests_total" && s.labels.hit === "true",
     );
     expect(hitTrue?.value).toBe(42);
     const semanticSum = samples.find(
       (s) =>
-        s.name === "forge_retrieval_latency_seconds_sum" &&
+        s.name === "scf_retrieval_latency_seconds_sum" &&
         s.labels.stage === "semantic",
     );
     expect(semanticSum?.value).toBe(1.5);

@@ -123,8 +123,8 @@ def test_config_assets_exist() -> None:
     for rel in (
         "otel-collector/config.yaml",
         "prometheus/prometheus.yml",
-        "prometheus/rules/forge.rules.yml",
-        "prometheus/rules/forge.alerts.yml",
+        "prometheus/rules/scf.rules.yml",
+        "prometheus/rules/scf.alerts.yml",
         "loki/loki-config.yaml",
         "tempo/tempo.yaml",
         "alertmanager/alertmanager.yml",

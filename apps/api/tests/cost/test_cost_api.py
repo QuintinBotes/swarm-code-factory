@@ -198,11 +198,11 @@ def test_observability_metrics_exposition(client_factory) -> None:
         empty = client.get("/observability/metrics")
         assert empty.status_code == 200 and empty.text == ""
 
-        real = RecordingMetrics(service="forge-api")
+        real = RecordingMetrics(service="scf-api")
         real.record_task_completion(status="completed", duration_seconds=None)
         set_metrics(real)
         res = client.get("/observability/metrics")
         assert res.status_code == 200
-        assert 'forge_task_completions_total{status="completed"} 1.0' in res.text
+        assert 'scf_task_completions_total{status="completed"} 1.0' in res.text
     finally:
         reset_metrics()

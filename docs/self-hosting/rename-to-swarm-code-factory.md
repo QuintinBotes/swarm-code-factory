@@ -88,8 +88,8 @@ kept, and a later change will need a migration or a staged rollout.
   a serialisation alias): `forge_task_id`, `forge_version`, `min_forge_version`,
   `forge_version_at_sync`, the `forge_version_incompatible` error code, the `forge_wins`
   conflict policy, the `forge_run_marker` webhook payload key.
-- Terraform variables (`forge_repo_url`, `forge_repo_ref`), database trigger and function
-  names, and the Prometheus alert names (`ForgeApiScrapeDown`, ...).
+- Terraform variables (`forge_repo_url`, `forge_repo_ref`), and database trigger and function
+  names.
 
 **Signed and hashed material**
 
@@ -114,9 +114,8 @@ kept, and a later change will need a migration or a staged rollout.
 
 **Names stored in other systems**
 
-- Metric names (`forge_*`), recording rules (`forge:*`), alert names, Prometheus job names and
-  the OpenTelemetry `service.name` values (`forge-api`, `forge-worker`, `forge-mcp-gateway`).
-  Existing dashboards and alert rules keep working.
+- Metric, recording rule, alert and OpenTelemetry service names changed later, with the old
+  metric names still recorded: see [Observability names](#observability-names).
 - Semgrep rule ids (`forge-no-*`).
 - Agent role identifiers, skill and line definitions, and everything under `examples/`.
 
@@ -233,8 +232,8 @@ into it, then uninstall the old release. `helm uninstall` keeps the `forge-specs
    old distribution names; re-run `scripts/security/run.sh` to refresh them.
 7. **Brand assets.** The anvil mark, wordmark and favicon were removed; the UI shows a
    plain-text SCF mark. Commission new artwork, then add a favicon and update `docs/brand/`.
-8. **External dashboards and alerting.** Nothing to change now. When metric names are renamed
-   in a later pass, dashboards, alert rules and recording rules change with them.
+8. **External dashboards and alerting.** Move them to the `scf_*` names before 0.2.0: see
+   [Observability names](#observability-names).
 9. **The tervin integration.** Tervin is a separate repository and was not touched. The names
    the bridge spec (`specs/006-tervin-bridge`) gives it are all unchanged: the `forge acp`
    command spelling, the `TERVIN_FORGE_TOKEN` environment variable, MCP tool names,
@@ -270,6 +269,40 @@ changed from `forge` to `scf`. None of them holds data; the names that do are un
 
 If you wrote your own network policy, alert or query against `forge.*` labels or a
 `job="forge-*"` label, move it to the new names.
+
+## Observability names
+
+The metrics, the shipped Prometheus rules and Grafana dashboards, and the telemetry service
+names changed from `forge` to `scf`.
+
+| What | Before | Now | Overlap until 0.2.0 |
+|---|---|---|---|
+| Metric names | `forge_model_tokens_total`, `forge_mcp_calls_total`, ... | `scf_*` | `legacy-names.rules.yml` records every `forge_*` series from its `scf_*` one |
+| Recording rules and their groups | `forge:model_cost_usd:rate5m`, ..., groups `forge_cost`, ... | `scf:*`, `scf_*` | the same file records every `forge:*` rule |
+| Rule files | `forge.rules.yml`, `forge.alerts.yml` | `scf.rules.yml`, `scf.alerts.yml`, `legacy-names.rules.yml` | none needed: `prometheus.yml` loads all three |
+| Alert names | `ForgeOtlpExporterDown`, `ForgeApiScrapeDown`, `ForgeCostEmitFailures`, ... | `ScfOtlpExporterDown`, ... | none: an alert has one name |
+| OpenTelemetry `service.name`, and the `service` label of the scrape jobs | `forge-api`, `forge-worker`, `forge-mcp-gateway` | `scf-*` | none: set `OTEL_SERVICE_NAME` to keep the old one |
+| Grafana datasource uids | `forge-prometheus`, `forge-loki`, `forge-tempo` | `scf-*` | none: Grafana has no uid alias |
+| Grafana dashboard tag | `forge` | `scf` | none needed |
+| Prometheus external labels | `cluster: forge`, `monitor: forge-observability` | `scf`, `scf-observability` | none |
+
+What to do:
+
+- **Your own dashboards, alerts and queries** that read `forge_*` or `forge:*` keep working
+  while Prometheus loads `deploy/observability/prometheus/rules/legacy-names.rules.yml` (the
+  Compose observability profile does). If you run your own Prometheus, add that file to its
+  `rule_files`. Move your queries to `scf_*` before 0.2.0. A recorded `forge_*` series starts
+  at the upgrade; history before it is under the old name.
+- **Alert routing, silences and inhibitions** keyed on `alertname="Forge..."` need the new
+  names. The shipped Alertmanager config already uses them.
+- **Grafana dashboards of your own** that name the `forge-prometheus`, `forge-loki` or
+  `forge-tempo` datasource uid need the new uids: Grafana renames the provisioned datasource in
+  place, and has no uid alias. The shipped dashboards keep their uids (`forge-cost`, ...), so
+  links and bookmarks keep working: Grafana cannot change the uid of a dashboard it already
+  provisioned from a file.
+- **Traces and logs** are labelled with the new service names from the upgrade on. To keep
+  one name across it, set `OTEL_SERVICE_NAME` (for example `forge-api` on the api) until your
+  queries move. Logs and traces from before keep the old name for their retention.
 
 ## Data names
 
@@ -386,6 +419,7 @@ its database.
 | Celery task names `forge.*` and the `forge` queue, still consumed | 0.1.0 | 0.2.0 | Nothing; check the queue is empty before 0.2.0 |
 | The `forge` Temporal namespace and `forge-feature` queue, drained with the `forge.*` workflow and activity types | 0.1.0 | 0.2.0 | Let open workflows finish, then set `TEMPORAL_LEGACY_NAMESPACE=` |
 | `forge.<service>` service names in a saved line definition | 0.1.0 | 0.2.0 | Save the line again (the editor writes `scf.<service>`) |
+| `legacy-names.rules.yml`: every metric and recording rule recorded under its `forge_*` / `forge:*` name | 0.1.0 | 0.2.0 | Move your dashboards, alerts and queries to `scf_*` / `scf:*` |
 | The `/srv/forge` link to `/srv/scf` in the images, and the `/var/lib/forge/mirrors` default while only it exists | 0.1.0 | 0.2.0 | Set paths under `/srv/scf`; move the mirrors directory |
 | The `/etc/forge` link to `/etc/scf` in the api and worker images | 0.1.0 | 0.2.0 | Set `config.githubAppPrivateKeyPath` and other paths under `/etc/scf` |
 | The Helm `forge:` values block, read when set | 0.1.0 | 0.2.0 | Rename it to `scf:` |

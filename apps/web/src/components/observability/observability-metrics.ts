@@ -196,25 +196,25 @@ export interface RetrievalQuality {
  * `null`/empty rather than a fabricated value.
  */
 export function deriveRetrievalQuality(samples: PromSample[]): RetrievalQuality {
-  const hitCount = sumWhere(samples, "forge_retrieval_requests_total", {
+  const hitCount = sumWhere(samples, "scf_retrieval_requests_total", {
     hit: "true",
   });
-  const missCount = sumWhere(samples, "forge_retrieval_requests_total", {
+  const missCount = sumWhere(samples, "scf_retrieval_requests_total", {
     hit: "false",
   });
   const requests = hitCount + missCount;
 
-  const rerankerSamples = sumWhere(samples, "forge_reranker_delta_count");
-  const rerankerSum = sumWhere(samples, "forge_reranker_delta_sum");
+  const rerankerSamples = sumWhere(samples, "scf_reranker_delta_count");
+  const rerankerSum = sumWhere(samples, "scf_reranker_delta_sum");
 
   const stages: StageLatency[] = [];
   const seen = new Set<string>();
   const pushStage = (stage: string) => {
     if (seen.has(stage)) return;
-    const count = sumWhere(samples, "forge_retrieval_latency_seconds_count", {
+    const count = sumWhere(samples, "scf_retrieval_latency_seconds_count", {
       stage,
     });
-    const sum = sumWhere(samples, "forge_retrieval_latency_seconds_sum", {
+    const sum = sumWhere(samples, "scf_retrieval_latency_seconds_sum", {
       stage,
     });
     if (count > 0) {
@@ -227,7 +227,7 @@ export function deriveRetrievalQuality(samples: PromSample[]): RetrievalQuality 
   pushStage("other");
 
   const freshness: FreshnessEntry[] = samples
-    .filter((s) => s.name === "forge_mcp_freshness_lag_seconds")
+    .filter((s) => s.name === "scf_mcp_freshness_lag_seconds")
     .map((s) => ({ connection: s.labels.connection ?? "unknown", seconds: s.value }))
     .sort((a, b) => b.seconds - a.seconds);
 

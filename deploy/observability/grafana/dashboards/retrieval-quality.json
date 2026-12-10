@@ -2,7 +2,7 @@
   "uid": "forge-retrieval-quality",
   "title": "SCF \u2014 Retrieval Quality",
   "tags": [
-    "forge",
+    "scf",
     "retrieval"
   ],
   "schemaVersion": 39,
@@ -28,7 +28,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -40,9 +40,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "forge:retrieval_latency_seconds:p50",
+          "expr": "scf:retrieval_latency_seconds:p50",
           "legendFormat": "{{stage}}",
           "refId": "A",
           "range": true
@@ -62,7 +62,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -74,9 +74,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "forge:retrieval_latency_seconds:p95",
+          "expr": "scf:retrieval_latency_seconds:p95",
           "legendFormat": "{{stage}}",
           "refId": "A",
           "range": true
@@ -96,7 +96,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -108,9 +108,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "forge:retrieval_latency_seconds:p99",
+          "expr": "scf:retrieval_latency_seconds:p99",
           "legendFormat": "{{stage}}",
           "refId": "A",
           "range": true
@@ -130,7 +130,7 @@
       "type": "stat",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -142,9 +142,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "forge:retrieval_hit_ratio:rate5m",
+          "expr": "scf:retrieval_hit_ratio:rate5m",
           "legendFormat": "hit ratio",
           "refId": "A",
           "range": true
@@ -164,7 +164,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -176,9 +176,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(forge_reranker_delta_bucket[30m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(scf_reranker_delta_bucket[30m])))",
           "legendFormat": "p50",
           "refId": "A",
           "range": true
@@ -198,7 +198,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -210,9 +210,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "forge:mcp_call_latency_seconds:p99",
+          "expr": "scf:mcp_call_latency_seconds:p99",
           "legendFormat": "{{connection}}",
           "refId": "A",
           "range": true
@@ -232,7 +232,7 @@
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
-        "uid": "forge-prometheus"
+        "uid": "scf-prometheus"
       },
       "gridPos": {
         "h": 8,
@@ -244,9 +244,9 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "forge-prometheus"
+            "uid": "scf-prometheus"
           },
-          "expr": "max by (connection) (forge_mcp_freshness_lag_seconds)",
+          "expr": "max by (connection) (scf_mcp_freshness_lag_seconds)",
           "legendFormat": "{{connection}}",
           "refId": "A",
           "range": true
