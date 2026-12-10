@@ -634,10 +634,20 @@ def run_agent_task(
         # deterministic multi-agent Supervisor, never a single AgentRunner.
         # SCF_RECORD_RUNS is a documented no-op on this branch (see the
         # scf_worker.multi_agent module docstring).
-        from scf_worker.multi_agent import run_supervised_objective
+        from scf_worker.multi_agent import run_supervised_objective, with_parent_run_id
 
+        parsed = with_parent_run_id(AgentObjective.model_validate(objective))
+        workspace_id = _opt_uuid(parsed.context.get("workspace_id"))
+        supervised = PreparedRun(
+            parsed,
+            uuid.UUID(str(parsed.context["parent_agent_run_id"])),
+            workspace_id or uuid.UUID(int=0),
+            persisted_row=workspace_id is not None,
+            events=None,
+        )
         try:
-            result = run_supervised_objective(objective)
+            with _closed_out_on_failure(supervised):  # else its row stays running (#869)
+                result = run_supervised_objective(parsed)
         except SoftTimeLimitExceeded:
             return {
                 "escalated": True,
