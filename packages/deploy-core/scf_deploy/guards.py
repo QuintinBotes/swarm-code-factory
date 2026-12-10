@@ -38,7 +38,8 @@ def gate_clear(ctx: GuardContext) -> bool:
 
 
 def no_approval_required(ctx: GuardContext) -> bool:
-    """True only for an unrestricted environment that does not require approval.
+    """True only for an unrestricted environment that does not require approval, or that
+    the gate released under a standing authorisation (#623).
 
     Restricted environments always return False (inviolable approval rule).
     """
@@ -47,7 +48,7 @@ def no_approval_required(ctx: GuardContext) -> bool:
         return False
     if env.is_restricted:
         return False
-    return not env.requires_approval
+    return not env.requires_approval or bool(ctx.event.payload.get("authorisation_id"))
 
 
 def approval_granted(ctx: GuardContext) -> bool:

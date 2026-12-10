@@ -18,19 +18,28 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_agent.sandbox import SandboxSettings
 from scf_api.observability.audit import AuditCategory
 from scf_api.services import deploy_providers
-from scf_api.services.deploy_gate import GateReaders, gate_readers
+from scf_api.services.deploy_gate import (
+    AUTO_PROMOTE_ACTOR,
+    GateReaders,
+    audit_release,
+    gate_readers,
+)
+from scf_api.services.deployment_service import DeploymentService
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
     DeploymentState,
 )
-from scf_db.models.deployment import Deployment
+from scf_db.factory_pause import autonomy_stopped
+from scf_db.models import AgentRun, ChangeOutcome, RepositoryConnection, Task
+from scf_db.models.deployment import Deployment, EnvironmentPipeline
+from scf_db.models.factory_metrics import CHANGE_LANDED
 from scf_db.risk_repository import DbRiskReader
 from scf_deploy.errors import DeploymentConflictError
 from scf_deploy.gate import (
@@ -45,6 +54,7 @@ from scf_deploy.health import HealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
 from scf_deploy.providers import DeployProvider
 from scf_deploy.repository import DeploymentRepository
+from scf_integrations.github import GitHubClient
 from scf_worker.celery_app import celery_app
 from scf_worker.run_workspace import _sandbox_commands
 
@@ -104,14 +114,16 @@ def _orchestrator(
         validation=readers.validation,
         security=readers.security,
         risk=DbRiskReader(session),
-        audit=_audit,
+        audit=partial(_audit, session),
+        release=readers.release,
     )
 
 
-def _audit(action: str, dep: Deployment, metadata: dict[str, Any]) -> None:
+def _audit(session: Session, action: str, dep: Deployment, metadata: dict[str, Any]) -> None:
     """A canary abort in the audit log, as the API's deployment service records it (#226)."""
     from scf_api.observability.audit_db import default_audit_log
 
+    audit_release(session, action, dep, metadata)
     default_audit_log().record(
         category=AuditCategory.SYSTEM,
         action=action,
@@ -276,6 +288,87 @@ def resume_waiting_sync(
     return advanced
 
 
+def _merged_commit(session: Session, pipeline: EnvironmentPipeline) -> str | None:
+    """The newest change merged since the pipeline was saved, unless people took over (#623).
+
+    They have once it is reverted, or once anyone else has deployed on this pipeline.
+    ``None`` also while the factory is paused: it is promoted on resume.
+    """
+    repository = GitHubClient.owner_repo(pipeline.repo_id).lower()
+    if autonomy_stopped(session, pipeline.workspace_id, [repository]):
+        return None
+    default_branch = session.scalar(
+        select(RepositoryConnection.default_branch)
+        .where(
+            RepositoryConnection.workspace_id == pipeline.workspace_id,
+            func.lower(RepositoryConnection.name) == repository,
+            RepositoryConnection.is_active,
+        )
+        .limit(1)
+    )
+    landed = session.execute(
+        select(ChangeOutcome, Task.repo_targets)
+        .join(AgentRun, AgentRun.id == ChangeOutcome.agent_run_id)
+        .join(Task, Task.id == AgentRun.task_id)
+        .where(
+            ChangeOutcome.workspace_id == pipeline.workspace_id,
+            ChangeOutcome.outcome == CHANGE_LANDED,
+            ChangeOutcome.outcome_at > pipeline.updated_at,
+            func.lower(ChangeOutcome.repo_full_name) == repository,
+        )
+        .order_by(ChangeOutcome.outcome_at.desc())
+    )
+    for change, targets in landed:
+        if not any(
+            GitHubClient.owner_repo(target["repo"]).lower() == repository
+            and target.get("base_branch", "main") == default_branch
+            for target in targets
+        ):
+            continue
+        taken_over = session.scalar(
+            select(Deployment.id)
+            .where(
+                Deployment.pipeline_id == pipeline.id,
+                Deployment.requested_at > change.outcome_at,
+                Deployment.initiated_by != AUTO_PROMOTE_ACTOR,
+            )
+            .limit(1)
+        )
+        return None if change.reverted_at or taken_over else change.merge_commit_sha
+    return None
+
+
+def promote_merged_sync(
+    session_factory: sessionmaker[Session], *, health_resolver: HealthResolver | None = None
+) -> None:
+    """Promote each pipeline's newest merged change as far as it opts in (#623).
+
+    Every run asks again, so one that its CI, its last stage or another deployment held
+    back goes on in a later run.
+    """
+    from scf_api.observability.audit_db import default_audit_log
+
+    with session_factory() as session:
+        pipelines = session.scalars(select(EnvironmentPipeline).where(EnvironmentPipeline.enabled))
+        merged = [(p, sha) for p in pipelines if (sha := _merged_commit(session, p))]
+    for pipeline, sha in merged:
+        try:
+            DeploymentService(
+                session_factory=session_factory,
+                audit=default_audit_log(),
+                health_resolver=health_resolver,
+            ).auto_promote_on_merge(
+                ws=pipeline.workspace_id,
+                project_id=pipeline.project_id,
+                repo_id=pipeline.repo_id,
+                commit_sha=sha,
+            )
+        except DeploymentConflictError:
+            logger.info("%s waits for another deployment of %s", sha, pipeline.repo_id)
+        except Exception:
+            logger.exception("could not promote %s of %s", sha, pipeline.repo_id)
+
+
 class CeleryDeploymentRequester:
     """``DeploymentRequester`` bound to a workspace; runs the create+advance now.
 
@@ -326,7 +419,10 @@ def advance_deployment(
 # On the default queue: the shipped stacks run no worker for ``deployments``.
 @celery_app.task(name=RESUME_TASK)
 def resume_waiting() -> int:  # pragma: no cover - prod seam
-    return resume_waiting_sync(_session_factory())
+    sessions = _session_factory()
+    advanced = resume_waiting_sync(sessions)
+    promote_merged_sync(sessions)
+    return advanced
 
 
 @celery_app.task(name="scf.deployments.request", queue="deployments")
@@ -351,6 +447,7 @@ __all__ = [
     "CeleryDeploymentRequester",
     "advance_deployment",
     "advance_deployment_sync",
+    "promote_merged_sync",
     "request_deployment_sync",
     "request_deployment_task",
     "resume_waiting",

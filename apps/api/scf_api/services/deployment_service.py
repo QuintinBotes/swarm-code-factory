@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -18,7 +19,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.deps import Principal
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.services import deploy_providers
-from scf_api.services.deploy_gate import GateReaders, gate_readers
+from scf_api.services.deploy_gate import (
+    AUTO_PROMOTE_ACTOR,
+    GateReaders,
+    audit_release,
+    gate_readers,
+)
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
@@ -68,6 +74,7 @@ from scf_deploy.states import (
     DeploymentKind,
     DeploymentState,
     DeploymentTrigger,
+    GateCheckName,
 )
 
 
@@ -135,6 +142,18 @@ class DeploymentService:
 
     def _orchestrator(self, session: Session, ws: uuid.UUID) -> DeploymentOrchestrator:
         readers = self._readers(ws)
+
+        def audit(action: str, dep: Deployment, metadata: dict[str, Any]) -> None:
+            audit_release(session, action, dep, metadata)
+            self._audit.record(
+                category=AuditCategory.SYSTEM,
+                action=action,
+                actor="system",
+                workspace_id=ws,
+                target=f"deployment:{dep.id}",
+                metadata=metadata,
+            )
+
         return DeploymentOrchestrator(
             session,
             workspace_id=ws,
@@ -147,14 +166,8 @@ class DeploymentService:
             security=readers.security,
             clock=self._clock,
             risk=DbRiskReader(session),
-            audit=lambda action, dep, metadata: self._audit.record(
-                category=AuditCategory.SYSTEM,
-                action=action,
-                actor="system",
-                workspace_id=ws,
-                target=f"deployment:{dep.id}",
-                metadata=metadata,
-            ),
+            audit=audit,
+            release=readers.release,
         )
 
     @staticmethod
@@ -406,36 +419,48 @@ class DeploymentService:
         repo_id: str,
         commit_sha: str,
     ) -> DeploymentDTO | None:
-        """Auto-request a promotion to the first stage when it opts in (AC21).
+        """Promote a merged commit through the stages that opt in, from the first (AC21, #623).
 
-        Returns the created/existing deployment, or ``None`` when no pipeline is
-        configured for the repo or the first stage has ``auto_promote_on_merge``
-        disabled. Idempotent on ``{env}:{commit_sha}``.
+        Stops at a stage that has ``auto_promote_on_merge`` disabled, and after one the
+        commit is not live on yet: ask again to go on from there. Returns the last
+        stage's deployment, or ``None`` when there is none. Idempotent on
+        ``{env}:{commit_sha}``.
         """
         with self._sf() as session:
             repo = self._repo(session, ws)
             pipeline = repo.get_pipeline_for_project(project_id)
             if pipeline is None or not pipeline.enabled or pipeline.repo_id != repo_id:
                 return None
-            envs = repo.environments(pipeline.id)
-            if not envs:
-                return None
-            first = envs[0]
-            cfg = GateConfig.model_validate(first.gate_config or {})
+            environments = repo.environments(pipeline.id)
+        promoted: DeploymentDTO | None = None
+        for env in environments:
+            cfg = GateConfig.model_validate(env.gate_config or {})
             if not cfg.auto_promote_on_merge:
-                return None
-            first_name = first.name
-        return self.request_deployment(
-            ws=ws,
-            project_id=project_id,
-            request=DeploymentRequest(
-                environment=first_name,
-                commit_sha=commit_sha,
-                trigger=DeploymentTrigger.AUTO_PROMOTE,
-                idempotency_key=f"{first_name}:{commit_sha}",
-            ),
-            initiated_by="system:auto_promote",
-        )
+                break
+            key = f"{env.name}:{commit_sha}"
+            with self._sf() as session:
+                asked = self._repo(session, ws).find_by_idempotency(env.id, key) is not None
+            # The gate would reject a commit whose CI still runs, for good.
+            if not asked and GateCheckName.CI_GREEN in cfg.required_checks:
+                ci = self._readers(ws).ci.get_combined_status(repo_id, commit_sha) or ""
+                if ci.startswith(("ci_pending", "ci_no_check_runs")):
+                    break
+            promoted = self.request_deployment(
+                ws=ws,
+                project_id=project_id,
+                request=DeploymentRequest(
+                    environment=env.name,
+                    commit_sha=commit_sha,
+                    trigger=DeploymentTrigger.AUTO_PROMOTE,
+                    idempotency_key=key,
+                ),
+                initiated_by=AUTO_PROMOTE_ACTOR,
+            )
+            with self._sf() as session:
+                live = self._repo(session, ws).currently_deployed(env.id)
+            if live is None or live.id != promoted.id:
+                break
+        return promoted
 
     def list_deployments(
         self,
@@ -516,6 +541,7 @@ class DeploymentService:
                 clock=self._clock,
                 # A preview decides nothing, so it shows the risk without recording it.
                 risk=DbRiskReader(session, record=False),
+                release=readers.release,
             )
             return evaluator.evaluate(deployment_id, persist=False)
 

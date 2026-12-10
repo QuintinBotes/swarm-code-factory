@@ -95,6 +95,39 @@ also holds that commit back until it is run again and passes.
 In development, a workspace with no GitHub App deploys without a policy; `ci_green` still
 refuses.
 
+## Deploy merged changes
+
+With `"auto_promote_on_merge": true` in an environment's `gate_config` (off by default), SCF
+deploys each change of its own that merges to the repository's default branch. It starts with
+the first environment, once the commit's CI is done, and goes on to the next as long as each
+opts in and the last deployment succeeded. Only the newest merge is promoted, and not one
+from before the pipeline was last saved. Once a person deploys or rolls back on the
+pipeline, or the change is reverted, the rest is left to people.
+
+Each deployment passes the gate, so by default it waits for an approval. To deploy `minimal`
+or `low` risk changes without one, a person gives a standing authorisation per environment
+and risk class:
+
+```bash
+curl -X POST "$SCF_URL/approvals" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" -d '{
+    "gate_type": "deploy", "subject_type": "auto_deploy",
+    "title": "Deploy low-risk changes of your-org/your-app to staging",
+    "gate_payload": {"repository": "your-org/your-app", "environment": "staging", "risk_class": "low"}
+  }'
+```
+
+It stands once a person approves it in the inbox, until a newer one for the same is
+rejected. Such a deployment is a canary, and the audit log keeps its authorisation, its risk
+classification and the canary's verdict. A merged change still waits for a person when:
+
+- its class is `high` or `critical`, its diff could not be read, or someone else added
+  commits to its pull request;
+- the environment is restricted, has no health check, or sets `min_approvals` above 1;
+- the environment names its approvers, and whoever gave the authorisation is not in
+  `approver_user_ids`;
+- the factory is [paused](../self-hosting/factory-pause.md) or stopped.
+
 ## Health checks
 
 | `kind` | Passes when |

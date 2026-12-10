@@ -440,13 +440,20 @@ def release_executor(workspace_id: uuid.UUID, actor: str) -> ExternalActionExecu
 
 
 def standing_authorisation(
-    session: Session, workspace_id: uuid.UUID, repository: str
+    session: Session,
+    workspace_id: uuid.UUID,
+    repository: str,
+    *,
+    subject: str = AUTO_INTEGRATION_SUBJECT,
+    **scope: str,
 ) -> uuid.UUID | None:
     """The approved request opting ``repository`` in to automatic integration, if it stands.
 
     The newest request a person decided for the repository decides (#195): approved,
     it stands; a later one they reject revokes it. Undecided or expired ones count
     for nothing. ``SCF_AUTONOMY_DISABLED`` overrides them all: a person decides (#610).
+    Another ``subject`` has requests of its own, for what ``scope`` adds to the
+    repository (#623).
     """
     if autonomy_disabled():
         return None
@@ -454,15 +461,16 @@ def standing_authorisation(
         select(ApprovalRequestRow)
         .where(
             ApprovalRequestRow.workspace_id == workspace_id,
-            ApprovalRequestRow.subject_type == AUTO_INTEGRATION_SUBJECT,
+            ApprovalRequestRow.subject_type == subject,
             ApprovalRequestRow.decided_by_id.is_not(None),
             ApprovalRequestRow.status.in_([DbApprovalStatus.APPROVED, DbApprovalStatus.REJECTED]),
         )
         .order_by(ApprovalRequestRow.decided_at.desc(), ApprovalRequestRow.id.desc())
     )
-    wanted = repository.lower()
+    wanted = {"repository": repository, **scope}
     for row in rows:
-        if str((row.payload or {}).get("repository", "")).lower() == wanted:
+        asked = row.payload or {}
+        if all(str(asked.get(k, "")).lower() == v.lower() for k, v in wanted.items()):
             return row.id if row.status is DbApprovalStatus.APPROVED else None
     return None
 

@@ -37,6 +37,7 @@ from scf_deploy.gate import (
     CIReader,
     DeploymentGateEvaluator,
     PolicyReader,
+    ReleaseReader,
     SecurityReader,
     ValidationReader,
 )
@@ -97,6 +98,7 @@ class DeploymentOrchestrator:
         max_steps: int = 64,
         risk: RiskReader | None = None,
         audit: AuditHook | None = None,
+        release: ReleaseReader | None = None,
     ) -> None:
         self.session = session
         self.audit = audit
@@ -114,6 +116,7 @@ class DeploymentOrchestrator:
             security=security,
             clock=self.clock,
             risk=risk,
+            release=release,
         )
         self.max_steps = max_steps
 
@@ -169,6 +172,8 @@ class DeploymentOrchestrator:
                 ev.blocking_reasons.append(str(exc))
         if ev.rollout_strategy == "canary":
             dep.rollout = {"strategy": "canary", "evaluations": []}
+            if ev.release:
+                dep.rollout = {**dep.rollout, "release": ev.release}
             health = HealthCheckSpec.model_validate((env.health_check if env else {}) or {})
             if health.kind == "none":  # a canary nothing can judge is never started
                 ev.can_proceed = False
@@ -208,8 +213,17 @@ class DeploymentOrchestrator:
                 dep.id, DeploymentEvent(type=DeploymentEventType.GATE_REQUIRES_APPROVAL)
             )
             return False
-        self.engine.transition(dep.id, DeploymentEvent(type=DeploymentEventType.GATE_PASSED))
+        self.engine.transition(
+            dep.id,
+            DeploymentEvent(type=DeploymentEventType.GATE_PASSED, payload=dict(ev.release or {})),
+        )
         return True
+
+    def _audit_release(self, action: str, dep: Deployment, **verdict: Any) -> None:
+        """Audit a deployment that a standing authorisation released (#623)."""
+        release = (dep.rollout or {}).get("release")
+        if release and self.audit is not None:
+            self.audit(action, dep, {**release, **verdict})
 
     def _env_for(self, dep: Deployment) -> Environment | None:
         return self.session.get(Environment, dep.environment_id)
@@ -229,6 +243,7 @@ class DeploymentOrchestrator:
             handle = self.provider_resolver(config).trigger(req)
         except DeployError as exc:
             self.engine.transition(dep.id, DeploymentEvent(type=DeploymentEventType.DEPLOY_STARTED))
+            self._audit_release("deployment.released", dep)
             self._fail_deploy(dep, str(exc))
             return
         dep.provider_name = handle.provider
@@ -236,6 +251,7 @@ class DeploymentOrchestrator:
         dep.provider_url = handle.url
         self.session.flush()
         self.engine.transition(dep.id, DeploymentEvent(type=DeploymentEventType.DEPLOY_STARTED))
+        self._audit_release("deployment.released", dep)
         # The provider is deploying: keep that whatever a later step does.
         self.session.commit()
 
@@ -342,6 +358,7 @@ class DeploymentOrchestrator:
                         payload={"evaluations": evaluations},
                     ),
                 )
+                self._audit_release("deployment.canary_promoted", dep, verdict="promoted")
             return True
         if result.status == HealthStatus.FAILING:
             self._abort_canary(dep, f"health check failing: {result.detail}")
@@ -385,6 +402,7 @@ class DeploymentOrchestrator:
                 "deployment.canary_aborted",
                 dep,
                 {
+                    **((dep.rollout or {}).get("release") or {}),
                     "signal": signal,
                     "rollback": dep.state.value if can_restore else "needs_person",
                     "state": dep.state.value,
