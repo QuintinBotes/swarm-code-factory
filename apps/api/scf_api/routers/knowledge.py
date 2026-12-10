@@ -70,6 +70,7 @@ from scf_api.schemas.knowledge import (
 from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.context_service import chunk_label, count_tokens, source_label
+from scf_api.services.world_service import removal_key
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
     Chunk,
@@ -229,6 +230,7 @@ def _knowledge_service_singleton() -> KnowledgeService:
         rerank_enabled=settings.rerank_enabled,
         rerank_budget_ms=settings.rerank_timeout_ms,
         search_timeout_ms=settings.knowledge_search_timeout_ms,
+        removal_key=removal_key,
     )
 
 

@@ -382,6 +382,39 @@ and costs tokens.
 A document is data to the model: its text cannot call a tool, and a reading
 only adds facts and suggestions.
 
+## Removing a fact for good
+
+Withdrawing a fact keeps it readable at a past moment. When its words have to
+go, such as a person's data or a customer's after the agreement ends, an admin
+signed in on the web opens the thing on the Knowledge graph page and chooses
+**Remove for good** beside the fact. An API key, an agent and a member can't.
+
+The dialog lists what goes: the fact, its earlier and later versions, copies,
+facts worked out from it, their quotes, and the suggestions, stored documents
+and search passages that hold a quote. Other facts with the same value are
+listed unticked. The words are then blanked, in one transaction, and can't be
+brought back. What stays is which fact it was, who removed it, when, and the
+kind of reason. A read at a past moment says "Removed".
+
+Reading the same document again brings back neither the fact nor the passage,
+and a person who states the fact again is refused (`409`). A rewritten passage
+is found by its words at once, and by its meaning after the source's next sync.
+
+It does not reach:
+
+- **Older backups.** They still hold the words. Restoring one brings them back,
+  and the removal has to be repeated.
+- **The original document.** Whoever owns it has to change it.
+- **Records of past agent work** that used the fact: run transcripts, pull
+  requests and logs, and what the model provider keeps under its own terms.
+- **Audit entries from before this release**, which hold up to 200 characters
+  of a fact. They are chained and can't change. Later ones hold ids only.
+- **The same information in other words**, which is not recognised.
+
+What was removed is recognised by hashes made with the instance secret. After
+that secret changes, reading a document that still holds the words brings them
+back, and they have to be removed again.
+
 ## Credentials in indexed text
 
 Before a file's text is chunked and stored, a sync masks credentials in it

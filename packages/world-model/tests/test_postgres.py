@@ -7,11 +7,14 @@ concurrent-index behaviour (criteria 1 and 8 live here).
 
 from __future__ import annotations
 
+import base64
 import importlib.util
+import json
 import threading
 import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from itertools import product
 from pathlib import Path
@@ -20,8 +23,9 @@ from types import ModuleType
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from conftest import T0, FakeClock
-from sqlalchemy import Engine, inspect, select, text
+from conftest import T0, FakeClock, FakeModelClient
+from sqlalchemy import JSON, Engine, String, Text, cast, func, inspect, select, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -29,18 +33,25 @@ import scf_db.models  # noqa: F401
 from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
+    IdempotencyKey,
     KnowledgeSource,
+    RetrievalChunk,
+    RetrievalTermStat,
     Workspace,
     WorldAllowance,
     WorldDocument,
     WorldFact,
+    WorldRemoval,
 )
+from scf_knowledge.stores import PgVectorStore, rebuild_bm25_stats
+from scf_knowledge.sync import full_sync
 from scf_world import (
     ConflictError,
     FeedbackOutcome,
     InvalidatedReason,
     Layer,
     RelationKind,
+    RemovedError,
     SourceKind,
     Statement,
     StatementInput,
@@ -49,7 +60,8 @@ from scf_world import (
     held_at,
     holds_at,
 )
-from scf_world.documents import claim_document, reserve
+from scf_world.documents import claim_document, document_ref, reserve
+from scf_world.removal import RemovalChangedError, plan_removal, remove_fact
 
 WORLD_TABLES = [
     "world_class",
@@ -389,6 +401,7 @@ def test_sql_and_python_agree_on_what_is_true_and_known(
         "world_derivation",
         "world_decision",
         "world_fact_feedback",
+        "world_removal",
     ],
 )
 def test_an_append_only_table_cannot_be_emptied(
@@ -613,3 +626,303 @@ def test_migration_upgrades_and_downgrades_cleanly(pg_engine: Engine) -> None:
         assert not (set(WORLD_TABLES) & set(inspect(pg_engine).get_table_names()))
     finally:
         Base.metadata.create_all(pg_engine)  # leave the schema whole
+
+
+# --- removing a fact's content for good (#759) ----------------------------- #
+
+WS = uuid.UUID(int=759)
+SOURCE = uuid.UUID(int=760)
+KEY = b"k" * 32
+MARKER = "zanzibarite"
+QUOTE = "Acme has been a partner of Zanzibarite Ltd since 2019"
+DOCUMENT = f"# Partners\n\n{QUOTE}.\n\nAcme sells nails."
+_SAID = {
+    "quote": QUOTE,
+    "subject": "Acme",
+    "phrase": "partner of",
+    "object": "Zanzibarite Ltd",
+    "object_kind": "entity",
+    "time": {"from": "2019", "words": "since 2019"},
+    "qualifiers": {"note": "Zanzibarite only"},
+}
+REPLY = json.dumps({"statements": [_SAID, {**_SAID, "subject": "Ghost"}]})
+
+
+def _world(session: Session, clock: FakeClock, replies: int = 0) -> WorldModelService:
+    return WorldModelService(
+        WorldRepository(session, removal_key=lambda: KEY),
+        model_client=FakeModelClient([REPLY] * replies),
+        clock=clock,
+    )
+
+
+def _words_kept(session: Session) -> list[str]:
+    """Every text and JSON value the world tables, the search index and the cache hold."""
+    session.expire_all()
+    kept = []
+    for table in Base.metadata.sorted_tables:
+        if table.name.startswith(("world_", "retrieval_")):
+            for row in session.execute(select(table)).mappings():
+                for column in table.columns:
+                    if isinstance(column.type, (String, Text, JSON, JSONB)):
+                        kept.append(f"{table.name}.{column.name}: {row[column]}".lower())
+            if "tsv" in table.columns:
+                tsv = session.scalars(select(cast(table.c.tsv, Text)))
+                kept += [f"{table.name}.tsv: {value}" for value in tsv]
+    for answer in session.scalars(select(IdempotencyKey.response)):
+        kept.append(base64.b64decode(answer["body_b64"]).decode().lower())
+    return kept
+
+
+def _marked(session: Session) -> list[str]:
+    return [value for value in _words_kept(session) if MARKER in value]
+
+
+@pytest.fixture
+def removal(pg_database: Engine) -> Iterator[tuple[Session, WorldModelService, FakeClock]]:
+    """A workspace where one fact's words have got everywhere they can."""
+    clock = FakeClock()
+    with sessionmaker(bind=pg_database, expire_on_commit=False)() as session:
+        workspace = Workspace(id=WS, name="W", slug="w")
+        source = KnowledgeSource(
+            id=SOURCE, workspace_id=WS, name="docs", kind="repo", uri="docs", config={}
+        )
+        session.add_all([workspace, source])
+        session.commit()
+        sync = PgVectorStore(
+            lambda: Session(pg_database, expire_on_commit=False), None, removal_key=lambda: KEY
+        )
+        full_sync(sync, str(SOURCE), {"a.md": DOCUMENT, "copy.md": f"Seen: {QUOTE}."})
+        yield session, _world(session, clock, replies=3), clock
+
+
+def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uuid.UUID:
+    """Put the words in every place; the fact to remove, the newest of its versions."""
+    world.create_relation(
+        WS, key="partner_of", label="partner of", kind=RelationKind.ETERNAL, symmetric=True
+    )
+    ref = document_ref(SOURCE, "a.md")
+    for text_ in (DOCUMENT, f"{DOCUMENT}\n\nAcme was founded in 1990."):
+        world.ingest(WS, source_ref=ref, title="Partners", text=text_, actor="reader")
+    world.derive(WS, actor="rules")
+    stated = world.query_facts(WS, predicate="partner_of", layer=Layer.TYPED)[0]
+    same = StatementInput(
+        phrase="Partner of",
+        subject_name="Acme",
+        object_name="Zanzibarite Ltd",
+        qualifiers={"as told": "to Zanzibarite"},
+    )
+    world.assert_input(
+        WS, replace(same, layer=Layer.MEMORY), source_kind=SourceKind.AGENT, actor="agent"
+    )
+    clock.tick(days=1)
+    newest = world.supersede(
+        WS,
+        stated.id,
+        replace(same, predicate_key="partner_of"),
+        source_kind=SourceKind.PERSON,
+        actor="user:a",
+    ).fact
+    for proposed in (same, StatementInput(phrase="told", subject_name="Acme", value="yes")):
+        world.create_proposal(
+            WS,
+            proposed,
+            proposer_kind=SourceKind.AGENT,
+            proposer="agent",
+            rationale=f"It says: {QUOTE}",
+        )
+    world.record_decision(
+        WS,
+        title="Stay with Zanzibarite Ltd",
+        outcome="Zanzibarite Ltd stays",
+        actor="user:a",
+        fact_ids=[newest.id],
+        links={"why": ["Zanzibarite Ltd"]},
+    )
+    acme = world.search_entities(WS, q="Acme")[0]
+    other = world.repository.insert_entity(WS, label="Acme Inc", now=clock.now)
+    world.merge_entities(
+        WS, survivor_id=acme.id, merged_id=other.id, actor="user:a", reason=f"both: {QUOTE}"
+    )
+    answer = base64.b64encode(json.dumps({"id": str(newest.id), "note": QUOTE}).encode())
+    for number, body in enumerate((answer.decode(), base64.b64encode(b"unrelated").decode())):
+        session.add(
+            IdempotencyKey(
+                key=str(number), response={"body_b64": body}, expires_at=clock.now + timedelta(1)
+            )
+        )
+    session.commit()
+    return newest.id
+
+
+def test_removing_a_fact_leaves_its_words_nowhere(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    session, world, clock = removal
+    fact_id = _spread(session, world, clock)
+    before = clock.now
+    places = {value.split(":")[0] for value in _marked(session)}
+    assert places >= {
+        "world_fact.qualifiers",
+        "world_fact.value",
+        "world_entity.label",
+        "world_evidence.quote",
+        "world_extraction_drop.item",
+        "world_document.text",
+        "world_proposal.payload",
+        "world_proposal.rationale",
+        "world_entity_merge.reason",
+        "world_decision.title",
+        "world_decision.outcome",
+        "world_decision.links",
+        "retrieval_chunk.content",
+        "retrieval_chunk.tsv",
+        "retrieval_term_stats.term",
+    }
+    passages = len(session.scalars(select(RetrievalChunk.id)).all())
+    facts = session.scalar(select(func.count()).select_from(WorldFact))
+
+    clock.tick(days=1)
+    plan = plan_removal(world, WS, fact_id)
+    assert {fact.layer for fact in plan.facts} == {Layer.TYPED, Layer.MEMORY, Layer.DERIVED}
+    request_id, _ = remove_fact(
+        world, WS, fact_id, digest=plan.digest, reason_kind="personal_data", actor="user:admin"
+    )
+    session.commit()
+
+    assert _marked(session) == []
+    # Nothing was deleted but the stored answer, and the index still counts its terms right.
+    assert session.scalar(select(func.count()).select_from(WorldFact)) == facts
+    assert len(session.scalars(select(RetrievalChunk.id)).all()) == passages
+    assert session.scalar(select(func.count()).select_from(IdempotencyKey)) == 1
+    terms = {t.term: t.df for t in session.scalars(select(RetrievalTermStat))}
+    rebuild_bm25_stats(session, WS)
+    assert {t.term: t.df for t in session.scalars(select(RetrievalTermStat))} == terms
+
+    record = session.scalars(select(WorldRemoval).where(WorldRemoval.target_id == fact_id)).one()
+    assert (record.request_id, record.actor, record.reason_kind, record.created_at) == (
+        request_id,
+        "user:admin",
+        "personal_data",
+        clock.now,
+    )
+    # As it was then, it can only be told that something was removed.
+    past = next(f for f in world.query_facts(WS, as_of=before) if f.id == fact_id)
+    assert (past.value, past.removed_at) == ("[removed]", clock.now)
+    assert fact_id not in {fact.id for fact in world.query_facts(WS)}
+    with pytest.raises(ConflictError, match="already removed"):
+        plan_removal(world, WS, fact_id)
+
+
+def test_what_was_removed_does_not_come_back(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    session, world, clock = removal
+    fact_id = _spread(session, world, clock)
+    digest = plan_removal(world, WS, fact_id).digest
+    remove_fact(world, WS, fact_id, digest=digest, reason_kind="other", actor="user:admin")
+    session.commit()
+    engine = session.get_bind()
+    assert isinstance(engine, Engine)
+
+    store = PgVectorStore(lambda: Session(engine), None, removal_key=lambda: KEY)
+    full_sync(store, str(SOURCE), {"a.md": f"{DOCUMENT}\n\nMore.", "new.md": QUOTE.upper()})
+    ref = document_ref(SOURCE, "a.md")
+    again = world.ingest(WS, source_ref=ref, title="Partners", text=DOCUMENT, actor="reader")
+    world.derive(WS, actor="rules")
+    session.commit()
+    assert again.drops_by_reason == {"removed": 2}
+    assert _marked(session) == []
+
+    same = StatementInput(phrase="partner of", subject_name="Acme", object_name="Zanzibarite Ltd")
+    with pytest.raises(RemovedError):
+        world.assert_input(WS, same, source_kind=SourceKind.PERSON, actor="user:b")
+    session.rollback()
+    with pytest.raises(RemovedError):
+        world.create_proposal(WS, same, proposer_kind=SourceKind.AGENT, proposer="agent")
+    session.rollback()
+    # Others may still speak of both.
+    fine = StatementInput(phrase="rents to", subject_name="Acme", object_name="Zanzibarite Ltd")
+    assert world.assert_input(WS, fine, source_kind=SourceKind.PERSON, actor="user:b").created
+
+
+def test_a_removal_is_of_what_was_shown(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    session, world, clock = removal
+    fact_id = _spread(session, world, clock)
+    shown = plan_removal(world, WS, fact_id)
+    world.assert_input(
+        WS,
+        StatementInput(phrase="visits", subject_name="Ben", object_name="Zanzibarite Ltd"),
+        source_kind=SourceKind.PERSON,
+        actor="user:b",
+    )
+    with pytest.raises(RemovalChangedError) as caught:
+        remove_fact(world, WS, fact_id, digest=shown.digest, reason_kind="other", actor="user:a")
+    visits = next(f for f in caught.value.plan.optional if f.phrase == "visits")
+    assert visits.id not in {fact.id for fact in caught.value.plan.facts}
+    # The thing is still spoken of, so it keeps its name unless that is ticked as well.
+    assert caught.value.plan.rows["world_entity"] == ()
+    ticked = plan_removal(world, WS, fact_id, also=[visits.id])
+    assert visits.id in {fact.id for fact in ticked.facts}
+    assert len(ticked.rows["world_entity"]) == 1
+
+
+_BLANKING = {
+    "world_fact": "phrase = '[removed]', value = '[removed]', predicate_key = NULL, "
+    "object_id = NULL, qualifiers = '{}', valid_from = NULL, valid_from_precision = 'unknown', "
+    "valid_to = NULL, valid_to_precision = 'unknown', dedup_key = 'removed:' || id, "
+    "removed_at = now(), invalidated_at = now(), invalidated_reason = 'removed'",
+    "world_evidence": "quote = '[removed]', source_ref = '[removed]', doc_time = NULL, "
+    "document_id = NULL",
+    "world_extraction_drop": "item = NULL, source_ref = '[removed]'",
+    "world_decision": "title = '[removed]', outcome = '[removed]', links = '{}'",
+}
+
+
+@pytest.mark.parametrize("table", _BLANKING)
+def test_the_database_blanks_a_row_once_and_only_on_record(
+    removal: tuple[Session, WorldModelService, FakeClock], table: str
+) -> None:
+    session, world, clock = removal
+    fact_id = _spread(session, world, clock)
+    row_id = (
+        fact_id
+        if table == "world_fact"
+        else session.execute(text(f"SELECT id FROM {table} ORDER BY (CAST(id AS text))"))
+        .scalars()
+        .first()
+    )
+    blank = _BLANKING[table]
+
+    def change(sql: str, *, refused: str | None = None) -> None:
+        statement = text(f"UPDATE {table} SET {sql} WHERE id = :id")
+        if refused is None:
+            session.execute(statement, {"id": row_id})
+            session.commit()
+            return
+        with pytest.raises(DBAPIError, match=refused):
+            session.execute(statement, {"id": row_id})
+        session.rollback()
+
+    change(blank, refused="on record")
+    record = WorldRemoval(
+        workspace_id=WS,
+        request_id=uuid.uuid4(),
+        target_table=table,
+        target_id=row_id,
+        actor="user:a",
+        reason_kind="other",
+        fingerprints={},
+    )
+    session.add(record)
+    session.commit()
+    change(f"{blank}, created_at = now()", refused="may only be blanked")
+    change(blank.replace("'[removed]'", "'gone'", 1), refused="may only be blanked")
+    change(blank)
+    change(blank.replace("now()", "now() + interval '1 day'"), refused="already removed")
+    for sql in ("UPDATE world_removal SET actor = 'x'", "DELETE FROM world_removal"):
+        with pytest.raises(DBAPIError, match="append-only"):
+            session.execute(text(sql))
+        session.rollback()

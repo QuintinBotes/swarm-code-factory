@@ -1,0 +1,732 @@
+"""Removing a fact's content for good (#759).
+
+Nothing is deleted: the words are blanked in place, once, and a ``world_removal`` row says
+of each blanked row who did it, when and why. Documents, names and search passages are
+edited instead, for the rest of them stays.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import uuid
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, NamedTuple
+
+from sqlalchemy import ColumnElement, Text, cast, false, func, or_, select, true, update
+from sqlalchemy.orm import Session
+
+from scf_contracts.dtos import Chunk
+from scf_contracts.enums import ChunkType
+from scf_db.models import IdempotencyKey, RetrievalChunk
+from scf_db.models.world import (
+    REMOVAL_BLANKS,
+    REMOVED_TEXT,
+    WorldDecision,
+    WorldDerivation,
+    WorldDocument,
+    WorldEntity,
+    WorldEntityMerge,
+    WorldEvidence,
+    WorldExtractionDrop,
+    WorldFact,
+    WorldProposal,
+    WorldRemoval,
+)
+from scf_knowledge.removed import Removals, strings, widened, words
+from scf_knowledge.stores import PgVectorStore
+from scf_world.documents import content_hash
+from scf_world.ledger import (
+    KNOWN_AS_KEY,
+    ConflictError,
+    FactData,
+    InvalidatedReason,
+    ProposalStatus,
+    RelationDef,
+    normalise_phrase,
+    normalise_value,
+)
+from scf_world.repository import _fact_data
+from scf_world.service import WorldModelService
+
+#: Why words are removed; the only reason that is kept.
+REASON_KINDS = ("personal_data", "agreement_ended", "added_by_mistake", "other")
+#: The most other facts with the same value that are offered for removal too.
+MAX_OPTIONAL = 100
+
+#: The rows a removal blanks, each with a ``world_removal`` row of its own.
+_BLANKED: dict[str, Any] = {
+    "world_fact": WorldFact,
+    "world_evidence": WorldEvidence,
+    "world_extraction_drop": WorldExtractionDrop,
+    "world_proposal": WorldProposal,
+    "world_decision": WorldDecision,
+    "world_entity_merge": WorldEntityMerge,
+}
+
+
+class RemovalChangedError(ConflictError):
+    """What would be removed is no longer what the person was shown (HTTP 409)."""
+
+    def __init__(self, plan: RemovalPlan) -> None:
+        super().__init__("what would be removed has changed since you looked")
+        self.plan = plan
+
+
+@dataclass(frozen=True)
+class RemovalPlan:
+    """What removing a fact takes with it."""
+
+    facts: tuple[FactData, ...]
+    #: Facts with the same value, or that lose a quote: theirs to remove too, or not.
+    optional: tuple[FactData, ...]
+    #: The ids of the rows it changes, by table.
+    rows: dict[str, tuple[uuid.UUID, ...]]
+    #: Stands for the whole set: another one means that something changed.
+    digest: str
+    #: The text each edited name, document and passage is left with.
+    edits: dict[uuid.UUID, str]
+    fingerprints: dict[uuid.UUID, dict[str, Any]]
+    match: _Match
+
+    @property
+    def counts(self) -> dict[str, int]:
+        return {table: len(ids) for table, ids in self.rows.items()}
+
+
+# --- what goes ------------------------------------------------------------- #
+
+
+def plan_removal(
+    world: WorldModelService,
+    workspace_id: uuid.UUID,
+    fact_id: uuid.UUID,
+    *,
+    also: Iterable[uuid.UUID] = (),
+) -> RemovalPlan:
+    """What removing ``fact_id``, and the optional facts ``also``, takes with it."""
+    return _Planner(world, workspace_id).plan([fact_id, *also])
+
+
+class _Planner:
+    def __init__(self, world: WorldModelService, workspace_id: uuid.UUID) -> None:
+        self.world = world
+        self.workspace_id = workspace_id
+        self.session: Session = world.session
+        key = world.repository.removal_key
+        if key is None:
+            raise RuntimeError("removing a fact needs the removal key")
+        self.key = key()
+        now = world._now()
+        self.merges = world._merge_map(workspace_id, as_of=now)
+        #: Blanked before: they hold no words any more.
+        self.recorded = set(
+            self.session.scalars(
+                select(WorldRemoval.target_id).where(WorldRemoval.workspace_id == workspace_id)
+            )
+        )
+
+    def plan(self, seeds: Sequence[uuid.UUID]) -> RemovalPlan:
+        for fact_id in seeds:
+            fact = self.world.get_fact(self.workspace_id, fact_id)
+            if fact.removed_at is not None:
+                raise ConflictError(f"fact {fact_id} is already removed")
+        covered, chosen, things = self._covered(seeds)
+        names = self._names(
+            {e for f in covered.values() for e in (f.subject_id, f.object_id) if e is not None}
+        )
+        fingerprints: dict[uuid.UUID, dict[str, Any]] = {
+            fact_id: {"statement": self._statement(covered[fact_id], names)} for fact_id in chosen
+        }
+        own = self._live_evidence(WorldEvidence.fact_id.in_(list(covered)))
+        fingerprints |= self._quotes(own)
+        match = _Match(
+            Removals(self.key, fingerprints.values()),
+            exact=frozenset(words(row.quote) for row in own),
+            values=frozenset(
+                words(text) for fact in covered.values() for text in self._targets(fact, names)
+            ),
+            needles=[_needle(row.quote) for row in own],
+        )
+        rows: dict[str, Iterable[uuid.UUID]] = {
+            "world_fact": covered,
+            "world_evidence": self._evidence(own, match),
+            "world_extraction_drop": self._drops(match),
+            "world_proposal": self._proposals(covered, match),
+            "world_decision": self._decisions(covered, match),
+            "world_entity_merge": self._merge_rows(covered, match),
+        }
+        edits = {
+            "world_entity": self._labels(covered, things),
+            "world_document": self._documents(match),
+        }
+        edits["retrieval_chunk"] = self._passages(match, list(edits["world_document"]))
+        found = {
+            table: tuple(sorted(set(ids) - self.recorded, key=str)) for table, ids in rows.items()
+        } | {table: tuple(sorted(texts, key=str)) for table, texts in edits.items()}
+        optional = self._optional(covered, found["world_evidence"])
+        shown = {**found, "optional": [fact.id for fact in optional]}
+        digest = hashlib.sha256(
+            json.dumps({t: sorted(map(str, ids)) for t, ids in shown.items()}).encode()
+        ).hexdigest()
+        return RemovalPlan(
+            facts=tuple(covered.values()),
+            optional=tuple(optional),
+            rows=found,
+            digest=digest,
+            edits={row: text for texts in edits.values() for row, text in texts.items()},
+            fingerprints=fingerprints,
+            match=match,
+        )
+
+    # --- the facts ----------------------------------------------------- #
+
+    def _facts(self, *where: ColumnElement[bool]) -> list[FactData]:
+        rows = self.session.scalars(
+            select(WorldFact)
+            .where(
+                WorldFact.workspace_id == self.workspace_id,
+                WorldFact.removed_at.is_(None),
+                *where,
+            )
+            .order_by(WorldFact.created_at, WorldFact.id)
+        )
+        return [_fact_data(row) for row in rows]
+
+    def _same_thing(self, entity_id: uuid.UUID) -> list[uuid.UUID]:
+        return self.world._closure_ids(self.world._resolve_id(entity_id, self.merges), self.merges)
+
+    def _covered(
+        self, seeds: Sequence[uuid.UUID]
+    ) -> tuple[dict[uuid.UUID, FactData], set[uuid.UUID], set[uuid.UUID]]:
+        """The facts that go: versions, copies and what was worked out from them.
+
+        Then which of them were chosen, and the things nothing else is said of. Those lose
+        their names, which may be used again: only what was chosen stays away.
+        """
+        # shortcut: reads every proof of the workspace; by premise once there are too many.
+        proofs: dict[uuid.UUID, set[uuid.UUID]] = {}
+        for derived, premises in self.session.execute(
+            select(WorldDerivation.fact_id, WorldDerivation.premise_ids).where(
+                WorldDerivation.workspace_id == self.workspace_id
+            )
+        ):
+            for premise in premises:
+                proofs.setdefault(uuid.UUID(str(premise)), set()).add(derived)
+
+        covered: dict[uuid.UUID, FactData] = {}
+        chosen: set[uuid.UUID] = set()
+        todo = set(seeds)
+        while True:
+            while todo:
+                found = self._facts(WorldFact.id.in_(todo))
+                todo = set()
+                for fact in found:
+                    covered[fact.id] = fact
+                for fact in found:
+                    todo |= self._versions(fact) | self._copies(fact)
+                    todo |= proofs.get(fact.id, set())
+                todo -= set(covered)
+            chosen = chosen or set(covered)
+            things, todo = self._left_unsaid(covered)
+            if not todo:
+                return covered, chosen, things
+
+    def _versions(self, fact: FactData) -> set[uuid.UUID]:
+        later = self._facts(WorldFact.supersedes_id == fact.id)
+        return {f.id for f in later} | ({fact.supersedes_id} if fact.supersedes_id else set())
+
+    def _copies(self, fact: FactData) -> set[uuid.UUID]:
+        """The facts that say the same of the same thing, whenever and in any layer."""
+        target = (
+            WorldFact.object_id.in_(self._same_thing(fact.object_id))
+            if fact.object_id is not None
+            else WorldFact.value.is_not(None)
+        )
+        return {
+            other.id
+            for other in self._facts(
+                WorldFact.subject_id.in_(self._same_thing(fact.subject_id)), target
+            )
+            if normalise_value(other.value or "") == normalise_value(fact.value or "")
+            and (
+                (fact.predicate_key is not None and other.predicate_key == fact.predicate_key)
+                or normalise_phrase(other.phrase) == normalise_phrase(fact.phrase)
+            )
+        }
+
+    def _left_unsaid(
+        self, covered: dict[uuid.UUID, FactData]
+    ) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+        """The things ``covered`` names that no other fact is about, and their names' facts."""
+        entities = self.world.repository.entities_by_ids(
+            self.workspace_id, {f.subject_id for f in covered.values()}
+        )
+        candidates = {f.object_id for f in covered.values() if f.object_id is not None} | {
+            entity.id for entity in entities.values() if entity.described
+        }
+        merged = set(self.merges) | set(self.merges.values())
+        things: set[uuid.UUID] = set()
+        names: set[uuid.UUID] = set()
+        for thing in candidates - merged:
+            about = [
+                fact
+                for fact in self._facts(
+                    or_(WorldFact.subject_id == thing, WorldFact.object_id == thing)
+                )
+                if fact.id not in covered
+            ]
+            if all(f.predicate_key == KNOWN_AS_KEY and f.subject_id == thing for f in about):
+                things.add(thing)
+                names |= {fact.id for fact in about}
+        return things, names
+
+    def _optional(
+        self, covered: dict[uuid.UUID, FactData], evidence: Sequence[uuid.UUID]
+    ) -> list[FactData]:
+        values = {f.value.strip().lower() for f in covered.values() if f.value is not None}
+        things = {
+            same
+            for f in covered.values()
+            if f.object_id is not None
+            for same in self._same_thing(f.object_id)
+        }
+        unquoted = select(WorldEvidence.fact_id).where(WorldEvidence.id.in_(list(evidence)))
+        return self._facts(
+            WorldFact.id.not_in(list(covered)),
+            or_(
+                func.lower(func.trim(WorldFact.value)).in_(values),
+                WorldFact.object_id.in_(things),
+                (WorldFact.predicate_key == KNOWN_AS_KEY) & WorldFact.subject_id.in_(things),
+                WorldFact.id.in_(unquoted),
+            ),
+        )[:MAX_OPTIONAL]
+
+    # --- their words --------------------------------------------------- #
+
+    def _names(self, entity_ids: set[uuid.UUID]) -> dict[uuid.UUID, set[str]]:
+        """Every name of each thing, whichever of its merged forms has it."""
+        same = {entity_id: self._same_thing(entity_id) for entity_id in entity_ids}
+        every = {one for ids in same.values() for one in ids}
+        of: dict[uuid.UUID, set[str]] = {
+            entity.id: {entity.label}
+            for entity in self.world.repository.entities_by_ids(self.workspace_id, every).values()
+        }
+        for fact in self._facts(
+            WorldFact.predicate_key == KNOWN_AS_KEY, WorldFact.subject_id.in_(every)
+        ):
+            of.setdefault(fact.subject_id, set()).add(fact.value or "")
+        return {
+            entity_id: {name for one in ids for name in of.get(one, ())}
+            for entity_id, ids in same.items()
+        }
+
+    def _targets(self, fact: FactData, names: dict[uuid.UUID, set[str]]) -> set[str]:
+        return names[fact.object_id] if fact.object_id is not None else {fact.value or ""}
+
+    def _statement(self, fact: FactData, names: dict[uuid.UUID, set[str]]) -> list[str]:
+        subjects = {str(fact.subject_id)} | names[fact.subject_id]
+        targets = self._targets(fact, names)
+        if fact.object_id is not None:
+            targets = targets | {str(fact.object_id)}
+        if fact.predicate_key == KNOWN_AS_KEY:  # a new thing by that name is that name too
+            subjects |= targets
+        relations = {fact.phrase, fact.predicate_key or fact.phrase}
+        return sorted(Removals(self.key).statement(subjects, relations, targets))
+
+    def _live_evidence(self, *where: ColumnElement[bool]) -> list[WorldEvidence]:
+        rows = self.session.scalars(
+            select(WorldEvidence).where(
+                WorldEvidence.workspace_id == self.workspace_id,
+                WorldEvidence.quote != REMOVED_TEXT,
+                *where,
+            )
+        )
+        return list(rows)
+
+    def _quotes(self, rows: Sequence[WorldEvidence]) -> dict[uuid.UUID, dict[str, Any]]:
+        """The hashes of each row's quote, as it stands in its document."""
+        texts: dict[str, list[str]] = {}
+        for ref, text in self.session.execute(
+            select(WorldDocument.source_ref, WorldDocument.text).where(
+                WorldDocument.workspace_id == self.workspace_id,
+                WorldDocument.source_ref.in_({row.source_ref for row in rows}),
+                WorldDocument.text.is_not(None),
+            )
+        ):
+            texts.setdefault(ref, []).append(text or "")
+        out: dict[uuid.UUID, dict[str, Any]] = {}
+        for row in rows:
+            found = {q for text in texts.get(row.source_ref, ()) for q in widened(row.quote, text)}
+            if len(words(row.quote).split()) >= 5:
+                found.add(row.quote)
+            hashes = [digest for quote in found for digest in Removals(self.key).quote(quote)]
+            if hashes:
+                out[row.id] = {"quotes": sorted(hashes)}
+        return out
+
+    # --- the rows that hold them --------------------------------------- #
+
+    def _evidence(self, own: Sequence[WorldEvidence], match: _Match) -> list[uuid.UUID]:
+        others = self._live_evidence(_like(match.needles, WorldEvidence.quote)) if own else []
+        return [row.id for row in own] + [row.id for row in others if match.holds(row.quote)]
+
+    def _drops(self, match: _Match) -> list[uuid.UUID]:
+        rows = self.session.execute(
+            select(WorldExtractionDrop.id, WorldExtractionDrop.item).where(
+                WorldExtractionDrop.workspace_id == self.workspace_id,
+                _like(match.all_needles, WorldExtractionDrop.item),
+            )
+        )
+        return [
+            row_id
+            for row_id, item in rows
+            if item and (match.holds(item) or match.quotes.stated_in(item))
+        ]
+
+    def _proposals(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
+        made = {fact.proposal_id for fact in covered.values() if fact.proposal_id is not None}
+        rows = self.session.scalars(
+            select(WorldProposal).where(
+                WorldProposal.workspace_id == self.workspace_id,
+                or_(
+                    WorldProposal.id.in_(made),
+                    WorldProposal.fact_id.in_(list(covered)),
+                    _like(
+                        match.all_needles,
+                        WorldProposal.payload,
+                        WorldProposal.rationale,
+                        WorldProposal.decision_reason,
+                    ),
+                ),
+            )
+        )
+        out = []
+        for row in rows:
+            statement = row.payload.get("statement")
+            said = isinstance(statement, dict) and match.quotes.stated_in(statement)
+            free = (row.payload, row.rationale, row.decision_reason or "")
+            if row.id in made or row.fact_id in covered or said or match.holds(free):
+                out.append(row.id)
+        return out
+
+    def _decisions(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
+        ids = {str(fact_id) for fact_id in covered}
+        rows = self.session.scalars(
+            select(WorldDecision).where(WorldDecision.workspace_id == self.workspace_id)
+        )
+        return [
+            row.id
+            for row in rows
+            if match.holds(free := (row.title, row.outcome, row.links))
+            or (not ids.isdisjoint(map(str, row.fact_ids)) and match.says_any(free))
+        ]
+
+    def _merge_rows(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
+        things = {e for f in covered.values() for e in (f.subject_id, f.object_id)}
+        rows = self.session.scalars(
+            select(WorldEntityMerge).where(WorldEntityMerge.workspace_id == self.workspace_id)
+        )
+        return [
+            row.id
+            for row in rows
+            if match.holds(free := (row.reason, row.revert_reason or ""))
+            or (not things.isdisjoint((row.survivor_id, row.merged_id)) and match.says_any(free))
+        ]
+
+    def _labels(
+        self, covered: dict[uuid.UUID, FactData], things: set[uuid.UUID]
+    ) -> dict[uuid.UUID, str]:
+        """The things that lose their label, each with the name it keeps."""
+        out = dict.fromkeys(things, REMOVED_TEXT)
+        gone: dict[uuid.UUID, set[str]] = {}
+        for fact in covered.values():
+            if fact.predicate_key == KNOWN_AS_KEY:
+                gone.setdefault(fact.subject_id, set()).add(normalise_value(fact.value or ""))
+        entities = self.world.repository.entities_by_ids(self.workspace_id, gone)
+        kept = self._facts(
+            WorldFact.predicate_key == KNOWN_AS_KEY,
+            WorldFact.subject_id.in_(list(gone)),
+            WorldFact.id.not_in(list(covered)),
+            WorldFact.invalidated_at.is_(None),
+        )
+        for entity_id, entity in entities.items():
+            if entity_id not in out and normalise_value(entity.label) in gone[entity_id]:
+                left = (f.value for f in kept if f.subject_id == entity_id and f.value)
+                out[entity_id] = next(left, REMOVED_TEXT)
+        return out
+
+    def _documents(self, match: _Match) -> dict[uuid.UUID, str]:
+        rows = self.session.execute(
+            select(WorldDocument.id, WorldDocument.text).where(
+                WorldDocument.workspace_id == self.workspace_id,
+                WorldDocument.text.is_not(None),
+                _like(match.needles, WorldDocument.text),
+            )
+        ).all()
+        masked = {row_id: match.quotes.mask(text or "") for row_id, text in rows}
+        return {row_id: masked[row_id] for row_id, text in rows if masked[row_id] != text}
+
+    def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """The search passages that hold a quote, or part of one cut between two of them."""
+        if not match.needles:
+            return {}
+        of = RetrievalChunk
+        hold = select(of.knowledge_source_id, of.path).where(
+            of.workspace_id == self.workspace_id, _like(match.needles, of.content)
+        )
+        read_from = select(WorldDocument.knowledge_source_id, WorldDocument.path).where(
+            WorldDocument.id.in_(documents)
+        )
+        places = {
+            (source_id, path)
+            for query in (hold, read_from)
+            for source_id, path in self.session.execute(query)
+        }
+        out: dict[uuid.UUID, str] = {}
+        for source_id, path in places:
+            rows = self.session.scalars(
+                select(of)
+                .where(of.knowledge_source_id == source_id, of.path.is_not_distinct_from(path))
+                .order_by(of.start_line, of.end_line, of.id)
+            ).all()
+            texts = [match.quotes.mask(row.content) for row in rows]
+            if path is not None:
+                # Past the line each piece repeats, so that a quote runs on.
+                starts, header = [], None
+                for text in texts:
+                    first = text.partition("\n")[0]
+                    repeated = first == header or first.startswith(path)
+                    starts.append(len(first) if repeated else 0)
+                    header = first
+                texts = match.quotes.mask_pieces(texts, starts)
+            out |= {r.id: text for r, text in zip(rows, texts, strict=True) if text != r.content}
+        return out
+
+
+class _Match(NamedTuple):
+    """What to look for: the quotes, and the statements, that go."""
+
+    quotes: Removals
+    exact: frozenset[str]
+    values: frozenset[str]
+    #: A word of each quote, to look for in the database first; ``None`` is any word.
+    needles: list[str | None]
+
+    @property
+    def all_needles(self) -> list[str | None]:
+        return [*self.needles, *map(_needle, self.values)]
+
+    def holds(self, item: object) -> bool:
+        """Whether it repeats a quote."""
+        return self.quotes.found_in(item) or any(words(t) in self.exact for t in strings(item))
+
+    def says_any(self, item: object) -> bool:
+        """Whether it repeats a value, in so many words."""
+        return any(
+            f" {value} " in f" {words(text)} "
+            for text in strings(item)
+            for value in self.values
+            if value
+        )
+
+
+def _mapped(item: Any, change: Callable[[str], str]) -> Any:
+    """``item`` with ``change`` made to every text in it."""
+    if isinstance(item, str):
+        return change(item)
+    if isinstance(item, dict):
+        return {key: _mapped(value, change) for key, value in item.items()}
+    if isinstance(item, list):
+        return [_mapped(value, change) for value in item]
+    return item
+
+
+def _needle(text: str) -> str | None:
+    """The longest plain word of ``text``, in lower case; ``None`` when it has none."""
+    return max(re.findall(r"[a-z0-9]+", text.lower()), key=len, default=None)
+
+
+def _like(needles: Sequence[str | None], *columns: Any) -> ColumnElement[bool]:
+    """Rows that hold one of ``needles``: a first cut, to be looked at word by word."""
+    wanted = {needle for needle in needles if needle is not None}
+    if None in needles:
+        return true()
+    return or_(
+        false(),
+        *(func.lower(cast(column, Text)).contains(w) for column in columns for w in sorted(wanted)),
+    )
+
+
+# --- taking it away -------------------------------------------------------- #
+
+
+def remove_fact(
+    world: WorldModelService,
+    workspace_id: uuid.UUID,
+    fact_id: uuid.UUID,
+    *,
+    also: Iterable[uuid.UUID] = (),
+    digest: str,
+    reason_kind: str,
+    actor: str,
+) -> tuple[uuid.UUID, RemovalPlan]:
+    """Remove what ``digest`` stands for, all of it or none; the removal's id, and what went.
+
+    Raises :class:`RemovalChangedError` when that is no longer what would go.
+    """
+    repo, session = world.repository, world.session
+    repo.lock_names(workspace_id)
+    plan = plan_removal(world, workspace_id, fact_id, also=also)
+    if plan.digest != digest:
+        raise RemovalChangedError(plan)
+    now = world._now()
+    request_id = uuid.uuid4()
+    for table in _BLANKED:
+        session.add_all(
+            WorldRemoval(
+                workspace_id=workspace_id,
+                request_id=request_id,
+                target_table=table,
+                target_id=row_id,
+                actor=actor,
+                reason_kind=reason_kind,
+                fingerprints=plan.fingerprints.get(row_id, {}),
+                created_at=now,
+                updated_at=now,
+            )
+            for row_id in plan.rows[table]
+        )
+    session.flush()
+
+    _blank_facts(session, plan, now=now)
+    for table, model in _BLANKED.items():
+        if table in REMOVAL_BLANKS and table != "world_fact":
+            session.execute(
+                update(model)
+                .where(model.id.in_(plan.rows[table]))
+                .values(**REMOVAL_BLANKS[table], updated_at=now)
+                .execution_options(synchronize_session=False)
+            )
+    session.expire_all()
+    _blank_proposals(session, plan, actor=actor, now=now)
+    for merge in session.scalars(
+        select(WorldEntityMerge).where(WorldEntityMerge.id.in_(plan.rows["world_entity_merge"]))
+    ):
+        merge.reason = REMOVED_TEXT
+        merge.revert_reason = merge.revert_reason and REMOVED_TEXT
+    for entity in session.scalars(
+        select(WorldEntity).where(WorldEntity.id.in_(plan.rows["world_entity"]))
+    ):
+        entity.label = plan.edits[entity.id]
+        entity.described_in = None
+    for document in session.scalars(
+        select(WorldDocument).where(WorldDocument.id.in_(plan.rows["world_document"]))
+    ):
+        document.text = plan.edits[document.id]
+        document.content_hash = content_hash(document.text)
+        if document.status == "running":  # its reader has the words: it is to start again
+            document.status, document.lease_until = "pending", None
+    session.flush()
+    _rewrite_passages(world, plan)
+    _forget_responses(session, plan)
+
+    gone = {fact.predicate_key for fact in plan.facts if fact.is_live and fact.predicate_key}
+    for key in sorted(gone):
+        relation: RelationDef | None = world.get_relation(workspace_id, key)
+        world._close_after(workspace_id, relation, now=now)
+    return request_id, plan
+
+
+def _blank_facts(session: Session, plan: RemovalPlan, *, now: datetime) -> None:
+    for fact in plan.facts:
+        ended = (
+            {"invalidated_at": now, "invalidated_reason": InvalidatedReason.REMOVED.value}
+            if fact.is_live
+            else {}
+        )
+        session.execute(
+            update(WorldFact)
+            .where(WorldFact.id == fact.id)
+            .values(
+                **REMOVAL_BLANKS["world_fact"],
+                dedup_key=f"removed:{fact.id}",
+                removed_at=now,
+                updated_at=now,
+                **ended,
+            )
+            .execution_options(synchronize_session=False)
+        )
+
+
+def _blank_proposals(session: Session, plan: RemovalPlan, *, actor: str, now: datetime) -> None:
+    for row in session.scalars(
+        select(WorldProposal).where(WorldProposal.id.in_(plan.rows["world_proposal"]))
+    ):
+        row.payload, row.rationale = {}, REMOVED_TEXT
+        if row.status == ProposalStatus.PROPOSED.value:  # nothing is left to accept
+            row.status = ProposalStatus.REJECTED.value
+            row.decided_by, row.decided_at = actor, now
+            row.decision_reason = REMOVED_TEXT
+        elif row.decision_reason is not None:
+            row.decision_reason = REMOVED_TEXT
+
+
+def _rewrite_passages(world: WorldModelService, plan: RemovalPlan) -> None:
+    """Put each masked passage in the index and take the old one out, in this transaction."""
+    session = world.session
+    connection = session.connection()
+    store = PgVectorStore(
+        lambda: Session(bind=connection, join_transaction_mode="create_savepoint"),
+        None,  # its vector is made at the next sync: no model call in a transaction
+        removal_key=world.repository.removal_key,
+    )
+    by_source: dict[uuid.UUID, list[RetrievalChunk]] = {}
+    for row in session.scalars(
+        select(RetrievalChunk).where(RetrievalChunk.id.in_(plan.rows["retrieval_chunk"]))
+    ):
+        by_source.setdefault(row.knowledge_source_id, []).append(row)
+    for source_id, rows in by_source.items():
+        chunks = [
+            Chunk(
+                content=plan.edits[row.id],
+                chunk_type=ChunkType(row.chunk_type.value),
+                path=row.path,
+                start_line=row.start_line,
+                end_line=row.end_line,
+                language=row.language,
+                weight=row.weight,
+                metadata=_mapped(row.chunk_metadata or {}, plan.match.quotes.mask),
+            )
+            for row in rows
+        ]
+        written = store.index(str(source_id), chunks)
+        if written.errors:
+            raise RuntimeError("the search passages could not be rewritten")
+        store.delete_chunks(str(source_id), [row.id for row in rows])
+        store.refresh_counts(str(source_id))
+    session.expire_all()
+
+
+def _forget_responses(session: Session, plan: RemovalPlan) -> None:
+    """Delete the stored answers of the API that name a row it changed, or repeat a quote."""
+    changed = {str(row_id) for ids in plan.rows.values() for row_id in ids}
+    for row in session.scalars(select(IdempotencyKey)):
+        body = base64.b64decode(row.response.get("body_b64", "")).decode(errors="replace")
+        if plan.match.holds(body) or any(row_id in body for row_id in changed):
+            session.delete(row)
+    session.flush()
+
+
+__all__ = [
+    "MAX_OPTIONAL",
+    "REASON_KINDS",
+    "RemovalChangedError",
+    "RemovalPlan",
+    "plan_removal",
+    "remove_fact",
+]

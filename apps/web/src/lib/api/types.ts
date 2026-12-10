@@ -2870,7 +2870,39 @@ export interface FactOut {
   recorded_at: string;
   invalidated_at: string | null;
   invalidated_reason: string | null;
+  /** When its words were removed for good, and the kind of reason given. */
+  removed_at?: string | null;
+  removed_reason?: string | null;
   evidence: EvidenceOut[];
+}
+
+/** A fact as the person removing it reads it. */
+export interface WorldRemovalFactOut {
+  id: string;
+  subject: string;
+  phrase: string;
+  target: string;
+}
+
+/** What removing a fact for good takes with it (GET /world/facts/{id}/removal). */
+export interface WorldRemovalPreviewOut {
+  facts: WorldRemovalFactOut[];
+  /** Other facts with the same value, or that lose a quote: removed only when asked. */
+  optional: WorldRemovalFactOut[];
+  /** The rows that change, by table. */
+  counts: Record<string, number>;
+  /** Stands for all of it: sent back, so that nothing else is removed. */
+  digest: string;
+}
+
+export type WorldRemovalReason =
+  "personal_data" | "agreement_ended" | "added_by_mistake" | "other";
+
+/** Body for POST /world/facts/{id}/removal. */
+export interface WorldRemovalIn {
+  reason_kind: WorldRemovalReason;
+  also_fact_ids: string[];
+  digest: string;
 }
 
 /** A proposed fact awaiting a person's decision (machines propose). */

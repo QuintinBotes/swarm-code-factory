@@ -445,6 +445,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/facts/{fact_id}/feedback": ("WorldFact",),
     "POST /world/facts/{fact_id}/supersede": ("WorldFact",),
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
+    "GET /world/facts/{fact_id}/removal": ("WorldFact",),
+    "POST /world/facts/{fact_id}/removal": ("WorldFact",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
     "PUT /world/ontology/classes/{key}": ("ClassKey",),
@@ -763,6 +765,8 @@ NAMED: dict[str, str] = {
     "GET /world/documents source": "KnowledgeSource",
     "GET /world/facts subject": "WorldEntity",
     "GET /world/facts object": "WorldEntity",
+    "GET /world/facts/{fact_id}/removal also_fact_ids": "WorldFact",
+    "POST /world/facts/{fact_id}/removal also_fact_ids": "WorldFact",
     "GET /board/tasks assignee_id": "User",
     "GET /audit actor_id": "User",
     "GET /audit target_id": "Task",
@@ -1110,6 +1114,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorldEvidence": ("GET /world/entities/{entity_id}",),
     "WorldExtractionDrop": ("POST /world/ingest",),
     "WorldFactFeedback": ("GET /world/facts",),
+    "WorldRemoval": ("GET /world/facts", "POST /world/facts/{fact_id}/removal"),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
     "ChangeOutcome": (

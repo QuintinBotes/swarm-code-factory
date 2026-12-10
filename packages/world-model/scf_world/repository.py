@@ -37,7 +37,9 @@ from scf_db.models.world import (
     WorldFactFeedback,
     WorldProposal,
     WorldRelation,
+    WorldRemoval,
 )
+from scf_knowledge.removed import RemovalKey, Removals
 from scf_world.ledger import (
     ClassDef,
     ConflictError,
@@ -56,6 +58,7 @@ from scf_world.ledger import (
     ProposalStatus,
     RelationDef,
     RelationKind,
+    RemovedError,
     SourceKind,
     Statement,
     dedup_key,
@@ -147,6 +150,7 @@ def _fact_data(row: WorldFact) -> FactData:
         invalidated_reason=(
             InvalidatedReason(row.invalidated_reason) if row.invalidated_reason else None
         ),
+        removed_at=ensure_utc(row.removed_at) if row.removed_at else None,
     )
 
 
@@ -240,12 +244,34 @@ def _evidence_data(row: WorldEvidence) -> EvidenceData:
 class WorldRepository:
     """Workspace-scoped SQL over the world tables (flush-only)."""
 
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, *, removal_key: RemovalKey | None = None) -> None:
         self._session = session
+        self._removal_key = removal_key
 
     @property
     def session(self) -> Session:
         return self._session
+
+    def removals(self, workspace_id: uuid.UUID) -> Removals:
+        """What this workspace removed for good (#759)."""
+        return Removals.of(self._session, workspace_id, self._removal_key)
+
+    def removal_reasons(
+        self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, str]:
+        """The kind of reason each removed fact among ``fact_ids`` was removed for."""
+        if not fact_ids:
+            return {}
+        rows = self._session.execute(
+            select(WorldRemoval.target_id, WorldRemoval.reason_kind).where(
+                WorldRemoval.workspace_id == workspace_id, WorldRemoval.target_id.in_(fact_ids)
+            )
+        )
+        return {row.target_id: row.reason_kind for row in rows}
+
+    @property
+    def removal_key(self) -> RemovalKey | None:
+        return self._removal_key
 
     # --- ontology ------------------------------------------------------ #
 
@@ -627,8 +653,12 @@ class WorldRepository:
         proposal_id: uuid.UUID | None = None,
         supersedes_id: uuid.UUID | None = None,
         now: datetime,
+        copied: bool = False,
     ) -> tuple[FactData, bool]:
         """Append a fact, or return the existing live duplicate.
+
+        A statement that was removed for good raises :class:`RemovedError`, unless it is
+        ``copied`` from a fact that stayed.
 
         Dedup is the partial unique index, not a read-then-write check: the
         insert runs in a SAVEPOINT and an integrity conflict resolves to the
@@ -640,6 +670,8 @@ class WorldRepository:
             value=_masked(statement.value),
             qualifiers=_masked(statement.qualifiers),
         )
+        if not copied:
+            self._refuse_removed(workspace_id, statement)
         key = dedup_key(statement)
         row = WorldFact(
             workspace_id=workspace_id,
@@ -682,6 +714,21 @@ class WorldRepository:
                 raise
             return _fact_data(existing), False
         return _fact_data(row), True
+
+    def _refuse_removed(self, workspace_id: uuid.UUID, statement: Statement) -> None:
+        removals = self.removals(workspace_id)
+        if not removals.any_statements:
+            return
+        ends = [statement.subject_id, statement.object_id]
+        labels = self.entities_by_ids(workspace_id, [end for end in ends if end is not None])
+        subjects, objects = ([str(end), labels[end].label] if end in labels else [] for end in ends)
+        hashes = removals.statement(
+            subjects,
+            [statement.phrase, statement.predicate_key or statement.phrase],
+            objects if statement.value is None else [statement.value],
+        )
+        if removals.refuses(hashes):
+            raise RemovedError("this fact was removed for good, so it can't be added again")
 
     def _fact_row(self, workspace_id: uuid.UUID, fact_id: uuid.UUID) -> WorldFact | None:
         row = self._session.get(WorldFact, fact_id)

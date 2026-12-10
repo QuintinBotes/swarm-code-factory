@@ -5,11 +5,12 @@ One row per claim about the world, carrying two clocks: the *world* interval
 and the *record* interval (``created_at``/``invalidated_at``, when SCF
 believed it). ``world_fact`` rows are never updated except for the one-way
 tombstone (``invalidated_at``/``invalidated_reason`` move from NULL to a value
-exactly once) and never deleted; a Postgres trigger enforces both, and a
+exactly once) and a removal that blanks their words, and never deleted; a
+Postgres trigger enforces it, and a
 partial unique index on ``(workspace_id, dedup_key) WHERE invalidated_at IS
 NULL`` makes a duplicate live fact impossible even under parallel ingest.
-Evidence, extraction drops, derivations and decisions are fully append-only
-via the shared immutability trigger. On SQLite (the unit lane) the triggers
+Evidence, extraction drops, derivations and decisions are append-only, again
+but for a removal. On SQLite (the unit lane) the triggers
 are no-ops and the repository layer is the guard: it exposes no update/delete
 path for the append-only tables beyond the tombstone.
 
@@ -21,6 +22,7 @@ the accepted tension: parent rows are never hard-deleted in practice).
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -55,65 +57,146 @@ from scf_db.base import (
     json_type,
 )
 
-#: Name of the plpgsql function guarding ``world_fact``'s one-way tombstone.
-_TOMBSTONE_FN = "forge_world_fact_guard"
+#: Name of the plpgsql function guarding ``world_fact``.
+_FACT_GUARD_FN = "forge_world_fact_guard"
+#: The one guarding the other world tables that hold words.
+_WORLD_GUARD_FN = "scf_world_guard"
 
+#: What stands where removed words stood (#759).
+REMOVED_TEXT = "[removed]"
 
-def _attach_tombstone_trigger(table: FromClause) -> None:
-    """Guard ``world_fact`` on Postgres: DELETE raises; UPDATE may only stamp.
+#: What a removal leaves in a row, per append-only table: the only change the database allows
+#: to it, and only once a ``world_removal`` row names it.
+REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
+    "world_fact": {
+        "phrase": REMOVED_TEXT,
+        "predicate_key": None,
+        "object_id": None,
+        "value": REMOVED_TEXT,
+        "qualifiers": {},
+        "valid_from": None,
+        "valid_from_precision": "unknown",
+        "valid_to": None,
+        "valid_to_precision": "unknown",
+    },
+    "world_evidence": {
+        "quote": REMOVED_TEXT,
+        "source_ref": REMOVED_TEXT,
+        "doc_time": None,
+        "document_id": None,
+    },
+    "world_extraction_drop": {"item": None, "source_ref": REMOVED_TEXT},
+    "world_decision": {"title": REMOVED_TEXT, "outcome": REMOVED_TEXT, "links": {}},
+}
 
-    Mirrors :func:`scf_db.base.attach_immutability_trigger`'s registration
-    (``after_create``/``before_drop`` DDL, Postgres-only) but allows exactly one
-    transition — ``invalidated_at``/``invalidated_reason`` moving from NULL to
-    a value on a still-live row. Any other column change, a second stamp, or a
-    DELETE raises. The ``NEW.invalidated_at IS NULL`` check also refuses
-    updated_at-only touch updates: every permitted UPDATE is a tombstone.
-    """
-    if not isinstance(table, Table):  # pragma: no cover - defensive, never hit
-        raise TypeError("_attach_tombstone_trigger requires a mapped Table")
-
-    create_fn = DDL(
-        f"""
-        CREATE OR REPLACE FUNCTION {_TOMBSTONE_FN}() RETURNS trigger AS $$
-        BEGIN
-            IF TG_OP = 'DELETE' THEN
-                RAISE EXCEPTION 'world_fact is append-only';
-            END IF;
+#: ``world_fact``: DELETE raises. An UPDATE may invalidate a live fact, once, or blank a fact
+#: that a ``world_removal`` row names, once. Every other change raises.
+FACT_GUARD_SQL = f"""
+    CREATE OR REPLACE FUNCTION {_FACT_GUARD_FN}() RETURNS trigger AS $$
+    DECLARE
+        expected jsonb;
+    BEGIN
+        IF TG_OP = 'DELETE' THEN
+            RAISE EXCEPTION 'world_fact is append-only';
+        END IF;
+        IF NEW.removed_at IS NOT DISTINCT FROM OLD.removed_at THEN
             IF OLD.invalidated_at IS NOT NULL THEN
                 RAISE EXCEPTION 'world_fact %% is already invalidated', OLD.id;
             END IF;
             IF (to_jsonb(NEW) - 'invalidated_at' - 'invalidated_reason' - 'updated_at')
                IS DISTINCT FROM
                (to_jsonb(OLD) - 'invalidated_at' - 'invalidated_reason' - 'updated_at')
+               OR NEW.invalidated_at IS NULL
             THEN
                 RAISE EXCEPTION 'world_fact %% may only be invalidated', OLD.id;
             END IF;
-            IF NEW.invalidated_at IS NULL THEN
-                RAISE EXCEPTION 'world_fact %% may only be invalidated', OLD.id;
-            END IF;
             RETURN NEW;
-        END;
-        $$ LANGUAGE plpgsql;
-        """
-    )
-    trigger_name = f"{table.name}_tombstone"
-    create_trigger = DDL(
-        f"""
-        CREATE TRIGGER {trigger_name}
-        BEFORE UPDATE OR DELETE ON {table.name}
-        FOR EACH ROW EXECUTE FUNCTION {_TOMBSTONE_FN}();
-        """
-    )
-    drop_trigger = DDL(f"DROP TRIGGER IF EXISTS {trigger_name} ON {table.name};")
+        END IF;
+        IF OLD.removed_at IS NOT NULL THEN
+            RAISE EXCEPTION 'world_fact %% is already removed', OLD.id;
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1 FROM world_removal
+            WHERE target_table = 'world_fact' AND target_id = OLD.id
+        ) THEN
+            RAISE EXCEPTION 'world_fact %% has no removal on record', OLD.id;
+        END IF;
+        expected := to_jsonb(OLD) || TG_ARGV[0]::jsonb || jsonb_build_object(
+            'dedup_key', 'removed:' || OLD.id, 'removed_at', NEW.removed_at
+        );
+        IF OLD.invalidated_at IS NULL THEN
+            expected := expected || jsonb_build_object(
+                'invalidated_at', NEW.invalidated_at, 'invalidated_reason', 'removed'
+            );
+        END IF;
+        IF (to_jsonb(NEW) - 'updated_at') IS DISTINCT FROM (expected - 'updated_at') THEN
+            RAISE EXCEPTION 'world_fact %% may only be blanked', OLD.id;
+        END IF;
+        RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+"""
 
-    event.listen(table, "after_create", create_fn.execute_if(dialect="postgresql"))
-    event.listen(table, "after_create", create_trigger.execute_if(dialect="postgresql"))
-    event.listen(table, "before_drop", drop_trigger.execute_if(dialect="postgresql"))
+#: The others: DELETE raises, and an UPDATE may only blank a row that is on record, once.
+WORLD_GUARD_SQL = f"""
+    CREATE OR REPLACE FUNCTION {_WORLD_GUARD_FN}() RETURNS trigger AS $$
+    BEGIN
+        IF TG_OP = 'DELETE' THEN
+            RAISE EXCEPTION 'table %% is append-only and cannot be modified', TG_TABLE_NAME;
+        END IF;
+        IF to_jsonb(OLD) @> TG_ARGV[0]::jsonb THEN
+            RAISE EXCEPTION '%% %% is already removed', TG_TABLE_NAME, OLD.id;
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1 FROM world_removal
+            WHERE target_table = TG_TABLE_NAME AND target_id = OLD.id
+        ) THEN
+            RAISE EXCEPTION 'table %% is append-only: no removal of %% is on record',
+                TG_TABLE_NAME, OLD.id;
+        END IF;
+        IF (to_jsonb(NEW) - 'updated_at')
+           IS DISTINCT FROM ((to_jsonb(OLD) || TG_ARGV[0]::jsonb) - 'updated_at')
+        THEN
+            RAISE EXCEPTION 'table %% is append-only: %% may only be blanked',
+                TG_TABLE_NAME, OLD.id;
+        END IF;
+        RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+"""
+
+
+def world_guard_trigger_sql(table_name: str) -> str:
+    """The trigger that holds a table of :data:`REMOVAL_BLANKS` to its one allowed change."""
+    fact = table_name == "world_fact"
+    return f"""
+        CREATE TRIGGER {table_name}_{"tombstone" if fact else "immutable"}
+        BEFORE UPDATE OR DELETE ON {table_name}
+        FOR EACH ROW EXECUTE FUNCTION
+        {_FACT_GUARD_FN if fact else _WORLD_GUARD_FN}('{json.dumps(REMOVAL_BLANKS[table_name])}');
+        """
+
+
+def _attach_world_guard(table: FromClause) -> None:
+    """Guard a table of :data:`REMOVAL_BLANKS` on Postgres, through ``create_all`` and Alembic."""
+    if not isinstance(table, Table):  # pragma: no cover - defensive, never hit
+        raise TypeError("_attach_world_guard requires a mapped Table")
+    fact = table.name == "world_fact"
+    guard = FACT_GUARD_SQL if fact else WORLD_GUARD_SQL
+    for sql in (guard, world_guard_trigger_sql(table.name)):
+        event.listen(table, "after_create", DDL(sql).execute_if(dialect="postgresql"))
+    trigger = f"{table.name}_{'tombstone' if fact else 'immutable'}"
     event.listen(
         table,
-        "after_drop",
-        DDL(f"DROP FUNCTION IF EXISTS {_TOMBSTONE_FN}();").execute_if(dialect="postgresql"),
+        "before_drop",
+        DDL(f"DROP TRIGGER IF EXISTS {trigger} ON {table.name};").execute_if(dialect="postgresql"),
     )
+    if fact:
+        event.listen(
+            table,
+            "after_drop",
+            DDL(f"DROP FUNCTION IF EXISTS {_FACT_GUARD_FN}();").execute_if(dialect="postgresql"),
+        )
 
 
 class WorldClass(WorkspaceScopedModel):
@@ -190,7 +273,8 @@ class WorldFact(WorkspaceScopedModel):
             "(invalidated_at IS NULL AND invalidated_reason IS NULL) "
             "OR (invalidated_at IS NOT NULL AND invalidated_reason IS NOT NULL "
             "AND invalidated_reason IN "
-            "('superseded','retracted','underived','source_deleted','merged_away'))",
+            "('superseded','retracted','underived','source_deleted','merged_away',"
+            "'removed'))",
             name="world_fact_tombstone_pair",
         ),
         Index(
@@ -242,8 +326,10 @@ class WorldFact(WorkspaceScopedModel):
     dedup_key: Mapped[str] = mapped_column(String(64), nullable=False)
     invalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: ``superseded`` | ``retracted`` | ``underived`` | ``source_deleted`` |
-    #: ``merged_away``.
+    #: ``merged_away`` | ``removed``.
     invalidated_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    #: When its words were removed for good; ``world_removal`` says by whom and why.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class WorldEvidence(WorkspaceScopedModel):
@@ -458,13 +544,37 @@ class WorldFactFeedback(WorkspaceScopedModel):
     outcome: Mapped[str] = mapped_column(String(16), nullable=False)
 
 
-# Postgres: tombstone-only guard on world_fact; append-only elsewhere.
-_attach_tombstone_trigger(WorldFact.__table__)
-attach_immutability_trigger(WorldEvidence.__table__)
-attach_immutability_trigger(WorldExtractionDrop.__table__)
+class WorldRemoval(WorkspaceScopedModel):
+    """One row whose words were removed for good: what, by whom and why, never the words (#759).
+
+    The database lets a row of :data:`REMOVAL_BLANKS` be blanked only once this exists.
+    """
+
+    __tablename__ = "world_removal"
+    __table_args__ = (
+        CheckConstraint(
+            "reason_kind IN ('personal_data','agreement_ended','added_by_mistake','other')",
+            name="world_removal_reason_kind",
+        ),
+        UniqueConstraint("target_table", "target_id", name="uq_world_removal_target"),
+    )
+
+    #: One per press of the button: the rows removed together.
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    target_table: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: Keyed hashes that keep the words from coming back (see ``scf_knowledge.removed``).
+    fingerprints: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
+
+
+# Postgres: the tables that hold words may be blanked once; the rest are append-only.
+for _guarded in (WorldFact, WorldEvidence, WorldExtractionDrop, WorldDecision):
+    _attach_world_guard(_guarded.__table__)
 attach_immutability_trigger(WorldDerivation.__table__)
-attach_immutability_trigger(WorldDecision.__table__)
 attach_immutability_trigger(WorldFactFeedback.__table__)
+attach_immutability_trigger(WorldRemoval.__table__)
 for _append_only in (
     WorldFact,
     WorldEvidence,
@@ -472,11 +582,13 @@ for _append_only in (
     WorldDerivation,
     WorldDecision,
     WorldFactFeedback,
+    WorldRemoval,
 ):
     attach_truncate_trigger(_append_only.__table__)
 
 
 __all__ = [
+    "REMOVED_TEXT",
     "WorldAllowance",
     "WorldClass",
     "WorldDecision",
@@ -490,4 +602,5 @@ __all__ = [
     "WorldFactFeedback",
     "WorldProposal",
     "WorldRelation",
+    "WorldRemoval",
 ]

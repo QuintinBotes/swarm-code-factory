@@ -24,10 +24,11 @@ from sqlalchemy.orm import Session
 
 from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.redaction import redact_secrets
-from scf_db.models.world import WorldDocument
+from scf_db.models.world import REMOVED_TEXT, WorldDocument
 from scf_world.conflicts import Conflict, functional_conflicts
 from scf_world.decisions import DriftReport, drift
 from scf_world.documents import content_hash, latest_version
+from scf_world.extraction import DropReason
 from scf_world.governance import Precedent, Verdict, gate
 from scf_world.identity import (
     ancestors,
@@ -58,6 +59,7 @@ from scf_world.ledger import (
     ProposalStatus,
     RelationDef,
     RelationKind,
+    RemovedError,
     SourceKind,
     Statement,
     WorldValidationError,
@@ -96,6 +98,10 @@ _MAX_MERGE_HOPS = 8
 # has fire-and-forget worker tasks (no job record to report progress through);
 # move it to a worker job with a progress row when longer documents are needed.
 MAX_INGEST_CHARS = 50_000
+
+
+def _given(*values: object) -> list[str]:
+    return [str(value) for value in values if value is not None]
 
 
 def _utc_now() -> datetime:
@@ -208,6 +214,7 @@ class IngestResult:
     drops: int
     drops_by_reason: dict[str, int]
     fact_ids: tuple[uuid.UUID, ...]
+    document_id: uuid.UUID
 
 
 @dataclass(frozen=True)
@@ -618,6 +625,7 @@ class WorldModelService:
                 proposal_id=fact.proposal_id,
                 supersedes_id=fact.id,
                 now=now,
+                copied=True,
             )
             for quote in quotes.get(fact.id, []):
                 self._repo.insert_evidence(
@@ -1237,6 +1245,7 @@ class WorldModelService:
                 proposal_id=current.proposal_id,
                 supersedes_id=current.id,
                 now=now,
+                copied=True,
             )
             for quote in evidence.get(current.id, []):
                 self._repo.insert_evidence(
@@ -1826,6 +1835,15 @@ class WorldModelService:
             if entity_id is not None:
                 self._entity_or_404(workspace_id, entity_id)
         now = self._now()
+        removals = self._repo.removals(workspace_id)
+        if removals.refuses(
+            removals.statement(
+                _given(inp.subject_id, inp.subject_name),
+                _given(inp.phrase, inp.predicate_key),
+                _given(inp.object_id, inp.object_name, inp.value),
+            )
+        ):
+            raise RemovedError("this fact was removed for good, so it can't be suggested again")
         identity = inp.identity()
         precedents: list[Precedent] = []
         for past in self._repo.list_decided_proposals(workspace_id):
@@ -1968,7 +1986,7 @@ class WorldModelService:
             return response
 
         # Masked whole, before any cut, so quotes are verbatim in the text as it is kept.
-        text = redact_secrets(text)
+        text = self._repo.removals(workspace_id).mask(redact_secrets(text))
         pages = split_pages(source_ref, text, batch_chars)
         reading = read_pages(
             pages,
@@ -2055,7 +2073,24 @@ class WorldModelService:
         described_lookup: dict[str, EntityData] = {}
         named_lookup: dict[str, EntityData] = {}
 
+        removals = self._repo.removals(workspace_id)
+
+        def drop_removed(index: int) -> None:
+            reason = DropReason.REMOVED.value
+            drops_by_reason[reason] = drops_by_reason.get(reason, 0) + 1
+            self._repo.insert_drop(
+                workspace_id,
+                source_ref=source_ref,
+                chunk_index=index,
+                reason=reason,
+                item=None,
+                now=now,
+            )
+
         for index, drop in reading.drops:
+            if removals.found_in(drop.item) or (drop.item and removals.stated_in(drop.item)):
+                drop_removed(index)
+                continue
             drops_by_reason[drop.reason.value] = drops_by_reason.get(drop.reason.value, 0) + 1
             self._repo.insert_drop(
                 workspace_id,
@@ -2108,6 +2143,20 @@ class WorldModelService:
                 described_lookup.setdefault(normalise_name(entity.label), entity)
 
         for index, verified in reading.statements:
+            # Before any thing is added for it: one whose name was removed stays away too.
+            target = verified.object_name or verified.value or ""
+            hashes = removals.statement([verified.subject], [verified.phrase], [target])
+            for name, kind in (
+                (verified.subject, verified.subject_kind),
+                (verified.object_name, verified.object_kind),
+            ):
+                if name is not None and kind != "described":
+                    hashes += removals.statement([name], [KNOWN_AS_KEY], [name])
+            if removals.refuses(hashes) or any(
+                REMOVED_TEXT in part for part in (verified.subject, verified.phrase, target)
+            ):
+                drop_removed(index)
+                continue
             evidence: dict[str, Any] = {
                 "source_ref": source_ref,
                 "chunk_index": index,
@@ -2155,13 +2204,17 @@ class WorldModelService:
             )
             relation = relations.get(predicate_key) if predicate_key else None
             statement = self._adjust_for_relation(statement, relation)
-            fact, created = self._repo.insert_fact(
-                workspace_id,
-                statement,
-                source_kind=SourceKind.DOCUMENT,
-                actor=actor,
-                now=now,
-            )
+            try:
+                fact, created = self._repo.insert_fact(
+                    workspace_id,
+                    statement,
+                    source_kind=SourceKind.DOCUMENT,
+                    actor=actor,
+                    now=now,
+                )
+            except RemovedError:  # under another of its things' names
+                drop_removed(index)
+                continue
             self._repo.insert_evidence(workspace_id, fact_id=fact.id, now=now, **evidence)
             fact_ids.append(fact.id)
             if created:
@@ -2179,6 +2232,7 @@ class WorldModelService:
             drops=sum(drops_by_reason.values()),
             drops_by_reason=drops_by_reason,
             fact_ids=tuple(fact_ids),
+            document_id=document_id,
         )
         return result, touched_predicates
 
@@ -2230,17 +2284,24 @@ class WorldModelService:
         invalidated = self._withdraw_unfounded(workspace_id, derived, now=now)
 
         created = 0
+        refused: set[uuid.UUID] = set()
         for item in derived:  # depth order: premises precede consequences
             key = dedup_key(item.to_statement())
             if key in existing_by_key:
                 continue
-            fact, _ = self._repo.insert_fact(
-                workspace_id,
-                item.to_statement(),
-                source_kind=SourceKind.RULE,
-                actor=actor,
-                now=now,
-            )
+            try:
+                if not refused.isdisjoint(item.premise_ids):
+                    raise RemovedError("it follows from a fact that was removed")
+                fact, _ = self._repo.insert_fact(
+                    workspace_id,
+                    item.to_statement(),
+                    source_kind=SourceKind.RULE,
+                    actor=actor,
+                    now=now,
+                )
+            except RemovedError:
+                refused.add(item.id)
+                continue
             real_ids[item.id] = fact.id
             premises = [real_ids.get(premise, premise) for premise in item.premise_ids]
             self._repo.insert_derivation(

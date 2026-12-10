@@ -8,9 +8,10 @@ and never the proposer, decide), and the workspace's run-lessons setting, which
 needs ADMIN. A personal access token or an agent's token never records a decision,
 which would be stored as its owner's own. Ingest resolves the workspace model
 client and refuses with 503 when none is configured. Every mutation emits
-exactly one audit event (``world.<verb>``) in the same transaction, with fact
-text clipped to 200 characters. Domain rules live in ``scf_world``; this module only maps
-HTTP <-> service and translates domain errors (404/403/409/422/503).
+exactly one audit event (``world.<verb>``) in the same transaction, with ids and no
+fact's words. Removing a fact's content for good needs an admin signed in on the web.
+Domain rules live in ``scf_world``; this module only maps HTTP <-> service and translates
+domain errors (404/403/409/422/503).
 """
 
 from __future__ import annotations
@@ -68,6 +69,10 @@ from scf_api.schemas.world import (
     RelationIn,
     RelationOut,
     RelationsOut,
+    RemovalFactOut,
+    RemovalIn,
+    RemovalOut,
+    RemovalPreviewOut,
     RevertIn,
     RunLessonsSettings,
     StatementIn,
@@ -105,6 +110,13 @@ from scf_world import (
     WorldValidationError,
 )
 from scf_world.documents import documents_of
+from scf_world.removal import (
+    MAX_OPTIONAL,
+    RemovalChangedError,
+    RemovalPlan,
+    plan_removal,
+    remove_fact,
+)
 
 router = APIRouter(
     prefix="/world",
@@ -165,6 +177,17 @@ def _require_signed_in_person(principal: WriterDep) -> Principal:
 PersonDep = Annotated[Principal, Depends(_require_signed_in_person)]
 
 
+def _require_signed_in_admin(principal: AdminDep) -> Principal:
+    if not principal.web_session:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="only a signed-in admin removes a fact"
+        )
+    return principal
+
+
+SignedInAdminDep = Annotated[Principal, Depends(_require_signed_in_admin)]
+
+
 @contextmanager
 def _world_errors() -> Iterator[None]:
     """Translate world-model domain errors into HTTP responses."""
@@ -186,13 +209,6 @@ def _world_errors() -> Iterator[None]:
         ) from exc
 
 
-def _clip(text: str | None) -> str | None:
-    """Fact text in audit payloads is capped at 200 characters."""
-    if text is None:
-        return None
-    return text[:200]
-
-
 def _audit(
     service: WorldModelService,
     principal: Principal,
@@ -202,6 +218,7 @@ def _audit(
     target_id: uuid.UUID | None,
     details: dict[str, Any] | None = None,
 ) -> None:
+    """Record a change by its ids. The log is never edited, so no fact's words go in it (#759)."""
     SqlAuditWriter(service.session).emit(
         AuditEvent(
             workspace_id=principal.workspace_id,
@@ -261,6 +278,7 @@ def _fact_out(
     evidence: Mapping[uuid.UUID, Sequence[EvidenceData]] | None = None,
     *,
     effective_confidence: float,
+    removed_reason: str | None = None,
 ) -> FactOut:
     return FactOut(
         id=fact.id,
@@ -289,8 +307,30 @@ def _fact_out(
         invalidated_reason=(
             fact.invalidated_reason.value if fact.invalidated_reason is not None else None
         ),
+        removed_at=fact.removed_at,
+        removed_reason=removed_reason,
         evidence=[_evidence_out(item) for item in (evidence or {}).get(fact.id, [])],
     )
+
+
+def _facts_out(
+    service: WorldModelService, workspace_id: uuid.UUID, facts: Sequence[FactData]
+) -> list[FactOut]:
+    """Facts with their quotes, and why those that were removed went."""
+    evidence = service.evidence_for(workspace_id, [fact.id for fact in facts])
+    effective = _effective(service, workspace_id, facts)
+    reasons = service.repository.removal_reasons(
+        workspace_id, [fact.id for fact in facts if fact.removed_at is not None]
+    )
+    return [
+        _fact_out(
+            fact,
+            evidence,
+            effective_confidence=effective[fact.id],
+            removed_reason=reasons.get(fact.id),
+        )
+        for fact in facts
+    ]
 
 
 def _fact_write_out(
@@ -486,23 +526,12 @@ def get_entity(
     """One entity profile: resolved id, names, and facts on both clocks."""
     with _world_errors():
         profile = service.get_entity_profile(principal.workspace_id, entity_id, at=at, as_of=as_of)
-        evidence = service.evidence_for(
-            principal.workspace_id,
-            [fact.id for fact in (*profile.facts, *profile.object_of)],
-        )
-    effective = _effective(service, principal.workspace_id, [*profile.facts, *profile.object_of])
     return EntityProfileOut(
         entity=_entity_out(profile.entity),
         resolved_id=profile.resolved_id,
         names=list(profile.names),
-        facts=[
-            _fact_out(fact, evidence, effective_confidence=effective[fact.id])
-            for fact in profile.facts
-        ],
-        object_of=[
-            _fact_out(fact, evidence, effective_confidence=effective[fact.id])
-            for fact in profile.object_of
-        ],
+        facts=_facts_out(service, principal.workspace_id, profile.facts),
+        object_of=_facts_out(service, principal.workspace_id, profile.object_of),
         neighbours={
             entity_id: _neighbour_out(entity) for entity_id, entity in profile.neighbours.items()
         },
@@ -559,11 +588,7 @@ def query_facts(
             limit=limit,
             offset=offset,
         )
-        evidence = service.evidence_for(principal.workspace_id, [fact.id for fact in facts])
-    effective = _effective(service, principal.workspace_id, facts)
-    return FactListOut(
-        items=[_fact_out(fact, evidence, effective_confidence=effective[fact.id]) for fact in facts]
-    )
+    return FactListOut(items=_facts_out(service, principal.workspace_id, facts))
 
 
 @router.get("/facts/{fact_id}/feedback", response_model=FeedbackListOut)
@@ -610,7 +635,6 @@ def assert_fact(principal: WriterDep, service: ServiceDep, body: StatementIn) ->
             "subject_id": str(result.fact.subject_id),
             "object_id": str(result.fact.object_id) if result.fact.object_id else None,
             "predicate_key": result.fact.predicate_key,
-            "phrase": _clip(result.fact.phrase),
             "layer": result.fact.layer.value,
             "created": result.created,
             "created_entity_ids": [str(item) for item in result.created_entity_ids],
@@ -667,11 +691,89 @@ def retract_fact(principal: WriterDep, service: ServiceDep, fact_id: uuid.UUID) 
         "fact_retracted",
         target_type="world_fact",
         target_id=fact.id,
-        details={"phrase": _clip(fact.phrase)},
     )
     service.session.commit()
     effective = _effective(service, principal.workspace_id, [fact])
     return _fact_out(fact, effective_confidence=effective[fact.id])
+
+
+def _removal_preview(
+    service: WorldModelService, workspace_id: uuid.UUID, plan: RemovalPlan
+) -> RemovalPreviewOut:
+    facts = [*plan.facts, *plan.optional]
+    things = {end for f in facts for end in (f.subject_id, f.object_id) if end is not None}
+    named = service.repository.entities_by_ids(workspace_id, things)
+
+    def shown(fact: FactData) -> RemovalFactOut:
+        return RemovalFactOut(
+            id=fact.id,
+            subject=named[fact.subject_id].label,
+            phrase=fact.phrase,
+            target=(fact.value or "") if fact.object_id is None else named[fact.object_id].label,
+        )
+
+    return RemovalPreviewOut(
+        facts=[shown(fact) for fact in plan.facts],
+        optional=[shown(fact) for fact in plan.optional],
+        counts=plan.counts,
+        digest=plan.digest,
+    )
+
+
+@router.get("/facts/{fact_id}/removal", response_model=RemovalPreviewOut)
+def preview_removal(
+    principal: SignedInAdminDep,
+    service: ServiceDep,
+    fact_id: uuid.UUID,
+    also_fact_ids: Annotated[list[uuid.UUID] | None, Query(max_length=MAX_OPTIONAL)] = None,
+) -> RemovalPreviewOut:
+    """What removing a fact for good takes with it (an admin signed in on the web)."""
+    with _world_errors():
+        plan = plan_removal(service, principal.workspace_id, fact_id, also=also_fact_ids or ())
+    return _removal_preview(service, principal.workspace_id, plan)
+
+
+@router.post("/facts/{fact_id}/removal", response_model=RemovalOut)
+def remove_fact_for_good(
+    principal: SignedInAdminDep, service: ServiceDep, fact_id: uuid.UUID, body: RemovalIn
+) -> RemovalOut:
+    """Remove a fact's content for good (an admin signed in on the web).
+
+    409 with a new preview when what would go is no longer what ``digest`` stands for.
+    """
+    with _world_errors():
+        try:
+            request_id, plan = remove_fact(
+                service,
+                principal.workspace_id,
+                fact_id,
+                also=body.also_fact_ids,
+                digest=body.digest,
+                reason_kind=body.reason_kind,
+                actor=_actor(principal),
+            )
+        except RemovalChangedError as exc:
+            preview = _removal_preview(service, principal.workspace_id, exc.plan)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"message": str(exc), "preview": preview.model_dump(mode="json")},
+            ) from exc
+    fact_ids = plan.rows["world_fact"]
+    _audit(
+        service,
+        principal,
+        "fact_removed",
+        target_type="world_fact",
+        target_id=fact_id,
+        details={
+            "removal_id": str(request_id),
+            "reason_kind": body.reason_kind,
+            "fact_ids": [str(item) for item in fact_ids],
+            "counts": plan.counts,
+        },
+    )
+    service.session.commit()
+    return RemovalOut(id=request_id, fact_ids=list(fact_ids), counts=plan.counts)
 
 
 @router.post("/ingest", response_model=IngestOut)
@@ -699,7 +801,7 @@ def ingest(
         target_type="world_source",
         target_id=None,
         details={
-            "source_ref": _clip(body.source_ref),
+            "document_id": str(result.document_id),
             "chunks": result.chunks,
             "facts_created": result.facts_created,
             "duplicates": result.duplicates,
@@ -787,7 +889,6 @@ def create_proposal(principal: ProposerDep, service: ServiceDep, body: ProposalI
         target_id=proposal.id,
         details={
             "proposer_kind": proposal.proposer_kind.value,
-            "phrase": _clip(body.phrase),
             "predicate_key": body.predicate_key,
             "gate_decision": proposal.gate.get("decision"),
         },
@@ -822,7 +923,7 @@ def decide_proposal(
             "accepted": body.accept,
             "decider_kind": SourceKind.PERSON.value,
             "proposer_kind": outcome.proposal.proposer_kind.value,
-            "proposer": _clip(outcome.proposal.proposer),
+            "proposer": outcome.proposal.proposer,
             "fact_id": str(outcome.fact.id) if outcome.fact is not None else None,
             "object_id": (
                 str(outcome.fact.object_id)
@@ -1165,7 +1266,7 @@ def record_decision(principal: RecorderDep, service: ServiceDep, body: DecisionI
         "decision_recorded",
         target_type="world_decision",
         target_id=decision.id,
-        details={"title": _clip(decision.title), "fact_count": len(decision.fact_ids)},
+        details={"fact_count": len(decision.fact_ids)},
     )
     service.session.commit()
     return _decision_out(decision)

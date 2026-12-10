@@ -283,7 +283,6 @@ def _propose(ctx: ToolContext, args: ProposalIn) -> ProposalOut:
         target_id=proposal.id,
         details={
             "proposer_kind": proposal.proposer_kind.value,
-            "phrase": world_router._clip(args.phrase),
             "predicate_key": args.predicate_key,
             "gate_decision": proposal.gate.get("decision"),
             "via": "mcp",
@@ -311,7 +310,8 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
     ),
     McpTool(
         "world_facts",
-        "Facts filtered by subject, relation, object or layer, on both clocks, with evidence.",
+        "Facts filtered by subject, relation, object or layer, on both clocks, with evidence. "
+        "One with `removed_at` had its words removed for good; `removed_reason` says why.",
         WorldFactsIn,
         _facts,
     ),

@@ -80,6 +80,8 @@ from scf_db.models import (
     RetrievalWorkspaceStat,
 )
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
+from scf_knowledge.redaction import redact_secrets
+from scf_knowledge.removed import RemovalKey, Removals, redacted_chunks
 from scf_knowledge.text import (
     cap_query_terms,
     chunk_tokens,
@@ -512,9 +514,11 @@ class PgVectorStore:
         embedding_client: EmbeddingClient | None,
         *,
         search_timeout_ms: int | None = None,
+        removal_key: RemovalKey | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._embedding = embedding_client
+        self._removal_key = removal_key
         self._search_timeout_ms = search_timeout_ms
 
     @property
@@ -544,6 +548,9 @@ class PgVectorStore:
             if source is None:
                 raise KnowledgeSourceNotFoundError(source_id)
             workspace_id = source.workspace_id
+            # Masked by the sync already, but a fact may have been removed since it began.
+            removals = Removals.of(session, workspace_id, self._removal_key)
+            chunks = redacted_chunks(chunks, removals.mask)
             is_postgres = session.get_bind().dialect.name == "postgresql"
 
             # Only the paths being written: a sync writing batch by batch never
@@ -612,6 +619,15 @@ class PgVectorStore:
         return IndexResult(
             source_id=str(source_id), indexed=indexed, skipped=skipped, errors=errors
         )
+
+    def redactor(self, source_id: str) -> Callable[[str], str]:
+        """What masks text before it is stored: credentials, and words removed for good."""
+        with self._session_factory() as session:
+            source = session.get(KnowledgeSource, uuid.UUID(str(source_id)))
+            if source is None:
+                return redact_secrets
+            removals = Removals.of(session, source.workspace_id, self._removal_key)
+        return lambda text: removals.mask(redact_secrets(text))
 
     def _write_batch(
         self,
@@ -769,6 +785,10 @@ class PgVectorStore:
         chunks of files that changed (before re-indexing) or were deleted.
         """
         return self._delete_in(uuid.UUID(str(source_id)), RetrievalChunk.path, paths)
+
+    def delete_chunks(self, source_id: str, ids: Iterable[uuid.UUID]) -> int:
+        """Delete these chunks of ``source_id``."""
+        return self._delete_in(uuid.UUID(str(source_id)), RetrievalChunk.id, ids)
 
     def delete_stale(self, source_id: str, current: Mapping[str, Collection[str]]) -> int:
         """Delete chunks at ``current``'s paths whose hash is not listed for that path.
