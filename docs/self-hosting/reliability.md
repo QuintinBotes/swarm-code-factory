@@ -45,7 +45,7 @@ headers (also emitted on allowed responses so a client can self-throttle).
 
 | Env var | Default | Purpose |
 |---|---|---|
-| `SCF_RATE_LIMIT_ENABLED` | `true` | master switch (false = clean no-op) |
+| `SCF_RATELIMIT_ENABLED` | `true` | master switch (false = clean no-op) |
 | `SCF_RATELIMIT_RPM` | `120` | steady per-caller refill (requests/min) |
 | `SCF_RATELIMIT_BURST` | `60` | burst capacity |
 | `SCF_RATELIMIT_OVERRIDES` | `{}` | JSON `{route: "N/window"}` per-route budgets |
