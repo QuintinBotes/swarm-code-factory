@@ -182,7 +182,9 @@ def _overlay(worktree: Path, files: list[dict[str, Any]]) -> None:
                 os.close(folder)
                 folder = inner
                 if made:  # the sandbox is another uid, and a test may write beside itself
-                    os.fchmod(folder, 0o777)  # nosec B103  # the holder is 0700
+                    # The holder is 0700.
+                    # nosemgrep: insecure-file-permissions
+                    os.fchmod(folder, 0o777)  # nosec B103
             mode = 0o644
             with suppress(FileNotFoundError):
                 found = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
