@@ -114,6 +114,19 @@ describe("parseSpecMarkdown", () => {
     expect(issues.some((i) => /acceptance criterion must be/.test(i.message))).toBe(true);
   });
 
+  it("reads how a criterion is proven, beside its references", () => {
+    const { manifest, issues } = parseSpecMarkdown(VALID.replace("**AC1** (R1)", "**AC1** (R1; kind=person)"));
+    expect(issues).toEqual([]);
+    expect(manifest.acceptance_criteria?.[0]).toMatchObject({ req_refs: ["R1"], kind: "person" });
+  });
+
+  it("flags a criterion kind it does not know", () => {
+    const { issues } = parseSpecMarkdown(VALID.replace("**AC1** (R1)", "**AC1** (R1; kind=robot)"));
+    expect(issues).toMatchObject([
+      { message: "criterion kind must be one of change, keep, check, person", severity: "error" },
+    ]);
+  });
+
   it("folds 2-space continuation lines into a multi-line checklist criterion", () => {
     const text =
       "---\nid: SPEC-1\n---\n\n## Goal\n\nX\n\n## Acceptance Criteria\n\n" +

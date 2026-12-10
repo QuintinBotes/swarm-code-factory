@@ -37,7 +37,7 @@ import { DecisionBar, type ComposedAction } from "./decision-bar";
 import { actorLabel, relativeTime } from "./format";
 import { ReviewPanel } from "./review-panel";
 
-const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
+export const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -50,7 +50,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-function decisionErrorMessage(error: unknown): string {
+export function decisionErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
       return "You don't have permission to decide this gate.";

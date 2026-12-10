@@ -35,20 +35,19 @@ from scf_api.auth.vault import SecretNotFoundError
 from scf_api.deps import DbSession, Principal, SettingsDep
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.incidents import (
-    IncidentServiceRegistry,
+    IncidentServices,
     _view,
-    get_incident_registry,
+    get_incident_services,
     infer_deployment,
     require_own_deployment,
     require_own_project,
-    store_deployment_link,
 )
 from scf_api.schemas.incidents import (
     AlertAccepted,
     IncidentView,
     ManualAlertRequest,
 )
-from scf_api.services.incident_service import IncidentRecord, IncidentService
+from scf_api.services.incident_service import IncidentService
 from scf_board.incidents.alert import derive_dedup_key
 from scf_contracts.enums import APIKeyKind
 from scf_contracts.incident import AlertProvider, IncidentAlert
@@ -58,7 +57,7 @@ router = APIRouter(prefix="/integrations/alerts", tags=["alerts"])
 
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
 KeyManagerDep = Annotated[Principal, Depends(require_permission(Permission.MANAGE_KEYS))]
-RegistryDep = Annotated[IncidentServiceRegistry, Depends(get_incident_registry)]
+ServicesDep = Annotated[IncidentServices, Depends(get_incident_services)]
 
 #: The process-wide secrets: a development fallback only (#321).
 _SECRET_ATTR = {
@@ -105,18 +104,15 @@ def _alert_deployment(
 
 
 def _link_new_incident(
-    session: Session,
     service: IncidentService,
-    workspace_id: uuid.UUID,
-    record: IncidentRecord,
+    incident_id: uuid.UUID,
     created: bool,
     link: tuple[uuid.UUID | None, bool],
 ) -> None:
     """Link an incident the alert created; a duplicate alert leaves the open one as it is."""
     deployment_id, inferred = link
     if created and deployment_id is not None:
-        service.link_deployment(record.id, deployment_id, inferred=inferred)
-        store_deployment_link(session, workspace_id, record)
+        service.link_deployment(incident_id, deployment_id, inferred=inferred)
 
 
 def _vault_name(provider: AlertProvider) -> str:
@@ -219,7 +215,7 @@ def clear_alert_webhook_secret(
 @router.post("/manual", response_model=IncidentView, status_code=status.HTTP_201_CREATED)
 def ingest_manual_alert(
     principal: WriterDep,
-    registry: RegistryDep,
+    services: ServicesDep,
     body: ManualAlertRequest,
     session: DbSession,
 ) -> IncidentView:
@@ -238,11 +234,12 @@ def ingest_manual_alert(
         description=body.description,
     )
     alert = alert.model_copy(update={"dedup_key": derive_dedup_key(alert)})
-    service = registry.for_workspace(principal.workspace_id)
+    service = services(ws)
     record, ingest_status = service.ingest_alert(
         alert=alert, project_id=body.project_id, actor=f"user:{principal.user_id}"
     )
-    _link_new_incident(session, service, ws, record, ingest_status == "created_incident", link)
+    assert record is not None  # only a delivery with an id is skipped
+    _link_new_incident(service, record.id, ingest_status == "created_incident", link)
     return _view(service, record)
 
 
@@ -252,7 +249,7 @@ async def ingest_alert(
     request: Request,
     response: Response,
     settings: SettingsDep,
-    registry: RegistryDep,
+    services: ServicesDep,
     auth: AuthServiceDep,
     workspace_id: Annotated[uuid.UUID, Query()],
     project_id: Annotated[uuid.UUID, Query()],
@@ -281,22 +278,23 @@ async def ingest_alert(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid alert signature"
         )
 
+    require_own_project(session, project_id, workspace_id)
     alert = adapter.normalize(body=body, headers=headers)
     # Before the delivery is recorded, so a refused one can be sent again.
     link = _alert_deployment(
         session, workspace_id, project_id, deployment_id, alert.service, environment
     )
-    service = registry.for_workspace(workspace_id)
-
+    service = services(workspace_id)
+    record, ingest_status = service.ingest_alert(
+        alert=alert,
+        project_id=project_id,
+        # The raw payload is not persisted beyond its hash.
+        payload_hash=hashlib.sha256(body).hexdigest(),
+    )
     # Idempotency: a duplicate delivery is skipped without re-processing.
-    if alert.delivery_id and not service.register_delivery(provider, alert.delivery_id):
-        return AlertAccepted(status="skipped")
-
-    # The raw payload is not persisted beyond a redacted hash.
-    _payload_hash = hashlib.sha256(body).hexdigest()
-    record, ingest_status = service.ingest_alert(alert=alert, project_id=project_id, actor="system")
-    created = ingest_status == "created_incident"
-    _link_new_incident(session, service, workspace_id, record, created, link)
+    if record is None:
+        return AlertAccepted(status=ingest_status)
+    _link_new_incident(service, record.id, ingest_status == "created_incident", link)
     response.status_code = status.HTTP_202_ACCEPTED
     return AlertAccepted(status=ingest_status, incident_id=record.id, incident_key=record.key)
 

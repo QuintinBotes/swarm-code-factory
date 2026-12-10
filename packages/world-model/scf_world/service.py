@@ -11,10 +11,13 @@ and its audit event commit atomically.
 
 from __future__ import annotations
 
+import time
 import uuid
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import batched, pairwise
 from typing import Any, Literal
 
 from sqlalchemy.orm import Session
@@ -31,7 +34,13 @@ from scf_world.extraction import (
     verify,
 )
 from scf_world.governance import Precedent, Verdict, gate
-from scf_world.identity import classes_disjoint, names_match, normalise_name, types_compatible
+from scf_world.identity import (
+    ancestors,
+    classes_disjoint,
+    names_match,
+    normalise_name,
+    types_compatible,
+)
 from scf_world.ledger import (
     KNOWN_AS_KEY,
     KNOWN_AS_RELATION,
@@ -63,13 +72,24 @@ from scf_world.ledger import (
     normalise_value,
     validate_key,
 )
-from scf_world.reasoning import Violation
+from scf_world.reasoning import DerivedFact, Violation
 from scf_world.reasoning import derive as _derive_pure
-from scf_world.repository import WorldRepository
+from scf_world.repository import Link, WorldRepository
 from scf_world.temporal import Closure, compute_ends
 from scf_world.time import WorldBound, ensure_utc, parse_bound, period_end
+from scf_world.vocabulary import VocabularyProblem, check_vocabulary
 
 Clock = Callable[[], datetime]
+
+#: The most steps between two things a path search looks for.
+MAX_PATH_STEPS = 4
+#: A path search reads no more facts than this, and takes no longer.
+MAX_PATH_FACTS = 20_000
+MAX_PATH_SECONDS = 5.0
+#: Things looked up in one query of a path search, so that none of them takes long.
+_PATH_BATCH = 500
+#: Facts shown for one step of a path.
+_STEP_FACTS = 5
 
 #: How far a merge chain is followed when resolving an id to its survivor.
 _MAX_MERGE_HOPS = 8
@@ -230,6 +250,36 @@ class EntityProfile:
     names: tuple[str, ...]
     facts: tuple[FactData, ...]
     object_of: tuple[FactData, ...]
+    #: What each other thing named in the facts is, by the id the fact gives. A merged
+    #: thing is given as the one it became.
+    neighbours: Mapping[uuid.UUID, EntityData]
+
+
+@dataclass(frozen=True)
+class EntityHit:
+    """A thing found, with all its names and how many facts it is part of."""
+
+    entity: EntityData
+    names: tuple[str, ...]
+    fact_count: int
+
+
+@dataclass(frozen=True)
+class PathStep:
+    """From one thing to the next, by the facts between them (in either direction)."""
+
+    from_id: uuid.UUID
+    to_id: uuid.UUID
+    links: tuple[Link, ...]
+
+
+@dataclass(frozen=True)
+class PathResult:
+    """The shortest paths found. A ``limit_hit`` means there may be others, even shorter ones."""
+
+    paths: tuple[tuple[PathStep, ...], ...]
+    entities: Mapping[uuid.UUID, EntityData]
+    limit_hit: Literal["facts", "time", "paths"] | None
 
 
 @dataclass(frozen=True)
@@ -245,6 +295,72 @@ class ProposalDecisionOutcome:
     proposal: ProposalData
     fact: FactData | None
     result: AssertResult | None = None
+
+
+@dataclass(frozen=True)
+class VocabularyChange[D: ClassDef | RelationDef]:
+    """A vocabulary entry before and after."""
+
+    old: D
+    new: D
+
+
+@dataclass(frozen=True)
+class VocabularyRemoval:
+    """A removed vocabulary entry and what another took over from it."""
+
+    old: ClassDef | RelationDef
+    replaced_by: str | None = None
+    #: The things of a removed class, or the facts of a removed relation.
+    moved: int = 0
+    #: The entries that named the removed one.
+    changes: tuple[VocabularyChange[ClassDef | RelationDef], ...] = ()
+
+
+def _check_class(definition: ClassDef, classes: Mapping[str, ClassDef]) -> None:
+    """Refuse a class that names unknown classes or would be its own ancestor."""
+    key = definition.key
+    for parent in definition.parent_keys:
+        validate_key(parent, what="parent key")
+        if parent == key:
+            raise WorldValidationError(f"class {key!r} lists itself as parent")
+        if parent not in classes:
+            raise WorldValidationError(f"unknown parent class {parent!r}")
+        if key in ancestors(parent, classes):
+            raise WorldValidationError(f"class {key!r} is already above {parent!r}: a loop")
+    for other in definition.disjoint_with:
+        validate_key(other, what="disjoint class key")
+        if other != key and other not in classes:
+            raise WorldValidationError(f"unknown disjoint class {other!r}")
+
+
+def _check_relation(
+    definition: RelationDef, relations: Mapping[str, RelationDef], classes: Mapping[str, ClassDef]
+) -> None:
+    """Refuse a relation that names unknown entries or would be a kind of itself."""
+    if definition.domain_class is not None and definition.domain_class not in classes:
+        raise WorldValidationError(f"unknown domain class {definition.domain_class!r}")
+    if definition.range_class not in (None, "value") and definition.range_class not in classes:
+        raise WorldValidationError(f"unknown range class {definition.range_class!r}")
+    inverse_of, general = definition.inverse_of, definition.sub_property_of
+    for ref, what in ((inverse_of, "inverse_of"), (general, "sub_property_of")):
+        if ref is not None and ref != KNOWN_AS_KEY:
+            validate_key(ref, what=f"{what} key")
+            if ref not in relations:
+                raise WorldValidationError(f"unknown relation key {ref!r} for {what}")
+    seen: set[str] = set()
+    while general is not None and general not in seen:
+        if general == definition.key:
+            raise WorldValidationError(f"relation {general!r} is already above itself: a loop")
+        seen.add(general)
+        above = relations.get(general)
+        general = above.sub_property_of if above is not None else None
+
+
+def _in_use(what: str, facts: str, named_by: Sequence[str]) -> str:
+    """Why an entry can't simply be removed."""
+    also = f", and named by {', '.join(sorted(named_by))}" if named_by else ""
+    return f"{what} is in use: {facts}{also}. Replace it with another to remove it"
 
 
 class WorldModelService:
@@ -282,34 +398,103 @@ class WorldModelService:
         *,
         key: str,
         label: str,
-        parent_key: str | None = None,
+        parent_keys: Sequence[str] = (),
         disjoint_with: Sequence[str] = (),
         iri: str | None = None,
     ) -> ClassDef:
         validate_key(key, what="class key")
         if self._repo.get_class(workspace_id, key) is not None:
             raise ConflictError(f"class {key!r} already exists")
-        if parent_key is not None:
-            validate_key(parent_key, what="parent key")
-            if parent_key == key:
-                raise WorldValidationError(f"class {key!r} lists itself as parent")
-            if self._repo.get_class(workspace_id, parent_key) is None:
-                raise WorldValidationError(f"unknown parent class {parent_key!r}")
-        for other in disjoint_with:
-            validate_key(other, what="disjoint class key")
-            if other != key and self._repo.get_class(workspace_id, other) is None:
-                raise WorldValidationError(f"unknown disjoint class {other!r}")
-        return self._repo.insert_class(
-            workspace_id,
-            ClassDef(
-                key=key,
-                label=label,
-                parent_key=parent_key,
-                disjoint_with=tuple(disjoint_with),
-                iri=iri,
-            ),
-            now=self._now(),
+        definition = ClassDef(
+            key=key,
+            label=label,
+            parent_keys=tuple(parent_keys),
+            disjoint_with=tuple(disjoint_with),
+            iri=iri,
         )
+        _check_class(definition, self._classes_map(workspace_id))
+        return self._repo.insert_class(workspace_id, definition, now=self._now())
+
+    def update_class(
+        self, workspace_id: uuid.UUID, definition: ClassDef
+    ) -> VocabularyChange[ClassDef]:
+        """Replace the class with ``definition``'s key; the key itself never changes."""
+        classes = self._classes_map(workspace_id)
+        old = classes.get(definition.key)
+        if old is None:
+            raise NotFoundError(f"no class {definition.key!r}")
+        _check_class(definition, classes)
+        return VocabularyChange(
+            old, self._repo.update_class(workspace_id, definition, now=self._now())
+        )
+
+    def delete_class(
+        self, workspace_id: uuid.UUID, key: str, *, replace_with: str | None = None
+    ) -> VocabularyRemoval:
+        """Remove a class. One in use goes only when another takes its place everywhere."""
+        now = self._now()
+        classes = self._classes_map(workspace_id)
+        if key not in classes:
+            raise NotFoundError(f"no class {key!r}")
+        if replace_with is not None and (replace_with == key or replace_with not in classes):
+            raise WorldValidationError(f"unknown replacement class {replace_with!r}")
+        things = self._repo.count_entities_of_type(workspace_id, key)
+        facts = self._repo.count_live_facts_of_type(workspace_id, key)
+        old_relations = [
+            relation
+            for relation in self._repo.list_relations(workspace_id)
+            if key in (relation.domain_class, relation.range_class)
+        ]
+        old_classes = [
+            entry
+            for entry in classes.values()
+            if entry.key != key and key in (*entry.parent_keys, *entry.disjoint_with)
+        ]
+        if replace_with is None:
+            named_by = [c.key for c in old_classes] + [r.key for r in old_relations]
+            if things or named_by:
+                raise ConflictError(
+                    _in_use(f"class {key!r}", f"{facts} facts about {things} things", named_by)
+                )
+            self._repo.delete_class(workspace_id, key)
+            return VocabularyRemoval(classes[key])
+
+        def swap(keys: Sequence[str], owner: str) -> tuple[str, ...]:
+            swapped = (replace_with if item == key else item for item in keys)
+            return tuple(dict.fromkeys(item for item in swapped if item != owner))
+
+        new_classes = [
+            replace(
+                entry,
+                parent_keys=swap(entry.parent_keys, entry.key),
+                disjoint_with=swap(entry.disjoint_with, entry.key),
+            )
+            for entry in old_classes
+        ]
+        after = {name: entry for name, entry in classes.items() if name != key}
+        after |= {entry.key: entry for entry in new_classes}
+        for entry in new_classes:
+            _check_class(entry, after)
+        changes: list[VocabularyChange[ClassDef | RelationDef]] = [
+            VocabularyChange(old, self._repo.update_class(workspace_id, new, now=now))
+            for old, new in zip(old_classes, new_classes, strict=True)
+        ]
+        for relation in old_relations:
+            new_relation = replace(
+                relation,
+                domain_class=(
+                    replace_with if relation.domain_class == key else relation.domain_class
+                ),
+                range_class=replace_with if relation.range_class == key else relation.range_class,
+            )
+            changes.append(
+                VocabularyChange(
+                    relation, self._repo.update_relation(workspace_id, new_relation, now=now)
+                )
+            )
+        self._repo.retype_entities(workspace_id, key, replace_with, now=now)
+        self._repo.delete_class(workspace_id, key)
+        return VocabularyRemoval(classes[key], replace_with, things, tuple(changes))
 
     def list_classes(self, workspace_id: uuid.UUID) -> list[ClassDef]:
         return self._repo.list_classes(workspace_id)
@@ -335,36 +520,161 @@ class WorldModelService:
         iri: str | None = None,
     ) -> RelationDef:
         validate_key(key, what="relation key")
-        if self.get_relation(workspace_id, key) is not None:
+        relations = self._relations_map(workspace_id)
+        if key in relations:
             raise ConflictError(f"relation {key!r} already exists")
-        classes = self._classes_map(workspace_id)
-        if domain_class is not None and domain_class not in classes:
-            raise WorldValidationError(f"unknown domain class {domain_class!r}")
-        if range_class is not None and range_class != "value" and range_class not in classes:
-            raise WorldValidationError(f"unknown range class {range_class!r}")
-        for ref, what in ((inverse_of, "inverse_of"), (sub_property_of, "sub_property_of")):
-            if ref is not None and ref != KNOWN_AS_KEY:
-                validate_key(ref, what=f"{what} key")
-                if self._repo.get_relation(workspace_id, ref) is None:
-                    raise WorldValidationError(f"unknown relation key {ref!r} for {what}")
-        return self._repo.insert_relation(
-            workspace_id,
-            RelationDef(
-                key=key,
-                label=label,
-                kind=kind,
-                domain_class=domain_class,
-                range_class=range_class,
-                functional=functional,
-                inverse_functional=inverse_functional,
-                transitive=transitive,
-                symmetric=symmetric,
-                inverse_of=inverse_of,
-                sub_property_of=sub_property_of,
-                iri=iri,
-            ),
-            now=self._now(),
+        definition = RelationDef(
+            key=key,
+            label=label,
+            kind=kind,
+            domain_class=domain_class,
+            range_class=range_class,
+            functional=functional,
+            inverse_functional=inverse_functional,
+            transitive=transitive,
+            symmetric=symmetric,
+            inverse_of=inverse_of,
+            sub_property_of=sub_property_of,
+            iri=iri,
         )
+        _check_relation(definition, relations, self._classes_map(workspace_id))
+        return self._repo.insert_relation(workspace_id, definition, now=self._now())
+
+    def update_relation(
+        self, workspace_id: uuid.UUID, definition: RelationDef
+    ) -> VocabularyChange[RelationDef]:
+        """Replace the relation with ``definition``'s key, and end its facts by its new rules.
+
+        The key itself never changes. What the rules worked out follows at the next derive.
+        """
+        now = self._now()
+        relations = self._relations_map(workspace_id)
+        old = self._declared_relation(workspace_id, definition.key)
+        _check_relation(definition, relations, self._classes_map(workspace_id))
+        new = self._repo.update_relation(workspace_id, definition, now=now)
+        if new.kind is RelationKind.STATE and (new.functional or new.inverse_functional):
+            self._close_after(workspace_id, new, now=now)
+        else:  # nothing ends a fact of this relation any more: reopen what did
+            facts = self._repo.group_facts(workspace_id, as_of=now, predicate_key=new.key)
+            closures, _ = compute_ends(facts, sides=())
+            self._apply_closures(workspace_id, closures, facts, now=now)
+        return VocabularyChange(old, new)
+
+    def delete_relation(
+        self, workspace_id: uuid.UUID, key: str, *, replace_with: str | None = None
+    ) -> VocabularyRemoval:
+        """Remove a relation. One in use goes only when another takes its place everywhere.
+
+        Its live facts are then corrected to the other relation, quotes included.
+        """
+        now = self._now()
+        old = self._declared_relation(workspace_id, key)
+        relations = self._repo.list_relations(workspace_id)
+        naming = [r for r in relations if r.key != key and key in (r.inverse_of, r.sub_property_of)]
+        facts = self._repo.group_facts(workspace_id, as_of=now, predicate_key=key)
+        if replace_with is None:
+            if facts or naming:
+                raise ConflictError(
+                    _in_use(f"relation {key!r}", f"{len(facts)} facts", [r.key for r in naming])
+                )
+            self._repo.delete_relation(workspace_id, key)
+            return VocabularyRemoval(old)
+        target = self._repo.get_relation(workspace_id, replace_with)
+        if target is None or replace_with in (key, KNOWN_AS_KEY):
+            raise WorldValidationError(f"unknown replacement relation {replace_with!r}")
+        if target.kind is not old.kind:
+            raise WorldValidationError(
+                f"relation {key!r} can only be replaced by another {old.kind.value}"
+            )
+
+        def swap(named: str | None, owner: str) -> str | None:
+            swapped = replace_with if named == key else named
+            return None if swapped == owner else swapped
+
+        new_relations = [
+            replace(
+                relation,
+                inverse_of=swap(relation.inverse_of, relation.key),
+                sub_property_of=swap(relation.sub_property_of, relation.key),
+            )
+            for relation in naming
+        ]
+        after = {r.key: r for r in (*relations, *new_relations) if r.key != key}
+        classes = self._classes_map(workspace_id)
+        for relation in new_relations:
+            _check_relation(relation, after, classes)
+        changes: list[VocabularyChange[ClassDef | RelationDef]] = [
+            VocabularyChange(before, self._repo.update_relation(workspace_id, new, now=now))
+            for before, new in zip(naming, new_relations, strict=True)
+        ]
+        self._restate(workspace_id, facts, target, now=now)
+        self._repo.delete_relation(workspace_id, key)
+        return VocabularyRemoval(old, replace_with, len(facts), tuple(changes))
+
+    def _restate(
+        self,
+        workspace_id: uuid.UUID,
+        facts: Sequence[FactData],
+        relation: RelationDef,
+        *,
+        now: datetime,
+    ) -> None:
+        """Correct live ``facts`` to say ``relation`` instead; what was worked out goes."""
+        quotes = self._repo.evidence_for(workspace_id, [fact.id for fact in facts])
+        for fact in facts:
+            worked_out = fact.layer is Layer.DERIVED
+            self._repo.invalidate_fact(
+                workspace_id,
+                fact.id,
+                reason=InvalidatedReason.UNDERIVED if worked_out else InvalidatedReason.SUPERSEDED,
+                now=now,
+            )
+            if worked_out:
+                continue
+            statement = replace(fact.to_statement(), predicate_key=relation.key)
+            if fact.end_derived:  # another relation's rules ended it: these ones decide anew
+                statement = replace(statement, valid_to=WorldBound.unknown(), end_derived=False)
+            statement, _ = self._validate_statement(workspace_id, statement)
+            restated, _ = self._repo.insert_fact(
+                workspace_id,
+                statement,
+                source_kind=fact.source_kind,
+                actor=fact.actor,
+                proposal_id=fact.proposal_id,
+                supersedes_id=fact.id,
+                now=now,
+            )
+            for quote in quotes.get(fact.id, []):
+                self._repo.insert_evidence(
+                    workspace_id,
+                    fact_id=restated.id,
+                    source_ref=quote.source_ref,
+                    chunk_index=quote.chunk_index,
+                    quote=quote.quote,
+                    start_offset=quote.start_offset,
+                    end_offset=quote.end_offset,
+                    doc_time=quote.doc_time,
+                    now=now,
+                )
+        self._close_after(workspace_id, relation, now=now)
+
+    def check_vocabulary(self, workspace_id: uuid.UUID) -> list[VocabularyProblem]:
+        """What is wrong with the vocabulary as it stands (:mod:`scf_world.vocabulary`)."""
+        used_classes, used_relations = self._repo.keys_in_use(workspace_id)
+        return check_vocabulary(
+            self._classes_map(workspace_id),
+            self._relations_map(workspace_id),
+            used_classes=used_classes,
+            used_relations=used_relations,
+        )
+
+    def _declared_relation(self, workspace_id: uuid.UUID, key: str) -> RelationDef:
+        relation = self._repo.get_relation(workspace_id, key)
+        if relation is not None:
+            return relation
+        if key == KNOWN_AS_KEY:
+            raise WorldValidationError("every name uses this relation, so it stays as it is")
+        raise NotFoundError(f"no relation {key!r}")
 
     def get_relation(self, workspace_id: uuid.UUID, key: str) -> RelationDef | None:
         row = self._repo.get_relation(workspace_id, key)
@@ -749,7 +1059,8 @@ class WorldModelService:
             for fact in self._repo.group_facts(workspace_id, as_of=now, predicate_key=relation.key)
             if fact.layer is not Layer.DERIVED
         ]
-        closures, _ = compute_ends([*live, provisional], sides=sides)
+        merged = self._merged_view(workspace_id, [*live, provisional], as_of=now)
+        closures, _ = compute_ends(merged, sides=sides)
         for closure in closures:
             if closure.fact_id == provisional.id and not closure.new_valid_to.is_unknown:
                 return replace(statement, valid_to=closure.new_valid_to, end_derived=True)
@@ -917,8 +1228,13 @@ class WorldModelService:
             sides.append("subject")
         if relation.inverse_functional:
             sides.append("object")
-        closures, _ = compute_ends(facts, sides=sides)
+        merged = self._merged_view(workspace_id, facts, as_of=now)
+        closures, _ = compute_ends(merged, sides=sides)
         self._apply_closures(workspace_id, closures, facts, now=now)
+
+    def _close_all(self, workspace_id: uuid.UUID, *, now: datetime) -> None:
+        for relation in self._repo.list_relations(workspace_id):
+            self._close_after(workspace_id, relation, now=now)
 
     def _apply_closures(
         self,
@@ -977,6 +1293,24 @@ class WorldModelService:
             merge.merged_id: merge.survivor_id
             for merge in self._repo.list_merges(workspace_id, as_of=as_of)
         }
+
+    def _merged_view(
+        self, workspace_id: uuid.UUID, facts: Sequence[FactData], *, as_of: datetime
+    ) -> list[FactData]:
+        """``facts`` (ids unchanged) about the things the merges say they are about."""
+        merge_map = self._merge_map(workspace_id, as_of=as_of)
+        return [
+            replace(
+                fact,
+                subject_id=self._resolve_id(fact.subject_id, merge_map),
+                object_id=(
+                    self._resolve_id(fact.object_id, merge_map)
+                    if fact.object_id is not None
+                    else None
+                ),
+            )
+            for fact in facts
+        ]
 
     @staticmethod
     def _resolve_id(entity_id: uuid.UUID, merge_map: Mapping[uuid.UUID, uuid.UUID]) -> uuid.UUID:
@@ -1041,7 +1375,7 @@ class WorldModelService:
                     raise ConflictError(
                         f"classes {survivor_type!r} and {merged_type!r} are disjoint"
                     )
-        return self._repo.insert_merge(
+        merge = self._repo.insert_merge(
             workspace_id,
             survivor_id=survivor_id,
             merged_id=merged_id,
@@ -1049,6 +1383,8 @@ class WorldModelService:
             reason=reason,
             now=now,
         )
+        self._close_all(workspace_id, now=now)
+        return merge
 
     def revert_merge(
         self,
@@ -1058,13 +1394,15 @@ class WorldModelService:
         actor: str,
         reason: str | None = None,
     ) -> MergeData:
-        return self._repo.revert_merge(
-            workspace_id,
-            merge_id,
-            reverted_by=actor,
-            reason=reason,
-            now=self._now(),
+        """Undo a merge, the ends it gave facts, and what the rules worked out from it."""
+        now = self._now()
+        merge = self._repo.revert_merge(
+            workspace_id, merge_id, reverted_by=actor, reason=reason, now=now
         )
+        self._close_all(workspace_id, now=now)
+        derived, _, _ = self._consequences(workspace_id, now=now)
+        self._withdraw_unfounded(workspace_id, derived, now=now)
+        return merge
 
     def _live_version(self, workspace_id: uuid.UUID, fact: FactData) -> FactData:
         """Follow supersession (e.g. a just-closed fact) to its live copy."""
@@ -1253,12 +1591,176 @@ class WorldModelService:
                 fact.value for fact in facts if fact.predicate_key == KNOWN_AS_KEY and fact.value
             )
         )
+        others = {fact.object_id for fact in facts if fact.object_id is not None} | {
+            fact.subject_id for fact in object_of
+        }
+        resolved = {other: self._resolve_id(other, merge_map) for other in others}
+        entities = self._repo.entities_by_ids(workspace_id, set(resolved.values()))
         return EntityProfile(
             entity=entity,
             resolved_id=resolved_id,
             names=names,
             facts=tuple(facts),
             object_of=tuple(object_of),
+            neighbours={other: entities[became] for other, became in resolved.items()},
+        )
+
+    def find_entities(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        q: str | None = None,
+        type_key: str | None = None,
+        without_relation: str | None = None,
+        at: datetime | None = None,
+        as_of: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[EntityHit], int]:
+        """Things by name, by kind or by having no value for a relation, and the total.
+
+        Each is found once, however many were merged into it.
+        """
+        if (
+            without_relation is not None
+            and self.get_relation(workspace_id, without_relation) is None
+        ):
+            raise WorldValidationError(f"unknown relation key {without_relation!r}")
+        at_moment = ensure_utc(at) if at is not None else self._now()
+        as_of_moment = ensure_utc(as_of) if as_of is not None else self._now()
+        merge_map = self._merge_map(workspace_id, as_of=as_of_moment)
+        survivors = {merged: self._resolve_id(merged, merge_map) for merged in merge_map}
+        found, total = self._repo.find_entities(
+            workspace_id,
+            q=q,
+            type_key=type_key,
+            without_relation=without_relation,
+            survivors=survivors,
+            at=at_moment,
+            as_of=as_of_moment,
+            limit=limit,
+            offset=offset,
+        )
+        became = {entity.id: entity.id for entity in found}
+        became |= {merged: survivor for merged, survivor in survivors.items() if survivor in became}
+        names: dict[uuid.UUID, dict[str, None]] = {entity.id: {} for entity in found}
+        labels = {
+            entity_id: entity.label
+            for entity_id, entity in self._repo.entities_by_ids(workspace_id, became).items()
+        }
+        for entity_id, root in became.items():
+            names[root][labels[entity_id]] = None
+        for fact in self._repo.query_facts(
+            workspace_id,
+            at=at_moment,
+            as_of=as_of_moment,
+            subject_ids=list(became),
+            predicate_key=KNOWN_AS_KEY,
+        ):
+            if fact.value:
+                names[became[fact.subject_id]][fact.value] = None
+        counts: dict[uuid.UUID, int] = defaultdict(int)
+        for ends, count in self._repo.count_facts(
+            workspace_id, list(became), at=at_moment, as_of=as_of_moment
+        ).items():
+            for root in {became[end] for end in ends if end in became}:
+                counts[root] += count
+        hits = [EntityHit(entity, tuple(names[entity.id]), counts[entity.id]) for entity in found]
+        return hits, total
+
+    def find_paths(
+        self,
+        workspace_id: uuid.UUID,
+        from_id: uuid.UUID,
+        to_id: uuid.UUID,
+        *,
+        max_steps: int = MAX_PATH_STEPS,
+        at: datetime | None = None,
+        as_of: datetime | None = None,
+        limit: int = 10,
+    ) -> PathResult:
+        """The shortest paths between two things, over facts that are so (no plans).
+
+        Searches from both ends, always from the one with fewer things at its edge, and
+        stops where the two meet.
+        """
+        deadline = time.monotonic() + MAX_PATH_SECONDS
+        at_moment = ensure_utc(at) if at is not None else self._now()
+        as_of_moment = ensure_utc(as_of) if as_of is not None else self._now()
+        merge_map = self._merge_map(workspace_id, as_of=as_of_moment)
+        members: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+        for merged in merge_map:
+            members[self._resolve_id(merged, merge_map)].append(merged)
+        start, end = (
+            self._resolve_id(self._entity_or_404(workspace_id, entity_id).id, merge_map)
+            for entity_id in (from_id, to_id)
+        )
+        if start == end:
+            raise WorldValidationError("both ids are the same thing")
+
+        graph: dict[uuid.UUID, dict[uuid.UUID, dict[uuid.UUID, Link]]] = defaultdict(dict)
+        seen = [{start}, {end}]
+        edge = [{start}, {end}]
+        left = MAX_PATH_FACTS
+        limit_hit: Literal["facts", "time", "paths"] | None = None
+        for _ in range(max_steps):
+            side = 0 if len(edge[0]) <= len(edge[1]) else 1
+            reached: set[uuid.UUID] = set()
+            ids = [member for node in edge[side] for member in (node, *members[node])]
+            for batch in batched(sorted(ids), _PATH_BATCH, strict=False):
+                if time.monotonic() > deadline:
+                    limit_hit = "time"
+                    break
+                links = self._repo.links(
+                    workspace_id, batch, at=at_moment, as_of=as_of_moment, limit=left + 1
+                )
+                if len(links) > left:
+                    limit_hit = "facts"
+                    links = links[:left]
+                left -= len(links)
+                for link in links:
+                    ends = (
+                        self._resolve_id(link.subject_id, merge_map),
+                        self._resolve_id(link.object_id, merge_map),
+                    )
+                    for one, other in (ends, ends[::-1]):
+                        graph[one].setdefault(other, {})[link.fact_id] = link
+                    reached.update(ends)
+                if limit_hit:
+                    break
+            edge[side] = reached - seen[side]
+            seen[side] |= reached
+            if limit_hit or not edge[side] or seen[0] & seen[1]:
+                break
+
+        # How far each thing is from the end, so that only shortest paths are followed.
+        away = {end: 0}
+        ring = {end}
+        while ring and start not in away:
+            ring = {other for node in ring for other in graph[node] if other not in away}
+            away |= dict.fromkeys(ring, max(away.values()) + 1)
+
+        paths: list[tuple[uuid.UUID, ...]] = [(start,)] if start in away else []
+        for steps_left in range(away.get(start, 0) - 1, -1, -1):
+            paths = [
+                (*path, other)
+                for path in paths
+                for other in sorted(graph[path[-1]])
+                if away.get(other) == steps_left
+            ][: limit + 1]
+        if len(paths) > limit:
+            limit_hit = limit_hit or "paths"
+            paths = paths[:limit]
+        return PathResult(
+            paths=tuple(
+                tuple(
+                    PathStep(one, other, tuple(graph[one][other].values())[:_STEP_FACTS])
+                    for one, other in pairwise(path)
+                )
+                for path in paths
+            ),
+            entities=self._repo.entities_by_ids(workspace_id, {n for path in paths for n in path}),
+            limit_hit=limit_hit,
         )
 
     def entity_changes(
@@ -1425,13 +1927,14 @@ class WorldModelService:
     ) -> ProposalDecisionOutcome:
         """Accept (asserting the fact) or reject a proposal, once.
 
-        The decider must not be the proposer; rejection needs a reason.
+        The decider must not be the proposer, except that a person decides what
+        their agent proposed; rejection needs a reason.
         Nothing here ever auto-applies the shadow gate's verdict.
         """
         proposal = self.get_proposal(workspace_id, proposal_id)
         if proposal.status is not ProposalStatus.PROPOSED:
             raise ConflictError(f"proposal {proposal_id} was already decided")
-        if decider == proposal.proposer:
+        if decider == proposal.proposer and proposal.proposer_kind is not SourceKind.AGENT:
             raise ForbiddenError("the proposer cannot decide their own proposal")
         now = self._now()
         fact: FactData | None = None
@@ -1704,6 +2207,30 @@ class WorldModelService:
 
     # --- reasoning and conflicts ---------------------------------------- #
 
+    def _consequences(
+        self, workspace_id: uuid.UUID, *, now: datetime
+    ) -> tuple[list[DerivedFact], list[Violation], list[str]]:
+        """What the rules say of the asserted typed facts, with merged things as one."""
+        asserted = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.TYPED)
+        return _derive_pure(
+            self._merged_view(workspace_id, asserted, as_of=now),
+            self.list_relations(workspace_id),
+        )
+
+    def _withdraw_unfounded(
+        self, workspace_id: uuid.UUID, derived: Sequence[DerivedFact], *, now: datetime
+    ) -> int:
+        """Invalidate the live derived facts that are not among ``derived``."""
+        wanted = {dedup_key(item.to_statement()) for item in derived}
+        invalidated = 0
+        for fact in self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED):
+            if fact.dedup_key not in wanted:
+                self._repo.invalidate_fact(
+                    workspace_id, fact.id, reason=InvalidatedReason.UNDERIVED, now=now
+                )
+                invalidated += 1
+        return invalidated
+
     def derive(self, workspace_id: uuid.UUID, *, actor: str) -> DeriveResult:
         """Rebuild the derived layer from the asserted typed facts.
 
@@ -1712,10 +2239,8 @@ class WorldModelService:
         an unchanged base changes nothing.
         """
         now = self._now()
-        relations = self.list_relations(workspace_id)
-        asserted = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.TYPED)
         existing = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED)
-        derived, violations, capped = _derive_pure(asserted, relations)
+        derived, violations, capped = self._consequences(workspace_id, now=now)
 
         wanted = {dedup_key(item.to_statement()): item for item in derived}
         existing_by_key = {fact.dedup_key: fact for fact in existing}
@@ -1725,16 +2250,7 @@ class WorldModelService:
             if live is not None:
                 real_ids[item.id] = live.id
 
-        invalidated = 0
-        for fact in existing:
-            if fact.dedup_key not in wanted:
-                self._repo.invalidate_fact(
-                    workspace_id,
-                    fact.id,
-                    reason=InvalidatedReason.UNDERIVED,
-                    now=now,
-                )
-                invalidated += 1
+        invalidated = self._withdraw_unfounded(workspace_id, derived, now=now)
 
         created = 0
         for item in derived:  # depth order: premises precede consequences
@@ -1786,17 +2302,6 @@ class WorldModelService:
 
         merge_map = self._merge_map(workspace_id, as_of=now)
 
-        def _remap(fact: FactData) -> FactData:
-            return replace(
-                fact,
-                subject_id=self._resolve_id(fact.subject_id, merge_map),
-                object_id=(
-                    self._resolve_id(fact.object_id, merge_map)
-                    if fact.object_id is not None
-                    else None
-                ),
-            )
-
         if entity_ids is not None:
             if not entity_ids:
                 return []
@@ -1826,10 +2331,13 @@ class WorldModelService:
         else:
             holding = self._repo.query_facts(workspace_id, at=at_moment, as_of=now)
             held_all = self._repo.group_facts(workspace_id, as_of=now)
-        found = functional_conflicts([_remap(fact) for fact in holding], relations)
+        found = functional_conflicts(self._merged_view(workspace_id, holding, as_of=now), relations)
 
-        held = [fact for fact in held_all if fact.layer is not Layer.DERIVED]
-        held_remapped = [_remap(fact) for fact in held]
+        held = self._merged_view(
+            workspace_id,
+            [fact for fact in held_all if fact.layer is not Layer.DERIVED],
+            as_of=now,
+        )
         functional_keys = {
             relation.key
             for relation in relations.values()
@@ -1841,11 +2349,11 @@ class WorldModelService:
             if relation.kind is RelationKind.STATE and relation.inverse_functional
         }
         _, unordered_subject = compute_ends(
-            [fact for fact in held_remapped if fact.predicate_key in functional_keys],
+            [fact for fact in held if fact.predicate_key in functional_keys],
             side="subject",
         )
         _, unordered_object = compute_ends(
-            [fact for fact in held_remapped if fact.predicate_key in inverse_keys],
+            [fact for fact in held if fact.predicate_key in inverse_keys],
             side="object",
         )
         found.extend(unordered_subject)
@@ -1931,8 +2439,11 @@ __all__ = [
     "ChangeEvent",
     "Clock",
     "DeriveResult",
+    "EntityHit",
     "EntityProfile",
     "IngestResult",
+    "PathResult",
+    "PathStep",
     "ProposalDecisionOutcome",
     "StatementInput",
     "WorldModelService",

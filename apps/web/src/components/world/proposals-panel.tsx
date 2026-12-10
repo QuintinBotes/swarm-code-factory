@@ -24,6 +24,7 @@ import {
   formatTimestamp,
   gateSummary,
   proposalPayloadEntries,
+  proposedBy,
 } from "./world-format";
 
 export interface ProposalsPanelProps {
@@ -117,7 +118,7 @@ export function ProposalsPanel({
 
             <div className="flex flex-col gap-1 text-sm text-muted-foreground">
               <p>
-                Proposed by {proposal.proposer_kind} · {proposal.proposer} ·{" "}
+                Proposed by {proposedBy(proposal)} ·{" "}
                 {formatTimestamp(proposal.created_at)}
               </p>
               {proposal.rationale ? <p>{proposal.rationale}</p> : null}

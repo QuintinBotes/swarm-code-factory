@@ -148,7 +148,7 @@ export function useSelfEvalStatus(
 }
 
 /**
- * Queue the worker-owned `forge.self_eval.run` task (admin). Revalidates the
+ * Queue the worker-owned `scf.self_eval.run` task (admin). Revalidates the
  * status read so a freshly recorded baseline eventually shows up on refetch.
  */
 export function useRunSelfEval(

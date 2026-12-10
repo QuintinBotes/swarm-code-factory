@@ -457,7 +457,7 @@ class ApprovalService:
             request_id=request.id,
             workspace_id=request.workspace_id,
             detail=decision.note,
-            metadata=_decision_metadata(actor),
+            metadata=_decision_metadata(actor, request),
         )
         self._events.publish(
             APPROVAL_RESOLVED_TOPIC,
@@ -689,7 +689,7 @@ class ApprovalService:
             request_id=request.id,
             workspace_id=request.workspace_id,
             detail=decision.note,
-            metadata=_decision_metadata(actor),
+            metadata=_decision_metadata(actor, request),
         )
         return ApprovalResolution(
             approval_id=request.id,
@@ -720,7 +720,7 @@ class ApprovalService:
                 workspace_id=request.workspace_id,
                 detail=decision.note,
                 metadata={
-                    **_decision_metadata(actor),
+                    **_decision_metadata(actor, request),
                     "decision": decision.decision.value,
                     "reason": f"already_{exc.status.value}",
                 },
@@ -746,7 +746,7 @@ class ApprovalService:
             request_id=request.id,
             workspace_id=request.workspace_id,
             detail=decision.note,
-            metadata=_decision_metadata(actor),
+            metadata=_decision_metadata(actor, request),
         )
         return ApprovalResolution(
             approval_id=request.id,
@@ -783,10 +783,15 @@ def past_deadline(request: ApprovalRequest) -> bool:
     return request.expires_at is not None and request.expires_at <= datetime.now(UTC)
 
 
-def _decision_metadata(actor: Principal) -> dict[str, Any]:
-    """What a decision's audit row records about the credential (spec L §6a)."""
+def _decision_metadata(actor: Principal, request: ApprovalRequest) -> dict[str, Any]:
+    """What a decision's audit row records: the credential (spec L §6a) and, for a
+    ``plan`` gate, which plan was decided on, or ``None`` when it had none (#727)."""
     key_id = str(actor.credential_id) if actor.credential_id else None
-    return {"surface": actor.surface, "key_id": key_id}
+    metadata: dict[str, Any] = {"surface": actor.surface, "key_id": key_id}
+    if request.gate_type is GateType.PLAN:
+        plan = request.gate_payload.get("plan") or {}
+        metadata["plan"] = plan if plan.get("sha256") else None
+    return metadata
 
 
 def _payload_assignee(request: ApprovalRequest) -> uuid.UUID | None:

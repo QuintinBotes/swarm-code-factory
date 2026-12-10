@@ -209,13 +209,9 @@ class McpSyncIndexer:
                     report.cap_hit = True
                     complete = False
                     break
-                try:
-                    refs, cursor = self._fetcher.list_resources(
-                        namespaces=allowed_namespaces, cursor=cursor
-                    )
-                except Exception:  # partial enumeration -> skip sweep, keep chunks
-                    complete = False
-                    break
+                refs, cursor = self._fetcher.list_resources(
+                    namespaces=allowed_namespaces, cursor=cursor
+                )
 
                 hit_cap = False
                 for ref in refs:
@@ -248,8 +244,10 @@ class McpSyncIndexer:
             report.chunks_embedded += embedded
             if errors:  # the backlog retries next sync; it never fails this one
                 _logger.warning("mcp sync %s: %d backlog rows not embedded", run_id, len(errors))
-        except Exception as exc:  # record the failure on the run row, never crash beat
-            report.error = str(exc)
+        except Exception as exc:
+            # Record the failure on the run row, never crash beat. Without the sweep, what
+            # is already indexed stays.
+            report.error = redact_secrets(str(exc)) or type(exc).__name__
             report.sweep_skipped = True
 
         refresh_counts(self._indexer, source_id_str)

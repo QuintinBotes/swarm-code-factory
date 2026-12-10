@@ -24,10 +24,11 @@ from scf_api.services.approval_service import build_gate_registry, get_approval_
 from scf_api.services.spec_version_service import record_version
 from scf_api.services.workflow_engine import select_workflow_engine
 from scf_approval import ApprovalAuthorizer, ApprovalService, InMemoryApprovalRepository
+from scf_approval.audit import RecordingAuditSink
 from scf_approval.models import GateType
 from scf_approval.providers import InMemoryGrantStore
 from scf_contracts import RiskClass, SpecManifest, UserRole
-from scf_contracts.run_context import CHECKS_KEY, CRITERIA_KEY, PULL_REQUEST_KEY
+from scf_contracts.run_context import CHECKS_KEY, CRITERIA_KEY, PLAN_KEY, PULL_REQUEST_KEY
 from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
@@ -65,10 +66,12 @@ class Gates:
         )
         Base.metadata.create_all(engine)
         self.factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+        self.audit = RecordingAuditSink()
         self.approvals = ApprovalService(
             InMemoryApprovalRepository(),
             build_gate_registry(InMemoryGrantStore(), engine_factory=self._engine_for),
             ApprovalAuthorizer(),
+            audit=self.audit,
         )
         with self.factory() as s:
             s.add_all(
@@ -109,9 +112,8 @@ class Gates:
             task = Task(
                 workspace_id=workspace_id,
                 project_id=project.id,
-                key=f"T-{uuid.uuid4().hex[:6]}",
                 title="Show the version",
-                **fields,
+                **{"key": f"T-{uuid.uuid4().hex[:6]}", **fields},
             )
             s.add(task)
             s.commit()
@@ -256,21 +258,105 @@ def test_a_task_that_is_only_a_title_says_so(gates: Gates) -> None:
     assert "is its title" in context["details_missing"]
 
 
-def test_the_plan_gate_says_no_plan_was_kept(gates: Gates) -> None:
-    run_id = gates.start(gates.task(**ASKED), *TO_SPEC)
-    client = gates.client()
-    decided = client.post(
-        f"/approvals/{_pending(gates, run_id)}/decision", json={"decision": "approve"}
+def _approve(gates: Gates, approval_id: uuid.UUID) -> None:
+    decided = gates.client().post(
+        f"/approvals/{approval_id}/decision", json={"decision": "approve"}
     )
     assert decided.status_code == 200, decided.text
-    for event in TO_PLAN:
-        client.post(f"/workflow/runs/{run_id}/transition", json={"event": event})
 
-    context = gates.context(_pending(gates, run_id))
+
+def _to_plan_gate(gates: Gates, task_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
+    """A run of the task waiting at its plan gate; returns ``(run_id, approval_id)``."""
+    run_id = gates.start(task_id, *TO_SPEC)
+    _approve(gates, _pending(gates, run_id))
+    for event in TO_PLAN:
+        resp = gates.client().post(f"/workflow/runs/{run_id}/transition", json={"event": event})
+        assert resp.status_code == 200, resp.text
+    return run_id, _pending(gates, run_id)
+
+
+def _kept_plan(gates: Gates, run_id: uuid.UUID) -> dict[str, Any]:
+    with gates.factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        return run.context[PLAN_KEY]
+
+
+def _planned_task(gates: Gates) -> uuid.UUID:
+    """The task made from the second requirement of a saved spec."""
+    with gates.factory() as s:
+        record_version(
+            s,
+            workspace_id=WS,
+            manifest=_manifest(
+                requirements=[
+                    {"id": "R1", "text": "Read the version"},
+                    {"id": "R2", "text": "Show it in the footer", "depends_on": ["R1"]},
+                ],
+                acceptance_criteria=[{"id": "AC-1", "text": "It shows", "req_refs": ["R2"]}],
+                decisions=[
+                    {"id": "ADR-1", "title": "Where", "status": "accepted", "decision": "At build"},
+                    {"id": "ADR-2", "title": "Later", "decision": "TODO: state the decision"},
+                ],
+            ),
+            spec_md="",
+            manifest_yaml="",
+            created_by=None,
+        )
+    return gates.task(key="SPEC-9-T2", spec_id=spec_id_for_key("SPEC-9"))
+
+
+def _audited_plan(gates: Gates) -> Any:
+    """What the audit row of the plan gate's approval says was approved."""
+    [row] = [r for r in gates.audit.records if (r["gate"], r["status"]) == ("plan", "approved")]
+    return row["metadata"]["plan"]
+
+
+def test_a_run_of_a_task_with_no_spec_says_no_plan_was_written(gates: Gates) -> None:
+    """#727: the plan gate still opens, and neither it nor the audit claims a plan."""
+    run_id, approval_id = _to_plan_gate(gates, gates.task(**ASKED))
+
+    context = gates.context(approval_id)
 
     assert context["gate_type"] == "plan"
-    assert "no plan" in context["details_missing"]
+    assert context["details_missing"].startswith("No plan was written for this run.")
+    assert "this task has none" in context["details_missing"]
+    assert _rows(context, "Plan") == []
     assert _rows(context, "Acceptance criteria") == ["The footer shows the version"]
+    assert "this task has none" in _kept_plan(gates, run_id)["missing"]
+    _approve(gates, approval_id)
+    assert _audited_plan(gates) is None
+
+
+def test_the_plan_gate_shows_the_plan_and_its_approval_names_it(gates: Gates) -> None:
+    run_id, approval_id = _to_plan_gate(gates, _planned_task(gates))
+
+    context = gates.context(approval_id)
+
+    assert context["details_missing"] is None
+    assert _rows(context, "Plan") == [
+        "Read the version (another task)",
+        "Show it in the footer (this run; after SPEC-9-T1; proven by AC-1)",
+    ]
+    assert _rows(context, "Design decisions") == ["Where (accepted): At build"]
+    assert _rows(context, "Worked out from the spec") == ["SPEC-9, version 1"]
+    plan = _kept_plan(gates, run_id)
+    _approve(gates, approval_id)
+    assert _audited_plan(gates) == {"sha256": plan["sha256"], "spec": "SPEC-9", "spec_version": 1}
+
+
+def test_the_plan_gate_never_shows_a_plan_it_did_not_open_with(gates: Gates) -> None:
+    run_id, approval_id = _to_plan_gate(gates, _planned_task(gates))
+    with gates.factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        run.context = {**run.context, PLAN_KEY: {**run.context[PLAN_KEY], "sha256": "0" * 64}}
+        s.commit()
+
+    context = gates.context(approval_id)
+
+    assert "not the one this gate opened with" in context["details_missing"]
+    assert _rows(context, "Plan") == []
 
 
 def _built(gates: Gates) -> uuid.UUID:

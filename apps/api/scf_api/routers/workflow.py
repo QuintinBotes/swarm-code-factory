@@ -62,6 +62,7 @@ from scf_api.schemas.workflow_runs import WorkflowRunPage
 from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.approval_service import get_approval_service, to_approval_principal
 from scf_api.services.run_evidence import RunEvidence, run_evidence
+from scf_api.services.run_plan import record_plan
 from scf_api.services.workflow_gate_hook import (
     EVENT_CANCEL,
     GATE_BY_STATE,
@@ -309,16 +310,21 @@ def _open_gate_approval(
 ) -> None:
     """Open the approval request for the gate ``run`` just entered (A2).
 
-    The same request the Temporal ``forge.create_approval`` activity opens
+    The same request the Temporal ``scf.create_approval`` activity opens
     (one pending per ``(run, gate)`` — :meth:`ApprovalService.create` is
     idempotent while pending), requested by the run's agent identity so the
-    approval authorizer's rules decide who may resolve it. The gate is then
+    approval authorizer's rules decide who may resolve it. A ``plan`` gate writes
+    the run's plan and names it by hash (#727). The gate is then
     announced on ``/ws`` (spec L §6a).
     """
     gate = GATE_BY_STATE[run.current_state]
     run_id = _run_id(run)
     task_id = _run_task_id(run)
     title = _task_title(session, task_id) or f"{gate.value} approval for run {run_id}"
+    payload: dict[str, object] = {}
+    if gate is GateType.PLAN:
+        payload["plan"] = record_plan(session, workspace_id=workspace_id, workflow_run_id=run_id)
+        session.commit()
     request = asyncio.run(
         service.create(
             workspace_id=workspace_id,
@@ -329,6 +335,7 @@ def _open_gate_approval(
             task_id=task_id,
             title=title,
             requested_actor=agent_actor_for_run(run_id),
+            gate_payload=payload,
         )
     )
     # From this worker thread onto the app's loop, where the sockets live.
@@ -378,7 +385,7 @@ def _admit_definition(
 
     The name resolves as the engine will resolve it (the workspace's published
     revision over the bundled file); an unknown name never falls back to
-    ``default_feature``. Lines need ``forge.StationWorkflow``, so the V1 engine
+    ``default_feature``. Lines need ``scf.StationWorkflow``, so the V1 engine
     refuses them (503, ADR-0007); on the Temporal engine a published line is
     validated again, since a stricter release may refuse an old one (409
     ``line_invalid``), and an explicit station ``model`` is refused until a
@@ -654,7 +661,7 @@ def transition(
     submits them engine-direct). And when a V1 transition lands the run in a
     review state, the matching approval request is opened next to the
     red-team mint, exactly where the Temporal spine calls
-    ``forge.create_approval``.
+    ``scf.create_approval``.
     """
     if request.event in GATE_EVENTS:
         raise HTTPException(

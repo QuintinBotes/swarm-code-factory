@@ -8,7 +8,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from scf_world import FeedbackOutcome, Layer, Mood, RelationKind, StatementInput
+from scf_world import (
+    ClassDef,
+    FeedbackOutcome,
+    Layer,
+    Mood,
+    RelationDef,
+    RelationKind,
+    StatementInput,
+)
 from scf_world.service import MAX_INGEST_CHARS
 
 
@@ -131,12 +139,56 @@ class EntityListOut(BaseModel):
     offset: int
 
 
+class EntityHitOut(EntityOut):
+    names: list[str]
+    #: Facts about it or naming it, its own names aside.
+    fact_count: int
+
+
+class EntityHitsOut(BaseModel):
+    items: list[EntityHitOut]
+    total: int
+    #: The ``cursor`` of the next page; null on the last one.
+    next_cursor: int | None
+
+
+class NeighbourOut(BaseModel):
+    id: uuid.UUID
+    label: str
+    type_key: str | None
+
+
+class PathFactOut(BaseModel):
+    fact_id: uuid.UUID
+    subject_id: uuid.UUID
+    phrase: str
+    predicate_key: str | None
+    object_id: uuid.UUID
+
+
+class PathStepOut(BaseModel):
+    start: NeighbourOut
+    end: NeighbourOut
+    #: Up to five; a fact may run either way.
+    facts: list[PathFactOut]
+
+
+class PathsOut(BaseModel):
+    paths: list[list[PathStepOut]]
+    #: ``facts``, ``time`` or ``paths`` (more than asked for) when that limit was hit, so
+    #: there may be paths this answer leaves out.
+    limit_hit: str | None
+
+
 class EntityProfileOut(BaseModel):
     entity: EntityOut
     resolved_id: uuid.UUID
     names: list[str]
     facts: list[FactOut]
     object_of: list[FactOut]
+    #: The other things in the facts, by the id the fact gives. A merged thing is given as
+    #: the one it became.
+    neighbours: dict[uuid.UUID, NeighbourOut]
 
 
 class ChangeOut(BaseModel):
@@ -184,10 +236,14 @@ class ProposalOut(BaseModel):
     payload: dict[str, Any]
     status: str
     proposer_kind: str
+    #: The person, the person the agent worked for, or an agent key's id or a job's name.
     proposer: str
+    #: The name or email of ``proposer`` when it is a person.
+    proposer_name: str | None
     rationale: str
     gate: dict[str, Any]
     decided_by: str | None
+    decided_by_name: str | None
     decided_at: datetime | None
     decision_reason: str | None
     fact_id: uuid.UUID | None
@@ -261,18 +317,35 @@ class ConflictsOut(BaseModel):
     items: list[ConflictOut]
 
 
-class ClassIn(BaseModel):
-    key: str
-    label: str
+class ClassEditIn(BaseModel):
+    label: str = Field(min_length=1, max_length=255)
+    parent_keys: list[str] = Field(default_factory=list)
+    #: One parent, as it was before there could be several.
     parent_key: str | None = None
     disjoint_with: list[str] = Field(default_factory=list)
-    iri: str | None = None
+    iri: str | None = Field(default=None, max_length=512)
+
+    def to_definition(self, key: str) -> ClassDef:
+        parents = [*self.parent_keys, *([self.parent_key] if self.parent_key else [])]
+        return ClassDef(
+            key=key,
+            label=self.label,
+            parent_keys=tuple(dict.fromkeys(parents)),
+            disjoint_with=tuple(dict.fromkeys(self.disjoint_with)),
+            iri=self.iri,
+        )
+
+
+class ClassIn(ClassEditIn):
+    key: str
 
 
 class ClassOut(BaseModel):
     id: uuid.UUID | None = None
     key: str
     label: str
+    parent_keys: list[str]
+    #: The first of ``parent_keys``.
     parent_key: str | None
     disjoint_with: list[str]
     iri: str | None
@@ -282,9 +355,8 @@ class ClassesOut(BaseModel):
     items: list[ClassOut]
 
 
-class RelationIn(BaseModel):
-    key: str
-    label: str
+class RelationEditIn(BaseModel):
+    label: str = Field(min_length=1, max_length=255)
     kind: RelationKind
     domain_class: str | None = None
     range_class: str | None = None
@@ -294,7 +366,16 @@ class RelationIn(BaseModel):
     symmetric: bool = False
     inverse_of: str | None = None
     sub_property_of: str | None = None
-    iri: str | None = None
+    iri: str | None = Field(default=None, max_length=512)
+
+    def to_definition(self, key: str) -> RelationDef:
+        return RelationDef(
+            key=key, **{name: getattr(self, name) for name in RelationEditIn.model_fields}
+        )
+
+
+class RelationIn(RelationEditIn):
+    key: str
 
 
 class RelationOut(BaseModel):
@@ -315,6 +396,30 @@ class RelationOut(BaseModel):
 
 class RelationsOut(BaseModel):
     items: list[RelationOut]
+
+
+class LogicRuleOut(BaseModel):
+    rule: str
+    text: str
+
+
+class RulesOut(BaseModel):
+    kinds: list[ClassOut]
+    relations: list[RelationOut]
+    logic: list[LogicRuleOut]
+
+
+class VocabularyProblemOut(BaseModel):
+    #: ``loop``, ``missing``, ``inverse``, ``contradiction`` or ``unused``.
+    problem: str
+    #: ``class`` or ``relation``.
+    entry: str
+    key: str
+    detail: str
+
+
+class VocabularyCheckOut(BaseModel):
+    items: list[VocabularyProblemOut]
 
 
 class DecisionIn(BaseModel):
@@ -367,6 +472,7 @@ __all__ = [
     "RUN_LESSONS_SETTING",
     "ChangeOut",
     "ChangesOut",
+    "ClassEditIn",
     "ClassIn",
     "ClassOut",
     "ClassesOut",
@@ -393,6 +499,7 @@ __all__ = [
     "ProposalIn",
     "ProposalListOut",
     "ProposalOut",
+    "RelationEditIn",
     "RelationIn",
     "RelationOut",
     "RelationsOut",
@@ -400,4 +507,6 @@ __all__ = [
     "RunLessonsSettings",
     "StatementIn",
     "ViolationOut",
+    "VocabularyCheckOut",
+    "VocabularyProblemOut",
 ]
