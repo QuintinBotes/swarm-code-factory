@@ -175,7 +175,9 @@ binds every activity except `scf.resume_agent`:
   - **Its model** is the `reviewer` role's model in the workspace's or project's
     role configuration. The built-in default and a tier name count as not
     configured, and the provider's key comes from the worker's environment
-    (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`).
+    (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). `local-cli:codex` runs the Codex CLI
+    through the [CLI bridge](self-hosting/local-cli-provider.md#review-with-the-codex-cli)
+    instead, with no key.
   - **Its family** must differ from the builder's model, which the builder's run
     records; the red-team harness uses the same family comparison
     (`scf_agent.providers.family`).
@@ -185,8 +187,9 @@ binds every activity except `scf.resume_agent`:
     not succeed, as `reviewer_run_failed`) fails the checks, so the
     builder's next attempt sees the findings within the retry budget.
   - **Without a usable reviewer**, the run moves to `needs_human_input` with
-    the reason: `reviewer_not_configured`, `reviewer_same_family` or
-    `reviewer_family_unknown`.
+    the reason: `reviewer_not_configured`, `reviewer_same_family`,
+    `reviewer_family_unknown`, or `reviewer_unavailable` when its local CLI gave no
+    answer.
   - **Each verdict**, its findings and both model ids are on the run's context
     under `reviews`.
 - **The red-team adversary** (#283) attacks a change the reviewer approved,
@@ -347,10 +350,10 @@ binds every activity except `scf.resume_agent`:
   image with the SDK on `sandbox-base`, list it in
   `SCF_SANDBOX_ALLOWED_IMAGES` and name it in the policy's `sandbox.image`.
 - **Some builders cannot be reviewed.** A scripted builder records no model,
-  and a local CLI other than Claude's (`local-cli:codex`, for example) names no
-  family the reviewer can be shown to differ from, so their runs pause with
+  and a local CLI other than Claude's or Codex's (`local-cli:muse`, for example) names
+  no family the reviewer can be shown to differ from, so their runs pause with
   `reviewer_family_unknown` once their checks pass. A `local-cli:claude`
-  builder is of Anthropic's family.
+  builder is of Anthropic's family, and a `local-cli:codex` one of OpenAI's.
 - **The review shares the check stage's time limit.** It runs in
   `scf.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
   an attempt that runs out of time runs the checks again.

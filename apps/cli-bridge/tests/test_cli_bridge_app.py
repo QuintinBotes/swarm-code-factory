@@ -409,3 +409,51 @@ def test_a_bridge_run_reports_the_tokens_the_cli_spent(monkeypatch):
     assert response.content == "ok"
     assert response.model == "local-cli:claude"
     assert response.usage == TokenUsage(input_tokens=1002, output_tokens=40)
+
+
+# -- a CLI asked for by name (#840) ------------------------------------------ #
+
+
+def _complete_by_name(app_client, cli: str, token: str = "t0ken"):
+    return app_client.post(
+        f"/v1/complete/{cli}", json=_body(), headers={"Authorization": f"Bearer {token}"}
+    )
+
+
+def test_a_named_cli_runs_whatever_the_preference_puts_first(monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    calls: list[list[str]] = []
+    app_client = _client(cli_model="claude-opus-5-5")
+    app_client.app.state.runner = _capturing_runner(calls)
+    app_client.app.state.which = _which_both
+
+    response = _complete_by_name(app_client, "codex")
+
+    assert response.json()["model"] == "local-cli:codex"
+    assert {call[0] for call in calls} == {"codex"}
+    assert "claude-opus-5-5" not in calls[0], "that model is the preferred CLI's"
+
+    calls.clear()
+    assert _complete_by_name(app_client, "claude").json()["model"] == "local-cli:claude"
+    assert "claude-opus-5-5" in calls[0]
+
+
+@pytest.mark.parametrize("preference", [None, (CliName.claude,)], ids=["absent", "left out"])
+def test_a_named_cli_the_bridge_does_not_have_runs_nothing(monkeypatch, preference):
+    monkeypatch.setenv("PATH", "")
+    calls: list[list[str]] = []
+    app_client = _client(preference=preference)
+    app_client.app.state.runner = _capturing_runner(calls)
+    app_client.app.state.which = _which_both if preference else _which_only_claude
+
+    body = _complete_by_name(app_client, "codex").json()
+
+    assert calls == []
+    assert (body["stop_reason"], body["model"]) == ("provider_unavailable", "local-cli:codex")
+    assert "codex" in body["content"]
+
+
+def test_naming_a_cli_takes_the_token_and_a_known_name():
+    assert _complete_by_name(_client(), "codex", token="wrong").status_code == 401
+    assert _complete_by_name(_client(), "bash").status_code == 422
+    assert _client().get("/health").json()["cli_by_name"] is True

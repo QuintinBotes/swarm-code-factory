@@ -1394,6 +1394,9 @@ def _write_run_outcome(
         row.output = result.model_dump(mode="json") | {
             key: previous[key] for key in ("tracker_writeback", EXECUTOR_KEY) if previous.get(key)
         }
+        ran = (result.artifacts.get("model_usage") or {}).get("model") or ""
+        if ran.startswith("local-cli"):  # the CLI that answered; the row has the setting's label
+            row.model = ran
         row.confidence = result.confidence
         # The tier the run's commands ran in (#184); an unknown value never fails the record.
         sandbox_kind = result.artifacts.get("sandbox_kind")
