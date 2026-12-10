@@ -15,16 +15,22 @@ import uuid
 from typing import Any
 
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_api.services.spec_version_service import list_versions
 from scf_contracts import SpecManifest
 from scf_contracts.run_context import PLAN_KEY
 from scf_db.base import in_workspace
-from scf_db.models import Task, WorkflowRun
+from scf_db.models import ApprovalRequest, ApprovalStatus, Task, WorkflowRun
+from scf_db.models.enums import ApprovalGate
 from scf_spec import generate_tasks
 
-__all__ = ["generate_plan", "record_plan"]
+__all__ = ["PlanChanged", "approved_plan", "generate_plan", "record_plan"]
+
+
+class PlanChanged(Exception):
+    """The run no longer holds the plan a person approved."""
 
 
 def generate_plan(session: Session, task: Task) -> dict[str, Any]:
@@ -62,8 +68,37 @@ def generate_plan(session: Session, task: Task) -> dict[str, Any]:
             if d.decision and not d.decision.startswith("TODO:")
         ],
     }
-    canonical = json.dumps(plan, sort_keys=True).encode()
-    return {**plan, "sha256": hashlib.sha256(canonical).hexdigest()}
+    return {**plan, "sha256": _sha256(plan)}
+
+
+def _sha256(plan: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+
+
+def approved_plan(session: Session, run: WorkflowRun) -> dict[str, Any]:
+    """The plan a person approved for ``run``, or ``{"missing": why}`` when there is none (#821).
+
+    A version of the spec saved since changes nothing: the plan is kept on the run. Raises
+    :class:`PlanChanged` when what the run holds is not what the approval named by hash.
+    """
+    payload = session.scalar(
+        select(ApprovalRequest.payload)
+        .where(
+            ApprovalRequest.workspace_id == run.workspace_id,
+            ApprovalRequest.workflow_run_id == run.id,
+            ApprovalRequest.gate == ApprovalGate.PLAN,
+            ApprovalRequest.status == ApprovalStatus.APPROVED,
+        )
+        .order_by(ApprovalRequest.decided_at.desc())
+        .limit(1)
+    )
+    approved = ((payload or {}).get("plan") or {}).get("sha256")
+    plan = run.context.get(PLAN_KEY) or {}
+    if approved is None:
+        return {"missing": plan.get("missing") or "No person approved one."}
+    if _sha256({k: v for k, v in plan.items() if k != "sha256"}) != approved:
+        raise PlanChanged("the run's plan is not the one a person approved; start a new run")
+    return {**plan, "sha256": approved}
 
 
 def record_plan(
