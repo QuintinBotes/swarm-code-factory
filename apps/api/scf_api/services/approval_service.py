@@ -6,9 +6,9 @@ Builds the process-wide ``scf_approval.ApprovalService`` with:
   (foundation precedent — the DB-backed repository swaps in behind the same
   Protocol; the canonical tables ship in ``scf_db.models.approval``);
 * the process :class:`GateRegistry` with the F36-owned ``deploy`` and
-  ``policy_override`` providers/hooks registered at startup (pr/spec/plan/
-  incident providers are registered here by their owning slices when they
-  land; missing providers degrade to a read-only context, and resolving a
+  ``policy_override`` providers/hooks and the run gates' (spec/plan/pr)
+  providers registered at startup (a gate with none, ``incident_remediation``
+  today, gets a context that says its details are missing, and resolving a
   hook-less gate returns a ``not_implemented`` outcome — never a crash);
 * the single :class:`ApprovalAuthorizer` (agents/viewers never resolve,
   ``policy_override`` is admin-only, review/deploy rules apply);
@@ -75,6 +75,11 @@ def build_gate_registry(
     """
     hook_audit = audit if audit is not None else NullAuditSink()
     from scf_api.services.attestation_service import PrAttestationResolutionHook
+    from scf_api.services.run_gate_context import (
+        PlanGateProvider,
+        PrGateProvider,
+        SpecGateProvider,
+    )
     from scf_api.services.workflow_gate_hook import (
         PlanWorkflowGateHook,
         PrWorkflowGateHook,
@@ -86,6 +91,10 @@ def build_gate_registry(
     registry.register_hook(DeployResolutionHook())
     registry.register_provider(PolicyOverrideGateProvider())
     registry.register_hook(PolicyOverrideResolutionHook(grants))
+    # #723: a run's gates show the work the run was asked for and the change it made.
+    registry.register_provider(SpecGateProvider())
+    registry.register_provider(PlanGateProvider())
+    registry.register_provider(PrGateProvider())
     # Spec K P0 (A3): feature-run gates (spec/plan/pr) advance their run when
     # the approval resolves. Each workflow gate hook wraps the gate's existing
     # hook — for ``pr`` the Attested Changesets hook still runs first,

@@ -19,6 +19,7 @@ from scf_api.cli import build_parser
 from scf_api.deps import Principal
 from scf_api.main import create_app
 from scf_api.routers.factory import get_wake_worker
+from scf_api.routers.inbox import get_source_items
 from scf_api.services import factory_pause
 from scf_api.services.agent_dispatch import FactoryPaused, create_and_enqueue_run
 from scf_api.services.slack_digest import build_digest, collect_snapshot
@@ -65,6 +66,9 @@ def make_client(
         app = workflow_db.install(create_app())
         authenticate_app(app, principal)
         app.dependency_overrides[get_wake_worker] = lambda: woken.append
+        app.dependency_overrides[get_source_items] = (
+            lambda: []
+        )  # its other sources need more tables
         return TestClient(app)
 
     return _make

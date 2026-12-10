@@ -93,6 +93,11 @@ EVENT_ACTIVITY_FAILED = "activity_failed"
 CHANGES_REQUESTED_PATCH = "changes-requested-387"
 #: #610: a run waits at the factory gate before each station; earlier histories had none.
 FACTORY_GATE_PATCH = "factory-gate-610"
+#: #609: a run whose repository lacks what it needs is refused before any spend.
+ADMISSION_PATCH = "admission-609"
+#: The control event of that refusal, and the run's failure reason.
+EVENT_ADMISSION_REFUSED = "admission_refused"
+_ADMISSION_TIMEOUT = timedelta(seconds=300)  # fetches the mirror and starts a sandbox
 _DEFAULT_AGENT_TIMEOUT = timedelta(seconds=7200)
 _AGENT_HEARTBEAT = timedelta(seconds=120)
 
@@ -152,6 +157,8 @@ class FeatureWorkflow:
         self._params = params
         self._evaluator = TransitionEvaluator(_DEFINITIONS[params.definition_name])
         try:
+            if workflow.patched(ADMISSION_PATCH) and not await self._admitted():
+                return self._result()
             # created → spec_drafting → clarification → spec_review
             await self._auto("generate_spec_draft", actor=params.started_by)
             await self._auto("gather_clarifications")
@@ -616,7 +623,23 @@ class FeatureWorkflow:
     # ------------------------------------------------------------------ #
     # Activity wrappers                                                   #
     # ------------------------------------------------------------------ #
-    async def _load_guard_inputs(self, phase: str) -> GuardInputs:
+    async def _admitted(self) -> bool:
+        """Whether the run may start; a refusal fails it with the list of gaps (#609)."""
+        gaps = (await self._load_guard_inputs("admission", _ADMISSION_TIMEOUT)).gaps
+        if not gaps:
+            return True
+        self._failure_reason = EVENT_ADMISSION_REFUSED
+        await self._control(
+            WorkflowState.FAILED,
+            EVENT_ADMISSION_REFUSED,
+            [],
+            payload={"reason": EVENT_ADMISSION_REFUSED, "gaps": gaps},
+        )
+        return False
+
+    async def _load_guard_inputs(
+        self, phase: str, timeout: timedelta = _GUARD_TIMEOUT
+    ) -> GuardInputs:
         assert self._params is not None
         return await workflow.execute_activity(
             "forge.load_guard_inputs",
@@ -625,7 +648,7 @@ class FeatureWorkflow:
                 workspace_id=self._params.workspace_id,
                 phase=phase,
             ),
-            start_to_close_timeout=_GUARD_TIMEOUT,
+            start_to_close_timeout=timeout,
             retry_policy=_THRICE,
             result_type=GuardInputs,
         )

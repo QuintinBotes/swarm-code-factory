@@ -480,6 +480,13 @@ export class ScfApiClient {
     });
   }
 
+  /** Delete a source and its chunks; the worker does it, so the source stays listed until then. */
+  deleteKnowledgeSource(sourceId: string): Promise<unknown> {
+    return this.request<unknown>(`/knowledge/sources/${encodeURIComponent(sourceId)}`, {
+      method: "DELETE",
+    });
+  }
+
   /** One document's chunks in order (`source` is a source id, uri or `kind:uri`). */
   getKnowledgeDocument(
     source: string,
