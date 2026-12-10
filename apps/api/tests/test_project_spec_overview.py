@@ -29,7 +29,7 @@ from scf_api.routers.spec import get_spec_engine
 from scf_board import InMemoryBoardService
 from scf_contracts import EpicDTO
 from scf_db.base import Base
-from scf_db.models import Project, Workspace
+from scf_db.models import Project, RepositoryConnection, Workspace
 from scf_spec import FileSpecEngine, spec_id_for_key
 
 WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -44,6 +44,10 @@ def db_factory() -> Iterator[sessionmaker[Session]]:
     factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     with factory() as session:
         session.add(Workspace(id=WORKSPACE_ID, name="Acme", slug="acme"))
+        session.flush()
+        session.add(
+            RepositoryConnection(workspace_id=WORKSPACE_ID, repo_id="acme/api", name="acme/api")
+        )  # the spec's repository (#682)
         session.commit()
     yield factory
 
