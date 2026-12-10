@@ -38,6 +38,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.observability.audit import (
@@ -114,17 +115,19 @@ class DbAuditStore:
         # the one recomputed after a timestamptz round-trip.
         canonical = entry.model_copy(update={"timestamp": _to_utc(entry.timestamp)})
         with self._sf() as session:
-            head = session.execute(
+            lock_head = (
                 select(ObservabilityAuditChainHead)
                 .where(ObservabilityAuditChainHead.id == CHAIN_HEAD_ID)
                 .with_for_update()
-            ).scalar_one_or_none()
-            if head is None:
-                head = ObservabilityAuditChainHead(
-                    id=CHAIN_HEAD_ID, last_seq=-1, last_hash=GENESIS_HASH
+            )
+            head = session.scalars(lock_head).one_or_none()
+            if head is None:  # another first append may be inserting it too (#836)
+                session.execute(
+                    pg_insert(ObservabilityAuditChainHead)
+                    .values(id=CHAIN_HEAD_ID, last_seq=-1, last_hash=GENESIS_HASH)
+                    .on_conflict_do_nothing()
                 )
-                session.add(head)
-                session.flush()
+                head = session.scalars(lock_head).one()
 
             seq = head.last_seq + 1
             prev = head.last_hash

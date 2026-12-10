@@ -17,11 +17,13 @@ both backends are proven to satisfy the same protocol identically.
 
 from __future__ import annotations
 
+import threading
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import event, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -77,6 +79,26 @@ def test_append_assigns_global_monotonic_sequence(store: DbAuditStore) -> None:
     b = store.append(_entry("write"))
     c = store.append(_entry("approve"))
     assert [a.seq, b.seq, c.seq] == [0, 1, 2]
+
+
+def test_two_first_appends_at_once_both_land(store: DbAuditStore, pg_engine) -> None:
+    both_read_no_head = threading.Barrier(2, timeout=30)
+    seen = threading.local()
+
+    def wait_for_the_other(conn, cursor, statement, *_args) -> None:
+        if statement.startswith("SELECT observability_audit_chain_head") and not vars(seen):
+            seen.head = True
+            both_read_no_head.wait()
+
+    event.listen(pg_engine, "after_cursor_execute", wait_for_the_other)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            appended = list(pool.map(store.append, [_entry("one"), _entry("two")]))
+    finally:
+        event.remove(pg_engine, "after_cursor_execute", wait_for_the_other)
+
+    assert sorted(entry.seq for entry in appended) == [0, 1]
+    assert store.verify_integrity()
 
 
 def test_entries_are_hash_chained_to_predecessor(store: DbAuditStore) -> None:
