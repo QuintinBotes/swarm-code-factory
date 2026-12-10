@@ -12,7 +12,7 @@ first, see [quickstart.md](quickstart.md).
 |---|---|
 | [../../deploy/docker-compose.yml](../../deploy/docker-compose.yml) | Production single-node stack |
 | [../../deploy/docker-compose.dev.yml](../../deploy/docker-compose.dev.yml) | Local development stack (`make dev`) |
-| [../../deploy/docker-compose.single-user.yml](../../deploy/docker-compose.single-user.yml) | Single-user profile: API, worker, Postgres and Redis only. See [single-user.md](single-user.md) |
+| [../../deploy/docker-compose.single-user.yml](../../deploy/docker-compose.single-user.yml) | Single-user profile: API, worker, Postgres and Redis, and the web app with `--profile web`. See [single-user.md](single-user.md) |
 | [../../deploy/caddy/Caddyfile](../../deploy/caddy/Caddyfile) | Edge reverse proxy + automatic HTTPS |
 
 ## Services

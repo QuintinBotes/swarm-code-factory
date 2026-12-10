@@ -10,7 +10,8 @@
 #
 # Guide: docs/self-hosting/single-user.md. Compared with deploy/docker-compose.yml
 # there is no object store, reverse proxy, web app, MCP gateway, workflow server,
-# observability, autoheal or sandbox egress proxy. Redis stays: it is the Celery
+# observability, autoheal or sandbox egress proxy. The web app and its proxy start
+# only with `--profile web` (#655). Redis stays: it is the Celery
 # broker the worker cannot run without. The Docker socket proxy stays: the worker
 # runs agent commands in the container sandbox tier, and worktree is
 # development-only (#184).
@@ -113,7 +114,7 @@ services:
       SCF_PUBLIC_URL: ${SCF_PUBLIC_URL:-${FORGE_PUBLIC_URL:-http://127.0.0.1:${SCF_API_PORT:-8100}}}
     volumes:
       - specs:/srv/forge/specs
-    # The only published port, on loopback: nothing else on the network reaches it.
+    # Published on loopback: nothing else on the network reaches it.
     ports:
       - "127.0.0.1:${SCF_API_PORT:-8100}:8000"
     depends_on:
@@ -178,6 +179,53 @@ services:
       timeout: 10s
       retries: 10
       start_period: 30s
+
+  # The board in a browser, only with `--profile web` (#655). Set SCF_PUBLIC_URL to the
+  # edge's address too: the sign-in link and the cookie checks use it.
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/docker/web.Dockerfile
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/web:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    profiles: [web]
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      NODE_ENV: production
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "node -e \"fetch('http://localhost:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\" || exit 1"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # One origin for the web app and the API (/api, /ws). Plain HTTP, so it stays on
+  # loopback; the dev stack's Caddyfile is exactly that, and its /mcp route has no
+  # gateway behind it here.
+  caddy:
+    image: caddy:2.8-alpine@sha256:af32e97399febea808609119bb21544d0265c58a02836576e32a2d082c262c17
+    profiles: [web]
+    restart: unless-stopped
+    volumes:
+      - ./caddy/Caddyfile.dev:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:${SCF_WEB_PORT:-8101}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:80/ >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   # The only service near the host's Docker socket (read-only), on an internal
   # network only the worker joins. Same verbs as deploy/docker-compose.yml.

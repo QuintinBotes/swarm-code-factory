@@ -21,6 +21,10 @@ full stack or the development stack without sharing containers, volumes or ports
 | `worker` | The Celery worker, which also runs the one beat scheduler for the periodic jobs ([docker-compose.md](docker-compose.md#periodic-jobs-celery-beat)). Do not scale it |
 | `docker-proxy` | The Docker socket proxy the worker's container sandbox tier goes through ([Sandbox tier](#sandbox-tier)) |
 
+Two more services start only when you ask for [the board in a
+browser](#the-board-in-a-browser): `web`, the web app, and `caddy`, the edge that
+serves it and the API on one address.
+
 Every long-running service has a healthcheck. The API's healthcheck probes
 `/health/ready`, which returns 503 until the database answers.
 
@@ -47,6 +51,7 @@ Optional variables, read from the same file:
 | Variable | Default | Effect |
 |---|---|---|
 | `SCF_API_PORT` | `8100` | Host port of the API, on `127.0.0.1`. The default avoids port 8000, which the development stack uses |
+| `SCF_WEB_PORT` | `8101` | Host port of the web app's edge, on `127.0.0.1` ([the board in a browser](#the-board-in-a-browser)) |
 | `SCF_PUBLIC_URL` | `http://127.0.0.1:<SCF_API_PORT>` | The address at which a browser reaches the API. The CLI sign-in link and the cookie checks use it. If you put a proxy in front, set it to the proxy's `https://` address plus the path the proxy serves the API under |
 | `SCF_MODEL_PROVIDER`, `SCF_MODEL_NAME` | unset | `anthropic` or `openai`. Unset, the API refuses agent runs (HTTP 503) |
 | `SCF_MODEL_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | unset | The model key (BYOK) |
@@ -113,6 +118,30 @@ with `GET /auth/api-keys` and delete the `seed-bootstrap` one with
 `DELETE /auth/api-keys/{id}`. Running the seed again replaces that key, which
 is how to get back in after losing it.
 
+## The board in a browser
+
+The web app and its edge are off by default. To start them as well, first tell the
+API the address the browser will use, once, then start the two services:
+
+```bash
+echo 'SCF_PUBLIC_URL=http://localhost:8101/api' >> deploy/.env.single-user
+docker compose -f deploy/docker-compose.single-user.yml --env-file deploy/.env.single-user --profile web up -d --build --wait api worker web caddy
+```
+
+Create the first admin as above, then print a sign-in link and open it:
+
+```bash
+docker compose -p scf-single-user exec api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+```
+
+The link signs you in and takes you to the app; the board is at
+<http://localhost:8101/board>. The link works once and expires after 15 minutes. Print
+another to sign in again. Use `localhost`, not `127.0.0.1`: the session is good
+only on the address in `SCF_PUBLIC_URL`. A client that uses a token still reaches
+the API at `http://127.0.0.1:8100`.
+
+The edge speaks plain HTTP and listens on loopback only. Do not publish it.
+
 ## What is left out
 
 Compared with the full stack (`deploy/docker-compose.yml`):
@@ -120,8 +149,8 @@ Compared with the full stack (`deploy/docker-compose.yml`):
 | Left out | What that means here |
 |---|---|
 | Object store (`minio`) | Nothing in the API or the worker reads an object store today: benchmark bundles are stored in Postgres, and sandbox output over the size cap is truncated in the full stack too. No feature is lost, and the API starts and reports healthy without one |
-| Reverse proxy (`caddy`) | No TLS and no edge. The API listens on loopback only |
-| Web app (`web`) | No browser UI. Use the API, `scf-cli` or a desktop client |
+| TLS | The API, and the edge when you start it, speak plain HTTP on loopback only |
+| Web app and edge (`web`, `caddy`), by default | Use the API, `scf-cli` or a desktop client, or [start them](#the-board-in-a-browser) |
 | MCP gateway (`mcp-gateway`) | The standalone gateway service is not started. The API serves its own `/mcp` routes |
 | Workflow server (`temporal`, `temporal-worker`) | No durable engine, so **this stack cannot change repositories**. A repository-changing agent run is refused with `ungoverned_run_refused` (#277), and the API logs a warning saying so at startup. Runs that change no repository, the board, specs, approvals and knowledge work. For repository runs, use the full stack (`deploy/docker-compose.yml`), which runs the durable engine by default |
 | Observability (the `observability` profile) | No collector, metrics, logs or traces stack |
