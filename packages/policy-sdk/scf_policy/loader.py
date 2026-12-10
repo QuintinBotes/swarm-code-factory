@@ -1,4 +1,4 @@
-"""Load ``.forge/policy.yaml`` into a frozen :class:`~scf_contracts.Policy` DTO.
+"""Load ``.scf/policy.yaml`` into a frozen :class:`~scf_contracts.Policy` DTO.
 
 The on-disk schema is the one fixed in ``docs/SCF_SPEC.md`` ("policy.yaml
 Schema"). Loading is pure parsing/validation: no merging, no I/O beyond reading
@@ -16,13 +16,16 @@ from typing import Any
 import yaml
 
 from scf_contracts import Policy, ScfError
+from scf_contracts.legacy_names import LEGACY_POLICY_DIR, POLICY_DIR, warn_once
 
 #: Conventional location of the machine-readable policy inside a repo.
-POLICY_RELATIVE_PATH = Path(".forge") / "policy.yaml"
+POLICY_RELATIVE_PATH = Path(POLICY_DIR) / "policy.yaml"
+#: Where the policy lived before the rename; read when only it exists, until 0.2.0.
+LEGACY_POLICY_RELATIVE_PATH = Path(LEGACY_POLICY_DIR) / "policy.yaml"
 
 
 class PolicyLoadError(ScfError):
-    """Raised when a repo's ``.forge/policy.yaml`` cannot be loaded (F22).
+    """Raised when a repo's ``.scf/policy.yaml`` cannot be loaded (F22).
 
     Multi-repo loading is fail-closed *per repo*: a single bad/missing policy
     fails the whole run, named by ``repo`` — never a partial, silently-permissive
@@ -46,13 +49,29 @@ def resolve_policy_path(repo_root: str | Path) -> Path:
     """Return the policy-file path for ``repo_root``.
 
     ``repo_root`` may be a repository directory (the policy is looked up at
-    ``<repo_root>/.forge/policy.yaml``) or a direct path to a policy ``.yaml``
-    file, which is returned as-is.
+    ``<repo_root>/.scf/policy.yaml``, then at the old ``<repo_root>/.forge/policy.yaml``)
+    or a direct path to a policy ``.yaml`` file, which is returned as-is.
     """
     path = Path(repo_root)
     if path.is_file():
         return path
-    return path / POLICY_RELATIVE_PATH
+    new = path / POLICY_RELATIVE_PATH
+    # Probe only directories that resolve inside the repository; the read refuses
+    # anything else, and an old directory linked out of it is never read.
+    base = os.path.realpath(path)
+    new_dir = os.path.realpath(os.path.join(base, POLICY_DIR))
+    if not new_dir.startswith(base + os.sep):
+        return new
+    legacy_dir = os.path.realpath(os.path.join(base, LEGACY_POLICY_DIR))
+    if not legacy_dir.startswith(base + os.sep):
+        return new
+    # lexists: a link at the old location is still found, and then refused.
+    if os.path.lexists(os.path.join(new_dir, "policy.yaml")):
+        return new
+    if not os.path.lexists(os.path.join(legacy_dir, "policy.yaml")):
+        return new
+    warn_once(LEGACY_POLICY_RELATIVE_PATH.as_posix(), POLICY_RELATIVE_PATH.as_posix())
+    return path / LEGACY_POLICY_RELATIVE_PATH
 
 
 def _read_policy_bytes(repo_root: str | Path) -> tuple[Path, bytes]:
@@ -129,6 +148,7 @@ def load_policies(worktree_roots: dict[str, str | Path]) -> dict[str, Policy]:
 
 
 __all__ = [
+    "LEGACY_POLICY_RELATIVE_PATH",
     "POLICY_RELATIVE_PATH",
     "PolicyFileRefused",
     "PolicyLoadError",

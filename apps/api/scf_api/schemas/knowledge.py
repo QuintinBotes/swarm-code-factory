@@ -107,7 +107,8 @@ class KnowledgeSourceSummary(BaseModel):
     to an explicit one. ``syncable`` says ``POST /knowledge/sync`` can sync it
     from its id alone (a GitHub tracker or a local checkout source). ``embedded_chunk_count`` of
     ``chunk_count`` is the embedding coverage (ADR-0018: chunks without vectors
-    are shown, not hidden).
+    are shown, not hidden); ``file_count`` is their distinct paths. The counts
+    are those of the end of the source's last sync.
     """
 
     id: str
@@ -122,4 +123,5 @@ class KnowledgeSourceSummary(BaseModel):
     stale: bool = False
     chunk_count: int = 0
     embedded_chunk_count: int = 0
+    file_count: int = 0
     newest_chunk_at: datetime | None = None

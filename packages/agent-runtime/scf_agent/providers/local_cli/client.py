@@ -181,15 +181,16 @@ class LocalCliModelClient:
         invocation that happens before ``run_cli`` is ever reached.
         """
         schema_path: str | None = None
-        prompt_dir: str | None = None
+        work_dir: str | None = None
         try:
             if self._backend.needs_schema_file:
                 schema_path = _write_schema_file()
+            # The CLI runs in a fresh directory, so it finds no project files to load.
+            work_dir = tempfile.mkdtemp(prefix="scf-cli-")
             prompt_path: str | None = None
             if self._backend.needs_prompt_file:
-                prompt_dir = tempfile.mkdtemp(prefix="scf-cli-")
                 prompt_path = _write_prompt_file(
-                    prompt_dir, self._backend.prompt_file_text(system=system, user=user)
+                    work_dir, self._backend.prompt_file_text(system=system, user=user)
                 )
             argv = self._backend.argv(
                 system=system,
@@ -200,7 +201,11 @@ class LocalCliModelClient:
             )
             stdin_payload = self._backend.stdin_payload(system=system, user=user)
             return run_cli(
-                argv, timeout_s=self._timeout_s, runner=self._runner, input=stdin_payload
+                argv,
+                timeout_s=self._timeout_s,
+                runner=self._runner,
+                input=stdin_payload,
+                cwd=work_dir,
             )
         except Exception as exc:
             # Mirrors run_cli's own "never raises" contract: anything that can go
@@ -212,8 +217,8 @@ class LocalCliModelClient:
             if schema_path:
                 with contextlib.suppress(OSError):
                     os.unlink(schema_path)
-            if prompt_dir:
-                shutil.rmtree(prompt_dir, ignore_errors=True)
+            if work_dir:
+                shutil.rmtree(work_dir, ignore_errors=True)
 
     def _tagged(self, response: ModelResponse, usage: TokenUsage | None = None) -> ModelResponse:
         """Stamp the namespaced ``local-cli:<cli>`` model id onto a response.

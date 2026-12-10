@@ -92,7 +92,7 @@ re-queued and re-run without a double effect.
 | `SCF_WORKER_PREFETCH_MULTIPLIER` | `1` | bounded in-flight work (fair dispatch) |
 | `SCF_WORKER_CONCURRENCY` | `2` | prefork processes per worker (compose; the chart's `worker.concurrency`); Celery's own default is one per host CPU |
 | `SCF_WORKER_MAX_TASKS_PER_CHILD` | `200` | bounds worker memory growth |
-| `SCF_TASK_SOFT_TIME_LIMIT` / `SCF_TASK_TIME_LIMIT` | `300` / `360` | runaway-task limits (s) |
+| `SCF_TASK_SOFT_TIME_LIMIT` / `SCF_TASK_TIME_LIMIT` | `300` / `360` | runaway-task limits (s); a [knowledge sync](knowledge-sync.md#time-limit) has its own |
 | `SCF_AGENT_RUN_SOFT_TIME_LIMIT` / `SCF_AGENT_RUN_TIME_LIMIT` | the task limits, or `3000` with the local-CLI provider / soft + `60` | an inline agent run's own limits (s), see below |
 | `SCF_TASK_MAX_RETRIES` | `3` | transient-error retry budget (exp. backoff + jitter) |
 

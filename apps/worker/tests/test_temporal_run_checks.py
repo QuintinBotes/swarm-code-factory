@@ -90,8 +90,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     for name in ("SCF_ALLOW_FAKE_ACTIVITIES", "SCF_GITHUB_APP_ID"):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(POLICY)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(POLICY)
     (work / "README.md").write_text("app\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
@@ -239,7 +239,7 @@ async def test_a_repository_that_declares_no_command_fails(
     factory: sessionmaker[Session], repo: tuple[Path, Path]
 ) -> None:
     work, mirror = repo
-    (work / ".forge" / "policy.yaml").write_text("repo_id: app\n")
+    (work / ".scf" / "policy.yaml").write_text("repo_id: app\n")
     _git(work, "commit", "-q", "-am", "no commands")
     _git(work, "push", "-q", str(mirror), "main")
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
@@ -256,7 +256,7 @@ async def test_the_agent_cannot_change_its_own_checks(
     """The commands come from the default branch, not the run branch the agent wrote."""
     work, mirror = repo
     _git(work, "checkout", "-q", BRANCH)
-    (work / ".forge" / "policy.yaml").write_text('repo_id: app\ncommands:\n  marker: "true"\n')
+    (work / ".scf" / "policy.yaml").write_text('repo_id: app\ncommands:\n  marker: "true"\n')
     _git(work, "commit", "-q", "-am", "agent loosens its checks")
     _git(work, "push", "-q", str(mirror), BRANCH)
     run_id = _seed(factory, _git(mirror, "rev-parse", "main"))
@@ -272,7 +272,7 @@ async def test_the_checks_read_the_policy_at_the_commit_the_agent_run_pinned(
     """#681: the policy the run's preflight read, even after the base branch moved on."""
     work, mirror = repo
     pinned = _git(mirror, "rev-parse", "main")
-    (work / ".forge" / "policy.yaml").write_text('repo_id: app\ncommands:\n  later: "false"\n')
+    (work / ".scf" / "policy.yaml").write_text('repo_id: app\ncommands:\n  later: "false"\n')
     _git(work, "commit", "-q", "-am", "the base branch moves on")
     _git(work, "push", "-q", str(mirror), "main")
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
@@ -374,7 +374,7 @@ def _recorded(factory: sessionmaker[Session], run_id: uuid.UUID) -> list[dict[st
 
 def _set_policy(work: Path, mirror: Path, policy: str) -> None:
     _git(work, "checkout", "-q", "main")
-    (work / ".forge" / "policy.yaml").write_text(policy + WRITE_ANYWHERE)
+    (work / ".scf" / "policy.yaml").write_text(policy + WRITE_ANYWHERE)
     _git(work, "commit", "-q", "-am", "policy")
     _git(work, "push", "-q", str(mirror), "main")
 

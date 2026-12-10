@@ -83,7 +83,7 @@ def _principal(role: UserRole) -> Principal:
         user_id=uuid.uuid4(),
         workspace_id=WORKSPACE_ID,
         role=role,
-        email="x@forge.local",
+        email="x@scf.local",
         auth_method="test",
         scopes=["*"],
     )
@@ -137,6 +137,7 @@ def test_switch_away_purges_index(
         )
         assert source is not None
         source_id = source.id
+        source.chunk_count = source.file_count = 1
         session.add(
             RetrievalChunk(
                 workspace_id=WORKSPACE_ID,
@@ -185,6 +186,7 @@ def test_switch_away_purges_index(
     assert chunks == []
     assert ledger == []
     assert source is not None and source.config["index_status"] == "disabled"
+    assert (source.chunk_count, source.file_count) == (0, 0)  # the stored counts (#675)
 
 
 def test_get_index_status_reflects_source(

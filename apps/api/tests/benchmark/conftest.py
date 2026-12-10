@@ -168,7 +168,7 @@ def _principal(role: UserRole, workspace_id: uuid.UUID = WS_ID) -> Principal:
         user_id=user_ids.get(role, uuid.uuid4()),
         workspace_id=workspace_id,
         role=role,
-        email=f"{role.value}@forge.local",
+        email=f"{role.value}@scf.local",
         auth_method="test",
         scopes=["*"],
     )

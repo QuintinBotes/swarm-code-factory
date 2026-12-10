@@ -96,7 +96,7 @@ print a single-use sign-in link on the server and open it:
 
 ```bash
 docker compose -f deploy/docker-compose.dev.yml exec \
-  api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+  api scf-cli admin sign-in-link --workspace demo --email admin@scf.local
 ```
 
 That address is the account the seed creates: use it, not your own. The sign-in page
@@ -168,8 +168,11 @@ tells you exactly why:
 
 The statuses are set by **explicit transitions**, not inferred from the
 document's contents: `POST /spec/specs/{id}/clarify` moves a spec to
-`clarifying`, and `POST /spec/specs/{id}/approve` to `approved`. Unresolved
-`open_questions` do **not** move a spec to `clarifying` on their own — a spec
+`clarifying`, and `POST /spec/specs/{id}/approve` to `approved`. `clarify` and
+`plan` write **templates** (a question, and an ADR of `TODO:` fields) and analyse
+nothing: you answer the question and write the decision in the spec. `approve`
+refuses (409) while an open question has no resolution or a decision still holds
+`TODO:` text. Unresolved `open_questions` do **not** move a spec to `clarifying` on their own — a spec
 with open questions sits at `draft`, which the gate blocks just the same. A
 save never sets the status: the `status` in a saved document is ignored, and
 saving a changed `approved` spec sends it back to `draft` for re-approval. Only
@@ -216,13 +219,29 @@ Whether that branch leaves the stack as a pull request depends on the stack:
 | Stack | Repository runs | Delivery |
 |---|---|---|
 | Production compose (`deploy/docker-compose.yml`), and Helm with `temporal.enabled` | Governed: a workflow run with its spec, plan, diff and scope gates | A pull request, then the `pr` approval gate |
-| Dev stack (`make dev`), default | Ungoverned (`governance: "none"`): no workflow engine runs | A pull request, labelled ungoverned, if the run succeeded and the workspace holds GitHub App credentials |
+| Dev stack (`make dev`), default | Ungoverned (`governance: "none"`): no workflow engine runs | A pull request, labelled ungoverned, if the run succeeded and the stack or the workspace holds GitHub App credentials |
 | Dev stack with `COMPOSE_PROFILES=temporal` and `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` | Governed, as in production | A pull request, then the `pr` approval gate |
 
-A pull request needs the workspace's GitHub App, installed on the repository (see
-[the live GitHub runbook](./runbooks/live-github.md)). A run that cannot open one
-says why in `artifacts.pull_request.status`: `not_configured` (no credentials),
-`no_changes`, or `ungoverned_refused` (a run outside a workflow run on a stack
+A pull request needs a GitHub App, installed on the repository. [The live GitHub
+runbook](./runbooks/live-github.md) creates one. To give it to the dev stack:
+
+```bash
+cp ~/Downloads/your-app.*.private-key.pem deploy/secrets/github-app.pem
+chmod 600 deploy/secrets/github-app.pem
+export SCF_GITHUB_APP_ID=123456 SCF_GITHUB_INSTALLATION_ID=7890123
+make dev
+```
+
+On Linux the containers read the key as uid 1000. In place of the exports, set the
+ids on the `api` and `worker` services in `deploy/docker-compose.dev.local.yml`:
+`make dev` adds that file to the stack when it exists, and Git ignores it. Any
+other stack stores the App in the workspace
+([GitHub App credentials per workspace](./self-hosting/security.md#github-app-credentials-per-workspace)).
+`GET /api/integration/github/health` says which App a stack uses and whether GitHub
+accepts it.
+
+A run that cannot open a pull request says why in
+`artifacts.pull_request.status`: `not_configured` (no credentials), `no_changes`, or `ungoverned_refused` (a run outside a workflow run on a stack
 that runs the engine). A run that ended `escalated` is not delivered.
 
 To push the branch without opening a pull request, set `"delivery": "branch"` on
@@ -251,7 +270,7 @@ curl -fsS -D headers.txt -o run.bundle \
 grep -i '^x-scf-' headers.txt        # X-SCF-Branch and X-SCF-Commit name what you got
 
 # In your clone of the repository, with the run's base commit fetched:
-git fetch run.bundle "forge/run-<id>:forge/run-<id>"
+git fetch run.bundle "scf/run-<id>:scf/run-<id>"
 ```
 
 The bundle holds the run's commits only, so `git fetch` needs the commit the run
