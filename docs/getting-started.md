@@ -99,6 +99,9 @@ docker compose -f deploy/docker-compose.dev.yml exec \
   api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
 ```
 
+That address is the account the seed creates: use it, not your own. The sign-in page
+cannot sign it in, so open the printed link instead.
+
 The link sets a session cookie; the browser stores no key. See
 [signing in](./self-hosting/security.md#signing-in-to-the-web-app) and
 [the sign-in link](./self-hosting/security.md#first-administrator-a-sign-in-link-from-the-cli).

@@ -67,7 +67,7 @@ origin, so the browser needs no CORS and no separate API host:
   (direct, bypasses the proxy: web http://localhost:${WEB_PORT} ·
    API http://localhost:${API_PORT} · docs http://localhost:${API_PORT}/docs)
 
-Demo workspace seeded: slug=demo  admin=admin@forge.local
+Demo workspace seeded: slug=demo  admin=admin@forge.local (sign in as this account)
 EOF
 
   # The stack is fully healthy without a model provider, and gives no other
