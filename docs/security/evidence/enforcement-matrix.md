@@ -4,7 +4,7 @@
 > by `scripts/security/gen_matrix_evidence.py` — do not edit by hand.
 > Every row is asserted on the wired request path by
 > `tests/security/test_enforcement_matrix.py` (`uv run pytest -m security -q`).
-> `offline` rows run hermetically; `live-db` rows need `FORGE_TEST_DATABASE_URL`
+> `offline` rows run hermetically; `live-db` rows need `SCF_TEST_DATABASE_URL`
 > (pgvector) and skip cleanly without it.
 
 | Control | Title | Mode | Spec source | Verified by |
@@ -80,11 +80,11 @@ assert_safe_url rejects 169.254.169.254, 127.0.0.1, RFC1918, ::1, ULA, 0.0.0.0, 
 
 ### `ratelimit-429`
 
-Exceeding FORGE_RATELIMIT_BURST on a wired app returns 429 with a Retry-After header; /health stays exempt.
+Exceeding SCF_RATELIMIT_BURST on a wired app returns 429 with a Retry-After header; /health stays exempt.
 
 ### `bodylimit-413`
 
-A body over FORGE_MAX_BODY_BYTES returns 413 on the wired app (declared Content-Length and the middleware's streamed-byte cap).
+A body over SCF_MAX_BODY_BYTES returns 413 on the wired app (declared Content-Length and the middleware's streamed-byte cap).
 
 ### `security-headers`
 
@@ -92,7 +92,7 @@ Responses carry HSTS, X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Re
 
 ### `docs-lockdown-prod`
 
-With environment=production, /docs /redoc /openapi.json return 404 unless FORGE_DOCS_ENABLED is explicitly set.
+With environment=production, /docs /redoc /openapi.json return 404 unless SCF_DOCS_ENABLED is explicitly set.
 
 ### `principal-fails-safe`
 
@@ -116,7 +116,7 @@ default_cipher() returns FernetCipher and round-trips.
 
 ### `secret-key-required-prod`
 
-_resolve_master_key raises RuntimeError when FORGE_SECRET_KEY is unset and FORGE_ENVIRONMENT=production (no ephemeral fallback).
+_resolve_master_key raises RuntimeError when SCF_SECRET_KEY is unset and SCF_ENVIRONMENT=production (no ephemeral fallback).
 
 ### `audit-tamper-evident`
 
@@ -136,9 +136,9 @@ Runs the hermetic layer of the escape suite: for container, gvisor and microvm, 
 
 ### `audit-immutability-trigger`
 
-On a live pgvector database, UPDATE and DELETE against the audit table raise (trigger audit_log_immutable); skips without FORGE_TEST_DATABASE_URL.
+On a live pgvector database, UPDATE and DELETE against the audit table raise (trigger audit_log_immutable); skips without SCF_TEST_DATABASE_URL.
 
 ### `pg-vault-roundtrip`
 
-An api_key.encrypted_secret row written through FernetCipher decrypts to the original plaintext on a live DB; ciphertext never equals plaintext; skips without FORGE_TEST_DATABASE_URL.
+An api_key.encrypted_secret row written through FernetCipher decrypts to the original plaintext on a live DB; ciphertext never equals plaintext; skips without SCF_TEST_DATABASE_URL.
 

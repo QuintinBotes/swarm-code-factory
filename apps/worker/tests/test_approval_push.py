@@ -136,7 +136,7 @@ async def test_the_activity_announces_the_gate_it_opens(
 async def test_the_activity_publishes_nothing_on_the_in_process_backend(
     factory: sessionmaker[Session], fake_redis: FakeRedis
 ) -> None:
-    # FORGE_REALTIME_BACKEND is unset in tests: no other process could relay it.
+    # SCF_REALTIME_BACKEND is unset in tests: no other process could relay it.
     await make_create_approval_fn(factory)(
         ApprovalInput(
             workflow_run_id=uuid.uuid4(), workspace_id=WS, task_id=_seed_task(factory), gate="plan"

@@ -2,7 +2,7 @@
 
 Asserts that the root ``[project].version`` (the one true version), every member
 ``pyproject.toml`` version, both ``package.json`` versions, every package
-``__init__.__version__``, and the compose ``FORGE_VERSION`` default are all
+``__init__.__version__``, and the compose ``SCF_VERSION`` default are all
 byte-identical — and that ``[tool.commitizen].version_files`` lists exactly that
 file set so ``cz bump`` can never silently leave one behind.
 """
@@ -13,6 +13,8 @@ import json
 import re
 import tomllib
 from pathlib import Path
+
+from rename_env_prefix import without_fallbacks
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ROOT_PYPROJECT = REPO_ROOT / "pyproject.toml"
@@ -53,8 +55,10 @@ def _packagejson_version(path: Path) -> str:
 
 
 def _compose_versions() -> list[str]:
-    text = (REPO_ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
-    return re.findall(r"\$\{FORGE_VERSION:-([^}]+)\}", text)
+    text = without_fallbacks(
+        (REPO_ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+    )
+    return re.findall(r"\$\{SCF_VERSION:-([^}]+)\}", text)
 
 
 def _collect() -> dict[str, str]:

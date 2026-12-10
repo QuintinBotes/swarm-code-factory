@@ -10,7 +10,7 @@
 #                                      eval "$(scripts/test-services.sh env)"
 #
 # Ports: SCF_TEST_PG_PORT (default 5432), SCF_TEST_REDIS_PORT (default 6379).
-# The test fixtures drop tables: point FORGE_TEST_DATABASE_URL only at this
+# The test fixtures drop tables: point SCF_TEST_DATABASE_URL only at this
 # disposable database. The credentials are local test values, as in CI.
 set -euo pipefail
 
@@ -117,8 +117,8 @@ case "${1:-}" in
     done
     ;;
   env)
-    echo "export FORGE_TEST_DATABASE_URL=postgresql+psycopg://forge:forge@127.0.0.1:${PG_PORT}/forge_test"
-    echo "export FORGE_REDIS_URL=redis://127.0.0.1:${REDIS_PORT}/0"
+    echo "export SCF_TEST_DATABASE_URL=postgresql+psycopg://forge:forge@127.0.0.1:${PG_PORT}/forge_test"
+    echo "export SCF_REDIS_URL=redis://127.0.0.1:${REDIS_PORT}/0"
     ;;
   *)
     echo "usage: $0 {up|down|status|env}" >&2

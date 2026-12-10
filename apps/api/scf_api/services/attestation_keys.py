@@ -1,10 +1,10 @@
 """The key attestations are signed and verified with (#175).
 
-``FORGE_ATTEST_SIGNING_KEY`` wins when it is set, and fails closed when it is
+``SCF_ATTEST_SIGNING_KEY`` wins when it is set, and fails closed when it is
 malformed. Otherwise every process uses the deployment's stored key: the first
 process that needs one generates it and inserts it into ``attestation_signing_key``
 (one row; a process that loses the insert race reads the winner's), encrypted
-under a subkey of the instance master key ``FORGE_SECRET_KEY``. So the API, the
+under a subkey of the instance master key ``SCF_SECRET_KEY``. So the API, the
 worker and a restarted process all sign and verify with one key.
 
 Signing needs the master key; verifying does not: :func:`verification_key` reads
@@ -37,7 +37,7 @@ __all__ = ["signing_key", "verification_key"]
 
 #: Key separation: the stored key's cipher is a subkey of the master key.
 _SUBKEY_LABEL = b"scf-attest-signing-key"
-#: The development key under FORGE_DEV_INSECURE with no master key: one per process.
+#: The development key under SCF_DEV_INSECURE with no master key: one per process.
 _dev_key: KeyPair | None = None
 
 
@@ -46,7 +46,7 @@ def signing_key(session: Session, *, environ: Mapping[str, str] | None = None) -
 
     The stored key is read and, when absent, inserted in a separate transaction,
     so the caller's pending work is neither committed nor rolled back. A key stored
-    under an older master key (``FORGE_SECRET_KEY_V<n>``, kept during a rotation)
+    under an older master key (``SCF_SECRET_KEY_V<n>``, kept during a rotation)
     is re-encrypted under the current one.
     """
     env = scf_env.environ(environ)
@@ -78,7 +78,7 @@ def verification_key(session: Session, *, environ: Mapping[str, str] | None = No
 
 
 def _master_key_configured() -> bool:
-    return bool(resolve_secret("FORGE_SECRET_KEY") or resolve_secret("SECRET_KEY"))
+    return bool(resolve_secret("SCF_SECRET_KEY") or resolve_secret("SECRET_KEY"))
 
 
 def _process_dev_key() -> KeyPair:
@@ -107,8 +107,8 @@ def _decrypt(session: Session, row: AttestationSigningKey, master: bytes) -> Key
             session.commit()
         return KeyPair.from_seed_b64(seed_b64, source="the stored attestation key")
     raise KeyMaterialError(
-        "the stored attestation signing key cannot be decrypted with this FORGE_SECRET_KEY "
-        "or its FORGE_SECRET_KEY_V<n> versions: set the master key it was stored under, "
+        "the stored attestation signing key cannot be decrypted with this SCF_SECRET_KEY "
+        "or its SCF_SECRET_KEY_V<n> versions: set the master key it was stored under, "
         f"or set {SIGNING_KEY_ENV}"
     )
 

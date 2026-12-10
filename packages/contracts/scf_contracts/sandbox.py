@@ -83,7 +83,7 @@ class CommandOutput(_Model):
     """The result of running a single allow-listed command in a sandbox."""
 
     exit_code: int
-    stdout: str = ""  # capped at FORGE_SANDBOX_OUTPUT_CAP_BYTES (default 256 KiB)
+    stdout: str = ""  # capped at SCF_SANDBOX_OUTPUT_CAP_BYTES (default 256 KiB)
     stderr: str = ""
     duration_ms: int = 0
     timed_out: bool = False

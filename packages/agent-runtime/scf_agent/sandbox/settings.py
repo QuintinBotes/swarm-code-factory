@@ -2,7 +2,7 @@
 
 A plain (dependency-free) settings model with a :meth:`from_env` constructor so
 the worker can build it from ``os.environ`` without adding ``pydantic-settings``.
-Defaults mirror the slice's ``FORGE_SANDBOX_*`` env table. ``FORGE_SANDBOX_KIND``
+Defaults mirror the slice's ``SCF_SANDBOX_*`` env table. ``SCF_SANDBOX_KIND``
 is the workspace **minimum** isolation; a repo policy may strengthen but never
 weaken it. The default is ``container``; ``worktree`` (host processes, no
 boundary) must be set explicitly, and only in a development environment (#184).
@@ -25,12 +25,12 @@ DEFAULT_IMAGE_PYTHON = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0
 DEFAULT_IMAGE_NODE = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-node:0.1.0"
 DEFAULT_IMAGE_GO = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-go:0.1.0"
 
-#: Where the container-backed tiers run (``FORGE_SANDBOX_BACKEND``).
+#: Where the container-backed tiers run (``SCF_SANDBOX_BACKEND``).
 SandboxBackend = Literal["docker", "kubernetes"]
 
 DEFAULT_EGRESS_ALLOWLIST = ("pypi.org", "files.pythonhosted.org", "registry.npmjs.org")
 
-#: ``FORGE_ENVIRONMENT`` values that are development. The same set as the API's
+#: ``SCF_ENVIRONMENT`` values that are development. The same set as the API's
 #: ``scf_api.auth.service._DEV_ENVIRONMENTS``; a test keeps the two identical.
 DEV_ENVIRONMENTS = frozenset({"development", "dev", "local", "test", "testing"})
 
@@ -38,16 +38,16 @@ DEV_ENVIRONMENTS = frozenset({"development", "dev", "local", "test", "testing"})
 def check_tier_allowed(kind: SandboxKind, env: Mapping[str, str] | None = None) -> None:
     """Refuse the ``worktree`` tier outside a development environment (#184).
 
-    The environment resolves as the API's does: ``FORGE_ENVIRONMENT``, then the
-    deprecated ``FORGE_ENV``; unset is development.
+    The environment resolves as the API's does: ``SCF_ENVIRONMENT``, then the
+    deprecated ``SCF_ENV``; unset is development.
     """
     if kind is not SandboxKind.WORKTREE:
         return
     e = scf_env.environ(env)
-    environment = (e.get("FORGE_ENVIRONMENT") or e.get("FORGE_ENV") or "development").strip()
+    environment = (e.get("SCF_ENVIRONMENT") or e.get("SCF_ENV") or "development").strip()
     if environment.lower() not in DEV_ENVIRONMENTS:
         raise SandboxTierNotAllowed(
-            f"FORGE_SANDBOX_KIND=worktree is development-only, and FORGE_ENVIRONMENT is "
+            f"SCF_SANDBOX_KIND=worktree is development-only, and SCF_ENVIRONMENT is "
             f"{environment!r}: the worktree tier runs commands as host processes of the "
             "worker, with no isolation boundary. Use container (the default), gvisor or microvm."
         )
@@ -66,7 +66,7 @@ def _split_csv(value: str | None) -> list[str]:
 
 
 class SandboxSettings(BaseModel):
-    """Resolved ``FORGE_SANDBOX_*`` configuration (workspace defaults)."""
+    """Resolved ``SCF_SANDBOX_*`` configuration (workspace defaults)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -130,67 +130,65 @@ class SandboxSettings(BaseModel):
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> SandboxSettings:
-        """Build settings from ``FORGE_SANDBOX_*`` env (defaults when unset).
+        """Build settings from ``SCF_SANDBOX_*`` env (defaults when unset).
 
         Raises :class:`SandboxTierNotAllowed` for ``worktree`` outside development.
         """
         e = scf_env.environ(env)
         defaults = cls()
         settings = cls(
-            kind=SandboxKind(e.get("FORGE_SANDBOX_KIND", defaults.kind.value)),
+            kind=SandboxKind(e.get("SCF_SANDBOX_KIND", defaults.kind.value)),
             # pydantic refuses any other value, so the worker refuses to start.
-            backend=cast(SandboxBackend, e.get("FORGE_SANDBOX_BACKEND") or defaults.backend),
-            docker_host=e.get("FORGE_SANDBOX_DOCKER_HOST", defaults.docker_host),
-            image_python=e.get("FORGE_SANDBOX_IMAGE_PYTHON", defaults.image_python),
-            image_node=e.get("FORGE_SANDBOX_IMAGE_NODE", defaults.image_node),
-            image_go=e.get("FORGE_SANDBOX_IMAGE_GO", defaults.image_go),
-            allowed_images=tuple(_split_csv(e.get("FORGE_SANDBOX_ALLOWED_IMAGES"))),
-            worktree_volume=e.get("FORGE_SANDBOX_WORKTREE_VOLUME", defaults.worktree_volume),
-            worktree_root=e.get("FORGE_SANDBOX_WORKTREE_ROOT", defaults.worktree_root),
-            cpus=float(e.get("FORGE_SANDBOX_CPUS", defaults.cpus)),
-            memory_mb=int(e.get("FORGE_SANDBOX_MEMORY_MB", defaults.memory_mb)),
-            pids_limit=int(e.get("FORGE_SANDBOX_PIDS_LIMIT", defaults.pids_limit)),
-            tmpfs_mb=int(e.get("FORGE_SANDBOX_TMPFS_MB", defaults.tmpfs_mb)),
-            network=SandboxNetwork(e.get("FORGE_SANDBOX_NETWORK", defaults.network.value)),
-            egress_network=e.get("FORGE_SANDBOX_EGRESS_NETWORK", defaults.egress_network),
+            backend=cast(SandboxBackend, e.get("SCF_SANDBOX_BACKEND") or defaults.backend),
+            docker_host=e.get("SCF_SANDBOX_DOCKER_HOST", defaults.docker_host),
+            image_python=e.get("SCF_SANDBOX_IMAGE_PYTHON", defaults.image_python),
+            image_node=e.get("SCF_SANDBOX_IMAGE_NODE", defaults.image_node),
+            image_go=e.get("SCF_SANDBOX_IMAGE_GO", defaults.image_go),
+            allowed_images=tuple(_split_csv(e.get("SCF_SANDBOX_ALLOWED_IMAGES"))),
+            worktree_volume=e.get("SCF_SANDBOX_WORKTREE_VOLUME", defaults.worktree_volume),
+            worktree_root=e.get("SCF_SANDBOX_WORKTREE_ROOT", defaults.worktree_root),
+            cpus=float(e.get("SCF_SANDBOX_CPUS", defaults.cpus)),
+            memory_mb=int(e.get("SCF_SANDBOX_MEMORY_MB", defaults.memory_mb)),
+            pids_limit=int(e.get("SCF_SANDBOX_PIDS_LIMIT", defaults.pids_limit)),
+            tmpfs_mb=int(e.get("SCF_SANDBOX_TMPFS_MB", defaults.tmpfs_mb)),
+            network=SandboxNetwork(e.get("SCF_SANDBOX_NETWORK", defaults.network.value)),
+            egress_network=e.get("SCF_SANDBOX_EGRESS_NETWORK", defaults.egress_network),
             egress_allowlist=tuple(
-                _split_csv(e.get("FORGE_SANDBOX_EGRESS_ALLOWLIST")) or DEFAULT_EGRESS_ALLOWLIST
+                _split_csv(e.get("SCF_SANDBOX_EGRESS_ALLOWLIST")) or DEFAULT_EGRESS_ALLOWLIST
             ),
             exec_timeout_seconds=int(
-                e.get("FORGE_SANDBOX_EXEC_TIMEOUT_SECONDS", defaults.exec_timeout_seconds)
+                e.get("SCF_SANDBOX_EXEC_TIMEOUT_SECONDS", defaults.exec_timeout_seconds)
             ),
-            output_cap_bytes=int(
-                e.get("FORGE_SANDBOX_OUTPUT_CAP_BYTES", defaults.output_cap_bytes)
-            ),
-            run_uid=int(e.get("FORGE_SANDBOX_RUN_UID", defaults.run_uid)),
-            run_gid=int(e.get("FORGE_SANDBOX_RUN_GID", defaults.run_gid)),
+            output_cap_bytes=int(e.get("SCF_SANDBOX_OUTPUT_CAP_BYTES", defaults.output_cap_bytes)),
+            run_uid=int(e.get("SCF_SANDBOX_RUN_UID", defaults.run_uid)),
+            run_gid=int(e.get("SCF_SANDBOX_RUN_GID", defaults.run_gid)),
             reap_interval_seconds=int(
-                e.get("FORGE_SANDBOX_REAP_INTERVAL_SECONDS", defaults.reap_interval_seconds)
+                e.get("SCF_SANDBOX_REAP_INTERVAL_SECONDS", defaults.reap_interval_seconds)
             ),
-            max_ttl_seconds=int(e.get("FORGE_SANDBOX_MAX_TTL_SECONDS", defaults.max_ttl_seconds)),
-            gvisor_runtime=e.get("FORGE_SANDBOX_GVISOR_RUNTIME", defaults.gvisor_runtime),
-            gvisor_platform=e.get("FORGE_SANDBOX_GVISOR_PLATFORM", defaults.gvisor_platform),
-            microvm_runtime=e.get("FORGE_SANDBOX_MICROVM_RUNTIME", defaults.microvm_runtime),
+            max_ttl_seconds=int(e.get("SCF_SANDBOX_MAX_TTL_SECONDS", defaults.max_ttl_seconds)),
+            gvisor_runtime=e.get("SCF_SANDBOX_GVISOR_RUNTIME", defaults.gvisor_runtime),
+            gvisor_platform=e.get("SCF_SANDBOX_GVISOR_PLATFORM", defaults.gvisor_platform),
+            microvm_runtime=e.get("SCF_SANDBOX_MICROVM_RUNTIME", defaults.microvm_runtime),
             microvm_vcpus=(
-                int(v) if (v := e.get("FORGE_SANDBOX_MICROVM_VCPUS")) else defaults.microvm_vcpus
+                int(v) if (v := e.get("SCF_SANDBOX_MICROVM_VCPUS")) else defaults.microvm_vcpus
             ),
             microvm_memory_mb=(
                 int(v)
-                if (v := e.get("FORGE_SANDBOX_MICROVM_MEMORY_MB"))
+                if (v := e.get("SCF_SANDBOX_MICROVM_MEMORY_MB"))
                 else defaults.microvm_memory_mb
             ),
-            require_kvm=_env_bool(e.get("FORGE_SANDBOX_REQUIRE_KVM"), defaults.require_kvm),
-            jailer_root=e.get("FORGE_SANDBOX_JAILER_ROOT", defaults.jailer_root),
-            k8s_namespace=e.get("FORGE_SANDBOX_K8S_NAMESPACE", defaults.k8s_namespace),
+            require_kvm=_env_bool(e.get("SCF_SANDBOX_REQUIRE_KVM"), defaults.require_kvm),
+            jailer_root=e.get("SCF_SANDBOX_JAILER_ROOT", defaults.jailer_root),
+            k8s_namespace=e.get("SCF_SANDBOX_K8S_NAMESPACE", defaults.k8s_namespace),
             k8s_gvisor_runtime_class=e.get(
-                "FORGE_SANDBOX_K8S_GVISOR_RUNTIME_CLASS", defaults.k8s_gvisor_runtime_class
+                "SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS", defaults.k8s_gvisor_runtime_class
             ),
             k8s_microvm_runtime_class=e.get(
-                "FORGE_SANDBOX_K8S_MICROVM_RUNTIME_CLASS", defaults.k8s_microvm_runtime_class
+                "SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS", defaults.k8s_microvm_runtime_class
             ),
             k8s_pod_start_timeout_seconds=int(
                 e.get(
-                    "FORGE_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS",
+                    "SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS",
                     defaults.k8s_pod_start_timeout_seconds,
                 )
             ),

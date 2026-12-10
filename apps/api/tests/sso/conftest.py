@@ -15,7 +15,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 
-os.environ.setdefault("FORGE_SECRET_KEY", "sso-suite-master-secret-0123456789")
+os.environ.setdefault("SCF_SECRET_KEY", "sso-suite-master-secret-0123456789")
 
 import pytest
 from cryptography import x509

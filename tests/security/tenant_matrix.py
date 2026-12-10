@@ -1484,13 +1484,13 @@ def tenants() -> Iterator[Tenants]:
     with tempfile.TemporaryDirectory() as tmp:
         url = f"sqlite:///{tmp}/tenants.db"
         env = {
-            "FORGE_DATABASE_URL": url,
-            "FORGE_SECRET_KEY": "tenant-matrix-master-key-0123456789",
-            "FORGE_SPEC_ROOT": f"{tmp}/specs",
-            "FORGE_RATELIMIT_ENABLED": "false",
-            "FORGE_ALLOW_SCRIPTED_AGENT": "true",
-            "FORGE_DEV_INSECURE": "1",
-            **{f"FORGE_{name}_BACKEND": "db" for name in _BACKENDS},
+            "SCF_DATABASE_URL": url,
+            "SCF_SECRET_KEY": "tenant-matrix-master-key-0123456789",
+            "SCF_SPEC_ROOT": f"{tmp}/specs",
+            "SCF_RATELIMIT_ENABLED": "false",
+            "SCF_ALLOW_SCRIPTED_AGENT": "true",
+            "SCF_DEV_INSECURE": "1",
+            **{f"SCF_{name}_BACKEND": "db" for name in _BACKENDS},
         }
         engine = create_engine(url)
         Base.metadata.create_all(engine)

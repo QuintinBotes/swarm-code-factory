@@ -168,11 +168,11 @@ class AgentRunStore:
 #: Raised when a run is requested on a deployment that cannot call a model.
 _NO_PROVIDER_DETAIL = (
     "no model provider is configured, so this run cannot be executed. Set "
-    "FORGE_MODEL_PROVIDER (anthropic|openai) and a key "
-    "(FORGE_MODEL_API_KEY, or the provider-native ANTHROPIC_API_KEY / "
+    "SCF_MODEL_PROVIDER (anthropic|openai) and a key "
+    "(SCF_MODEL_API_KEY, or the provider-native ANTHROPIC_API_KEY / "
     "OPENAI_API_KEY), or store one in the workspace vault. Note that the dev "
     "stack reads deploy/.env.dev, not the repo-root .env. To run offline with "
-    "canned output instead, set FORGE_ALLOW_SCRIPTED_AGENT=1 — never where a "
+    "canned output instead, set SCF_ALLOW_SCRIPTED_AGENT=1 — never where a "
     "run's result is trusted."
 )
 
@@ -187,7 +187,7 @@ def _scripted_fallback_runner() -> AgentRunner:
     model = ScriptedModelClient(
         responses=[],
         default=finish_response(
-            "Offline scripted agent (FORGE_ALLOW_SCRIPTED_AGENT=1): no model was "
+            "Offline scripted agent (SCF_ALLOW_SCRIPTED_AGENT=1): no model was "
             "called and no work was performed.",
         ),
     )
@@ -203,7 +203,7 @@ def _default_runner() -> AgentRunner:
     indistinguishable downstream from one that did the work.
 
     The offline client is still available, but only behind an explicit
-    ``FORGE_ALLOW_SCRIPTED_AGENT``, so it can never be reached by accident.
+    ``SCF_ALLOW_SCRIPTED_AGENT``, so it can never be reached by accident.
     """
     config = ModelClientConfig.from_env()
     if config is not None:
@@ -223,7 +223,7 @@ def _default_runner() -> AgentRunner:
             # Same class of deployment error, different cause: the provider is
             # configured but the client cannot be built from that config at all
             # — e.g. a local-CLI bridge URL with a blank
-            # `FORGE_CLI_BRIDGE_TOKEN`. Without this branch that misconfigured
+            # `SCF_CLI_BRIDGE_TOKEN`. Without this branch that misconfigured
             # env var surfaced as an unhandled 500 instead of the documented,
             # actionable 503 (final review, I1).
             raise HTTPException(
@@ -236,7 +236,7 @@ def _default_runner() -> AgentRunner:
 
     if get_settings().allow_scripted_agent:
         logger.warning(
-            "FORGE_ALLOW_SCRIPTED_AGENT is set and no model provider is configured: "
+            "SCF_ALLOW_SCRIPTED_AGENT is set and no model provider is configured: "
             "agent runs will return canned output and perform NO work. Never use "
             "this where a run's result is trusted."
         )

@@ -21,7 +21,7 @@ Run locally:
     make build-images  # produce swarm-code-factory/{api,worker,web,mcp-gateway}:<ver>
     uv run pytest deploy/helm/tests/e2e -m kind
 Reuse an existing cluster (skip create/delete):
-    FORGE_KIND_CLUSTER=my-cluster uv run pytest deploy/helm/tests/e2e -m kind
+    SCF_KIND_CLUSTER=my-cluster uv run pytest deploy/helm/tests/e2e -m kind
 """
 
 from __future__ import annotations
@@ -126,7 +126,7 @@ def _load_image(cluster_name: str, image: str, tmp: Path) -> None:
 @pytest.fixture(scope="module")
 def cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """Provide a ready kind context: cluster + loaded images + external datastores."""
-    reuse = getenv("FORGE_KIND_CLUSTER")
+    reuse = getenv("SCF_KIND_CLUSTER")
     name = reuse or f"forge-e2e-{uuid.uuid4().hex[:8]}"
     ctx = f"kind-{name}"
     created = False
@@ -345,7 +345,7 @@ def _admin_token(ctx: str) -> str:
     """Mint an admin API key inside the API pod and return it."""
     minted = _kubectl(
         ctx, "exec", f"deploy/{RELEASE}-api", "--",
-        "env", "FORGE_SEED_ADMIN_KEY=1", "python", "-m", "scf_api.scripts.seed",
+        "env", "SCF_SEED_ADMIN_KEY=1", "python", "-m", "scf_api.scripts.seed",
     )  # fmt: skip
     assert minted.returncode == 0, minted.stdout + minted.stderr
     lines = minted.stdout.splitlines()

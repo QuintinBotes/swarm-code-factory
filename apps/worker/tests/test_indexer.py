@@ -147,7 +147,7 @@ def test_build_knowledge_service_defaults_to_honest_bm25_only(
     fake_settings = Settings(embedding_provider=None, rerank_provider="none")
     monkeypatch.setattr("scf_api.settings.get_settings", lambda: fake_settings)
     monkeypatch.setattr("scf_db.create_session_factory", lambda *a, **k: session_factory)
-    monkeypatch.delenv("FORGE_EMBEDDING_API_KEY", raising=False)
+    monkeypatch.delenv("SCF_EMBEDDING_API_KEY", raising=False)
     from scf_worker.indexer import build_knowledge_service
 
     _clear_embedder_cache()

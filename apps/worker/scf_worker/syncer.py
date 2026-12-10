@@ -76,9 +76,9 @@ TRACKER_NOT_CONNECTED = "tracker_not_connected"
 #: The error of a sync run the sweep ended: it reported no progress within the timeout.
 ABANDONED = "abandoned: no progress reported before the staleness timeout"
 #: Seconds a pending or running sync run may go without progress (#560).
-SYNC_RUN_STALE_ENV = "FORGE_KNOWLEDGE_SYNC_STALE_SECONDS"
+SYNC_RUN_STALE_ENV = "SCF_KNOWLEDGE_SYNC_STALE_SECONDS"
 #: Seconds a sync task runs before its soft time limit; the hard limit is 300 s later (#585).
-SYNC_TIME_LIMIT_ENV = "FORGE_KNOWLEDGE_SYNC_TIME_LIMIT"
+SYNC_TIME_LIMIT_ENV = "SCF_KNOWLEDGE_SYNC_TIME_LIMIT"
 SYNC_TIME_LIMIT = _env_int(SYNC_TIME_LIMIT_ENV, 3600)
 #: An absolute path in git's stderr; a ref such as ``origin/main`` is left alone.
 _ABSOLUTE_PATH = re.compile(r"(?<![\w.~-])/[^\s'\"]+")
@@ -395,7 +395,7 @@ def _sync(
             raise ValueError("the knowledge source no longer exists")
         sync_root = knowledge_sync_root()
         if not sync_root:
-            raise ValueError("the worker has no knowledge sync root (FORGE_KNOWLEDGE_SYNC_ROOT)")
+            raise ValueError("the worker has no knowledge sync root (SCF_KNOWLEDGE_SYNC_ROOT)")
         # Resolved again just before the walk: a link swapped in since the API's check is refused.
         root = resolve_sync_root(sync_root, source.workspace_id, root)
         result = sync_repo(

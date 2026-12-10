@@ -44,7 +44,7 @@ UNGUARDED: dict[str, str] = {
             "GET /public/leaderboard/{slug}/{version}/submissions/{submission_id}",
             "GET /public/leaderboard/{slug}/{version}/submissions/{submission_id}/bundles",
         ],
-        "Public by design, mounted only when FORGE_PUBLIC_LEADERBOARD_ENABLED is on: reads "
+        "Public by design, mounted only when SCF_PUBLIC_LEADERBOARD_ENABLED is on: reads "
         "published benchmark results through payload-free models, rate limited per IP",
     ),
     **dict.fromkeys(

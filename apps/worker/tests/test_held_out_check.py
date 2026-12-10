@@ -1,6 +1,6 @@
 """A governed run's approved held-out scenarios run on its change, hidden from the builder (#286).
 
-Through ``build_activities`` with ``FORGE_ALLOW_FAKE_ACTIVITIES`` unset, on a local
+Through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset, on a local
 bare mirror and the worktree sandbox (tests only). The builder's run is seeded as
 ``forge.run_agent`` records it; an independent reviewer of another family approves
 and the red-team scan is turned off, so the held-out scenarios are the last check.
@@ -113,14 +113,14 @@ def _git(cwd: Path, *args: str) -> str:
 def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A bare mirror whose main declares the checks; the run branch adds health.py."""
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    monkeypatch.setenv("FORGE_ALLOW_SCRIPTED_AGENT", "1")
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_ALLOW_SCRIPTED_AGENT", "1")
     for name in (
-        "FORGE_ALLOW_FAKE_ACTIVITIES",
-        "FORGE_GITHUB_APP_ID",
-        "FORGE_MODEL_PROVIDER",
-        "FORGE_RECORD_RUNS",
+        "SCF_ALLOW_FAKE_ACTIVITIES",
+        "SCF_GITHUB_APP_ID",
+        "SCF_MODEL_PROVIDER",
+        "SCF_RECORD_RUNS",
     ):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
@@ -394,7 +394,7 @@ async def test_a_scenario_that_times_out_or_cannot_start_fails_with_its_reason(
     timed_out: bool,
 ) -> None:
     """Criterion 3: it counts as failed, with the reason recorded."""
-    monkeypatch.setenv("FORGE_SANDBOX_EXEC_TIMEOUT_SECONDS", "1")
+    monkeypatch.setenv("SCF_SANDBOX_EXEC_TIMEOUT_SECONDS", "1")
     run_id, task_id, _ = _seed(factory, mirror)
     _scenario(factory, task_id, command=command)
 
@@ -565,8 +565,8 @@ async def test_a_hung_scenario_is_recorded_as_timed_out_within_the_stage(
 ) -> None:
     """cand_001: a scenario has its own limit, well inside the check stage's, whatever
     the sandbox's per-command limit (here its 1,800 s default)."""
-    monkeypatch.delenv("FORGE_SANDBOX_EXEC_TIMEOUT_SECONDS", raising=False)
-    monkeypatch.setenv("FORGE_HELD_OUT_TIMEOUT_SECONDS", "1")
+    monkeypatch.delenv("SCF_SANDBOX_EXEC_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setenv("SCF_HELD_OUT_TIMEOUT_SECONDS", "1")
     run_id, task_id, _ = _seed(factory, mirror)
     _scenario(factory, task_id, command="sleep 5")
 

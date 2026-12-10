@@ -2,7 +2,7 @@
 
 A worker crash can leave a ``forge.sandbox=true`` container behind. The reaper
 removes any such container whose run is terminal, whose container has exited, or
-which is older than ``FORGE_SANDBOX_MAX_TTL_SECONDS``. It runs on a Celery beat and
+which is older than ``SCF_SANDBOX_MAX_TTL_SECONDS``. It runs on a Celery beat and
 once on worker boot (``worker_ready``).
 
 DB access (resolving which runs are terminal) belongs to the worker, which owns the

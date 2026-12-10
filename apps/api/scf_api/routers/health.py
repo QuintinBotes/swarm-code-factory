@@ -60,7 +60,7 @@ def health_ready(request: Request, response: Response) -> ReadinessResponse:
 
     Returns ``503`` the moment graceful-shutdown draining begins (SIGTERM) so a
     load balancer stops routing new traffic before the process exits; ``200``
-    while the process is serving. When ``FORGE_READINESS_REQUIRE_DEPS`` is set the
+    while the process is serving. When ``SCF_READINESS_REQUIRE_DEPS`` is set the
     DB/Redis pings are promoted to a hard gate (production); otherwise they are
     reported best-effort so a dev/test instance stays ready without live
     backends.
@@ -87,7 +87,7 @@ def _probe_dependencies(checks: dict[str, str]) -> bool:
     """Best-effort DB + Redis pings, recording status into ``checks``.
 
     Returns ``True`` when every attempted probe succeeded. Failures are recorded
-    but only gate readiness when ``FORGE_READINESS_REQUIRE_DEPS`` is set.
+    but only gate readiness when ``SCF_READINESS_REQUIRE_DEPS`` is set.
     """
     ok = True
     try:

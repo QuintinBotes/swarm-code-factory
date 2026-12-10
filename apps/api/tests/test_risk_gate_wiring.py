@@ -79,7 +79,7 @@ def _open_pr_gate() -> int:
 def test_with_the_database_backend_a_pr_gate_needs_its_classes_approvals(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_APPROVAL_BACKEND", "db")
+    monkeypatch.setenv("SCF_APPROVAL_BACKEND", "db")
     _clear()
     assert _open_pr_gate() == 2
 
@@ -87,7 +87,7 @@ def test_with_the_database_backend_a_pr_gate_needs_its_classes_approvals(
 def test_the_hermetic_memory_backend_reads_no_risk(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_APPROVAL_BACKEND", "memory")
+    monkeypatch.setenv("SCF_APPROVAL_BACKEND", "memory")
     _clear()
     assert _open_pr_gate() == 1
 

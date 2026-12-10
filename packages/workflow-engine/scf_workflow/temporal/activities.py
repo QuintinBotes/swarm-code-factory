@@ -8,7 +8,7 @@ Production paths fail closed (ADR-0007): an activity whose service is not
 injected raises a non-retryable ``ActivityNotConfigured`` error. The stand-in
 defaults (all-green agent result, passing checks, no-op notify/approval) run only
 when the caller opts in with ``allow_fakes=True`` — tests, or a dev worker
-started with ``FORGE_ALLOW_FAKE_ACTIVITIES=1``. The stand-ins never invent a PR.
+started with ``SCF_ALLOW_FAKE_ACTIVITIES=1``. The stand-ins never invent a PR.
 
 ``persist_transition`` is the projection writer: it keeps the Postgres
 ``workflow_run`` row (+ an append-only transition list in ``context``) byte-faithful

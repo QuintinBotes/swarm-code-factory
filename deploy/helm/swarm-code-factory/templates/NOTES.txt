@@ -31,12 +31,12 @@ the application pods started.
 WARNING: this release rendered an in-chart Secret (secrets.create=true). For
 production, store secrets in an operator-managed Secret and set
 secrets.existingSecret instead. Never commit populated secret values to git.
-{{- $modelData := .Values.secrets.data | default dict }}
-{{- if not (or (get $modelData "FORGE_MODEL_API_KEY") (get $modelData "ANTHROPIC_API_KEY") (get $modelData "OPENAI_API_KEY")) }}
+{{- $modelData := include "swarm-code-factory.secretData" . | fromYaml }}
+{{- if not (or (get $modelData "SCF_MODEL_API_KEY") (get $modelData "ANTHROPIC_API_KEY") (get $modelData "OPENAI_API_KEY")) }}
 
 WARNING: no model provider key configured — agent runs will use the
 offline scripted model (canned output, no network). Set the key via
-secrets.data.FORGE_MODEL_API_KEY, or point secrets.existingSecret at a
+secrets.data.SCF_MODEL_API_KEY, or point secrets.existingSecret at a
 Secret that carries it, to drive the real "{{ .Values.forge.modelProvider }}" provider.
 {{- end }}
 {{- end }}

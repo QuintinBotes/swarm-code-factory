@@ -2,7 +2,7 @@
 
 Two structural guarantees, both from the 2026-09-17 self-host evaluation:
 
-* **Persistence selection.** Every ``FORGE_*_BACKEND`` seam defaults to
+* **Persistence selection.** Every ``SCF_*_BACKEND`` seam defaults to
   ``memory`` in ``scf_api.settings`` so the unit suite stays Postgres-free.
   That default is a *test* default. A deployment that leaves it unset keeps
   minted API keys, board rows, audit entries, approvals and BYOK ciphertext in
@@ -21,6 +21,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from rename_env_prefix import without_fallbacks
 
 yaml = pytest.importorskip("yaml")
 
@@ -30,15 +31,15 @@ DEV = DEPLOY / "docker-compose.dev.yml"
 
 #: Every persistence seam with a Postgres-backed implementation behind it.
 PERSISTENCE_VARS = (
-    "FORGE_APIKEY_BACKEND",
-    "FORGE_APPROVAL_BACKEND",
-    "FORGE_AUDIT_BACKEND",
-    "FORGE_BOARD_BACKEND",
-    "FORGE_OVERRIDE_GRANT_BACKEND",
-    "FORGE_PM_LINK_BACKEND",
-    "FORGE_POLICY_AUDIT_BACKEND",
-    "FORGE_PROJECTION_BACKEND",
-    "FORGE_SECRET_BACKEND",
+    "SCF_APIKEY_BACKEND",
+    "SCF_APPROVAL_BACKEND",
+    "SCF_AUDIT_BACKEND",
+    "SCF_BOARD_BACKEND",
+    "SCF_OVERRIDE_GRANT_BACKEND",
+    "SCF_PM_LINK_BACKEND",
+    "SCF_POLICY_AUDIT_BACKEND",
+    "SCF_PROJECTION_BACKEND",
+    "SCF_SECRET_BACKEND",
 )
 
 #: Services running first-party Python that resolve these settings.
@@ -47,7 +48,7 @@ DEV_PYTHON_SERVICES = ("api", "worker", "mcp-gateway", "migrate", "seed")
 
 
 def _compose(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return yaml.safe_load(without_fallbacks(path.read_text(encoding="utf-8")))
 
 
 def _env(path: Path, service: str) -> dict:
@@ -131,8 +132,8 @@ def test_the_dev_public_url_is_the_edge_the_browser_uses(service: str) -> None:
     ``/api`` path keeps the SSO callback and SCIM addresses on the API route.
     """
     web = _env(DEV, "web")["NEXT_PUBLIC_API_URL"]
-    assert _env(DEV, service)["FORGE_PUBLIC_URL"] == web.replace(
-        "NEXT_PUBLIC_API_URL", "FORGE_PUBLIC_URL"
+    assert _env(DEV, service)["SCF_PUBLIC_URL"] == web.replace(
+        "NEXT_PUBLIC_API_URL", "SCF_PUBLIC_URL"
     )
 
 
@@ -146,7 +147,7 @@ def test_the_edge_proxies_the_realtime_sockets(caddyfile: str) -> None:
 
 # --- the spec engine's store is durable and shared (issue #110) ------------ #
 
-#: Services that resolve ``FORGE_SPEC_ROOT`` and must see the same documents.
+#: Services that resolve ``SCF_SPEC_ROOT`` and must see the same documents.
 SPEC_ENGINE_SERVICES = ("api", "worker", "mcp-gateway")
 
 
@@ -162,7 +163,7 @@ def test_the_spec_store_is_on_a_named_volume(path: Path, service: str) -> None:
     """
     svc = _compose(path)["services"][service]
     env = svc.get("environment") or {}
-    assert env.get("FORGE_SPEC_ROOT") == "/srv/forge/specs", (
+    assert env.get("SCF_SPEC_ROOT") == "/srv/forge/specs", (
         f"{service} does not point the spec engine at the shared volume"
     )
 

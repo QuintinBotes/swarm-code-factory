@@ -51,7 +51,7 @@ jobs:
           base=localhost:5000/sandbox-base:ci
           docker buildx build --platform linux/amd64,linux/arm64 --push -t "$base" \
             -f deploy/sandbox/base.Dockerfile deploy/sandbox
-          for img in python node go; do
+          for img in python node go rust dotnet polyglot; do
             docker buildx build --platform linux/amd64,linux/arm64 \
               --build-arg "FORGE_SANDBOX_BASE=$base" \
               -f "deploy/sandbox/${img}.Dockerfile" deploy/sandbox

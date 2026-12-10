@@ -2,7 +2,7 @@
 
 The worker writes the spec's traceability rollup when a run records its proof (#384),
 and the merge guard reads it. Through ``build_activities`` with
-``FORGE_ALLOW_FAKE_ACTIVITIES`` unset; CI reads green, so only the spec decides.
+``SCF_ALLOW_FAKE_ACTIVITIES`` unset; CI reads green, so only the spec decides.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ CRITERIA = [
 
 @pytest.fixture
 def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[sessionmaker[Session]]:
-    monkeypatch.delenv("FORGE_ALLOW_FAKE_ACTIVITIES", raising=False)
+    monkeypatch.delenv("SCF_ALLOW_FAKE_ACTIVITIES", raising=False)
     monkeypatch.setattr(
         services,
         "commit_ci",

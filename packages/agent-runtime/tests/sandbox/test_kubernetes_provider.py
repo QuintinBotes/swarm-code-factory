@@ -232,11 +232,11 @@ def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
     assert SandboxSettings.from_env({}).backend == "docker"
     settings = SandboxSettings.from_env(
         {
-            "FORGE_SANDBOX_BACKEND": "kubernetes",
-            "FORGE_SANDBOX_K8S_NAMESPACE": "sbx",
-            "FORGE_SANDBOX_K8S_GVISOR_RUNTIME_CLASS": "gv",
-            "FORGE_SANDBOX_K8S_MICROVM_RUNTIME_CLASS": "kata",
-            "FORGE_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS": "30",
+            "SCF_SANDBOX_BACKEND": "kubernetes",
+            "SCF_SANDBOX_K8S_NAMESPACE": "sbx",
+            "SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS": "gv",
+            "SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS": "kata",
+            "SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS": "30",
         }
     )
     assert settings.backend == "kubernetes"
@@ -248,7 +248,7 @@ def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
 
 def test_an_unknown_backend_is_refused() -> None:
     with pytest.raises(ValueError, match="backend"):
-        SandboxSettings.from_env({"FORGE_SANDBOX_BACKEND": "podman"})
+        SandboxSettings.from_env({"SCF_SANDBOX_BACKEND": "podman"})
 
 
 @pytest.mark.parametrize("kind", POD_KINDS)
@@ -282,7 +282,7 @@ async def test_gvisor_and_microvm_map_to_the_configured_runtime_class(
 
 
 def test_the_worktree_tier_is_unaffected_by_the_backend(monkeypatch) -> None:
-    monkeypatch.setenv("FORGE_ENVIRONMENT", "development")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "development")
     settings = SandboxSettings(kind=SandboxKind.WORKTREE, backend="kubernetes")
     assert isinstance(build_sandbox_provider(settings), LocalSandboxProvider)
 
@@ -358,7 +358,7 @@ async def test_a_pod_never_mounts_more_than_the_run_checkout(subpath: str) -> No
 
 async def test_the_pod_carries_no_credential(monkeypatch) -> None:
     """FR-010: no secret reference or value reaches the pod spec."""
-    monkeypatch.setenv("FORGE_GITHUB_APP_ID", "99")
+    monkeypatch.setenv("SCF_GITHUB_APP_ID", "99")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
     kube = FakeKubernetes()
     await _provider(kube).create(_spec(env={"CI": "true"}))
@@ -367,7 +367,7 @@ async def test_the_pod_carries_no_credential(monkeypatch) -> None:
     assert container["env"] == [{"name": "CI", "value": "true"}]
     assert "envFrom" not in container
     blob = repr(body)
-    for marker in ("valueFrom", "secret", "Secret", "sk-ant", "FORGE_GITHUB", "hostPath"):
+    for marker in ("valueFrom", "secret", "Secret", "sk-ant", "SCF_GITHUB", "hostPath"):
         assert marker not in blob
 
 

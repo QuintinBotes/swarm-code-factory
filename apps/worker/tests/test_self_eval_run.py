@@ -308,8 +308,8 @@ def test_self_eval_run_task_is_noop_without_infra(monkeypatch: pytest.MonkeyPatc
     """The Celery task is an honest no-op until an operator provisions the clone."""
     from scf_worker.tasks.self_eval_run import _resolve_private_suite, self_eval_run_task
 
-    monkeypatch.delenv("FORGE_SELF_EVAL_REPO_ROOT", raising=False)
-    monkeypatch.delenv("FORGE_BENCHMARK_DIR", raising=False)
+    monkeypatch.delenv("SCF_SELF_EVAL_REPO_ROOT", raising=False)
+    monkeypatch.delenv("SCF_BENCHMARK_DIR", raising=False)
 
     assert _resolve_private_suite(uuid.uuid4()) is None
     result = self_eval_run_task(str(uuid.uuid4()), {"model": "x"})
