@@ -22,7 +22,8 @@ from typing import Any, Protocol
 from scf_agent.sandbox.worktree import checkout_git, stage_all
 from scf_contracts import CommandOutput
 from scf_contracts.attestation import AssistanceIdentity
-from scf_contracts.legacy_names import AGENT_AUTHOR, LEGACY_RUN_TRAILER, RUN_TRAILER
+from scf_contracts.dtos import CommitIdentity
+from scf_contracts.legacy_names import LEGACY_RUN_TRAILER, RUN_TRAILER
 
 __all__ = [
     "FINISH_TOOL",
@@ -405,6 +406,7 @@ def agent_tool_belt(
     ci_client: GitHubCIClient | None = None,
     ci_repo: str | None = None,
     git_dir: str | Path | None = None,
+    identity: CommitIdentity | None = None,
 ) -> ToolRegistry:
     """The tools a code-changing agent gets on the main paths (spec G §3.2).
 
@@ -414,12 +416,14 @@ def agent_tool_belt(
     with hooks disabled; pushing and opening PRs happen in the run finalizer,
     never from a tool (ADR-0014). Each commit carries ``Assisted-by:`` (the agent
     and ``model``, the agent alone when the model is unknown) and ``Scf-Run:``
-    trailers, and never ``Signed-off-by`` (#214). Optional CI reads use a host-side
+    trailers, and never ``Signed-off-by`` (#214); its author is ``identity``, the
+    policy's ``commit_identity`` (#640). Optional CI reads use a host-side
     integration client bound to one repository; no client or credentials enter the
     sandbox. ``git_commit`` names ``git_dir``, the checkout's repository recorded when
     the worktree was made; without one it is the repository ``root`` names now, before
     any tool runs.
     """
+    author = identity or CommitIdentity()
     base = Path(root)
     repository = Path(git_dir) if git_dir else _repository(base)
     registry = default_tool_registry(base)
@@ -514,8 +518,8 @@ def agent_tool_belt(
             return ToolResult(ok=False, error=f"{base} is not a git checkout")
         git = [
             *checkout_git(base, repository),
-            "-c", f"user.name={AGENT_AUTHOR}",
-            "-c", "user.email=agent@scf.local",
+            "-c", f"user.name={author.name}",
+            "-c", f"user.email={author.email}",
         ]  # fmt: skip
         stage_all(base, repository)
         # Index against HEAD only: a new submodule commit counts, and no submodule is examined.

@@ -15,6 +15,7 @@ __all__ = [
     "INDEPENDENT_REVIEW_CHECK",
     "INSTRUCTION_FILES_KEY",
     "MERGE_GUARD_KEY",
+    "PLAN_KEY",
     "PULL_REQUESTS_KEY",
     "PULL_REQUEST_KEY",
     "RED_TEAM_CHECK",
@@ -29,6 +30,9 @@ CHECKS_KEY = "checks"
 #: The merge guard's last read of CI and the spec on the head commit (#280): the one
 #: place the CI verdict is kept, for the guard and the attestation alike (#394).
 MERGE_GUARD_KEY = "merge_guard"
+#: The plan its plan gate asks a person to approve (#727): steps, decisions and the
+#: hash the approval's audit entry names; or ``{"missing"}``, why none was written.
+PLAN_KEY = "plan"
 #: The pull request the run opened, ``{"number", "url"}``; its issue is told of it (#278).
 PULL_REQUEST_KEY = "pull_request"
 #: Every pull request a run opened when it opened more than one, a list shaped

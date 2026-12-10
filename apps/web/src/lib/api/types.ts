@@ -655,6 +655,8 @@ export interface AcceptanceCriterion {
   text: string;
   req_refs?: string[];
   spec_ref?: string | null;
+  /** How it is proven; only a person can judge a `person` one (#615). */
+  kind?: "change" | "keep" | "check" | "person" | null;
 }
 
 export interface OpenQuestion {
@@ -2207,6 +2209,17 @@ export interface ProjectVisibilityInput {
   owner_team_id?: string | null;
 }
 
+/** One project the caller can see (`GET /projects`). */
+export interface ProjectSummary {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  status: string;
+  visibility: ProjectVisibility;
+  owner_team_id: string | null;
+}
+
 /** The visibility + per-team access for one project (`GET /projects/{id}/access`). */
 export interface ProjectAccess {
   project_id: string;
@@ -2859,10 +2872,14 @@ export interface ProposalOut {
   payload: Record<string, unknown>;
   status: string;
   proposer_kind: string;
+  /** The person, the person an agent worked for, or an agent key's or job's id. */
   proposer: string;
+  /** The name or email of `proposer` when it is a person. */
+  proposer_name: string | null;
   rationale: string;
   gate: Record<string, unknown>;
   decided_by: string | null;
+  decided_by_name: string | null;
   decided_at: string | null;
   decision_reason: string | null;
   fact_id: string | null;

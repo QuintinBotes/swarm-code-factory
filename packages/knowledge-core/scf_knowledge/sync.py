@@ -297,7 +297,7 @@ def _decode(data: bytes) -> tuple[str | None, str | None]:
         if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
             text = data.decode("utf-16")  # the BOM picks the byte order and is dropped
         else:
-            text = data.decode("utf-8")
+            text = data.decode("utf-8-sig")  # drops the byte-order mark, if any
     except UnicodeDecodeError:
         return None, "not_text" if b"\0" in data else "encoding"
     if "\0" in text:

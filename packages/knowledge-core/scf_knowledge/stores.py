@@ -135,9 +135,9 @@ _TERM_INSERT_BATCH = 10_000
 #: ``retrieval_term_stats.term`` column width; longer terms are not tracked.
 _TERM_MAX_LEN = 255
 
-#: Tokens from :func:`~scf_knowledge.text.tokenize` are ``[a-z0-9_]+``, so
+#: Tokens from :func:`~scf_knowledge.text.tokenize` hold no quote or backslash, so
 #: they are safe inside a quoted tsvector/tsquery lexeme. Asserted at query time.
-_SAFE_LEXEME_RE = re.compile(r"[a-z0-9_]+")
+_SAFE_LEXEME_RE = re.compile(r"[^'\\]+")
 
 
 def _pages(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
@@ -1017,7 +1017,7 @@ class Bm25Store:
         # token exactly as ``tokenize`` sees it (``retry`` never matches
         # ``retry_count``; ``__all__`` matches itself).
         assert all(_SAFE_LEXEME_RE.fullmatch(term) for term in query_terms), (
-            "query terms must be tokenizer output ([a-z0-9_]+)"
+            "query terms must be tokenizer output (no quote or backslash)"
         )
         ts_query = cast_(tsquery_literal(query_terms), TSQUERY)
         # ``tsv`` is set by every writer and backfilled for every pre-existing

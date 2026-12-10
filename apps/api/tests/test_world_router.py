@@ -11,6 +11,7 @@ resolver with no provider configured.
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -21,6 +22,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
+import scf_api.auth.service as auth_service_module
+from scf_api.auth.apikeys import RUNS_EXECUTE
+from scf_api.auth.run_token import RUN_TOKEN_PREFIX
+from scf_api.auth.service import AuthService
 from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
@@ -29,9 +34,12 @@ from scf_api.services.world_service import (
     make_world_service,
     resolve_world_model_client,
 )
+from scf_auth.tokens import encode_session_jwt
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent, UserRole
+from scf_contracts.auth import SessionClaims
+from scf_db.base import Base
 from scf_db.models import AuditLog, User, Workspace
-from scf_world import WorldModelService
+from scf_world import SourceKind, StatementInput, WorldModelService
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000bb02")
@@ -96,7 +104,7 @@ def _principal(
         workspace_id=workspace_id,
         role=role,
         email="world@test.local",
-        auth_method="test",
+        auth_method="session_jwt",
         scopes=["*"],
     )
 
@@ -104,7 +112,7 @@ def _principal(
 def _client(
     factory: sessionmaker[Session],
     clock: FakeClock,
-    principal: Principal,
+    principal: Principal | None,
     *,
     model_client: FakeModelClient | None = None,
 ) -> TestClient:
@@ -121,7 +129,8 @@ def _client(
 
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[get_world_service] = _service
-    app.dependency_overrides[get_current_principal] = lambda: principal
+    if principal is not None:  # None: the request's own credential authenticates
+        app.dependency_overrides[get_current_principal] = lambda: principal
     if model_client is not None:
         app.dependency_overrides[resolve_world_model_client] = lambda: model_client
     return TestClient(app)
@@ -427,6 +436,196 @@ def test_member_cannot_decide_own_proposal(factory, clock) -> None:
 
     listed = other.get("/world/proposals", params={"status": "rejected"}).json()
     assert [item["id"] for item in listed["items"]] == [proposal["id"]]
+
+
+# --- who proposed and who decides (#750): real credentials ---------------------- #
+
+AUTH_SECRET = "world-person-or-agent-secret"
+
+
+@pytest.fixture
+def auth(monkeypatch: pytest.MonkeyPatch) -> AuthService:
+    service = AuthService(secret_key=b"7" * 32, auth_secret=AUTH_SECRET)
+    monkeypatch.setattr(auth_service_module, "_default_service", service)
+    return service
+
+
+def _jwt(user_id: uuid.UUID = MEMBER, workspace_id: uuid.UUID = WS) -> str:
+    now = int(time.time())
+    claims = SessionClaims(
+        sub=user_id,
+        wsid=workspace_id,
+        role=UserRole.MEMBER,
+        email="ada@acme.test",
+        exp=now + 3600,
+        iat=now,
+    )
+    return encode_session_jwt(claims, secret=AUTH_SECRET)
+
+
+def _key(auth: AuthService, kind: str, workspace_id: uuid.UUID = WS) -> str:
+    """One of MEMBER's credentials, or (``unbound``) a key that is nobody's."""
+    if kind == "agent":
+        return auth.mint_agent_token(workspace_id=workspace_id, name="run", user_id=MEMBER)[1]
+    return auth.api_keys.mint(
+        workspace_id=workspace_id,
+        name=kind,
+        role=UserRole.MEMBER,
+        user_id=None if kind == "unbound" else MEMBER,
+        scopes=["read", RUNS_EXECUTE] if kind == "start-runs" else None,
+        surface={"web-session": "web", "start-runs": "cli"}.get(kind),
+    )[1]
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _suggest(client: TestClient, token: str) -> dict:
+    body = {"subject": "Acme", "phrase": "based in", "value": "Berlin"}
+    resp = client.post("/world/proposals", json=body, headers=_bearer(token))
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def _decide(client: TestClient, proposal: dict, token: str):
+    return client.post(
+        f"/world/proposals/{proposal['id']}/decision", json={"accept": True}, headers=_bearer(token)
+    )
+
+
+def _add_member(
+    factory: sessionmaker[Session], user_id: uuid.UUID = MEMBER, workspace_id: uuid.UUID = WS
+) -> None:
+    with factory() as session:
+        session.merge(
+            User(id=user_id, workspace_id=workspace_id, email="ada@acme.test", name="Ada Lovelace")
+        )
+        session.commit()
+
+
+@pytest.mark.parametrize("kind", ["unbound", "person-bound", "start-runs", "agent"])
+def test_no_key_and_no_agent_decides(factory, clock, auth, kind: str) -> None:
+    _add_member(factory)
+    client = _client(factory, clock, None)
+    proposal = _suggest(client, _jwt(MEMBER2))
+
+    resp = _decide(client, proposal, _key(auth, kind))
+
+    assert resp.status_code == 403
+    listed = client.get("/world/proposals", headers=_bearer(_jwt())).json()["items"]
+    assert [item["status"] for item in listed] == ["proposed"]
+
+
+def test_a_runs_own_token_decides_nothing(factory, clock, auth) -> None:
+    client = _client(factory, clock, None)
+    proposal = _suggest(client, _jwt(MEMBER2))
+    assert _decide(client, proposal, f"{RUN_TOKEN_PREFIX}anything").status_code == 401
+
+
+def test_a_signed_in_person_decides_anothers_suggestion(factory, clock, auth) -> None:
+    client = _client(factory, clock, None)
+    proposal = _suggest(client, _jwt(MEMBER2))
+    resp = _decide(client, proposal, _jwt())
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["proposal"]["decided_by"] == str(MEMBER)
+
+
+def test_the_session_a_browser_sign_in_sets_decides(factory, clock, auth) -> None:
+    # OIDC, SAML and the sign-in link all put a key on the ``web`` surface in the cookie.
+    client = _client(factory, clock, None)
+    proposal = _suggest(client, _jwt(MEMBER2))
+    client.cookies.set("forge_session", _key(auth, "web-session"))
+    resp = client.post(
+        f"/world/proposals/{proposal['id']}/decision",
+        json={"accept": True},
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("filed_with", ["session", "web-session", "person-bound"])
+def test_a_person_never_decides_their_own_whichever_credential_filed_it(
+    factory, clock, auth, filed_with: str
+) -> None:
+    client = _client(factory, clock, None)
+    token = _jwt() if filed_with == "session" else _key(auth, filed_with)
+    proposal = _suggest(client, token)
+    assert proposal["proposer_kind"] == "person"
+    for session in (_jwt(), _key(auth, "web-session")):
+        resp = _decide(client, proposal, session)
+        assert resp.status_code == 403
+        assert "their own" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("kind", ["start-runs", "agent"])
+def test_a_person_decides_what_their_agent_suggested(factory, clock, auth, kind: str) -> None:
+    _add_member(factory)
+    client = _client(factory, clock, None)
+    proposal = _suggest(client, _key(auth, kind))
+    assert proposal["proposer_kind"] == "agent"
+    assert proposal["proposer"] == str(MEMBER)  # the person it worked for
+    assert proposal["proposer_name"] == "Ada Lovelace"
+
+    resp = _decide(client, proposal, _jwt())
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["fact"]["source_kind"] == "agent"
+
+
+def test_a_key_bound_to_nobody_suggests_nothing(factory, clock, auth) -> None:
+    client = _client(factory, clock, None)
+    resp = client.post(
+        "/world/proposals",
+        json={"subject": "Acme", "phrase": "based in", "value": "Berlin"},
+        headers=_bearer(_key(auth, "unbound")),
+    )
+    assert resp.status_code == 403
+    assert "bound to a person" in resp.json()["detail"]
+
+
+def test_an_earlier_suggestion_over_mcp_keeps_the_rule_it_was_made_under(
+    factory, clock, auth
+) -> None:
+    # ``mcp`` was recorded for a person and for their agent alike.
+    with factory() as session:
+        proposal = make_world_service(session, clock=clock).create_proposal(
+            WS,
+            StatementInput(phrase="based in", subject_name="Acme", value="Berlin"),
+            proposer_kind=SourceKind.MCP,
+            proposer=str(MEMBER),
+        )
+        session.commit()
+    client = _client(factory, clock, None)
+    assert _decide(client, {"id": proposal.id}, _jwt()).status_code == 403
+    assert _decide(client, {"id": proposal.id}, _jwt(MEMBER2)).status_code == 200
+
+
+def test_a_decision_and_its_audit_entry_name_the_person_on_postgres(
+    pg_engine: Engine, clock, auth
+) -> None:
+    Base.metadata.create_all(pg_engine)
+    factory = sessionmaker(bind=pg_engine, expire_on_commit=False, class_=Session)
+    ws, user = uuid.uuid4(), uuid.uuid4()
+    with factory() as session:
+        session.add(Workspace(id=ws, name="PG", slug=f"pg-{ws.hex[:8]}"))
+        session.commit()
+    _add_member(factory, user, ws)
+    client = _client(factory, clock, None)
+    agent = auth.mint_agent_token(workspace_id=ws, name="run", user_id=user)[1]
+    resp = _decide(client, _suggest(client, agent), _jwt(user, ws))
+    assert resp.status_code == 200, resp.text
+
+    [stored] = client.get("/world/proposals", headers=_bearer(_jwt(user, ws))).json()["items"]
+    assert (stored["decided_by"], stored["decided_by_name"]) == (str(user), "Ada Lovelace")
+    with factory() as session:
+        entry = session.scalars(
+            select(AuditLog).where(
+                AuditLog.workspace_id == ws, AuditLog.action == "world.proposal_decided"
+            )
+        ).one()
+    assert (entry.actor_id, entry.actor_type) == (user, "user")
+    assert entry.details["decider_kind"] == "person"
+    assert (entry.details["proposer_kind"], entry.details["proposer"]) == ("agent", str(user))
 
 
 # --- merges, derive, conflicts ------------------------------------------------- #
