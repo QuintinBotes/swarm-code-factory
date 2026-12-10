@@ -303,7 +303,9 @@ jobs:
   # ------------------------------------------------------------------- #
   web-e2e:
     name: web e2e (playwright)
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: some of its 26.04 machines have no Ubuntu package list, which
+    # Chromium's dependencies come from (actions/runner-images#15501).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
