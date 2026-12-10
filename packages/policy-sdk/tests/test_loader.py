@@ -156,6 +156,18 @@ def test_the_new_directory_wins_over_the_old_one(repo_root: Path) -> None:
     assert load_policy(repo_root).repo_id == "github.com/org/api"
 
 
+def test_an_old_directory_linked_outside_the_repo_is_not_read(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "policy.yaml").write_text("repo_id: app\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".forge").symlink_to(elsewhere, target_is_directory=True)
+
+    with pytest.raises(FileNotFoundError):
+        load_policy(repo)
+
+
 def test_a_link_at_the_old_location_is_refused(tmp_path: Path) -> None:
     outside = tmp_path / "outside.yaml"
     outside.write_text("repo_id: x\n", encoding="utf-8")

@@ -32,7 +32,7 @@ languages: [python]
 commands:
   test: ls -a
   lint: mkdir -p out && echo from-sandbox > out/written.txt
-  typecheck: find / -name sibling-marker.txt 2>/dev/null; ls ../forge-wt-* 2>&1
+  typecheck: find / -name sibling-marker.txt 2>/dev/null; ls ../scf-wt-* 2>&1
 """
 
 
@@ -146,7 +146,7 @@ def test_a_rust_and_pnpm_repository_runs_its_tests_in_the_polyglot_image(
         image_polyglot=image,
     )
     repo = _repo(tmp_path)
-    (repo / ".forge" / "policy.yaml").write_text(POLYGLOT_POLICY)
+    (repo / ".scf" / "policy.yaml").write_text(POLYGLOT_POLICY)
     for name, text in POLYGLOT_REPO.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text)

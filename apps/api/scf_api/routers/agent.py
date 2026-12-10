@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import logging
 import os
@@ -13,7 +14,7 @@ from functools import lru_cache
 from typing import Annotated, Any
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -668,6 +669,67 @@ def get_run_pull_request(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"no pull request for run {run_id}"
         )
     return found
+
+
+#: The task that bundles a run's branch from the worker's mirror (#638).
+EXPORT_BRANCH_TASK = "scf.agent.export_branch"
+#: How long a bundle request waits for the worker.
+EXPORT_TIMEOUT_S = 60.0
+
+
+@router.get(
+    "/runs/{run_id}/branch-bundle",
+    response_class=Response,
+    responses={200: {"content": {"application/octet-stream": {}}}},
+)
+def export_run_branch(session: SessionDep, principal: ReaderDep, run_id: uuid.UUID) -> Response:
+    """The run's branch as a git bundle, for a stack that does not push it (#638).
+
+    Read like the run itself (own workspace only). The repository, the branch and
+    its commit are the ones the run recorded; the ``X-SCF-Branch`` and
+    ``X-SCF-Commit`` headers name them. The bundle holds the run's commits and
+    needs its base commit, so fetch it into a clone of the repository.
+    """
+    run = session.scalar(
+        select(AgentRun).where(
+            AgentRun.id == run_id, AgentRun.workspace_id == principal.workspace_id
+        )
+    )
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no agent run {run_id}")
+    artifacts = (run.output or {}).get("artifacts") or {}
+    repo = ((run.inputs or {}).get("context") or {}).get("repo_full_name")
+    branch, head = artifacts.get("branch"), artifacts.get("head_commit")
+    base = artifacts.get("base_commit")
+    if not (repo and branch and head) or head == base:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"run {run_id} committed no branch"
+        )
+    pending = _celery_app().send_task(
+        EXPORT_BRANCH_TASK,
+        args=[str(run.workspace_id), str(repo), str(branch), str(head), base],
+        queue=WORKER_QUEUE,
+        expires=EXPORT_TIMEOUT_S,  # a request no one waits for any more is not run
+    )
+    try:
+        answer = pending.get(timeout=EXPORT_TIMEOUT_S)
+    except Exception as exc:  # a timeout, or the task failed: the worker could not answer
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="worker_unavailable"
+        ) from exc
+    finally:
+        pending.forget()  # the bundle is the repository's code: drop it from the backend
+    if "bundle" not in answer:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(answer.get("error")))
+    return Response(
+        content=base64.b64decode(answer["bundle"]),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="run-{run_id}.bundle"',
+            "X-SCF-Branch": str(branch),
+            "X-SCF-Commit": str(head),
+        },
+    )
 
 
 @router.post("/runs/{run_id}/replay", response_model=ReplayRunResponse)
