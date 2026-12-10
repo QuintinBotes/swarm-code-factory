@@ -357,7 +357,7 @@ def test_a_pnpm_workspace_installs_then_runs_its_tests_with_no_network(
     if not settings.image_node:
         pytest.skip("needs SCF_SANDBOX_IMAGE_NODE")
     repo = _repo(tmp_path)
-    (repo / ".forge" / "policy.yaml").write_text(SETUP_POLICY)
+    (repo / ".scf" / "policy.yaml").write_text(SETUP_POLICY)
     for name, text in SETUP_REPO.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text)

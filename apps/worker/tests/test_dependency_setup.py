@@ -104,8 +104,8 @@ def sandboxes(monkeypatch: pytest.MonkeyPatch) -> _Sandboxes:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     root = tmp_path / "sample"
-    (root / ".forge").mkdir(parents=True)
-    (root / ".forge" / "policy.yaml").write_text(POLICY)
+    (root / ".scf").mkdir(parents=True)
+    (root / ".scf" / "policy.yaml").write_text(POLICY)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
     for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "init"]):
         subprocess.run([*git, *args], cwd=root, check=True, capture_output=True)
@@ -169,7 +169,7 @@ def test_the_agents_branch_cannot_change_the_setup(
 ) -> None:
     """A revision works on the agent's branch; its setup is the base branch's."""
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
-    policy = repo / ".forge" / "policy.yaml"
+    policy = repo / ".scf" / "policy.yaml"
     subprocess.run([*git, "checkout", "-q", "-b", "agent"], check=True)
     policy.write_text(POLICY.replace("pnpm install --frozen-lockfile", "./changed.sh"))
     subprocess.run([*git, "commit", "-q", "-am", "agent change"], check=True)
@@ -183,7 +183,7 @@ def test_the_agents_branch_cannot_change_the_setup(
         objective, run_id=uuid.uuid4(), workspace_id=uuid.uuid4(), settings=settings
     ) as workspace:
         assert workspace is not None
-        assert "./changed.sh" in (workspace.path / ".forge" / "policy.yaml").read_text()
+        assert "./changed.sh" in (workspace.path / ".scf" / "policy.yaml").read_text()
     ran = [command for _, command, _ in sandboxes.ran]
     assert "pnpm install --frozen-lockfile" in ran and "./changed.sh" not in ran
 
@@ -297,7 +297,7 @@ def test_the_policy_sets_the_criterion_proofs_time_limit(
             base="main",
             head="main",
             criteria=["AC-1"],
-            proof_map={"AC-1": {"kind": "keep", "tests": [".forge/policy.yaml"]}},
+            proof_map={"AC-1": {"kind": "keep", "tests": [".scf/policy.yaml"]}},
             policy=_policy(tests_command="sh", proof_timeout_seconds=limit),
             passed_checks=[],
             run_id=uuid.uuid4(),
