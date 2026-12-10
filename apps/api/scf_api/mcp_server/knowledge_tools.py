@@ -15,13 +15,10 @@ from pydantic import BaseModel, Field
 from scf_api.mcp_server.registry import McpTool, ToolContext
 from scf_api.mcp_server.world_tools import _call
 from scf_api.routers import knowledge as knowledge_router
-from scf_api.routers.knowledge import MAX_DOCUMENT_TOKENS, get_knowledge_service
+from scf_api.routers.knowledge import MAX_DOCUMENT_TOKENS, MAX_SEARCH_K, get_knowledge_service
 from scf_api.schemas.knowledge import KnowledgeDocumentResponse, KnowledgeSearchResponse
 from scf_contracts import KnowledgeScope
 from scf_contracts.enums import KnowledgeSourceKind
-
-#: Most passages one ``knowledge_search`` call may return.
-MAX_SEARCH_K = 50
 
 
 class KnowledgeSearchIn(BaseModel):
@@ -70,8 +67,9 @@ KNOWLEDGE_TOOLS: tuple[McpTool, ...] = (
     McpTool(
         "knowledge_search",
         "Hybrid search over this workspace's knowledge index (code, docs, issues, PRs, "
-        "commits): up to 50 source-labelled passages with the honest legs/vector_leg/rerank "
-        "envelope. Use it to follow up after assemble_context.",
+        "commits): up to 50 source-labelled passages, one per file (a file's other hits are "
+        "listed in metadata.related), with the honest legs/vector_leg/rerank envelope. Use it "
+        "to follow up after assemble_context.",
         KnowledgeSearchIn,
         _search,
     ),
