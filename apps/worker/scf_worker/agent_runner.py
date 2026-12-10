@@ -72,7 +72,9 @@ from scf_contracts import (
     RunEventDraft,
     RunEventType,
     RunStatus,
+    RunStopReason,
     Step,
+    UnmetCriterion,
 )
 from scf_contracts.env import getenv
 from scf_contracts.run_context import CRITERIA_KEY
@@ -825,12 +827,18 @@ def execute_run(
     parsed, events = pin_policy_commit(run.objective), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
-    with prepared_workspace(
-        parsed,
-        run_id=run.run_id,
-        workspace_id=run.workspace_id,
-        model=assisted_model(client, parsed.model),
-    ) as workspace:
+    if parsed.run_kind == "report":
+        from scf_worker.report_run import finish_report, report_workspace
+
+        workspaces = report_workspace(parsed, run_id=run.run_id, workspace_id=run.workspace_id)
+    else:
+        workspaces = prepared_workspace(
+            parsed,
+            run_id=run.run_id,
+            workspace_id=run.workspace_id,
+            model=assisted_model(client, parsed.model),
+        )
+    with workspaces as workspace:
         if events is not None:
             events.emit(
                 RunEventDraft(
@@ -838,7 +846,7 @@ def execute_run(
                     summary=parsed.objective[:120],
                     payload={
                         "repo": parsed.context.get("repo_full_name"),
-                        "branch": workspace.branch if workspace else None,
+                        "branch": (workspace.branch or None) if workspace else None,
                     },
                 )
             )
@@ -860,7 +868,9 @@ def execute_run(
             except Exception:  # a time limit too: the worktree goes with the run
                 keep_unfinished_work(workspace, "interrupted")
                 raise
-        if workspace is not None:
+        if parsed.run_kind == "report":
+            finish_report(result, workspace)
+        elif workspace is not None:
             if result.status is not RunStatus.SUCCEEDED:
                 wip = keep_unfinished_work(workspace, result.status.value)
                 if wip:
@@ -1020,6 +1030,8 @@ def _escalate(result: AgentRunResult, reason: str) -> None:
     result.status = RunStatus.ESCALATED
     result.needs_human = True
     result.error = reason
+    if result.stop_reason is None:
+        result.stop_reason, result.stop_detail = RunStopReason.UNPROVEN, reason
 
 
 def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> None:
@@ -1128,9 +1140,7 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
             note += f"{', '.join(claimed)}."
         result.summary = f"{result.summary}\n\n{note}" if result.summary else note
     if failed:
-        result.status = RunStatus.ESCALATED
-        result.needs_human = True
-        result.error = f"declared checks failed: {', '.join(failed)}"
+        _escalate(result, f"declared checks failed: {', '.join(failed)}")
 
 
 def failure_result(
@@ -1152,19 +1162,35 @@ def failure_result(
 
     if isinstance(exc, SoftTimeLimitExceeded):
         seconds, setting = time_limit or _task_soft_time_limit()
+        error = (
+            f"soft_time_limit_exceeded: the run had {seconds:g} s; raise {setting}"
+            " to give it longer"
+        )
         return AgentRunResult(
             run_id=run_id,
             task_id=task_id,
             status=RunStatus.ESCALATED,
             steps=steps or [],
-            error=f"soft_time_limit_exceeded: the run had {seconds:g} s; raise {setting}"
-            " to give it longer",
+            error=error,
+            stop_reason=RunStopReason.TIME_LIMIT,
+            stop_detail=error,
         )
     error = (
         exc.reason if isinstance(exc, ModelCreditExhausted | ToolchainMissing) else _error_text(exc)
     )
+    stop = RunStopReason.ERROR
+    if isinstance(exc, ModelCreditExhausted):
+        stop = RunStopReason.PROVIDER_FAILURE
+    elif isinstance(exc, ToolchainMissing):
+        stop = RunStopReason.MISSING_TOOL
     return AgentRunResult(
-        run_id=run_id, task_id=task_id, status=RunStatus.FAILED, steps=steps or [], error=error
+        run_id=run_id,
+        task_id=task_id,
+        status=RunStatus.FAILED,
+        steps=steps or [],
+        error=error,
+        stop_reason=stop,
+        stop_detail=error,
     )
 
 
@@ -1229,10 +1255,48 @@ def _record_terminal(
     """
     if objective.context.get("workflow_run_id") is None:
         result.artifacts["governance"] = "none"
+    _explain_stop(objective, result)
     _emit_terminal(events, result)
     if persisted_row:
         _record_run_outcome(run_id, workspace_id, result)
         _maybe_tracker_writeback(objective, run_id, workspace_id, result)
+
+
+#: The stop reasons of a run whose model ended it by finishing.
+_MODEL_FINISHED = frozenset(
+    {
+        RunStopReason.CONFIDENCE_GATE,
+        RunStopReason.POLICY_DENIED,
+        RunStopReason.TOOL_FAILED,
+        RunStopReason.UNPROVEN,
+    }
+)
+
+
+def _explain_stop(objective: AgentObjective, result: AgentRunResult) -> None:
+    """Say why the run stopped short, and name each criterion it left unmet with why (#639)."""
+    if result.stop_reason is None and result.status is not RunStatus.SUCCEEDED:
+        result.stop_reason, result.stop_detail = RunStopReason.ERROR, result.error
+    why = result.stop_detail or result.error or "the run did not claim it"
+    if result.stop_reason in _MODEL_FINISHED:
+        why = f"The model finished the run without claiming it. {why}"
+    proofs = result.artifacts.get(CRITERIA_KEY)
+    unproven: dict[str, str] = {}
+    if isinstance(proofs, list):  # each criterion's own tests (#444)
+        unproven = {
+            str(p.get("id")): f"not proven by its tests: {p.get('reason') or p.get('verdict')}"
+            for p in proofs
+            if isinstance(p, dict)
+        }
+    elif isinstance(proofs, dict):  # the declared checks (#527)
+        claimed = [str(c) for c in proofs.get("claimed") or ()]
+        unproven = dict.fromkeys(claimed, "claimed by the agent, but no check proved it")
+    met = result.acceptance_criteria_satisfied
+    result.unmet_criteria = [
+        UnmetCriterion(id=ac.id, text=ac.text, reason=unproven.get(ac.id, why))
+        for ac in objective.acceptance_criteria
+        if ac.id not in met
+    ]
 
 
 def _mark_started(run_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
@@ -1320,6 +1384,9 @@ def _write_run_outcome(
         row.output = result.model_dump(mode="json") | {
             key: previous[key] for key in ("tracker_writeback", EXECUTOR_KEY) if previous.get(key)
         }
+        ran = (result.artifacts.get("model_usage") or {}).get("model") or ""
+        if ran.startswith("local-cli"):  # the CLI that answered; the row has the setting's label
+            row.model = ran
         row.confidence = result.confidence
         # The tier the run's commands ran in (#184); an unknown value never fails the record.
         sandbox_kind = result.artifacts.get("sandbox_kind")

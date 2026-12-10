@@ -206,7 +206,7 @@ def test_workers_keep_repository_mirrors_on_a_writable_mount() -> None:
     docs = render_docs("engine")
     for name in ("forge-worker", "forge-temporal-worker"):
         deploy = _deployments(docs)[name]
-        mirrors = _env(docs, deploy).get("SCF_REPO_MIRRORS_DIR", ("", "/var/lib/forge/mirrors"))
+        mirrors = _env(docs, deploy).get("SCF_REPO_MIRRORS_DIR", ("", "/var/lib/scf/mirrors"))
         writable = [
             m["mountPath"] for m in _container(deploy)["volumeMounts"] if not m.get("readOnly")
         ]

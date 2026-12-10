@@ -169,6 +169,8 @@ def refuse_ungoverned(objective: AgentObjective) -> None:
     """Raise ``UngovernedRunRefused`` for a repository-changing run outside development."""
     if objective.primary_repo_target is None or ungoverned_runs_allowed():
         return
+    if objective.run_kind == "report":  # it changes no repository (#649)
+        return
     if objective.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
         raise UngovernedRunRefused("supervised runs are not governed")
     raise UngovernedRunRefused("the durable engine is not selected")

@@ -116,7 +116,7 @@ def test_a_container_sandbox_mounts_only_the_runs_subpath(
     [created] = daemon.created
     [mount] = created["mounts"]
     assert mount["Target"] == "/workspace"
-    assert mount["Source"] == "forge_repos"
+    assert mount["Source"] == "scf_repos"
     assert mount["VolumeOptions"] == {"Subpath": subpath}
 
 

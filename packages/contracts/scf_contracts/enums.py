@@ -197,6 +197,25 @@ class RunStatus(enum.StrEnum):
     CANCELLED = "cancelled"
 
 
+class RunStopReason(enum.StrEnum):
+    """Why an agent run stopped before it finished its instructions (#639)."""
+
+    ITERATION_CAP = "iteration_cap"
+    BUDGET = "budget"  # its token budget, or a spend cap
+    TIME_LIMIT = "time_limit"
+    PROVIDER_FAILURE = "provider_failure"
+    MODEL_REFUSED = "model_refused"
+    MISSING_TOOL = "missing_tool"
+    CONFIDENCE_GATE = "confidence_gate"
+    POLICY_DENIED = "policy_denied"
+    TOOL_FAILED = "tool_failed"
+    #: The model finished the run itself with work left.
+    MODEL_CHOICE = "model_choice"
+    #: The model finished the run, but its checks did not prove the work.
+    UNPROVEN = "unproven"
+    ERROR = "error"
+
+
 class ApprovalGate(enum.StrEnum):
     """Approval gate types (spec: Approval Gate Types)."""
 
