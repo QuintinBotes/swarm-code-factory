@@ -33,7 +33,7 @@ from scf_knowledge.mcp_chunking import (
     provenance_uri,
 )
 from scf_knowledge.redaction import redact_secrets
-from scf_knowledge.sync import embed_backlog
+from scf_knowledge.sync import embed_backlog, refresh_counts
 
 _logger = logging.getLogger("scf_knowledge.mcp_indexer")
 
@@ -250,6 +250,7 @@ class McpSyncIndexer:
             report.error = redact_secrets(str(exc)) or type(exc).__name__
             report.sweep_skipped = True
 
+        refresh_counts(self._indexer, source_id_str)
         report.finished_at = _now()
         self._runs.close(report)
         return report

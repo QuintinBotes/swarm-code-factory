@@ -157,6 +157,7 @@ def test_full_sync_persists_chunks_ledger_and_run(pg_factory: sessionmaker[Sessi
         assert source is not None
         assert source.config["index_status"] == "ready"
         assert source.last_synced_at is not None
+        assert (source.chunk_count, source.file_count) == (len(chunks), 3)
 
 
 def test_retrieval_is_index_served_with_zero_live_calls(
