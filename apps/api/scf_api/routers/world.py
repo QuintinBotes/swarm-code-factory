@@ -56,6 +56,7 @@ from scf_api.schemas.world import (
     IngestOut,
     MergeIn,
     MergeOut,
+    NeighbourOut,
     ProposalDecisionIn,
     ProposalDecisionOut,
     ProposalIn,
@@ -356,6 +357,10 @@ def _proposal_out(proposal: ProposalData, names: Mapping[str, str]) -> ProposalO
     )
 
 
+def _neighbour_out(entity: EntityData) -> NeighbourOut:
+    return NeighbourOut(id=entity.id, label=entity.label, type_key=entity.type_key)
+
+
 def _merge_out(merge: MergeData) -> MergeOut:
     return MergeOut(
         id=merge.id,
@@ -495,6 +500,9 @@ def get_entity(
             _fact_out(fact, evidence, effective_confidence=effective[fact.id])
             for fact in profile.object_of
         ],
+        neighbours={
+            entity_id: _neighbour_out(entity) for entity_id, entity in profile.neighbours.items()
+        },
     )
 
 
