@@ -68,7 +68,8 @@ The production file follows the spec's "Production Docker Compose Requirements":
 
   `minio-data`, `forge-specs`, `forge_repos`, `caddy-data`, `caddy-config`) —
   never bind mounts. `forge-specs` is the spec engine's document store, mounted
-  into `api`, `worker` and `mcp-gateway` so all three read the same specs;
+  into `api`, `worker`, `temporal-worker` (read-only: a governed run reads its
+  task's spec) and `mcp-gateway` so all four read the same specs;
   without it each container keeps its own copy on its writable layer and loses
   every spec on redeploy. It is a **separate store from Postgres** and must be
   in your backups — see [backup.md](backup.md).

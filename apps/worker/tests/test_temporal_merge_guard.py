@@ -10,7 +10,7 @@ was not green.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -22,9 +22,7 @@ import scf_worker.temporal_services as services
 from scf_contracts.attestation import decode_statement
 from scf_db.base import Base
 from scf_db.models import AgentRun, Attestation, Project, Task, WorkflowRun, Workspace
-from scf_db.models.enums import RunStatus, SpecStatus
-from scf_db.models.planning import SpecDocument
-from scf_db.models.traceability import TraceabilitySpecRollup
+from scf_db.models.enums import RunStatus
 from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_worker.temporal_main import build_activities
 from scf_workflow.temporal.payloads import GuardInputs, GuardInputsRequest
@@ -47,9 +45,8 @@ def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[sessionmaker[Session]]:
     engine.dispose()
 
 
-def _seed(factory: sessionmaker[Session], *, spec: str | None = None) -> uuid.UUID:
-    """A run whose agent committed ``HEAD``; ``spec`` is None, "no_rollup" or the
-    spec rollup's ``validation_status`` (scf_spec ValidationStatus)."""
+def _seed(factory: sessionmaker[Session], *, spec_id: uuid.UUID | None = None) -> uuid.UUID:
+    """A run whose agent committed ``HEAD``, for a task with the spec ``spec_id``."""
     with factory() as s:
         s.add(Workspace(id=WS, name="Acme", slug="acme"))
         s.flush()
@@ -62,32 +59,10 @@ def _seed(factory: sessionmaker[Session], *, spec: str | None = None) -> uuid.UU
             key="CORE-280",
             title="Widgets",
             repo_targets=[{"repo": REPO, "base_branch": "main"}],
+            spec_id=spec_id,
         )
         s.add(task)
         s.flush()
-        if spec is not None:
-            document = SpecDocument(
-                workspace_id=WS,
-                project_id=project.id,
-                spec_key="SPEC-1",
-                name="Widgets",
-                status=SpecStatus.APPROVED,
-            )
-            s.add(document)
-            s.flush()
-            task.spec_id = document.id
-            if spec != "no_rollup":
-                s.add(
-                    TraceabilitySpecRollup(
-                        workspace_id=WS,
-                        spec_id=document.id,
-                        project_id=project.id,
-                        spec_key="SPEC-1",
-                        spec_name="Widgets",
-                        spec_status="approved",
-                        validation_status=spec,
-                    )
-                )
         run = WorkflowRun(workspace_id=WS, task_id=task.id, engine_backend="temporal")
         s.add(run)
         s.flush()
@@ -192,39 +167,28 @@ async def test_without_github_app_credentials_ci_reads_as_not_green(
     assert _recorded(factory, run_id)["ci_reason"].startswith("ci_unreadable:")
 
 
-#: #392: a rollup's status alone never validates; a proof of each criterion on the head
-#: commit does (``test_spec_validated.py``). These specs name no criterion.
-NO_CRITERIA = "spec_rollup: no criteria: the spec has none"
-
-
-@pytest.mark.parametrize(
-    ("spec", "validated", "source"),
-    [
-        (None, True, "no_spec"),
-        ("passing", False, NO_CRITERIA),
-        ("partial", False, NO_CRITERIA),
-        ("failing", False, NO_CRITERIA),
-        ("stale", False, NO_CRITERIA),
-        ("none", False, NO_CRITERIA),
-        ("no_rollup", False, NO_CRITERIA),
-    ],
-)
-async def test_spec_validated_is_the_spec_engines_rollup_or_true_with_no_spec(
-    factory: sessionmaker[Session],
-    monkeypatch: pytest.MonkeyPatch,
-    spec: str | None,
-    validated: bool,
-    source: str,
+async def test_spec_validated_is_true_for_a_task_with_no_spec(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Criterion 3: the recorded guard result says which it was."""
-    run_id = _seed(factory, spec=spec)
+    run_id = _seed(factory)
     _reads(monkeypatch, [_done("tests", "success")])
 
-    result = await _merge(factory, run_id)
+    assert (await _merge(factory, run_id)).spec_validated is True
+    assert _recorded(factory, run_id)["spec_source"] == "no_spec"
 
-    assert result.spec_validated is validated
-    recorded = _recorded(factory, run_id)
-    assert (recorded["spec_validated"], recorded["spec_source"]) == (validated, source)
+
+async def test_an_approved_spec_with_no_proof_is_not_validated(
+    factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    approved_spec: Callable[[uuid.UUID, list[str]], uuid.UUID],
+) -> None:
+    """#392: a proof of each criterion on the head commit (``test_spec_validated.py``)."""
+    run_id = _seed(factory, spec_id=approved_spec(WS, ["AC-1"]))
+    _reads(monkeypatch, [_done("tests", "success")])
+
+    assert (await _merge(factory, run_id)).spec_validated is False
+    assert _recorded(factory, run_id)["spec_source"] == "spec_rollup: not validated: AC-1"
 
 
 async def test_the_read_is_signed_as_a_second_attestation_of_the_head_commit(

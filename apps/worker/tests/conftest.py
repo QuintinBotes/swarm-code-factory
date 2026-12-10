@@ -6,7 +6,15 @@ hermetic lane into the scripted client. Tests of the refusal path unset it.
 
 from __future__ import annotations
 
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+
 import pytest
+
+from scf_api.routers.spec import SpecEngineRegistry
+from scf_contracts import AcceptanceCriterion, Requirement
+from scf_spec import spec_id_for_key
 
 
 @pytest.fixture(autouse=True)
@@ -32,3 +40,29 @@ def _github_says_senders_can_write(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(pm_dispatch, "_github_client_for", lambda *_: _WriterGitHub())
     monkeypatch.setattr(pm_dispatch, "_permission_cache", {})
+
+
+@pytest.fixture
+def specs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SpecEngineRegistry:
+    """The spec engine, on a store of this test's own: what the API writes and SCF reads."""
+    registry = SpecEngineRegistry(tmp_path / "specs")
+    monkeypatch.setattr("scf_api.routers.spec.get_spec_registry", lambda: registry)
+    return registry
+
+
+@pytest.fixture
+def approved_spec(specs: SpecEngineRegistry) -> Callable[..., uuid.UUID]:
+    """Make a spec and approve it through the spec engine; its id is what a task carries."""
+
+    def make(workspace_id: uuid.UUID, criteria: list[str]) -> uuid.UUID:
+        engine = specs.for_workspace(workspace_id)
+        manifest = engine.spec_create(uuid.uuid4(), "Health", [Requirement(id="R1", text="health")])
+        manifest.repos = ["acme/app"]
+        manifest.acceptance_criteria = [
+            AcceptanceCriterion(id=c, text=c, req_refs=["R1"]) for c in criteria
+        ]
+        engine.edit_manifest(manifest)
+        engine.approve_spec(spec_id_for_key(manifest.id))
+        return spec_id_for_key(manifest.id)
+
+    return make
