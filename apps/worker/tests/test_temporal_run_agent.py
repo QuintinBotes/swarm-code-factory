@@ -21,10 +21,15 @@ from temporalio.testing import ActivityEnvironment
 
 import scf_worker.agent_runner as agent_runner_module
 import scf_worker.temporal_services as temporal_services_module
+from scf_agent.testing import ScriptedModelClient, finish_response
+from scf_api.services.spec_version_service import record_version
+from scf_contracts import SpecManifest
 from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
     AgentRunEvent,
+    ApprovalRequest,
+    ApprovalStatus,
     Project,
     RepositoryConnection,
     Task,
@@ -32,10 +37,12 @@ from scf_db.models import (
     Workspace,
 )
 from scf_db.models.enums import ExecutionMode, RunStatus
+from scf_worker.approval_activity import make_create_approval_fn
 from scf_worker.temporal_main import build_activities
 from scf_workflow.temporal.ids import activity_idempotency_key, agent_run_id
 from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
+    ApprovalInput,
     NotifyInput,
     ResumeAgentInput,
     RunAgentInput,
@@ -521,7 +528,6 @@ async def test_the_builder_never_sees_a_held_out_scenario(
 ) -> None:
     """#258 criterion 6 (the builder's side): a scenario drafted for the task reaches
     no model prompt, tool result or record of the builder's run."""
-    from scf_agent.testing import ScriptedModelClient, finish_response
     from scf_db.models import AgentRunEvent
     from scf_db.models.held_out import HeldOutScenario
 
@@ -559,7 +565,6 @@ async def test_the_builder_never_learns_its_run_was_selected_for_audit(
 ) -> None:
     """#403 criterion 2: a run selected for a person's audit, then built again, shows
     the builder nothing of it in its prompt, context, tools or records."""
-    from scf_agent.testing import ScriptedModelClient, finish_response
     from scf_api.services.change_audit import select_for_audit
     from scf_db.models import AgentRunEvent
 
@@ -586,3 +591,131 @@ async def test_the_builder_never_learns_its_run_was_selected_for_audit(
         seen.extend(json.dumps(e.payload, default=str) for e in s.scalars(select(AgentRunEvent)))
     for hidden in (marker, audit_id, "audit_sample", "change_audit"):
         assert not any(hidden in record for record in seen), hidden
+
+
+# -- #821: the plan a person approved ----------------------------------------- #
+
+
+def _save_spec(factory: sessionmaker[Session], task_id: uuid.UUID, text: str) -> None:
+    """Save a version of the task's spec whose one requirement says ``text``."""
+    manifest = SpecManifest.model_validate(
+        {"id": "SPEC-9", "name": "Health", "requirements": [{"id": "R1", "text": text}]}
+    )
+    with factory() as s:
+        version = record_version(
+            s, workspace_id=WS, manifest=manifest, spec_md="", manifest_yaml="", created_by=None
+        )
+        s.get_one(Task, task_id).spec_id = version.spec_id
+        s.commit()
+
+
+async def _plan_gate(
+    factory: sessionmaker[Session],
+    run_id: uuid.UUID,
+    task_id: uuid.UUID,
+    status: ApprovalStatus = ApprovalStatus.APPROVED,
+) -> None:
+    """Open the run's plan gate as the workflow does, and record a person's decision."""
+    approval_id = await make_create_approval_fn(factory)(
+        ApprovalInput(
+            workflow_run_id=run_id,
+            workspace_id=WS,
+            task_id=task_id,
+            gate="plan",
+            summary="",
+            idempotency_key=f"{run_id}:approval:plan:5",
+        )
+    )
+    with factory() as s:
+        row = s.get_one(ApprovalRequest, approval_id)
+        row.status, row.decided_at = status, datetime.now(UTC)
+        s.commit()
+
+
+@pytest.fixture
+def builder(monkeypatch: pytest.MonkeyPatch) -> ScriptedModelClient:
+    client = ScriptedModelClient([], default=finish_response("Done", confidence=0.9))
+    monkeypatch.setattr(agent_runner_module, "_scripted_client", lambda: client)
+    return client
+
+
+async def test_the_builder_gets_the_version_of_the_plan_a_person_approved(
+    factory: sessionmaker[Session], mirror: Path, builder: ScriptedModelClient
+) -> None:
+    """A spec saved after the approval changes nothing for this run, on any attempt."""
+    run_id, task_id = _seed(factory)
+    _save_spec(factory, task_id, "Answer GET /health")
+    await _plan_gate(factory, run_id, task_id)
+    _save_spec(factory, task_id, "Answer GET /later")
+
+    first = await _run(factory, _input(run_id, task_id))
+    retry = await _run(
+        factory, RunAgentInput(run_id, task_id, WS, attempt=1, idempotency_key="k-1")
+    )
+
+    prompts = [r.model_dump_json() for r in builder.requests]
+    assert len(prompts) >= 2
+    for prompt in prompts:
+        assert "SPEC-9, version 1" in prompt
+        assert "Answer GET /health" in prompt and "/later" not in prompt
+    with factory() as s:
+        kept = s.get_one(WorkflowRun, run_id).context["plan"]
+        for result in (first, retry):
+            given = s.get_one(AgentRun, result.agent_run_id).inputs["context"]["approved_plan"]
+            assert given == kept
+            assert (given["spec"], given["spec_version"]) == ("SPEC-9", 1)
+
+
+async def test_a_plan_changed_after_its_approval_stops_the_run_before_its_agent(
+    factory: sessionmaker[Session], mirror: Path, builder: ScriptedModelClient
+) -> None:
+    run_id, task_id = _seed(factory)
+    _save_spec(factory, task_id, "Answer GET /health")
+    await _plan_gate(factory, run_id, task_id)
+    with factory() as s:
+        run = s.get_one(WorkflowRun, run_id)
+        # Its recorded hash still reads as approved: the plan's own text decides.
+        steps = [{**run.context["plan"]["steps"][0], "text": "Answer GET /later"}]
+        run.context = {**run.context, "plan": {**run.context["plan"], "steps": steps}}
+        s.commit()
+
+    with pytest.raises(ApplicationError) as caught:
+        await _run(factory, _input(run_id, task_id))
+
+    assert (caught.value.type, caught.value.non_retryable) == ("PlanChanged", True)
+    assert builder.requests == []
+    with factory() as s:
+        assert s.scalars(select(AgentRun)).all() == []
+
+
+async def test_a_run_with_no_plan_tells_its_builder_there_is_none(
+    factory: sessionmaker[Session], mirror: Path, builder: ScriptedModelClient
+) -> None:
+    run_id, task_id = _seed(factory)
+    await _plan_gate(factory, run_id, task_id)
+
+    result = await _run(factory, _input(run_id, task_id))
+
+    assert "This run has no approved plan." in builder.requests[0].model_dump_json()
+    with factory() as s:
+        given = s.get_one(AgentRun, result.agent_run_id).inputs["context"]["approved_plan"]
+    assert "this task has none" in given["missing"]
+
+
+@pytest.mark.parametrize("status", [ApprovalStatus.PENDING, ApprovalStatus.REJECTED])
+async def test_a_plan_no_person_approved_is_not_given_to_the_builder(
+    factory: sessionmaker[Session],
+    mirror: Path,
+    builder: ScriptedModelClient,
+    status: ApprovalStatus,
+) -> None:
+    run_id, task_id = _seed(factory)
+    _save_spec(factory, task_id, "Answer GET /health")
+    await _plan_gate(factory, run_id, task_id, status)
+
+    result = await _run(factory, _input(run_id, task_id))
+
+    assert "GET /health" not in builder.requests[0].model_dump_json()
+    with factory() as s:
+        given = s.get_one(AgentRun, result.agent_run_id).inputs["context"]["approved_plan"]
+    assert given == {"missing": "No person approved one."}

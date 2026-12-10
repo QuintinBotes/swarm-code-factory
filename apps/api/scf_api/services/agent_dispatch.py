@@ -76,6 +76,8 @@ SERVER_OWNED_CONTEXT = frozenset(
         # A revision's pull request branch and the review it answers (#387).
         "revision_branch",
         "requested_changes",
+        # The plan a person approved for the run (#821).
+        "approved_plan",
     }
 )
 

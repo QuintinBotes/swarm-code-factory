@@ -33,6 +33,7 @@ from scf_api.services.attestation_service import AttestationService
 from scf_api.services.change_audit import select_for_audit
 from scf_api.services.held_out import record_result, scenarios_for_run
 from scf_api.services.projection_service import read_spec, spec_criteria
+from scf_api.services.run_plan import PlanChanged, approved_plan
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
 from scf_approval.models import ApprovalRequest as DomainApprovalRequest
 from scf_approval.models import GateType
@@ -954,6 +955,10 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             if kept is not None and source:
                 # Issue text is untrusted (ADR-0014): the prompt fences it under its source.
                 objective.context["source"] = source
+            try:
+                objective.context["approved_plan"] = approved_plan(session, workflow_run)  # #821
+            except PlanChanged as exc:
+                raise ApplicationError(str(exc), type="PlanChanged", non_retryable=True) from exc
             failing = _failing_checks(workflow_run.context, inp.attempt)
             if failing:
                 # The builder's next attempt sees what failed last time (#172).
