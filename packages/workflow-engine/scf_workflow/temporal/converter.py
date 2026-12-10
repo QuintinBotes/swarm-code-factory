@@ -20,7 +20,9 @@ so a redacted JSON payload still decodes.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 from collections.abc import Sequence
 
 from cryptography.exceptions import InvalidTag
@@ -61,7 +63,7 @@ class RedactingEncryptionCodec(PayloadCodec):
     def _encode_one(self, payload: Payload) -> Payload:
         redacted = Payload(
             metadata=dict(payload.metadata),
-            data=redact_secrets(payload.data.decode("utf-8", errors="replace")).encode("utf-8")
+            data=_redacted(payload.data.decode("utf-8", errors="replace")).encode("utf-8")
             if _is_text(payload)
             else payload.data,
         )
@@ -83,6 +85,26 @@ class RedactingEncryptionCodec(PayloadCodec):
             return self._aesgcm.decrypt(data[:_NONCE_LEN], data[_NONCE_LEN:], None)
         except InvalidTag as exc:  # fail closed on a wrong/rotated key
             raise ValueError("temporal codec: payload decryption failed (bad key)") from exc
+
+
+_JSON_STRING_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*+"')
+
+
+def _redacted(text: str) -> str:
+    """JSON ``text`` masked: first each string in it as the text it stands for, where a
+    line break is no ``\\n``, then the whole, which pairs a key with its value."""
+    return redact_secrets(_JSON_STRING_RE.sub(_redacted_string, text))
+
+
+def _redacted_string(match: re.Match[str]) -> str:
+    if "\\" not in match[0]:
+        return match[0]
+    try:
+        value = json.loads(match[0])
+    except ValueError:  # not JSON: the whole text is masked as it is
+        return match[0]
+    masked = redact_secrets(value)
+    return match[0] if masked == value else json.dumps(masked)
 
 
 def _is_text(payload: Payload) -> bool:
