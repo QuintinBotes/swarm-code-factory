@@ -116,6 +116,8 @@ import type {
   RoutingPreviewRequest,
   RoutingPreviewResponse,
   RunTrace,
+  RunEvidence,
+  StationVisit,
   StartRunResult,
   SelfEvalRunAccepted,
   SelfEvalStatusOut,
@@ -173,6 +175,7 @@ import type {
   WorkflowDefinitionSummary,
   WorkflowRevisionDetail,
   WorkflowRevisionSummary,
+  WorkflowRunPage,
   WorkflowValidationIssue,
 } from "./types";
 
@@ -540,6 +543,27 @@ export class ScfApiClient {
     return this.request<void>(
       `/inbox/items/${encodeURIComponent(itemId)}/state`,
       { method: "PUT", body: { state } },
+    );
+  }
+
+  // --- Governed runs (#616, #619) ------------------------------------------ //
+
+  /** The workspace's governed runs, newest first. */
+  listWorkflowRuns(query?: RequestOptions["query"]): Promise<WorkflowRunPage> {
+    return this.request<WorkflowRunPage>("/workflow/runs", { query });
+  }
+
+  /** The trust marks of one governed run's change. */
+  getRunEvidence(workflowRunId: string): Promise<RunEvidence> {
+    return this.request<RunEvidence>(
+      `/workflow/runs/${encodeURIComponent(workflowRunId)}/evidence`,
+    );
+  }
+
+  /** The stations a line run visited, in order; none for any other run. */
+  listRunStations(workflowRunId: string): Promise<StationVisit[]> {
+    return this.request<StationVisit[]>(
+      `/workflow/runs/${encodeURIComponent(workflowRunId)}/stations`,
     );
   }
 
