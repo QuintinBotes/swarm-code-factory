@@ -307,6 +307,10 @@ A sync that does not stop within another 300 s is killed. Its run stays
 
 ## Stuck runs
 
+A worker that is restarted or redeployed ends the syncs it runs: they fail with
+`abandoned: the worker was stopped`, and can be started again straight away. The
+next full sync skips the files already indexed.
+
 A worker that crashes or is killed mid-sync leaves its run `pending` or
 `running`. Until that run ends, every new sync of the source is refused with
 `409`.
