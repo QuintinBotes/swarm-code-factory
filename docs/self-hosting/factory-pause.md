@@ -8,7 +8,8 @@ workspace (the kill switch), and stays until a person resumes it.
 | New runs | Refused with `factory_paused`. Labelled issues are queued and start on resume. |
 | Runs in flight | Finish their current station, then wait before the next one. |
 | Integration queues | Integrate nothing. Entries in the host's own queue are taken out. |
-| Deployments no person asked for | Wait for a person. Rollbacks and people's own deployments do not. |
+| Merged changes to deploy | Not deployed until resume. |
+| Other deployments no person asked for | Wait for a person. Rollbacks and people's own deployments do not. |
 
 With `cancel_in_flight`, runs are cancelled at their next checkpoint and the integration
 queues are emptied.
