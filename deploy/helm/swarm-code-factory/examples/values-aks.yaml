@@ -1,7 +1,7 @@
 # Azure Kubernetes Service reference values. NOT tested on a live AKS cluster in
 # CI; CI only renders it and checks it with kubeconform. Replace every placeholder.
 #
-#   helm install forge deploy/helm/swarm-code-factory -n forge \
+#   helm install scf deploy/helm/swarm-code-factory -n scf \
 #     -f deploy/helm/swarm-code-factory/values-production.yaml \
 #     -f deploy/helm/swarm-code-factory/examples/values-aks.yaml
 #
@@ -11,8 +11,8 @@
 # Entra Workload ID on the cluster; Azure Database for PostgreSQL flexible server
 # with `vector` allow-listed, and Azure Cache for Redis.
 
-forge:
-  domain: forge.example.com
+scf:
+  domain: scf.example.com
 
 # --- Edge: Application Gateway for Containers through Gateway API.
 ingress:
@@ -24,7 +24,7 @@ ingress:
     annotations:
       # The ApplicationLoadBalancer resource the ALB controller manages.
       alb.networking.azure.io/alb-namespace: alb-infra
-      alb.networking.azure.io/alb-name: forge-alb
+      alb.networking.azure.io/alb-name: scf-alb
   tls:
     enabled: true
     certManager:
@@ -52,6 +52,6 @@ serviceAccount:
 
 # --- Managed datastores (credentials stay in secrets.existingSecret).
 externalDatabase:
-  host: forge.postgres.database.azure.com
+  host: scf.postgres.database.azure.com
 externalRedis:
-  host: forge.redis.cache.windows.net
+  host: scf.redis.cache.windows.net

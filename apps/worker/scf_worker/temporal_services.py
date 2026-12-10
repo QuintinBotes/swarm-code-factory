@@ -6,6 +6,7 @@ activity. An activity with no service here keeps refusing (ADR-0007).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import sys
@@ -57,6 +58,8 @@ from scf_contracts.run_context import (
     INDEPENDENT_REVIEW_CHECK,
     INSTRUCTION_FILES_KEY,
     MERGE_GUARD_KEY,
+    POLICY_HELD_KEY,
+    PRECONDITIONS_UNMET_KEY,
     PULL_REQUEST_KEY,
     RED_TEAM_CHECK,
     REVIEWS_KEY,
@@ -111,7 +114,7 @@ from scf_worker.dispatch import run_mirror as _mirror
 from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
-from scf_worker.readiness import readiness_gaps
+from scf_worker.readiness import Gap, readiness_gaps
 from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
     REVIEWER_ROLE,
@@ -190,8 +193,9 @@ __all__ = [
 
 #: The run-context key naming the optional preconditions a workspace has not configured.
 NOT_IN_USE_KEY = "preconditions_not_in_use"
-#: The run-context key naming why ``policy_loaded`` is unmet, or null when it is met (#272).
-POLICY_HELD_KEY = "policy_not_loaded"
+#: How long a gate waits to learn whether an agent could run (#793). A read of the
+#: repository that takes longer than this opens the gate without the answer.
+_PRECONDITIONS_READ_SECONDS = 15
 #: Why the reviewer reads the instruction files the change touches first (#396).
 _INSTRUCTIONS_WHY = (
     "The change edits files agents load as instructions: they change what later "
@@ -262,9 +266,31 @@ def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
                 criteria = (builder.inputs or {}).get("acceptance_criteria") if builder else None
                 select_for_audit(session, run, [str(c.get("id")) for c in criteria or []])
                 session.commit()
+        if inp.gate != "pr":
+            await _record_preconditions_before_gate(factory, inp)
         return await create(inp)
 
     return create_for_owned_run
+
+
+async def _record_preconditions_before_gate(
+    factory: sessionmaker[Session], inp: ApprovalInput
+) -> None:
+    """Record whether an agent could run, for the person at the gate to see (#793).
+
+    It never keeps the gate from opening: the run reads the same again before its agent.
+    """
+    try:
+        # Read off the loop and write here, so a read that times out writes no stale answer.
+        _, recorded = await asyncio.wait_for(
+            asyncio.to_thread(_read_preconditions, factory, inp.workflow_run_id, inp.workspace_id),
+            _PRECONDITIONS_READ_SECONDS,
+        )
+        _record_on_run(factory, inp.workflow_run_id, inp.workspace_id, recorded)
+    except Exception:
+        logger.warning(
+            "could not read whether run %s can start an agent", inp.workflow_run_id, exc_info=True
+        )
 
 
 def withdraw_gate_service(factory: sessionmaker[Session]) -> WithdrawGateFn:
@@ -710,88 +736,121 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
     return GuardInputs(plan_required=True, ci_status_green=green, spec_validated=spec_validated)
 
 
+def _read_preconditions(
+    factory: sessionmaker[Session], run_id: uuid.UUID, workspace_id: uuid.UUID
+) -> tuple[dict[str, bool], dict[str, Any]]:
+    """The run's execute preconditions, and what its context records of them."""
+    with factory() as session:
+        run = _owned_run(session, run_id, workspace_id)
+        task = session.get(Task, run.task_id)
+        profiles = set(
+            session.scalars(
+                select(SkillProfile.name).where(SkillProfile.workspace_id == workspace_id)
+            )
+        )
+        synced_at = list(
+            session.scalars(
+                select(KnowledgeSource.last_synced_at).where(
+                    KnowledgeSource.workspace_id == workspace_id
+                )
+            )
+        )
+        if task is not None and resolve_task_bases(session, workspace_id, task):
+            session.commit()  # the base every later step of the run uses (#681)
+        targets = task.repo_targets if task is not None else []
+        skill_profile = task.skill_profile if task is not None else None
+        target = AgentObjective(objective="guard inputs", repo_targets=targets).primary_repo_target
+        connected = target is not None and repo_connected(session, workspace_id, target.repo)
+    policy_held = (
+        _policy_held(workspace_id, target.repo, target.base_branch, run_id)
+        if connected and target is not None
+        else "repository_not_connected"
+    )
+    preconditions = {
+        "repo_target_set": connected,
+        "policy_loaded": policy_held is None,
+        "skill_profile_set": not profiles or skill_profile in profiles,
+        "knowledge_synced": all(at is not None for at in synced_at),
+    }
+    not_in_use = [
+        name
+        for name, configured in (
+            ("skill_profile_set", profiles),
+            ("knowledge_synced", synced_at),
+        )
+        if not configured
+    ]
+    return preconditions, {
+        NOT_IN_USE_KEY: not_in_use,
+        POLICY_HELD_KEY: policy_held,
+        PRECONDITIONS_UNMET_KEY: [name for name, met in preconditions.items() if not met],
+    }
+
+
+def _record_on_run(
+    factory: sessionmaker[Session],
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    recorded: dict[str, Any],
+) -> None:
+    with factory() as session:
+        run = _owned_run(session, run_id, workspace_id)
+        if any(key not in run.context or run.context[key] != v for key, v in recorded.items()):
+            run.context = {**run.context, **recorded}
+            session.commit()
+
+
+def _admission_gaps(factory: sessionmaker[Session], req: GuardInputsRequest) -> list[Gap]:
+    """What the run's repository lacks; none when no connected target can be read."""
+    with factory() as session:
+        run = _owned_run(session, req.workflow_run_id, req.workspace_id)
+        task = session.get(Task, run.task_id)
+        if task is None:
+            return []
+        if resolve_task_bases(session, req.workspace_id, task):
+            session.commit()  # the base every later step of the run uses (#681)
+        target = AgentObjective(
+            objective="guard inputs", repo_targets=task.repo_targets
+        ).primary_repo_target
+        if target is None or not repo_connected(session, req.workspace_id, target.repo):
+            return []  # the execute guard waits for one
+        project_id = task.project_id
+    return readiness_gaps(
+        factory,
+        workspace_id=req.workspace_id,
+        repo=target.repo,
+        base=target.base_branch,
+        project_id=project_id,
+        run_id=req.workflow_run_id,
+    )
+
+
 def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
     """The execute preconditions, read from stored data (#250, owner decisions 2026-11-15).
 
     A repository target on the task is always required, connected to the workspace
     (the check the API makes before a run), and so is a policy that loads and declares
-    a check command (#272; the run records why it does not); an unconnected target is
-    not fetched, and the workflow waits at the guard. A skill
-    profile and a knowledge sync are required only once the workspace has configured
-    one; the run records which of the two were not in use. Every phase keeps the plan
-    gate. ``admission``, the run's first step, reads what its repository lacks (#609).
+    a check command (#272); an unconnected target is not fetched, and the workflow waits
+    at the guard. A skill profile and a knowledge sync are required only once the
+    workspace has configured one. The run records which of the two were not in use,
+    which preconditions are unmet and why the policy does not load, so that whoever
+    waits on it is told (#793). Every phase keeps the plan gate. ``admission``, the
+    run's first step, reads what its repository lacks (#609).
     """
 
     def load(req: GuardInputsRequest) -> GuardInputs:
         if req.phase == "merge":
             return _merge_guard(factory, req)
-        with factory() as session:
-            run = _owned_run(session, req.workflow_run_id, req.workspace_id)
-            if req.phase not in ("admission", "execute"):
-                return GuardInputs(plan_required=True)
-            task = session.get(Task, run.task_id)
-            profiles = set(
-                session.scalars(
-                    select(SkillProfile.name).where(SkillProfile.workspace_id == req.workspace_id)
-                )
-            )
-            synced_at = list(
-                session.scalars(
-                    select(KnowledgeSource.last_synced_at).where(
-                        KnowledgeSource.workspace_id == req.workspace_id
-                    )
-                )
-            )
-            if task is not None and resolve_task_bases(session, req.workspace_id, task):
-                session.commit()  # the base every later step of the run uses (#681)
-            targets = task.repo_targets if task is not None else []
-            skill_profile = task.skill_profile if task is not None else None
-            target = AgentObjective(
-                objective="guard inputs", repo_targets=targets
-            ).primary_repo_target
-            connected = target is not None and repo_connected(
-                session, req.workspace_id, target.repo
-            )
-            project_id = task.project_id if task is not None else None
         if req.phase == "admission":
-            # With no connected target there is nothing to read; the execute guard waits for one.
-            return GuardInputs(
-                gaps=readiness_gaps(
-                    factory,
-                    workspace_id=req.workspace_id,
-                    repo=target.repo,
-                    base=target.base_branch,
-                    project_id=project_id,
-                    run_id=req.workflow_run_id,
-                )
-                if connected and target is not None
-                else []
-            )
-        policy_held = (
-            _policy_held(req.workspace_id, target.repo, target.base_branch, req.workflow_run_id)
-            if connected and target is not None
-            else "repository_not_connected"
+            return GuardInputs(gaps=_admission_gaps(factory, req))
+        if req.phase != "execute":
+            with factory() as session:
+                _owned_run(session, req.workflow_run_id, req.workspace_id)
+            return GuardInputs(plan_required=True)
+        preconditions, recorded = _read_preconditions(
+            factory, req.workflow_run_id, req.workspace_id
         )
-        preconditions = {
-            "repo_target_set": connected,
-            "policy_loaded": policy_held is None,
-            "skill_profile_set": not profiles or skill_profile in profiles,
-            "knowledge_synced": all(at is not None for at in synced_at),
-        }
-        not_in_use = [
-            name
-            for name, configured in (
-                ("skill_profile_set", profiles),
-                ("knowledge_synced", synced_at),
-            )
-            if not configured
-        ]
-        with factory() as session:
-            run = _owned_run(session, req.workflow_run_id, req.workspace_id)
-            recorded = {NOT_IN_USE_KEY: not_in_use, POLICY_HELD_KEY: policy_held}
-            if any(run.context.get(key) != value for key, value in recorded.items()):
-                run.context = {**run.context, **recorded}
-                session.commit()
+        _record_on_run(factory, req.workflow_run_id, req.workspace_id, recorded)
         return GuardInputs(plan_required=True, preconditions=preconditions)
 
     return load

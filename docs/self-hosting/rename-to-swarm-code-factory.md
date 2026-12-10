@@ -72,8 +72,8 @@ kept, and a later change will need a migration or a staged rollout.
   names are still read until 0.2.0: see [Compatibility aliases due for removal](#compatibility-aliases-due-for-removal).
 - The Compose defaults for the database, MinIO, volumes and data paths changed later, with a
   migration: see [Data names](#data-names).
-- The Helm values keys (`forge.domain`, `forge.publicUrl`, ...), and the names of the objects
-  the chart renders. See [Helm](#helm) below.
+- The Helm chart's object names, values keys and datastore names changed later; a release
+  installed before keeps its names with one values file. See [Helm](#helm) below.
 
 **Stored data**
 
@@ -157,11 +157,58 @@ working until 0.2.0; rename its keys before then (see below).
 
 ### Helm
 
-The chart directory and chart name changed. The objects it renders did not: `values.yaml` now
-sets `nameOverride: forge`, so object names and the immutable selector labels are the same as
-before, and `helm upgrade <release> deploy/helm/swarm-code-factory` upgrades an existing
-release in place. Keep your release name and namespace. The only rendered difference is the
-informational `helm.sh/chart` label. If you override `nameOverride` yourself, keep your value.
+The chart now names everything after `scf`. A new install gets:
+
+| What | Before | Now |
+|---|---|---|
+| `nameOverride`: object names (`<release>-scf-api`, or `scf-api` for a release named `scf`) and the `app.kubernetes.io/name` selector label | `forge` | `scf` |
+| Documented release and namespace | `forge` | `scf` |
+| The settings block in values | `forge:` (`forge.domain`, ...) | `scf:` (`scf.domain`, ...) |
+| Bundled Postgres role and database, `externalDatabase.user` / `database` | `forge` | `scf` |
+| MinIO bucket, `externalObjectStore.bucket` | `forge` | `scf` |
+| Default `POSTGRES_PASSWORD` and `MINIO_ROOT_USER` in `secrets.data` | `forge` | `scf` |
+| Secret and CA mounts | `/etc/forge/secrets`, `/etc/forge/db-ca` | `/etc/scf/secrets`, `/etc/scf/db-ca` |
+| RuntimeClasses | `forge-gvisor`, `forge-kata-fc` | `scf-gvisor`, `scf-kata-fc` |
+| Sandbox node label and taint key | `forge.dev/sandbox-runtime` | `scf.dev/sandbox-runtime` |
+| Sandbox namespace (`SCF_SANDBOX_K8S_NAMESPACE`) | `forge-sandbox` | `scf-sandbox` |
+
+**Upgrading a release installed before the rename.** Selector labels cannot change, and the
+specs claim and the bundled datastore Services are named after the release's base name, so
+the release keeps `forge`. Put the chart's `values-pre-rename.yaml` first and your own values
+after it:
+
+```bash
+helm upgrade forge deploy/helm/swarm-code-factory -n forge \
+  -f deploy/helm/swarm-code-factory/values-pre-rename.yaml -f my-values.yaml
+```
+
+It sets `nameOverride: forge` and the old Postgres role and database, bucket and default
+passwords. With it the upgrade renders the same object names, selectors, claims and
+connection settings as before (the chart tests check this). Without it the chart refuses the
+upgrade: it finds the release's `forge` Deployments and names this file. The check uses
+`lookup`, so it does not run under `helm template` or a client-side dry run, or in tools that
+render without a cluster: there, add the file yourself. From the OCI chart, get the file with
+`helm pull oci://ghcr.io/quintinbotes/charts/swarm-code-factory --untar`.
+
+Your values file keeps working with a `forge:` block until 0.2.0: its keys are read, win over
+the chart defaults, and NOTES warns. Rename it to `scf:`.
+
+**Moving a release to the new names** means a new release. Back up the database and the specs
+claim, install a new release (for example `scf` in namespace `scf`) without the file, restore
+into it, then uninstall the old release. `helm uninstall` keeps the `forge-specs` claim.
+
+**Sandbox pods on Kubernetes** (`SCF_SANDBOX_BACKEND=kubernetes`):
+
+- The worker uses `scf-sandbox` and the `scf-*` RuntimeClasses. While only the `forge-*`
+  object of a default name exists in the cluster, or the worker's role covers only that one,
+  it uses that one and logs the deprecation; a name you set yourself is never replaced. The
+  reaper also sweeps `forge-sandbox`. To move, create `scf-sandbox` and grant the worker the
+  same role there.
+- The chart renders the RuntimeClasses under the new names, selecting nodes labelled
+  `scf.dev/sandbox-runtime`. Label your sandbox nodes before upgrading:
+  `kubectl label nodes -l forge.dev/sandbox-runtime=gvisor scf.dev/sandbox-runtime=gvisor`
+  (and `kata-fc`). The RuntimeClasses also tolerate the old taint key until 0.2.0, so the
+  taints can stay.
 
 **If you maintain the project**
 
@@ -271,7 +318,7 @@ deploy/scripts/migrate-names.sh postgres "$(docker compose -f deploy/docker-comp
 - It renames the role and database when the dev env file does not pin the old user.
 
 **Helm.** The chart's Postgres and MinIO names are covered in [Helm](#helm). Its mounts moved
-to `/srv/scf`; the volumes behind them are the same claims.
+to `/srv/scf` and `/etc/scf`; the volumes behind them are the same claims.
 
 ## Agent-facing names
 
@@ -342,6 +389,9 @@ its database.
 | The `forge` Temporal namespace and `forge-feature` queue, drained with the `forge.*` workflow and activity types | 0.1.0 | 0.2.0 | Let open workflows finish, then set `TEMPORAL_LEGACY_NAMESPACE=` |
 | `forge.<service>` service names in a saved line definition | 0.1.0 | 0.2.0 | Save the line again (the editor writes `scf.<service>`) |
 | The `/srv/forge` link to `/srv/scf` in the images, and the `/var/lib/forge/mirrors` default while only it exists | 0.1.0 | 0.2.0 | Set paths under `/srv/scf`; move the mirrors directory |
+| The `/etc/forge` link to `/etc/scf` in the api and worker images | 0.1.0 | 0.2.0 | Set `config.githubAppPrivateKeyPath` and other paths under `/etc/scf` |
+| The Helm `forge:` values block, read when set | 0.1.0 | 0.2.0 | Rename it to `scf:` |
+| The `forge-sandbox` namespace and `forge-gvisor` / `forge-kata-fc` RuntimeClasses, used while only they exist, and the `forge.dev/sandbox-runtime` toleration | 0.1.0 | 0.2.0 | Create the `scf-*` objects, label nodes `scf.dev/sandbox-runtime`, and retaint them |
 
 **`FORGE_*` environment variables (#595).** Every setting is read as `SCF_X` first, then as
 the old `FORGE_X`. This holds for the API and worker settings, every other place the code

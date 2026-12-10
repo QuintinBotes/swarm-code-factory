@@ -60,7 +60,7 @@ PROFILES: dict[str, list[str]] = {
 # Every stateless workload; "every workload" assertions parametrize over this so
 # they stay DRY as workloads are added. They render the "engine" profile, the only
 # one where all of them exist (the Temporal worker needs the engine on).
-WORKLOADS = ["forge-api", "forge-worker", "forge-web", "forge-mcp-gateway", "forge-temporal-worker"]
+WORKLOADS = ["scf-api", "scf-worker", "scf-web", "scf-mcp-gateway", "scf-temporal-worker"]
 
 HELM = shutil.which("helm")
 KUBECONFORM = shutil.which("kubeconform")
@@ -81,7 +81,7 @@ def require_helm() -> str:
 @cache
 def _render_text(profile: str) -> str:
     helm = require_helm()
-    args = [helm, "template", "forge", str(CHART_DIR), *PROFILES[profile]]
+    args = [helm, "template", "scf", str(CHART_DIR), *PROFILES[profile]]
     result = subprocess.run(args, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise AssertionError(f"helm template ({profile}) failed:\n{result.stderr}")
