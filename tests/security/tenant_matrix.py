@@ -1130,6 +1130,7 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
         [
             "GET /agent/runs/{run_id}/record/inputs",
             "POST /agent/runs/{run_id}/record/events",
+            "POST /agent/runs/{run_id}/record/steps",
             "POST /agent/runs/{run_id}/record/handoff",
             "POST /agent/runs/{run_id}/record/usage",
             "GET /agent/runs/{run_id}/record/spend-cap",
@@ -1277,6 +1278,7 @@ NOT_NAMED: dict[str, str] = {
             "POST /policy/test suite.cases[].tool_call.connection_id",
             "POST /observability/runs/{run_id}/trace steps[].tool_call.connection_id",
             "POST /agent/runs/{run_id}/record/handoff steps[].tool_call.connection_id",
+            "POST /agent/runs/{run_id}/record/steps tool_call.connection_id",
         ],
         "An MCP connection's id: a name its workspace chooses, evaluated or recorded as "
         "text, never looked up",
@@ -1291,10 +1293,11 @@ NOT_NAMED: dict[str, str] = {
     ),
     **dict.fromkeys(
         [
-            f"{route} steps[].decision.conditional_matches[].rule_id"
+            f"{route}decision.conditional_matches[].rule_id"
             for route in (
-                "POST /observability/runs/{run_id}/trace",
-                "POST /agent/runs/{run_id}/record/handoff",
+                "POST /observability/runs/{run_id}/trace steps[].",
+                "POST /agent/runs/{run_id}/record/handoff steps[].",
+                "POST /agent/runs/{run_id}/record/steps ",
             )
         ],
         "A policy rule's key recorded in the caller's own trace",

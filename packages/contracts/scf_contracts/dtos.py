@@ -214,6 +214,13 @@ class Step(_Model):
     duration_ms: int | None = None
     timestamp: datetime | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    #: ``tool_call.tool``, flat, so a client can count a run's tools (#636).
+    tool: str | None = None
+
+    @model_validator(mode="after")
+    def _flat_tool(self) -> Step:
+        self.tool = self.tool_call.tool if self.tool_call is not None else None
+        return self
 
 
 class AcceptanceCriterion(_Model):

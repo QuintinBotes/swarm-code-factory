@@ -143,6 +143,7 @@ UNGUARDED: dict[str, str] = {
         [
             "GET /agent/runs/{run_id}/record/inputs",
             "POST /agent/runs/{run_id}/record/events",
+            "POST /agent/runs/{run_id}/record/steps",
             "POST /agent/runs/{run_id}/record/handoff",
             "POST /agent/runs/{run_id}/record/usage",
             "GET /agent/runs/{run_id}/record/spend-cap",
