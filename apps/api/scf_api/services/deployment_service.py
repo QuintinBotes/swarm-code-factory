@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.deps import Principal
 from scf_api.observability.audit import AuditCategory, AuditLog
+from scf_api.services import deploy_providers
 from scf_contracts import RiskRules
 from scf_contracts.deployment import (
     DeploymentDTO,
@@ -49,10 +50,10 @@ from scf_deploy.gate import (
     ValidationReader,
     resolve_commit,
 )
-from scf_deploy.health import HealthChecker, NullHealthChecker
+from scf_deploy.health import HealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
 from scf_deploy.pipeline import resolve_environments
-from scf_deploy.providers import DeployProvider, NullDeployProvider
+from scf_deploy.providers import DeployProvider
 from scf_deploy.repository import DeploymentRepository
 from scf_deploy.schemas import (
     EnvironmentSpec,
@@ -87,14 +88,6 @@ class _DefaultCIReader:
         return None
 
 
-def _default_provider_resolver(config: dict) -> DeployProvider:
-    return NullDeployProvider()
-
-
-def _default_health_resolver(config: dict) -> HealthChecker:
-    return NullHealthChecker()
-
-
 class DeploymentService:
     def __init__(
         self,
@@ -117,8 +110,8 @@ class DeploymentService:
         self._validation = validation_reader
         self._security = security_reader
         self._commits = commit_resolver
-        self._provider_resolver = provider_resolver or _default_provider_resolver
-        self._health_resolver = health_resolver or _default_health_resolver
+        self._provider_resolver = provider_resolver
+        self._health_resolver = health_resolver or deploy_providers.health_resolver()
         self._clock = clock or SystemClock()
 
     # ------------------------------------------------------------- helpers
@@ -133,7 +126,7 @@ class DeploymentService:
             session,
             workspace_id=ws,
             engine=self._engine(session, ws),
-            provider_resolver=self._provider_resolver,
+            provider_resolver=self._provider_resolver or deploy_providers.provider_resolver(ws),
             health_resolver=self._health_resolver,
             policy=self._policy,
             ci=self._ci,

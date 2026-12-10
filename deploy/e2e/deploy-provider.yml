@@ -1,0 +1,41 @@
+# #612: what deploy/scripts/deploy-provider-e2e.sh runs over deploy/docker-compose.yml.
+# One image (the worker's, which holds the API) serves every service, and a sample
+# application deploys what its webhook is sent. No service gets the Docker socket.
+services:
+  migrate:
+    image: ${COMPOSE_PROJECT_NAME}/worker:e2e
+
+  api:
+    image: ${COMPOSE_PROJECT_NAME}/worker:e2e
+    command: ["uvicorn", "scf_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      SCF_OUTBOUND_ALLOWLIST: '["sample-app"]'
+    volumes:
+      - ./e2e:/e2e:ro
+
+  worker:
+    image: ${COMPOSE_PROJECT_NAME}/worker:e2e
+    environment:
+      SCF_OUTBOUND_ALLOWLIST: '["sample-app"]'
+      SCF_OUTCOME_SWEEP_INTERVAL_SECONDS: "5"
+    depends_on: !override
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  sample-app:
+    image: ${COMPOSE_PROJECT_NAME}/worker:e2e
+    command: ["python", "/e2e/deploy_provider.py", "app"]
+    volumes:
+      - ./e2e:/e2e:ro
+    networks:
+      - backend
+
+# These have one name for every stack on the machine: `down -v` must not remove another's.
+networks:
+  sandbox_egress:
+    name: ${COMPOSE_PROJECT_NAME}_sandbox_egress
+volumes:
+  forge_repos:
+    name: ${COMPOSE_PROJECT_NAME}_repos

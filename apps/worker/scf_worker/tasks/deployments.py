@@ -10,13 +10,20 @@ No LangGraph — the deployment FSM is deterministic and has no agent loop.
 
 from __future__ import annotations
 
+import logging
+import tempfile
 import uuid
 from collections.abc import Callable
+from functools import partial
+from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_agent.sandbox import SandboxSettings
 from scf_api.observability.audit import AuditCategory
+from scf_api.services import deploy_providers
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
@@ -33,22 +40,48 @@ from scf_deploy.gate import (
     ValidationReader,
     resolve_commit,
 )
-from scf_deploy.health import HealthChecker, NullHealthChecker
+from scf_deploy.health import HealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
-from scf_deploy.providers import DeployProvider, NullDeployProvider
+from scf_deploy.providers import DeployProvider
 from scf_deploy.repository import DeploymentRepository
 from scf_worker.celery_app import celery_app
+from scf_worker.run_workspace import _sandbox_commands
+
+logger = logging.getLogger(__name__)
 
 ProviderResolver = Callable[[dict], DeployProvider]
 HealthResolver = Callable[[dict], HealthChecker]
 
 
-def _default_provider_resolver(config: dict) -> DeployProvider:
-    return NullDeployProvider()
+RESUME_TASK = "scf.deployments.resume_waiting"
+
+#: A deployment in one of these waits for its deploy, its health or its rollback.
+WAITING_STATES = (
+    DeploymentState.DEPLOYING,
+    DeploymentState.VERIFYING,
+    DeploymentState.CANARY,
+    DeploymentState.ROLLING_BACK,
+)
 
 
-def _default_health_resolver(config: dict) -> HealthChecker:
-    return NullHealthChecker()
+def _run_in_sandbox(workspace_id: uuid.UUID, command: str, timeout_s: int) -> int:
+    """A health check's exit code, from an empty directory in the operator's sandbox."""
+    root = SandboxSettings.from_env().worktree_root
+    with tempfile.TemporaryDirectory(
+        prefix="scf-health-", dir=root or None, ignore_cleanup_errors=True
+    ) as holder:
+        directory = Path(holder) / "tree"
+        directory.mkdir()
+        with _sandbox_commands(
+            directory,
+            None,
+            run_id=uuid.uuid4(),
+            workspace_id=workspace_id,
+            settings=None,
+            timeout_s=timeout_s,
+        ) as (_, run_command):
+            output = run_command(command)
+    return 124 if output.timed_out else output.exit_code
 
 
 def _orchestrator(
@@ -65,8 +98,9 @@ def _orchestrator(
     return DeploymentOrchestrator(
         session,
         workspace_id=workspace_id,
-        provider_resolver=provider_resolver or _default_provider_resolver,
-        health_resolver=health_resolver or _default_health_resolver,
+        provider_resolver=provider_resolver or deploy_providers.provider_resolver(workspace_id),
+        health_resolver=health_resolver
+        or deploy_providers.health_resolver(partial(_run_in_sandbox, workspace_id)),
         policy=policy,
         ci=ci,
         validation=validation,
@@ -191,6 +225,48 @@ def advance_deployment_sync(
         return state
 
 
+def resume_waiting_sync(
+    session_factory: sessionmaker[Session],
+    *,
+    provider_resolver: ProviderResolver | None = None,
+    health_resolver: HealthResolver | None = None,
+) -> int:
+    """Advance every deployment that waits; returns how many were advanced (#612).
+
+    One that another process is advancing is left to it, and one that fails does not
+    stop the others: the next run tries it again.
+    """
+    waiting = Deployment.state.in_(WAITING_STATES)
+    with session_factory() as session:
+        found = session.execute(select(Deployment.id, Deployment.workspace_id).where(waiting)).all()
+    advanced = 0
+    for deployment_id, workspace_id in found:
+        try:
+            with session_factory() as session:
+                held = session.scalar(
+                    select(Deployment.id)
+                    .where(Deployment.id == deployment_id, waiting)
+                    .with_for_update(skip_locked=True)
+                )
+                if held is None:
+                    continue
+                _orchestrator(
+                    session,
+                    workspace_id,
+                    policy=None,
+                    ci=None,
+                    validation=None,
+                    security=None,
+                    provider_resolver=provider_resolver,
+                    health_resolver=health_resolver,
+                ).advance(deployment_id)
+                session.commit()
+                advanced += 1
+        except Exception:
+            logger.exception("could not advance deployment %s", deployment_id)
+    return advanced
+
+
 class CeleryDeploymentRequester:
     """``DeploymentRequester`` bound to a workspace; runs the create+advance now.
 
@@ -238,6 +314,12 @@ def advance_deployment(
     return state.value
 
 
+# On the default queue: the shipped stacks run no worker for ``deployments``.
+@celery_app.task(name=RESUME_TASK)
+def resume_waiting() -> int:  # pragma: no cover - prod seam
+    return resume_waiting_sync(_session_factory())
+
+
 @celery_app.task(name="forge.deployments.request", queue="deployments")
 def request_deployment_task(
     workspace_id: str,
@@ -256,9 +338,12 @@ def request_deployment_task(
 
 
 __all__ = [
+    "RESUME_TASK",
     "CeleryDeploymentRequester",
     "advance_deployment",
     "advance_deployment_sync",
     "request_deployment_sync",
     "request_deployment_task",
+    "resume_waiting",
+    "resume_waiting_sync",
 ]

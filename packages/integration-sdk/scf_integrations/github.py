@@ -1111,6 +1111,80 @@ class GitHubClient:
         if errors := resp.json().get("errors"):
             raise GitHubError(str(errors[0].get("message") or errors)[:500])
 
+    # ------------------------------------------------------------------ #
+    # deployments (#612)                                                 #
+    # ------------------------------------------------------------------ #
+
+    def create_deployment(
+        self, repo: str, *, ref: str, environment: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Create a deployment of ``ref`` as it is: GitHub merges no branch into it."""
+        repo = self.owner_repo(repo)
+        resp = self._request(
+            "POST",
+            f"/repos/{repo}/deployments",
+            json={
+                "ref": ref,
+                "environment": environment,
+                "payload": payload,
+                "auto_merge": False,
+            },
+            action="create_deployment",
+            repo=repo,
+        )
+        self._raise_for_status(resp)
+        data: dict[str, Any] = resp.json()
+        return data
+
+    def get_deployment_status(self, repo: str, deployment_id: str) -> dict[str, Any]:
+        """The newest status of a deployment; ``pending`` before it has one."""
+        repo = self.owner_repo(repo)
+        resp = self._request(
+            "GET",
+            f"/repos/{repo}/deployments/{int(deployment_id)}/statuses",
+            params={"per_page": 1},
+            action="get_deployment_status",
+            repo=repo,
+        )
+        self._raise_for_status(resp)
+        statuses: list[dict[str, Any]] = resp.json()
+        return statuses[0] if statuses else {"state": "pending"}
+
+    def dispatch_workflow(
+        self, repo: str, *, workflow_file: str, ref: str | None, inputs: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Start a workflow at the branch or tag ``ref`` (default: the default branch).
+
+        Returns the ``id`` and ``html_url`` of the run it started.
+        """
+        repo = self.owner_repo(repo)
+        if ref is None:
+            resp = self._request("GET", f"/repos/{repo}", action="get_repo", repo=repo)
+            self._raise_for_status(resp)
+            ref = str(resp.json()["default_branch"])
+        resp = self._request(
+            "POST",
+            f"/repos/{repo}/actions/workflows/{quote(workflow_file, safe='')}/dispatches",
+            json={"ref": ref, "inputs": inputs, "return_run_details": True},
+            action="dispatch_workflow",
+            repo=repo,
+        )
+        self._raise_for_status(resp)
+        run: dict[str, Any] = resp.json() if resp.content else {}
+        return {"id": run.get("workflow_run_id"), "html_url": run.get("html_url")}
+
+    def get_workflow_run(self, repo: str, run_id: str) -> dict[str, Any]:
+        repo = self.owner_repo(repo)
+        resp = self._request(
+            "GET",
+            f"/repos/{repo}/actions/runs/{int(run_id)}",
+            action="get_workflow_run",
+            repo=repo,
+        )
+        self._raise_for_status(resp)
+        data: dict[str, Any] = resp.json()
+        return data
+
     def close_pr(self, pr: PullRequest) -> PullRequest:
         """Close a PR (``PATCH .../pulls/{n}`` with ``state=closed``)."""
         r = self.owner_repo(pr.repo)

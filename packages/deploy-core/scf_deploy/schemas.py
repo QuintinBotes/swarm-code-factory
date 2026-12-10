@@ -9,7 +9,7 @@ import uuid
 from datetime import time
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from scf_deploy.states import (
     GateCheckName,
@@ -73,6 +73,13 @@ class DeployProviderConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     provider: str = "null"
+
+    @model_validator(mode="after")
+    def _no_secret(self) -> DeployProviderConfig:
+        # Every reader of the pipeline sees this config, so it names a secret only.
+        if "secret" in (self.model_extra or {}):
+            raise ValueError("store the secret in the workspace vault and give its 'secret_name'")
+        return self
 
 
 class HealthCheckSpec(BaseModel):
@@ -154,6 +161,8 @@ class DeployHandle(BaseModel):
     provider: str
     external_id: str
     url: str | None = None
+    #: The repository deployed, which a host's status endpoints are under.
+    repo_id: str = ""
 
 
 #: The lifecycle states a provider can report for a deployment.

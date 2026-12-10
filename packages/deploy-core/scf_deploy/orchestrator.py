@@ -15,9 +15,10 @@ for the canary's grace period and is a breach after it.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -25,6 +26,12 @@ from sqlalchemy.orm import Session
 from scf_contracts import RiskReader
 from scf_db.models.deployment import Deployment, Environment
 from scf_deploy.engine import DeploymentStateMachine
+from scf_deploy.errors import (
+    DeployError,
+    HealthCheckDeferredError,
+    HealthCheckNotConfiguredError,
+    ProviderNotConfiguredError,
+)
 from scf_deploy.freeze import Clock, SystemClock
 from scf_deploy.gate import (
     CIReader,
@@ -36,7 +43,14 @@ from scf_deploy.gate import (
 from scf_deploy.health import HealthChecker, NullHealthChecker
 from scf_deploy.providers import DeployProvider, NullDeployProvider
 from scf_deploy.repository import DeploymentRepository
-from scf_deploy.schemas import DeployRequest, GateConfig, HealthCheckResult, HealthCheckSpec
+from scf_deploy.schemas import (
+    DeployHandle,
+    DeployRequest,
+    DeployStatus,
+    GateConfig,
+    HealthCheckResult,
+    HealthCheckSpec,
+)
 from scf_deploy.states import (
     TERMINAL_STATES,
     DeploymentEvent,
@@ -46,6 +60,8 @@ from scf_deploy.states import (
     DeploymentTrigger,
     HealthStatus,
 )
+
+logger = logging.getLogger(__name__)
 
 ProviderResolver = Callable[[dict], DeployProvider]
 HealthResolver = Callable[[dict], HealthChecker]
@@ -118,17 +134,16 @@ class DeploymentOrchestrator:
                 self._trigger_deploy(dep)
             elif state == DeploymentState.DEPLOYING:
                 if not self._poll_deploy(dep):
-                    break  # provider pending; await callback/poll
+                    break  # provider pending; the worker's timer polls again
             elif state == DeploymentState.VERIFYING:
-                self._run_health(dep)
+                if not self._run_health(dep):
+                    break  # left to the worker
             elif state == DeploymentState.CANARY:
                 if not self._evaluate_canary(dep):
-                    # shortcut: nothing re-advances a waiting canary on a timer; the next
-                    # advance (the deployments task, a callback) resumes it. Add a
-                    # scheduled re-advance if canaries wait on health data in practice.
                     break  # waiting for health data within the grace period
             elif state == DeploymentState.ROLLING_BACK:
-                self._do_rollback(dep)
+                if not self._do_rollback(dep):
+                    break  # the rollback's own deployment is still going
             else:  # pragma: no cover - defensive
                 break
         return self.repo.get_or_404(deployment_id).state
@@ -136,9 +151,18 @@ class DeploymentOrchestrator:
     # ----------------------------------------------------------------- steps
     def _evaluate_gate(self, dep: Deployment) -> bool:
         ev = self.evaluator.evaluate(dep.id, persist=True)
+        env = self._env_for(dep)
+        for resolve, config in (
+            (self.provider_resolver, env.provider_config if env else {}),
+            (self.health_resolver, env.health_check if env else {}),
+        ):
+            try:
+                resolve(dict(config or {}))
+            except (ProviderNotConfiguredError, HealthCheckNotConfiguredError) as exc:
+                ev.can_proceed = False
+                ev.blocking_reasons.append(str(exc))
         if ev.rollout_strategy == "canary":
             dep.rollout = {"strategy": "canary", "evaluations": []}
-            env = self._env_for(dep)
             health = HealthCheckSpec.model_validate((env.health_check if env else {}) or {})
             if health.kind == "none":  # a canary nothing can judge is never started
                 ev.can_proceed = False
@@ -170,7 +194,6 @@ class DeploymentOrchestrator:
     def _trigger_deploy(self, dep: Deployment) -> None:
         env = self._env_for(dep)
         config = dict(env.provider_config or {}) if env else {}
-        provider = self.provider_resolver(config)
         req = DeployRequest(
             deployment_id=dep.id,
             repo_id=dep.repo_id,
@@ -179,47 +202,71 @@ class DeploymentOrchestrator:
             artifact_ref=dep.artifact_ref,
             config=config,
         )
-        handle = provider.trigger(req)
+        try:
+            handle = self.provider_resolver(config).trigger(req)
+        except DeployError as exc:
+            self.engine.transition(dep.id, DeploymentEvent(type=DeploymentEventType.DEPLOY_STARTED))
+            self._fail_deploy(dep, str(exc))
+            return
         dep.provider_name = handle.provider
         dep.provider_external_id = handle.external_id
         dep.provider_url = handle.url
         self.session.flush()
         self.engine.transition(dep.id, DeploymentEvent(type=DeploymentEventType.DEPLOY_STARTED))
+        # The provider is deploying: keep that whatever a later step does.
+        self.session.commit()
+
+    def _fail_deploy(self, dep: Deployment, reason: str) -> None:
+        dep.failure_reason = reason
+        self.engine.transition(
+            dep.id,
+            DeploymentEvent(type=DeploymentEventType.DEPLOY_FAILED, payload={"detail": reason}),
+        )
 
     def _poll_deploy(self, dep: Deployment) -> bool:
-        from scf_deploy.schemas import DeployHandle
-
         env = self._env_for(dep)
         config = dict(env.provider_config or {}) if env else {}
-        provider = self.provider_resolver(config)
         handle = DeployHandle(
-            provider=dep.provider_name or provider.name,
+            provider=dep.provider_name or "",
             external_id=dep.provider_external_id or "",
             url=dep.provider_url,
+            repo_id=dep.repo_id,
         )
-        status = provider.get_status(handle)
+        try:
+            status = self.provider_resolver(config).get_status(handle)
+        except Exception as exc:  # not an answer: ask again until the deploy times out
+            logger.warning("could not read the status of deployment %s", dep.id, exc_info=True)
+            status = DeployStatus(state="in_progress", detail=str(exc))
         if not status.finished:
-            return False
+            limit = GateConfig.model_validate((env.gate_config if env else {}) or {})
+            started = dep.started_at or self.clock.now()
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=UTC)
+            if (self.clock.now() - started).total_seconds() < limit.deploy_timeout_s:
+                return False
+            detail = f"no result within {limit.deploy_timeout_s}s"
+            if status.detail:
+                detail += f": {status.detail}"
+            status = DeployStatus(state="error", detail=detail, finished=True)
         if status.state == "success":
             self.engine.transition(
                 dep.id, DeploymentEvent(type=DeploymentEventType.DEPLOY_SUCCEEDED)
             )
         else:
-            dep.failure_reason = status.detail or f"deploy {status.state}"
-            self.engine.transition(
-                dep.id,
-                DeploymentEvent(
-                    type=DeploymentEventType.DEPLOY_FAILED,
-                    payload={"detail": status.detail},
-                ),
-            )
+            self._fail_deploy(dep, status.detail or f"deploy {status.state}")
         return True
 
-    def _run_health(self, dep: Deployment) -> None:
+    def _run_health(self, dep: Deployment) -> bool:
+        """Judge a deployment by its health check; ``False`` when this process may not."""
         env = self._env_for(dep)
         spec = HealthCheckSpec.model_validate((env.health_check if env else {}) or {})
-        checker = self.health_resolver(env.health_check if env else {})
-        result = checker.check(spec, deployment_id=dep.id)
+        try:
+            checker = self.health_resolver(env.health_check if env else {})
+            result = checker.check(spec, deployment_id=dep.id)
+        except HealthCheckDeferredError:
+            return False
+        except HealthCheckNotConfiguredError as exc:
+            result = HealthCheckResult(status=HealthStatus.UNKNOWN, attempts=0, detail=str(exc))
         dep.health_status = result.status
         self.session.flush()
         if result.status == HealthStatus.PASSING:
@@ -233,6 +280,7 @@ class DeploymentOrchestrator:
                     payload={"detail": result.detail},
                 ),
             )
+        return True
 
     def _evaluate_canary(self, dep: Deployment) -> bool:
         """One health evaluation of a canary; ``False`` while it waits for health data."""
@@ -242,10 +290,15 @@ class DeploymentOrchestrator:
         now = self.clock.now()
         rollout = dict(dep.rollout or {"strategy": "canary"})
         started = datetime.fromisoformat(rollout.setdefault("started_at", now.isoformat()))
+        if HealthCheckSpec.model_validate(health).kind == "none":  # removed since the gate
+            self._abort_canary(dep, "the environment no longer has a health check")
+            return True
         try:
             result = self.health_resolver(health).check(
                 HealthCheckSpec.model_validate(health), deployment_id=dep.id
             )
+        except HealthCheckDeferredError:
+            return False
         except Exception as exc:  # a checker that cannot answer gives no health data
             result = HealthCheckResult(
                 status=HealthStatus.UNKNOWN, attempts=0, detail=f"health check error: {exc}"
@@ -284,8 +337,11 @@ class DeploymentOrchestrator:
         """Abort a breached canary, whatever ``auto_rollback`` says, and restore the
         previous version when the provider can; otherwise fail it for a person."""
         env = self._env_for(dep)
-        provider = self.provider_resolver(dict(env.provider_config or {}) if env else {})
-        can_restore = provider.supports_native_rollback()
+        try:
+            provider = self.provider_resolver(dict(env.provider_config or {}) if env else {})
+            can_restore = provider.supports_native_rollback()
+        except ProviderNotConfiguredError:
+            can_restore = False
         dep.rollout = {**(dep.rollout or {}), "decision": "aborted", "breach": signal}
         dep.failure_reason = f"canary aborted: {signal}"
         if not can_restore:
@@ -312,14 +368,33 @@ class DeploymentOrchestrator:
                 },
             )
 
-    def _do_rollback(self, dep: Deployment) -> None:
-        target = self.repo.last_good(dep.environment_id, exclude_id=dep.id)
-        if target is None:
+    def _do_rollback(self, dep: Deployment) -> bool:
+        """Restore the last good version; ``False`` while its deployment is still going."""
+        rollback = self.repo.rollback_for(dep.id) or self._start_rollback(dep)
+        if rollback is None:
             dep.failure_reason = "no last-good artifact to roll back to"
             self.engine.transition(
                 dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_FAILED)
             )
-            return
+            return True
+        final = self.advance(rollback.id)
+        if final not in TERMINAL_STATES:
+            return False
+        if final == DeploymentState.SUCCEEDED:
+            self.engine.transition(
+                dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_SUCCEEDED)
+            )
+        else:
+            dep.failure_reason = "rollback deployment did not succeed"
+            self.engine.transition(
+                dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_FAILED)
+            )
+        return True
+
+    def _start_rollback(self, dep: Deployment) -> Deployment | None:
+        target = self.repo.last_good(dep.environment_id, exclude_id=dep.id)
+        if target is None:
+            return None
         rollback = self.repo.create_deployment(
             project_id=dep.project_id,
             pipeline_id=dep.pipeline_id,
@@ -344,16 +419,7 @@ class DeploymentOrchestrator:
             actor="system",
             effects=["trigger_deploy"],
         )
-        final = self.advance(rollback.id)
-        if final == DeploymentState.SUCCEEDED:
-            self.engine.transition(
-                dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_SUCCEEDED)
-            )
-        else:
-            dep.failure_reason = "rollback deployment did not succeed"
-            self.engine.transition(
-                dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_FAILED)
-            )
+        return rollback
 
 
 __all__ = ["AuditHook", "DeploymentOrchestrator", "HealthResolver", "ProviderResolver"]

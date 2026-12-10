@@ -57,6 +57,8 @@ STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 INTEGRATION_SWEEP_TASK = "forge.integration.sweep_queues"
 # #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
 SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
+# #612: poll every deployment that waits for its deploy, health or rollback (every 30s).
+DEPLOYMENT_RESUME_TASK = "scf.deployments.resume_waiting"
 
 
 def reap_interval_seconds() -> float:
@@ -226,6 +228,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": INTEGRATION_SWEEP_TASK,
             "schedule": 300.0,
         },
+        "deployments-resume-waiting": {
+            "task": DEPLOYMENT_RESUME_TASK,
+            "schedule": 30.0,
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
@@ -246,6 +252,7 @@ __all__ = [
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
     "BEAT_SCHEDULE",
+    "DEPLOYMENT_RESUME_TASK",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
     "MARKETPLACE_SYNC_TASK",
