@@ -655,6 +655,8 @@ export interface AcceptanceCriterion {
   text: string;
   req_refs?: string[];
   spec_ref?: string | null;
+  /** How it is proven; only a person can judge a `person` one (#615). */
+  kind?: "change" | "keep" | "check" | "person" | null;
 }
 
 export interface OpenQuestion {
@@ -2205,6 +2207,17 @@ export interface ProjectTeamAccessInput {
 export interface ProjectVisibilityInput {
   visibility: ProjectVisibility;
   owner_team_id?: string | null;
+}
+
+/** One project the caller can see (`GET /projects`). */
+export interface ProjectSummary {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  status: string;
+  visibility: ProjectVisibility;
+  owner_team_id: string | null;
 }
 
 /** The visibility + per-team access for one project (`GET /projects/{id}/access`). */

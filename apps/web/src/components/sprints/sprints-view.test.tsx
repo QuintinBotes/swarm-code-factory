@@ -29,9 +29,11 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
 
+const PROJECT_ID = "00000000-0000-4000-8000-0000000000a1";
+
 const ACTIVE: Sprint = {
   id: "s-active",
-  project_id: "default",
+  project_id: PROJECT_ID,
   workspace_id: "ws",
   name: "Sprint 7",
   goal: "Ship the factory",
@@ -71,7 +73,7 @@ const PLANNED: Sprint = {
 };
 
 const VELOCITY: VelocityDashboard = {
-  project_id: "default",
+  project_id: PROJECT_ID,
   sprints: [
     {
       sprint_id: "s-5",
@@ -161,7 +163,7 @@ const GOAL_ALIGNMENT: GoalAlignment = {
 };
 
 const CFD: CFDSeries = {
-  project_id: "default",
+  project_id: PROJECT_ID,
   start: "2026-06-01",
   end: "2026-06-03",
   points: [
@@ -172,7 +174,7 @@ const CFD: CFDSeries = {
 };
 
 const CYCLE_LEAD_TIME: CycleLeadTimeReport = {
-  project_id: "default",
+  project_id: PROJECT_ID,
   tasks: [],
   average_lead_time_days: 5.5,
   average_cycle_time_days: 2.5,
@@ -256,7 +258,7 @@ function renderView(client: ScfApiClient) {
       </QueryClientProvider>
     );
   }
-  return render(<SprintsView client={client} />, { wrapper: Wrapper });
+  return render(<SprintsView projectId={PROJECT_ID} client={client} />, { wrapper: Wrapper });
 }
 
 describe("SprintsView", () => {

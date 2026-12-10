@@ -359,10 +359,13 @@ git checkout as the files git lists under it, elsewhere as one entry.
 Before a file's text is chunked and stored, a sync masks credentials in it
 with `[redacted]`: private-key blocks, bearer tokens, JWTs, cloud and provider
 tokens, the values of secret-named assignments (`password: "..."`,
-`clientSecret = "..."`, `API_TOKEN=...`), `;`-separated connection-string
-fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL parameter, and the
-`user:password@` part of a URL. A key name stays, so code that names a secret
-is still found by search.
+`clientSecret = "..."`, `signingKey: "..."`, `API_TOKEN=...`), `;`-separated
+connection-string fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL
+parameter, the path of a chat webhook URL, and the `user:password@` part of a
+URL. The value of such a name is also masked as XML text or the `value` next to
+a `name` or `key`, on the line after it, as a `||` or `??` fallback, and after a
+command-line flag (`--password ...`). A key name stays, so code that names a
+secret is still found by search.
 
 Chunks already in the index keep the text they were stored with. After an
 upgrade that masks more shapes, run a full sync (`"mode": "full"`) of each

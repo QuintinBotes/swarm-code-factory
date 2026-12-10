@@ -1633,6 +1633,26 @@ def test_full_sync_masks_a_key_longer_than_one_chunk(
     assert (second.indexed, second.deleted, second.skipped) == (0, 0, first.indexed)
 
 
+@pytest.mark.parametrize("pad", range(0, 12))
+@pytest.mark.parametrize(
+    ("path", "shape"),
+    [
+        ("app.yaml", "signing_key: |\n  k1hunter2\n  k2hunter2\nport: 1\n"),
+        ("env.yaml", "- name: API_TOKEN\n  value: hunter2\n"),
+        ("app.config", '<add key="ApiKey"\n  value="hunter2"/>\n'),
+        ("App.cs", 'var key = config["ApiKey"]\n  ?? "hunter2";\n'),
+        ("app.py", 'password = """\n  hunter2\n"""\n'),
+    ],
+)
+def test_a_value_over_several_lines_is_masked_wherever_the_chunks_are_cut(
+    path: str, shape: str, pad: int
+) -> None:
+    text = "# a line of text\n" * pad + shape + "# a line of text\n" * 12
+    chunks = sync_module._chunk_files({path: text}, [path], 60)
+    assert len(chunks) > 2
+    assert not any("hunter2" in chunk.content for chunk in chunks)
+
+
 def _write_policy(root: Path, knowledge_rules: str) -> None:
     from scf_policy.loader import POLICY_RELATIVE_PATH
 
