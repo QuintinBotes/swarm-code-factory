@@ -5,7 +5,7 @@ depends on. Phase-2 Task 2.3 wires it to the **real** auth layer (Task 1.15): it
 verifies an API key (``Authorization: Bearer <key>`` or ``X-API-Key``) and
 returns the resolved :class:`Principal` (role + scopes from the key), raising 401
 when no valid credential is presented. A browser that signed in through OIDC or
-SAML presents the same kind of key in the ``forge_session`` cookie instead (a
+SAML presents the same kind of key in the ``scf_session`` cookie instead (a
 header always wins). There is no longer a hardcoded admin principal — the
 previous stub left every endpoint unauthenticated.
 """
@@ -13,10 +13,11 @@ previous stub left every endpoint unauthenticated.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import Cookie, Depends, Header, Request
+from fastapi import Depends, Header, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from starlette.requests import HTTPConnection
@@ -25,10 +26,29 @@ from starlette.types import Scope
 from scf_api.db import get_db
 from scf_api.settings import Settings, get_settings
 from scf_contracts import UserRole
+from scf_contracts.legacy_names import warn_once
 
 #: The HTTP-only cookie ``routers.saml.start_session`` sets to the session key (OIDC, SAML
 #: and the CLI sign-in link).
-SESSION_COOKIE = "forge_session"
+SESSION_COOKIE = "scf_session"
+#: The cookie's name before the rename. Still read until 0.2.0, so a browser that signed in
+#: before the upgrade stays signed in; sign-out clears both.
+LEGACY_SESSION_COOKIE = "forge_session"
+
+
+def session_cookie_of(cookies: Mapping[str, str]) -> str | None:
+    """The session key in ``cookies``: the ``scf_session`` cookie, else the old one."""
+    if value := cookies.get(SESSION_COOKIE):
+        return value
+    if value := cookies.get(LEGACY_SESSION_COOKIE):
+        warn_once(f"the {LEGACY_SESSION_COOKIE} cookie", SESSION_COOKIE)
+        return value
+    return None
+
+
+def request_session_cookie(connection: HTTPConnection) -> str | None:
+    """Dependency: the session cookie of the request, under either name."""
+    return session_cookie_of(connection.cookies)
 
 
 class Principal(BaseModel):
@@ -73,7 +93,7 @@ def scope_session_cookie(scope: Scope) -> str | None:
 
     For middleware that runs before authentication and must tell credentials apart.
     """
-    return HTTPConnection(scope).cookies.get(SESSION_COOKIE) or None
+    return session_cookie_of(HTTPConnection(scope).cookies)
 
 
 def request_method(request: Request) -> str:
@@ -84,7 +104,7 @@ def request_method(request: Request) -> str:
 def get_current_principal(
     authorization: Annotated[str | None, Header()] = None,
     x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
-    session_cookie: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
+    session_cookie: Annotated[str | None, Depends(request_session_cookie)] = None,
     origin: Annotated[str | None, Header()] = None,
     sec_fetch_site: Annotated[str | None, Header()] = None,
     method: Annotated[str | None, Depends(request_method)] = None,

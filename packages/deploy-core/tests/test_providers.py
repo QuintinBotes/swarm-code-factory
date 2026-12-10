@@ -103,6 +103,16 @@ def test_webhook_posts_with_secret_header() -> None:
         _req(config={"url": "https://hooks/deploy", "secret": "s3cr3t", "secret_header": "X-Sig"})
     )
     assert client.calls[0]["headers"]["X-Sig"] == "s3cr3t"
+    assert "X-Scf-Signature" not in client.calls[0]["headers"]
+
+
+def test_webhook_sends_the_secret_under_the_new_header_and_the_one_before_the_rename() -> None:
+    client = _FakeWebhook()
+    WebhookCommandProvider(client).trigger(
+        _req(config={"url": "https://hooks/deploy", "secret": "s3cr3t"})
+    )
+    headers = client.calls[0]["headers"]
+    assert headers["X-Scf-Signature"] == headers["X-Forge-Signature"] == "s3cr3t"
 
 
 def test_webhook_requires_url() -> None:

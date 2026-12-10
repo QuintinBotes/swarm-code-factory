@@ -76,7 +76,7 @@ async def test_api_key_create_and_list_roundtrip(
     assert create.status_code == 201
     created = create.json()
     minted = created["token"]
-    assert minted.startswith("forge_")
+    assert minted.startswith("scf_")
 
     # The minted token actually authenticates.
     me = await client.get("/auth/me", headers=_auth(minted))

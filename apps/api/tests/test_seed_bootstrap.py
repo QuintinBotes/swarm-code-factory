@@ -55,7 +55,7 @@ def durable_keys(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 def _token_from(capsys: pytest.CaptureFixture[str]) -> str | None:
     for word in capsys.readouterr().out.split():
-        if word.startswith("forge_"):
+        if word.startswith("scf_"):
             return word
     return None
 
@@ -180,7 +180,7 @@ def test_the_minted_key_is_printed_and_persisted(
     seed_module.seed()
 
     token = _token_from(capsys)
-    assert token is not None and token.startswith("forge_")
+    assert token is not None and token.startswith("scf_")
 
     with factory() as session:
         rows = session.scalars(select(PlatformAPIKey)).all()

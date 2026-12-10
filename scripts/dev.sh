@@ -43,7 +43,7 @@ compose() {
 # `[a-z_]+_[A-Za-z0-9_-]{20,}` as too complex (#651).
 seed_api_key() {
   compose logs --no-log-prefix seed 2>/dev/null \
-    | grep -oE 'forge_[a-z]+_[A-Za-z0-9_-]+' \
+    | grep -oE '(scf|forge)_[a-z]+_[A-Za-z0-9_-]+' \
     | tail -n 1
 }
 

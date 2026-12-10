@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from scf_contracts.env import lookup
+from scf_contracts.legacy_names import warn_once
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from scf_api.settings import Settings
@@ -104,7 +105,8 @@ class VaultSecretProvider:
     ``hvac`` is imported lazily inside ``__init__`` so importing this module stays
     dependency-free; an injectable ``client`` keeps the provider unit-testable
     without a live Vault. Reads ``mount``/``path`` once and serves keys from the
-    cached KV-v2 ``data`` map.
+    cached KV-v2 ``data`` map. With ``legacy_path``, a ``path`` that cannot be read
+    falls back to it: the default path before the rename (``forge``), until 0.2.0.
     """
 
     name = "vault"
@@ -116,6 +118,7 @@ class VaultSecretProvider:
         token: str,
         mount: str,
         path: str,
+        legacy_path: str | None = None,
         client: object | None = None,
     ) -> None:
         if client is None:  # pragma: no cover - requires hvac + a live Vault
@@ -125,14 +128,25 @@ class VaultSecretProvider:
         self._client: Any = client
         self._mount = mount
         self._path = path
+        self._legacy_path = legacy_path
         self._cache: dict[str, str] | None = None
+
+    def _read(self, path: str) -> dict[str, str]:
+        read = self._client.secrets.kv.v2.read_secret_version(path=path, mount_point=self._mount)
+        return dict(read["data"]["data"])
 
     def _data(self) -> dict[str, str]:
         if self._cache is None:
-            read = self._client.secrets.kv.v2.read_secret_version(
-                path=self._path, mount_point=self._mount
-            )
-            self._cache = dict(read["data"]["data"])
+            try:
+                self._cache = self._read(self._path)
+            except Exception as exc:
+                if self._legacy_path is None:
+                    raise
+                try:
+                    self._cache = self._read(self._legacy_path)
+                except Exception:
+                    raise exc from None
+                warn_once(f"the Vault path {self._legacy_path!r}", repr(self._path))
         return self._cache
 
     def get(self, key: str) -> str | None:
@@ -189,7 +203,8 @@ def build_provider(settings: Settings) -> SecretProvider:
                     addr=settings.vault_addr,
                     token=settings.vault_token,
                     mount=settings.vault_mount,
-                    path=settings.vault_path,
+                    path=settings.vault_path or "scf",
+                    legacy_path=None if settings.vault_path else "forge",
                 ),
             ]
         )

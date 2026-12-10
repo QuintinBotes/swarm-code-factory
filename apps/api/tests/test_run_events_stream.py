@@ -220,7 +220,7 @@ def test_the_session_cookie_alone_opens_the_stream_of_its_own_workspace(
         _, token = auth.bootstrap_key(
             workspace_id=workspace_id, name="sso-session-t", role=UserRole.VIEWER, surface="web"
         )
-        return {"cookie": f"forge_session={token}"}
+        return {"cookie": f"scf_session={token}"}
 
     with client.stream("GET", f"/agent/runs/{run_id}/events", headers=cookie(WS)) as resp:
         assert resp.status_code == 200

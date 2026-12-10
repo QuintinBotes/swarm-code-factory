@@ -29,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import Cookie, Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy.orm import Session
 
 from scf_api.auth.apikeys import (
@@ -49,7 +49,7 @@ from scf_api.auth.rbac import Permission, PermissionDeniedError, can, ensure
 from scf_api.auth.run_token import RUN_TOKEN_PREFIX
 from scf_api.auth.vault import SecretStore, SecretVault
 from scf_api.db import get_db
-from scf_api.deps import SESSION_COOKIE, Principal, request_method
+from scf_api.deps import Principal, request_method, request_session_cookie
 from scf_api.observability.redaction import redact_text
 from scf_api.services.approval_service import owner_role
 from scf_api.services.auth_audit import AuthAuditEmitter
@@ -592,7 +592,7 @@ def get_authenticated_principal(
     service: AuthServiceDep,
     authorization: Annotated[str | None, Header()] = None,
     x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
-    session_cookie: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
+    session_cookie: Annotated[str | None, Depends(request_session_cookie)] = None,
     origin: Annotated[str | None, Header()] = None,
     sec_fetch_site: Annotated[str | None, Header()] = None,
     method: Annotated[str | None, Depends(request_method)] = None,

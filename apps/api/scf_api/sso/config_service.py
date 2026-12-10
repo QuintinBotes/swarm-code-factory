@@ -598,7 +598,8 @@ class SsoConfigService:
         ).scalar_one_or_none()
         if clash is not None:
             raise SsoConfigError(f"a SCIM token named {name!r} already exists")
-        raw = f"forge_scim_{secrets.token_urlsafe(token_bytes)}"
+        # Looked up by raw[:8], so tokens issued as forge_scim_ before the rename still match.
+        raw = f"scf_scim_{secrets.token_urlsafe(token_bytes)}"
         row = ScimToken(
             workspace_id=workspace_id,
             name=name,

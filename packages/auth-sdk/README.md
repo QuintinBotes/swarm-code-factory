@@ -8,8 +8,8 @@ No FastAPI / SQLAlchemy imports — mirrors the `policy-sdk` / `authz-sdk` disci
   and an HKDF-derived per-workspace data key (DEK); the workspace id is bound
   into the GCM AAD so a ciphertext is useless outside its workspace. Supports
   KEK rotation.
-- `keys` — platform API-key generate / hash / verify / parse (`forge_pat_…` /
-  `forge_svc_…` / `forge_agt_…` tokens with an embedded public `key_id`;
+- `keys` — platform API-key generate / hash / verify / parse (`scf_pat_…` /
+  `scf_svc_…` / `scf_agt_…` tokens with an embedded public `key_id`;
   one-way peppered HMAC-SHA256 hashing, constant-time verify).
 - `tokens` — HS256 session JWT encode/decode (`SessionClaims`) + the internal
   service token.

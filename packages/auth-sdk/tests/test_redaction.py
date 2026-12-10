@@ -40,8 +40,9 @@ def test_bearer_and_jwt(redactor: SecretRedactor) -> None:
     assert "eyJ" not in out
 
 
-def test_scf_platform_token(redactor: SecretRedactor) -> None:
-    out = redactor.redact("token forge_svc_a1b2c3d4_wUdOaBk3xLmQ9RtY7ZpF leaked")
+@pytest.mark.parametrize("prefix", ["scf_svc", "forge_svc", "scf_scim", "scf_system"])
+def test_scf_platform_token(redactor: SecretRedactor, prefix: str) -> None:
+    out = redactor.redact(f"token {prefix}_a1b2c3d4_wUdOaBk3xLmQ9RtY7ZpF leaked")
     assert "wUdOaBk3xLmQ9RtY7ZpF" not in out
 
 
