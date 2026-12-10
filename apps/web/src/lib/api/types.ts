@@ -2170,6 +2170,17 @@ export interface ProjectVisibilityInput {
   owner_team_id?: string | null;
 }
 
+/** One project the caller can see (`GET /projects`). */
+export interface ProjectSummary {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  status: string;
+  visibility: ProjectVisibility;
+  owner_team_id: string | null;
+}
+
 /** The visibility + per-team access for one project (`GET /projects/{id}/access`). */
 export interface ProjectAccess {
   project_id: string;

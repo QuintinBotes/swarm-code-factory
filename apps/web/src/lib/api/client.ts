@@ -91,6 +91,7 @@ import type {
   PortfolioVelocity,
   Principal,
   ProjectAccess,
+  ProjectSummary,
   ProjectTeamAccess,
   ProjectTeamAccessInput,
   ProjectVisibilityInput,
@@ -1557,6 +1558,11 @@ export class ScfApiClient {
       `/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
       { method: "DELETE" },
     );
+  }
+
+  /** The projects the caller can see, oldest first. */
+  listProjects(): Promise<ProjectSummary[]> {
+    return this.request<ProjectSummary[]>("/projects");
   }
 
   /** A project's visibility + per-team access (404 when invisible/foreign). */
