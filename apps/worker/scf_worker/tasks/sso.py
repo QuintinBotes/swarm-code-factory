@@ -1,4 +1,4 @@
-"""F33 SSO worker tasks (queue ``auth``): metadata refresh, replay cleanup,
+"""F33 SSO worker tasks: metadata refresh, replay cleanup,
 deprovision fan-out.
 
 Deterministic cores (no Celery, injectable session factory + httpx transport)
@@ -121,22 +121,22 @@ def propagate_deprovision_core(
     return {"status": "propagated", "revoked": revoked}
 
 
-@celery_app.task(name="sso.refresh_saml_metadata", queue="auth")
+@celery_app.task(name="sso.refresh_saml_metadata")
 def refresh_saml_metadata(sso_configuration_id: str) -> dict:
     return refresh_saml_metadata_core(get_session_factory(), uuid.UUID(sso_configuration_id))
 
 
-@celery_app.task(name="sso.refresh_all_saml_metadata", queue="auth")
+@celery_app.task(name="sso.refresh_all_saml_metadata")
 def refresh_all_saml_metadata() -> int:
     return refresh_all_saml_metadata_core(get_session_factory())
 
 
-@celery_app.task(name="sso.cleanup_saml_replay", queue="auth")
+@celery_app.task(name="sso.cleanup_saml_replay")
 def cleanup_saml_replay() -> int:
     return cleanup_saml_replay_core(get_session_factory())
 
 
-@celery_app.task(name="sso.propagate_deprovision", queue="auth")
+@celery_app.task(name="sso.propagate_deprovision")
 def propagate_deprovision(user_id: str, workspace_id: str) -> dict:
     return propagate_deprovision_core(
         get_session_factory(), uuid.UUID(workspace_id), uuid.UUID(user_id)

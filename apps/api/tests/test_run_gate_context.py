@@ -490,3 +490,27 @@ def test_a_gate_shows_nothing_of_another_workspaces_spec(gates: Gates) -> None:
     context = gates.context(_pending(gates, run_id))
 
     assert "rival" not in str(context)
+
+
+def test_the_spec_and_plan_gates_say_when_no_agent_could_run(gates: Gates) -> None:
+    """#793: before the first approval, not after the second."""
+
+    def hold(run_id: uuid.UUID, **recorded: Any) -> None:
+        with gates.factory() as s:
+            run = s.get(WorkflowRun, run_id)
+            assert run is not None
+            run.context = {**run.context, **recorded}
+            s.commit()
+
+    run_id = gates.start(gates.task(**ASKED), *TO_SPEC)
+    spec_gate = _pending(gates, run_id)
+    assert gates.context(spec_gate)["run_held"] is None
+
+    hold(run_id, policy_not_loaded="no_checks_declared", preconditions_unmet=["policy_loaded"])
+    held = gates.context(spec_gate)["run_held"]
+    assert "declares no checks" in held and "policy.yaml" in held
+    assert held.endswith("The run then continues by itself.")
+
+    run_id, plan_gate = _to_plan_gate(gates, gates.task(**ASKED))
+    hold(run_id, policy_not_loaded=None, preconditions_unmet=["skill_profile_set"])
+    assert "skill profiles" in gates.context(plan_gate)["run_held"]

@@ -1,7 +1,6 @@
 """Deployment worker tasks (F31).
 
-Drives the deployment FSM off the Celery ``deployments`` queue so long deploy/
-health work cannot starve indexing/verification workers. The deterministic core
+Drives the deployment FSM on the Celery worker. The deterministic core
 helpers (``request_deployment_sync`` / ``advance_deployment_sync``) are testable
 without Celery; the ``@celery_app.task`` wrappers are thin prod seams.
 
@@ -311,7 +310,7 @@ def _session_factory() -> sessionmaker[Session]:  # pragma: no cover - prod seam
     return create_session_factory(create_db_engine(get_database_url()))
 
 
-@celery_app.task(name="scf.deployments.advance", queue="deployments")
+@celery_app.task(name="scf.deployments.advance")
 def advance_deployment(
     deployment_id: str, workspace_id: str
 ) -> str:  # pragma: no cover - prod seam
@@ -323,13 +322,12 @@ def advance_deployment(
     return state.value
 
 
-# On the default queue: the shipped stacks run no worker for ``deployments``.
 @celery_app.task(name=RESUME_TASK)
 def resume_waiting() -> int:  # pragma: no cover - prod seam
     return resume_waiting_sync(_session_factory())
 
 
-@celery_app.task(name="scf.deployments.request", queue="deployments")
+@celery_app.task(name="scf.deployments.request")
 def request_deployment_task(
     workspace_id: str,
     project_id: str,

@@ -1,4 +1,4 @@
-"""Marketplace catalog-sync + update-flag worker tasks (F32 §3.3), queue ``marketplace``.
+"""Marketplace catalog-sync + update-flag worker tasks (F32 §3.3).
 
 Thin Celery seams over the :class:`~scf_api.services.marketplace_service.MarketplaceService`
 so the heavy logic (fetch/validate/upsert/prune, semver update flags) is unit-tested
@@ -63,22 +63,22 @@ def refresh_update_flags_core(service: MarketplaceService) -> int:
     return flagged
 
 
-@celery_app.task(name="marketplace.sync_registry", queue="marketplace")
+@celery_app.task(name="marketplace.sync_registry")
 def sync_registry(registry_id: str) -> dict:
     return sync_registry_core(build_service(), uuid.UUID(registry_id))
 
 
-@celery_app.task(name="marketplace.sync_all_registries", queue="marketplace")
+@celery_app.task(name="marketplace.sync_all_registries")
 def sync_all_registries() -> int:
     return sync_all_core(build_service())
 
 
-@celery_app.task(name="marketplace.refresh_update_flags", queue="marketplace")
+@celery_app.task(name="marketplace.refresh_update_flags")
 def refresh_update_flags() -> int:
     return refresh_update_flags_core(build_service())
 
 
-@celery_app.task(name="marketplace.backfill_official_registries", queue="marketplace")
+@celery_app.task(name="marketplace.backfill_official_registries")
 def backfill_official() -> int:
     """Seed the per-workspace official registry for existing workspaces (AC2)."""
     url = os.environ.get("MARKETPLACE_OFFICIAL_REGISTRY_URL")

@@ -28,8 +28,10 @@ class FakeCelery:
         self.answer: Any = [GAP]
         self.sent: list[tuple[str, list[Any]]] = []
         self.forgotten = 0
+        self.options: dict[str, Any] = {}
 
-    def send_task(self, name: str, *, args: list[Any], **_: Any) -> FakeCelery:
+    def send_task(self, name: str, *, args: list[Any], **options: Any) -> FakeCelery:
+        self.options = options
         self.sent.append((name, args))
         return self
 
@@ -85,6 +87,7 @@ def test_a_reader_sees_the_gaps_of_the_default_branch(
     assert celery.sent == [
         (module.READINESS_TASK, [str(TEST_WORKSPACE_ID), "acme/widgets-609", "develop"])
     ]
+    assert "queue" not in celery.options  # so it goes to the default queue, which workers read
     assert celery.forgotten == 1
 
 

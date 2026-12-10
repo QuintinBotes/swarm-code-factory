@@ -336,6 +336,8 @@ export interface ApprovalContext {
   gate_payload?: Record<string, unknown>;
   /** Why the gate's details are not here, when they are not (#723). */
   details_missing?: string | null;
+  /** Why no agent could run even once this is approved, and what changes that (#793). */
+  run_held?: string | null;
   /** A held action's earlier decisions of the same type, newest first (#191). */
   precedents?: ApprovalPrecedent[] | null;
 }
@@ -1110,6 +1112,14 @@ export interface AgentRunSummary {
   tracker_ref?: string | null;
   created_at: string;
   finished_at?: string | null;
+}
+
+/** `GET /agent/runs/{id}`: `pending`, with why, for a run whose agent has not started (#793). */
+export interface AgentRunResult {
+  status: RunStatus;
+  summary?: string | null;
+  /** Whether a person has to act before the run goes on. */
+  needs_human: boolean;
 }
 
 /** `POST /agent/runs` answer: the agent run, and the workflow run it runs in. */

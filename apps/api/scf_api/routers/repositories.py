@@ -48,7 +48,6 @@ def check_readiness(workspace_id: uuid.UUID, repo: str, base: str) -> list[dict[
     pending = celery_app().send_task(
         READINESS_TASK,
         args=[str(workspace_id), repo, base],
-        queue="forge",
         expires=READINESS_TIMEOUT_S,  # a request no one waits for any more is not run
     )
     try:
