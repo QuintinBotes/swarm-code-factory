@@ -55,6 +55,7 @@ from pydantic import (
 )
 
 from scf_contracts.audit import canonical_json
+from scf_contracts.autonomy import PolicyDecider
 from scf_contracts.sandbox import SandboxKind
 
 __all__ = [
@@ -353,6 +354,8 @@ class ChangesetProvenance(_Model):
       exported/published outside the trust boundary the raw step log lives in.
     - ``human_approver`` — the approving user id when a human approved the
       change (``None`` when auto-approved or not yet approved).
+    - ``policy_approver`` — ``policy:<id>@sha256:<digest>`` when policy approved the
+      change instead (ADR-0021). Absent on attestations made before #608.
     - ``workflow_run_id``/``agent_run_id`` — the run this changeset came from.
     - ``pr_numbers`` — :attr:`TraceabilityCriterionLink.pr_numbers` (empty
       until a PR exists).
@@ -377,6 +380,7 @@ class ChangesetProvenance(_Model):
     policy_version_hash: str
     tool_calls: list[str] = Field(default_factory=list)
     human_approver: UUID | None = None
+    policy_approver: PolicyDecider | None = None
     workflow_run_id: UUID
     agent_run_id: UUID
     pr_numbers: list[int] = Field(default_factory=list)

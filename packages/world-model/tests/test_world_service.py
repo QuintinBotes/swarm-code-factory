@@ -1,4 +1,4 @@
-"""Repository + service tests on SQLite (spec §8 unit lane, §9 criteria)."""
+"""Repository + service tests on both databases (spec §8 unit lane, §9 criteria)."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def _based(subject: str, value: str, *, valid_from: str | None = None) -> Statem
     )
 
 
-# --- dedup and basic writes (criterion 1, SQLite side) ---------------------- #
+# --- dedup and basic writes (criterion 1) ---------------------- #
 
 
 @pytest.mark.usefixtures("based_in")
@@ -456,7 +456,7 @@ def test_system_relation_key_cannot_be_redeclared(service: WorldModelService) ->
 
 def test_class_listing_itself_as_parent_message(service: WorldModelService) -> None:
     with pytest.raises(WorldValidationError, match="lists itself as parent"):
-        service.create_class(WS, key="org", label="Org", parent_key="org")
+        service.create_class(WS, key="org", label="Org", parent_keys=["org"])
 
 
 def test_entity_type_keys_are_validated(service: WorldModelService, session: Session) -> None:
