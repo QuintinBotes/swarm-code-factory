@@ -25,11 +25,12 @@ from scf_api.schemas.mcp import McpIndexStatus
 from scf_contracts.enums import MCPIndexStrategy
 from scf_db.models import KnowledgeSource, RetrievalChunk
 from scf_db.models.enums import KnowledgeSourceKind, SyncMode
-from scf_knowledge import index_status_counts, latest_run, purge_index
+from scf_knowledge import PgVectorStore, index_status_counts, latest_run, purge_index
 from scf_knowledge.sync import (
     DEFAULT_MCP_FRESHNESS_SLA_MINUTES,
     freshness_sla_minutes,
     is_stale,
+    refresh_counts,
 )
 
 SessionFactory = Callable[[], Session] | sessionmaker[Session]
@@ -124,6 +125,7 @@ def teardown_indexed_source(
             )
             session.commit()
         purge_index(factory, source_id)
+        refresh_counts(PgVectorStore(factory, None), str(source_id))
     with factory() as session:
         live = session.get(KnowledgeSource, source_id)
         if live is not None:

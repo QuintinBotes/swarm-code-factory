@@ -59,15 +59,15 @@ def _targets() -> list[RepoTarget]:
 def test_create_all_distinct_worktrees_same_branch(two_repos: dict[str, str]) -> None:
     ws = MultiRepoWorkspace(two_repos, agent_run_id=uuid.uuid4())
     try:
-        handles = ws.create_all(_targets(), branch_name="forge/TASK-401")
+        handles = ws.create_all(_targets(), branch_name="scf/TASK-401")
         assert set(handles) == {"github.com/org/api", "github.com/org/web"}
         api_path = handles["github.com/org/api"].worktree_path
         web_path = handles["github.com/org/web"].worktree_path
         assert api_path.exists() and web_path.exists()
         assert api_path != web_path
         # same branch across repos
-        assert handles["github.com/org/api"].branch_name == "forge/TASK-401"
-        assert handles["github.com/org/web"].branch_name == "forge/TASK-401"
+        assert handles["github.com/org/api"].branch_name == "scf/TASK-401"
+        assert handles["github.com/org/web"].branch_name == "scf/TASK-401"
         # base sha recorded
         assert len(handles["github.com/org/api"].base_commit_sha) >= 7
         assert handles["github.com/org/api"].role == "primary"
@@ -78,7 +78,7 @@ def test_create_all_distinct_worktrees_same_branch(two_repos: dict[str, str]) ->
 def test_missing_mirror_fails_fast_named(two_repos: dict[str, str]) -> None:
     ws = MultiRepoWorkspace({"github.com/org/api": two_repos["github.com/org/api"]})
     with pytest.raises(KeyError, match=r"github\.com/org/web"):
-        ws.create_all(_targets(), branch_name="forge/x")
+        ws.create_all(_targets(), branch_name="scf/x")
     ws.cleanup_all()
 
 
@@ -86,7 +86,7 @@ def test_change_sets_has_changes_flag(two_repos: dict[str, str]) -> None:
     """AC 8: repo with edits => has_changes True; untouched => False."""
     ws = MultiRepoWorkspace(two_repos)
     try:
-        handles = ws.create_all(_targets(), branch_name="forge/TASK-401")
+        handles = ws.create_all(_targets(), branch_name="scf/TASK-401")
         # Edit api only.
         (handles["github.com/org/api"].worktree_path / "app" / "main.py").write_text(
             "print('changed')\n"
@@ -103,7 +103,7 @@ def test_change_sets_has_changes_flag(two_repos: dict[str, str]) -> None:
 
 def test_cleanup_all_is_idempotent(two_repos: dict[str, str]) -> None:
     ws = MultiRepoWorkspace(two_repos)
-    handles = ws.create_all(_targets(), branch_name="forge/x")
+    handles = ws.create_all(_targets(), branch_name="scf/x")
     paths = [h.worktree_path for h in handles.values()]
     ws.cleanup_all()
     ws.cleanup_all()  # no raise

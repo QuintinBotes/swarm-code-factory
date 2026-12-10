@@ -1,4 +1,4 @@
-"""F40-POL-GOVERNANCE — ``PolicyProfile -> .forge/policy.yaml`` bootstrap."""
+"""F40-POL-GOVERNANCE — ``PolicyProfile -> .scf/policy.yaml`` bootstrap."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from scf_policy import (
 
 def test_bootstrap_writes_loadable_policy(tmp_path: Path) -> None:
     written = bootstrap_policy_file(tmp_path, profile="default", repo_id="demo/repo")
-    assert written == tmp_path / ".forge" / "policy.yaml"
+    assert written == tmp_path / ".scf" / "policy.yaml"
     assert written.is_file()
     # Round-trips: the written file re-loads into an equal policy.
     reloaded = load_policy(tmp_path)
@@ -51,3 +51,11 @@ def test_every_profile_builds_and_serializes(tmp_path: Path) -> None:
         target = tmp_path / name
         bootstrap_policy_file(target, profile=name, repo_id=f"repo-{name}")
         assert load_policy(target).repo_id == f"repo-{name}"
+
+
+def test_bootstrap_refuses_a_repo_with_a_policy_under_the_old_directory(tmp_path: Path) -> None:
+    (tmp_path / ".forge").mkdir()
+    (tmp_path / ".forge" / "policy.yaml").write_text("repo_id: x\n", encoding="utf-8")
+
+    with pytest.raises(PolicyBootstrapError):
+        bootstrap_policy_file(tmp_path)

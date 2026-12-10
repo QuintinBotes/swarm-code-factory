@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import scf_api.db
 import scf_worker.agent_runner as agent_runner_module
+import scf_worker.readiness as readiness_module
 import scf_worker.temporal_main as tm
 import scf_worker.temporal_services as temporal_services_module
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
@@ -166,8 +167,8 @@ def remotes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(POLICY)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(POLICY)
     (work / "README.md").write_text("app\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
@@ -264,6 +265,9 @@ def independent_reviewer(monkeypatch: pytest.MonkeyPatch) -> None:
     """The builder runs on Anthropic's model; the reviewer, of OpenAI's family, approves,
     and the adversary, of OpenAI's family too, attacks with a test that passes (#283)."""
     monkeypatch.setattr(temporal_services_module, "configured_model", lambda: "claude-opus-5-5")
+    # Admission (#609) reads the same two models; their clients are the scripted ones below.
+    monkeypatch.setattr(readiness_module, "configured_model", lambda: "claude-opus-5-5")
+    monkeypatch.setattr(readiness_module, "reviewer_client", lambda _model: None)
 
     def reviewer(_model: str) -> ScriptedModelClient:
         return ScriptedModelClient(
@@ -791,7 +795,7 @@ ISSUE = ExternalTask(
     description_md="Serve a health check.\n\n## Acceptance criteria\n- health() returns ok\n",
     status_name="open",
     status_category=StatusCategory.unstarted,
-    labels=["forge:run"],
+    labels=["scf:run"],
     external_updated_at=datetime(2026, 11, 17, 9, 0, tzinfo=UTC),
 )
 
@@ -857,7 +861,7 @@ def tracker(
 
 
 def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
-    """A connected tracker whose ``forge:run`` label dispatches to ``REPO``, and one
+    """A connected tracker whose ``scf:run`` label dispatches to ``REPO``, and one
     verified ``issues.labeled`` delivery for issue 42. No board task exists yet."""
     with factory() as s:
         project = _seed_workspace(s)
@@ -871,7 +875,7 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
             config={
                 "dispatch": {
                     "enabled": True,
-                    "label": "forge:run",
+                    "label": "scf:run",
                     "allowed_senders": ["octocat"],
                     "status_on_pr_opened": "started",
                 }
@@ -914,7 +918,7 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
 LABELED = {
     "event": "issues",
     "action": "labeled",
-    "label": "forge:run",
+    "label": "scf:run",
     "sender_login": "octocat",
     "repository_full_name": REPO,
     "is_pull_request": False,

@@ -202,7 +202,7 @@ swarm-code-factory/
 │   ├── integrations/             # GitHub App setup, MCP connectors, Jira, Linear
 │   └── contributing/
 ├── examples/
-│   ├── policies/                 # .forge/policy.yaml for common repo types
+│   ├── policies/                 # .scf/policy.yaml for common repo types
 │   ├── skills/                   # Skill profile examples
 │   ├── workflows/                # Workflow DSL examples
 │   ├── mcp-connectors/           # MCP connection configs with security notes
@@ -370,7 +370,7 @@ skill_profile: backend-tdd
 ## Repo Policy System
 
 Every repo should include:
-- `.forge/policy.yaml` — machine-readable policy
+- `.scf/policy.yaml` — machine-readable policy
 - `AGENTS.md` — narrative instructions loaded into agent context at run time
 
 ### policy.yaml Schema
@@ -702,7 +702,7 @@ execution_mode: single_agent
 repo_targets:
   - repo: github.com/org/api
     branch_strategy: task_branch
-    branch_prefix: forge/TASK-123
+    branch_prefix: scf/TASK-123
     base_branch: main
     worktree: true
 
@@ -989,7 +989,7 @@ Cost: token cost per task, per workflow phase, per model provider.
 
 ### Community Artifacts (ship at launch)
 
-- Example .forge/policy.yaml for 5 common repo types (Python API, TypeScript frontend, Go service, infrastructure, docs)
+- Example .scf/policy.yaml for 5 common repo types (Python API, TypeScript frontend, Go service, infrastructure, docs)
 - Example skill profiles for common engineering disciplines
 - Example MCP connector templates with security notes
 - Example workflow DSL configs (feature, bugfix, incident, chore)
@@ -1014,7 +1014,7 @@ Cost: token cost per task, per workflow phase, per model provider.
 - [ ] Native project board (epics, tasks, views, roadmap, command palette)
 - [ ] Spec engine (constitution, specify, clarify, plan, tasks, validate)
 - [ ] GitHub App integration (repo sync, PRs, reviews, CI webhooks)
-- [ ] Repo policy system (.forge/policy.yaml + AGENTS.md loading)
+- [ ] Repo policy system (.scf/policy.yaml + AGENTS.md loading)
 - [ ] Knowledge sync: repos -> hybrid pgvector + BM25 + Jina Reranker v2
 - [ ] Single execution agent with LangGraph routing
 - [ ] Default feature workflow state machine (Postgres-backed)

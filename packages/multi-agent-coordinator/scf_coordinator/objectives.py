@@ -16,6 +16,7 @@ from scf_contracts import (
     SubAgentAssignment,
     SubAgentPolicy,
 )
+from scf_contracts.legacy_names import BRANCH_PREFIX
 
 __all__ = ["build_subagent_objective"]
 
@@ -57,7 +58,7 @@ def build_subagent_objective(
             RepoTarget(
                 repo=repo,
                 base_branch=integration_branch or "main",
-                branch_prefix=f"forge/{assignment.id}",
+                branch_prefix=f"{BRANCH_PREFIX}/{assignment.id}",
                 worktree=False,  # the coordinator manages the worktree
             )
         ]

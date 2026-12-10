@@ -98,8 +98,8 @@ def _mirror(mirrors: Path, tmp_path: Path, policy: str | None) -> Path:
     work.mkdir()
     (work / "README.md").write_text("app\n")
     if policy is not None:
-        (work / ".forge").mkdir()
-        (work / ".forge" / "policy.yaml").write_text(policy)
+        (work / ".scf").mkdir()
+        (work / ".scf" / "policy.yaml").write_text(policy)
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", "init")
@@ -350,6 +350,8 @@ async def test_a_run_with_no_check_command_declared_waits_at_the_guard_and_runs_
     agent_calls: list[Any] = []
 
     def load(req: GuardInputsRequest) -> GuardInputs:
+        if req.phase == "admission":  # the check was still declared when the run began (#609)
+            return GuardInputs()
         # The engine's run lives in its own store; the guard reads the seeded run.
         inputs = guard(dataclasses.replace(req, workflow_run_id=run_id))
         if req.phase == "execute":

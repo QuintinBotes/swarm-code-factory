@@ -111,7 +111,7 @@ def _seed(session: Session, *, with_traceability: bool = True) -> _Seed:
     session.flush()
     approver = User(
         workspace_id=ws.id,
-        email=f"approver-{uuid.uuid4().hex[:8]}@forge.local",
+        email=f"approver-{uuid.uuid4().hex[:8]}@scf.local",
         role="admin",
     )
     session.add(approver)

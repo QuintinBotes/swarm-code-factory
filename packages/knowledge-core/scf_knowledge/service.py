@@ -32,7 +32,7 @@ reported as :attr:`rerank_status` ``"off"`` (weighted-RRF order).
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 
 from scf_contracts.dtos import Chunk, IndexResult, KnowledgeScope, Ranked, RetrievedChunk
 from scf_contracts.protocols import EmbeddingClient, RerankerClient
@@ -209,6 +209,10 @@ class KnowledgeService:
         """Embed rows indexed before an embedder was configured (see the store)."""
         return self._require_store().embed_missing(source_id)
 
+    def refresh_counts(self, source_id: str) -> None:
+        """Store ``source_id``'s chunk and file counts on its row (see the store)."""
+        self._require_store().refresh_counts(source_id)
+
     # -- sync surface (Task 1.4): makes the service a ``sync.SyncStore``) ---- #
 
     def source_paths(self, source_id: str) -> set[str]:
@@ -222,6 +226,12 @@ class KnowledgeService:
     def delete_stale(self, source_id: str, current: Mapping[str, Collection[str]]) -> int:
         """Delete chunks at ``current``'s paths whose hash is no longer listed there."""
         return self._require_store().delete_stale(source_id, current)
+
+    def delete_source(
+        self, source_id: str, *, progress: Callable[[int], None] | None = None
+    ) -> int:
+        """Delete ``source_id``, its chunks and its sync history (see the store)."""
+        return self._require_store().delete_source(source_id, progress=progress)
 
     @property
     def session_factory(self) -> SessionFactory:

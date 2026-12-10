@@ -83,7 +83,7 @@ async def test_the_sandbox_user_can_write_home(real_docker, run_volume) -> None:
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created += [f"scf-sbx-{spec.agent_run_id}", f"forge-sbx-{spec.agent_run_id}"]
     out = await session.run(
         'touch "$HOME/.probe" && mkdir -p "$HOME/.cache/x" && id -u',
         cwd="/workspace",
@@ -101,7 +101,7 @@ async def test_the_python_image_answers_to_python(real_docker, run_volume) -> No
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created += [f"scf-sbx-{spec.agent_run_id}", f"forge-sbx-{spec.agent_run_id}"]
     out = await session.run("id -u && python --version", cwd="/workspace", timeout_s=20)
     assert out.exit_code == 0, out.stderr
     uid, name, version = out.stdout.split()
@@ -164,6 +164,26 @@ async def test_egress_joins_only_the_internal_network_with_the_proxy_env(
         with contextlib.suppress(Exception):  # the network cannot go while a container is on it
             client.containers.get(f"scf-sbx-{spec.agent_run_id}").remove(force=True)
         network.remove()
+
+
+@skip_unless_docker
+async def test_a_commands_exit_status_is_the_daemons(real_docker, run_volume, monkeypatch) -> None:
+    client, created = real_docker
+    spec = _spec(run_volume, "run")
+    session = await ContainerSandboxProvider(client=client).create(spec)
+    created.append(f"scf-sbx-{spec.agent_run_id}")
+    start = client.api.exec_start
+
+    def detached(exec_id: str, **_: object):
+        start(exec_id, detach=True)
+        return iter(())
+
+    monkeypatch.setattr(client.api, "exec_start", detached)
+    out = await session.run("sleep 3; exit 3", cwd="/workspace", timeout_s=30)
+    assert out.exit_code == 3
+    out = await session.run("sleep 30", cwd="/workspace", timeout_s=2)
+    assert out.timed_out
+    await session.teardown(reason="completed")
 
 
 def test_unreachable_daemon_is_loud() -> None:

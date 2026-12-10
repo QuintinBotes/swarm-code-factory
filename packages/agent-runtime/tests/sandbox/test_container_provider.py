@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import shlex
+import time
 import uuid
 
 import pytest
@@ -10,6 +12,7 @@ from _sandbox_fakes import FakeDockerClient, FakeExecResult
 
 from scf_agent.sandbox import (
     ContainerSandboxProvider,
+    SandboxExecError,
     SandboxSettings,
     SandboxStartupError,
     build_sandbox_provider,
@@ -117,6 +120,54 @@ async def test_run_demux_stdout_stderr(
     assert out.stdout == "out-data"
     assert out.stderr == "err-data"
     assert out.exit_code == 0
+
+
+async def test_the_daemon_gives_a_commands_exit_status(
+    fake_docker_client: FakeDockerClient, container_spec, monkeypatch
+) -> None:
+    monkeypatch.setattr("scf_agent.sandbox.container.time.sleep", lambda _: None)
+    reports = [
+        {"ExitCode": None, "Running": True},
+        {"ExitCode": None, "Running": True},
+        {"ExitCode": 3, "Running": False},
+    ]
+    session = await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+    monkeypatch.setattr(fake_docker_client.api, "exec_inspect", lambda _: reports.pop(0))
+    out = await session.run("make test", cwd="/workspace", timeout_s=30)
+    assert out.exit_code == 3
+
+
+async def test_a_command_still_running_at_its_limit_is_killed(
+    fake_docker_client: FakeDockerClient, container_spec, monkeypatch
+) -> None:
+    monkeypatch.setattr("scf_agent.sandbox.container._KILL_GRACE_SECONDS", -5)  # no grace
+    polls: list[int] = []
+
+    def still_running(_: str) -> dict[str, object]:
+        polls.append(1)
+        return {"ExitCode": None, "Running": True}
+
+    session = await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+    monkeypatch.setattr(fake_docker_client.api, "exec_inspect", still_running)
+    started = time.monotonic()
+    out = await session.run("make test", cwd="/workspace", timeout_s=1)
+    assert time.monotonic() - started < 10
+    assert (out.timed_out, out.exit_code) == (True, 124)
+    assert fake_docker_client.created[0].killed
+    await asyncio.sleep(1.5)
+    seen = len(polls)
+    await asyncio.sleep(1.5)
+    assert len(polls) == seen  # nothing waits for it any more
+
+
+@pytest.mark.parametrize("report", [{"ExitCode": None, "Running": False}, {}])
+async def test_a_command_with_no_exit_status_is_an_error(
+    fake_docker_client: FakeDockerClient, container_spec, monkeypatch, report
+) -> None:
+    session = await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+    monkeypatch.setattr(fake_docker_client.api, "exec_inspect", lambda _: report)
+    with pytest.raises(SandboxExecError, match="exit status is unknown"):
+        await session.run("make test", cwd="/workspace", timeout_s=30)
 
 
 async def test_oom_killed_reported(fake_docker_client: FakeDockerClient, container_spec) -> None:

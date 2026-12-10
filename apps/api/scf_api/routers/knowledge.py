@@ -15,6 +15,8 @@ Serves the hybrid-retrieval spine over HTTP:
   sync and its progress.
 * ``GET /knowledge/document`` — one document's chunks in order, capped at
   ``max_tokens`` (spec J §2.4.1, D-e; the ``knowledge_document`` MCP tool).
+* ``DELETE /knowledge/sources/{source_id}`` — delete a source and its chunks, in
+  the worker (#673).
 * ``GET /knowledge/sources`` — the workspace's sources with chunk counts,
   embedding coverage and freshness (the web knowledge page).
 
@@ -32,13 +34,14 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import lru_cache, partial
 from typing import Annotated, Any, Self
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api._stubs import NotImplementedResponse
@@ -61,6 +64,7 @@ from scf_api.schemas.knowledge import (
     KnowledgeSyncRunStatus,
 )
 from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url
+from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.context_service import chunk_label, count_tokens, source_label
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
@@ -69,6 +73,7 @@ from scf_contracts import (
     KnowledgeScope,
 )
 from scf_contracts import ChunkType as ContractChunkType
+from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import SyncMode
 from scf_contracts.env import getenv
 from scf_contracts.protocols import EmbeddingClient
@@ -96,6 +101,7 @@ from scf_knowledge.sync import (
     freshness_sla_minutes,
     is_stale,
     is_tracker_source,
+    refresh_counts,
     resolve_sync_root,
 )
 from scf_knowledge.text import strip_uri_credentials
@@ -125,12 +131,24 @@ MAX_SEARCH_K = 50
 #: ``forge-api`` cannot import ``forge-worker`` (mirrors ``FULL_SYNC_TASK``).
 SYNC_SOURCE_TASK = "forge.knowledge.sync_source"
 
+#: The worker's ``scf_worker.syncer.delete_source_task``, by name too.
+DELETE_SOURCE_TASK = "knowledge.delete_source"
+
 
 def enqueue_source_sync(source_id: str, **kwargs: Any) -> None:  # pragma: no cover - prod seam
     """Enqueue the worker sync of one source (monkeypatched in tests)."""
     from scf_api.services.mcp_index_service import _celery_app
 
     _celery_app().send_task(SYNC_SOURCE_TASK, args=[source_id], kwargs=kwargs)
+
+
+def enqueue_source_delete(source_id: str, sync_run_id: str) -> None:  # pragma: no cover
+    """Enqueue the worker's deletion of one source (monkeypatched in tests)."""
+    from scf_api.services.mcp_index_service import _celery_app
+
+    _celery_app().send_task(
+        DELETE_SOURCE_TASK, args=[source_id], kwargs={"sync_run_id": sync_run_id}
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -363,6 +381,7 @@ def index(
     _assert_source_in_workspace(factory, request.source_id, principal.workspace_id)
     result = svc.index(request.source_id, request.chunks)
     embedded, errors = embed_backlog(svc, request.source_id)
+    refresh_counts(svc, request.source_id)
     return result.model_copy(
         update={"updated": result.updated + embedded, "errors": [*result.errors, *errors]}
     )
@@ -432,11 +451,39 @@ def _enqueue_tree_sync(
 ) -> uuid.UUID:
     """Record a pending run and hand the worker the root already resolved here."""
     mode = SyncMode.INCREMENTAL if request.mode == SyncMode.INCREMENTAL else SyncMode.FULL
+    return _enqueue_run(
+        factory,
+        source,
+        mode,
+        lambda run_id: enqueue_source_sync(
+            str(source.id),
+            root=root,
+            mode=mode.value,
+            base_ref=request.base_ref,
+            head_ref=request.head_ref,
+            prune=request.prune,
+            sync_run_id=run_id,
+        ),
+    )
+
+
+def _enqueue_run(
+    factory: sessionmaker[Session],
+    source: KnowledgeSource,
+    mode: SyncMode,
+    enqueue: Callable[[str], None],
+    audit: AuditEvent | None = None,
+) -> uuid.UUID:
+    """Record a pending run of ``source`` (and ``audit``), then ``enqueue`` it by id."""
     with factory() as session:
         # The source row lock serialises concurrent requests, so one source gets one open run.
-        session.execute(
+        locked = session.execute(
             select(KnowledgeSource.id).where(KnowledgeSource.id == source.id).with_for_update()
         )
+        if locked.first() is None:  # deleted since the caller read it
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="knowledge source not found"
+            )
         _refuse_open_run(session, source.id)
         # created_at set here, not by the database: it orders a source's runs.
         run = KnowledgeSyncRun(
@@ -447,24 +494,18 @@ def _enqueue_tree_sync(
             created_at=datetime.now(UTC),
         )
         session.add(run)
+        if audit is not None:
+            SqlAuditWriter(session).emit(audit)
         session.commit()
         run_id = run.id
     try:
-        enqueue_source_sync(
-            str(source.id),
-            root=root,
-            mode=mode.value,
-            base_ref=request.base_ref,
-            head_ref=request.head_ref,
-            prune=request.prune,
-            sync_run_id=str(run_id),
-        )
+        enqueue(str(run_id))
     except Exception:
         with factory() as session:
             failed = session.get(KnowledgeSyncRun, run_id)
             if failed is not None:
                 failed.status = RunStatus.FAILED
-                failed.error = "could not enqueue the sync"
+                failed.error = "could not enqueue the run"
                 session.commit()
         raise
     return run_id
@@ -509,43 +550,22 @@ def sources(
 ) -> list[KnowledgeSourceSummary]:
     """The caller's knowledge sources by name, with counts and freshness (READ).
 
-    One grouped query. ``config`` stays server-side except ``config.tracker``;
+    The counts are those its last sync stored (#675), never an aggregate over
+    its chunks. ``config`` stays server-side except ``config.tracker``;
     the uri loses its credentials. ``syncable`` is what ``POST /knowledge/sync``
     can sync with only a source id (a GitHub tracker or a local checkout source).
     """
     stmt = (
-        select(
-            KnowledgeSource,
-            func.count(RetrievalChunk.id),
-            func.count(RetrievalChunk.embedding),
-            func.max(RetrievalChunk.created_at),
-        )
-        .outerjoin(
-            RetrievalChunk,
-            and_(
-                RetrievalChunk.knowledge_source_id == KnowledgeSource.id,
-                RetrievalChunk.workspace_id == KnowledgeSource.workspace_id,
-            ),
-        )
+        select(KnowledgeSource)
         .where(KnowledgeSource.workspace_id == principal.workspace_id)
-        .group_by(KnowledgeSource.id)
         .order_by(KnowledgeSource.name, KnowledgeSource.id)
     )
     now = datetime.now(UTC)
     with factory() as session:
-        return [
-            _summary(source, now, chunks, embedded, newest)
-            for source, chunks, embedded, newest in session.execute(stmt).all()
-        ]
+        return [_summary(source, now) for source in session.scalars(stmt)]
 
 
-def _summary(
-    source: KnowledgeSource,
-    now: datetime,
-    chunks: int = 0,
-    embedded: int = 0,
-    newest: datetime | None = None,
-) -> KnowledgeSourceSummary:
+def _summary(source: KnowledgeSource, now: datetime) -> KnowledgeSourceSummary:
     tracker = (source.config or {}).get("tracker")
     return KnowledgeSourceSummary(
         id=str(source.id),
@@ -558,9 +578,10 @@ def _summary(
         last_synced_at=_utc(source.last_synced_at),
         freshness_sla_minutes=freshness_sla_minutes(source),
         stale=is_stale(source, now),
-        chunk_count=chunks,
-        embedded_chunk_count=embedded,
-        newest_chunk_at=_utc(newest),
+        chunk_count=source.chunk_count,
+        embedded_chunk_count=source.embedded_chunk_count,
+        file_count=source.file_count,
+        newest_chunk_at=_utc(source.newest_chunk_at),
     )
 
 
@@ -598,6 +619,43 @@ def source_sync(
         started_at=_utc(run.started_at),
         finished_at=_utc(run.finished_at),
     )
+
+
+@router.delete(
+    "/sources/{source_id}",
+    response_model=KnowledgeSyncEnqueued,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def delete_source(
+    principal: WriterDep, source_id: str, factory: KnowledgeSessionFactoryDep
+) -> KnowledgeSyncEnqueued:
+    """Delete a source with its chunks and sync history (WRITE, as creating one is).
+
+    A source can hold hundreds of thousands of chunks, so the worker deletes them
+    (202) and the source stays listed until it is done. The deletion is a run of
+    the source: refused with 409 while another is open, it refuses a sync the same
+    way. After a failed one, deleting again carries on.
+    """
+    source = _assert_source_in_workspace(factory, source_id, principal.workspace_id)
+    run_id = _enqueue_run(
+        factory,
+        source,
+        SyncMode.FULL,
+        lambda run_id: enqueue_source_delete(str(source.id), run_id),
+        audit=AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="knowledge_source.delete_requested",
+            actor_id=principal.user_id,
+            target_type="knowledge_source",
+            target_id=source.id,
+            before={
+                "name": source.name,
+                "kind": source.kind.value,
+                "uri": strip_uri_credentials(source.uri),
+            },
+        ),
+    )
+    return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
 
 
 def _local_root(source: KnowledgeSource) -> str | None:
@@ -639,8 +697,9 @@ def create_source(
     On a ``root``, with no repository connection or GitHub App: the checkout
     must resolve inside the workspace's sync directory (403 otherwise, as for
     ``POST /knowledge/sync``) and be a directory (422). The root, relative to
-    that directory, is the uri; the name defaults to the directory's. One
-    source per root (409 on a second).
+    that directory, is the uri; the name defaults to the directory's. A root
+    that is the whole sync directory, or that is, contains or lies inside another
+    source's root, is refused (409).
 
     Fill it with ``POST /knowledge/sync``.
     """
@@ -700,19 +759,7 @@ def _create_local_source(
     # Stored relative, never as the server path; every sync resolves it again.
     relative = os.path.relpath(path, _workspace_root(settings, principal.workspace_id, ""))
     with factory() as session:
-        taken = session.scalar(
-            select(KnowledgeSource.id).where(
-                KnowledgeSource.workspace_id == principal.workspace_id,
-                KnowledgeSource.kind == KnowledgeSourceKind.REPO,
-                KnowledgeSource.repository_connection_id.is_(None),
-                KnowledgeSource.uri == relative,
-            )
-        )
-        if taken is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"root already has knowledge source {taken}",
-            )
+        _refuse_overlapping_root(session, principal.workspace_id, relative)
         source = KnowledgeSource(
             workspace_id=principal.workspace_id,
             kind=KnowledgeSourceKind.REPO,
@@ -724,6 +771,32 @@ def _create_local_source(
         session.add(source)
         session.commit()
         return _summary(source, datetime.now(UTC))
+
+
+def _refuse_overlapping_root(session: Session, workspace_id: uuid.UUID, root: str) -> None:
+    """409 for a root that is the whole sync directory or overlaps another source's (#673)."""
+    if root == os.curdir:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="root is the workspace's whole sync directory; name a checkout inside it",
+        )
+    for source in session.scalars(
+        select(KnowledgeSource).where(KnowledgeSource.workspace_id == workspace_id)
+    ):
+        other = _local_root(source)
+        if other is not None and (_covers(other, root) or _covers(root, other)):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"root overlaps that of knowledge source {source.id} ({other}); "
+                    "delete that source or name a checkout outside it"
+                ),
+            )
+
+
+def _covers(outer: str, inner: str) -> bool:
+    """Whether the relative root ``outer`` is, or contains, ``inner``."""
+    return outer in (os.curdir, inner) or inner.startswith(outer + os.sep)
 
 
 _KINDS = frozenset(k.value for k in KnowledgeSourceKind)

@@ -6,6 +6,14 @@ need. It is the instance a desktop client such as tervin talks to (spec
 `specs/006-tervin-bridge`, FR-019). For a shared or internet-facing instance use
 the full stack instead ([docker-compose.md](docker-compose.md)).
 
+> **This profile cannot change a repository.** A run that would is refused with
+> `ungoverned_run_refused`: outside development such a run must be governed by the
+> workflow engine, which this profile does not start, and no setting allows it here
+> ([why](../trust-layer.md)). To take a task to a branch and a pull request, use
+> the full stack ([quickstart.md](quickstart.md)), or the development stack
+> (`make dev`, [getting-started.md](../getting-started.md)) to try it out on one
+> machine.
+
 The profile is [`deploy/docker-compose.single-user.yml`](../../deploy/docker-compose.single-user.yml).
 It has its own Compose project name, `scf-single-user`, so it can run beside the
 full stack or the development stack without sharing containers, volumes or ports.
@@ -90,7 +98,7 @@ first workspace and admin and print a one-time admin API key:
 docker compose -p scf-single-user exec -e SCF_SEED_ADMIN_KEY=1 api python -m scf_api.scripts.seed
 ```
 
-The seed creates the workspace `demo` and the admin `admin@forge.local`, and
+The seed creates the workspace `demo` and the admin `admin@scf.local`, and
 prints the key once. The `curl` example it prints names the development stack's
 address. On this profile use `http://127.0.0.1:8100` (no `/api` prefix):
 
