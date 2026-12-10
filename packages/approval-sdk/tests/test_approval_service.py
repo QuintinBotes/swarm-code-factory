@@ -151,6 +151,8 @@ async def test_missing_provider_degrades_to_fallback_context(
     context = await service.get_context(created.id, workspace_id=WS)
     assert context.gate_type is GateType.INCIDENT_REMEDIATION
     assert ApprovalAction.ESCALATE in context.available_actions
+    # #723: a title alone never passes for the details.
+    assert context.details_missing is not None and "only a title" in context.details_missing
 
 
 async def test_tenant_isolation_get_and_context(service: ApprovalService) -> None:

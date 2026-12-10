@@ -294,7 +294,7 @@ class ClassDef:
 
     key: str
     label: str
-    parent_key: str | None = None
+    parent_keys: tuple[str, ...] = ()
     disjoint_with: tuple[str, ...] = ()
     iri: str | None = None
     id: uuid.UUID | None = None
