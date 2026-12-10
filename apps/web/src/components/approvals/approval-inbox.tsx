@@ -33,7 +33,7 @@ import {
   STATUS_LABELS,
 } from "./approval-meta";
 import { ApprovalList } from "./approval-list";
-import { DecisionBar } from "./decision-bar";
+import { DecisionBar, type ComposedAction } from "./decision-bar";
 import { actorLabel, relativeTime } from "./format";
 import { ReviewPanel } from "./review-panel";
 
@@ -73,9 +73,7 @@ export interface ApprovalInboxProps {
 export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
   const [mine, setMine] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [noteAction, setNoteAction] = useState<"reject" | "request_changes" | null>(
-    null,
-  );
+  const [noteAction, setNoteAction] = useState<ComposedAction | null>(null);
   const [note, setNote] = useState("");
   const [decisionError, setDecisionError] = useState<string | null>(null);
 
@@ -125,6 +123,8 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
     [resetComposer],
   );
 
+  const detailsMissing =
+    contextQuery.isError || Boolean(contextQuery.data?.details_missing);
   const availableActions =
     contextQuery.data?.available_actions && contextQuery.data.available_actions.length > 0
       ? contextQuery.data.available_actions
@@ -150,17 +150,26 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
 
   const triggerAction = useCallback(
     (action: ApprovalAction) => {
-      if (!selected || decide.isPending) return;
+      // No one decides a gate whose details are still on their way (#723).
+      if (!selected || decide.isPending || contextQuery.isLoading) return;
       if (!availableActions.includes(action)) return;
-      if (ACTION_META[action].requiresNote) {
+      if (ACTION_META[action].requiresNote || (action === "approve" && detailsMissing)) {
         // The composer keeps any reason already typed in the decision bar.
         setDecisionError(null);
-        setNoteAction(action as "reject" | "request_changes");
+        setNoteAction(action as ComposedAction);
       } else {
         submitDecision(action, note.trim() || undefined);
       }
     },
-    [availableActions, decide.isPending, note, selected, submitDecision],
+    [
+      availableActions,
+      contextQuery.isLoading,
+      decide.isPending,
+      detailsMissing,
+      note,
+      selected,
+      submitDecision,
+    ],
   );
 
   const moveSelection = useCallback(
@@ -319,6 +328,8 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
                 onNoteChange={setNote}
                 offerReason
                 pending={decide.isPending}
+                disabled={contextQuery.isLoading}
+                detailsMissing={detailsMissing}
                 errorMessage={decisionError}
                 onTrigger={triggerAction}
                 onConfirm={() =>
