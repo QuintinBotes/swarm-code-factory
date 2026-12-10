@@ -40,7 +40,7 @@ import { EntityProfile } from "./entity-profile";
 import { ProposalsPanel } from "./proposals-panel";
 import { VocabularyPanel } from "./vocabulary-panel";
 import { WorldGraph, type GraphEdge } from "./world-graph";
-import { errorDetail, shortId } from "./world-format";
+import { errorDetail, factPhrase, shortId } from "./world-format";
 
 /** How many neighbours the graph resolves and draws (the rest are "+N more"). */
 export const NEIGHBOUR_CAP = 24;
@@ -165,7 +165,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           id: `${fact.id}-outgoing`,
           neighbourId: fact.object_id,
           direction: "outgoing",
-          label: fact.phrase || fact.predicate_key || "—",
+          label: factPhrase(fact),
           predicateKey: fact.predicate_key,
         });
       }
@@ -176,7 +176,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           id: `${fact.id}-incoming`,
           neighbourId: fact.subject_id,
           direction: "incoming",
-          label: fact.phrase || fact.predicate_key || "—",
+          label: factPhrase(fact),
           predicateKey: fact.predicate_key,
         });
       }

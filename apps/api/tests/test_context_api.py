@@ -209,6 +209,15 @@ def _based_in(
     )
 
 
+@pytest.mark.parametrize("mood", ["plan", "requirement", "condition", None])
+def test_a_fact_says_so_when_it_is_not_how_things_are(client: TestClient, mood: str | None) -> None:
+    _fact(client, subject="Acme", phrase="moves to", value="Berlin", mood=mood)
+    bundle = _assemble(client, task="Where is Acme?")
+    [item] = [item for item in bundle["items"] if item["kind"] == "fact"]
+    expected = f"{mood.upper()}, not how things are: Acme moves to" if mood else "Acme moves to"
+    assert item["text"].startswith(expected)
+
+
 def _memory(client: TestClient, phrase: str, value: str, *, confidence: float) -> dict:
     return _fact(
         client,
