@@ -58,6 +58,7 @@ import type {
   EpicDTO,
   GoalAlignment,
   HealthResponse,
+  HeldOutScenario,
   IncidentDeclareRequest,
   IncidentDetailView,
   IncidentDTO,
@@ -595,6 +596,23 @@ export class ScfApiClient {
   /** The nine "must-show" review items, built by the gate's provider. */
   getApprovalContext(approvalId: string): Promise<ApprovalContext> {
     return this.request<ApprovalContext>(`/approvals/${approvalId}/context`);
+  }
+
+  /** A task's held-out scenarios, for people with write access. */
+  listHeldOutScenarios(taskId: string): Promise<HeldOutScenario[]> {
+    return this.request<HeldOutScenario[]>(`/tasks/${taskId}/held-out-scenarios`);
+  }
+
+  /** Approve or reject a drafted held-out scenario. */
+  decideHeldOutScenario(
+    taskId: string,
+    scenarioId: string,
+    decision: "approve" | "reject",
+  ): Promise<HeldOutScenario> {
+    return this.request<HeldOutScenario>(
+      `/tasks/${taskId}/held-out-scenarios/${scenarioId}/${decision}`,
+      { method: "POST" },
+    );
   }
 
   /** The immutable per-approver decision trail. */
