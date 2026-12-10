@@ -620,6 +620,33 @@ criterion `not_met` or would not accept) and the false rejects (the gate failed
 earlier on the run, and the person accepted). It never names the auditor.
 `failed_outcomes` stays `unmeasured` until #228 records outcome verdicts.
 
+### The auto-approver, in shadow (#615)
+
+When a governed run's `spec`, `plan` or `pr` gate opens, the worker records what
+policy would decide there, and why, as an `autonomy.gate_opinion` audit entry. It
+decides nothing: a person decides every gate as before, and no gate shows the
+opinion, so that it cannot sway them. It would approve only when all of these hold:
+
+- **`spec`:** the run has acceptance criteria and none is of kind `person`
+  (`- **AC-1** (kind=person): ...` in `spec.md`), a held-out scenario is present
+  that nobody rejected, and the risk estimate is `low` or below.
+- **`plan`:** the run's plan covers every criterion, its predicted paths are inside
+  the task's `allowed_paths`, and the estimate is `low` or below.
+- **`pr`:** the change is eligible for automatic integration (below), standing
+  authorisation aside, and its final class is `low` or below.
+
+The **estimate** is the highest class the policy's `derive` rules could give a change
+in the plan's predicted paths, or in the task's `allowed_paths` when it predicts none.
+With neither, the rules' `fallback` applies. A change whose final class is above its
+run's estimate is an estimate miss, and is not integrated automatically.
+
+A `pr` gate opens before its checks have run, so it is judged again within five
+minutes of a person's decision, and only that opinion counts.
+`GET /autonomy/agreement` reports, per repository, how many built changes were
+compared with their estimate and how many were above it, and per gate how many people
+decided, the share that agreed with the opinion, the lower end of that share's 95%
+Wilson interval, and each disagreement. It does not name who decided.
+
 ---
 
 ## Automatic integration (#195)
@@ -639,8 +666,9 @@ repository's own policy must allow merging
   request's head commit, did not use the fallback, and its final class is at or
   below `risk_rules.automatic_threshold` (default `low`; a policy setting it
   above `low` does not load, and `high` or `critical` is never eligible); every
-  check run on that head passed; the latest independent review approved; and
-  the run's attestation names that head.
+  check run on that head passed; the latest independent review approved; the
+  run's attestation names that head; and the final class is not above the run's
+  estimate from before the build, when it has one (#615).
 - **Standing authorisation.** A repository is opted in by an approved
   `automation_action` request with `subject_type: auto_integration` and
   `gate_payload: {"repository": "<owner>/<name>"}` (`POST /approvals`), decided
