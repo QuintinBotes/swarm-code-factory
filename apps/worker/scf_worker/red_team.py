@@ -31,7 +31,7 @@ from scf_coordinator.red_team import HomogeneousAdversaryError, RedTeamError, ru
 from scf_db.role_config import SqlRoleConfigStore
 from scf_orchestration_policy.role_config import resolve_effective_config
 from scf_worker.review import _TIERS, DIFF_CAP_CHARS, ReviewerRefused
-from scf_worker.run_workspace import _git_out, detached_worktree, file_at, resolve_sandbox
+from scf_worker.run_workspace import _git_out, detached_worktree, file_at, prepared_sandbox
 from scf_workflow.red_team_gate import (
     REDTEAM_BLOCKED,
     REDTEAM_NOT_RUN,
@@ -110,7 +110,7 @@ def attack_change(
     truncated = len(diff) > DIFF_CAP_CHARS
     try:
         with detached_worktree(repo_path, head) as worktree:
-            spec, provider = resolve_sandbox(
+            spec, provider, _ = prepared_sandbox(
                 worktree,
                 policy,
                 run_id=run_id,

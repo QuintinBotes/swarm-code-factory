@@ -906,6 +906,8 @@ services:
       SCF_SANDBOX_WORKTREE_VOLUME: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-forge_repos}}
       SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
       SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      # kept: persistent name, renaming would orphan existing data
+      SCF_SANDBOX_EGRESS_NETWORK: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-forge_sandbox_egress}}
       # #175: the worker signs each pull request's attestation with the stored key,
       # which is encrypted under the same master KEK as the API's; fail-closed if unset.
       SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}

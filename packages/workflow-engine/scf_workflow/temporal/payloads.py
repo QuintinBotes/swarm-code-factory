@@ -71,7 +71,7 @@ class WorkflowParams:
     # names them. Defaulted, so histories recorded before it replay unchanged.
     started_by: str = "system"
     # The check activity's time limit (#172); defaulted so recorded histories replay.
-    checks_timeout_seconds: int = 1_800
+    checks_timeout_seconds: int = 7_200
     # How many times a reviewer's requested changes send the run back to work (#387).
     max_revisions: int = 2
 

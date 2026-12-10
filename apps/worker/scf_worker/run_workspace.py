@@ -30,6 +30,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import cast
 
+from temporalio import activity
+
 from scf_agent.sandbox import (
     SandboxError,
     SandboxStartupError,
@@ -45,6 +47,7 @@ from scf_contracts import (
     AgentObjective,
     CommandOutput,
     Policy,
+    PolicySetup,
     SandboxKind,
     SandboxNetwork,
     SandboxProvider,
@@ -67,6 +70,8 @@ class RunWorkspace:
     #: The checkout's repository, recorded when the worktree was made: git calls on the
     #: checkout name it, since the sandbox can rewrite the checkout's ``.git`` file.
     git_dir: Path | None = None
+    #: The policy's ``setup``, when it declares one (#693).
+    setup: CheckRun | None = None
 
 
 #: Server-owned objective context: the pull request branch and pushed head a revision
@@ -272,7 +277,7 @@ def prepared_workspace(
         policy = policy_at(Path(str(repo_path)), policy_ref(objective))
         with _sandbox_commands(
             worktree, policy, run_id=run_id, workspace_id=workspace_id, settings=settings
-        ) as (sandbox_kind, run_command):
+        ) as (sandbox_kind, run_command, setup):
             check_toolchains(policy, run_command)  # before any model call (#528)
             tools = agent_tool_belt(
                 worktree,
@@ -290,6 +295,7 @@ def prepared_workspace(
                 base_commit=base_commit,
                 sandbox_kind=sandbox_kind,
                 git_dir=git_dir,
+                setup=setup,
             )
     finally:
         worktree_sandbox.cleanup()
@@ -365,39 +371,149 @@ def _sandbox_commands(
     settings: SandboxSettings | None,
     network: SandboxNetwork | None = None,
     timeout_s: int | None = None,
-) -> Iterator[tuple[SandboxKind, Callable[[str], CommandOutput]]]:
-    """One sandbox session over ``worktree`` for the whole block: its tier and a command runner.
+) -> Iterator[tuple[SandboxKind, Callable[[str], CommandOutput], CheckRun | None]]:
+    """One sandbox session over ``worktree`` for the whole block: its tier, a command runner
+    and the policy's ``setup``, which ran before it (#693).
 
     The sandbox is the workspace settings strengthened by ``policy`` (never weakened).
     ``timeout_s`` lowers the per-command limit further, never raises it.
     """
+    spec, provider, setup = prepared_sandbox(
+        worktree,
+        policy,
+        run_id=run_id,
+        workspace_id=workspace_id,
+        settings=settings,
+        network=network,
+    )
+    exec_timeout = min(spec.exec_timeout_seconds, timeout_s or spec.exec_timeout_seconds)
+    with _session(spec, provider, exec_timeout) as run_command:
+        yield spec.kind, run_command, setup
+
+
+#: The check id a policy's ``setup`` is reported under (#693).
+SETUP_CHECK = "dependency_setup"
+
+
+class SetupFailed(SandboxError):
+    """The policy's ``setup`` did not exit 0 in its time, so nothing ran after it (#693)."""
+
+    def __init__(self, run: CheckRun) -> None:
+        self.run = run
+        self.reason = (
+            f"setup_timed_out: the policy's setup was stopped after {run.duration_ms // 1000} s"
+            if run.timed_out
+            else f"setup_failed: the policy's setup command exited {run.exit_code}"
+        )
+        super().__init__(self.reason)
+
+
+def prepared_sandbox(
+    worktree: Path,
+    policy: Policy | None,
+    *,
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    settings: SandboxSettings | None = None,
+    network: SandboxNetwork | None = None,
+) -> tuple[SandboxSpec, SandboxProvider, CheckRun | None]:
+    """:func:`resolve_sandbox`, after running the policy's ``setup`` over ``worktree`` (#693).
+
+    The setup's sandbox is removed before this returns; the returned one mounts what it
+    left, the checkout and its package caches. Raises :class:`SetupFailed`.
+    """
+    settings = settings or SandboxSettings.from_env()
+    spec, provider = resolve_sandbox(
+        worktree,
+        policy,
+        run_id=run_id,
+        workspace_id=workspace_id,
+        settings=settings,
+        network=network,
+    )
+    if policy is None or policy.setup is None:
+        return spec, provider, None
+    if spec.kind not in CONTAINER_BACKED_KINDS or settings.backend != "docker":
+        raise SandboxStartupError(
+            "the policy's setup needs a Docker container sandbox, which alone can limit it to "
+            "its registries: set `sandbox: {isolation: container}` in the policy"
+        )
+    deps = worktree.parent / "deps"  # in the checkout's own holder, removed with it
+    deps.mkdir()
+    deps.chmod(0o777)  # nosec B103  # the sandbox is another uid; the holder is 0700
+    spec = spec.model_copy(
+        update={"deps_subpath": _volume_subpath(deps, settings.worktree_root)},
+    )
+    run = _run_setup(spec, policy.setup, settings)
+    if not run.passed:
+        raise SetupFailed(run)
+    return spec, provider, run
+
+
+def _run_setup(spec: SandboxSpec, setup: PolicySetup, settings: SandboxSettings) -> CheckRun:
+    """Run ``setup.command`` in its own sandbox, which reaches ``setup.registries`` alone."""
+    provider = build_sandbox_provider(
+        _check_settings(settings).model_copy(update={"kind": spec.kind})
+    )
+    spec = spec.model_copy(
+        update={
+            "network": SandboxNetwork.EGRESS if setup.registries else SandboxNetwork.NONE,
+            "registries": list(dict.fromkeys(setup.registries)),
+            "setup_commands": [],
+            # For the package manager version the repository pins; off in the images.
+            "env": {**spec.env, "COREPACK_ENABLE_NETWORK": "1"},
+        }
+    )
+    with _session(spec, cast(SandboxProvider, provider), setup.timeout_seconds) as run_command:
+        # The package manager the image ships, where the sandbox can add another version.
+        run_command("cp -R /usr/local/share/corepack /deps/ 2>/dev/null || true")
+        try:
+            return _check_run(run_command, SETUP_CHECK, setup.command)
+        finally:
+            with suppress(SandboxError):  # so the worker, another uid, can remove it all
+                run_command("chmod -R a+rwX /deps /workspace 2>/dev/null || true")
+
+
+@contextmanager
+def _session(
+    spec: SandboxSpec, provider: SandboxProvider, timeout_s: int
+) -> Iterator[Callable[[str], CommandOutput]]:
+    """A command runner in one sandbox session, each command limited to ``timeout_s``."""
     loop = asyncio.new_event_loop()
     session: SandboxSession | None = None
     try:
-        spec, provider = resolve_sandbox(
-            worktree,
-            policy,
-            run_id=run_id,
-            workspace_id=workspace_id,
-            settings=settings,
-            network=network,
-        )
         loop.run_until_complete(provider.preflight())
         live_session = loop.run_until_complete(provider.create(spec))
         session = live_session
-        exec_timeout = min(spec.exec_timeout_seconds, timeout_s or spec.exec_timeout_seconds)
 
         def run_command(command: str) -> CommandOutput:
+            limit = timeout_s
+            if (deadline := activity_deadline()) is not None:  # end in time to be recorded
+                left = (deadline - datetime.now(UTC)).total_seconds() - _RECORD_SECONDS
+                limit = max(1, min(limit, int(left)))
             return loop.run_until_complete(
-                live_session.run(command, cwd=live_session.workspace_dir, timeout_s=exec_timeout)
+                live_session.run(command, cwd=live_session.workspace_dir, timeout_s=limit)
             )
 
-        yield spec.kind, run_command
+        yield run_command
     finally:
         if session is not None:
             with suppress(SandboxError):
                 loop.run_until_complete(session.teardown(reason="run_complete"))
         loop.close()
+
+
+#: What a workflow activity keeps of its time to record what its last command did (#693).
+_RECORD_SECONDS = 60
+
+
+def activity_deadline() -> datetime | None:
+    """When the workflow activity running this times out, or ``None`` outside one (#402)."""
+    if not activity.in_activity():
+        return None
+    info = activity.info()
+    timeout = info.start_to_close_timeout
+    return info.started_time + timeout if timeout else None
 
 
 #: The result a repository that declares no command gets: a failure named for its
@@ -491,41 +607,47 @@ def run_declared_checks(
     enforce that, the worktree tier cannot (it is not a sandbox, #184). The worktree
     holds only the commit (nothing from the agent's session) and is removed
     afterwards, so running again checks the same commit afresh. No declared command
-    returns no runs.
+    returns no runs. The policy's ``setup`` comes first, as :data:`SETUP_CHECK`: one that
+    fails is the only run returned (#693).
     """
     commands = policy.commands if policy else {}
     if not commands:
         return []
     settings = settings or SandboxSettings.from_env()
-    with (
-        detached_worktree(repo_path, commit, root=settings.worktree_root) as worktree,
-        _sandbox_commands(
-            worktree,
-            policy,
-            run_id=run_id,
-            workspace_id=workspace_id,
-            settings=_check_settings(settings),
-            network=SandboxNetwork.NONE,
-        ) as (_, run_command),
-    ):
-        assert policy is not None  # it declared the commands
+    try:
+        with (
+            detached_worktree(repo_path, commit, root=settings.worktree_root) as worktree,
+            _sandbox_commands(
+                worktree,
+                policy,
+                run_id=run_id,
+                workspace_id=workspace_id,
+                settings=_check_settings(settings),
+                network=SandboxNetwork.NONE,
+            ) as (_, run_command, setup),
+        ):
+            assert policy is not None  # it declared the commands
 
-        def fits(last: CheckRun) -> bool:
-            if deadline is None:
-                return True
-            return datetime.now(UTC) + timedelta(milliseconds=last.duration_ms) < deadline
+            def fits(last: CheckRun) -> bool:
+                if deadline is None:
+                    return True
+                return datetime.now(UTC) + timedelta(milliseconds=last.duration_ms) < deadline
 
-        runs: list[CheckRun] = []
-        for name, command in commands.items():
-            tries = [_check_run(run_command, name, command)]
-            while not tries[-1].passed and len(tries) <= policy.flaky_reruns and fits(tries[-1]):
-                tries.append(_check_run(run_command, name, command))
-            failures = [t for t in tries if not t.passed]
-            shown = failures[-1] if failures else tries[0]
-            runs.append(
-                replace(shown, attempts=tuple(tries), allow_flaky_pass=policy.allow_flaky_pass)
-            )
-        return runs
+            runs: list[CheckRun] = [setup] if setup else []
+            for name, command in commands.items():
+                tries = [_check_run(run_command, name, command)]
+                while (
+                    not tries[-1].passed and len(tries) <= policy.flaky_reruns and fits(tries[-1])
+                ):
+                    tries.append(_check_run(run_command, name, command))
+                failures = [t for t in tries if not t.passed]
+                shown = failures[-1] if failures else tries[0]
+                runs.append(
+                    replace(shown, attempts=tuple(tries), allow_flaky_pass=policy.allow_flaky_pass)
+                )
+            return runs
+    except SetupFailed as failed:
+        return [failed.run]
 
 
 def _check_settings(settings: SandboxSettings | None) -> SandboxSettings:
@@ -590,19 +712,22 @@ def run_e2e_check(
     """
     assert policy.e2e is not None  # the caller asked e2e_not_run_reason first
     settings = settings or SandboxSettings.from_env()
-    with (
-        detached_worktree(repo_path, commit, root=settings.worktree_root) as worktree,
-        _sandbox_commands(
-            worktree,
-            policy,
-            run_id=run_id,
-            workspace_id=workspace_id,
-            settings=_check_settings(settings),
-            network=SandboxNetwork.NONE,
-            timeout_s=policy.e2e.timeout_seconds,
-        ) as (_, run_command),
-    ):
-        return _check_run(run_command, E2E_CHECK, policy.e2e.command)
+    try:
+        with (
+            detached_worktree(repo_path, commit, root=settings.worktree_root) as worktree,
+            _sandbox_commands(
+                worktree,
+                policy,
+                run_id=run_id,
+                workspace_id=workspace_id,
+                settings=_check_settings(settings),
+                network=SandboxNetwork.NONE,
+                timeout_s=policy.e2e.timeout_seconds,
+            ) as (_, run_command, _),
+        ):
+            return _check_run(run_command, E2E_CHECK, policy.e2e.command)
+    except SetupFailed as failed:
+        return replace(failed.run, id=E2E_CHECK)
 
 
 __all__ = [
@@ -612,9 +737,12 @@ __all__ = [
     "E2E_NOT_REQUIRED",
     "NO_DECLARED_CHECKS",
     "REVISION_BRANCH_KEY",
+    "SETUP_CHECK",
     "CheckRun",
     "RunWorkspace",
+    "SetupFailed",
     "ToolchainMissing",
+    "activity_deadline",
     "check_toolchains",
     "command_program",
     "command_programs",
@@ -622,6 +750,7 @@ __all__ = [
     "detect_language",
     "e2e_not_run_reason",
     "file_at",
+    "prepared_sandbox",
     "prepared_workspace",
     "remove_run_worktrees",
     "resolve_sandbox",

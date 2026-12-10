@@ -121,6 +121,33 @@ limit raises it too. Keep the agent run limit below
 `SCF_INLINE_RUN_STALE_SECONDS` (4 h), or the stale-run sweep fails a run that is
 still going.
 
+### Setup and check time limits
+
+Installing a repository's dependencies and running its checks cold can take most of
+an hour (#693). Each step has a limit the repository sets in its policy, inside a
+limit of the deployment:
+
+| Step | The policy's limit (default) | Inside |
+|---|---|---|
+| Dependency setup, before each sandbox | `setup.timeout_seconds` (1800) | the stage it runs in |
+| One declared check, or one command of the agent's | `sandbox.exec_timeout_seconds` (1800) | the stage it runs in |
+| The end-to-end check | `e2e.timeout_seconds` (1800), up to `sandbox.exec_timeout_seconds` | the check stage |
+| The criterion proof: both setups and every test | `proof_timeout_seconds` (`SCF_CRITERION_PROOF_BUDGET_SECONDS`, 900) | the stage it runs in |
+
+The stages:
+
+- **The agent's run** (`forge.agent.run`): `SCF_AGENT_RUN_SOFT_TIME_LIMIT`, above. It
+  holds the setup, the agent's work and, on the development path, the proof and the
+  checks. Raise it to fit them all; the broker's visibility timeout follows it.
+- **A governed run's agent** (`forge.run_agent`): two hours.
+- **A governed run's checks** (`forge.run_checks`): `CHECKS_ACTIVITY_TIMEOUT`, 7200 s.
+  It holds the checks, the proof, the review, the red-team pass and the held-out
+  scenarios.
+
+In a governed stage, a command still running a minute before the stage's limit is
+stopped and recorded as timed out, so the run says what ran out of time instead of
+starting the stage again.
+
 ## Run executor
 
 `SCF_RUN_EXECUTOR` chooses where an agent run's loop runs: `inline` (inside the

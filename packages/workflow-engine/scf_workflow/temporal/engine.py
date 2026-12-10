@@ -95,7 +95,7 @@ class TemporalWorkflowEngine:
         definitions: list[WorkflowDefinition] | None = None,
         runner: Callable[[Awaitable[Any]], Any] | None = None,
         commit: Callable[[], None] | None = None,
-        checks_timeout_seconds: int = 1_800,
+        checks_timeout_seconds: int = 7_200,
     ) -> None:
         self._workspace_id = workspace_id
         self._checks_timeout_seconds = checks_timeout_seconds

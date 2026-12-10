@@ -97,7 +97,7 @@ def _status(exc: Exception) -> int | None:
 
 def build_pod_body(spec: SandboxSpec, *, namespace: str, runtime_class: str | None) -> dict:
     """The pod manifest for one sandbox session (the hardening matrix)."""
-    subpath = _validate_subpath(spec)
+    subpath = _validate_subpath(spec.worktree_subpath)
     if not spec.worktree_volume:
         raise SandboxStartupError(
             "the kubernetes backend mounts the run's checkout from the worktree claim: "
@@ -150,7 +150,7 @@ def build_pod_body(spec: SandboxSpec, *, namespace: str, runtime_class: str | No
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {
-            "name": _container_name(spec.agent_run_id),
+            "name": _container_name(spec),
             "namespace": namespace,
             "labels": _pod_labels(
                 {

@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -61,7 +62,7 @@ from scf_worker.line_services import (
     line_services,
     run_worktree,
 )
-from scf_worker.run_workspace import run_branch
+from scf_worker.run_workspace import CheckRun, run_branch
 from scf_workflow.editor.store import bundled_line_text, start_bundled_loader
 from scf_workflow.store import SqlAlchemyWorkflowStore
 from scf_workflow.temporal.engine import TemporalWorkflowEngine
@@ -439,6 +440,24 @@ def test_confirm_red_succeeds_only_when_new_tests_fail_on_a_green_base(
     assert result.outcome == outcome
     if outcome == "failed":
         assert result.error_code == "base_not_green"
+
+
+def test_confirm_red_fails_when_the_setup_fails_on_the_branch(
+    factory: sessionmaker[Session],
+    make_repo: Callable[..., Path],
+    bind: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#693: tests that never ran are not a failing test."""
+    mirror, run_id, services = make_repo(), _seed(factory), bind()
+    _commit(_prepared(services, run_id, mirror), RED)
+    passed = CheckRun("test", 0, False, datetime.now(UTC), 1, "")
+    setup = replace(passed, id="dependency_setup", exit_code=1, output_tail="no such package")
+    answers = iter([[replace(setup, exit_code=0), passed], [setup]])
+    monkeypatch.setattr(ls, "run_declared_checks", lambda *a, **k: next(answers))
+    result = services["forge.confirm_red"](_inp("forge.confirm_red", run_id))
+    assert (result.outcome, result.error_code) == ("failed", "dependency_setup")
+    assert result.error_message == "no such package"
 
 
 # --------------------------------------------------------------------------- #

@@ -481,7 +481,8 @@ ran in as `agent_run.sandbox_kind`.
   alone, never Docker's default `bridge`, and gets `HTTP_PROXY` and `HTTPS_PROXY`
   (and their lowercase forms) set to `SCF_SANDBOX_EGRESS_PROXY`
   (`http://sandbox-proxy:3128`), with `NO_PROXY=localhost,127.0.0.1`. A sandbox
-  spec's own environment cannot override them.
+  spec's own environment cannot override them. A policy's `setup` reaches only the
+  package registries it names ([dependencies](#dependencies)).
 - **Curated image allowlist.** The sandbox image must be on
   `SCF_SANDBOX_ALLOWED_IMAGES`; a repo policy cannot point the sandbox at an
   arbitrary image.
@@ -524,31 +525,78 @@ any model call, the worker checks that every program a declared command starts
 fails the run as `toolchain_missing: <program>`, so a run never looks verified
 when its tests could not run.
 
-**Dependencies.** The declared checks and the criterion proof run with no
-network, whatever the policy asks for. A repository's tests must therefore build
-from what is in the checkout. The image carries the toolchain, and pnpm is
-fetched when the image is built. Its caches are on the `/tmp` tmpfs, so they
-start empty in each sandbox.
+#### Dependencies
 
-- Rust: run `cargo vendor` and commit `vendor/` with the `.cargo/config.toml` it
-  prints. `cargo test --offline` then needs nothing from the network.
-- pnpm: a workspace whose tests need packages cannot install them offline
-  today. Only a workspace with no external packages runs offline.
-- A repository whose `package.json` pins another pnpm version in
-  `packageManager` needs the image built with `--build-arg PNPM_VERSION=<that>`.
+The declared checks and the criterion proof run with no network, whatever the
+policy asks for. A repository whose tests need packages declares a `setup` in its
+policy (#693):
 
-During the agent's session, `sandbox.setup_commands` (for example `cargo fetch`
-or `pnpm install --frozen-lockfile`) run in the session's sandbox. With
-`sandbox.network: egress` they can fetch dependencies, as described under
-**No network by default** above. The default egress allowlist holds PyPI, npm and
-crates.io (`index.crates.io`, `static.crates.io`). The development stack has no
-`sandbox-proxy`, so it has no `egress` mode.
+```yaml
+languages: [rust, typescript]
+sandbox:
+  isolation: container
+  exec_timeout_seconds: 2700   # each command after the setup; default 1800
+setup:
+  command: pnpm install --frozen-lockfile && cargo fetch --locked
+  registries: [npm, crates]
+  timeout_seconds: 1800        # the default
+commands:
+  test: pnpm exec vitest run && cargo test --workspace --locked
+tests_command: pnpm exec vitest run
+proof_timeout_seconds: 3600    # the criterion proof, setups included; default 900
+```
+
+- **Where it runs.** In a sandbox of its own, over the same checkout, before the
+  sandbox the agent, the checks or the criterion tests get. That sandbox is
+  removed before the next one starts. What the setup leaves is the checkout itself
+  (`node_modules`, for example) and `/deps`, where the toolchains keep their package
+  caches. Both are removed with the checkout: every sandbox's setup starts from
+  nothing, so a run repeats the install for its agent, its checks, each side of the
+  criterion proof and each held-out scenario.
+- **What it can reach.** The registries it names, and nothing else, through
+  `sandbox-proxy`. With none it has no network. A policy cannot add a host:
+  `deploy/sandbox/squid.conf` holds them.
+
+  | Registry | Hosts |
+  |---|---|
+  | `npm` | `registry.npmjs.org` |
+  | `crates` | `index.crates.io`, `static.crates.io` |
+  | `pypi` | `pypi.org`, `files.pythonhosted.org` |
+  | `nuget` | `api.nuget.org` |
+  | `go` | `proxy.golang.org`, `sum.golang.org` |
+
+  So a dependency from a git repository, or a package whose install script downloads
+  from anywhere else (a prebuilt binary, a browser), fails the setup.
+- **Where it comes from.** The policy at the commit the run pinned on its base
+  branch, like the checks, never the agent's branch. It installs what the checkout it
+  runs on locks: the agent's own lockfile, once the agent has changed it.
+- **What is recorded.** On the agent's run, `artifacts.setup`: exit status, duration
+  and the redacted end of its output. Among a run's checks, `dependency_setup`. A setup
+  that exits non-zero fails the run with `setup_failed`, and one that runs out of time
+  with `setup_timed_out`; no command runs after it.
+- **Where it works.** In the container tiers on Docker (`container`, `gvisor`,
+  `microvm`). The `worktree` tier and the Kubernetes backend refuse a policy with a
+  `setup`, because they cannot hold it to its registries. The single-user stack has
+  no `sandbox-proxy`, so there only a setup with no `registries` runs.
+- **What to ignore.** The agent's commits take everything git does not ignore, so
+  `.gitignore` must cover what the setup installs.
+- **pnpm's version.** The setup fetches the pnpm that `package.json` pins in
+  `packageManager` from the npm registry, so `registries` must hold `npm`.
+
+[Time limits](reliability.md#setup-and-check-time-limits) says what bounds each step.
+
+Without a `setup`, a repository's tests must build from what is in the checkout: for
+Rust, run `cargo vendor` and commit `vendor/` with the `.cargo/config.toml` it prints.
+
+`sandbox.setup_commands` still run at the start of every sandbox, with that sandbox's
+network: none for the checks.
 
 **Development stack.** Its worker runs commands as its own processes (the
 `worktree` tier), and the worker image has only Python. The stack also starts
 `docker-proxy`, so a repository can use the container tier and these images
 instead: run `make dev-sandbox-images`, then set `SCF_SANDBOX_KIND=container`,
-or set `sandbox: {isolation: container}` in the repository's policy.
+or set `sandbox: {isolation: container}` in the repository's policy. Its
+`sandbox-proxy` serves a policy's `setup` as the production stack's does.
 
 ## Kernel-boundary sandboxing (F34)
 

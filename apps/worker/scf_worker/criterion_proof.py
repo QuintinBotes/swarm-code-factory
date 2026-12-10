@@ -210,7 +210,7 @@ def _run_tests(
                 settings=None,
                 network=SandboxNetwork.NONE,  # whatever the policy asks for
                 timeout_s=max(1, int(deadline - time.monotonic())),
-            ) as (_, run_command):
+            ) as (_, run_command, _):
                 for test in tests:
                     if time.monotonic() >= deadline:
                         break  # the rest stay unrun: could_not_run, never proven
@@ -291,7 +291,7 @@ def prove_criteria(
             tests_command=tests_command,
             run_id=run_id,
             workspace_id=workspace_id,
-            deadline=time.monotonic() + proof_budget(),
+            deadline=time.monotonic() + (policy.proof_timeout_seconds or proof_budget()),
         )
         before = run(merge_base, overlay_from=head)
         after = run(head, overlay_from=None)

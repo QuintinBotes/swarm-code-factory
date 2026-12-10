@@ -443,6 +443,42 @@
       "title": "PolicySandboxBlock",
       "type": "object"
     },
+    "PolicySetup": {
+      "additionalProperties": false,
+      "description": "The ``setup`` block: installs the repository's dependencies before its checks (#693).\n\n``command`` runs in a sandbox of its own, before the sandbox a run's agent, checks or\ncriterion tests get, over the same checkout. It reaches the package ``registries``\nnamed here and nothing else; what runs after it has the network it always had.",
+      "properties": {
+        "command": {
+          "minLength": 1,
+          "title": "Command",
+          "type": "string"
+        },
+        "registries": {
+          "items": {
+            "enum": [
+              "npm",
+              "crates",
+              "pypi",
+              "nuget",
+              "go"
+            ],
+            "type": "string"
+          },
+          "title": "Registries",
+          "type": "array"
+        },
+        "timeout_seconds": {
+          "default": 1800,
+          "exclusiveMinimum": 0,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "title": "PolicySetup",
+      "type": "object"
+    },
     "PolicySkillProfiles": {
       "properties": {
         "allowed": {
@@ -765,6 +801,19 @@
       "default": null,
       "title": "Name"
     },
+    "proof_timeout_seconds": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Proof Timeout Seconds"
+    },
     "purpose": {
       "anyOf": [
         {
@@ -824,6 +873,17 @@
       "default": 1,
       "title": "Schema Version",
       "type": "integer"
+    },
+    "setup": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicySetup"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "skill_profiles": {
       "$ref": "#/$defs/PolicySkillProfiles"

@@ -295,10 +295,12 @@ def line_services(
         if policy is None or name is None:
             return _failed("no_test_command", f"the policy declares none of {TEST_COMMANDS}")
         tests = policy.model_copy(update={"commands": {name: commands[name]}})
-        [on_base] = checks(inp, run, base, tests)
+        on_base = checks(inp, run, base, tests)[-1]  # after the policy's setup, if any
         if not on_base.passed:
             return _failed("base_not_green", on_base.output_tail[-500:])
-        [on_head] = checks(inp, run, head, tests)
+        on_head = checks(inp, run, head, tests)[-1]
+        if on_head.id != name:  # the setup failed, so the tests did not run
+            return _failed(on_head.id, on_head.output_tail[-500:])
         return ServiceStationResult("not_red" if on_head.passed else "succeeded")
 
     def policy_checks(inp: ServiceStationInput, run: _Run) -> ServiceStationResult:

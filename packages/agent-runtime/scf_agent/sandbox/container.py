@@ -57,19 +57,36 @@ def _load_docker() -> Any:
     return docker
 
 
-def _container_name(agent_run_id: uuid.UUID) -> str:
-    return f"scf-sbx-{agent_run_id}"
+#: Where the toolchains keep packages when the sandbox has a ``/deps``, so what a setup
+#: downloads outlives its sandbox (#693). The images keep them on the ``/tmp`` tmpfs.
+_DEPS_ENV = {
+    "CARGO_HOME": "/deps/cargo",
+    "COREPACK_HOME": "/deps/corepack",
+    "GOPATH": "/deps/go",
+    "NUGET_PACKAGES": "/deps/nuget",
+    "UV_CACHE_DIR": "/deps/uv",
+    "XDG_CACHE_HOME": "/deps/cache",
+    "npm_config_cache": "/deps/npm",
+    "npm_config_store_dir": "/deps/pnpm",
+}
 
 
-def _validate_subpath(spec: SandboxSpec) -> str:
-    """The run's checkout subpath, refused unless it names one directory inside the volume."""
-    if not spec.worktree_subpath:
+def _container_name(spec: SandboxSpec) -> str:
+    """The container's name. sandbox-proxy reads a sandbox's registries from it, through
+    Docker's DNS, so nothing in the sandbox can widen them (deploy/sandbox/squid.conf)."""
+    if spec.registries:
+        return ".".join([f"scf-setup-{spec.agent_run_id.hex}", *spec.registries])
+    return f"scf-sbx-{spec.agent_run_id}"
+
+
+def _validate_subpath(subpath: str) -> str:
+    """``subpath``, refused unless it names one directory inside the worktree volume."""
+    if not subpath:
         # Without a subpath the sandbox would see every run's checkout on the volume.
         raise SandboxStartupError(
             "refusing to mount the whole worktree volume: the sandbox needs the run's "
             "checkout under SCF_SANDBOX_WORKTREE_ROOT"
         )
-    subpath = spec.worktree_subpath
     if {"", ".", ".."} & set(subpath.split("/")):  # absolute, the volume root, or out of it
         raise SandboxStartupError(
             f"refusing worktree subpath {subpath!r}: it must name one directory inside the volume"
@@ -79,23 +96,28 @@ def _validate_subpath(spec: SandboxSpec) -> str:
 
 def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
     """The exact ``containers.create`` kwargs (hardening matrix)."""
-    subpath = _validate_subpath(spec)
+    subpaths = {"/workspace": _validate_subpath(spec.worktree_subpath)}
+    if spec.deps_subpath:
+        subpaths["/deps"] = _validate_subpath(spec.deps_subpath)
     docker = _load_docker()
     # The docker SDK Mount does not yet expose ``subpath`` (Engine >= 26.1's
     # ``volume-subpath``); inject ``VolumeOptions.Subpath`` directly. Mount is a
     # plain dict subclass, so the extra key serialises through to the daemon.
-    mount = docker.types.Mount(
-        target="/workspace",
-        source=spec.worktree_volume,
-        type="volume",
-        read_only=False,
-    )
-    mount["VolumeOptions"] = {"Subpath": subpath}
-    environment = dict(spec.env)
+    mounts = []
+    for target, subpath in subpaths.items():
+        mount = docker.types.Mount(
+            target=target,
+            source=spec.worktree_volume,
+            type="volume",
+            read_only=False,
+        )
+        mount["VolumeOptions"] = {"Subpath": subpath}
+        mounts.append(mount)
+    environment = {**(_DEPS_ENV if spec.deps_subpath else {}), **spec.env}
     return {
         "image": spec.image,
         "command": ["tini", "--", "sleep", "infinity"],
-        "name": _container_name(spec.agent_run_id),
+        "name": _container_name(spec),
         "labels": {
             SANDBOX_LABEL: "true",
             RUN_ID_LABEL: str(spec.agent_run_id),
@@ -103,7 +125,7 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         },
         "user": f"{spec.run_as_uid}:{spec.run_as_gid}",
         "working_dir": "/workspace",
-        "mounts": [mount],
+        "mounts": mounts,
         "network_mode": "none",
         "read_only": True,
         "tmpfs": {
