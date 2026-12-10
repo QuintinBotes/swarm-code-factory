@@ -1,11 +1,13 @@
 """Temporal worker process entrypoint (F25).
 
 ``python -m scf_worker.temporal_main`` builds and runs a
-``temporalio.worker.Worker`` registering ``forge.FeatureWorkflow``, the line
-interpreter ``forge.StationWorkflow`` and every Activity on the configured task
-queue. It shares the ``apps/worker`` image/dependency closure and runs as a *second*
-process alongside the Celery worker (Celery still serves FSM-backed runs and
-non-workflow jobs — §12).
+``temporalio.worker.Worker`` registering ``scf.FeatureWorkflow``, the line
+interpreter ``scf.StationWorkflow`` and every Activity on the configured task
+queue. Until 0.2.0 a second worker drains the namespace and queue from before the
+rename (``forge``, ``forge-feature``) under the old type names, so workflows started
+there finish; none start there (:func:`build_workers`). It shares the
+``apps/worker`` image/dependency closure and runs as a *second* process alongside
+the Celery worker (Celery still serves FSM-backed runs and non-workflow jobs — §12).
 
 The ``persist_transition`` Activity writes the Postgres ``workflow_run`` projection
 through a session-per-call store, keeping it byte-faithful for the board timeline,
@@ -21,16 +23,21 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
+from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
+from temporalio.client import Client
+from temporalio.service import RPCError, RPCStatusCode
+from temporalio.worker import Worker
 
 from scf_agent.sandbox.settings import SandboxSettings
 from scf_contracts import RunStatus, WorkflowRun
 from scf_contracts.env import getenv
+from scf_contracts.legacy_names import warn_once
 from scf_db import create_session_factory
 from scf_db.line_claims import release_run, renew_claims
 from scf_db.models import AgentRun
@@ -142,13 +149,13 @@ def _mirrors(workspace_id: uuid.UUID) -> list[Path]:
     return [p for p in root.glob("*/*") if (p / "HEAD").is_file()] if root.is_dir() else []
 
 
-#: Below the workflow's 60 s start-to-close for ``forge.cleanup_worktree``: a slow
+#: Below the workflow's 60 s start-to-close for ``scf.cleanup_worktree``: a slow
 #: cleanup reports ``False`` instead of timing out the activity and failing the cancel.
 CLEANUP_BUDGET_SECONDS = 45.0
 
 
 def make_cleanup_fn(factory: sessionmaker[Session]) -> Callable[[CleanupInput], bool]:
-    """The ``forge.cleanup_worktree`` body, run when a run is cancelled.
+    """The ``scf.cleanup_worktree`` body, run when a run is cancelled.
 
     It removes the worktrees the run's agents left and expires the gate requests
     still pending for the run, as whoever cancelled it (spec K §4.11): a request
@@ -194,14 +201,14 @@ def make_cleanup_fn(factory: sessionmaker[Session]) -> Callable[[CleanupInput], 
 def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowActivities:
     """Build the worker's Activities over a DB-backed projection store.
 
-    ``forge.create_approval`` is wired to the real approval service (spec K
+    ``scf.create_approval`` is wired to the real approval service (spec K
     P0): a Temporal feature run opens its spec/plan/pr gate requests in
-    Postgres instead of failing at the first gate. ``forge.run_red_team_scan``
-    records the run's verdict (issue #170). ``forge.cleanup_worktree`` is bound
+    Postgres instead of failing at the first gate. ``scf.run_red_team_scan``
+    records the run's verdict (issue #170). ``scf.cleanup_worktree`` is bound
     too, so cancelling a run reaches ``cancelled`` (spec K §4.11). Issue #250 binds
-    ``forge.load_guard_inputs``, ``forge.run_agent`` and ``forge.pause_and_notify``;
-    #251 binds ``forge.run_checks`` and #252 the pull request (opened once).
-    ``forge.resume_agent`` still refuses, and so does ``forge.run_agent`` for a line's
+    ``scf.load_guard_inputs``, ``scf.run_agent`` and ``scf.pause_and_notify``;
+    #251 binds ``scf.run_checks`` and #252 the pull request (opened once).
+    ``scf.resume_agent`` still refuses, and so does ``scf.run_agent`` for a line's
     agent station. #181 binds a body for every line service in the catalog. A human
     station's gate is opened and read through the approval tables (#180).
     """
@@ -224,12 +231,68 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
     )
 
 
+async def namespace_exists(client: Client, namespace: str) -> bool:
+    """Whether ``namespace`` is registered on the cluster ``client`` talks to."""
+    try:
+        await client.workflow_service.describe_namespace(
+            DescribeNamespaceRequest(namespace=namespace)
+        )
+    except RPCError as exc:
+        if exc.status == RPCStatusCode.NOT_FOUND:
+            return False
+        raise
+    return True
+
+
+async def build_workers(
+    settings: TemporalSettings,
+    activities: WorkflowActivities,
+    connect: Callable[[TemporalSettings], Awaitable[Client]] = get_temporal_client,
+) -> list[Worker]:
+    """The worker for the current namespace and queue, and one draining the old ones.
+
+    The old namespace and queue (``temporal_legacy_*``) hold workflows started before
+    the rename, under the ``forge.*`` type names. Until 0.2.0 they are polled so those
+    workflows finish; a fresh install, which never had the old namespace, gets no such
+    worker. An install that kept the old names (``TEMPORAL_NAMESPACE=forge`` and
+    ``TEMPORAL_TASK_QUEUE=forge-feature``) has one worker registering both sets.
+    """
+    client = await connect(settings)
+    legacy = settings.legacy
+    both = bool(settings.temporal_legacy_namespace) and legacy is None
+    workers = [
+        build_temporal_worker(
+            client, activities, task_queue=settings.temporal_task_queue, legacy=both
+        )
+    ]
+    if legacy is None:
+        return workers
+    legacy_client = await connect(legacy)
+    if not await namespace_exists(legacy_client, legacy.temporal_namespace):
+        logger.info("no pre-rename namespace %r to drain", legacy.temporal_namespace)
+        return workers
+    warn_once(
+        f"Temporal namespace {legacy.temporal_namespace!r} "
+        f"(task queue {legacy.temporal_task_queue!r})",
+        f"{settings.temporal_namespace!r} ({settings.temporal_task_queue!r}); "
+        "this worker drains it, set TEMPORAL_LEGACY_NAMESPACE= once it is empty",
+    )
+    workers.append(
+        build_temporal_worker(
+            legacy_client,
+            activities,
+            task_queue=legacy.temporal_task_queue,
+            current=False,
+            legacy=True,
+        )
+    )
+    return workers
+
+
 async def run(settings: TemporalSettings | None = None) -> None:
     settings = settings or TemporalSettings()
-    client = await get_temporal_client(settings)
-    activities = build_activities()
-    worker = build_temporal_worker(client, activities, task_queue=settings.temporal_task_queue)
-    await worker.run()
+    workers = await build_workers(settings, build_activities())
+    await asyncio.gather(*(worker.run() for worker in workers))
 
 
 def main() -> None:

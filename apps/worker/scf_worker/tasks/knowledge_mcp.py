@@ -1,9 +1,9 @@
 """F20 MCP sync-and-index Celery tasks (queue ``knowledge``).
 
-* ``forge.knowledge.mcp_full_sync`` — full enumerate + reconcile.
-* ``forge.knowledge.mcp_incremental_sync`` — skip unchanged by change-token/hash,
+* ``scf.knowledge.mcp_full_sync`` — full enumerate + reconcile.
+* ``scf.knowledge.mcp_incremental_sync`` — skip unchanged by change-token/hash,
   still tombstone-sweep on a complete enumeration.
-* ``forge.knowledge.refresh_stale_mcp_sources`` — beat: enqueue an incremental
+* ``scf.knowledge.refresh_stale_mcp_sources`` — beat: enqueue an incremental
   sync for every ``sync_and_index`` source older than its ``freshness_sla_minutes``.
 
 The heavy lifting is :class:`~scf_knowledge.mcp_indexer.McpSyncIndexer`; the
@@ -234,16 +234,16 @@ def refresh_stale_mcp_sources(
 # --------------------------------------------------------------------------- #
 
 
-@celery_app.task(name="forge.knowledge.mcp_full_sync", queue="knowledge")
+@celery_app.task(name="scf.knowledge.mcp_full_sync", queue="knowledge")
 def mcp_full_sync_task(source_id: str) -> dict[str, Any]:
     return mcp_full_sync(source_id).model_dump(mode="json")
 
 
-@celery_app.task(name="forge.knowledge.mcp_incremental_sync", queue="knowledge")
+@celery_app.task(name="scf.knowledge.mcp_incremental_sync", queue="knowledge")
 def mcp_incremental_sync_task(source_id: str) -> dict[str, Any]:
     return mcp_incremental_sync(source_id).model_dump(mode="json")
 
 
-@celery_app.task(name="forge.knowledge.refresh_stale_mcp_sources", queue="knowledge")
+@celery_app.task(name="scf.knowledge.refresh_stale_mcp_sources", queue="knowledge")
 def refresh_stale_mcp_sources_task() -> dict[str, Any]:
     return refresh_stale_mcp_sources()

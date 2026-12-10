@@ -38,7 +38,7 @@ import { actorLabel, relativeTime } from "./format";
 import { HELD_OUT_SECTION_ID, HeldOutScenarios } from "./held-out-scenarios";
 import { ReviewPanel } from "./review-panel";
 
-const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
+export const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -59,10 +59,12 @@ function undecidedScenarios(error: unknown): string[] | null {
   return detail?.error === "held_out_scenarios_undecided" ? (detail.scenario_ids ?? []) : null;
 }
 
-function decisionErrorMessage(error: unknown): string {
+export function decisionErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
       return "You don't have permission to decide this gate.";
+    if (undecidedScenarios(error))
+      return "Its held-out scenarios need a decision first, on the Approvals page.";
     if (error.status === 409) return "This gate was already resolved.";
   }
   return "Couldn't record the decision. Please try again.";

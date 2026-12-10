@@ -1,16 +1,16 @@
-"""The durable line interpreter: ``forge.StationWorkflow`` (spec K §4.2, ADR-0020).
+"""The durable line interpreter: ``scf.StationWorkflow`` (spec K §4.2, ADR-0020).
 
 A line run enters a state, runs its station (agent, service or human), and routes the
 station's outcome with the pure :class:`TransitionEvaluator` over string states.
-Every effect is an activity: ``forge.persist_station`` records each visit,
-``forge.persist_transition`` the run's state and status. Visits are bounded by
+Every effect is an activity: ``scf.persist_station`` records each visit,
+``scf.persist_transition`` the run's state and status. Visits are bounded by
 ``max_visits`` and agent stations by the line's token budget. An outcome with no
 edge parks the run (``escalated``) or fails it. A parked run waits for ``resume``
 (an Update, from a user); ``cancel_run`` (a Signal) cancels the in-flight activity,
 cleans up and ends the run as ``cancelled``.
 
 A human station opens its visit's approval request and waits; its outcome and the
-transition's actor are only what ``forge.read_station_gate`` reads from Postgres. The
+transition's actor are only what ``scf.read_station_gate`` reads from Postgres. The
 ``station_gate_changed`` Signal only wakes the wait, which also wakes itself every 15
 minutes and at the gate's deadline (ADR-0020). Before a long wait's history nears
 Temporal's limit, the run continues as new carrying its state, the waiting visit and
@@ -52,6 +52,7 @@ with workflow.unsafe.imports_passed_through():
     from scf_workflow.exceptions import GuardFailedError, InvalidTransitionError
     from scf_workflow.temporal.determinism import PureGuardContext, TransitionEvaluator
     from scf_workflow.temporal.ids import station_visit_id, transition_idempotency_key
+    from scf_workflow.temporal.names import activity_name
     from scf_workflow.temporal.payloads import (
         EVENT_CANCEL,
         EVENT_RESUME,
@@ -121,7 +122,7 @@ def _label(path: str, value: object) -> str:
     return f"[source: {path} {tag}] {text} [end of {path} {tag}]"
 
 
-@workflow.defn(name="forge.StationWorkflow")
+@workflow.defn(name="scf.StationWorkflow")
 class StationWorkflow:
     """Durable interpreter of one line run (agent and service stations)."""
 
@@ -305,7 +306,7 @@ class StationWorkflow:
         try:
             result: AgentRunResultDTO = await self._cancellable(
                 workflow.start_activity(
-                    "forge.run_agent",
+                    activity_name("run_agent"),
                     arg=inp,
                     start_to_close_timeout=timedelta(seconds=station.timeout_seconds),
                     heartbeat_timeout=_HEARTBEAT,
@@ -359,7 +360,7 @@ class StationWorkflow:
         try:
             result: ServiceStationResult = await self._cancellable(
                 workflow.start_activity(
-                    "forge.run_service_station",
+                    activity_name("run_service_station"),
                     arg=inp,
                     start_to_close_timeout=timedelta(seconds=timeout),
                     heartbeat_timeout=_HEARTBEAT,
@@ -409,7 +410,7 @@ class StationWorkflow:
                 # Cancellable: a pr gate reads the repository's policy, which can stall.
                 gate: StationGateResult = await self._cancellable(
                     workflow.start_activity(
-                        "forge.open_station_gate",
+                        activity_name("open_station_gate"),
                         arg=inp,
                         start_to_close_timeout=_GATE_TIMEOUT,
                         heartbeat_timeout=_HEARTBEAT,
@@ -432,7 +433,7 @@ class StationWorkflow:
                 self._gate_hint = False
                 inp.expire = workflow.now() >= inp.expires_at
                 gate = await workflow.execute_activity(
-                    "forge.read_station_gate",
+                    activity_name("read_station_gate"),
                     arg=inp,
                     start_to_close_timeout=_GATE_TIMEOUT,
                     retry_policy=_PERSIST_RETRY,
@@ -511,7 +512,7 @@ class StationWorkflow:
             self._running.status = "cancelled"
             await self._persist_station(self._running)
         await workflow.execute_activity(
-            "forge.cleanup_worktree",
+            activity_name("cleanup_worktree"),
             arg=CleanupInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -587,7 +588,7 @@ class StationWorkflow:
     # ------------------------------------------------------------------ #
     async def _persist_station(self, rec: StationVisitRecord) -> None:
         await workflow.execute_activity(
-            "forge.persist_station",
+            activity_name("persist_station"),
             arg=rec,
             start_to_close_timeout=_PERSIST_TIMEOUT,
             retry_policy=_PERSIST_RETRY,
@@ -621,7 +622,7 @@ class StationWorkflow:
             run_status=run_status,
         )
         await workflow.execute_activity(
-            "forge.persist_transition",
+            activity_name("persist_transition"),
             arg=rec,
             start_to_close_timeout=_PERSIST_TIMEOUT,
             retry_policy=_PERSIST_RETRY,
@@ -656,4 +657,23 @@ def _record_error(rec: StationVisitRecord, exc: ActivityError) -> None:
     rec.error_message = (cause.message if isinstance(cause, FailureError) else str(exc))[:500]
 
 
-__all__ = ["ATTESTATION_MISSING", "PARK_OUTCOMES", "StationWorkflow", "load_line"]
+@workflow.defn(name="forge.StationWorkflow")
+class LegacyStationWorkflow(StationWorkflow):
+    """``StationWorkflow`` under its name before the rename, for runs started then.
+
+    Registered only by the worker draining the old namespace, until 0.2.0; it calls
+    the ``forge.*`` activities its history names (:func:`activity_name`).
+    """
+
+    @workflow.run
+    async def run(self, params: StationParams) -> str:
+        return await super().run(params)
+
+
+__all__ = [
+    "ATTESTATION_MISSING",
+    "PARK_OUTCOMES",
+    "LegacyStationWorkflow",
+    "StationWorkflow",
+    "load_line",
+]

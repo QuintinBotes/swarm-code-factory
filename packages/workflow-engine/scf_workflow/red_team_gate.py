@@ -67,7 +67,7 @@ RED_TEAM_REQUIRED = "red_team_required_by_risk_class"
 
 @dataclass
 class RedTeamInput:
-    """Argument to a red-team scan (the ``forge.run_red_team_scan`` activity's
+    """Argument to a red-team scan (the ``scf.run_red_team_scan`` activity's
     payload, shared verbatim by the V1 gate path).
 
     The adversary attacks the candidate spec/diff for ``workflow_run_id`` before

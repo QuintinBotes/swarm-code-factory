@@ -1,5 +1,27 @@
 {
   "$defs": {
+    "CommitIdentity": {
+      "additionalProperties": false,
+      "description": "The ``commit_identity`` block: the git author and committer of agent commits (#640).",
+      "properties": {
+        "email": {
+          "default": "agent@scf.local",
+          "maxLength": 254,
+          "pattern": "^[^\\s<>@\\x00-\\x1f]+@[^\\s<>@\\x00-\\x1f]+$",
+          "title": "Email",
+          "type": "string"
+        },
+        "name": {
+          "default": "scf-agent",
+          "maxLength": 100,
+          "pattern": "^[^<>\\x00-\\x1f\\x7f]*\\w[^<>\\x00-\\x1f\\x7f]*$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "title": "CommitIdentity",
+      "type": "object"
+    },
     "Condition": {
       "description": "A single ``field <op> value`` predicate.",
       "properties": {
@@ -698,6 +720,9 @@
       },
       "title": "Commands",
       "type": "object"
+    },
+    "commit_identity": {
+      "$ref": "#/$defs/CommitIdentity"
     },
     "deploy_rules": {
       "$ref": "#/$defs/DeployRules"
