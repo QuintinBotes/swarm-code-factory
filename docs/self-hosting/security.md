@@ -171,6 +171,13 @@ stored credentials has none: delivery refuses (`GitHubAppNotConfigured`, or
 unavailable, even when the variables are set. The API's own GitHub client for
 webhooks and repository sync still reads the API container's variables.
 
+Registering a repository (`POST /integration/repositories`) uses the same App as
+the runs: the workspace's own, else, only in development, the `SCF_GITHUB_*` one.
+`GET /integration/github/health` checks that App (an App JWT on `GET /app`), and
+its `message` names which one it checked. With no App it answers
+`not_configured`, and says so when `SCF_GITHUB_APP_ID` is set outside
+development, where runs do not use it.
+
 **Upgrade in this order**, so delivery never fails in between:
 
 1. Upgrade the API, which adds the route.

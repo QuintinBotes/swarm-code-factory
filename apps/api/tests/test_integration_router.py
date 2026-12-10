@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient
 from scf_api.main import create_app
 from scf_api.routers.integration import (
     get_github_client,
-    get_github_client_optional,
     get_github_webhook_secret,
     get_slack_notifier,
 )
@@ -276,37 +275,6 @@ def test_write_route_501_when_no_github_creds(
         assert resp.status_code == 501, resp.text
     finally:
         integ._github_client_singleton.cache_clear()
-
-
-def test_health_route_returns_healthresult(
-    authenticate_app: Callable[..., FastAPI],
-) -> None:
-    app = create_app()
-    authenticate_app(app)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"resources": {}})
-
-    gh = GitHubClient(token="t", transport=httpx.MockTransport(handler))
-    app.dependency_overrides[get_github_client_optional] = lambda: gh
-    with TestClient(app) as c:
-        resp = c.get("/integration/github/health")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["healthy"] is True
-
-
-def test_health_route_not_configured(
-    authenticate_app: Callable[..., FastAPI],
-) -> None:
-    app = create_app()
-    authenticate_app(app)
-    app.dependency_overrides[get_github_client_optional] = lambda: None
-    with TestClient(app) as c:
-        resp = c.get("/integration/github/health")
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body["healthy"] is False
-    assert body["status"] == "not_configured"
 
 
 def test_audit_sink_redacts_detail() -> None:
