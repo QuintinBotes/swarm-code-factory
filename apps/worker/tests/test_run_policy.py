@@ -23,9 +23,14 @@ from scf_agent.testing import ScriptedModelClient, finish_response, tool_respons
 from scf_contracts import AcceptanceCriterion, AgentObjective, RepoTarget, SandboxKind
 from scf_db.base import Base
 from scf_db.models import RepositoryConnection, Workspace
-from scf_worker.agent_runner import with_tests_command
+from scf_worker.agent_runner import failure_result, with_tests_command
 from scf_worker.review_rules import POLICY_COMMIT_KEY, pin_policy_commit, policy_at, policy_ref
-from scf_worker.run_workspace import REVISION_BRANCH_KEY, ToolchainMissing, prepared_workspace
+from scf_worker.run_workspace import (
+    REVISION_BRANCH_KEY,
+    ToolchainMissing,
+    _repo_policy,
+    prepared_workspace,
+)
 
 MAIN_POLICY = "repo_id: app\ntests_command: main-tests\n"
 BASE_POLICY = "repo_id: app\ntests_command: python -m pytest\ncommands:\n  t: no-such-tool-xyz\n"
@@ -87,6 +92,49 @@ def test_tests_command_comes_from_the_base_branch_not_the_default(repo: Path) ->
     objective = with_tests_command(pin_policy_commit(_objective(repo)))
 
     assert objective.context["tests_command"] == "python -m pytest"
+
+
+@pytest.mark.parametrize(
+    ("policy", "reason"),
+    [
+        (
+            "repo_id: app\nmax_iterations: word-1\nflaky_reruns: [word-1]\n",
+            "policy file is not valid: flaky_reruns (int_type), max_iterations (int_parsing)",
+        ),
+        # A check over the whole file, whose message quotes the value.
+        (
+            "repo_id: app\nschema_version: 2\nrules:\n"
+            + "  - {id: word-1, effect: deny, reason: r}\n" * 2,
+            "policy file is not valid: policy (value_error)",
+        ),
+        # A parse error, whose message quotes the line.
+        ("repo_id: app\nname: word-1: [\n", "policy file is not a valid YAML mapping"),
+        ("repo_id: app\nname: !word-1 x\n", "policy file is not a valid YAML mapping"),
+        ("repo_id: app\nmax_iterations: !!int word-1\n", "policy file is not a valid YAML mapping"),
+        ("word-1\n", "policy file is not a valid YAML mapping"),
+    ],
+)
+def test_a_run_names_the_failing_field_of_its_policy_not_the_value(
+    repo: Path, policy: str, reason: str
+) -> None:
+    _git(repo, "checkout", "-q", "integration")
+    _commit_policy(repo, policy, "a policy that does not load")
+    objective = pin_policy_commit(_objective(repo))
+
+    with (
+        pytest.raises(ValueError) as caught,
+        prepared_workspace(
+            objective,
+            run_id=uuid.uuid4(),
+            workspace_id=uuid.uuid4(),
+            settings=SandboxSettings(kind=SandboxKind.WORKTREE),
+        ),
+    ):
+        pytest.fail("the policy does not load")
+    assert failure_result(uuid.uuid4(), None, caught.value).error == f"ValueError: {reason}"
+    with pytest.raises(ValueError) as caught:
+        _repo_policy(repo)
+    assert str(caught.value) == reason
 
 
 def test_the_preflight_checks_the_base_branchs_policy_not_a_revisions(repo: Path) -> None:

@@ -29,12 +29,18 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import AgentObjective, Policy, RepoTarget
 from scf_contracts.legacy_names import warn_once
 from scf_db.models import Task
-from scf_policy.loader import LEGACY_POLICY_RELATIVE_PATH, POLICY_RELATIVE_PATH, load_policy
+from scf_policy.loader import (
+    LEGACY_POLICY_RELATIVE_PATH,
+    POLICY_RELATIVE_PATH,
+    PolicyFileRefused,
+    load_policy,
+)
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
 
 logger = logging.getLogger(__name__)
@@ -110,11 +116,26 @@ def _policy_bytes(mirror: Path, ref: str) -> bytes | None:
     return None
 
 
+def run_policy(path: Path) -> Policy:
+    """:func:`load_policy`, whose error a run records: it names each failing field and its
+    error type, as the ``/policy`` routes do, and quotes nothing from the file."""
+    try:
+        return load_policy(path)
+    except PolicyFileRefused:
+        raise
+    except ValidationError as exc:
+        fields = ", ".join(
+            f"{'.'.join(map(str, e['loc'])) or 'policy'} ({e['type']})" for e in exc.errors()
+        )
+        raise ValueError(f"policy file is not valid: {fields}") from None
+    except (ValueError, yaml.YAMLError):
+        raise ValueError("policy file is not a valid YAML mapping") from None
+
+
 def policy_at(mirror: Path, ref: str) -> Policy | None:
     """The policy committed at ``ref`` (a commit or a branch); ``None`` when it has none.
 
-    Raises ``ValueError`` or ``yaml.YAMLError`` when the file does not parse or
-    validate (pydantic's ``ValidationError`` and ``UnicodeDecodeError`` are ``ValueError``s).
+    Raises ``ValueError`` when the file does not parse or validate (:func:`run_policy`).
     """
     raw = _policy_bytes(mirror, ref)
     if raw is None:
@@ -122,7 +143,7 @@ def policy_at(mirror: Path, ref: str) -> Policy | None:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "policy.yaml"
         path.write_bytes(raw)
-        return load_policy(path)
+        return run_policy(path)
 
 
 def review_rules_stamp(
