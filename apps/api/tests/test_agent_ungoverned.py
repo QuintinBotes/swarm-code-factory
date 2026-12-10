@@ -234,3 +234,77 @@ def test_a_durable_engine_that_cannot_start_the_run_refuses_it(
     assert _nothing_ran(agent_session, enqueued)
     [run] = agent_session.scalars(select(WorkflowRun)).all()
     assert run.status.value == "failed"  # a start that reached Temporal is recorded failed
+
+
+# -- report runs (#649) ------------------------------------------------------------ #
+
+REPORT = {"objective": "Measure it", "run_kind": "report", "repo_targets": [{"repo": REPO}]}
+
+
+@pytest.mark.parametrize("backend", ["postgres_fsm", "temporal"])
+def test_a_report_run_goes_straight_to_the_worker_in_production(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    environment: Callable[[str], None],
+    fake_temporal: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    """It changes no repository, so no workflow gate applies to it."""
+    monkeypatch.setenv("WORKFLOW_ENGINE_BACKEND", backend)
+    environment("production")
+    _task(agent_session)
+
+    resp = client.post("/agent/runs", json=REPORT)
+
+    assert resp.status_code == 202, resp.text
+    assert resp.json()["workflow_run_id"] is None
+    [objective] = enqueued
+    assert objective.run_kind == "report"
+    assert fake_temporal.started == []
+    [row] = agent_session.scalars(select(AgentRun)).all()
+    assert row.inputs["run_kind"] == "report"
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ({"tracker_ref": "github_issues:acme/widgets#1"}, "not a tracker_ref"),
+        ({"task_id": str(uuid.uuid4())}, "task_id"),
+        ({"repo_targets": []}, "exactly one repository"),
+        ({"execution_mode": "supervised_multi_agent"}, "single_agent"),
+        ({"repo_targets": [{"repo": "acme/unknown"}]}, "not connected"),
+    ],
+)
+def test_a_report_run_the_api_cannot_honour_is_refused(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    environment: Callable[[str], None],
+    extra: dict[str, Any],
+    reason: str,
+) -> None:
+    environment("development")
+    _task(agent_session)
+
+    resp = client.post("/agent/runs", json={**REPORT, **extra})
+
+    assert resp.status_code == 422, resp.text
+    assert reason in resp.text
+    assert _nothing_ran(agent_session, enqueued)
+
+
+def test_a_report_run_reads_a_connected_repository_and_no_path_of_the_callers(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    environment: Callable[[str], None],
+) -> None:
+    environment("development")
+    _task(agent_session)
+
+    resp = client.post("/agent/runs", json={**REPORT, "context": {"repo_path": "/etc"}})
+
+    assert resp.status_code == 202, resp.text
+    assert "repo_path" not in enqueued[0].context
