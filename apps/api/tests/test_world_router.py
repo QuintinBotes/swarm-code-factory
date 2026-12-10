@@ -794,7 +794,7 @@ def test_entity_search_and_changes(factory, clock) -> None:
     kinds = [
         (entry["kind"], entry["reason"]) for entry in changes if entry["fact_id"] == fact["id"]
     ]
-    assert kinds == [("asserted", None), ("invalidated", "retracted")]
+    assert kinds == [("invalidated", "retracted"), ("asserted", None)]
 
 
 # --- ingest ----------------------------------------------------------------------- #

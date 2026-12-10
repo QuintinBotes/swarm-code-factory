@@ -192,10 +192,14 @@ def bound_from_stored(
 class FactTimes(Protocol):
     """The four timestamps the two predicates read (structural, no import)."""
 
-    valid_from: datetime | None
-    valid_to: datetime | None
-    recorded_at: datetime
-    invalidated_at: datetime | None
+    @property
+    def valid_from(self) -> datetime | None: ...
+    @property
+    def valid_to(self) -> datetime | None: ...
+    @property
+    def recorded_at(self) -> datetime: ...
+    @property
+    def invalidated_at(self) -> datetime | None: ...
 
 
 def holds_at(fact: FactTimes, at: datetime) -> bool:
