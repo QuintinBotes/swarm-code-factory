@@ -250,6 +250,11 @@ never silently reported as free.
   `PATH`, not just your interactive shell's.
 - **`stop_reason: auth_error`** — the CLI itself reported it is not logged in;
   run `claude login` / `codex login` again on the host.
+- **Run escalated with `soft_time_limit_exceeded`** — the run used up its time
+  limit. With the local CLI an agent run gets 3000 s by default; raise
+  `SCF_AGENT_RUN_SOFT_TIME_LIMIT` for longer runs (see
+  [reliability.md](reliability.md#agent-run-time-limit)). The steps made before
+  the limit are kept on the run.
 - **Worker container cannot resolve `host.docker.internal`** — on Docker
   Desktop (macOS/Windows) this resolves out of the box. On Linux Docker
   Engine, add `extra_hosts: ["host.docker.internal:host-gateway"]` to the

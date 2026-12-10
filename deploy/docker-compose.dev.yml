@@ -267,6 +267,13 @@ services:
       SCF_SANDBOX_IMAGE_RUST: ${SCF_SANDBOX_IMAGE_RUST:-${FORGE_SANDBOX_IMAGE_RUST:-swarm-code-factory/sandbox-rust:dev}}
       SCF_SANDBOX_IMAGE_DOTNET: ${SCF_SANDBOX_IMAGE_DOTNET:-${FORGE_SANDBOX_IMAGE_DOTNET:-swarm-code-factory/sandbox-dotnet:dev}}
       SCF_SANDBOX_IMAGE_POLYGLOT: ${SCF_SANDBOX_IMAGE_POLYGLOT:-${FORGE_SANDBOX_IMAGE_POLYGLOT:-swarm-code-factory/sandbox-polyglot:dev}}
+      # Time limits (docs/self-hosting/reliability.md). Empty keeps the code's
+      # default: 300/360 s for every task; an agent run gets 3000 s with the
+      # local-CLI provider (#635).
+      SCF_TASK_SOFT_TIME_LIMIT: ${SCF_TASK_SOFT_TIME_LIMIT:-${FORGE_TASK_SOFT_TIME_LIMIT:-}}
+      SCF_TASK_TIME_LIMIT: ${SCF_TASK_TIME_LIMIT:-${FORGE_TASK_TIME_LIMIT:-}}
+      SCF_AGENT_RUN_SOFT_TIME_LIMIT: ${SCF_AGENT_RUN_SOFT_TIME_LIMIT:-${FORGE_AGENT_RUN_SOFT_TIME_LIMIT:-}}
+      SCF_AGENT_RUN_TIME_LIMIT: ${SCF_AGENT_RUN_TIME_LIMIT:-${FORGE_AGENT_RUN_TIME_LIMIT:-}}
       # Knowledge sync: the same value as the api's; the worker checks the root again.
       # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:

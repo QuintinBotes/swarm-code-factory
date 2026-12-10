@@ -12,6 +12,7 @@ from celery import Celery
 from celery.exceptions import SoftTimeLimitExceeded
 
 import scf_worker.reliability as reliability
+from scf_contracts import env as scf_env
 from scf_worker.agent_runner import run_agent_task
 from scf_worker.indexer import index_source_task
 from scf_worker.reliability import (
@@ -86,6 +87,124 @@ def test_settings_from_env_bad_int_falls_back(monkeypatch: pytest.MonkeyPatch) -
     cfg = WorkerReliabilitySettings.from_env()
     assert cfg.max_retries == 3
     assert cfg.task_soft_time_limit == 300
+
+
+_PROVIDER_ENV = (
+    "SCF_MODEL_PROVIDER",
+    "SCF_LOCAL_CLI_ENABLED",
+    "SCF_CLI_BRIDGE_URL",
+    "SCF_LOCAL_CLI_TIMEOUT_S",
+    "SCF_MODEL_TIMEOUT_S",
+    "SCF_TASK_SOFT_TIME_LIMIT",
+    "SCF_TASK_TIME_LIMIT",
+    "SCF_AGENT_RUN_SOFT_TIME_LIMIT",
+    "SCF_AGENT_RUN_TIME_LIMIT",
+)
+
+
+@pytest.fixture
+def no_provider_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    for name in scf_env.aliases(_PROVIDER_ENV):  # the old-prefix fallbacks too
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def test_an_agent_run_gets_the_task_limits_with_an_api_provider(
+    no_provider_env: pytest.MonkeyPatch,
+) -> None:
+    no_provider_env.setenv("SCF_MODEL_PROVIDER", "anthropic")
+    no_provider_env.setenv("ANTHROPIC_API_KEY", "test-key")
+    no_provider_env.setenv("SCF_TASK_SOFT_TIME_LIMIT", "400")
+    cfg = WorkerReliabilitySettings.from_env()
+    assert (cfg.agent_run_soft_time_limit, cfg.agent_run_time_limit) == (400, 460)
+
+
+def test_an_agent_run_gets_longer_with_the_local_cli_provider(
+    no_provider_env: pytest.MonkeyPatch,
+) -> None:
+    """#635: 300 s fits about six local-CLI calls; the other tasks keep theirs."""
+    no_provider_env.setenv("SCF_MODEL_PROVIDER", "local_cli")
+    no_provider_env.setenv("SCF_CLI_BRIDGE_URL", "http://bridge:8099")
+    cfg = WorkerReliabilitySettings.from_env()
+    assert (cfg.task_soft_time_limit, cfg.task_time_limit) == (300, 360)
+    assert cfg.agent_run_soft_time_limit == reliability.LOCAL_CLI_AGENT_RUN_SOFT_TIME_LIMIT
+    assert cfg.agent_run_time_limit == cfg.agent_run_soft_time_limit + 60
+
+
+def test_the_agent_run_limits_can_be_set(no_provider_env: pytest.MonkeyPatch) -> None:
+    no_provider_env.setenv("SCF_MODEL_PROVIDER", "local_cli")
+    no_provider_env.setenv("SCF_CLI_BRIDGE_URL", "http://bridge:8099")
+    no_provider_env.setenv("SCF_AGENT_RUN_SOFT_TIME_LIMIT", "5000")
+    no_provider_env.setenv("SCF_AGENT_RUN_TIME_LIMIT", "5400")
+    cfg = WorkerReliabilitySettings.from_env()
+    assert (cfg.agent_run_soft_time_limit, cfg.agent_run_time_limit) == (5000, 5400)
+
+
+def test_a_model_call_as_long_as_the_run_is_warned_about(
+    no_provider_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One allowed bridge call must not outlast the whole run (#635)."""
+    no_provider_env.setenv("SCF_MODEL_PROVIDER", "local_cli")
+    no_provider_env.setenv("SCF_CLI_BRIDGE_URL", "http://bridge:8099")
+    no_provider_env.setenv("SCF_LOCAL_CLI_TIMEOUT_S", "900")
+    no_provider_env.setenv("SCF_AGENT_RUN_SOFT_TIME_LIMIT", "300")
+    with caplog.at_level("WARNING", logger="scf_worker.reliability"):
+        WorkerReliabilitySettings.from_env()
+    assert "SCF_AGENT_RUN_SOFT_TIME_LIMIT" in caplog.text
+    caplog.clear()
+    no_provider_env.setenv("SCF_AGENT_RUN_SOFT_TIME_LIMIT", "3000")
+    with caplog.at_level("WARNING", logger="scf_worker.reliability"):
+        WorkerReliabilitySettings.from_env()
+    assert caplog.text == ""
+
+
+def test_the_visibility_timeout_stays_above_the_agent_run_hard_limit() -> None:
+    """acks_late + a visibility timeout under the hard limit would redeliver a live run."""
+    app = Celery("t")
+    configure_reliability(app, WorkerReliabilitySettings())
+    assert app.conf.broker_transport_options["visibility_timeout"] == 3600
+    app = Celery("t")
+    configure_reliability(
+        app, WorkerReliabilitySettings(agent_run_soft_time_limit=7200, agent_run_time_limit=7260)
+    )
+    assert app.conf.broker_transport_options["visibility_timeout"] == 7560
+
+
+def test_the_visibility_timeout_fits_every_task_with_its_own_limit() -> None:
+    """A long knowledge sync must not be delivered twice either (#635)."""
+    app = Celery("t")
+    configure_reliability(app, WorkerReliabilitySettings())
+
+    @app.task(time_limit=3900)
+    def long_sync() -> None: ...
+
+    @app.task
+    def short() -> None: ...
+
+    assert reliability.fit_visibility_timeout(app) == 4200
+    assert app.conf.broker_transport_options["visibility_timeout"] == 4200
+
+
+def test_the_worker_fits_the_visibility_timeout_to_its_tasks_when_it_starts() -> None:
+    from celery.signals import celeryd_init
+
+    from scf_worker.celery_app import celery_app
+
+    before = dict(celery_app.conf.broker_transport_options)
+    try:
+        celeryd_init.send(sender="worker@test", instance=None, conf=celery_app.conf)
+        timeout = celery_app.conf.broker_transport_options["visibility_timeout"]
+    finally:
+        celery_app.conf.broker_transport_options = before
+    assert timeout >= sync_source_task.time_limit + 300
+    assert timeout >= run_agent_task.time_limit + 300
+
+
+def test_the_agent_run_task_carries_its_own_limits() -> None:
+    from scf_worker.celery_app import RELIABILITY
+
+    assert run_agent_task.soft_time_limit == RELIABILITY.agent_run_soft_time_limit
+    assert run_agent_task.time_limit == RELIABILITY.agent_run_time_limit
 
 
 def test_configure_reliability_applies_celery_knobs() -> None:

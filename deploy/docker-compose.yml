@@ -359,6 +359,10 @@ services:
       SCF_WORKER_MAX_TASKS_PER_CHILD: ${SCF_WORKER_MAX_TASKS_PER_CHILD:-${FORGE_WORKER_MAX_TASKS_PER_CHILD:-200}}
       SCF_TASK_SOFT_TIME_LIMIT: ${SCF_TASK_SOFT_TIME_LIMIT:-${FORGE_TASK_SOFT_TIME_LIMIT:-300}}
       SCF_TASK_TIME_LIMIT: ${SCF_TASK_TIME_LIMIT:-${FORGE_TASK_TIME_LIMIT:-360}}
+      # An agent run's own limits (#635). Empty: the task limits above, or 3000 s
+      # soft with the local-CLI provider; the hard limit is a minute past the soft.
+      SCF_AGENT_RUN_SOFT_TIME_LIMIT: ${SCF_AGENT_RUN_SOFT_TIME_LIMIT:-${FORGE_AGENT_RUN_SOFT_TIME_LIMIT:-}}
+      SCF_AGENT_RUN_TIME_LIMIT: ${SCF_AGENT_RUN_TIME_LIMIT:-${FORGE_AGENT_RUN_TIME_LIMIT:-}}
       SCF_TASK_MAX_RETRIES: ${SCF_TASK_MAX_RETRIES:-${FORGE_TASK_MAX_RETRIES:-3}}
       # HARD-13: the worker resolves BYOK secrets through the same master KEK as
       # the API; fail-closed if unset (no ephemeral key in production).
