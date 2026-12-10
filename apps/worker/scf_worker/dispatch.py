@@ -24,6 +24,7 @@ from typing import Any
 from scf_auth.redaction import REDACTED, SecretRedactor
 from scf_contracts import AgentObjective, CodeHost
 from scf_contracts.env import getenv
+from scf_contracts.legacy_names import warn_once
 from scf_db.models import Task
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_integrations.code_hosts.github import git_env as github_git_env
@@ -40,8 +41,18 @@ TokenMinter = Callable[[str], str]
 logger = logging.getLogger(__name__)
 
 
+DEFAULT_MIRRORS_DIR = Path("/var/lib/scf/mirrors")
+#: The default before the rename, still used while only it exists (until 0.2.0).
+LEGACY_MIRRORS_DIR = Path("/var/lib/forge/mirrors")
+
+
 def mirrors_dir() -> Path:
-    return Path(getenv("SCF_REPO_MIRRORS_DIR", "/var/lib/forge/mirrors"))
+    if configured := getenv("SCF_REPO_MIRRORS_DIR"):
+        return Path(configured)
+    if not DEFAULT_MIRRORS_DIR.exists() and LEGACY_MIRRORS_DIR.is_dir():
+        warn_once(str(LEGACY_MIRRORS_DIR), str(DEFAULT_MIRRORS_DIR))
+        return LEGACY_MIRRORS_DIR
+    return DEFAULT_MIRRORS_DIR
 
 
 _REPO_PART = re.compile(r"[A-Za-z0-9_.-]{1,100}")
@@ -119,6 +130,22 @@ def resolve_run_repository(
             f"no mirror of {full_name} for this workspace and no GitHub App credentials to fetch it"
         )
     return objective.model_copy(update={"context": {**context, "repo_path": str(path)}})
+
+
+def run_mirror(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> Path:
+    """The workspace's mirror of ``repo``, fetched first when code host credentials exist.
+
+    Raises :class:`RepositoryUnavailable` with no credentials and no mirror.
+    """
+    objective = AgentObjective(
+        objective="mirror",
+        context={
+            "repo_full_name": repo,
+            "workspace_id": str(workspace_id),
+            "workflow_run_id": str(run_id),
+        },
+    )
+    return Path(str(resolve_run_repository(objective).context["repo_path"]))
 
 
 def _git_env(token: str | None, git_env: Callable[[str], dict[str, str]]) -> dict[str, str]:
@@ -313,6 +340,7 @@ __all__ = [
     "mirrors_dir",
     "objective_for_task",
     "resolve_run_repository",
+    "run_mirror",
     "split_repo_name",
     "workspace_mirrors",
 ]

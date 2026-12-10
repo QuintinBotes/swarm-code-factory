@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import inspect
 import json
 import logging
@@ -37,7 +38,7 @@ from temporalio.exceptions import ApplicationError
 
 from scf_contracts import RunStatus, WorkflowRun, WorkflowState
 from scf_contracts.legacy_names import BRANCH_PREFIX
-from scf_contracts.lines import SERVICE_CATALOG
+from scf_contracts.lines import SERVICE_CATALOG, canonical_service
 from scf_workflow.red_team_gate import evaluate_red_team
 from scf_workflow.store import (
     STATION_KINDS,
@@ -48,6 +49,7 @@ from scf_workflow.store import (
 )
 from scf_workflow.temporal.converter import REDACTED, redact_secrets
 from scf_workflow.temporal.ids import station_visit_id
+from scf_workflow.temporal.names import legacy_name
 from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ApprovalInput,
@@ -243,34 +245,36 @@ class WorkflowActivities:
 
         self._store: WorkflowStore = store or InMemoryWorkflowStore()
         self._guard_inputs_fn = pick(
-            guard_inputs_fn, _default_guard_inputs, "forge.load_guard_inputs"
+            guard_inputs_fn, _default_guard_inputs, "scf.load_guard_inputs"
         )
-        self._run_agent_fn = pick(run_agent_fn, _default_run_agent, "forge.run_agent")
-        self._resume_agent_fn = pick(resume_agent_fn, _default_resume_agent, "forge.resume_agent")
-        self._run_checks_fn = pick(run_checks_fn, _default_run_checks, "forge.run_checks")
-        self._open_pr_fn = pick(
-            open_pr_fn, _default_open_pr, "forge.open_pr_with_spec_traceability"
-        )
-        self._notify_fn = pick(notify_fn, _default_notify, "forge.pause_and_notify")
-        self._cleanup_fn = pick(cleanup_fn, _default_cleanup, "forge.cleanup_worktree")
-        self._approval_fn = pick(approval_fn, _default_approval, "forge.create_approval")
-        self._red_team_fn = pick(red_team_fn, _default_red_team, "forge.run_red_team_scan")
+        self._run_agent_fn = pick(run_agent_fn, _default_run_agent, "scf.run_agent")
+        self._resume_agent_fn = pick(resume_agent_fn, _default_resume_agent, "scf.resume_agent")
+        self._run_checks_fn = pick(run_checks_fn, _default_run_checks, "scf.run_checks")
+        self._open_pr_fn = pick(open_pr_fn, _default_open_pr, "scf.open_pr_with_spec_traceability")
+        self._notify_fn = pick(notify_fn, _default_notify, "scf.pause_and_notify")
+        self._cleanup_fn = pick(cleanup_fn, _default_cleanup, "scf.cleanup_worktree")
+        self._approval_fn = pick(approval_fn, _default_approval, "scf.create_approval")
+        self._red_team_fn = pick(red_team_fn, _default_red_team, "scf.run_red_team_scan")
         self._draft_scenarios_fn = pick(
-            draft_scenarios_fn, _default_draft_scenarios, "forge.draft_held_out_scenarios"
+            draft_scenarios_fn, _default_draft_scenarios, "scf.draft_held_out_scenarios"
         )
         # No stand-in, even with fakes: an unbound service refuses (``not_configured``).
         self._service_bodies = dict(service_bodies or {})
         # Nor for a human gate: a stand-in decision would be one nobody made.
-        self._open_station_gate_fn = open_station_gate_fn or _refuse("forge.open_station_gate")
-        self._read_station_gate_fn = read_station_gate_fn or _refuse("forge.read_station_gate")
+        self._open_station_gate_fn = open_station_gate_fn or _refuse("scf.open_station_gate")
+        self._read_station_gate_fn = read_station_gate_fn or _refuse("scf.read_station_gate")
 
     @property
     def store(self) -> WorkflowStore:
         return self._store
 
-    def register(self) -> list[Callable[..., Awaitable[object]]]:
-        """The bound activity methods to register on a worker."""
-        return [
+    def register(self, *, legacy: bool = False) -> list[Callable[..., Awaitable[object]]]:
+        """The bound activity methods to register on a worker.
+
+        ``legacy`` returns them under their names before the rename (``forge.*``) instead,
+        for the worker draining the old namespace until 0.2.0.
+        """
+        current: list[Callable[..., Awaitable[object]]] = [
             self.persist_transition,
             self.persist_station,
             self.load_guard_inputs,
@@ -287,10 +291,11 @@ class WorkflowActivities:
             self.open_station_gate,
             self.read_station_gate,
         ]
+        return [_legacy_alias(fn) for fn in current] if legacy else current
 
     # -- projection writer (idempotent) ----------------------------------- #
 
-    @activity.defn(name="forge.persist_transition")
+    @activity.defn(name="scf.persist_transition")
     async def persist_transition(self, rec: TransitionRecord) -> int:
         return await _heartbeating(self._persist, rec, {"phase": "persist"})
 
@@ -326,6 +331,8 @@ class WorkflowActivities:
                 "skill": rec.skill,
                 "payload": dict(rec.payload),
                 "idempotency_key": rec.idempotency_key,
+                # When a run paused for a person and was resumed (#611).
+                "at": _now().isoformat(),
             }
         )
         run.context["transitions"] = transitions
@@ -338,7 +345,7 @@ class WorkflowActivities:
         self._store.update(run)
         return sequence
 
-    @activity.defn(name="forge.persist_station")
+    @activity.defn(name="scf.persist_station")
     async def persist_station(self, rec: StationVisitRecord) -> str:
         """Record one station visit and mirror it into the run's context (spec K §4.3, §4.11).
 
@@ -352,7 +359,7 @@ class WorkflowActivities:
     def _persist_station(self, rec: StationVisitRecord) -> str:
         store = self._store
         if not isinstance(store, StationVisitStore):
-            _refuse("forge.persist_station")(rec)
+            _refuse("scf.persist_station")(rec)
         unfit = [
             name
             for name, width in _VISIT_WIDTHS.items()
@@ -377,13 +384,13 @@ class WorkflowActivities:
 
     # -- IO-bound guard resolution ---------------------------------------- #
 
-    @activity.defn(name="forge.load_guard_inputs")
+    @activity.defn(name="scf.load_guard_inputs")
     async def load_guard_inputs(self, req: GuardInputsRequest) -> GuardInputs:
         return await _heartbeating(self._guard_inputs_fn, req, {"phase": "guard_inputs"})
 
     # -- agent (F06 LangGraph), heartbeating ------------------------------ #
 
-    @activity.defn(name="forge.run_agent")
+    @activity.defn(name="scf.run_agent")
     async def run_agent(self, inp: RunAgentInput) -> AgentRunResultDTO:
         return await _heartbeating(
             self._run_agent_fn,
@@ -392,7 +399,7 @@ class WorkflowActivities:
             executor=_AGENT_THREADS,
         )
 
-    @activity.defn(name="forge.resume_agent")
+    @activity.defn(name="scf.resume_agent")
     async def resume_agent(self, inp: ResumeAgentInput) -> AgentRunResultDTO:
         return await _heartbeating(
             self._resume_agent_fn,
@@ -403,29 +410,29 @@ class WorkflowActivities:
 
     # -- verification (F08), PR (F03/F08) --------------------------------- #
 
-    @activity.defn(name="forge.run_checks")
+    @activity.defn(name="scf.run_checks")
     async def run_checks(self, inp: RunChecksInput) -> ChecksResult:
         return await _heartbeating(
             self._run_checks_fn, inp, {"phase": "checks"}, executor=_CHECK_THREADS
         )
 
-    @activity.defn(name="forge.open_pr_with_spec_traceability")
+    @activity.defn(name="scf.open_pr_with_spec_traceability")
     async def open_pr_with_spec_traceability(self, inp: OpenPrInput) -> OpenPrResult:
         return await _heartbeating(self._open_pr_fn, inp, {"phase": "open_pr"})
 
     # -- notifications (F16) + approvals (F36) ---------------------------- #
 
-    @activity.defn(name="forge.pause_and_notify")
+    @activity.defn(name="scf.pause_and_notify")
     async def pause_and_notify(self, inp: NotifyInput) -> bool:
         return await _heartbeating(self._notify_fn, inp, {"phase": "notify"})
 
-    @activity.defn(name="forge.create_approval")
+    @activity.defn(name="scf.create_approval")
     async def create_approval(self, inp: ApprovalInput) -> str:
         return str(await _heartbeating(self._approval_fn, inp, {"phase": "approval"}))
 
     # -- red-team gate (heterogeneous adversary, sandboxed) --------------- #
 
-    @activity.defn(name="forge.draft_held_out_scenarios")
+    @activity.defn(name="scf.draft_held_out_scenarios")
     async def draft_held_out_scenarios(self, inp: DraftScenariosInput) -> DraftScenariosResult:
         """A verifier on another model family drafts held-out scenarios (#258).
 
@@ -434,7 +441,7 @@ class WorkflowActivities:
         details = {"phase": "draft_held_out_scenarios", "workflow_run_id": str(inp.workflow_run_id)}
         return await _heartbeating(self._draft_scenarios_fn, inp, details, executor=_AGENT_THREADS)
 
-    @activity.defn(name="forge.run_red_team_scan")
+    @activity.defn(name="scf.run_red_team_scan")
     async def run_red_team_scan(self, inp: RedTeamInput) -> RedTeamResult:
         """Attack the candidate change; return a block/survive verdict.
 
@@ -451,12 +458,14 @@ class WorkflowActivities:
 
     # -- line service stations (spec K §4.2) ------------------------------ #
 
-    @activity.defn(name="forge.run_service_station")
+    @activity.defn(name="scf.run_service_station")
     async def run_service_station(self, inp: ServiceStationInput) -> ServiceStationResult:
         """Run the body bound to ``inp.name``; an unbound name refuses (``not_configured``).
 
         Only the outputs the catalog declares, of their declared type, are kept.
         """
+        # An input scheduled before the rename may name a ``forge.*`` service.
+        inp = replace(inp, name=canonical_service(inp.name))
         body = self._service_bodies.get(inp.name) or _refuse(inp.name)
         details = {"phase": "service_station", "service": inp.name}
         result = await _heartbeating(body, inp, details, executor=_CHECK_THREADS)
@@ -471,21 +480,32 @@ class WorkflowActivities:
 
     # -- line human stations (spec K §4.2) -------------------------------- #
 
-    @activity.defn(name="forge.open_station_gate")
+    @activity.defn(name="scf.open_station_gate")
     async def open_station_gate(self, inp: StationGateInput) -> StationGateResult:
         """Open the visit's approval request, or return the one it has in any status."""
         return await _heartbeating(self._open_station_gate_fn, inp, {"phase": "open_gate"})
 
-    @activity.defn(name="forge.read_station_gate")
+    @activity.defn(name="scf.read_station_gate")
     async def read_station_gate(self, inp: StationGateInput) -> StationGateResult:
         """Read the visit's request and decisions; past the deadline, expire it if pending."""
         return await _heartbeating(self._read_station_gate_fn, inp, {"phase": "read_gate"})
 
     # -- compensation ----------------------------------------------------- #
 
-    @activity.defn(name="forge.cleanup_worktree")
+    @activity.defn(name="scf.cleanup_worktree")
     async def cleanup_worktree(self, inp: CleanupInput) -> bool:
         return await asyncio.to_thread(self._cleanup_fn, inp)  # git + DB work blocks
+
+
+def _legacy_alias(fn: Callable[..., Awaitable[object]]) -> Callable[..., Awaitable[object]]:
+    """``fn`` as an activity under its pre-rename name, with the same argument types."""
+    name = activity._Definition.must_from_callable(fn).name or fn.__name__
+
+    @functools.wraps(fn, updated=())  # not __dict__: it holds fn's own definition
+    async def alias(*args: Any) -> object:
+        return await fn(*args)
+
+    return activity.defn(name=legacy_name(name))(alias)
 
 
 async def _heartbeating[I, O](

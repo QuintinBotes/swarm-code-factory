@@ -58,7 +58,7 @@ class FakeApiError(Exception):
 
 @dataclass
 class FakeExec:
-    exit_code: int = 0
+    exit_code: int | None = 0
     stdout: bytes = b""
     stderr: bytes = b""
 
@@ -215,7 +215,7 @@ def _spec(kind: SandboxKind = SandboxKind.CONTAINER, **overrides: Any) -> Sandbo
         "agent_run_id": uuid.uuid4(),
         "workspace_id": uuid.uuid4(),
         "kind": kind,
-        "host_worktree_path": "/srv/forge/worktrees/runA/tree",
+        "host_worktree_path": "/srv/scf/worktrees/runA/tree",
         "worktree_volume": "forge-worktrees",
         "worktree_subpath": "runA/tree",
         "image": "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
@@ -343,6 +343,7 @@ async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
         "name": "workspace",
         "mountPath": "/workspace",
         "subPath": "runA/tree",
+        "readOnly": False,
     }
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["workspace"]["persistentVolumeClaim"] == {"claimName": "forge-worktrees"}
@@ -351,6 +352,14 @@ async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
     assert volumes["home"]["emptyDir"]["medium"] == "Memory"
     assert all(set(v) <= {"name", "emptyDir", "persistentVolumeClaim"} for v in pod["volumes"])
     assert "hostNetwork" not in pod and "hostPID" not in pod
+
+
+async def test_a_read_only_checkout_is_mounted_read_only() -> None:
+    kube = FakeKubernetes()
+    await _provider(kube).create(_spec(read_only_workspace=True))
+    (container,) = kube.created[0]["spec"]["containers"]
+    [workspace] = [m for m in container["volumeMounts"] if m["name"] == "workspace"]
+    assert workspace["readOnly"] is True
 
 
 @pytest.mark.parametrize("subpath", ["", "/", "../other", "runA/../.."])
@@ -402,6 +411,13 @@ async def test_run_command_shape_and_timeout() -> None:
     assert out.exit_code == 124
     assert out.sandbox_kind is SandboxKind.CONTAINER
     assert out.container_id == session.sandbox_id
+
+
+async def test_a_command_with_no_exit_status_is_an_error() -> None:
+    kube = FakeKubernetes(exec_results=[FakeExec(exit_code=None)])
+    session = await _provider(kube).create(_spec())
+    with pytest.raises(SandboxExecError, match="exit status is unknown"):
+        await session.run("make test", cwd="/workspace", timeout_s=30)
 
 
 async def test_run_demux_stdout_stderr_and_exit_code() -> None:
@@ -570,7 +586,7 @@ def test_the_lattice_gives_the_same_answers_on_both_backends(
             language="python",
             agent_run_id=uuid.uuid4(),
             workspace_id=uuid.uuid4(),
-            host_worktree_path="/srv/forge/worktrees/run/tree",
+            host_worktree_path="/srv/scf/worktrees/run/tree",
         )
         provider = build_sandbox_provider(
             settings.model_copy(update={"kind": spec.kind}),

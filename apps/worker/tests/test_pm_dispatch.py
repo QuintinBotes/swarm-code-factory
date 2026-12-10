@@ -1,7 +1,7 @@
 """Spec M M3/M2 worker path: issue-driven dispatch + run write-back.
 
 Covers acceptance criteria 2, 4 and 6 at the worker seam
-(``forge.pm.process_webhook`` + ``scf_worker.tasks.pm_dispatch``):
+(``scf.pm.process_webhook`` + ``scf_worker.tasks.pm_dispatch``):
 
 * an ``issues.labeled`` delivery with ``scf:run`` on a connected repository
   from an allowed sender enqueues exactly one run whose objective is built
@@ -864,7 +864,7 @@ def test_tracker_without_label_trigger_dispatch_is_not_applicable(
 
 
 def test_dispatch_task_registered() -> None:
-    assert PM_DISPATCH_TASK == "forge.pm.dispatch_issue"
+    assert PM_DISPATCH_TASK == "scf.pm.dispatch_issue"
     assert PM_DISPATCH_TASK in celery_app.tasks
 
 
@@ -1180,6 +1180,8 @@ class _FakeTemporalClient:
     Like Temporal under ``REJECT_DUPLICATE``, it refuses a workflow id it started.
     """
 
+    namespace = "scf"
+
     def __init__(self) -> None:
         self.started: list[Any] = []
         self._ids: set[str] = set()
@@ -1255,7 +1257,7 @@ def test_a_governed_dispatch_starts_one_workflow_run_and_enqueues_no_agent(
     assert trigger["started_by"] == "github:octocat"
     assert trigger["tracker"]["delivery_id"] == "gh-1"
     assert trigger["tracker"]["connection_id"] == str(connection_id)
-    # The objective comes from the re-fetched issue, kept for forge.run_agent.
+    # The objective comes from the re-fetched issue, kept for scf.run_agent.
     assert trigger["objective"]["objective"] == "Make widgets accessible"
     assert trigger["objective"]["description"] == BODY
     # The agent renders the issue's text as untrusted data under this label (ADR-0014).
@@ -1404,7 +1406,7 @@ def _governed_run(
 
 
 def _reach(factory: sessionmaker[Session], run_id: uuid.UUID, state: str) -> None:
-    """The worker records the run entering ``state``, as ``forge.persist_transition`` does."""
+    """The worker records the run entering ``state``, as ``scf.persist_transition`` does."""
     import asyncio
 
     from scf_worker.temporal_main import SessionPerCallStore
@@ -1545,7 +1547,7 @@ def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     # Production refuses in-memory stores at load (#366); these tests only read the environment.
     for name in DURABLE_STORE_BACKENDS:
         monkeypatch.setenv(f"SCF_{name.upper()}", "db")
-    monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
+    monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/scf/specs")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

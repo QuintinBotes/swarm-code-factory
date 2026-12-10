@@ -31,7 +31,7 @@ from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.auth.rbac import Permission
 from scf_api.db import get_db
 from scf_api.deps import Principal, SettingsDep, get_current_principal
-from scf_api.enqueue import celery_app
+from scf_api.enqueue import WORKER_QUEUE, celery_app
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.knowledge import _workspace_root
@@ -265,10 +265,10 @@ _celery_app = celery_app  # the seam tests monkeypatch
 
 def enqueue_agent_run(objective: AgentObjective) -> None:
     _celery_app().send_task(
-        "forge.agent.run",
+        "scf.agent.run",
         args=[objective.model_dump(mode="json")],
         kwargs={"idempotency_key": objective.context["agent_run_id"]},
-        queue="forge",
+        queue=WORKER_QUEUE,
     )
 
 
@@ -498,6 +498,11 @@ def run(
     402 and a detail naming the cap (#230).
     """
     server_context: dict | None = None
+    if body.tracker_ref and body.run_kind == "report":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="a report run takes an objective, not a tracker_ref",
+        )
     if body.tracker_ref:
         objective, server_context = _objective_from_tracker_ref(
             principal, store, tracker_adapters, body
@@ -523,6 +528,8 @@ def run(
         objective.primary_repo_target is not None
         # A supervised run stays on its direct path (ADR-0007), governed nowhere (#277).
         and objective.execution_mode != ExecutionMode.SUPERVISED_MULTI_AGENT
+        # A report run changes nothing, so no workflow gate applies to it (#649).
+        and objective.run_kind != "report"
     )
     try:
         if governable and resolve_backend() == "temporal":
@@ -672,7 +679,7 @@ def get_run_pull_request(
 
 
 #: The task that bundles a run's branch from the worker's mirror (#638).
-EXPORT_BRANCH_TASK = "forge.agent.export_branch"
+EXPORT_BRANCH_TASK = "scf.agent.export_branch"
 #: How long a bundle request waits for the worker.
 EXPORT_TIMEOUT_S = 60.0
 
@@ -708,7 +715,7 @@ def export_run_branch(session: SessionDep, principal: ReaderDep, run_id: uuid.UU
     pending = _celery_app().send_task(
         EXPORT_BRANCH_TASK,
         args=[str(run.workspace_id), str(repo), str(branch), str(head), base],
-        queue="forge",
+        queue=WORKER_QUEUE,
         expires=EXPORT_TIMEOUT_S,  # a request no one waits for any more is not run
     )
     try:

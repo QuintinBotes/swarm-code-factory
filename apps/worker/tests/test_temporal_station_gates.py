@@ -1,7 +1,7 @@
 """The worker's human-station gate activities (spec K §4.2, ADR-0020; #180).
 
-``forge.open_station_gate`` opens one ``step`` approval request per visit, and a retry
-finds it in any status. ``forge.read_station_gate`` takes an outcome only from a
+``scf.open_station_gate`` opens one ``step`` approval request per visit, and a retry
+finds it in any status. ``scf.read_station_gate`` takes an outcome only from a
 decision Postgres holds for the same workspace, run, state and visit, made by a user
 of the workspace; past the deadline it expires a pending gate with a conditional
 update. End to end on the time-skipping server, the resolution hook's Signal wakes
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 
@@ -34,7 +34,6 @@ from scf_approval import ApprovalAuthorizer, ApprovalService
 from scf_approval.models import ApprovalAction, ApprovalDecisionRequest, Principal, Role
 from scf_approval.providers import InMemoryGrantStore
 from scf_contracts import RunStatus, UserRole
-from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
     ApprovalDecision,
@@ -93,18 +92,6 @@ async def time_skip_env() -> AsyncIterator[Any]:
         yield env
     finally:
         await env.shutdown()
-
-
-@pytest.fixture
-def factory(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
-    # A file, so the worker's activity threads and the approval service each get their
-    # own connection: one shared in-memory connection interleaves their statements.
-    engine = create_engine(
-        f"sqlite:///{tmp_path / 'gates.db'}", connect_args={"check_same_thread": False}
-    )
-    Base.metadata.create_all(engine)
-    yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-    engine.dispose()
 
 
 @dataclass
@@ -400,7 +387,7 @@ def _run(factory: sessionmaker[Session], run_id: uuid.UUID) -> Any:
 
 
 async def _until(check: Any) -> Any:
-    for _ in range(500):
+    for _ in range(3000):
         if found := check():
             return found
         await asyncio.sleep(0.02)

@@ -31,6 +31,7 @@ from scf_agent.sandbox.base import (
     SandboxExecError,
     SandboxRuntimeUnavailable,
     SandboxStartupError,
+    known_status,
 )
 from scf_agent.sandbox.output import cap_output
 from scf_contracts import CommandOutput, SandboxKind, SandboxNetwork, SandboxSpec
@@ -88,7 +89,7 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         target="/workspace",
         source=spec.worktree_volume,
         type="volume",
-        read_only=False,
+        read_only=spec.read_only_workspace,
     )
     mount["VolumeOptions"] = {"Subpath": subpath}
     environment = dict(spec.env)
@@ -144,6 +145,7 @@ class ContainerSandboxSession:
         self._container = container
         self._artifact_store = artifact_store
         self._output_cap_bytes = output_cap_bytes
+        self._killed = False
         # F34: the same session serves container/gvisor/microvm — the kind (and
         # the OCI runtime that realises it) travels with the spec.
         self.kind = spec.kind if spec.kind is not SandboxKind.WORKTREE else SandboxKind.CONTAINER
@@ -251,10 +253,12 @@ class ContainerSandboxSession:
                 stdout_b += out_chunk[: keep - len(stdout_b)]
             if err_chunk and len(stderr_b) < keep:
                 stderr_b += err_chunk[: keep - len(stderr_b)]
-        inspected = api.exec_inspect(exec_id)
-        exit_code = inspected.get("ExitCode")
+        # The command has ended when the daemon says so.
+        # run() kills the container at the command's own limit, which ends this wait.
+        while (inspected := api.exec_inspect(exec_id)).get("Running") and not self._killed:
+            time.sleep(1)
         return {
-            "exit_code": 0 if exit_code is None else int(exit_code),
+            "exit_code": known_status(inspected.get("ExitCode")),
             "stdout": bytes(stdout_b),
             "stderr": bytes(stderr_b),
             "timed_out": False,
@@ -268,6 +272,7 @@ class ContainerSandboxSession:
             return False
 
     def _kill(self) -> None:
+        self._killed = True
         with contextlib.suppress(Exception):
             self._container.kill()
 
@@ -285,8 +290,7 @@ class ContainerSandboxProvider:
         *,
         docker_host: str = "tcp://docker-proxy:2375",
         client: Any = None,
-        # kept: persistent name, renaming would orphan existing data
-        egress_network: str = "forge_sandbox_egress",
+        egress_network: str = "scf_sandbox_egress",
         egress_proxy: str = "http://sandbox-proxy:3128",
         artifact_store: ArtifactStore | None = None,
         output_cap_bytes: int = 262144,

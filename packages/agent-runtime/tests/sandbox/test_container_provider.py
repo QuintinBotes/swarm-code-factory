@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import shlex
+import time
 import uuid
 
 import pytest
@@ -10,6 +12,7 @@ from _sandbox_fakes import FakeDockerClient, FakeExecResult
 
 from scf_agent.sandbox import (
     ContainerSandboxProvider,
+    SandboxExecError,
     SandboxSettings,
     SandboxStartupError,
     build_sandbox_provider,
@@ -40,7 +43,7 @@ async def test_create_args_hardening(fake_docker_client: FakeDockerClient, conta
     mounts = kwargs["mounts"]
     assert len(mounts) == 1
     assert mounts[0]["Target"] == "/workspace"
-    assert mounts[0]["Source"] == "forge_repos"
+    assert mounts[0]["Source"] == "scf_repos"
     assert mounts[0]["VolumeOptions"]["Subpath"] == "runA/tree"
 
     # The container was actually started.
@@ -119,6 +122,54 @@ async def test_run_demux_stdout_stderr(
     assert out.exit_code == 0
 
 
+async def test_the_daemon_gives_a_commands_exit_status(
+    fake_docker_client: FakeDockerClient, container_spec, monkeypatch
+) -> None:
+    monkeypatch.setattr("scf_agent.sandbox.container.time.sleep", lambda _: None)
+    reports = [
+        {"ExitCode": None, "Running": True},
+        {"ExitCode": None, "Running": True},
+        {"ExitCode": 3, "Running": False},
+    ]
+    session = await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+    monkeypatch.setattr(fake_docker_client.api, "exec_inspect", lambda _: reports.pop(0))
+    out = await session.run("make test", cwd="/workspace", timeout_s=30)
+    assert out.exit_code == 3
+
+
+async def test_a_command_still_running_at_its_limit_is_killed(
+    fake_docker_client: FakeDockerClient, container_spec, monkeypatch
+) -> None:
+    monkeypatch.setattr("scf_agent.sandbox.container._KILL_GRACE_SECONDS", -5)  # no grace
+    polls: list[int] = []
+
+    def still_running(_: str) -> dict[str, object]:
+        polls.append(1)
+        return {"ExitCode": None, "Running": True}
+
+    session = await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+    monkeypatch.setattr(fake_docker_client.api, "exec_inspect", still_running)
+    started = time.monotonic()
+    out = await session.run("make test", cwd="/workspace", timeout_s=1)
+    assert time.monotonic() - started < 10
+    assert (out.timed_out, out.exit_code) == (True, 124)
+    assert fake_docker_client.created[0].killed
+    await asyncio.sleep(1.5)
+    seen = len(polls)
+    await asyncio.sleep(1.5)
+    assert len(polls) == seen  # nothing waits for it any more
+
+
+@pytest.mark.parametrize("report", [{"ExitCode": None, "Running": False}, {}])
+async def test_a_command_with_no_exit_status_is_an_error(
+    fake_docker_client: FakeDockerClient, container_spec, monkeypatch, report
+) -> None:
+    session = await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+    monkeypatch.setattr(fake_docker_client.api, "exec_inspect", lambda _: report)
+    with pytest.raises(SandboxExecError, match="exit status is unknown"):
+        await session.run("make test", cwd="/workspace", timeout_s=30)
+
+
 async def test_oom_killed_reported(fake_docker_client: FakeDockerClient, container_spec) -> None:
     """AC9 — OOMKilled inspect surfaces oom_killed=True without crashing."""
     fake_docker_client.exec_results = [FakeExecResult(exit_code=137, stdout=b"", stderr=b"")]
@@ -145,7 +196,7 @@ async def test_env_carries_no_secrets(fake_docker_client: FakeDockerClient) -> N
         workspace_id=uuid.uuid4(),
         kind=SandboxKind.CONTAINER,
         host_worktree_path="/wt/tree",
-        worktree_volume="forge_repos",
+        worktree_volume="scf_repos",
         worktree_subpath="runA/tree",
         image="ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
         env={"CI": "true", "LANG": "C.UTF-8"},
@@ -259,3 +310,12 @@ async def test_the_container_tiers_never_hand_a_command_the_github_app_variables
     ]
     assert fake_docker_client.exec_create_calls, "the command ran"
     assert not [name for env in environments for name in env if name.startswith("SCF_GITHUB_")]
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_the_checkout_is_mounted_read_only_when_the_spec_says_so(
+    fake_docker_client: FakeDockerClient, container_spec, read_only: bool
+) -> None:
+    spec = container_spec.model_copy(update={"read_only_workspace": read_only})
+    await ContainerSandboxProvider(client=fake_docker_client).create(spec)
+    assert fake_docker_client.create_kwargs["mounts"][0]["ReadOnly"] is read_only

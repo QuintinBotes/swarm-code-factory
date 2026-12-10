@@ -103,7 +103,7 @@ MCP_LIVE_TRANSPORT=true uv run pytest -m live_mcp -q
 
 | Var | Purpose | Default |
 |---|---|---|
-| `MCP_LIVE_TRANSPORT` | master switch; falsy -> NullTransport (ALPHA) | `false` |
+| `MCP_LIVE_TRANSPORT` | master switch; falsy -> NullTransport (ALPHA). Set it, and `MCP_TOKEN` for an authed server, on the worker too: it runs the syncs of indexed sources | `false` |
 | `MCP_SERVER_URL` | reference/real server endpoint for the lane | unset -> self-host |
 | `MCP_TOKEN` | bearer token for an authed server (dev/integration only) | unset |
 | `MCP_RESOURCE` | RFC 8707 resource indicator override | falls back to endpoint |

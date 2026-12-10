@@ -163,19 +163,19 @@ def test_the_spec_store_is_on_a_named_volume(path: Path, service: str) -> None:
     """
     svc = _compose(path)["services"][service]
     env = svc.get("environment") or {}
-    assert env.get("SCF_SPEC_ROOT") == "/srv/forge/specs", (
+    assert env.get("SCF_SPEC_ROOT") == "/srv/scf/specs", (
         f"{service} does not point the spec engine at the shared volume"
     )
 
     mounts = [v if isinstance(v, str) else v.get("source", "") for v in (svc.get("volumes") or [])]
-    assert any("forge-specs:/srv/forge/specs" in m for m in mounts), (
+    assert any("scf-specs:/srv/scf/specs" in m for m in mounts), (
         f"{service} does not mount the spec volume, so its specs are ephemeral"
     )
 
 
 @pytest.mark.parametrize("path", [PROD, DEV], ids=["production", "dev"])
 def test_the_spec_volume_is_declared(path: Path) -> None:
-    assert "forge-specs" in (_compose(path).get("volumes") or {})
+    assert "scf-specs" in (_compose(path).get("volumes") or {})
 
 
 @pytest.mark.parametrize("dockerfile", ["api", "worker", "mcp-gateway"])
@@ -186,7 +186,7 @@ def test_the_image_seeds_the_spec_dir_owned_by_the_runtime_user(dockerfile: str)
     be owned before the mount, or the engine cannot write a single spec.
     """
     text = (DEPLOY / "docker" / f"{dockerfile}.Dockerfile").read_text(encoding="utf-8")
-    assert "mkdir -p /srv/forge/specs" in text
-    assert "chown -R scf:scf /srv/forge" in text
+    assert "mkdir -p /srv/scf/specs" in text
+    assert "chown -R scf:scf /srv/scf" in text
     # The chown must precede `USER scf`, or it cannot chown at all.
-    assert text.index("chown -R scf:scf /srv/forge") < text.index("USER scf")
+    assert text.index("chown -R scf:scf /srv/scf") < text.index("USER scf")

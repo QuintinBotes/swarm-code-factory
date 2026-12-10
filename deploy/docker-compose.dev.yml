@@ -10,8 +10,10 @@
 #   Caddy:   http://localhost:8080        Docs:  http://localhost:8000/docs
 #
 # Design notes:
-#   * A fixed project name (`forge-dev`) isolates this stack from any other
-#     compose project / standalone container on the host.
+#   * A fixed project name (`scf-dev`) isolates this stack from any other
+#     compose project / standalone container on the host. A dev stack from before
+#     the rename ran as `forge-dev`: scripts/dev.sh copies its volumes once
+#     (deploy/scripts/migrate-names.sh).
 #   * Internal services (db, redis, minio, mcp-gateway) are NOT published to the
 #     host — services reach them over the compose network by name (db:5432,
 #     redis:6379, ...), so the host ports 5432/6379/etc. are never touched.
@@ -26,8 +28,7 @@
 # All defaults below are SAFE DEV-ONLY values; override via deploy/.env.dev
 # (used automatically by scripts/dev.sh) or the shell environment.
 
-# kept: persistent name, renaming would orphan existing data
-name: forge-dev
+name: scf-dev
 
 # Durable persistence selection (composition root).
 #
@@ -68,7 +69,7 @@ x-python-env: &python-env
   # `make dev-sandbox-images` (#598).
   SCF_SANDBOX_KIND: ${SCF_SANDBOX_KIND:-${FORGE_SANDBOX_KIND:-worktree}}
   SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:-dev-only-insecure-secret-change-me-0123456789abcdef}}
-  SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+  SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:-scf}@db:5432/${POSTGRES_DB:-scf}
   SCF_REDIS_URL: redis://redis:6379/0
   # The address the browser uses: the Caddy edge, where /api/* reaches the API. The
   # session cookie is honoured only from this origin, and the SSO callback and SCIM
@@ -83,8 +84,11 @@ x-python-env: &python-env
   # deploy/.env.dev: the profile starts a dev Temporal and the Temporal worker.
   WORKFLOW_ENGINE_BACKEND: ${WORKFLOW_ENGINE_BACKEND:-postgres_fsm}
   TEMPORAL_HOST: ${TEMPORAL_HOST:-temporal:7233}
-  TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
-  TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
+  TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-scf}
+  TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-scf-feature}
+  # Drained until 0.2.0: workflows started before the rename; empty stops it.
+  TEMPORAL_LEGACY_NAMESPACE: ${TEMPORAL_LEGACY_NAMESPACE-forge}
+  TEMPORAL_LEGACY_TASK_QUEUE: ${TEMPORAL_LEGACY_TASK_QUEUE-forge-feature}
   # F27 multi-agent coordinator (supervised runs); read by CoordinatorSettings.
   MULTI_AGENT_ENABLED: ${MULTI_AGENT_ENABLED:-false}
   # The spec engine's on-disk store. Absent this, `spec_root` defaults to the
@@ -92,7 +96,7 @@ x-python-env: &python-env
   # every spec is destroyed by a rebuild, the key allocator restarts at 1 and
   # reissues a key that is already in use, and the worker cannot see a spec the
   # API wrote because each container has its own copy.
-  SCF_SPEC_ROOT: /srv/forge/specs
+  SCF_SPEC_ROOT: /srv/scf/specs
   # HARD-02 BYOK model provider, passed through so a key set in your shell or in
   # deploy/.env.dev actually reaches the container — this shared env map has no
   # env_file, so a value only arrives via an explicit ${VAR} reference, and this
@@ -144,14 +148,15 @@ services:
   db:
     image: pgvector/pgvector:pg16@sha256:ad2e18408bf447f62092a8a5259e7df10505c5a0360bd1a1853ac8b8b0763da2
     environment:
-      # kept: persistent name, renaming would orphan existing data
-      POSTGRES_USER: ${POSTGRES_USER:-forge}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forge}
-      POSTGRES_DB: ${POSTGRES_DB:-forge}
+      # An install from before the rename keeps its user and database by setting
+      # POSTGRES_USER and POSTGRES_DB, or renames them: deploy/scripts/migrate-names.sh postgres
+      POSTGRES_USER: ${POSTGRES_USER:-scf}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scf}
+      POSTGRES_DB: ${POSTGRES_DB:-scf}
     volumes:
       - dev-db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-forge} -d ${POSTGRES_DB:-forge}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-scf} -d ${POSTGRES_DB:-scf}"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -174,9 +179,8 @@ services:
     user: "0:0"
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
-      # kept: persistent name, renaming would orphan existing data
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-forge}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-forge-dev-password}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-scf}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-scf-dev-password}
     volumes:
       - dev-minio-data:/data
     healthcheck:
@@ -228,12 +232,12 @@ services:
       <<: [*python-env, *github-env]
       SCF_CORS_ORIGINS: '["http://localhost:3000","http://localhost:8080"]'
       # Knowledge sync from host checkouts (docs/self-hosting/knowledge-sync.md).
-      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
     volumes:
-      - forge-specs:/srv/forge/specs
+      - scf-specs:/srv/scf/specs
       - ./secrets:/run/secrets:ro
       # Same path in the worker: the api resolves it, the worker reads it.
-      # - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      # - /srv/scf/knowledge:/srv/scf/knowledge:ro
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -264,8 +268,8 @@ services:
     environment:
       <<: [*python-env, *github-env]
       # Run checkouts and repository mirrors, on a volume the image makes writable.
-      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
       # The container tier (#598): a sandbox container mounts one run's checkout from
       # this volume, by its Docker name, and runs a toolchain image built locally by
       # `make dev-sandbox-images`.
@@ -285,13 +289,13 @@ services:
       SCF_AGENT_RUN_SOFT_TIME_LIMIT: ${SCF_AGENT_RUN_SOFT_TIME_LIMIT:-${FORGE_AGENT_RUN_SOFT_TIME_LIMIT:-}}
       SCF_AGENT_RUN_TIME_LIMIT: ${SCF_AGENT_RUN_TIME_LIMIT:-${FORGE_AGENT_RUN_TIME_LIMIT:-}}
       # Knowledge sync: the same value as the api's; the worker checks the root again.
-      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
     volumes:
-      - forge-specs:/srv/forge/specs
+      - scf-specs:/srv/scf/specs
       - ./secrets:/run/secrets:ro
-      - dev-worktrees:/srv/forge/worktrees
+      - dev-worktrees:/srv/scf/worktrees
       # Knowledge sync checkouts, at the same path as in the api service.
-      # - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      # - /srv/scf/knowledge:/srv/scf/knowledge:ro
     networks:
       - default
       - sandbox_ctl
@@ -349,7 +353,7 @@ services:
       - "8001"
     environment: *python-env
     volumes:
-      - forge-specs:/srv/forge/specs
+      - scf-specs:/srv/scf/specs
     depends_on:
       db:
         condition: service_healthy
@@ -379,7 +383,7 @@ services:
       - --ip=0.0.0.0
       - --headless
       - --db-filename=/home/temporal/temporal.db
-      - --namespace=${TEMPORAL_NAMESPACE:-forge}
+      - --namespace=${TEMPORAL_NAMESPACE:-scf}
     volumes:
       # The image's user owns its home, and an empty volume takes that ownership.
       - dev-temporal-data:/home/temporal
@@ -398,12 +402,12 @@ services:
       <<: [*python-env, *github-env]
       WORKFLOW_ENGINE_BACKEND: temporal
       # The worker's mirrors and run checkouts: a governed run's branch is made here.
-      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
     volumes:
-      - forge-specs:/srv/forge/specs
+      - scf-specs:/srv/scf/specs
       - ./secrets:/run/secrets:ro
-      - dev-worktrees:/srv/forge/worktrees
+      - dev-worktrees:/srv/scf/worktrees
     depends_on:
       temporal:
         condition: service_healthy
@@ -479,8 +483,8 @@ networks:
     internal: true
 
 volumes:
-  # kept: persistent name, renaming would orphan existing data
-  forge-specs:
+  # scf-specs was forge-specs before the rename: deploy/scripts/migrate-names.sh volumes copies it
+  scf-specs:
   dev-worktrees:
   dev-db-data:
   dev-redis-data:

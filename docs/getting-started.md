@@ -99,6 +99,9 @@ docker compose -f deploy/docker-compose.dev.yml exec \
   api scf-cli admin sign-in-link --workspace demo --email admin@scf.local
 ```
 
+That address is the account the seed creates: use it, not your own. The sign-in page
+cannot sign it in, so open the printed link instead.
+
 The link sets a session cookie; the browser stores no key. See
 [signing in](./self-hosting/security.md#signing-in-to-the-web-app) and
 [the sign-in link](./self-hosting/security.md#first-administrator-a-sign-in-link-from-the-cli).
@@ -276,6 +279,31 @@ started from; `git fetch origin` first if your clone is behind. The answer is
 404 for a run that committed nothing, 409 when the worker's mirror no longer has
 the branch at the run's commit (a later run moved it), and 503 when no worker
 answered within a minute.
+
+### Asking for a report instead of a change
+
+To have a repository read and measured, start a report run on a connected repository:
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"objective": "Report the slowest tests and why they are slow",
+       "run_kind": "report",
+       "repo_targets": [{"repo": "<owner>/<name>"}]}' \
+  http://localhost:8080/api/agent/runs
+```
+
+When it succeeds, `GET /api/agent/runs/<run-id>` holds the report in
+`artifacts.report`: its `markdown`, and the `commit` it describes. A report run makes
+no branch, commit or pull request, so none of the gates on a change apply to it.
+
+The agent can read and search the repository, and run the commands in `commands` in
+`.scf/policy.yaml`; it picks one by name and cannot write its own. They run in the
+sandbox image for the repository's `languages`, always in a container or stronger,
+with the checkout mounted read-only. A command that writes to the checkout fails:
+point it at `/tmp` instead. With no `commands` declared the agent only reads.
+
+A report run takes one repository target, and refuses (422) a `task_id`,
+`acceptance_criteria`, a `tracker_ref` or the `supervised_multi_agent` mode.
 
 ## Where to go next
 

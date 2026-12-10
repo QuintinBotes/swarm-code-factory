@@ -33,6 +33,7 @@ from scf_agent.sandbox.base import (
     ArtifactStore,
     SandboxRuntimeUnavailable,
     SandboxStartupError,
+    known_status,
 )
 from scf_agent.sandbox.container import (
     _MAX_ARTIFACT_BYTES,
@@ -127,7 +128,12 @@ def build_pod_body(spec: SandboxSpec, *, namespace: str, runtime_class: str | No
                 },
                 "resources": {"limits": resources, "requests": resources},
                 "volumeMounts": [
-                    {"name": "workspace", "mountPath": "/workspace", "subPath": subpath},
+                    {
+                        "name": "workspace",
+                        "mountPath": "/workspace",
+                        "subPath": subpath,
+                        "readOnly": spec.read_only_workspace,
+                    },
                     {"name": "tmp", "mountPath": "/tmp"},  # nosec B108  # pod-private tmpfs
                     {"name": "home", "mountPath": "/home/scf"},
                     # The home of sandbox images built before the rename (#595 follow-up).
@@ -230,7 +236,7 @@ class KubernetesSandboxSession(ContainerSandboxSession):
         finally:
             ws.close()
         return {
-            "exit_code": 0 if exit_code is None else int(exit_code),
+            "exit_code": known_status(exit_code),
             "stdout": bytes(stdout_b),
             "stderr": bytes(stderr_b),
             "timed_out": False,

@@ -27,7 +27,7 @@ the mental model, see [Concepts](./concepts.md).
 A feature run on the Temporal engine (`FeatureWorkflow`) now runs on real
 activities from start to the `pr` gate (#170, split into #250 to #253). The
 worker (`apps/worker/scf_worker/temporal_main.py` and `temporal_services.py`)
-binds every activity except `forge.resume_agent`:
+binds every activity except `scf.resume_agent`:
 
 - **Guard inputs** read the execute preconditions from stored data. A connected
   repository target is always required, and so is a policy that parses, or none.
@@ -131,6 +131,7 @@ binds every activity except `forge.resume_agent`:
     records `scope: undeclared`. Generated files get no exemption. Agent
     instruction files the change touches (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` at
     any depth, `.claude/**`, `.cursor/rules/**`, `.github/copilot-instructions.md`,
+    and `CONTRIBUTING.md` at the root, in `.github/` or in `docs/`;
     case-insensitive, deletions included) are listed as `instruction_files`, and
     the reviewer reads their diff first. The attestation records the scope result
     and how many instruction files changed.
@@ -154,17 +155,27 @@ binds every activity except `forge.resume_agent`:
   request body says which. SCF does not install browsers: a journey that drives one
   needs a sandbox image that has it (and its driver, such as Playwright's), since
   the sandbox cannot download one.
+- **Admission** (#609) is a governed run's first step, before any model spend. It
+  checks what every later step needs of the repository: a readable policy on the base
+  branch that declares a `tests_command` and at least one check, a usable reviewer and
+  adversary (below), the static analyser on the worker, and each declared command's
+  program in the sandbox. A run with a gap ends `failed` with `admission_refused` and
+  the list of gaps on its transition. `GET /repositories/{id}/readiness` gives the same
+  list for a connected repository (`{id}` is its connection's), read with the
+  workspace's roles.
 - **The independent reviewer** (#173) judges a change whose checks all pass,
   before its pull request. It is an agent run with role `reviewer` on the
   workflow run, with read-only tools (`read_file`, `list_dir`, `search_code`).
   It is given the diff against the base branch and the acceptance criteria as
   untrusted data, cut at 60,000 characters (the verdict then says `truncated`).
-  Its repository instructions are the base branch's root `AGENTS.md`, never
-  one the change adds or edits.
+  Its repository instructions are the base branch's root `AGENTS.md` (or the
+  file that stands in for it, such as `CONTRIBUTING.md`), never one the change adds or edits.
   - **Its model** is the `reviewer` role's model in the workspace's or project's
     role configuration. The built-in default and a tier name count as not
     configured, and the provider's key comes from the worker's environment
-    (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`).
+    (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). `local-cli:codex` runs the Codex CLI
+    through the [CLI bridge](self-hosting/local-cli-provider.md#review-with-the-codex-cli)
+    instead, with no key.
   - **Its family** must differ from the builder's model, which the builder's run
     records; the red-team harness uses the same family comparison
     (`scf_agent.providers.family`).
@@ -174,17 +185,18 @@ binds every activity except `forge.resume_agent`:
     not succeed, as `reviewer_run_failed`) fails the checks, so the
     builder's next attempt sees the findings within the retry budget.
   - **Without a usable reviewer**, the run moves to `needs_human_input` with
-    the reason: `reviewer_not_configured`, `reviewer_same_family` or
-    `reviewer_family_unknown`.
+    the reason: `reviewer_not_configured`, `reviewer_same_family`,
+    `reviewer_family_unknown`, or `reviewer_unavailable` when its local CLI gave no
+    answer.
   - **Each verdict**, its findings and both model ids are on the run's context
     under `reviews`.
 - **The red-team adversary** (#283) attacks a change the reviewer approved,
-  before its pull request, inside the same `forge.run_checks` activity
+  before its pull request, inside the same `scf.run_checks` activity
   (`apps/worker/scf_worker/red_team.py`). It is given the diff against the base
   branch and the acceptance criteria only as untrusted data, in the same fenced
   block as the reviewer, cut at the same 60,000 characters (the record's
   evidence then says `truncated`). Its repository instructions are the base
-  branch's root `AGENTS.md`. Its test runs in the sandbox the declared checks
+  branch's, as for the reviewer. Its test runs in the sandbox the declared checks
   get (the workspace's settings strengthened by the run's policy, no
   network) on a fresh, detached worktree of the head commit, which is removed
   afterwards, so the test never reaches the run branch.
@@ -303,6 +315,9 @@ binds every activity except `forge.resume_agent`:
     runs are ungoverned; set `COMPOSE_PROFILES=temporal` and
     `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` to start a dev
     Temporal and the Temporal worker and take the governed path (#638).
+  - A report run (`run_kind: report`, #649) changes no repository, so it takes the
+    direct path on every stack. Its checkout is mounted read-only and the agent has no
+    tool that writes, commits or pushes; its report is in `artifacts.report`.
   - A repository target's `delivery` (#638) says how the direct path delivers:
     `pull_request` (the default) pushes the run branch and opens a pull
     request; `branch` pushes the branch with a `contents:write` token and opens
@@ -334,12 +349,12 @@ binds every activity except `forge.resume_agent`:
   image with the SDK on `sandbox-base`, list it in
   `SCF_SANDBOX_ALLOWED_IMAGES` and name it in the policy's `sandbox.image`.
 - **Some builders cannot be reviewed.** A scripted builder records no model,
-  and a local CLI other than Claude's (`local-cli:codex`, for example) names no
-  family the reviewer can be shown to differ from, so their runs pause with
+  and a local CLI other than Claude's or Codex's (`local-cli:muse`, for example) names
+  no family the reviewer can be shown to differ from, so their runs pause with
   `reviewer_family_unknown` once their checks pass. A `local-cli:claude`
-  builder is of Anthropic's family.
+  builder is of Anthropic's family, and a `local-cli:codex` one of OpenAI's.
 - **The review shares the check stage's time limit.** It runs in
-  `forge.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
+  `scf.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
   an attempt that runs out of time runs the checks again.
 - **The checks have network on the worktree tier (#184).** Only the container
   tiers enforce the no-network sandbox; the development-only `worktree` tier runs the
@@ -397,7 +412,7 @@ the builder's objective.
   workflow run, never the files or the command.
 - **Who drafts them (#258):** per the owner decision of 2026-11-15 (spec FR-022),
   a verifier agent drafts scenarios from the spec before the first `spec`
-  approval opens (`forge.draft_held_out_scenarios`, behind the patch marker
+  approval opens (`scf.draft_held_out_scenarios`, behind the patch marker
   `held-out-drafting-258`, so recorded histories replay unchanged).
   - **Its model:** the reviewer role's configured model, which must be of
     another family than the builder's. A same-family model is refused before any
@@ -457,7 +472,7 @@ the builder's objective.
     request, which any reader of the workspace can see, so a title should name
     the check, not spell it out. The builder learns nothing else about the
     scenarios beyond how many failed (#286).
-- **Running them (#286):** in `forge.run_checks`, once the declared checks, the
+- **Running them (#286):** in `scf.run_checks`, once the declared checks, the
   independent review and the red-team scan pass, the run's approved scenarios
   run on the change. The result is one more check, `held_out_scenarios`, so a
   failure takes the existing `checks_failed` route: no pull request, and the
@@ -516,7 +531,7 @@ the builder's objective.
 ### Criterion proof (#384)
 
 A task's acceptance criteria are proven by the gate itself, not claimed by the
-builder. In `forge.run_checks`, once the declared checks and the diff gates pass
+builder. In `scf.run_checks`, once the declared checks and the diff gates pass
 and before the independent review, each criterion is proven on the change. The
 result is one more check, `criterion_proof`, so a failure takes the existing
 `checks_failed` route.
@@ -609,6 +624,33 @@ criterion `not_met` or would not accept) and the false rejects (the gate failed
 earlier on the run, and the person accepted). It never names the auditor.
 `failed_outcomes` stays `unmeasured` until #228 records outcome verdicts.
 
+### The auto-approver, in shadow (#615)
+
+When a governed run's `spec`, `plan` or `pr` gate opens, the worker records what
+policy would decide there, and why, as an `autonomy.gate_opinion` audit entry. It
+decides nothing: a person decides every gate as before, and no gate shows the
+opinion, so that it cannot sway them. It would approve only when all of these hold:
+
+- **`spec`:** the run has acceptance criteria and none is of kind `person`
+  (`- **AC-1** (kind=person): ...` in `spec.md`), a held-out scenario is present
+  that nobody rejected, and the risk estimate is `low` or below.
+- **`plan`:** the run's plan covers every criterion, its predicted paths are inside
+  the task's `allowed_paths`, and the estimate is `low` or below.
+- **`pr`:** the change is eligible for automatic integration (below), standing
+  authorisation aside, and its final class is `low` or below.
+
+The **estimate** is the highest class the policy's `derive` rules could give a change
+in the plan's predicted paths, or in the task's `allowed_paths` when it predicts none.
+With neither, the rules' `fallback` applies. A change whose final class is above its
+run's estimate is an estimate miss, and is not integrated automatically.
+
+A `pr` gate opens before its checks have run, so it is judged again within five
+minutes of a person's decision, and only that opinion counts.
+`GET /autonomy/agreement` reports, per repository, how many built changes were
+compared with their estimate and how many were above it, and per gate how many people
+decided, the share that agreed with the opinion, the lower end of that share's 95%
+Wilson interval, and each disagreement. It does not name who decided.
+
 ---
 
 ## Automatic integration (#195)
@@ -628,8 +670,9 @@ repository's own policy must allow merging
   request's head commit, did not use the fallback, and its final class is at or
   below `risk_rules.automatic_threshold` (default `low`; a policy setting it
   above `low` does not load, and `high` or `critical` is never eligible); every
-  check run on that head passed; the latest independent review approved; and
-  the run's attestation names that head.
+  check run on that head passed; the latest independent review approved; the
+  run's attestation names that head; and the final class is not above the run's
+  estimate from before the build, when it has one (#615).
 - **Standing authorisation.** A repository is opted in by an approved
   `automation_action` request with `subject_type: auto_integration` and
   `gate_payload: {"repository": "<owner>/<name>"}` (`POST /approvals`), decided
@@ -791,6 +834,8 @@ Scf-Run: 6f1c...  (the agent run id)
   or configured model for a provider, `local-cli:<cli>` for a local CLI (which
   ignores a pinned model), and `scf-agent` alone for the scripted client or an
   unknown model. A model is never guessed. The format is SCF's own (ADR-0016).
+- The author and committer are `scf-agent <agent@scf.local>`, or the `name` and
+  `email` of the `commit_identity` block in the default branch's policy file.
 - No agent commit carries `Signed-off-by`: only a person can certify the
   Developer Certificate of Origin. A `Signed-off-by` line in an agent's message,
   in any letter case and behind any invisible format character (such as a
@@ -860,12 +905,12 @@ batch-Merkle anchoring scheme, unused today).
 
 Attestations are minted at two points, and no HTTP route mints one:
 
-- **When a governed run opens its pull request.** `forge.open_pr_with_spec_traceability`
+- **When a governed run opens its pull request.** `scf.open_pr_with_spec_traceability`
   signs one for the run's head commit before the pull request exists, once per
   run and head commit (a retry finds it). The pull request description names its
   id, payload digest and key id, and the command that verifies that attestation:
   `scf-verify --run <run> --attestation-id <id>`.
-- **When the merge guard has read CI (#394).** `forge.load_guard_inputs` at the
+- **When the merge guard has read CI (#394).** `scf.load_guard_inputs` at the
   `merge` phase signs a second attestation for the same head commit, with
   `phase: merge`, each check run's name and conclusion as a `ci` entry, the CI
   verdict and `spec_validated`. A repeated read with the same verdict finds it; a
@@ -1063,13 +1108,13 @@ through the shared `scf_workflow.red_team_gate` helper:
   spec is drafted and clarified but **before** the human spec-approval gate, the
   workflow runs a red-team scan. A `blocked` verdict routes the change back for
   changes (→ clarification → spec review) so a human must address the finding;
-  any other verdict proceeds unchanged. The `forge.run_red_team_scan` activity
+  any other verdict proceeds unchanged. The `scf.run_red_team_scan` activity
   (`packages/workflow-engine/scf_workflow/temporal/activities.py`) returns
   exactly `self._red_team_fn(inp)` and persists nothing itself; the worker's
   bound `red_team_fn` (`apps/worker/scf_worker/temporal_services.py`) records
   the `RedTeamRecord` and, on a survive, the `redteam.survived` audit event
   through `ensure_red_team_verdict`, once per run and phase. At the `pr` phase,
-  after the checks and the independent review pass, `forge.run_checks` runs the
+  after the checks and the independent review pass, `scf.run_checks` runs the
   real adversary and records its verdict once per head commit (#283), as
   described under [The governed pipeline on Temporal](#the-governed-pipeline-on-temporal).
 - **V1 (Postgres FSM)** — the FSM is a plain transition graph with no gate
@@ -1110,7 +1155,7 @@ foreign runs (no existence leak).
   before #174 as `survived`/`parked` show the same way.
 - **It is persisted on both spines.** The V1 router transition handler calls
   `ensure_red_team_verdict` when a run reaches `spec_review`. The Temporal
-  worker binds the same function to `forge.run_red_team_scan`
+  worker binds the same function to `scf.run_red_team_scan`
   (`apps/worker/scf_worker/temporal_services.py`), so a Temporal run also has
   one `not_run` row at the `spec` phase, and one row per head commit at the
   `pr` phase. A retried scan records no second row. A `WorkflowActivities`
@@ -1187,7 +1232,7 @@ Two thin endpoints back the web panel (same router):
   baseline (`baseline_rate`, `resolved`/`total`, `recorded_at`). `null`s on
   cold start.
 - `POST /ao/self-eval/runs` (ADMIN, `202`) — enqueues the worker-owned
-  `forge.self_eval.run` Celery task with the workspace's current effective AO
+  `scf.self_eval.run` Celery task with the workspace's current effective AO
   config snapshot (redacted) via the api->worker `send_task` seam
   (`enqueue_self_eval_run` in
   `apps/api/scf_api/services/self_eval_service.py`, mirroring
@@ -1199,10 +1244,10 @@ Two thin endpoints back the web panel (same router):
 Two worker tasks own the offline, agent-driven halves (they run in the worker,
 never a request path, because a real run is minutes-long):
 
-- `forge.self_eval.mint` (`apps/worker/scf_worker/tasks/self_eval_mint.py`) —
+- `scf.self_eval.mint` (`apps/worker/scf_worker/tasks/self_eval_mint.py`) —
   mints a hidden regression case from each merged PR and appends it to the
   private suite, re-freezing the manifest with a fresh `content_hash`.
-- `forge.self_eval.run` (`apps/worker/scf_worker/tasks/self_eval_run.py`) —
+- `scf.self_eval.run` (`apps/worker/scf_worker/tasks/self_eval_run.py`) —
   drives the `ProductionEvalRunner` over the private suite and records the
   baseline the gate blocks against. It is an honest **no-op** until an operator
   provisions the prerequisites (a published private suite, `SCF_BENCHMARK_DIR`,
@@ -1224,7 +1269,7 @@ never a request path, because a real run is minutes-long):
   inline.
 - **Enforcement is off by default** (`self_eval_enforce`).
 - **Baseline establishment/refresh is worker-executed.** The run is the
-  `forge.self_eval.run` Celery task; `POST /ao/self-eval/runs` is only a thin
+  `scf.self_eval.run` Celery task; `POST /ao/self-eval/runs` is only a thin
   admin trigger that enqueues it (there is still no inline run in any request
   path — `benchmarks.py`'s "no inline `POST /runs`" note stands for the
   community-suite router).

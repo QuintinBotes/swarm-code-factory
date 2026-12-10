@@ -125,7 +125,7 @@ def build_knowledge_service() -> KnowledgeService:
     )
 
 
-@celery_app.task(bind=True, base=ScfTask, name="forge.knowledge.index_source")
+@celery_app.task(bind=True, base=ScfTask, name="scf.knowledge.index_source")
 def index_source_task(
     self: ScfTask,
     source_id: str,

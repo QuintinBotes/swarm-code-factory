@@ -70,7 +70,7 @@ worker:
     targetCPUUtilizationPercentage: 70
   keda:
     enabled: true
-    listName: forge
+    listName: scf
     lagThreshold: 20
     minReplicaCount: 2
     maxReplicaCount: 12

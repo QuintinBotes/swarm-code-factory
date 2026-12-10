@@ -117,7 +117,9 @@ class WorldClass(WorkspaceScopedModel):
     #: The API token, ``^[a-z0-9_]{1,40}$`` (validated by ``scf_world``).
     key: Mapped[str] = mapped_column(String(40), nullable=False)
     label: Mapped[str] = mapped_column(String(255), nullable=False)
-    parent_key: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    parent_keys: Mapped[list[Any]] = mapped_column(
+        json_type(), default=list, server_default=text("'[]'"), nullable=False
+    )
     disjoint_with: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
     iri: Mapped[str | None] = mapped_column(String(512), nullable=True)
 

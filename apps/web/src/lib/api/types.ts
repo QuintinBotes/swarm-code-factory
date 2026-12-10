@@ -62,6 +62,14 @@ export interface EpicDTO {
   updated_at?: string | null;
 }
 
+/** The newest agent run of a task (`scf_contracts.TaskRun`). */
+export interface TaskRun {
+  run_id: string;
+  workflow_run_id?: string | null;
+  status: string;
+  branch?: string | null;
+}
+
 export interface TaskDTO {
   id?: string | null;
   key?: string | null;
@@ -82,6 +90,7 @@ export interface TaskDTO {
   sprint_id?: string | null;
   milestone_id?: string | null;
   depends_on?: string[];
+  last_run?: TaskRun | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -325,6 +334,8 @@ export interface ApprovalContext {
   run_trace_ref?: Record<string, unknown> | null; // 8 — {workflow_run_id, agent_run_id}
   available_actions?: ApprovalAction[]; // 9
   gate_payload?: Record<string, unknown>;
+  /** Why the gate's details are not here, when they are not (#723). */
+  details_missing?: string | null;
   /** A held action's earlier decisions of the same type, newest first (#191). */
   precedents?: ApprovalPrecedent[] | null;
 }
@@ -413,6 +424,34 @@ export interface InboxPage {
 
 export interface InboxCount {
   count: number;
+}
+
+// --- Factory pause (/factory, #610) ---------------------------------------- //
+
+/** One pause in force over the workspace. */
+export interface FactoryPause {
+  scope: "every_workspace" | "workspace" | "repository";
+  repository_id: string | null;
+  /** What it covers, in words. */
+  covers: string;
+  reason: string;
+  paused_by: string;
+  paused_at: string;
+  cancel_in_flight: boolean;
+}
+
+export interface FactoryStatus {
+  /** Whether anything is paused: the workspace, some repository, or everything. */
+  paused: boolean;
+  kill_switch: boolean;
+  autonomy_disabled: boolean;
+  pauses: FactoryPause[];
+}
+
+/** What a resume lifts: the workspace's pause unless one of these is given. */
+export interface FactoryPauseScope {
+  repository_id?: string;
+  everywhere?: boolean;
 }
 
 // --- Repositories and board routes (/integration, #427 / #373) ------------ //
@@ -616,6 +655,8 @@ export interface AcceptanceCriterion {
   text: string;
   req_refs?: string[];
   spec_ref?: string | null;
+  /** How it is proven; only a person can judge a `person` one (#615). */
+  kind?: "change" | "keep" | "check" | "person" | null;
 }
 
 export interface OpenQuestion {
@@ -2168,6 +2209,17 @@ export interface ProjectVisibilityInput {
   owner_team_id?: string | null;
 }
 
+/** One project the caller can see (`GET /projects`). */
+export interface ProjectSummary {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  status: string;
+  visibility: ProjectVisibility;
+  owner_team_id: string | null;
+}
+
 /** The visibility + per-team access for one project (`GET /projects/{id}/access`). */
 export interface ProjectAccess {
   project_id: string;
@@ -2396,6 +2448,8 @@ export interface WorkflowGraph {
   modes: Record<string, unknown>;
   retry_policy: WorkflowRetryPolicy;
   escalation_policy: WorkflowEscalationPolicy;
+  /** The policy that may approve low-risk work's gates (ADR-0021); absent: only people do. */
+  autonomy_policy?: { id: string };
   nodes: WorkflowStateNode[];
   edges: WorkflowTransitionEdge[];
   /** DSL v2 line header; absent on a v1 graph. */
@@ -2818,10 +2872,14 @@ export interface ProposalOut {
   payload: Record<string, unknown>;
   status: string;
   proposer_kind: string;
+  /** The person, the person an agent worked for, or an agent key's or job's id. */
   proposer: string;
+  /** The name or email of `proposer` when it is a person. */
+  proposer_name: string | null;
   rationale: string;
   gate: Record<string, unknown>;
   decided_by: string | null;
+  decided_by_name: string | null;
   decided_at: string | null;
   decision_reason: string | null;
   fact_id: string | null;
@@ -2915,6 +2973,60 @@ export interface WorldEntityQuery extends WorldTimeQuery {
 export interface WorldChangeQuery {
   since?: string;
   until?: string;
+}
+
+/** What a kind of thing says (body for PUT /world/ontology/classes/{key}). */
+export interface WorldClassEditIn {
+  label: string;
+  parent_keys: string[];
+  disjoint_with: string[];
+  iri: string | null;
+}
+
+/** Body for POST /world/ontology/classes. */
+export interface WorldClassIn extends WorldClassEditIn {
+  key: string;
+}
+
+/** One kind of thing in the vocabulary. */
+export interface WorldClassOut extends WorldClassIn {
+  id: string | null;
+  /** The first of `parent_keys`. */
+  parent_key: string | null;
+}
+
+/** What a relation says (body for PUT /world/ontology/relations/{key}). */
+export interface WorldRelationEditIn {
+  label: string;
+  kind: "state" | "event" | "eternal";
+  domain_class: string | null;
+  /** A kind's key, or `value` when the relation leads to a plain value. */
+  range_class: string | null;
+  functional: boolean;
+  inverse_functional: boolean;
+  transitive: boolean;
+  symmetric: boolean;
+  inverse_of: string | null;
+  sub_property_of: string | null;
+  iri: string | null;
+}
+
+/** Body for POST /world/ontology/relations. */
+export interface WorldRelationIn extends WorldRelationEditIn {
+  key: string;
+}
+
+/** One relation in the vocabulary. */
+export interface WorldRelationOut extends WorldRelationIn {
+  id: string | null;
+}
+
+/** One thing wrong with one entry (GET /world/ontology/check). */
+export interface WorldVocabularyProblemOut {
+  problem: "loop" | "missing" | "inverse" | "contradiction" | "unused";
+  entry: "class" | "relation";
+  key: string;
+  detail: string;
 }
 
 /** Query parameters accepted by GET /world/proposals (all optional). */

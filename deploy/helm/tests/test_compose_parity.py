@@ -36,7 +36,7 @@ def _compose_persistence_env() -> dict[str, str]:
 def test_the_compose_block_is_read() -> None:
     env = _compose_persistence_env()
     assert env["SCF_BOARD_BACKEND"] == "db"
-    assert env["SCF_SPEC_ROOT"] == "/srv/forge/specs"
+    assert env["SCF_SPEC_ROOT"] == "/srv/scf/specs"
 
 
 @pytest.mark.parametrize("profile", ["default", "example", "production"])

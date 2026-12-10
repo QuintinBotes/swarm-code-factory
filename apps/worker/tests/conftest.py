@@ -7,14 +7,33 @@ hermetic lane into the scripted client. Tests of the refusal path unset it.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.routers.spec import SpecEngineRegistry
 from scf_contracts import AcceptanceCriterion, Requirement
+from scf_db.base import Base
 from scf_spec import spec_id_for_key
+
+
+@pytest.fixture
+def factory(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
+    """A database for tests whose code runs on several threads, such as a Temporal worker's."""
+    # A file, so each thread gets its own connection: on one shared in-memory connection,
+    # a thread's commit or rollback takes another's unfinished write with it (#823).
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'scf.db'}",
+        connect_args={"check_same_thread": False, "timeout": 60},
+    )
+    # Throwaway, so it need not wait for the disk: creating the tables would take seconds.
+    event.listen(engine, "connect", lambda conn, _: conn.execute("PRAGMA synchronous=OFF"))
+    Base.metadata.create_all(engine)
+    yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    engine.dispose()
 
 
 @pytest.fixture(autouse=True)

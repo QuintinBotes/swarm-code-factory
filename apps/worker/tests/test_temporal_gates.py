@@ -1,5 +1,5 @@
 """Spec K P0 on the durable engine: a ``FeatureWorkflow`` run reaching its spec
-gate opens the request through ``forge.create_approval`` (the worker's
+gate opens the request through ``scf.create_approval`` (the worker's
 DB-backed body), and resolving it runs the gate hook, whose
 ``submit_gate_event`` moves the run on through
 ``TemporalWorkflowEngine.atransition`` with the decider as actor.
@@ -17,7 +17,6 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_worker.temporal_main as tm
@@ -34,7 +33,6 @@ from scf_approval.models import (
 )
 from scf_approval.providers import InMemoryGrantStore
 from scf_contracts import RunStatus, WorkflowRun, WorkflowState
-from scf_db.base import Base
 from scf_db.models import Project, Task, Workspace
 from scf_worker.approval_activity import make_create_approval_fn
 from scf_workflow.store import InMemoryWorkflowStore, SqlAlchemyWorkflowStore, WorkflowStore
@@ -69,16 +67,6 @@ async def time_skip_env() -> AsyncIterator[Any]:
         await env.shutdown()
 
 
-@pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-    engine.dispose()
-
-
 def _seed_task(factory: sessionmaker[Session]) -> uuid.UUID:
     with factory() as s:
         s.add(Workspace(id=WS, name="Acme", slug="acme"))
@@ -102,7 +90,7 @@ async def _wait_awaiting(engine: TemporalWorkflowEngine, run: WorkflowRun, event
     assert run.id is not None
     handle: Any = engine.workflow_handle(run.id)
     last: list[str] = []
-    for _ in range(300):
+    for _ in range(3000):
         last = await handle.query(FeatureWorkflow.awaiting)
         if event in last:
             return

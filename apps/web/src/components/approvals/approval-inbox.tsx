@@ -33,11 +33,11 @@ import {
   STATUS_LABELS,
 } from "./approval-meta";
 import { ApprovalList } from "./approval-list";
-import { DecisionBar } from "./decision-bar";
+import { DecisionBar, type ComposedAction } from "./decision-bar";
 import { actorLabel, relativeTime } from "./format";
 import { ReviewPanel } from "./review-panel";
 
-const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
+export const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -50,7 +50,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-function decisionErrorMessage(error: unknown): string {
+export function decisionErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
       return "You don't have permission to decide this gate.";
@@ -78,9 +78,7 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
   // True until the reviewer picks or decides a gate: while it is, a linked gate that
   // has left the queue is reported, never swapped for another one.
   const [followLink, setFollowLink] = useState(linkedId !== undefined);
-  const [noteAction, setNoteAction] = useState<"reject" | "request_changes" | null>(
-    null,
-  );
+  const [noteAction, setNoteAction] = useState<ComposedAction | null>(null);
   const [note, setNote] = useState("");
   const [decisionError, setDecisionError] = useState<string | null>(null);
 
@@ -132,6 +130,8 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
     [resetComposer],
   );
 
+  const detailsMissing =
+    contextQuery.isError || Boolean(contextQuery.data?.details_missing);
   const availableActions =
     contextQuery.data?.available_actions && contextQuery.data.available_actions.length > 0
       ? contextQuery.data.available_actions
@@ -158,17 +158,26 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
 
   const triggerAction = useCallback(
     (action: ApprovalAction) => {
-      if (!selected || decide.isPending) return;
+      // No one decides a gate whose details are still on their way (#723).
+      if (!selected || decide.isPending || contextQuery.isLoading) return;
       if (!availableActions.includes(action)) return;
-      if (ACTION_META[action].requiresNote) {
+      if (ACTION_META[action].requiresNote || (action === "approve" && detailsMissing)) {
         // The composer keeps any reason already typed in the decision bar.
         setDecisionError(null);
-        setNoteAction(action as "reject" | "request_changes");
+        setNoteAction(action as ComposedAction);
       } else {
         submitDecision(action, note.trim() || undefined);
       }
     },
-    [availableActions, decide.isPending, note, selected, submitDecision],
+    [
+      availableActions,
+      contextQuery.isLoading,
+      decide.isPending,
+      detailsMissing,
+      note,
+      selected,
+      submitDecision,
+    ],
   );
 
   const moveSelection = useCallback(
@@ -327,6 +336,8 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
                 onNoteChange={setNote}
                 offerReason
                 pending={decide.isPending}
+                disabled={contextQuery.isLoading}
+                detailsMissing={detailsMissing}
                 errorMessage={decisionError}
                 onTrigger={triggerAction}
                 onConfirm={() =>

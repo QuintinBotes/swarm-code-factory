@@ -44,14 +44,14 @@ existing objects before recreating them from the dump.
    ```
 
 3. **Restore the spec documents.** `restore.sh` copies `specs/` back onto the
-   `forge-specs` volume for you when the backup contains it, through a one-off
+   `scf-specs` volume for you when the backup contains it, through a one-off
    `api` container, so it works before the application tier is up. This step is
    a check, not extra work. Confirm it reported a restore rather than
    `No spec documents`:
 
    ```bash
    docker compose -f deploy/docker-compose.yml run --rm --no-deps -T api \
-     sh -c 'ls "${SCF_SPEC_ROOT:-/srv/forge/specs}"'
+     sh -c 'ls "${SCF_SPEC_ROOT:-/srv/scf/specs}"'
    ```
 
    The spec engine is filesystem backed, so a database-only restore brings back
@@ -95,7 +95,7 @@ curl -fsS "https://$DOMAIN/api/health"
 
 # 2. Core tables have the expected row counts (compare to pre-backup notes)
 docker compose -f deploy/docker-compose.yml exec -T db \
-  psql -U forge -d forge -c \
+  psql -U scf -d scf -c \
   "select 'workspaces', count(*) from workspaces
    union all select 'projects', count(*) from projects
    union all select 'tasks', count(*) from tasks
@@ -109,7 +109,7 @@ docker compose -f deploy/docker-compose.yml exec -T minio sh -c \
 # 4. Spec documents are back, and a known spec reads through the API rather
 #    than merely existing on disk
 docker compose -f deploy/docker-compose.yml exec -T api \
-  sh -c 'ls "${SCF_SPEC_ROOT:-/srv/forge/specs}"'
+  sh -c 'ls "${SCF_SPEC_ROOT:-/srv/scf/specs}"'
 curl -fsS -H "Authorization: Bearer $KEY" \
   "https://$DOMAIN/api/spec/specs/SPEC-1" | head -c 200
 ```

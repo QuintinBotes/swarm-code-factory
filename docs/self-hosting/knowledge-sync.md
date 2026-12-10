@@ -70,14 +70,14 @@ Check the mount before the first sync. On the production stack:
 
 ```bash
 docker compose -f deploy/docker-compose.yml exec worker \
-  ls /srv/forge/knowledge/00000000-0000-0000-0000-000000000001
+  ls /srv/scf/knowledge/00000000-0000-0000-0000-000000000001
 ```
 
 On the dev stack:
 
 ```bash
 docker compose -p forge-dev -f deploy/docker-compose.dev.yml exec worker \
-  ls /srv/forge/knowledge/00000000-0000-0000-0000-000000000001
+  ls /srv/scf/knowledge/00000000-0000-0000-0000-000000000001
 ```
 
 - Both images run as uid 1000. The checkouts must be readable by it. Git
@@ -95,14 +95,14 @@ setting and the mount on both `api` and `worker`:
 services:
   api:
     environment:
-      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
     volumes:
-      - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      - /srv/scf/knowledge:/srv/scf/knowledge:ro
   worker:
     environment:
-      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
     volumes:
-      - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      - /srv/scf/knowledge:/srv/scf/knowledge:ro
 ```
 
 **Helm.** The chart carries the same lines commented out in
@@ -122,7 +122,7 @@ API key whose role may write. The base URL depends on the stack:
 
 The example uses workspace `00000000-0000-0000-0000-000000000001` and a
 checkout of `example-app` at
-`/srv/forge/knowledge/00000000-0000-0000-0000-000000000001/example-app`.
+`/srv/scf/knowledge/00000000-0000-0000-0000-000000000001/example-app`.
 
 ### 1. `POST /knowledge/sources`: create the source
 
@@ -138,8 +138,11 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 The `root` is checked as a sync's is (see [Directory layout](#directory-layout)):
 outside the workspace's directory it is refused with `403`, and when it is
 missing or not a directory with `422`. The source keeps the root relative to
-that directory as its `uri`, and every sync resolves it again. One source per
-root; a second is refused with `409`.
+that directory as its `uri`, and every sync resolves it again.
+
+Two sources never cover the same files. A `root` that is the workspace's whole
+directory (`.`), or that is, contains or lies inside another source's root, is
+refused with `409`.
 
 Any role that may write can create a source this way through the API, as it
 can a source on a repository connection. The web app's knowledge page
@@ -269,6 +272,25 @@ Other errors that may name a server path are reported by their type only. A
 run that ends `succeeded` with `resources_seen: 0` read nothing: check the
 worker's mount (see above).
 
+### 4. `DELETE /knowledge/sources/{id}`: remove the source
+
+```bash
+curl -fsS -X DELETE "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1" \
+  -H "Authorization: Bearer $KEY"
+```
+
+This deletes the source, its chunks and its sync history. Any role that may
+create a source may delete one, and the audit log records who did. The files
+in the checkout are left alone.
+
+It returns `202`: the worker deletes the chunks, and the source stays listed
+until it is done. The call in step 3 shows the deletion's run, then `404` once
+the source is gone. A deletion is refused with `409` while a sync is open, and
+no sync starts while a deletion is. When the run ends `failed`, delete the
+source again.
+
+The knowledge page offers it to admins as **Delete** on the source's row.
+
 ## Time limit
 
 A sync stops after `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` seconds, 3600 by default. The
@@ -337,10 +359,13 @@ git checkout as the files git lists under it, elsewhere as one entry.
 Before a file's text is chunked and stored, a sync masks credentials in it
 with `[redacted]`: private-key blocks, bearer tokens, JWTs, cloud and provider
 tokens, the values of secret-named assignments (`password: "..."`,
-`clientSecret = "..."`, `API_TOKEN=...`), `;`-separated connection-string
-fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL parameter, and the
-`user:password@` part of a URL. A key name stays, so code that names a secret
-is still found by search.
+`clientSecret = "..."`, `signingKey: "..."`, `API_TOKEN=...`), `;`-separated
+connection-string fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL
+parameter, the path of a chat webhook URL, and the `user:password@` part of a
+URL. The value of such a name is also masked as XML text or the `value` next to
+a `name` or `key`, on the line after it, as a `||` or `??` fallback, and after a
+command-line flag (`--password ...`). A key name stays, so code that names a
+secret is still found by search.
 
 Chunks already in the index keep the text they were stored with. After an
 upgrade that masks more shapes, run a full sync (`"mode": "full"`) of each

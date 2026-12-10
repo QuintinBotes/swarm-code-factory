@@ -31,7 +31,7 @@ from scf_coordinator.red_team import HomogeneousAdversaryError, RedTeamError, ru
 from scf_db.role_config import SqlRoleConfigStore
 from scf_orchestration_policy.role_config import resolve_effective_config
 from scf_worker.review import _TIERS, DIFF_CAP_CHARS, ReviewerRefused
-from scf_worker.run_workspace import _git_out, detached_worktree, file_at, resolve_sandbox
+from scf_worker.run_workspace import _git_out, detached_worktree, instructions_at, resolve_sandbox
 from scf_workflow.red_team_gate import (
     REDTEAM_BLOCKED,
     REDTEAM_NOT_RUN,
@@ -54,7 +54,7 @@ RED_TEAM_OFF = "red_team_off"
 
 
 def adversary_model(
-    session: Session, *, workspace_id: uuid.UUID, project_id: uuid.UUID
+    session: Session, *, workspace_id: uuid.UUID, project_id: uuid.UUID | None
 ) -> str | None:
     """The adversary's model id (or ``off``) from the per-role configuration.
 
@@ -94,7 +94,7 @@ def attack_change(
     The diff is cut at the reviewer's cap, and the verdict says when it was. The test
     runs in the sandbox the declared checks get (``policy`` strengthens the workspace's
     settings, no network). The adversary's repository instructions are the base
-    branch's AGENTS.md: one the change adds is part of what it attacks (ADR-0014).
+    branch's: any the change adds are part of what it attacks (ADR-0014).
     """
     if adversary is None:
         return _not_run("red_team_not_configured", builder_model=builder_model)
@@ -128,7 +128,7 @@ def attack_change(
                     coder_model=builder_model,
                     worktree_path=str(worktree),
                     adversary_model=adversary,
-                    agents_md=file_at(repo_path, base, "AGENTS.md"),
+                    agents_md=instructions_at(repo_path, base),
                 )
             )
     except HomogeneousAdversaryError as exc:

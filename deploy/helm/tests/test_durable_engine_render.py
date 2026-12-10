@@ -109,8 +109,11 @@ def test_three_workloads_see_the_same_engine_settings_and_master_key() -> None:
     api = envs["forge-api"]
     assert api["WORKFLOW_ENGINE_BACKEND"] == ("ConfigMap", "temporal")
     assert api["TEMPORAL_HOST"] == ("ConfigMap", EXTERNAL_HOST)
-    assert api["TEMPORAL_NAMESPACE"] == ("ConfigMap", "forge")
-    assert api["TEMPORAL_TASK_QUEUE"] == ("ConfigMap", "forge-feature")
+    assert api["TEMPORAL_NAMESPACE"] == ("ConfigMap", "scf")
+    assert api["TEMPORAL_TASK_QUEUE"] == ("ConfigMap", "scf-feature")
+    # Drained until 0.2.0: the namespace and queue from before the rename.
+    assert api["TEMPORAL_LEGACY_NAMESPACE"] == ("ConfigMap", "forge")
+    assert api["TEMPORAL_LEGACY_TASK_QUEUE"] == ("ConfigMap", "forge-feature")
     assert api["TEMPORAL_CODEC_KEY"] == ("Secret", CODEC_KEY)
     for name, env in envs.items():
         for key in (*ENGINE_KEYS, "SCF_SECRET_KEY"):
@@ -203,7 +206,7 @@ def test_workers_keep_repository_mirrors_on_a_writable_mount() -> None:
     docs = render_docs("engine")
     for name in ("forge-worker", "forge-temporal-worker"):
         deploy = _deployments(docs)[name]
-        mirrors = _env(docs, deploy).get("SCF_REPO_MIRRORS_DIR", ("", "/var/lib/forge/mirrors"))
+        mirrors = _env(docs, deploy).get("SCF_REPO_MIRRORS_DIR", ("", "/var/lib/scf/mirrors"))
         writable = [
             m["mountPath"] for m in _container(deploy)["volumeMounts"] if not m.get("readOnly")
         ]

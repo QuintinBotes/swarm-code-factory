@@ -16,7 +16,7 @@ Fail closed (ADR-0007): only an absent or invalid policy stamps
 ``{"review_rules_source": "default"}`` (the task names no repository, the base
 branch has no policy file, or the file does not parse or validate). Anything else (a
 database error, a git failure or timeout, a repository whose mirror is missing
-on this worker) raises, so ``forge.create_approval`` retries.
+on this worker) raises, so ``scf.create_approval`` retries.
 """
 
 from __future__ import annotations
@@ -29,12 +29,18 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import AgentObjective, Policy, RepoTarget
 from scf_contracts.legacy_names import warn_once
 from scf_db.models import Task
-from scf_policy.loader import LEGACY_POLICY_RELATIVE_PATH, POLICY_RELATIVE_PATH, load_policy
+from scf_policy.loader import (
+    LEGACY_POLICY_RELATIVE_PATH,
+    POLICY_RELATIVE_PATH,
+    PolicyFileRefused,
+    load_policy,
+)
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
 
 logger = logging.getLogger(__name__)
@@ -70,8 +76,7 @@ def pin_policy_commit(objective: AgentObjective) -> AgentObjective:
     if not repo_path or objective.context.get(POLICY_COMMIT_KEY):
         return objective
     ref = base_branch(objective.primary_repo_target)
-    commit = _git(Path(str(repo_path)), "rev-parse", "--verify", f"{ref}^{{commit}}")
-    context = {**objective.context, POLICY_COMMIT_KEY: commit.decode().strip()}
+    context = {**objective.context, POLICY_COMMIT_KEY: _commit(Path(str(repo_path)), ref)}
     return objective.model_copy(update={"context": context})
 
 
@@ -100,8 +105,29 @@ def _git(mirror: Path, *args: str) -> bytes:
     ).stdout
 
 
+class RefNotFound(subprocess.CalledProcessError):
+    """A repository has no such branch or commit (#834)."""
+
+    def __str__(self) -> str:
+        return str(self.stderr)
+
+
+def _commit(mirror: Path, ref: str) -> str:
+    """The commit ``ref`` (a commit or a branch) names."""
+    try:
+        commit = _git(mirror, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:  # git itself failed
+            raise
+        repo = f"{mirror.parent.name}/{mirror.name}"
+        reason = f"{repo} has no branch or commit {ref}"
+        raise RefNotFound(exc.returncode, exc.cmd, stderr=reason) from None
+    return commit.decode().strip()
+
+
 def _policy_bytes(mirror: Path, ref: str) -> bytes | None:
     """The policy file at ``ref``, undecoded; ``None`` when ``ref`` has none."""
+    ref = _commit(mirror, ref)
     for path in (POLICY_RELATIVE_PATH, LEGACY_POLICY_RELATIVE_PATH):
         if _git(mirror, "ls-tree", "--name-only", ref, "--", path.as_posix()).strip():
             if path is LEGACY_POLICY_RELATIVE_PATH:
@@ -110,11 +136,26 @@ def _policy_bytes(mirror: Path, ref: str) -> bytes | None:
     return None
 
 
+def run_policy(path: Path) -> Policy:
+    """:func:`load_policy`, whose error a run records: it names each failing field and its
+    error type, as the ``/policy`` routes do, and quotes nothing from the file."""
+    try:
+        return load_policy(path)
+    except PolicyFileRefused:
+        raise
+    except ValidationError as exc:
+        fields = ", ".join(
+            f"{'.'.join(map(str, e['loc'])) or 'policy'} ({e['type']})" for e in exc.errors()
+        )
+        raise ValueError(f"policy file is not valid: {fields}") from None
+    except (ValueError, yaml.YAMLError):
+        raise ValueError("policy file is not a valid YAML mapping") from None
+
+
 def policy_at(mirror: Path, ref: str) -> Policy | None:
     """The policy committed at ``ref`` (a commit or a branch); ``None`` when it has none.
 
-    Raises ``ValueError`` or ``yaml.YAMLError`` when the file does not parse or
-    validate (pydantic's ``ValidationError`` and ``UnicodeDecodeError`` are ``ValueError``s).
+    Raises ``ValueError`` when the file does not parse or validate (:func:`run_policy`).
     """
     raw = _policy_bytes(mirror, ref)
     if raw is None:
@@ -122,7 +163,7 @@ def policy_at(mirror: Path, ref: str) -> Policy | None:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "policy.yaml"
         path.write_bytes(raw)
-        return load_policy(path)
+        return run_policy(path)
 
 
 def review_rules_stamp(
