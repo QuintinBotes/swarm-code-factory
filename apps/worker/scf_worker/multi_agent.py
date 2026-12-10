@@ -77,6 +77,7 @@ from scf_coordinator import (
 )
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
+from scf_db.task_board import agent_run_ended, agent_run_started
 from scf_obs.genai import INVOKE_WORKFLOW, agent_span
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.observability.cost import RunCostScope
@@ -134,6 +135,7 @@ def _ensure_parent_agent_run(
             if row.workspace_id == workspace_id and row.status is DbRunStatus.PENDING:
                 row.status = DbRunStatus.RUNNING
                 row.started_at = row.started_at or datetime.now(UTC)
+                agent_run_started(session, row)
                 session.commit()
             return
         session.add(
@@ -171,6 +173,7 @@ def _finalize_parent_agent_run(session_factory: SessionFactory, *, result: Agent
             if row is None:  # pragma: no cover - ensured before the run
                 return
             row.status = DbRunStatus(result.status.value)
+            agent_run_ended(session, row)
             row.pattern = result.artifacts.get("pattern")
             row.confidence = result.confidence
             row.output = {
