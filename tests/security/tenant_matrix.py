@@ -427,6 +427,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "GET /workflow/runs/{run_id}",
             "POST /workflow/runs/{run_id}/transition",
             "GET /workflow/runs/{run_id}/stations",
+            "GET /workflow/runs/{run_id}/evidence",
             "GET /workflow/runs/{run_id}/red-team",
             "POST /workflow/runs/{run_id}/red-team",
         ],
