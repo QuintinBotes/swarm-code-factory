@@ -241,6 +241,24 @@ def test_a_repository_whose_default_branch_is_not_main_runs_from_it(tmp_path: Pa
     assert _git(mirror, "rev-parse", f"{branch}~1") == _git(mirror, "rev-parse", "develop")
 
 
+def test_mirrors_default_to_the_new_directory_and_read_the_old_one_while_only_it_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scf_worker import dispatch
+
+    new, old = tmp_path / "scf" / "mirrors", tmp_path / "forge" / "mirrors"
+    monkeypatch.delenv("SCF_REPO_MIRRORS_DIR", raising=False)
+    monkeypatch.setattr(dispatch, "DEFAULT_MIRRORS_DIR", new)
+    monkeypatch.setattr(dispatch, "LEGACY_MIRRORS_DIR", old)
+    assert dispatch.mirrors_dir() == new
+    old.mkdir(parents=True)
+    assert dispatch.mirrors_dir() == old  # a host set up before the rename
+    new.mkdir(parents=True)
+    assert dispatch.mirrors_dir() == new
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "set"))
+    assert dispatch.mirrors_dir() == tmp_path / "set"
+
+
 def _move_branches(upstream: Path, count: int) -> None:
     """Move ``count`` upstream branches to a new commit, so a fetch updates every ref."""
     _git(upstream, "commit", "-q", "--allow-empty", "-m", "next")

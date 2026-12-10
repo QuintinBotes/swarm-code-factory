@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import re
 
-from scf_agent.context import build_system_prompt, skill_profile_directives
+from scf_agent.context import (
+    REPORT_RUN_INSTRUCTIONS,
+    build_system_prompt,
+    skill_profile_directives,
+)
 from scf_contracts import AcceptanceCriterion, AgentObjective, SkillProfile
 
 
@@ -264,3 +268,11 @@ def test_a_run_with_no_approved_plan_is_told_so() -> None:
 
     assert "# Approved plan\n\nThis run has no approved plan. No spec." in told
     assert "pproved plan" not in build_system_prompt(objective)
+
+
+def test_a_report_run_is_told_to_change_nothing_and_where_its_report_goes() -> None:
+    report = AgentObjective.model_validate(
+        {"objective": "x", "run_kind": "report", "repo_targets": [{"repo": "a/b"}]}
+    )
+    assert REPORT_RUN_INSTRUCTIONS in build_system_prompt(report)
+    assert REPORT_RUN_INSTRUCTIONS not in build_system_prompt(AgentObjective(objective="x"))

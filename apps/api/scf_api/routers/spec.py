@@ -67,6 +67,7 @@ from scf_spec import (
     SpecKeyError,
     SpecNotFoundError,
     SpecParseError,
+    SpecUnreadableError,
     diff_manifest,
     diff_markdown,
     is_spec_key,
@@ -174,7 +175,7 @@ def _spec_errors() -> Iterator[None]:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except SpecKeyError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except SpecIdMismatchError as exc:
+    except (SpecIdMismatchError, SpecUnreadableError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
@@ -991,7 +992,7 @@ def project_spec_overview(
     for spec_id in spec_ids:
         try:
             manifest = engine.read_manifest(spec_id)
-        except SpecNotFoundError:
+        except (SpecNotFoundError, SpecUnreadableError):
             continue
         validation = engine.latest_validation(spec_id)
         specs.append(SpecOverview(**manifest.model_dump(), validation=validation))
