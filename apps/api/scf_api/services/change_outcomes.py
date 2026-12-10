@@ -35,7 +35,15 @@ from sqlalchemy.orm import Session
 
 from scf_api.services.audit import SqlAuditWriter
 from scf_contracts.audit import AuditEvent
-from scf_db.models import AgentRun, AuditLog, ChangeOutcome, RunIntervention
+from scf_contracts.run_context import PULL_REQUEST_KEY
+from scf_db.models import (
+    AgentRun,
+    AuditLog,
+    ChangeOutcome,
+    IntegrationQueueEntry,
+    RunIntervention,
+    WorkflowRun,
+)
 from scf_db.models.factory_metrics import CHANGE_CLOSED, CHANGE_LANDED
 from scf_integrations.errors import GitHubError
 from scf_integrations.github import GitHubClient
@@ -44,8 +52,17 @@ from scf_obs.analytics.factory import (
     REVIEW_CHANGES_REQUESTED,
     REVIEW_COMMENT,
 )
+from scf_workflow.temporal.payloads import ChangeIntegrated
 
-__all__ = ["Revision", "record_change_event", "record_revision", "revision_for_review"]
+__all__ = [
+    "Integration",
+    "Revision",
+    "integration_for_delivery",
+    "integration_on_host",
+    "record_change_event",
+    "record_revision",
+    "revision_for_review",
+]
 
 #: The first line GitHub's "Revert" button writes into the new pull request's body.
 _REVERT_RE = re.compile(r"(?m)^Reverts ([\w.-]+/[\w.-]+)#(\d{1,9})\b")
@@ -330,3 +347,64 @@ def _submitted_reviews(session: Session, workflow_run_id: uuid.UUID) -> set[Any]
         )
     )
     return {d.get("review_id") for d in rows if isinstance(d, dict) and d.get("submitted")}
+
+
+@dataclass(frozen=True)
+class Integration:
+    """A governed run whose pull request was integrated, and how (#614)."""
+
+    workspace_id: uuid.UUID
+    workflow_run_id: uuid.UUID
+    change: ChangeIntegrated
+
+
+def integration_on_host(pull_request: dict[str, Any], *, queued: bool) -> ChangeIntegrated:
+    """Who integrated ``pull_request``, as the host tells it (#614).
+
+    ``queued``: SCF's integration queue held the change, so an app account that
+    integrated it did so for the policy. A person is named.
+    """
+    merged_by = pull_request.get("merged_by")
+    login = _login(merged_by)
+    details = {
+        "pull_request": pull_request.get("number"),
+        "commit": pull_request.get("merge_commit_sha"),
+    }
+    if login and isinstance(merged_by, dict) and merged_by.get("type") == "User":
+        return ChangeIntegrated("integrated_by_person", f"github:{login}", details)
+    if queued:
+        return ChangeIntegrated("integrated_by_policy", details=details)
+    return ChangeIntegrated("integrated_on_host", f"github:{login or 'unknown'}", details)
+
+
+def integration_for_delivery(
+    session: Session,
+    *,
+    run: AgentRun | None,
+    pull_request: dict[str, Any],
+    repo_full_name: str | None,
+    number: int | None,
+) -> Integration | None:
+    """The governed run a ``closed`` delivery says was integrated, else ``None`` (#614).
+
+    Only the pull request the run itself recorded counts: ``run`` may have been found
+    by a branch name alone.
+    """
+    if run is None or run.workflow_run_id is None or pull_request.get("merged") is not True:
+        return None
+    governed = session.get(WorkflowRun, run.workflow_run_id)
+    if governed is None or (governed.context.get(PULL_REQUEST_KEY) or {}).get("number") != number:
+        return None
+    entry = IntegrationQueueEntry
+    queued = session.scalar(
+        select(entry.id)
+        .where(
+            entry.workspace_id == run.workspace_id,
+            entry.repository == repo_full_name,
+            entry.pr_number == number,
+            entry.state != "left",
+        )
+        .limit(1)
+    )
+    change = integration_on_host(pull_request, queued=queued is not None)
+    return Integration(run.workspace_id, run.workflow_run_id, change)

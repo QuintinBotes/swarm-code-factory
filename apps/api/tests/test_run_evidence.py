@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from scf_api.deps import Principal
 from scf_api.main import create_app
@@ -141,6 +142,7 @@ def test_a_run_with_every_mark(client: TestClient, workflow_db) -> None:
     ]
     run_id = _seed(
         workflow_db,
+        heads=(OLD, HEAD),
         criteria=2,
         context={
             "checks": [
@@ -174,9 +176,13 @@ def test_a_run_with_every_mark(client: TestClient, workflow_db) -> None:
             run_id, repository=REPO, head_commit=HEAD
         )
         session.commit()
+        builders = select(AgentRun.id).where(AgentRun.workflow_run_id == run_id)
+        newest = session.scalars(builders.order_by(AgentRun.created_at.desc())).first()
 
     assert _evidence(client, run_id) == {
         "workflow_run_id": str(run_id),
+        "title": "workflow task",
+        "agent_run_id": str(newest),
         "head_commit": HEAD,
         "criteria": {"verdict": "proven", "proven": 2, "total": 2},
         "checks": {
@@ -202,6 +208,8 @@ def test_a_run_with_nothing_recorded_reads_unknown(client: TestClient, workflow_
     run_id = _seed(workflow_db, heads=())
     assert _evidence(client, run_id) == {
         "workflow_run_id": str(run_id),
+        "title": "workflow task",
+        "agent_run_id": None,
         "head_commit": None,
         **UNKNOWN,
     }
@@ -232,7 +240,8 @@ def test_an_earlier_commits_evidence_is_not_the_newest_ones(
         session.commit()
     found = _evidence(client, run_id)
     assert found.pop("head_commit") == HEAD
-    found.pop("workflow_run_id")
+    for key in ("workflow_run_id", "title", "agent_run_id"):
+        found.pop(key)
     # The builder's own model is known; nothing has judged its commit.
     assert found == {**UNKNOWN, "review": {**UNKNOWN["review"], "builder_family": "anthropic"}}
 

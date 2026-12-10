@@ -925,6 +925,8 @@ services:
       SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
     volumes:
       - scf_repos:/srv/scf/worktrees
+      # A governed run's checks and merge gate read its spec; they never write one.
+      - scf-specs:/srv/scf/specs:ro
     depends_on:
       db:
         condition: service_healthy

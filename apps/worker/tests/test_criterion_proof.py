@@ -12,7 +12,7 @@ import functools
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ from temporalio.testing import ActivityEnvironment
 from scf_agent.context import build_system_prompt
 from scf_agent.runtime import AgentRunner
 from scf_agent.testing import ScriptedModelClient, finish_response
+from scf_api.routers.spec import SpecEngineRegistry
 from scf_api.services.attestation_service import AttestationService
 from scf_contracts import AcceptanceCriterion, AgentObjective, ModelResponse, Policy
 from scf_contracts.attestation import decode_statement
@@ -40,14 +41,14 @@ from scf_db.models import (
 )
 from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
-from scf_worker import criterion_audit, temporal_main
+from scf_worker import criterion_audit, temporal_main, temporal_services
 from scf_worker.agent_runner import with_tests_command
 from scf_worker.criterion_audit import audit_criteria
 from scf_worker.criterion_proof import prove_criteria, single_test_command
 from scf_worker.review import ensure_heterogeneous
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import _failing_checks, run_checks_service
-from scf_workflow.temporal.payloads import ChecksResult, RunChecksInput
+from scf_workflow.temporal.payloads import ChecksResult, GuardInputsRequest, RunChecksInput
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000000384")
 REPO = "acme/app"
@@ -423,6 +424,65 @@ async def test_proof_is_one_more_check_after_the_declared_ones_and_before_the_re
         "waiting_for_person_ids": ["AC-4"],
         "audit": {"source": "model", "passed": 2, "failed": 0, "failed_ids": []},
     }
+
+
+async def test_a_task_whose_spec_is_in_the_spec_engine_passes_its_checks_and_merge_guard(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+    approved_spec: Callable[..., uuid.UUID],
+) -> None:
+    """#820: no ``spec_document`` row exists; specs live in the spec engine's files."""
+    mirror = _mirror(tmp_path, monkeypatch)
+    run_id, _ = _seed(factory, mirror, {**PROVING, "AC-4": PROVING["AC-3"]})
+    spec_id = approved_spec(WS, CRITERIA)
+    with factory() as s:
+        [task] = s.query(Task).all()
+        task.spec_id = spec_id
+        s.commit()
+
+    result = await _checks(factory, run_id)
+
+    assert result.all_passed, result
+    [attempt] = _context(factory, run_id)["checks"]
+    assert attempt["spec_version"] == 0  # saved through the engine alone: no version row
+
+    monkeypatch.setattr(temporal_services, "commit_ci", lambda *a, **kw: (True, "ci_green", []))
+    req = GuardInputsRequest(workflow_run_id=run_id, workspace_id=WS, phase="merge")
+    guard = await ActivityEnvironment().run(build_activities(factory).load_guard_inputs, req)
+
+    assert _context(factory, run_id)["merge_guard"]["spec_source"] == "spec_rollup"
+    assert guard.spec_validated is True
+
+
+async def test_a_spec_that_cannot_be_read_fails_its_check_by_name(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+    specs: SpecEngineRegistry,
+    approved_spec: Callable[..., uuid.UUID],
+) -> None:
+    """#820: the stage records the failure, and nothing after it runs."""
+    mirror = _mirror(tmp_path, monkeypatch)
+    run_id, _ = _seed(factory, mirror, PROVING)
+    spec_id = approved_spec(WS, CRITERIA)
+    stored = specs.for_workspace(WS).spec_path(spec_id) / "manifest.yaml"
+    stored.write_text("- not\n- a spec\n")
+    with factory() as s:
+        [task] = s.query(Task).all()
+        task.spec_id = spec_id
+        s.commit()
+
+    result = await _checks(factory, run_id)
+
+    assert result.results["spec_readable"] is False
+    assert "criterion_proof" not in result.results
+    assert reviews == []
+    [failing] = _failing_checks(_context(factory, run_id), 1)
+    assert failing["id"] == "spec_readable"
+    assert failing["output_tail"].startswith("spec_unreadable: ")
 
 
 async def test_an_unproven_criterion_fails_the_check_and_the_builder_is_told_why(
