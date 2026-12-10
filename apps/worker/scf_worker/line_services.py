@@ -256,7 +256,7 @@ def line_services(
         if run_worktree(run.mirror, run.branch) is None:
             # Removed when the run finishes or is cancelled; the holder's prefix is what
             # that cleanup removes.
-            holder = Path(tempfile.mkdtemp(prefix="forge-wt-"))
+            holder = Path(tempfile.mkdtemp(prefix="scf-wt-"))
             tree = str(holder / "tree")
             exists = not subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
                 ["git", "-C", str(run.mirror), "rev-parse", "-q", "--verify", run.branch],

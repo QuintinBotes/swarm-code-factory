@@ -51,14 +51,14 @@ async def test_container_inspect_hardening(real_docker, run_volume) -> None:
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     info = client.containers.get(session.sandbox_id).attrs
     host_config = info["HostConfig"]
     assert info["Config"]["User"] == "10001:10001"
     assert host_config["ReadonlyRootfs"] is True
     assert "ALL" in host_config["CapDrop"]
     assert any("no-new-privileges" in opt for opt in host_config["SecurityOpt"])
-    assert info["Config"]["Labels"]["forge.sandbox"] == "true"
+    assert info["Config"]["Labels"]["scf.sandbox"] == "true"
     await session.teardown(reason="completed")
 
 
@@ -69,7 +69,7 @@ async def test_network_none_blocks_egress(real_docker, run_volume) -> None:
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     out = await session.run("getent hosts pypi.org", cwd="/workspace", timeout_s=20)
     assert out.exit_code != 0
     await session.teardown(reason="completed")
@@ -111,7 +111,7 @@ async def test_network_none_keeps_loopback_and_nothing_else(real_docker, run_vol
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     local = await session.run(_REACH_LOOPBACK, cwd="/workspace", timeout_s=20)
     outside = await session.run(_REACH_OUTSIDE, cwd="/workspace", timeout_s=20)
     assert local.exit_code == 0, local.stderr

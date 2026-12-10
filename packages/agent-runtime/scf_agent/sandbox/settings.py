@@ -79,6 +79,7 @@ class SandboxSettings(BaseModel):
     image_node: str = DEFAULT_IMAGE_NODE
     image_go: str = DEFAULT_IMAGE_GO
     allowed_images: tuple[str, ...] = ()
+    # kept: persistent name, renaming would orphan existing data
     worktree_volume: str = "forge_repos"
     #: Where the worker mounts ``worktree_volume``; run checkouts are made under it so a
     #: container sandbox can mount one run's directory. Empty: the system temp directory.
@@ -88,6 +89,7 @@ class SandboxSettings(BaseModel):
     pids_limit: int = 512
     tmpfs_mb: int = 1024
     network: SandboxNetwork = SandboxNetwork.NONE
+    # kept: persistent name, renaming would orphan existing data
     egress_network: str = "forge_sandbox_egress"
     egress_allowlist: tuple[str, ...] = DEFAULT_EGRESS_ALLOWLIST
     exec_timeout_seconds: int = 1800
@@ -103,9 +105,11 @@ class SandboxSettings(BaseModel):
     microvm_vcpus: int | None = None  # None => derive from limits.cpus
     microvm_memory_mb: int | None = None  # None => derive from limits.memory_mb
     require_kvm: bool = True
-    jailer_root: str = "/var/lib/forge/jailer"
+    jailer_root: str = "/var/lib/scf/jailer"
     # --- Kubernetes pod backend (#233); ``worktree_volume`` names the PVC there ---
+    # kept: persistent name, renaming would orphan existing data (an operator-created namespace)
     k8s_namespace: str = "forge-sandbox"
+    # kept: cluster RuntimeClass objects the operator installed under these names
     k8s_gvisor_runtime_class: str = "forge-gvisor"
     k8s_microvm_runtime_class: str = "forge-kata-fc"
     k8s_pod_start_timeout_seconds: int = 120

@@ -26,6 +26,7 @@
 # All defaults below are SAFE DEV-ONLY values; override via deploy/.env.dev
 # (used automatically by scripts/dev.sh) or the shell environment.
 
+# kept: persistent name, renaming would orphan existing data
 name: forge-dev
 
 # Durable persistence selection (composition root).
@@ -130,6 +131,7 @@ services:
   db:
     image: pgvector/pgvector:pg16@sha256:ad2e18408bf447f62092a8a5259e7df10505c5a0360bd1a1853ac8b8b0763da2
     environment:
+      # kept: persistent name, renaming would orphan existing data
       POSTGRES_USER: ${POSTGRES_USER:-forge}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forge}
       POSTGRES_DB: ${POSTGRES_DB:-forge}
@@ -159,6 +161,7 @@ services:
     user: "0:0"
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
+      # kept: persistent name, renaming would orphan existing data
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-forge}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-forge-dev-password}
     volumes:
@@ -407,6 +410,7 @@ services:
       start_period: 10s
 
 volumes:
+  # kept: persistent name, renaming would orphan existing data
   forge-specs:
   dev-worktrees:
   dev-db-data:

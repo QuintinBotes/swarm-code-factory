@@ -478,7 +478,8 @@ ran in as `agent_run.sandbox_kind`.
   unreachable, the run fails loudly — SCF never quietly executes untrusted code
   on the host when the operator asked for containment.
 - **Orphan reaping.** A `sandbox.reap_orphans` beat task and a worker-boot pass
-  remove any `forge.sandbox=true` container whose run is terminal or older than
+  remove any `scf.sandbox=true` container (or `forge.sandbox=true`, its label
+  before the rename, until 0.2.0) whose run is terminal or older than
   `SCF_SANDBOX_MAX_TTL_SECONDS`.
 
 > Future hardening (V3): Sysbox/gVisor runtimes and Firecracker microVMs plug in
@@ -564,7 +565,8 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
 
 - **Pod hardening.** No service account token (`automountServiceAccountToken:
   false`), no service links, a non-root uid/gid (10001) with `runAsNonRoot`, a
-  read-only root filesystem with in-memory scratch at `/tmp` and `/home/forge`,
+  read-only root filesystem with in-memory scratch at `/tmp` and `/home/scf`
+  (and `/home/forge`, the home of images built before the rename),
   all capabilities dropped, no privilege escalation, the `RuntimeDefault`
   seccomp profile, and CPU and memory limits (requests equal limits) from the
   sandbox limits. Kubernetes has no per-pod process limit in the pod spec, so
@@ -585,12 +587,15 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
   or still unscheduled at the deadline) fails the run with the reason and is
   deleted. A run never falls back to a weaker tier or to host processes.
 - **Removal and reaping.** Closing a session deletes its pod. The reaper lists
-  only pods labelled `forge.sandbox=true` in the sandbox namespace and deletes
+  only pods labelled `scf.sandbox=true` (or `forge.sandbox=true`) in the sandbox
+  namespace and deletes
   those that have ended, whose run is terminal, that name no run, or that are
   older than `SCF_SANDBOX_MAX_TTL_SECONDS`. It deletes nothing else.
-- **Labels.** Each pod carries `forge.agent_run_id`, `forge.workspace_id` and
-  `forge.sandbox_network` (`none` or `egress`), so a network policy can select
-  sandbox pods by their network posture.
+- **Labels.** Each pod carries `scf.agent_run_id`, `scf.workspace_id` and
+  `scf.sandbox_network` (`none` or `egress`), so a network policy can select
+  sandbox pods by their network posture. Until 0.2.0 each also carries its old
+  `forge.*` key, so a policy written against `forge.sandbox_network` keeps
+  applying; move policies to the `scf.*` keys before then.
 - **What the worker may do.** In the sandbox namespace: create, get, list and
   delete pods, create `pods/exec`, and get its own namespace object. Cluster-wide:
   get RuntimeClasses, when a kernel tier is used. The Helm chart's role, network
