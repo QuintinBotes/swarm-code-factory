@@ -141,3 +141,27 @@ async def test_a_redacted_json_payload_still_decodes() -> None:
     assert out["password"] == REDACTED
     assert json.loads(out["inner"]) == {"token": REDACTED}
     assert out["note"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "host: db\npassword: hunter2\nport: 1",
+        "host: db\npassword: |\n  hunter2\nport: 1",
+        "- name: API_TOKEN\n  value: hunter2\n- name: LEVEL",
+        'key = config["ApiKey"]\n    ?? "hunter2";',
+        'password = """\n  hunter2\n  """\nport = 1',
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_value_on_its_own_line_of_a_json_string_is_masked(text: str) -> None:
+    """A line break in a payload's string is ``\\n`` in its JSON text."""
+    codec = RedactingEncryptionCodec(KEY)
+    payload = _payload(json.dumps({"diff": text, "note": "a\tb \\ é", "count": 1.5}))
+    [decoded] = await codec.decode(await codec.encode([payload]))
+
+    out = json.loads(decoded.data)
+    assert "hunter2" not in out["diff"]
+    assert REDACTED in out["diff"]
+    assert out["diff"].count("\n") == text.count("\n")
+    assert (out["note"], out["count"]) == ("a\tb \\ é", 1.5)

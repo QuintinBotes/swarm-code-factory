@@ -29,7 +29,7 @@ name: scf-single-user
 x-python-env: &python-env
   SCF_ENVIRONMENT: production
   SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set SCF_SECRET_KEY in deploy/.env.single-user (see docs/self-hosting/single-user.md)}}
-  SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.single-user}@db:5432/${POSTGRES_DB:-forge}
+  SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.single-user}@db:5432/${POSTGRES_DB:-scf}
   SCF_REDIS_URL: redis://redis:6379/0
   # Durable Postgres-backed stores (the settings default is in-memory, a test default).
   SCF_APIKEY_BACKEND: db
@@ -42,7 +42,7 @@ x-python-env: &python-env
   SCF_PROJECTION_BACKEND: db
   SCF_SECRET_BACKEND: db
   SCF_REALTIME_BACKEND: redis
-  SCF_SPEC_ROOT: /srv/forge/specs
+  SCF_SPEC_ROOT: /srv/scf/specs
   # No workflow server here: the Postgres engine, so repository runs are refused (#277).
   WORKFLOW_ENGINE_BACKEND: postgres_fsm
   # BYOK model provider and embedder; empty means unset (see deploy/docker-compose.yml).
@@ -62,14 +62,15 @@ services:
     image: pgvector/pgvector:pg16@sha256:ad2e18408bf447f62092a8a5259e7df10505c5a0360bd1a1853ac8b8b0763da2
     restart: unless-stopped
     environment:
-      # kept: persistent name, renaming would orphan existing data
-      POSTGRES_USER: ${POSTGRES_USER:-forge}
+      # An install from before the rename keeps its user and database by setting
+      # POSTGRES_USER and POSTGRES_DB, or renames them: deploy/scripts/migrate-names.sh postgres
+      POSTGRES_USER: ${POSTGRES_USER:-scf}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.single-user}
-      POSTGRES_DB: ${POSTGRES_DB:-forge}
+      POSTGRES_DB: ${POSTGRES_DB:-scf}
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-forge} -d ${POSTGRES_DB:-forge}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-scf} -d ${POSTGRES_DB:-scf}"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -112,7 +113,7 @@ services:
       # #304: the address browsers reach the API at; no edge proxy, so no /api prefix.
       SCF_PUBLIC_URL: ${SCF_PUBLIC_URL:-${FORGE_PUBLIC_URL:-http://127.0.0.1:${SCF_API_PORT:-8100}}}
     volumes:
-      - specs:/srv/forge/specs
+      - specs:/srv/scf/specs
     # The only published port, on loopback: nothing else on the network reaches it.
     ports:
       - "127.0.0.1:${SCF_API_PORT:-8100}:8000"
@@ -155,11 +156,11 @@ services:
       SCF_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
       SCF_SANDBOX_WORKTREE_VOLUME: scf-single-user_repos
       # Run checkouts and repository mirrors live on that volume (mounted below, #237).
-      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
     volumes:
-      - specs:/srv/forge/specs
-      - repos:/srv/forge/worktrees
+      - specs:/srv/scf/specs
+      - repos:/srv/scf/worktrees
     networks:
       - default
       - sandbox_ctl

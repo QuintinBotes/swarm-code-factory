@@ -89,7 +89,11 @@ from scf_db.models.traceability import TraceabilityCriterionLink
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_policy.dependency_gate import RegistryClient
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
-from scf_worker.approval_activity import build_approval_service, make_create_approval_fn
+from scf_worker.approval_activity import (
+    build_approval_service,
+    expire_open_gates,
+    make_create_approval_fn,
+)
 from scf_worker.code_hosts import run_code_host
 from scf_worker.criterion_audit import CRITERION_AUDIT_CHECK, audit_criteria
 from scf_worker.criterion_proof import (
@@ -116,6 +120,7 @@ from scf_worker.review import (
     REVIEWER_ROLE,
     ReviewerRefused,
     ensure_heterogeneous,
+    refuse_silent_cli,
     review_change,
     reviewer_client,
     reviewer_model,
@@ -150,6 +155,7 @@ from scf_workflow.temporal.activities import (
     RunAgentFn,
     RunChecksFn,
     StationGateFn,
+    WithdrawGateFn,
 )
 from scf_workflow.temporal.ids import station_visit_id
 from scf_workflow.temporal.payloads import (
@@ -167,6 +173,7 @@ from scf_workflow.temporal.payloads import (
     RunChecksInput,
     StationGateInput,
     StationGateResult,
+    WithdrawGateInput,
 )
 from scf_workflow.temporal.station_workflow import ATTESTATION_MISSING
 
@@ -282,6 +289,22 @@ async def _record_preconditions_before_gate(
         logger.warning(
             "could not read whether run %s can start an agent", inp.workflow_run_id, exc_info=True
         )
+
+
+def withdraw_gate_service(factory: sessionmaker[Session]) -> WithdrawGateFn:
+    """Withdraw a gate request whose run went on without a decision (#614)."""
+
+    def withdraw(inp: WithdrawGateInput) -> int:
+        return expire_open_gates(
+            factory,
+            workflow_run_id=inp.workflow_run_id,
+            workspace_id=inp.workspace_id,
+            actor=inp.actor,
+            reason=inp.reason,
+            gate=GateType(inp.gate),
+        )
+
+    return withdraw
 
 
 def _gate_refused(reason: str) -> ApplicationError:
@@ -852,7 +875,9 @@ def _workflow_result(agent_run_id: uuid.UUID, result: AgentRunResult) -> AgentRu
         status="succeeded" if succeeded else "failed",
         # No confidence claimed is not low confidence: the runtime's own rule.
         confidence=1.0 if result.confidence is None else result.confidence,
-        needs_human_reason=None if succeeded else (result.error or result.status.value),
+        needs_human_reason=None
+        if succeeded
+        else (result.error or result.stop_detail or result.status.value),
         branch_name=result.artifacts.get("branch"),
         head_commit_sha=result.artifacts.get("head_commit"),
     )
@@ -1556,6 +1581,7 @@ def _independent_review(
             builder_model=str(builder.model),
             read_first=read_first,
         )
+        refuse_silent_cli(model, result.status, result.error)
         with factory() as session:
             session.merge(
                 AgentRun(

@@ -34,6 +34,7 @@ from scf_contracts import (
     ModelResponse,
     ModelToolCall,
     RunStatus,
+    RunStopReason,
     Step,
     StepKind,
     ToolCall,
@@ -241,6 +242,8 @@ class AgentRunner:
 
     def _act_node(self, state: AgentState) -> AgentState:
         for call in state.pending:
+            if not self._tools.has(call.name):
+                state.missing_tools[call.name] = None
             action = call.arguments.get("action") or self._tools.action_for(call.name)
             tool_call = ToolCall(
                 tool=call.name,
@@ -296,24 +299,38 @@ class AgentRunner:
         if state.error and not state.summary:  # stopped before finish: say what it left
             state.summary = _handoff(state)
 
+        met = state.acceptance_satisfied
+        left = [ac.id for ac in state.objective.acceptance_criteria if ac.id not in met]
+        if state.missing_tools and (left or state.needs_human):
+            state.stop(
+                RunStopReason.MISSING_TOOL,
+                f"The model called tools the run does not have: {', '.join(state.missing_tools)}.",
+            )
         hr = state.objective.handoff_rules
         if hr is not None:
             if state.confidence is not None and state.confidence < hr.confidence_below:
                 state.needs_human = True
-                state.risks.append(
-                    f"confidence {state.confidence} below threshold {hr.confidence_below}"
-                )
+                risk = f"confidence {state.confidence} below threshold {hr.confidence_below}"
+                state.risks.append(risk)
+                state.stop(RunStopReason.CONFIDENCE_GATE, f"Escalated: {risk}.")
             escalate_policy = hr.on_policy_conflict == "escalate" and self._escalate_on_denied
             if state.policy_denied and escalate_policy:
                 state.needs_human = True
                 state.risks.append("policy conflict: a tool call was denied")
+                state.stop(RunStopReason.POLICY_DENIED, "Escalated: the policy denied a tool call.")
             if state.tool_failures:
                 worst = max(state.tool_failures.values())
                 if worst > hr.on_test_failure_after_retries:
                     state.needs_human = True
-                    state.risks.append(
-                        f"tool failed {worst} times (>{hr.on_test_failure_after_retries})"
+                    risk = f"tool failed {worst} times (>{hr.on_test_failure_after_retries})"
+                    state.risks.append(risk)
+                    state.stop(
+                        RunStopReason.TOOL_FAILED,
+                        f"Escalated: {risk}: {', '.join(state.tool_failures)}.",
                     )
+        if state.needs_human or left:  # the model ended the run, with nothing above to blame
+            undone = f", leaving {', '.join(left)}" if left else " and asked for a person"
+            state.stop(RunStopReason.MODEL_CHOICE, f"The model finished the run itself{undone}.")
 
         state.add_step(Step(kind=StepKind.OUTPUT, output=state.output, confidence=state.confidence))
         if state.needs_human:
@@ -337,6 +354,12 @@ class AgentRunner:
         if state.iteration >= state.max_iterations:
             state.error = "max_iterations_exceeded"
             state.needs_human = True
+            state.stop(
+                RunStopReason.ITERATION_CAP,
+                f"Stopped at the iteration cap of {state.max_iterations}; raise "
+                f"{MAX_ITERATIONS_SETTING} (or max_iterations in the repository policy) "
+                "to allow more.",
+            )
             return "finalize"
         return "act"
 
@@ -350,6 +373,7 @@ class AgentRunner:
         state.needs_human = True
         state.pending = []
         state.risks.append(risk)
+        state.stop(RunStopReason.MODEL_REFUSED, f"Stopped: {risk}.")
         state.add_step(Step(kind=StepKind.OBSERVATION, observation=risk))
 
     def _apply_provider_failure(
@@ -366,6 +390,7 @@ class AgentRunner:
         behind a queue of review requests.
         """
         reason = str(stop_reason) if stop_reason else "unknown"
+        spent = reason == "budget_exhausted"
         if detail:  # e.g. which budget or cap stopped the run (#230)
             reason = f"{reason}: {detail}"
         risk = f"model provider failure: {reason}"
@@ -373,6 +398,9 @@ class AgentRunner:
         state.pending = []
         state.error = risk
         state.risks.append(risk)
+        state.stop(
+            RunStopReason.BUDGET if spent else RunStopReason.PROVIDER_FAILURE, f"Stopped: {risk}."
+        )
         state.add_step(Step(kind=StepKind.OBSERVATION, observation=risk))
 
     def _apply_finish(self, state: AgentState, arguments: dict[str, Any]) -> None:
@@ -435,6 +463,8 @@ class AgentRunner:
             acceptance_criteria_satisfied=state.acceptance_satisfied,
             artifacts=artifacts,
             error=state.error,
+            stop_reason=state.stop_reason,
+            stop_detail=state.stop_detail,
         )
 
 
@@ -449,14 +479,6 @@ def _wrap_up(max_iterations: int, left: int) -> str:
 
 def _handoff(state: AgentState) -> str:
     """What a run stopped before ``finish`` did and left, from its steps; no model call."""
-    if state.error == "max_iterations_exceeded":
-        reason = (
-            f"Stopped at the iteration cap of {state.max_iterations}; raise "
-            f"{MAX_ITERATIONS_SETTING} (or max_iterations in the repository policy) "
-            "to allow more."
-        )
-    else:
-        reason = f"Stopped: {state.error}."
     files: dict[str, None] = {}
     commits: list[str] = []
     for step in state.steps:
@@ -469,7 +491,7 @@ def _handoff(state: AgentState) -> str:
             files[call.path] = None
     criteria = [ac.id for ac in state.objective.acceptance_criteria]
     lines = [
-        reason,
+        state.stop_detail or f"Stopped: {state.error}.",
         f"Steps taken: {len(state.steps)} over {state.iteration} tool turns.",
         f"Files changed: {', '.join(files) or 'none'}.",
         f"Commits made: {', '.join(commits) or 'none'}.",

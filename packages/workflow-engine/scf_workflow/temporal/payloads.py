@@ -39,6 +39,8 @@ EVENT_REVIEW_APPROVED = "review_approved_by_human"
 EVENT_CHANGES_REQUESTED = "changes_requested"
 EVENT_RESUME = "resume"
 EVENT_CANCEL = "cancel"
+#: The control event of a run whose pull request was integrated outside its gate (#614).
+EVENT_CHANGE_INTEGRATED = "change_integrated"
 
 
 @dataclass
@@ -351,6 +353,26 @@ class ApprovalInput:
     idempotency_key: str = ""
 
 
+@dataclass
+class WithdrawGateInput:
+    """A gate request the run no longer waits for, and why (#614)."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    gate: str
+    reason: str
+    actor: str = "system"
+
+
+@dataclass
+class ChangeIntegrated:
+    """A run's pull request was integrated outside its ``pr`` gate (#614)."""
+
+    reason: str  # integrated_by_policy | integrated_by_person | integrated_on_host
+    actor: str = "system"
+    details: dict[str, Any] = field(default_factory=dict)
+
+
 # (RedTeamInput / RedTeamResult / REDTEAM_* are re-exported from the
 # engine-agnostic ``scf_workflow.red_team_gate`` — see the import block.)
 
@@ -398,6 +420,7 @@ class CleanupInput:
 __all__ = [
     "EVENT_CANCEL",
     "EVENT_CHANGES_REQUESTED",
+    "EVENT_CHANGE_INTEGRATED",
     "EVENT_PLAN_APPROVED",
     "EVENT_RESUME",
     "EVENT_REVIEW_APPROVED",
@@ -408,6 +431,7 @@ __all__ = [
     "REDTEAM_SURVIVED",
     "AgentRunResultDTO",
     "ApprovalInput",
+    "ChangeIntegrated",
     "ChecksResult",
     "CleanupInput",
     "DraftScenariosInput",
@@ -432,6 +456,7 @@ __all__ = [
     "StationParams",
     "StationVisitRecord",
     "TransitionRecord",
+    "WithdrawGateInput",
     "WorkflowEventPayload",
     "WorkflowParams",
     "WorkflowResult",
