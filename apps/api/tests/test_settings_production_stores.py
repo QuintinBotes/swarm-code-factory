@@ -17,7 +17,7 @@ DURABLE = {name: "redis" if name == "realtime_backend" else "db" for name in DUR
 
 
 def test_production_with_every_store_durable_loads() -> None:
-    settings = Settings(environment="production", spec_root="/srv/forge/specs", **DURABLE)
+    settings = Settings(environment="production", spec_root="/srv/scf/specs", **DURABLE)
 
     assert settings.board_backend == "db"
 
@@ -27,7 +27,7 @@ def test_production_refuses_an_in_memory_store(name: str) -> None:
     values = {**DURABLE, name: "memory"}
 
     with pytest.raises(ValidationError, match=f"SCF_{name.upper()}=memory"):
-        Settings(environment="production", spec_root="/srv/forge/specs", **values)
+        Settings(environment="production", spec_root="/srv/scf/specs", **values)
 
 
 def test_production_refuses_a_relative_spec_root() -> None:

@@ -19,11 +19,11 @@ SCF_PROJECTION_BACKEND: "db"
 SCF_SECRET_BACKEND: "db"
 SCF_REALTIME_BACKEND: "redis"
 # The spec engine's store: the shared spec-store volume (templates/pvc-specs.yaml).
-SCF_SPEC_ROOT: "/srv/forge/specs"
+SCF_SPEC_ROOT: "/srv/scf/specs"
 # Knowledge sync from checkouts: a sync's root must lie in <root>/<workspace_id>/.
 # Uncomment with the knowledge-sync mount in the api and worker deployments
 # (docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
-# SCF_KNOWLEDGE_SYNC_ROOT: "/srv/forge/knowledge"
+# SCF_KNOWLEDGE_SYNC_ROOT: "/srv/scf/knowledge"
 LOG_LEVEL: {{ .Values.forge.logLevel | quote }}
 SCF_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
 # --- BYOK model provider. SCF_MODEL_PROVIDER is the master switch; the key
@@ -62,10 +62,10 @@ SCF_SANDBOX_REQUIRE_KVM: {{ .Values.sandbox.requireKvm | quote }}
 SCF_SANDBOX_JAILER_ROOT: {{ .Values.sandbox.jailerRoot | quote }}
 # Repository mirrors (bare clones holding each run's branch until its pull
 # request). The root filesystem is read-only, so they live on the workers'
-# worktrees volume, not the app default /var/lib/forge/mirrors.
-SCF_REPO_MIRRORS_DIR: "/srv/forge/worktrees/mirrors"
+# worktrees volume, not the app default /var/lib/scf/mirrors.
+SCF_REPO_MIRRORS_DIR: "/srv/scf/worktrees/mirrors"
 # Run checkouts, one directory each, on the same volume.
-SCF_SANDBOX_WORKTREE_ROOT: "/srv/forge/worktrees"
+SCF_SANDBOX_WORKTREE_ROOT: "/srv/scf/worktrees"
 # --- Postgres connection components (password is in the Secret) ---
 POSTGRES_HOST: {{ include "swarm-code-factory.postgresHost" . | quote }}
 {{- if .Values.postgresql.enabled }}

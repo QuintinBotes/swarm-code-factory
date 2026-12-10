@@ -40,7 +40,7 @@ def test_the_run_spec_mounts_only_its_own_subpath(kind) -> None:
     assert [dict(m) for m in kw["mounts"]] == [
         {
             "Target": "/workspace",
-            "Source": "forge_repos",
+            "Source": "scf_repos",
             "Type": "volume",
             "ReadOnly": False,
             "VolumeOptions": {"Subpath": "runs/run-a/tree"},

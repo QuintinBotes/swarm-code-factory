@@ -215,7 +215,7 @@ def _spec(kind: SandboxKind = SandboxKind.CONTAINER, **overrides: Any) -> Sandbo
         "agent_run_id": uuid.uuid4(),
         "workspace_id": uuid.uuid4(),
         "kind": kind,
-        "host_worktree_path": "/srv/forge/worktrees/runA/tree",
+        "host_worktree_path": "/srv/scf/worktrees/runA/tree",
         "worktree_volume": "forge-worktrees",
         "worktree_subpath": "runA/tree",
         "image": "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
@@ -570,7 +570,7 @@ def test_the_lattice_gives_the_same_answers_on_both_backends(
             language="python",
             agent_run_id=uuid.uuid4(),
             workspace_id=uuid.uuid4(),
-            host_worktree_path="/srv/forge/worktrees/run/tree",
+            host_worktree_path="/srv/scf/worktrees/run/tree",
         )
         provider = build_sandbox_provider(
             settings.model_copy(update={"kind": spec.kind}),
