@@ -417,6 +417,34 @@ export interface InboxCount {
   count: number;
 }
 
+// --- Factory pause (/factory, #610) ---------------------------------------- //
+
+/** One pause in force over the workspace. */
+export interface FactoryPause {
+  scope: "every_workspace" | "workspace" | "repository";
+  repository_id: string | null;
+  /** What it covers, in words. */
+  covers: string;
+  reason: string;
+  paused_by: string;
+  paused_at: string;
+  cancel_in_flight: boolean;
+}
+
+export interface FactoryStatus {
+  /** Whether anything is paused: the workspace, some repository, or everything. */
+  paused: boolean;
+  kill_switch: boolean;
+  autonomy_disabled: boolean;
+  pauses: FactoryPause[];
+}
+
+/** What a resume lifts: the workspace's pause unless one of these is given. */
+export interface FactoryPauseScope {
+  repository_id?: string;
+  everywhere?: boolean;
+}
+
 // --- Repositories and board routes (/integration, #427 / #373) ------------ //
 
 /** One `GET /integration/repositories` row. */
