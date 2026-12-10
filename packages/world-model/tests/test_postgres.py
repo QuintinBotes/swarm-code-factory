@@ -457,9 +457,9 @@ def _load_migration() -> ModuleType:
 
 def test_migration_upgrades_and_downgrades_cleanly(pg_engine: Engine) -> None:
     Base.metadata.create_all(pg_engine)
-    # 0044's feedback table FKs world_fact, so it must go before 0041's
-    # tables can drop; it is not one of 0041's own tables.
-    world_tables = [Base.metadata.tables[name] for name in [*WORLD_TABLES, "world_fact_feedback"]]
+    # Later tables with FKs to 0041's must go before those can drop.
+    later = ["world_fact_feedback", "world_entity_past"]
+    world_tables = [Base.metadata.tables[name] for name in [*WORLD_TABLES, *later]]
     Base.metadata.drop_all(bind=pg_engine, tables=world_tables)
     assert not (set(WORLD_TABLES) & set(inspect(pg_engine).get_table_names()))
 
@@ -479,3 +479,65 @@ def test_migration_upgrades_and_downgrades_cleanly(pg_engine: Engine) -> None:
         assert not (set(WORLD_TABLES) & set(inspect(pg_engine).get_table_names()))
     finally:
         Base.metadata.create_all(pg_engine)  # leave the schema whole
+
+
+def test_a_renamed_thing_keeps_its_old_name_and_was_what_it_was(
+    pg_factory: sessionmaker[Session],
+) -> None:
+    workspace_id = _workspace(pg_factory)
+    clock = FakeClock()
+    with pg_factory() as session:
+        service = WorldModelService(WorldRepository(session), clock=clock)
+        for key in ("firm", "person"):
+            service.create_class(workspace_id, key=key, label=key.title())
+        fact = service.assert_input(
+            workspace_id,
+            StatementInput(
+                phrase="employs", subject_name="Acme", subject_type="firm", object_name="Ada"
+            ),
+            source_kind=SourceKind.DOCUMENT,
+            actor="reader",
+        ).fact
+        acme, ada = fact.subject_id, fact.object_id
+        assert ada is not None
+        session.commit()
+        moments = [clock()]
+        for label, type_key in (("Globex", "person"), (None, "firm"), ("Initech", None)):
+            clock.tick(days=1)
+            service.change_entity(workspace_id, acme, label=label, type_key=type_key, actor="u1")
+            session.commit()
+            moments.append(clock())
+
+        # What it was at each moment, read every way.
+        was = [("Acme", "firm"), ("Globex", "person"), ("Globex", "firm"), ("Initech", "firm")]
+        for as_of, (label, type_key) in zip(moments, was, strict=True):
+            profile = service.get_entity_profile(workspace_id, acme, as_of=as_of)
+            [found] = service.search_entities(workspace_id, q=label, as_of=as_of)
+            [hit], total = service.find_entities(workspace_id, type_key=type_key, as_of=as_of)
+            beside = service.get_entity_profile(workspace_id, ada, as_of=as_of).neighbours[acme]
+            assert total == 1
+            for thing in (profile.entity, found, hit.entity, beside):
+                assert (thing.id, thing.label, thing.type_key) == (acme, label, type_key)
+            for later in {"Globex", "Initech"} - {
+                name for name, _ in was[: was.index((label, type_key)) + 1]
+            }:
+                assert service.search_entities(workspace_id, q=later, as_of=as_of) == []
+        assert service.search_entities(workspace_id, type_key="person", as_of=moments[0]) == []
+
+        # Each old name finds it now, for a person and for a document.
+        for name in ("acme", "globex", "initech"):
+            [found] = service.search_entities(workspace_id, q=name)
+            assert (found.id, found.label, found.type_source) == (acme, "Initech", "person")
+        again = service.assert_input(
+            workspace_id,
+            StatementInput(phrase="sells", subject_name="Acme", value="bolts"),
+            source_kind=SourceKind.DOCUMENT,
+            actor="reader",
+        )
+        assert again.fact.subject_id == acme
+        session.commit()
+
+        for change in ("UPDATE world_entity_past SET label = 'x'", "DELETE FROM world_entity_past"):
+            with pytest.raises(DBAPIError):
+                session.execute(text(change))
+            session.rollback()

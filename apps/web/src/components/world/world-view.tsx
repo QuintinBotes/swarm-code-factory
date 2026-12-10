@@ -4,8 +4,8 @@
  * The Knowledge graph view (`/world`): search the bitemporal world model,
  * travel on both of its clocks, explore an entity's neighbourhood as a
  * graph, read its facts with their evidence, and — in the other tabs —
- * inspect conflicts, decide proposed facts, edit the vocabulary and see what
- * was read and thrown out. Machines propose; people decide.
+ * inspect conflicts, decide proposed facts, undo merges, edit the vocabulary
+ * and see what was read and thrown out. Machines propose; people decide.
  */
 
 import { Network } from "lucide-react";
@@ -25,6 +25,7 @@ import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type { WorldTimeQuery } from "@/lib/api/types";
 import {
+  useCanEditWorld,
   useDecideWorldProposal,
   useWorldConflicts,
   useWorldEntities,
@@ -38,6 +39,7 @@ import { cn } from "@/lib/utils";
 import { ConflictsPanel } from "./conflicts-panel";
 import { DropsPanel } from "./drops-panel";
 import { EntityProfile } from "./entity-profile";
+import { MergesPanel } from "./merges-panel";
 import { countMore, neighbourhood } from "./neighbourhood";
 import { ProposalsPanel } from "./proposals-panel";
 import { VocabularyPanel } from "./vocabulary-panel";
@@ -49,12 +51,14 @@ import {
   shortId,
 } from "./world-format";
 
-type WorldTab = "explore" | "conflicts" | "proposals" | "vocabulary" | "drops";
+type WorldTab =
+  "explore" | "conflicts" | "proposals" | "merges" | "vocabulary" | "drops";
 
 const TABS: { id: WorldTab; label: string }[] = [
   { id: "explore", label: "Explore" },
   { id: "conflicts", label: "Conflicts" },
   { id: "proposals", label: "Proposals" },
+  { id: "merges", label: "Merges" },
   { id: "vocabulary", label: "Vocabulary" },
   { id: "drops", label: "Thrown out" },
 ];
@@ -129,6 +133,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const conflictsQuery = useWorldConflicts(at, client);
   const proposalsQuery = useWorldProposals({ status: "proposed" }, client);
   const decideProposal = useDecideWorldProposal(client);
+  const canEdit = useCanEditWorld(client);
 
   const profile = profileQuery.data;
 
@@ -256,6 +261,8 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           disputes={disputes}
           resolveLabel={resolveLabel}
           onFocusEntity={focusEntity}
+          // What SCF knew earlier is only for reading.
+          editor={canEdit && !asOf ? client : undefined}
           changes={changesQuery.data?.items}
           changesIsLoading={changesQuery.isLoading}
           changesError={changesQuery.isError ? changesQuery.error : undefined}
@@ -459,8 +466,18 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
                 : null
             }
             decisionError={decisionError}
-            onDecide={onDecide}
+            onDecide={canEdit ? onDecide : undefined}
           />
+        </div>
+      ) : null}
+
+      {tab === "merges" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-merges"
+          aria-labelledby="world-tab-merges"
+        >
+          <MergesPanel client={client} />
         </div>
       ) : null}
 

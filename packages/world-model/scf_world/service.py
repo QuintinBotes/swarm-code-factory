@@ -869,6 +869,48 @@ class WorldModelService:
         )
         return entity, created, typed
 
+    def change_entity(
+        self,
+        workspace_id: uuid.UUID,
+        entity_id: uuid.UUID,
+        *,
+        label: str | None = None,
+        type_key: str | None = None,
+        actor: str,
+    ) -> tuple[EntityData, EntityData]:
+        """Rename a thing or change its kind, as a person; what it was, and what it is.
+
+        Its old name still finds it, and a read at an earlier moment shows what it was.
+        """
+        self._repo.lock_names(workspace_id)
+        now = self._now()
+        self._entity_or_404(workspace_id, entity_id)
+        resolved = self._resolve_id(entity_id, self._merge_map(workspace_id, as_of=now))
+        old = self._entity_or_404(workspace_id, resolved)
+        if label is not None and not label.strip():
+            raise WorldValidationError("a thing needs a name")
+        self._check_type(workspace_id, type_key)
+        new_label = label.strip() if label is not None else old.label
+        new_type = type_key if type_key is not None else old.type_key
+        if (new_label, new_type) == (old.label, old.type_key):
+            return old, old
+        new = self._repo.change_entity(
+            workspace_id, resolved, label=new_label, type_key=new_type, now=now
+        )
+        if new.label != old.label:
+            for name in (old.label, new.label):
+                self._assert_known_as(
+                    workspace_id,
+                    new,
+                    name,
+                    source_kind=SourceKind.PERSON,
+                    actor=actor,
+                    proposal_id=None,
+                    evidence=None,
+                    now=now,
+                )
+        return old, new
+
     def _adjust_for_relation(self, statement: Statement, relation: RelationDef | None) -> Statement:
         if relation is None:
             return statement
@@ -1603,7 +1645,9 @@ class WorldModelService:
         self._entity_or_404(workspace_id, entity_id)
         merge_map = self._merge_map(workspace_id, as_of=as_of_moment)
         resolved_id = self._resolve_id(entity_id, merge_map)
-        entity = self._entity_or_404(workspace_id, resolved_id)
+        entity = self._repo.entities_by_ids(workspace_id, [resolved_id], as_of=as_of_moment)[
+            resolved_id
+        ]
         closure = self._closure_ids(resolved_id, merge_map)
         facts = self._repo.query_facts(
             workspace_id, at=at_moment, as_of=as_of_moment, subject_ids=closure
@@ -1625,7 +1669,7 @@ class WorldModelService:
             names=names,
             facts=tuple(facts),
             object_of=tuple(object_of),
-            neighbours=self._things(workspace_id, others, merge_map),
+            neighbours=self._things(workspace_id, others, merge_map, as_of=as_of_moment),
         )
 
     def _things(
@@ -1633,18 +1677,26 @@ class WorldModelService:
         workspace_id: uuid.UUID,
         entity_ids: Iterable[uuid.UUID],
         merge_map: Mapping[uuid.UUID, uuid.UUID],
+        *,
+        as_of: datetime,
     ) -> dict[uuid.UUID, EntityData]:
         """What each id is. A merged thing is given as the one it became."""
         resolved = {entity_id: self._resolve_id(entity_id, merge_map) for entity_id in entity_ids}
-        entities = self._repo.entities_by_ids(workspace_id, set(resolved.values()))
+        entities = self._repo.entities_by_ids(workspace_id, set(resolved.values()), as_of=as_of)
         return {entity_id: entities[became] for entity_id, became in resolved.items()}
 
     def things_in(
-        self, workspace_id: uuid.UUID, facts: Iterable[FactData]
+        self,
+        workspace_id: uuid.UUID,
+        facts: Iterable[FactData],
+        *,
+        as_of: datetime | None = None,
     ) -> dict[uuid.UUID, EntityData]:
-        """What the things at both ends of ``facts`` are now, by the id the fact gives."""
+        """What the things at both ends of ``facts`` are, by the id the fact gives."""
         ids = {end for fact in facts for end in (fact.subject_id, fact.object_id) if end}
-        return self._things(workspace_id, ids, self._merge_map(workspace_id, as_of=self._now()))
+        moment = ensure_utc(as_of) if as_of is not None else self._now()
+        merge_map = self._merge_map(workspace_id, as_of=moment)
+        return self._things(workspace_id, ids, merge_map, as_of=moment)
 
     def why(self, workspace_id: uuid.UUID, facts: Sequence[FactData]) -> dict[uuid.UUID, Why]:
         """How each worked-out fact among ``facts`` was worked out."""
@@ -1703,7 +1755,9 @@ class WorldModelService:
         names: dict[uuid.UUID, dict[str, None]] = {entity.id: {} for entity in found}
         labels = {
             entity_id: entity.label
-            for entity_id, entity in self._repo.entities_by_ids(workspace_id, became).items()
+            for entity_id, entity in self._repo.entities_by_ids(
+                workspace_id, became, as_of=as_of_moment
+            ).items()
         }
         for entity_id, root in became.items():
             names[root][labels[entity_id]] = None
@@ -1816,7 +1870,9 @@ class WorldModelService:
                 )
                 for path in paths
             ),
-            entities=self._repo.entities_by_ids(workspace_id, {n for path in paths for n in path}),
+            entities=self._repo.entities_by_ids(
+                workspace_id, {n for path in paths for n in path}, as_of=as_of_moment
+            ),
             limit_hit=limit_hit,
         )
 
@@ -2170,9 +2226,12 @@ class WorldModelService:
         # earliest wins (list_entities is creation-ordered), keyed by the
         # exact normalised label so suffix stripping cannot merge
         # "the company" with "the corp".
+        # A person may have renamed one since: its old name finds it.
+        names = self._names_by_entity(workspace_id, now=now)
         for entity in self._repo.list_entities(workspace_id):
             if entity.described and entity.described_in == source_ref:
-                described_lookup.setdefault(normalise_name(entity.label), entity)
+                for name in (entity.label, *names.get(entity.id, [])):
+                    described_lookup.setdefault(normalise_name(name), entity)
 
         for index, verified in readings:
             evidence = (

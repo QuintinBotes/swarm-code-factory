@@ -70,7 +70,7 @@ def _client(
             yield session
 
     principal = Principal(
-        user_id=CALLER, workspace_id=ws, role=role, auth_method="test", scopes=["*"]
+        user_id=CALLER, workspace_id=ws, role=role, auth_method="session_jwt", scopes=["*"]
     )
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[get_current_principal] = lambda: principal
@@ -398,7 +398,10 @@ def test_timeline_is_a_things_history_in_date_order(factory, audit) -> None:
     _say(client, "Acme", "moves to", value="Rome", mood="plan", valid_from="2030")
     _say(client, "Acme", "left", value="Cork", valid_to="2016")
     wrong = _say(client, "Acme", "makes", value="jam", valid_from="2019")
-    assert client.post(f"/world/facts/{wrong['id']}/retract").status_code == 200
+    assert (
+        client.post(f"/world/facts/{wrong['id']}/retract", json={"reason": "not_true"}).status_code
+        == 200
+    )
     merged = _say(client, "Acme Holdings", "owned by", object="Ada", valid_from="2012")
     ada = merged["object_id"]
     _merge(client, acme, merged["subject_id"])
@@ -481,7 +484,12 @@ def test_changes_are_the_newest_first_of_one_thing_or_all(factory, audit) -> Non
     _merge(client, acme, merged["subject_id"])
     planned = _say(client, "Grace", "will run", object="Acme", mood="plan")
     _say(client, "Elsewhere", "is", value="far")
-    assert client.post(f"/world/facts/{planned['id']}/retract").status_code == 200
+    assert (
+        client.post(
+            f"/world/facts/{planned['id']}/retract", json={"reason": "not_true"}
+        ).status_code
+        == 200
+    )
     with _mcp(client) as mcp:
 
         def told(**args: object) -> list[tuple]:

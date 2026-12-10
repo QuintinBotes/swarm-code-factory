@@ -323,6 +323,20 @@ class ProposalDecisionOut(BaseModel):
     fact: FactOut | None = None
 
 
+class EntityEditIn(BaseModel):
+    """A thing's new name, its new kind, or both. What is left out stays."""
+
+    label: str | None = Field(default=None, min_length=1, max_length=512)
+    type_key: str | None = None
+
+
+class RetractIn(BaseModel):
+    """Why a person withdraws a fact, kept in the audit record. No free text: people would
+    type the words of the fact into it, and a removal has to find those (spec 11.6)."""
+
+    reason: Literal["not_true", "not_in_source", "repeated", "other"]
+
+
 class MergeIn(BaseModel):
     survivor_id: uuid.UUID
     merged_id: uuid.UUID
@@ -336,13 +350,24 @@ class RevertIn(BaseModel):
 class MergeOut(BaseModel):
     id: uuid.UUID
     survivor_id: uuid.UUID
+    survivor_label: str
     merged_id: uuid.UUID
+    merged_label: str
     actor: str
+    #: The name or email of ``actor``.
+    actor_name: str | None
     reason: str
     created_at: datetime
     reverted_at: datetime | None
     reverted_by: str | None
+    reverted_by_name: str | None
     revert_reason: str | None
+
+
+class MergeListOut(BaseModel):
+    items: list[MergeOut]
+    #: The ``offset`` of the next page; null on the last one.
+    next_cursor: int | None
 
 
 class ViolationOut(BaseModel):

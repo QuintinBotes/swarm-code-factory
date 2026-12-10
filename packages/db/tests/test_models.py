@@ -230,6 +230,7 @@ EXPECTED_MODELS = [
     "WorldExtractionDrop",
     "WorldProposal",
     "WorldEntityMerge",
+    "WorldEntityPast",
     "WorldDerivation",
     "WorldDecision",
     # J outcome feedback (spec J §2.5): one append-only reinforced/weakened

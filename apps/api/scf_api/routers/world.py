@@ -4,7 +4,8 @@ Every route requires an authenticated principal and scopes by
 ``principal.workspace_id``; cross-workspace ids are 404. Reads need READ;
 writes need WRITE, except proposing and decision-recording, which also
 admit RUN_AGENT (agents propose; only people with WRITE, signed in on the web
-and never the proposer, decide), and the workspace's run-lessons setting, which
+and never the proposer, decide), correcting, withdrawing, renaming and merging, which
+need a person signed in on the web too, and the workspace's run-lessons setting, which
 needs ADMIN. A personal access token or an agent's token never records a decision,
 which would be stored as its owner's own. Ingest resolves the workspace model
 client and refuses with 503 when none is configured. Every mutation emits
@@ -16,7 +17,7 @@ HTTP <-> service and translates domain errors (404/403/409/422/503).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
@@ -45,6 +46,7 @@ from scf_api.schemas.world import (
     DriftOut,
     DropListOut,
     DropOut,
+    EntityEditIn,
     EntityListOut,
     EntityOut,
     EntityProfileOut,
@@ -58,6 +60,7 @@ from scf_api.schemas.world import (
     IngestIn,
     IngestOut,
     MergeIn,
+    MergeListOut,
     MergeOut,
     NeighbourOut,
     ProposalDecisionIn,
@@ -69,6 +72,7 @@ from scf_api.schemas.world import (
     RelationIn,
     RelationOut,
     RelationsOut,
+    RetractIn,
     RevertIn,
     RunLessonsSettings,
     StatementIn,
@@ -401,18 +405,17 @@ def _entity_out(entity: EntityData) -> EntityOut:
     )
 
 
-def _proposals_out(
-    service: WorldModelService, workspace_id: uuid.UUID, proposals: Sequence[ProposalData]
-) -> list[ProposalOut]:
-    """Proposals with the names of the people who made and decided them."""
+def _people(
+    service: WorldModelService, workspace_id: uuid.UUID, refs: Iterable[str | None]
+) -> dict[str, str]:
+    """The names of the people among ``refs``."""
     ids: set[uuid.UUID] = set()
-    for proposal in proposals:
-        for ref in (proposal.proposer, proposal.decided_by):
-            try:
-                ids.add(uuid.UUID(ref or ""))
-            except ValueError:  # a job's name, or not decided yet
-                continue
-    names = {
+    for ref in refs:
+        try:
+            ids.add(uuid.UUID(ref or ""))
+        except ValueError:  # a job's name, or nobody yet
+            continue
+    return {
         str(user_id): name or email
         for user_id, name, email in service.session.execute(
             select(User.id, User.name, User.email).where(
@@ -420,6 +423,17 @@ def _proposals_out(
             )
         )
     }
+
+
+def _proposals_out(
+    service: WorldModelService, workspace_id: uuid.UUID, proposals: Sequence[ProposalData]
+) -> list[ProposalOut]:
+    """Proposals with the names of the people who made and decided them."""
+    names = _people(
+        service,
+        workspace_id,
+        [ref for item in proposals for ref in (item.proposer, item.decided_by)],
+    )
     return [_proposal_out(proposal, names) for proposal in proposals]
 
 
@@ -447,18 +461,34 @@ def _neighbour_out(entity: EntityData) -> NeighbourOut:
     return NeighbourOut(id=entity.id, label=entity.label, type_key=entity.type_key)
 
 
-def _merge_out(merge: MergeData) -> MergeOut:
-    return MergeOut(
-        id=merge.id,
-        survivor_id=merge.survivor_id,
-        merged_id=merge.merged_id,
-        actor=merge.actor,
-        reason=merge.reason,
-        created_at=merge.created_at,
-        reverted_at=merge.reverted_at,
-        reverted_by=merge.reverted_by,
-        revert_reason=merge.revert_reason,
+def _merges_out(
+    service: WorldModelService, workspace_id: uuid.UUID, merges: Sequence[MergeData]
+) -> list[MergeOut]:
+    """Merges with the names of the things and the people."""
+    names = _people(
+        service, workspace_id, [ref for merge in merges for ref in (merge.actor, merge.reverted_by)]
     )
+    things = service.repository.entities_by_ids(
+        workspace_id, [id_ for merge in merges for id_ in (merge.survivor_id, merge.merged_id)]
+    )
+    return [
+        MergeOut(
+            id=merge.id,
+            survivor_id=merge.survivor_id,
+            survivor_label=things[merge.survivor_id].label,
+            merged_id=merge.merged_id,
+            merged_label=things[merge.merged_id].label,
+            actor=merge.actor,
+            actor_name=names.get(merge.actor),
+            reason=merge.reason,
+            created_at=merge.created_at,
+            reverted_at=merge.reverted_at,
+            reverted_by=merge.reverted_by,
+            reverted_by_name=names.get(merge.reverted_by or ""),
+            revert_reason=merge.revert_reason,
+        )
+        for merge in merges
+    ]
 
 
 def _class_out(definition: ClassDef) -> ClassOut:
@@ -580,6 +610,34 @@ def get_entity(
     )
 
 
+@router.patch("/entities/{entity_id}", response_model=EntityOut)
+def change_entity(
+    principal: PersonDep, service: ServiceDep, entity_id: uuid.UUID, body: EntityEditIn
+) -> EntityOut:
+    """Rename a thing or change its kind. Its old name still finds it."""
+    with _world_errors():
+        old, new = service.change_entity(
+            principal.workspace_id,
+            entity_id,
+            label=body.label,
+            type_key=body.type_key,
+            actor=_actor(principal),
+        )
+    _audit(
+        service,
+        principal,
+        "entity_changed",
+        target_type="world_entity",
+        target_id=new.id,
+        details={
+            moment: {"label": _clip(entity.label), "type_key": entity.type_key}
+            for moment, entity in (("old", old), ("new", new))
+        },
+    )
+    service.session.commit()
+    return _entity_out(new)
+
+
 @router.get("/entities/{entity_id}/changes", response_model=ChangesOut)
 def get_entity_changes(
     principal: ReaderDep,
@@ -697,7 +755,7 @@ def assert_fact(principal: WriterDep, service: ServiceDep, body: StatementIn) ->
     status_code=status.HTTP_201_CREATED,
 )
 def supersede_fact(
-    principal: WriterDep, service: ServiceDep, fact_id: uuid.UUID, body: StatementIn
+    principal: PersonDep, service: ServiceDep, fact_id: uuid.UUID, body: StatementIn
 ) -> FactWriteOut:
     """Correct a fact: invalidate the old row and assert its successor."""
     with _world_errors():
@@ -727,8 +785,10 @@ def supersede_fact(
 
 
 @router.post("/facts/{fact_id}/retract", response_model=FactOut)
-def retract_fact(principal: WriterDep, service: ServiceDep, fact_id: uuid.UUID) -> FactOut:
-    """Invalidate a fact with reason ``retracted``."""
+def retract_fact(
+    principal: PersonDep, service: ServiceDep, fact_id: uuid.UUID, body: RetractIn
+) -> FactOut:
+    """Withdraw a fact: it is invalidated with reason ``retracted``."""
     with _world_errors():
         fact = service.retract(principal.workspace_id, fact_id, actor=_actor(principal))
     _audit(
@@ -737,7 +797,7 @@ def retract_fact(principal: WriterDep, service: ServiceDep, fact_id: uuid.UUID) 
         "fact_retracted",
         target_type="world_fact",
         target_id=fact.id,
-        details={"phrase": _clip(fact.phrase)},
+        details={"phrase": _clip(fact.phrase), "reason": body.reason},
     )
     service.session.commit()
     effective = _effective(service, principal.workspace_id, [fact])
@@ -941,8 +1001,25 @@ def decide_proposal(
 # --------------------------------------------------------------------------- #
 
 
+@router.get("/merges", response_model=MergeListOut)
+def list_merges(
+    principal: ReaderDep,
+    service: ServiceDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
+) -> MergeListOut:
+    """Who merged what, when and why, the undone merges too, newest first."""
+    merges = service.repository.merge_history(
+        principal.workspace_id, limit=limit + 1, offset=offset
+    )
+    return MergeListOut(
+        items=_merges_out(service, principal.workspace_id, merges[:limit]),
+        next_cursor=offset + limit if len(merges) > limit else None,
+    )
+
+
 @router.post("/merges", response_model=MergeOut, status_code=status.HTTP_201_CREATED)
-def merge_entities(principal: WriterDep, service: ServiceDep, body: MergeIn) -> MergeOut:
+def merge_entities(principal: PersonDep, service: ServiceDep, body: MergeIn) -> MergeOut:
     """Merge one entity into another (reads resolve to the survivor)."""
     with _world_errors():
         merge = service.merge_entities(
@@ -964,12 +1041,12 @@ def merge_entities(principal: WriterDep, service: ServiceDep, body: MergeIn) -> 
         },
     )
     service.session.commit()
-    return _merge_out(merge)
+    return _merges_out(service, principal.workspace_id, [merge])[0]
 
 
 @router.post("/merges/{merge_id}/revert", response_model=MergeOut)
 def revert_merge(
-    principal: WriterDep, service: ServiceDep, merge_id: uuid.UUID, body: RevertIn
+    principal: PersonDep, service: ServiceDep, merge_id: uuid.UUID, body: RevertIn
 ) -> MergeOut:
     """Revert a merge (the merged entity stands on its own again)."""
     with _world_errors():
@@ -991,7 +1068,7 @@ def revert_merge(
         },
     )
     service.session.commit()
-    return _merge_out(merge)
+    return _merges_out(service, principal.workspace_id, [merge])[0]
 
 
 @router.post("/derive", response_model=DeriveOut)

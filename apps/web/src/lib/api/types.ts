@@ -3012,6 +3012,10 @@ export interface ChangeOut {
   fact_id: string;
   occurred_at: string;
   reason: string | null;
+  /** What was said before and after; null when nothing was. */
+  old_value: string | null;
+  new_value: string | null;
+  fact: FactOut;
 }
 
 /** An entity's change timeline (GET /world/entities/{id}/changes). */
@@ -3033,6 +3037,54 @@ export interface ConflictOut {
 /** The workspace's conflicts at a world time (GET /world/conflicts). */
 export interface ConflictsOut {
   items: ConflictOut[];
+}
+
+/** A claim as a person states it (POST /world/facts/{id}/supersede). */
+export interface WorldStatementIn {
+  subject_id: string;
+  phrase: string;
+  predicate_key: string | null;
+  layer: string;
+  mood: string | null;
+  qualifiers: Record<string, unknown>;
+  /** `YYYY`, `YYYY-MM`, `YYYY-MM-DD` or an instant; null when not known. */
+  valid_from: string | null;
+  valid_to: string | null;
+  /** One of these: a thing, a thing by name, or a plain value. */
+  object_id?: string;
+  object?: string;
+  value?: string;
+}
+
+/** Why a person withdraws a fact. */
+export type WorldWithdrawReason =
+  | "not_true"
+  | "not_in_source"
+  | "repeated"
+  | "other";
+
+/** One thing that became part of another. */
+export interface WorldMergeOut {
+  id: string;
+  survivor_id: string;
+  survivor_label: string;
+  merged_id: string;
+  merged_label: string;
+  actor: string;
+  actor_name: string | null;
+  reason: string;
+  created_at: string;
+  reverted_at: string | null;
+  reverted_by: string | null;
+  reverted_by_name: string | null;
+  revert_reason: string | null;
+}
+
+/** One page of GET /world/merges, newest first, the undone ones too. */
+export interface WorldMergesOut {
+  items: WorldMergeOut[];
+  /** The `offset` of the next page; null on the last one. */
+  next_cursor: number | null;
 }
 
 /** Something read in a document and thrown out. */

@@ -18,7 +18,19 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, NamedTuple, cast
 
-from sqlalchemy import Select, and_, delete, func, literal, or_, select, union_all, update
+from sqlalchemy import (
+    Select,
+    and_,
+    case,
+    delete,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    union_all,
+    update,
+)
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import InstrumentedAttribute, Session
@@ -31,6 +43,7 @@ from scf_db.models.world import (
     WorldDerivation,
     WorldEntity,
     WorldEntityMerge,
+    WorldEntityPast,
     WorldEvidence,
     WorldExtractionDrop,
     WorldFact,
@@ -128,6 +141,23 @@ def _held_at_sql(as_of: datetime) -> ColumnElement[bool]:
     return and_(
         WorldFact.created_at <= moment,
         or_(WorldFact.invalidated_at.is_(None), WorldFact.invalidated_at > moment),
+    )
+
+
+def _entity_as_of(
+    current: InstrumentedAttribute[Any], past: InstrumentedAttribute[Any], as_of: datetime
+) -> ColumnElement[Any]:
+    """A thing's name or kind as it was at ``as_of``: what it was until the first change
+    after that."""
+    since = (
+        WorldEntityPast.workspace_id == WorldEntity.workspace_id,
+        WorldEntityPast.entity_id == WorldEntity.id,
+        WorldEntityPast.created_at > as_of,
+    )
+    until_then = select(past).where(*since).order_by(WorldEntityPast.created_at).limit(1)
+    return case(
+        (exists().where(*since), until_then.correlate(WorldEntity).scalar_subquery()),
+        else_=current,
     )
 
 
@@ -497,7 +527,33 @@ class WorldRepository:
             .limit(limit)
             .offset(offset)
         ).all()
-        return [_entity_data(row) for row in rows]
+        return self._entities_as_of(workspace_id, rows, as_of)
+
+    def _entities_as_of(
+        self, workspace_id: uuid.UUID, rows: Sequence[WorldEntity], as_of: datetime
+    ) -> list[EntityData]:
+        """Things with the name and kind they had at ``as_of``."""
+        changes = self._session.scalars(
+            select(WorldEntityPast)
+            .where(
+                WorldEntityPast.workspace_id == workspace_id,
+                WorldEntityPast.entity_id.in_([row.id for row in rows]),
+                WorldEntityPast.created_at > as_of,
+            )
+            .order_by(WorldEntityPast.created_at.desc())
+        )
+        was = {change.entity_id: change for change in changes}  # the first after as_of
+        return [
+            replace(
+                _entity_data(row),
+                label=past.label,
+                type_key=past.type_key,
+                type_source=past.type_source,
+            )
+            if (past := was.get(row.id)) is not None
+            else _entity_data(row)
+            for row in rows
+        ]
 
     @staticmethod
     def _entity_matches(
@@ -510,7 +566,8 @@ class WorldRepository:
     ) -> list[ColumnElement[bool]]:
         matches = [WorldEntity.workspace_id == workspace_id]
         if type_key is not None:
-            matches.append(WorldEntity.type_key == type_key)
+            was = _entity_as_of(WorldEntity.type_key, WorldEntityPast.type_key, as_of)
+            matches.append(was == type_key)
         if q:
             needle = q.casefold()
             named = (
@@ -526,7 +583,9 @@ class WorldRepository:
             )
             matches.append(
                 or_(
-                    func.lower(WorldEntity.label).contains(needle),
+                    func.lower(
+                        _entity_as_of(WorldEntity.label, WorldEntityPast.label, as_of)
+                    ).contains(needle),
                     WorldEntity.id.in_(named),
                 )
             )
@@ -581,17 +640,55 @@ class WorldRepository:
         rows = self._session.scalars(
             stmt.order_by(WorldEntity.label, WorldEntity.id).limit(limit).offset(offset)
         ).all()
-        return [_entity_data(row) for row in rows], total
+        return self._entities_as_of(workspace_id, rows, as_of), total
 
     def entities_by_ids(
-        self, workspace_id: uuid.UUID, entity_ids: Iterable[uuid.UUID]
+        self,
+        workspace_id: uuid.UUID,
+        entity_ids: Iterable[uuid.UUID],
+        *,
+        as_of: datetime | None = None,
     ) -> dict[uuid.UUID, EntityData]:
         rows = self._session.scalars(
             select(WorldEntity).where(
                 WorldEntity.workspace_id == workspace_id, WorldEntity.id.in_(list(entity_ids))
             )
         ).all()
-        return {row.id: _entity_data(row) for row in rows}
+        if as_of is None:
+            return {row.id: _entity_data(row) for row in rows}
+        return {entity.id: entity for entity in self._entities_as_of(workspace_id, rows, as_of)}
+
+    def change_entity(
+        self,
+        workspace_id: uuid.UUID,
+        entity_id: uuid.UUID,
+        *,
+        label: str,
+        type_key: str | None,
+        now: datetime,
+    ) -> EntityData:
+        """Give a thing the name and kind a person chose; what they were is kept."""
+        row = self._entity_row(workspace_id, entity_id)
+        if row is None:
+            raise NotFoundError(f"no entity {entity_id}")
+        self._session.add(
+            WorldEntityPast(
+                workspace_id=workspace_id,
+                entity_id=entity_id,
+                label=row.label,
+                type_key=row.type_key,
+                type_source=row.type_source,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        row.label = _masked(label)
+        if type_key != row.type_key:
+            row.type_key = type_key
+            row.type_source = "person"
+        row.updated_at = now
+        self._session.flush()
+        return _entity_data(row)
 
     def set_entity_type(
         self,
@@ -1279,6 +1376,17 @@ class WorldRepository:
                     WorldEntityMerge.reverted_at > moment,
                 ),
             )
+        ).all()
+        return [_merge_data(row) for row in rows]
+
+    def merge_history(self, workspace_id: uuid.UUID, *, limit: int, offset: int) -> list[MergeData]:
+        """Every merge, the undone ones too, newest first."""
+        rows = self._session.scalars(
+            select(WorldEntityMerge)
+            .where(WorldEntityMerge.workspace_id == workspace_id)
+            .order_by(WorldEntityMerge.created_at.desc(), WorldEntityMerge.id)
+            .limit(limit)
+            .offset(offset)
         ).all()
         return [_merge_data(row) for row in rows]
 

@@ -141,7 +141,9 @@ import type {
   ChangesOut,
   ConflictsOut,
   EntityListOut,
+  EntityOut,
   EntityProfileOut,
+  FactOut,
   ProposalDecisionIn,
   ProposalDecisionOut,
   ProposalListOut,
@@ -154,12 +156,16 @@ import type {
   WorldClassOut,
   WorldDropsOut,
   WorldEntityQuery,
+  WorldMergeOut,
+  WorldMergesOut,
   WorldProposalQuery,
   WorldRelationEditIn,
   WorldRelationIn,
   WorldRelationOut,
   WorldTimeQuery,
+  WorldStatementIn,
   WorldVocabularyProblemOut,
+  WorldWithdrawReason,
   VelocityDashboard,
   HrdDiscoverRequest,
   HrdDiscoverResponse,
@@ -1776,6 +1782,61 @@ export class ScfApiClient {
     return this.request<ChangesOut>(
       `/world/entities/${encodeURIComponent(entityId)}/changes`,
       { query: query as RequestOptions["query"] },
+    );
+  }
+
+  /** Rename a thing or change its kind. */
+  changeWorldEntity(
+    entityId: string,
+    body: { label?: string; type_key?: string },
+  ): Promise<EntityOut> {
+    return this.request(`/world/entities/${encodeURIComponent(entityId)}`, {
+      method: "PATCH",
+      body,
+    });
+  }
+
+  /** Correct a fact: another takes its place. */
+  correctWorldFact(factId: string, body: WorldStatementIn): Promise<FactOut> {
+    return this.request(
+      `/world/facts/${encodeURIComponent(factId)}/supersede`,
+      { method: "POST", body },
+    );
+  }
+
+  withdrawWorldFact(
+    factId: string,
+    body: { reason: WorldWithdrawReason },
+  ): Promise<FactOut> {
+    return this.request(`/world/facts/${encodeURIComponent(factId)}/retract`, {
+      method: "POST",
+      body,
+    });
+  }
+
+  /** Who merged what, when and why, newest first. */
+  listWorldMerges(query?: { offset?: number }): Promise<WorldMergesOut> {
+    return this.request<WorldMergesOut>("/world/merges", {
+      query: { ...query },
+    });
+  }
+
+  /** Make one thing part of another. */
+  mergeWorldEntities(body: {
+    survivor_id: string;
+    merged_id: string;
+    reason: string;
+  }): Promise<WorldMergeOut> {
+    return this.request("/world/merges", { method: "POST", body });
+  }
+
+  undoWorldMerge(
+    mergeId: string,
+    body: { reason: string | null },
+  ): Promise<WorldMergeOut> {
+    return this.request(
+      `/world/merges/${encodeURIComponent(mergeId)}/revert`,
+      { method: "POST", body },
     );
   }
 

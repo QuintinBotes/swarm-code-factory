@@ -165,6 +165,21 @@ class WorldEntity(WorkspaceScopedModel):
     described_in: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
 
+class WorldEntityPast(WorkspaceScopedModel):
+    """What a thing was called and its kind until ``created_at``, when a person changed
+    them (append-only)."""
+
+    __tablename__ = "world_entity_past"
+    __table_args__ = (Index("ix_world_entity_past_entity", "workspace_id", "entity_id"),)
+
+    entity_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("world_entity.id", ondelete="CASCADE"), nullable=False
+    )
+    label: Mapped[str] = mapped_column(String(512), nullable=False)
+    type_key: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    type_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
 class WorldFact(WorkspaceScopedModel):
     """One append-only, bitemporal claim (tombstone-only mutation)."""
 
@@ -387,6 +402,7 @@ class WorldFactFeedback(WorkspaceScopedModel):
 
 # Postgres: tombstone-only guard on world_fact; append-only elsewhere.
 _attach_tombstone_trigger(WorldFact.__table__)
+attach_immutability_trigger(WorldEntityPast.__table__)
 attach_immutability_trigger(WorldEvidence.__table__)
 attach_immutability_trigger(WorldExtractionDrop.__table__)
 attach_immutability_trigger(WorldDerivation.__table__)
@@ -400,6 +416,7 @@ __all__ = [
     "WorldDerivation",
     "WorldEntity",
     "WorldEntityMerge",
+    "WorldEntityPast",
     "WorldEvidence",
     "WorldExtractionDrop",
     "WorldFact",
