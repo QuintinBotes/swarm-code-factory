@@ -45,6 +45,7 @@ from scf_db.models.runs import WorkflowRun as DbWorkflowRun
 from scf_db.risk_repository import DbRiskReader
 from scf_worker.approval_activity import expire_open_gates
 from scf_worker.auto_approver import with_shadow_opinion
+from scf_worker.clarifier import clarify_service
 from scf_worker.dispatch import workspace_mirrors
 from scf_worker.held_out_drafting import draft_scenarios_service
 from scf_worker.line_services import line_services
@@ -227,6 +228,7 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
         withdraw_gate_fn=withdraw_gate_service(factory),
         red_team_fn=red_team_service(factory),
         draft_scenarios_fn=draft_scenarios_service(factory),
+        clarify_fn=clarify_service(factory),
         cleanup_fn=make_cleanup_fn(factory),
         open_station_gate_fn=open_station_gate_service(factory),
         read_station_gate_fn=read_station_gate_service(factory),

@@ -54,6 +54,8 @@ from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ApprovalInput,
     ChecksResult,
+    ClarifyInput,
+    ClarifyResult,
     CleanupInput,
     DraftScenariosInput,
     DraftScenariosResult,
@@ -117,6 +119,7 @@ ApprovalFn = Callable[[ApprovalInput], uuid.UUID | Awaitable[uuid.UUID]]
 #: Withdraws a run's pending gate request; returns how many it withdrew (#614).
 WithdrawGateFn = Callable[[WithdrawGateInput], int]
 RedTeamFn = Callable[[RedTeamInput], RedTeamResult]
+ClarifyFn = Callable[[ClarifyInput], ClarifyResult]
 DraftScenariosFn = Callable[[DraftScenariosInput], DraftScenariosResult]
 #: A service station's body, bound by catalog name (spec K §4.1).
 ServiceFn = Callable[[ServiceStationInput], ServiceStationResult]
@@ -193,6 +196,10 @@ def _default_draft_scenarios(_: DraftScenariosInput) -> DraftScenariosResult:
     return DraftScenariosResult(reason="verifier_not_configured")
 
 
+def _default_clarify(_: ClarifyInput) -> ClarifyResult:
+    return ClarifyResult()  # no clarifier wired: the question goes to a person (#625)
+
+
 def _default_red_team(inp: RedTeamInput) -> RedTeamResult:
     # No adversary model / sandbox wired: the verdict is ``not_run``, never
     # ``survived`` (#174), and the human gate is reached unchanged. A real
@@ -239,6 +246,7 @@ class WorkflowActivities:
         withdraw_gate_fn: WithdrawGateFn | None = None,
         red_team_fn: RedTeamFn | None = None,
         draft_scenarios_fn: DraftScenariosFn | None = None,
+        clarify_fn: ClarifyFn | None = None,
         service_bodies: Mapping[str, ServiceFn] | None = None,
         open_station_gate_fn: StationGateFn | None = None,
         read_station_gate_fn: StationGateFn | None = None,
@@ -267,6 +275,7 @@ class WorkflowActivities:
         self._draft_scenarios_fn = pick(
             draft_scenarios_fn, _default_draft_scenarios, "scf.draft_held_out_scenarios"
         )
+        self._clarify_fn = pick(clarify_fn, _default_clarify, "scf.clarify")
         # No stand-in, even with fakes: an unbound service refuses (``not_configured``).
         self._service_bodies = dict(service_bodies or {})
         # Nor for a human gate: a stand-in decision would be one nobody made.
@@ -297,6 +306,7 @@ class WorkflowActivities:
             self.withdraw_gate,
             self.run_red_team_scan,
             self.draft_held_out_scenarios,
+            self.clarify,
             self.run_service_station,
             self.open_station_gate,
             self.read_station_gate,
@@ -454,6 +464,12 @@ class WorkflowActivities:
         """
         details = {"phase": "draft_held_out_scenarios", "workflow_run_id": str(inp.workflow_run_id)}
         return await _heartbeating(self._draft_scenarios_fn, inp, details, executor=_AGENT_THREADS)
+
+    @activity.defn(name="scf.clarify")
+    async def clarify(self, inp: ClarifyInput) -> ClarifyResult:
+        """A read-only agent answers the builder's question, if it can (#625)."""
+        details = {"phase": "clarify", "attempt": inp.attempt}
+        return await _heartbeating(self._clarify_fn, inp, details, executor=_AGENT_THREADS)
 
     @activity.defn(name="scf.run_red_team_scan")
     async def run_red_team_scan(self, inp: RedTeamInput) -> RedTeamResult:
