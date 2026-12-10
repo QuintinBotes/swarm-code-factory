@@ -1,4 +1,4 @@
-# Example .forge/policy.yaml — Go microservice.
+# Example .scf/policy.yaml — Go microservice.
 #
 # A lean service repo: a fast verification profile is the default, generated
 # protobuf code is excluded from indexing, and deploys remain human-gated.

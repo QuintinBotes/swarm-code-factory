@@ -234,7 +234,7 @@ def test_a_runs_cost_reads_back_through_the_cost_route(
         user_id=uuid.uuid4(),
         workspace_id=seeded["ws"],
         role=UserRole.VIEWER,
-        email="cost-test@forge.local",
+        email="cost-test@scf.local",
         auth_method="test",
         scopes=["*"],
     )

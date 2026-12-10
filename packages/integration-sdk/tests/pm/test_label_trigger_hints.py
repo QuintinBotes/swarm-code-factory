@@ -27,14 +27,14 @@ ADDED = [
         "jira",
         "jira/webhooks/labels_added_with_status.json",
         jira_hint,
-        TriggerHint(labels_added=["forge:run"], sender_id="acct-mia-0001", external_id="10002"),
+        TriggerHint(labels_added=["scf:run"], sender_id="acct-mia-0001", external_id="10002"),
     ),
     (
         "linear",
         "linear/webhooks/Issue_update_label_added.json",
         linear_hint,
         TriggerHint(
-            labels_added=["forge:run"],
+            labels_added=["scf:run"],
             sender_id="2e4f5a10-7b3c-4d2e-9f10-1a2b3c4d5e6f",
             external_id="uuid-1",
         ),
@@ -43,7 +43,7 @@ ADDED = [
         "gitlab",
         "gitlab/webhooks/issue_label_added.json",
         gitlab_hint,
-        TriggerHint(labels_added=["forge:run"], sender_id="4242", external_id="23"),
+        TriggerHint(labels_added=["scf:run"], sender_id="4242", external_id="23"),
     ),
 ]
 
@@ -96,7 +96,7 @@ def test_each_parser_carries_the_hint_on_its_payload() -> None:
     )
     for event in (jira, linear, gitlab):
         hint = TriggerHint.model_validate(event.payload["trigger"])
-        assert hint.labels_added == ["forge:run"]
+        assert hint.labels_added == ["scf:run"]
         assert hint.external_id == event.external_id
         json.dumps(event.payload)  # crosses the Celery boundary as JSON
     removed = parse_jira(
@@ -110,4 +110,4 @@ def test_jira_label_added_with_a_status_change_is_one_hint() -> None:
     body = load_json("jira/webhooks/labels_added_with_status.json")
     assert [item["field"] for item in body["changelog"]["items"]] == ["status", "labels"]
     hint = jira_hint(copy.deepcopy(body))
-    assert hint is not None and hint.labels_added == ["forge:run"]
+    assert hint is not None and hint.labels_added == ["scf:run"]

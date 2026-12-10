@@ -90,7 +90,7 @@ first workspace and admin and print a one-time admin API key:
 docker compose -p scf-single-user exec -e SCF_SEED_ADMIN_KEY=1 api python -m scf_api.scripts.seed
 ```
 
-The seed creates the workspace `demo` and the admin `admin@forge.local`, and
+The seed creates the workspace `demo` and the admin `admin@scf.local`, and
 prints the key once. The `curl` example it prints names the development stack's
 address. On this profile use `http://127.0.0.1:8100` (no `/api` prefix):
 

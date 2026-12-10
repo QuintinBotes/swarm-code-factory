@@ -1,4 +1,4 @@
-"""The inbox: everything in a workspace that waits on a person (#389).
+"""The inbox: everything in a workspace that waits on the caller (#389).
 
 Items are read from where each waiting state is already recorded, never copied:
 
@@ -12,6 +12,12 @@ Items are read from where each waiting state is already recorded, never copied:
   until a new commit is pushed, a new attempt starts or the pull request closes;
 * ``factory_paused``: a pause in force over the workspace, and for a day after it ends
   ``factory_resumed`` (#610).
+* ``deploy_gate``, ``spec_question``, ``incident`` and ``budget_over_cap``: see
+  :mod:`scf_api.services.inbox_sources` (#617).
+
+A caller gets only what they may act on: a run or a review takes the write permission,
+which moves runs. An item with work waiting on it is ``blocking``; here that is all of
+them but a failed run and a pause that has ended.
 
 An item leaves on its own when its source resolves. A member's ``done`` or
 ``dismissed`` mark hides an item from that member only; a mark whose item is gone
@@ -28,6 +34,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from scf_api.auth.rbac import Permission, can
+from scf_api.deps import Principal
 from scf_api.schemas.inbox import InboxItem, InboxKind
 from scf_api.services.factory_pause import recent
 from scf_approval.models import ApprovalSummary
@@ -36,7 +44,7 @@ from scf_db.models.enums import RunStatus, WorkflowState
 from scf_db.models.inbox import InboxItemState
 from scf_obs.analytics.factory import FOREIGN_COMMIT, REVIEW_CHANGES_REQUESTED
 
-__all__ = ["inbox_items", "set_item_state"]
+__all__ = ["inbox_items", "set_item_state", "sort_key"]
 
 _EPOCH = datetime.min.replace(tzinfo=UTC)
 _NOT_BUILDERS = ("reviewer", "verifier")
@@ -110,6 +118,7 @@ def _run_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
                 kind=kind,
                 title=title,
                 reason=reason,
+                urgency="normal" if kind == "run_failed" else "blocking",
                 waiting_since=_utc(since or run.updated_at),
                 link=link,
             )
@@ -129,6 +138,7 @@ def _run_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
             kind="run_failed",
             title=title,
             reason=str((run.output or {}).get("error") or "failed"),
+            urgency="normal",
             waiting_since=_utc(run.completed_at or run.updated_at),
             link=f"/runs/{run.id}",
         )
@@ -182,6 +192,7 @@ def _review_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
                 kind="changes_requested",
                 title=title,
                 reason=f"changes requested ({review.source_key})",
+                urgency="blocking",
                 waiting_since=at,
                 link=f"/runs/{run.id}",
             )
@@ -201,6 +212,7 @@ def _factory_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]
                 reason=(row.resume_reason or f"resumed by {row.resumed_by}")
                 if resumed
                 else row.reason,
+                urgency="normal" if resumed else "blocking",
                 waiting_since=_utc(row.resumed_at or row.paused_at),
                 link="/runs",
             )
@@ -208,27 +220,35 @@ def _factory_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]
     return items
 
 
+def sort_key(item: InboxItem) -> tuple[bool, datetime, str]:
+    return item.urgency != "blocking", item.waiting_since, item.id
+
+
 def inbox_items(
     session: Session,
     *,
-    workspace_id: uuid.UUID,
-    user_id: uuid.UUID,
+    principal: Principal,
     approvals: Iterable[ApprovalSummary],
+    sources: Iterable[InboxItem],
 ) -> list[InboxItem]:
-    """Every item waiting in the workspace with the caller's state, oldest first."""
+    """Every item waiting on the caller, with their mark: the blocking, then the oldest."""
+    workspace_id, user_id = principal.workspace_id, principal.user_id
     items = [
         InboxItem(
             id=f"approval:{a.id}",
             kind="approval",
             title=a.title,
             reason=f"{a.gate_type.value} approval",
+            urgency="blocking",
             waiting_since=_utc(a.requested_at),
             link=f"/approvals?id={a.id}",
         )
         for a in approvals
     ]
-    items += _run_items(session, workspace_id)
-    items += _review_items(session, workspace_id)
+    items += sources
+    if can(principal.role, Permission.WRITE):
+        items += _run_items(session, workspace_id)
+        items += _review_items(session, workspace_id)
     items += _factory_items(session, workspace_id)
     states: dict[str, Any] = dict(
         session.execute(
@@ -239,7 +259,7 @@ def inbox_items(
     )
     return sorted(
         (item.model_copy(update={"state": states.get(item.id, "open")}) for item in items),
-        key=lambda item: (item.waiting_since, item.id),
+        key=sort_key,
     )
 
 

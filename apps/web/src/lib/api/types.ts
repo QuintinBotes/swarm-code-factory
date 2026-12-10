@@ -384,7 +384,11 @@ export type InboxKind =
   | "run_needs_input"
   | "changes_requested"
   | "factory_paused"
-  | "factory_resumed";
+  | "factory_resumed"
+  | "deploy_gate"
+  | "spec_question"
+  | "incident"
+  | "budget_over_cap";
 
 /** The member's mark on an item: `open` takes one back. */
 export type InboxItemState = "open" | "done" | "dismissed";
@@ -396,6 +400,8 @@ export interface InboxItem {
   kind: InboxKind;
   title: string;
   reason: string;
+  /** `blocking` when work waits on it. */
+  urgency: "blocking" | "normal";
   waiting_since: string;
   /** Where to act: a path in this app. */
   link: string;

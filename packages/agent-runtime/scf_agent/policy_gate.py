@@ -7,7 +7,7 @@ A gate maps a :class:`~scf_contracts.ToolCall` (+ the running objective) to a
   ``allowed_actions`` / ``restricted_actions`` (the spec Task Schema fields).
 * :class:`PolicyEvaluatorGate` — adapts a frozen
   :class:`~scf_contracts.PolicyEvaluator` (``packages/policy-sdk``, Task 1.10)
-  so repo ``.forge/policy.yaml`` rules drive decisions once that package lands.
+  so repo ``.scf/policy.yaml`` rules drive decisions once that package lands.
 """
 
 from __future__ import annotations

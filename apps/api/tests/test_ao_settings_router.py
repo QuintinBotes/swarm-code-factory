@@ -48,7 +48,7 @@ def _principal(role: UserRole, workspace_id: uuid.UUID) -> Principal:
         user_id=uuid.uuid4(),
         workspace_id=workspace_id,
         role=role,
-        email="test@forge.local",
+        email="test@scf.local",
         auth_method="test",
         scopes=["*"],
     )
@@ -497,7 +497,7 @@ def test_admin_self_eval_run_enqueues_worker_task_and_audits(
     # so the principal must be a persisted user (unlike the shared client_for).
     workspace_id = _seed_workspace(factory, name="Run", slug=f"run-{uuid.uuid4().hex[:8]}")
     with factory() as session:
-        admin = User(workspace_id=workspace_id, email="admin@forge.local", role=UserRole.ADMIN)
+        admin = User(workspace_id=workspace_id, email="admin@scf.local", role=UserRole.ADMIN)
         session.add(admin)
         session.flush()
         user_id = admin.id
@@ -508,7 +508,7 @@ def test_admin_self_eval_run_enqueues_worker_task_and_audits(
         user_id=user_id,
         workspace_id=workspace_id,
         role=UserRole.ADMIN,
-        email="admin@forge.local",
+        email="admin@scf.local",
         auth_method="test",
         scopes=["*"],
     )

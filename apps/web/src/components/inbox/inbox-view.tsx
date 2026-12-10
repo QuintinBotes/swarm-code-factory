@@ -18,10 +18,14 @@ export const INBOX_KINDS: { kind: InboxKind; label: string }[] = [
   { kind: "factory_paused", label: "Factory paused" },
   { kind: "factory_resumed", label: "Factory resumed" },
   { kind: "approval", label: "Approvals" },
+  { kind: "deploy_gate", label: "Deployments" },
   { kind: "changes_requested", label: "Changes requested" },
   { kind: "run_needs_input", label: "Runs needing input" },
   { kind: "run_parked", label: "Parked runs" },
   { kind: "run_failed", label: "Failed runs" },
+  { kind: "spec_question", label: "Spec questions" },
+  { kind: "incident", label: "Incidents" },
+  { kind: "budget_over_cap", label: "Budgets over their cap" },
 ];
 
 export interface InboxViewProps {

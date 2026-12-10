@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from scf_contracts import AgentRunResult, RunEventDraft, Step, events_for_step
+from scf_contracts import AgentRunResult, RunEventDraft, Step
 from scf_obs.cost.models import ModelUsage
 
 __all__ = ["ATTEMPTS", "ApiRunRecord", "RunRecordError"]
@@ -114,9 +114,17 @@ class ApiRunRecord:
         return True
 
     def on_step(self, step: Step) -> None:
-        # Sequential, so the events' numbers follow the steps.
-        for draft in events_for_step(step):
-            self.emit(draft)
+        """Append one step (#636): the API saves it and appends its events."""
+        try:
+            self._expect(
+                204,
+                "POST",
+                "/steps",
+                json=step.model_dump(mode="json"),
+                headers={"Idempotency-Key": str(uuid.uuid4())},
+            )
+        except RunRecordError as exc:
+            logger.warning("could not record a step of run %s: %s", self._run_id, exc)
 
     def record_handoff(self, result: AgentRunResult) -> bool:
         """Once; ``RunRecordError`` naming the status or transport error when not stored."""

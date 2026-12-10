@@ -1,4 +1,4 @@
-"""Schemas for the inbox (#389)."""
+"""Schemas for the inbox (#389, #617)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,10 @@ InboxKind = Literal[
     "changes_requested",
     "factory_paused",
     "factory_resumed",
+    "deploy_gate",
+    "spec_question",
+    "incident",
+    "budget_over_cap",
 ]
 
 
@@ -28,6 +32,8 @@ class InboxItem(BaseModel):
     kind: InboxKind
     title: str
     reason: str
+    #: ``blocking`` when work waits on it.
+    urgency: Literal["blocking", "normal"]
     waiting_since: datetime
     #: Where to act, as a path in the web app.
     link: str

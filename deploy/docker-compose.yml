@@ -191,6 +191,9 @@ services:
     environment:
       <<: *persistence-env
       SCF_ENVIRONMENT: production
+      # Prometheus scrapes /metrics here: no credentials, so never publish or proxy it (#661).
+      SCF_METRICS_PORT: "9100"
+      OBS_ENABLED: ${OBS_ENABLED:-false}
       SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
       SCF_REDIS_URL: redis://redis:6379/0
       # HARD-11 reliability primitives (defaults shown; tune per deployment).
@@ -497,6 +500,9 @@ services:
     environment:
       <<: *persistence-env
       SCF_ENVIRONMENT: production
+      # Prometheus scrapes /metrics here: no credentials, so never publish or proxy it (#661).
+      SCF_METRICS_PORT: "9100"
+      OBS_ENABLED: ${OBS_ENABLED:-false}
       SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
       # HARD-13: fail-closed master KEK (same key as api/worker).
       SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}

@@ -159,7 +159,7 @@ ATTESTED_ACTION = "changeset.attested"
 
 
 def compute_policy_version_hash(policy: Mapping[str, Any] | None) -> str:
-    """``sha256`` hex over the canonical form of the resolved ``.forge/policy.yaml``.
+    """``sha256`` hex over the canonical form of the resolved ``.scf/policy.yaml``.
 
     There is no first-class policy-version primitive, so a content hash of the
     resolved policy mapping is the version identity. ``None``/empty hashes the
