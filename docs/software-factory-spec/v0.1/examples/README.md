@@ -4,6 +4,9 @@ These bundles illustrate the evidence format of [the specification](../spec.md).
 describe an invented factory, repository and work item.
 
 - `valid/<level>/`: one bundle per level that meets that level and claims it.
+- `valid/contained-policy-decider/`: a second `contained` bundle, whose change a
+  versioned policy approved. A decider is a policy's identity (`policy:<id>@<digest>`)
+  as well as a person's; the decisions people made are listed beside it.
 - `invalid/<name>/`: bundles that each break exactly one requirement. The file
   `invalid/<name>.breaks` beside each one names the requirement it breaks.
 
