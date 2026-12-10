@@ -185,23 +185,41 @@ async def test_missing_image_raises_startup_error(
         await ContainerSandboxProvider(client=fake_docker_client).create(spec)
 
 
-async def test_egress_attaches_network(fake_docker_client: FakeDockerClient) -> None:
-    """AC6 (unit) — egress mode connects the sandbox to the egress network."""
-    spec = SandboxSpec(
-        agent_run_id=uuid.uuid4(),
-        workspace_id=uuid.uuid4(),
-        kind=SandboxKind.CONTAINER,
-        host_worktree_path="/wt/tree",
-        worktree_volume="forge_repos",
-        worktree_subpath="runA/tree",
-        image="ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
-        network=SandboxNetwork.EGRESS,
+_PROXY_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
+
+
+@pytest.mark.parametrize(
+    ("network", "network_mode", "proxied"),
+    [(SandboxNetwork.NONE, "none", False), (SandboxNetwork.EGRESS, "forge_egress", True)],
+)
+async def test_create_kwargs_per_network_mode(
+    fake_docker_client: FakeDockerClient,
+    container_spec: SandboxSpec,
+    network: SandboxNetwork,
+    network_mode: str,
+    proxied: bool,
+) -> None:
+    """AC6 (unit) — egress joins only the egress network, with the proxy env set."""
+    spec = container_spec.model_copy(
+        update={"network": network, "env": {"HTTPS_PROXY": "http://elsewhere:1", "KEEP": "1"}}
     )
-    provider = ContainerSandboxProvider(client=fake_docker_client, egress_network="forge_egress")
+    provider = ContainerSandboxProvider(
+        client=fake_docker_client, egress_network="forge_egress", egress_proxy="http://px:3128"
+    )
     await provider.create(spec)
-    assert fake_docker_client.create_kwargs["network_mode"] is None
-    assert fake_docker_client.networks_got[0].name == "forge_egress"
-    assert fake_docker_client.networks_got[0].connected
+    kwargs = fake_docker_client.create_kwargs
+    env = kwargs["environment"]
+    assert kwargs["network_mode"] == network_mode
+    assert fake_docker_client.networks_got == []  # never attached to a second network
+    assert env["KEEP"] == "1"
+    if proxied:
+        assert {name: env[name] for name in _PROXY_NAMES} == dict.fromkeys(
+            _PROXY_NAMES, "http://px:3128"
+        )
+        assert env["NO_PROXY"] == env["no_proxy"] == "localhost,127.0.0.1"
+    else:
+        assert env["HTTPS_PROXY"] == "http://elsewhere:1"  # no proxy without a network
+        assert "HTTP_PROXY" not in env
 
 
 def test_factory_returns_container_for_container_kind() -> None:

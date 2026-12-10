@@ -178,7 +178,10 @@ def existing_run_branch(repo: Path, run_id: uuid.UUID) -> str:
     def exists(branch: str) -> bool:
         ref = f"refs/heads/{branch}"
         args = ["git", "-C", str(repo), "show-ref", "--verify", "--quiet", ref]
-        return subprocess.run(args, capture_output=True, timeout=_GIT_TIMEOUT).returncode == 0
+        found = subprocess.run(  # nosec B603  # git with an argv list; no shell
+            args, capture_output=True, timeout=_GIT_TIMEOUT
+        )
+        return found.returncode == 0
 
     if not exists(new) and exists(legacy):
         warn_once(f"{LEGACY_BRANCH_PREFIX}/run-<id>", f"{BRANCH_PREFIX}/run-<id>")

@@ -35,6 +35,7 @@ __all__ = [
     "MAX_TEXT",
     "RunEventSink",
     "record_handoff",
+    "record_step",
     "record_usage",
     "spend_cap_reason",
 ]
@@ -156,6 +157,29 @@ def record_handoff(
         return False
     row.output = {**output, HANDOFF_KEY: result.model_dump(mode="json")}
     return True
+
+
+def record_step(
+    session: Session,
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    step: Step,
+    redact: Callable[[str], str],
+) -> None:
+    """Save one step on the open run's row, for a client following it (#636); the caller commits.
+
+    Redacted and truncated like its events; close-out replaces it with the full step. It
+    is saved at its index, so a run that starts over replaces the earlier attempt's steps.
+
+    shortcut: rewrites the run's whole step list each time; give steps a table if runs
+    grow to thousands of them.
+    """
+    row = session.get(AgentRun, run_id, with_for_update=True)
+    if row is None or row.workspace_id != workspace_id or row.completed_at is not None:
+        return
+    saved = list(row.steps or [])
+    index = len(saved) if step.index is None else max(step.index, 0)
+    row.steps = [*saved[:index], _clean(step.model_dump(mode="json"), redact)]
 
 
 def record_usage(

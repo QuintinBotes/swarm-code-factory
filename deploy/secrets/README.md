@@ -9,7 +9,9 @@ ever staged or committed. This README is the only tracked file.
 
 | File | Used by | Notes |
 |---|---|---|
+| `bridge-token` | The local CLI bridge (`make cli-bridge`) and `scripts/dev.sh` | The shared token both sides of the local CLI bridge read. Created on first use with mode 600; an exported `SCF_CLI_BRIDGE_TOKEN` overrides it. See `docs/self-hosting/local-cli-provider.md`. |
 | `github-app.pem` | HARD-01 GitHub App auth | The GitHub App private key. Read at call time to sign the App JWT; the **value** is never an env var, never logged, never persisted to the DB or an audit row. Mounted read-only into `api` + `worker` at `/run/secrets/github-app.pem`. |
+| `github-webhook-secret` | Nothing reads it yet | The App's webhook secret, written by `scf-cli github create-app`. Set it as `SCF_GITHUB_WEBHOOK_SECRET` when you turn the App's webhook on. |
 
 ## Placing the GitHub App key
 

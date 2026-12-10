@@ -162,7 +162,11 @@ def test_lifecycle_keeps_both_formats_in_sync(engine) -> None:
     engine.spec_clarify(spec_id)
     _both_files_agree(engine, spec_id)
     engine.spec_plan(spec_id)
-    _both_files_agree(engine, spec_id)
+    planned = _both_files_agree(engine, spec_id)
+    planned.open_questions[0].resolution = "None."
+    planned.decisions[0].context = planned.decisions[0].consequences = None
+    planned.decisions[0].decision = "Keep it."
+    engine.write_manifest(planned)
     engine.approve_spec(spec_id)
     # After every lifecycle write the prose and machine formats still agree.
     assert _both_files_agree(engine, spec_id) == engine.read_manifest(spec_id)

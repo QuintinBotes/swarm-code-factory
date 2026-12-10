@@ -424,12 +424,16 @@ def test_agent_objective_round_trip() -> None:
 def test_agent_run_result_round_trip() -> None:
     result = fc.AgentRunResult(
         status=fc.RunStatus.SUCCEEDED,
-        steps=[fc.Step(kind=fc.StepKind.OUTPUT, output="done")],
+        steps=[
+            fc.Step(kind=fc.StepKind.OUTPUT, output="done"),
+            fc.Step(kind=fc.StepKind.TOOL_CALL, tool_call=fc.ToolCall(tool="read_file")),
+        ],
         confidence=0.91,
     )
     again = fc.AgentRunResult.model_validate(result.model_dump())
     assert again.status is fc.RunStatus.SUCCEEDED
-    assert len(again.steps) == 1
+    assert again.steps == result.steps
+    assert [step.tool for step in again.steps] == [None, "read_file"]  # #636
 
 
 def test_policy_round_trip_matches_schema() -> None:
