@@ -113,7 +113,7 @@ def _wire_recording_run() -> RunCassette:
     model = RecordingModelClient(
         ScriptedModelClient(
             [
-                tool_response("read_file", {"path": "x", "action": "read_repo"}),
+                tool_response("read_file", {"path": "x"}),
                 finish_response("done", confidence=0.9),
             ]
         ),
@@ -121,7 +121,7 @@ def _wire_recording_run() -> RunCassette:
     )
     tools = RecordingToolRegistry(inner_registry, cassette)
     AgentRunner(model=model, tools=tools).run(
-        AgentObjective(objective="edit main", allowed_actions=["read_repo"])
+        AgentObjective(objective="edit main", allowed_actions=["read_file"])
     )
     return cassette
 
