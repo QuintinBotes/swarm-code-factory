@@ -520,6 +520,8 @@ metrics:
     enabled: false
     interval: 30s
     labels: {}
+    # Where Prometheus runs: the network policies let only it reach the metrics port.
+    namespace: monitoring
 
 # --------------------------------------------------------------------------- #
 # Durable workflow engine (Temporal, F25 / #277).                              #

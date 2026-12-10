@@ -166,6 +166,8 @@ tests:
           value: "rediss://forge-redis.managed.example.com:6379/0?ssl_cert_reqs=required"
   - it: production reads only the passwords from the operator secret, and lets its URLs win
     template: templates/api/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: false  # it adds env of its own
     asserts:
       # Explicit env beats envFrom, so no URL may be here; the Secret is the last
       # envFrom source, so a SCF_DATABASE_URL/SCF_REDIS_URL in it overrides the

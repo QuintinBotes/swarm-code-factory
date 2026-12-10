@@ -94,6 +94,7 @@ retrieval (F05) has the `vector` extension.
 | `migrations.enabled` | `true` | Pre-install/pre-upgrade `alembic upgrade head` hook (override via `migrations.command`). |
 | `createAdmin.enabled` | `false` | Opt-in post-install first-admin hook. |
 | `metrics.serviceMonitor.enabled` | `false` | Prometheus Operator `ServiceMonitor`. |
+| `metrics.serviceMonitor.namespace` | `monitoring` | The namespace Prometheus scrapes from. |
 
 `values.schema.json` validates this surface at `helm install` time. Profiles:
 `values.yaml` (defaults, bundled), `values.example.yaml` (minimal eval),
