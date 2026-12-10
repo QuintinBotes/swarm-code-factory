@@ -18,9 +18,11 @@ from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.routers.mcp_server import get_mcp_server_audit_log
+from scf_api.services.world_service import make_world_service
 from scf_contracts import UserRole
 from scf_db.models import User, Workspace, WorldFact, WorldProposal
 from scf_mcp.transports.http import HttpMcpTransport
+from scf_world import SourceKind, StatementInput
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000cc01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000cc02")
@@ -30,6 +32,7 @@ WORLD_TOOLS = {
     "world_search",
     "world_entity",
     "world_facts",
+    "world_timeline",
     "world_changes",
     "world_conflicts",
     "world_decision_drift",
@@ -379,6 +382,241 @@ def test_rules_lists_the_vocabulary_and_what_it_implies(factory, audit) -> None:
         "If A part_of B, then B supplies A.",
         "If A part_of B, then A supplies B.",
     ]
+
+
+def _claim(client: TestClient, subject: str, value: str, **rest: object) -> dict:
+    return _say(client, subject, "based in", predicate_key="based_in", value=value, **rest)
+
+
+def test_timeline_is_a_things_history_in_date_order(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    _vocabulary(client)
+    _claim(client, "Acme", "Paris", valid_from="2022")
+    acme = _claim(client, "Acme", "Berlin", valid_from="2018")["subject_id"]
+    _say(client, "Acme", "opened", value="Oslo", valid_from="2999")
+    _say(client, "Acme", "sells", value="bolts")
+    _say(client, "Acme", "moves to", value="Rome", mood="plan", valid_from="2030")
+    _say(client, "Acme", "left", value="Cork", valid_to="2016")
+    wrong = _say(client, "Acme", "makes", value="jam", valid_from="2019")
+    assert client.post(f"/world/facts/{wrong['id']}/retract").status_code == 200
+    merged = _say(client, "Acme Holdings", "owned by", object="Ada", valid_from="2012")
+    ada = merged["object_id"]
+    _merge(client, acme, merged["subject_id"])
+    _say(client, "Grace", "runs", object="Acme", valid_from="2021")
+    with _mcp(client) as mcp:
+        told = _structured(mcp.call_tool("world_timeline", {"entity_id": acme}))
+        items = [item for item in told["items"] if item["predicate_key"] != "known_as"]
+        assert [(i["phrase"], i["value"], i["state"], i["dated"]) for i in items] == [
+            ("owned by", None, "current", True),
+            ("left", "Cork", "ended", True),
+            ("based in", "Berlin", "ended", True),
+            ("makes", "jam", "withdrawn", True),
+            ("runs", None, "current", True),
+            ("based in", "Paris", "current", True),
+            ("moves to", "Rome", "plan", True),
+            ("opened", "Oslo", "upcoming", True),
+            ("sells", "bolts", "current", False),
+        ]
+        # Read from a thing merged into it, and from the other end of its facts.
+        same = _structured(mcp.call_tool("world_timeline", {"entity_id": merged["subject_id"]}))
+        assert same == told
+        assert told["things"][ada]["label"] == "Ada"
+        assert told["things"][merged["subject_id"]]["label"] == "Acme"
+        [owned, *_] = _structured(mcp.call_tool("world_timeline", {"entity_id": ada}))["items"]
+        assert owned["id"] == merged["id"]
+
+
+def test_a_corrected_fact_stays_in_the_timeline_with_its_quote(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    fact = _seed(client)
+    with factory() as session:
+        make_world_service(session).repository.insert_evidence(
+            WS,
+            fact_id=uuid.UUID(fact["id"]),
+            source_ref="doc:1",
+            chunk_index=0,
+            quote="Acme sits in Berlin",
+            start_offset=0,
+            end_offset=19,
+            doc_time=None,
+            now=datetime.now(UTC),
+        )
+        session.commit()
+    corrected = client.post(
+        f"/world/facts/{fact['id']}/supersede",
+        json={
+            "subject": "Acme",
+            "phrase": "based in",
+            "predicate_key": "based_in",
+            "value": "Munich",
+            "valid_from": "2020",
+        },
+    )
+    assert corrected.status_code == 201, corrected.text
+    with _mcp(client) as mcp:
+        told = _structured(mcp.call_tool("world_timeline", {"entity_id": fact["subject_id"]}))
+        [old, new] = [i for i in told["items"] if i["predicate_key"] == "based_in"]
+        assert (old["value"], old["state"]) == ("Berlin", "replaced")
+        assert (new["value"], new["state"]) == ("Munich", "current")
+        assert [quote["quote"] for quote in old["evidence"]] == ["Acme sits in Berlin"]
+
+        changed = _structured(mcp.call_tool("world_changes", {}))["items"]
+        gone = next(i for i in changed if i["kind"] == "invalidated")
+        assert (gone["old_value"], gone["new_value"]) == ("Berlin", "Munich")
+        assert gone["reason"] == "superseded"
+        assert gone["fact"]["evidence"][0]["quote"] == "Acme sits in Berlin"
+        came = next(i for i in changed if i["fact_id"] == corrected.json()["id"])
+        assert (came["kind"], came["old_value"], came["new_value"], came["reason"]) == (
+            "asserted",
+            "Berlin",
+            "Munich",
+            None,
+        )
+
+
+def test_changes_are_the_newest_first_of_one_thing_or_all(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    acme = _say(client, "Acme", "sells", value="bolts")["subject_id"]
+    merged = _say(client, "Acme Holdings", "hires", object="Ada")
+    _merge(client, acme, merged["subject_id"])
+    planned = _say(client, "Grace", "will run", object="Acme", mood="plan")
+    _say(client, "Elsewhere", "is", value="far")
+    assert client.post(f"/world/facts/{planned['id']}/retract").status_code == 200
+    with _mcp(client) as mcp:
+
+        def told(**args: object) -> list[tuple]:
+            found = _structured(mcp.call_tool("world_changes", args))["items"]
+            return [
+                (i["kind"], i["fact"]["phrase"], i["old_value"], i["new_value"])
+                for i in found
+                if i["fact"]["phrase"] != "known as"
+            ]
+
+        about_acme = [
+            ("invalidated", "will run", "Acme", None),
+            ("asserted", "will run", None, "Acme"),
+            ("asserted", "hires", None, "Ada"),
+            ("asserted", "sells", None, "bolts"),
+        ]
+        assert told(entity_id=acme) == about_acme
+        assert told(entity_id=merged["subject_id"]) == about_acme
+        assert told(entity_id=merged["object_id"]) == [about_acme[2]]
+        everything = told()
+        assert everything == [about_acme[0], ("asserted", "is", None, "far"), *about_acme[1:]]
+        # A plan reads as one.
+        found = _structured(mcp.call_tool("world_changes", {"entity_id": acme}))
+        assert [i["fact"]["mood"] for i in found["items"][:2]] == ["plan", "plan"]
+        assert found["things"][planned["subject_id"]]["label"] == "Grace"
+        since = found["items"][0]["occurred_at"]
+        assert told(since=since) == [about_acme[0]]
+        assert told(until=since) == everything[1:]
+
+
+def test_the_list_tools_give_every_fact_once_page_by_page(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    with factory() as session:
+        service = make_world_service(session)
+        for number in range(250):
+            fact = service.assert_input(
+                WS,
+                StatementInput(phrase="noted", subject_name="Acme", value=f"note {number}"),
+                source_kind=SourceKind.PERSON,
+                actor="u",
+            ).fact
+        session.commit()
+    expected = sorted(f"note {number}" for number in range(250))
+    entity_id = str(fact.subject_id)
+    with _mcp(client) as mcp:
+        for tool, args in (
+            ("world_facts", {"subject_id": entity_id}),
+            ("world_timeline", {"entity_id": entity_id}),
+            ("world_changes", {"entity_id": entity_id}),
+            ("world_changes", {}),
+        ):
+            values, cursor, pages = [], 0, 0
+            while cursor is not None:
+                page = _structured(mcp.call_tool(tool, {**args, "limit": 100, "cursor": cursor}))
+                values += [item.get("value") or item["fact"]["value"] for item in page["items"]]
+                cursor, pages = page["next_cursor"], pages + 1
+            assert sorted(v for v in values if v != "Acme") == expected, tool
+            assert pages == 3
+
+
+def test_a_worked_out_fact_says_which_rule_made_it_and_from_what(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    resp = client.post(
+        "/world/ontology/relations",
+        json={"key": "part_of", "label": "part of", "kind": "state", "transitive": True},
+    )
+    assert resp.status_code == 201, resp.text
+    first = _say(client, "Wheel", "is part of", predicate_key="part_of", object="Axle")
+    second = _say(client, "Axle", "belongs to", predicate_key="part_of", object="Cart")
+    assert client.post("/world/derive").json()["created"] == 1
+    why = {
+        "rule": "transitive",
+        "premises": [
+            {
+                "fact_id": first["id"],
+                "subject_id": first["subject_id"],
+                "text": "Wheel is part of Axle",
+            },
+            {
+                "fact_id": second["id"],
+                "subject_id": second["subject_id"],
+                "text": "Axle belongs to Cart",
+            },
+        ],
+    }
+    wheel = {"entity_id": first["subject_id"]}
+    with _mcp(client) as mcp:
+
+        def facts(tool: str, args: dict, key: str = "items") -> dict[str, dict]:
+            found = _structured(mcp.call_tool(tool, args))[key]
+            return {f["id"]: f for f in (i.get("fact", i) for i in found)}
+
+        [(worked_out, fact)] = facts("world_facts", {"layer": "derived"}).items()
+        assert fact["why"] == why
+        for found in (
+            facts("world_entity", wheel, "facts"),
+            facts("world_timeline", wheel),
+            facts("world_changes", wheel),
+        ):
+            assert found[worked_out]["why"] == why
+            assert found[first["id"]]["why"] is None
+
+    assert client.get(f"/world/facts/{worked_out}/why").json() == why
+    stated = client.get(f"/world/facts/{first['id']}/why").json()
+    assert stated == {"rule": None, "premises": []}
+    other = _client(factory, audit, UserRole.MEMBER, ws=WS2)
+    assert other.get(f"/world/facts/{worked_out}/why").status_code == 404
+
+
+def test_a_plan_is_marked_as_one_wherever_it_shows(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    fact = _say(client, "Acme", "moves to", object="Rome", mood="plan")
+    thing = {"entity_id": fact["subject_id"]}
+    with _mcp(client) as mcp:
+        for tool, args, key in (
+            ("world_facts", {"subject_id": fact["subject_id"]}, "items"),
+            ("world_entity", thing, "facts"),
+            ("world_entity", {"entity_id": fact["object_id"]}, "object_of"),
+            ("world_timeline", thing, "items"),
+            ("world_changes", thing, "items"),
+            ("world_changes", {}, "items"),
+        ):
+            found = [i.get("fact", i) for i in _structured(mcp.call_tool(tool, args))[key]]
+            [planned] = [f for f in found if f["id"] == fact["id"]]
+            assert planned["mood"] == "plan", tool
+
+
+def test_no_list_tool_shows_another_workspaces_facts(factory, audit) -> None:
+    fact = _seed(_client(factory, audit, UserRole.MEMBER))
+    with _mcp(_client(factory, audit, UserRole.MEMBER, ws=WS2)) as mcp:
+        assert _structured(mcp.call_tool("world_facts", {}))["items"] == []
+        assert _structured(mcp.call_tool("world_changes", {}))["items"] == []
+        for tool in ("world_timeline", "world_changes"):
+            refused = mcp.call_tool(tool, {"entity_id": fact["subject_id"]})
+            assert refused["structuredContent"]["error"] == f"no entity {fact['subject_id']}"
 
 
 def test_foreign_workspace_ids_look_nonexistent(factory, audit) -> None:

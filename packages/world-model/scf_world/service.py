@@ -14,7 +14,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import batched, pairwise
@@ -77,7 +77,7 @@ from scf_world.reasoning import DerivedFact, Violation
 from scf_world.reasoning import derive as _derive_pure
 from scf_world.repository import Link, WorldRepository
 from scf_world.temporal import Closure, compute_ends
-from scf_world.time import WorldBound, ensure_utc, parse_bound, period_end
+from scf_world.time import WorldBound, ensure_utc, holds_at, parse_bound, period_end
 from scf_world.vocabulary import VocabularyProblem, check_vocabulary
 
 Clock = Callable[[], datetime]
@@ -285,10 +285,34 @@ class PathResult:
 
 @dataclass(frozen=True)
 class ChangeEvent:
+    """A fact recorded or invalidated, with what was said before and after."""
+
     kind: Literal["asserted", "invalidated"]
-    fact_id: uuid.UUID
+    fact: FactData
     occurred_at: datetime
+    old: FactData | None
+    new: FactData | None
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Why:
+    """How a fact was worked out."""
+
+    rule: str
+    premises: tuple[FactData, ...]
+
+
+def _fact_state(fact: FactData, now: datetime) -> str:
+    """Whether a fact still stands; if so its mood, or else where now is in its dates."""
+    if fact.invalidated_at is not None:
+        replaced = fact.invalidated_reason is InvalidatedReason.SUPERSEDED
+        return "replaced" if replaced else "withdrawn"
+    if fact.mood is not None:
+        return fact.mood.value
+    if holds_at(fact, now):
+        return "current"
+    return "upcoming" if fact.valid_from is not None and fact.valid_from > now else "ended"
 
 
 @dataclass(frozen=True)
@@ -1595,16 +1619,48 @@ class WorldModelService:
         others = {fact.object_id for fact in facts if fact.object_id is not None} | {
             fact.subject_id for fact in object_of
         }
-        resolved = {other: self._resolve_id(other, merge_map) for other in others}
-        entities = self._repo.entities_by_ids(workspace_id, set(resolved.values()))
         return EntityProfile(
             entity=entity,
             resolved_id=resolved_id,
             names=names,
             facts=tuple(facts),
             object_of=tuple(object_of),
-            neighbours={other: entities[became] for other, became in resolved.items()},
+            neighbours=self._things(workspace_id, others, merge_map),
         )
+
+    def _things(
+        self,
+        workspace_id: uuid.UUID,
+        entity_ids: Iterable[uuid.UUID],
+        merge_map: Mapping[uuid.UUID, uuid.UUID],
+    ) -> dict[uuid.UUID, EntityData]:
+        """What each id is. A merged thing is given as the one it became."""
+        resolved = {entity_id: self._resolve_id(entity_id, merge_map) for entity_id in entity_ids}
+        entities = self._repo.entities_by_ids(workspace_id, set(resolved.values()))
+        return {entity_id: entities[became] for entity_id, became in resolved.items()}
+
+    def things_in(
+        self, workspace_id: uuid.UUID, facts: Iterable[FactData]
+    ) -> dict[uuid.UUID, EntityData]:
+        """What the things at both ends of ``facts`` are now, by the id the fact gives."""
+        ids = {end for fact in facts for end in (fact.subject_id, fact.object_id) if end}
+        return self._things(workspace_id, ids, self._merge_map(workspace_id, as_of=self._now()))
+
+    def why(self, workspace_id: uuid.UUID, facts: Sequence[FactData]) -> dict[uuid.UUID, Why]:
+        """How each worked-out fact among ``facts`` was worked out."""
+        proofs = {
+            fact_id: records[0]
+            for fact_id, records in self._repo.derivations_for(
+                workspace_id, [fact.id for fact in facts if fact.layer is Layer.DERIVED]
+            ).items()
+        }
+        premises = self._repo.facts_by_ids(
+            workspace_id, [premise for proof in proofs.values() for premise in proof.premise_ids]
+        )
+        return {
+            fact_id: Why(proof.rule, tuple(premises[premise] for premise in proof.premise_ids))
+            for fact_id, proof in proofs.items()
+        }
 
     def find_entities(
         self,
@@ -1764,42 +1820,59 @@ class WorldModelService:
             limit_hit=limit_hit,
         )
 
-    def entity_changes(
+    def _all_of(self, workspace_id: uuid.UUID, entity_id: uuid.UUID) -> list[uuid.UUID]:
+        """The ids of a thing and of the things merged into it."""
+        self._entity_or_404(workspace_id, entity_id)
+        merge_map = self._merge_map(workspace_id, as_of=self._now())
+        return self._closure_ids(self._resolve_id(entity_id, merge_map), merge_map)
+
+    def timeline(
         self,
         workspace_id: uuid.UUID,
         entity_id: uuid.UUID,
         *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[tuple[FactData, str]]:
+        """Every fact ever recorded about a thing, in date order, with how it stands."""
+        now = self._now()
+        ids = self._all_of(workspace_id, entity_id)
+        facts = self._repo.facts_about(workspace_id, ids, limit=limit, offset=offset)
+        return [(fact, _fact_state(fact, now)) for fact in facts]
+
+    def changes(
+        self,
+        workspace_id: uuid.UUID,
+        entity_id: uuid.UUID | None = None,
+        *,
         since: datetime | None = None,
         until: datetime | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[ChangeEvent]:
-        """Record-axis events (asserted / invalidated) for one entity."""
-        self._entity_or_404(workspace_id, entity_id)
-        now = self._now()
-        merge_map = self._merge_map(workspace_id, as_of=now)
-        closure = self._closure_ids(self._resolve_id(entity_id, merge_map), merge_map)
+        """Facts recorded or invalidated, about one thing or any, newest first."""
+        rows = self._repo.fact_changes(
+            workspace_id,
+            self._all_of(workspace_id, entity_id) if entity_id is not None else None,
+            since=ensure_utc(since) if since is not None else None,
+            until=ensure_utc(until) if until is not None else None,
+            limit=limit,
+            offset=offset,
+        )
+        facts = self._repo.facts_by_ids(workspace_id, [fact_id for _, fact_id, _ in rows])
+        successors = self._repo.successors(workspace_id, list(facts))
+        replaced = [fact.supersedes_id for fact in facts.values() if fact.supersedes_id]
+        others = self._repo.facts_by_ids(workspace_id, [*successors.values(), *replaced])
         events: list[ChangeEvent] = []
-        for fact in self._repo.facts_touching(workspace_id, closure):
-            events.append(ChangeEvent("asserted", fact.id, ensure_utc(fact.recorded_at)))
-            if fact.invalidated_at is not None:
-                events.append(
-                    ChangeEvent(
-                        "invalidated",
-                        fact.id,
-                        ensure_utc(fact.invalidated_at),
-                        reason=(
-                            fact.invalidated_reason.value
-                            if fact.invalidated_reason is not None
-                            else None
-                        ),
-                    )
-                )
-        if since is not None:
-            start = ensure_utc(since)
-            events = [event for event in events if event.occurred_at >= start]
-        if until is not None:
-            end = ensure_utc(until)
-            events = [event for event in events if event.occurred_at < end]
-        events.sort(key=lambda event: (event.occurred_at, str(event.fact_id), event.kind))
+        for kind, fact_id, moment in rows:
+            fact = facts[fact_id]
+            if kind == "asserted":
+                old = others[fact.supersedes_id] if fact.supersedes_id is not None else None
+                events.append(ChangeEvent(kind, fact, moment, old=old, new=fact))
+            else:
+                new = others[successors[fact_id]] if fact_id in successors else None
+                reason = fact.invalidated_reason.value if fact.invalidated_reason else None
+                events.append(ChangeEvent(kind, fact, moment, old=fact, new=new, reason=reason))
         return events
 
     # --- proposals ------------------------------------------------------ #

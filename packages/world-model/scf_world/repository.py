@@ -16,9 +16,9 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
-from sqlalchemy import Select, and_, delete, func, or_, select, update
+from sqlalchemy import Select, and_, delete, func, literal, or_, select, union_all, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import InstrumentedAttribute, Session
@@ -117,6 +117,11 @@ def _held_at_sql(as_of: datetime) -> ColumnElement[bool]:
         WorldFact.created_at <= moment,
         or_(WorldFact.invalidated_at.is_(None), WorldFact.invalidated_at > moment),
     )
+
+
+def _about(entity_ids: Sequence[uuid.UUID]) -> ColumnElement[bool]:
+    """A fact with one of ``entity_ids`` at either end."""
+    return or_(WorldFact.subject_id.in_(entity_ids), WorldFact.object_id.in_(entity_ids))
 
 
 def _fact_data(row: WorldFact) -> FactData:
@@ -773,7 +778,7 @@ class WorldRepository:
                 _holds_at_sql(at),
                 _held_at_sql(as_of),
                 WorldFact.object_id.is_not(None),
-                or_(WorldFact.subject_id.in_(entity_ids), WorldFact.object_id.in_(entity_ids)),
+                _about(entity_ids),
             )
             .order_by(WorldFact.created_at, WorldFact.id)
             .limit(limit)
@@ -799,7 +804,7 @@ class WorldRepository:
                 _holds_at_sql(at),
                 _held_at_sql(as_of),
                 func.coalesce(WorldFact.predicate_key, "") != "known_as",
-                or_(WorldFact.subject_id.in_(entity_ids), WorldFact.object_id.in_(entity_ids)),
+                _about(entity_ids),
             )
             .group_by(WorldFact.subject_id, WorldFact.object_id)
         ).all()
@@ -850,25 +855,66 @@ class WorldRepository:
         stmt = stmt.order_by(WorldFact.created_at, WorldFact.id)
         return [_fact_data(row) for row in self._session.scalars(stmt).all()]
 
-    def facts_touching(
-        self, workspace_id: uuid.UUID, entity_ids: Sequence[uuid.UUID]
+    def facts_about(
+        self,
+        workspace_id: uuid.UUID,
+        entity_ids: Sequence[uuid.UUID],
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[FactData]:
-        """Every fact (any status) whose subject is one of ``entity_ids``.
+        """Every fact (any status) with one of ``entity_ids`` at either end, in date order.
 
-        The record-axis history behind the changes read; time filtering is
-        the caller's, over ``recorded_at``/``invalidated_at``.
+        A fact with only an end goes by that; one with no date at all comes last.
         """
-        if not entity_ids:
-            return []
+        date = func.coalesce(WorldFact.valid_from, WorldFact.valid_to)
         rows = self._session.scalars(
             select(WorldFact)
-            .where(
-                WorldFact.workspace_id == workspace_id,
-                WorldFact.subject_id.in_(list(entity_ids)),
-            )
-            .order_by(WorldFact.created_at, WorldFact.id)
+            .where(WorldFact.workspace_id == workspace_id, _about(entity_ids))
+            .order_by(date.is_(None), date, WorldFact.created_at, WorldFact.id)
+            .limit(limit)
+            .offset(offset)
         ).all()
         return [_fact_data(row) for row in rows]
+
+    def fact_changes(
+        self,
+        workspace_id: uuid.UUID,
+        entity_ids: Sequence[uuid.UUID] | None,
+        *,
+        since: datetime | None,
+        until: datetime | None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[tuple[Literal["asserted", "invalidated"], uuid.UUID, datetime]]:
+        """What was recorded or invalidated, which fact and when, newest first.
+
+        ``entity_ids`` keeps the facts with one of them at either end.
+        """
+
+        def events(kind: str, moment: InstrumentedAttribute[Any]) -> Select[Any]:
+            stmt = select(
+                literal(kind).label("kind"), WorldFact.id.label("id"), moment.label("moment")
+            ).where(WorldFact.workspace_id == workspace_id, moment.is_not(None))
+            if entity_ids is not None:
+                stmt = stmt.where(_about(entity_ids))
+            if since is not None:
+                stmt = stmt.where(moment >= since)
+            if until is not None:
+                stmt = stmt.where(moment < until)
+            return stmt
+
+        both = union_all(
+            events("asserted", WorldFact.created_at),
+            events("invalidated", WorldFact.invalidated_at),
+        ).subquery()
+        rows = self._session.execute(
+            select(both.c.kind, both.c.id, both.c.moment)
+            .order_by(both.c.moment.desc(), both.c.kind, both.c.id)
+            .limit(limit)
+            .offset(offset)
+        ).all()
+        return [(kind, fact_id, ensure_utc(moment)) for kind, fact_id, moment in rows]
 
     def successors(
         self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
