@@ -1,6 +1,6 @@
 """Runs handed to a non-inline executor: launch, close-out and reconciliation (#239).
 
-With a non-inline ``FORGE_RUN_EXECUTOR``, ``forge.agent.run`` prepares the run in the
+With a non-inline ``SCF_RUN_EXECUTOR``, ``forge.agent.run`` prepares the run in the
 worker and launches one unit for it (:func:`launch_run`), recording the executor and
 unit identifier under ``agent_run.output["executor"]``, next to the handoff the unit
 records (#238), and returns without waiting. Close-out (:func:`close_out_launched_run`,
@@ -85,7 +85,7 @@ EXECUTOR_UNREACHABLE = "executor_unreachable: the unit may still exist"
 RUN_RECORD_UNREADABLE = "run_record_unreadable"
 STALE_INLINE_RUN = "stale_inline_run: no outcome recorded before the staleness timeout"
 #: How long an inline run may stay open: past any task time limit (#514).
-INLINE_RUN_STALE_ENV = "FORGE_INLINE_RUN_STALE_SECONDS"
+INLINE_RUN_STALE_ENV = "SCF_INLINE_RUN_STALE_SECONDS"
 
 
 def unit_environment(run_token: str, env: Mapping[str, str] | None = None) -> dict[str, str]:

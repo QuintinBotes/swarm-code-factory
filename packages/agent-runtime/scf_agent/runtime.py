@@ -19,6 +19,7 @@ from typing import Any
 from scf_agent.context import build_system_prompt
 from scf_agent.graph import END, CompiledGraph, StateGraph
 from scf_agent.policy_gate import ActionPolicyGate, PolicyGate
+from scf_agent.providers.usage import estimate_usage
 from scf_agent.sandbox import SandboxError, WorktreeSandbox, load_agents_md
 from scf_agent.state import AgentState
 from scf_agent.tools import FINISH_TOOL, FINISH_TOOL_SCHEMA, ToolRegistry
@@ -38,9 +39,25 @@ from scf_contracts import (
     ToolCall,
 )
 
-__all__ = ["AgentRunner"]
+__all__ = [
+    "DEFAULT_MAX_ITERATIONS",
+    "MAX_ITERATIONS_SETTING",
+    "WRAP_UP_ITERATIONS",
+    "AgentRunner",
+]
 
 logger = logging.getLogger(__name__)
+
+#: Tool turns a run may take before it stops (#637). The token budget and the run
+#: time limit bound what a run costs, so this cap only stops a loop that never
+#: finishes; 12 stopped a small change in a large repository mid-work.
+DEFAULT_MAX_ITERATIONS = 40
+
+#: The turns left at which each model call asks the model to wrap up (#637).
+WRAP_UP_ITERATIONS = 2
+
+#: The setting that raises the cap, named in the hand-off of a run it stopped.
+MAX_ITERATIONS_SETTING = "SCF_AGENT_MAX_ITERATIONS"
 
 
 class AgentRunner:
@@ -53,7 +70,7 @@ class AgentRunner:
         tools: ToolRegistry | None = None,
         gate: PolicyGate | None = None,
         repo_root: str | Path | None = None,
-        max_iterations: int = 12,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
         use_worktree: bool = False,
         escalate_on_denied: bool = True,
         on_step: Callable[[Step], None] | None = None,
@@ -158,19 +175,28 @@ class AgentRunner:
         return self._call_model(state, StepKind.MESSAGE)
 
     def _call_model(self, state: AgentState, step_kind: StepKind) -> AgentState:
+        system = state.system
+        left = state.max_iterations - state.iteration
+        if left <= WRAP_UP_ITERATIONS:  # like the budget's wrap-up past 80% (#666)
+            system = f"{system}\n\n{_wrap_up(state.max_iterations, left)}"
         request = ModelRequest(
             # Per-role model (Adaptive Orchestration) when the objective pins one;
             # empty otherwise so the model client keeps its constructor-bound
             # default rather than routing a bogus placeholder to a live provider.
             model=state.objective.model or "",
-            system=state.system,
+            system=system,
             messages=list(state.messages),
             tools=[*self._tools.schemas(), FINISH_TOOL_SCHEMA],
         )
         response: ModelResponse = self._model.complete(request)
         # HARD-02: fold per-turn token usage and remember the real model id the
-        # provider reported (used to price the run in ``_to_result``).
-        state.usage.add(response.usage)
+        # provider reported (used to price the run in ``_to_result``). A turn that
+        # reached a provider reporting no usage counts an unpriced estimate (#637).
+        failed = _is_refusal(response.stop_reason) or _is_provider_failure(response.stop_reason)
+        if response.usage is None and not failed:
+            state.usage.add(estimate_usage(request, response), estimated=True)
+        else:
+            state.usage.add(response.usage)
         if response.model:
             state.model_name = response.model
         # HARD-02: a provider safety stop escalates to a human and stops — no
@@ -266,6 +292,8 @@ class AgentRunner:
     def _finalize_node(self, state: AgentState) -> AgentState:
         if state.output is None:
             state.output = state.last_content or None
+        if state.error and not state.summary:  # stopped before finish: say what it left
+            state.summary = _handoff(state)
 
         hr = state.objective.handoff_rules
         if hr is not None:
@@ -407,6 +435,53 @@ class AgentRunner:
             artifacts=artifacts,
             error=state.error,
         )
+
+
+def _wrap_up(max_iterations: int, left: int) -> str:
+    return (
+        f"This run has {left} of its {max_iterations} tool turns left and stops at 0 "
+        "without a hand-off. Wrap up now: explore no further, commit your work, then call "
+        "finish on its own with a summary of what is done and what is left. Tool calls in "
+        "the same turn as finish do not run."
+    )
+
+
+def _handoff(state: AgentState) -> str:
+    """What a run stopped before ``finish`` did and left, from its steps; no model call."""
+    if state.error == "max_iterations_exceeded":
+        reason = (
+            f"Stopped at the iteration cap of {state.max_iterations}; raise "
+            f"{MAX_ITERATIONS_SETTING} (or max_iterations in the repository policy) "
+            "to allow more."
+        )
+    else:
+        reason = f"Stopped: {state.error}."
+    files: dict[str, None] = {}
+    commits: list[str] = []
+    for step in state.steps:
+        call = step.tool_call
+        if step.kind is not StepKind.TOOL_CALL or call is None or step.output is None:
+            continue  # only tool calls that ran and succeeded
+        if call.tool == "git_commit":
+            commits.append(step.output.rsplit("committed ", 1)[-1].strip())
+        elif call.action == "write_code" and call.path:
+            files[call.path] = None
+    criteria = [ac.id for ac in state.objective.acceptance_criteria]
+    lines = [
+        reason,
+        f"Steps taken: {len(state.steps)} over {state.iteration} tool turns.",
+        f"Files changed: {', '.join(files) or 'none'}.",
+        f"Commits made: {', '.join(commits) or 'none'}.",
+    ]
+    if criteria:
+        lines.append(
+            f"Acceptance criteria claimed: none, as the run did not call finish "
+            f"({', '.join(criteria)} unchecked)."
+        )
+    said = (m.content.strip() for m in reversed(state.messages) if m.role == "assistant")
+    last = next((text for text in said if text), "")
+    lines.append(f"Last assistant message: {last[:1000] if last else '(none)'}")
+    return "\n".join(lines)
 
 
 def _opt_str(value: object) -> str | None:

@@ -39,12 +39,12 @@ def test_missing_required_env_skips_without_running(tmp_path: Path) -> None:
     status, detail = run_command_check(
         {
             "run": f"{sys.executable} -c \"open(r'{marker}','w').write('x')\"",
-            "required_env": ["FORGE_DEFINITELY_UNSET_ENV_XYZ"],
+            "required_env": ["SCF_DEFINITELY_UNSET_ENV_XYZ"],
         },
         timeout_seconds=30,
     )
     assert status is Status.SKIPPED_NO_CREDS
-    assert "FORGE_DEFINITELY_UNSET_ENV_XYZ" in detail
+    assert "SCF_DEFINITELY_UNSET_ENV_XYZ" in detail
     assert not marker.exists()  # command must NOT have run
 
 
@@ -58,7 +58,7 @@ def test_command_timeout_is_red() -> None:
 
 
 def test_redact_masks_secret_env_values() -> None:
-    env = {"FORGE_SECRET_KEY": "supersecretvalue", "PLAIN": "visible"}
+    env = {"SCF_SECRET_KEY": "supersecretvalue", "PLAIN": "visible"}
     out = redact("leaked supersecretvalue and visible", env)
     assert "supersecretvalue" not in out
     assert "visible" in out

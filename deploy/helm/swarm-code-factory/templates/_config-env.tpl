@@ -4,35 +4,35 @@ helm-unittest loads partials but not the other template files.
 */}}
 {{- define "swarm-code-factory.configEnv" -}}
 # --- runtime ---
-FORGE_ENVIRONMENT: "production"
+SCF_ENVIRONMENT: "production"
 # --- Durable stores (#366): the selection deploy/docker-compose.yml makes in its
 #     x-persistence-env block (a parity test holds the two together). Production
 #     refuses to boot with any store left at its in-memory test default. ---
-FORGE_APIKEY_BACKEND: "db"
-FORGE_APPROVAL_BACKEND: "db"
-FORGE_AUDIT_BACKEND: "db"
-FORGE_BOARD_BACKEND: "db"
-FORGE_OVERRIDE_GRANT_BACKEND: "db"
-FORGE_PM_LINK_BACKEND: "db"
-FORGE_POLICY_AUDIT_BACKEND: "db"
-FORGE_PROJECTION_BACKEND: "db"
-FORGE_SECRET_BACKEND: "db"
-FORGE_REALTIME_BACKEND: "redis"
+SCF_APIKEY_BACKEND: "db"
+SCF_APPROVAL_BACKEND: "db"
+SCF_AUDIT_BACKEND: "db"
+SCF_BOARD_BACKEND: "db"
+SCF_OVERRIDE_GRANT_BACKEND: "db"
+SCF_PM_LINK_BACKEND: "db"
+SCF_POLICY_AUDIT_BACKEND: "db"
+SCF_PROJECTION_BACKEND: "db"
+SCF_SECRET_BACKEND: "db"
+SCF_REALTIME_BACKEND: "redis"
 # The spec engine's store: the shared spec-store volume (templates/pvc-specs.yaml).
-FORGE_SPEC_ROOT: "/srv/forge/specs"
+SCF_SPEC_ROOT: "/srv/forge/specs"
 # Knowledge sync from checkouts: a sync's root must lie in <root>/<workspace_id>/.
 # Uncomment with the knowledge-sync mount in the api and worker deployments
 # (docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
-# FORGE_KNOWLEDGE_SYNC_ROOT: "/srv/forge/knowledge"
+# SCF_KNOWLEDGE_SYNC_ROOT: "/srv/forge/knowledge"
 LOG_LEVEL: {{ .Values.forge.logLevel | quote }}
-FORGE_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
-# --- BYOK model provider. FORGE_MODEL_PROVIDER is the master switch; the key
-#     itself is in the Secret (FORGE_MODEL_API_KEY). With the key blank the
-#     worker runs the offline scripted model. FORGE_MODEL_NAME is optional for
+SCF_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
+# --- BYOK model provider. SCF_MODEL_PROVIDER is the master switch; the key
+#     itself is in the Secret (SCF_MODEL_API_KEY). With the key blank the
+#     worker runs the offline scripted model. SCF_MODEL_NAME is optional for
 #     anthropic (a reference default is applied) and required for openai. ---
-FORGE_MODEL_PROVIDER: {{ .Values.forge.modelProvider | quote }}
+SCF_MODEL_PROVIDER: {{ .Values.forge.modelProvider | quote }}
 {{- with .Values.forge.modelName }}
-FORGE_MODEL_NAME: {{ . | quote }}
+SCF_MODEL_NAME: {{ . | quote }}
 {{- end }}
 # --- F27 multi-agent coordinator (supervised runs). Read by CoordinatorSettings;
 #     the worker consumes this ConfigMap via envFrom. Default "false". ---
@@ -48,22 +48,22 @@ TEMPORAL_TASK_QUEUE: {{ .Values.temporal.taskQueue | quote }}
 {{- end }}
 MCP_GATEWAY_URL: {{ printf "http://%s-mcp-gateway:%d" (include "swarm-code-factory.fullname" .) (int .Values.mcpGateway.service.port) | quote }}
 # --- BYOK vault: the ACTIVE key VERSION is non-secret; the key MATERIAL
-#     (FORGE_VAULT_KEYS) is in the Secret only (F37). ---
-FORGE_VAULT_ACTIVE_KEY_VERSION: {{ .Values.config.vaultActiveKeyVersion | quote }}
+#     (SCF_VAULT_KEYS) is in the Secret only (F37). ---
+SCF_VAULT_ACTIVE_KEY_VERSION: {{ .Values.config.vaultActiveKeyVersion | quote }}
 # --- F34 kernel-boundary sandbox isolation (workspace MINIMUM; a repo policy
 #     may strengthen but never weaken it — no silent downgrade) ---
-FORGE_SANDBOX_KIND: {{ .Values.sandbox.kind | quote }}
-FORGE_SANDBOX_GVISOR_RUNTIME: {{ .Values.sandbox.gvisorRuntime | quote }}
-FORGE_SANDBOX_GVISOR_PLATFORM: {{ .Values.sandbox.gvisorPlatform | quote }}
-FORGE_SANDBOX_MICROVM_RUNTIME: {{ .Values.sandbox.microvmRuntime | quote }}
-FORGE_SANDBOX_REQUIRE_KVM: {{ .Values.sandbox.requireKvm | quote }}
-FORGE_SANDBOX_JAILER_ROOT: {{ .Values.sandbox.jailerRoot | quote }}
+SCF_SANDBOX_KIND: {{ .Values.sandbox.kind | quote }}
+SCF_SANDBOX_GVISOR_RUNTIME: {{ .Values.sandbox.gvisorRuntime | quote }}
+SCF_SANDBOX_GVISOR_PLATFORM: {{ .Values.sandbox.gvisorPlatform | quote }}
+SCF_SANDBOX_MICROVM_RUNTIME: {{ .Values.sandbox.microvmRuntime | quote }}
+SCF_SANDBOX_REQUIRE_KVM: {{ .Values.sandbox.requireKvm | quote }}
+SCF_SANDBOX_JAILER_ROOT: {{ .Values.sandbox.jailerRoot | quote }}
 # Repository mirrors (bare clones holding each run's branch until its pull
 # request). The root filesystem is read-only, so they live on the workers'
 # worktrees volume, not the app default /var/lib/forge/mirrors.
-FORGE_REPO_MIRRORS_DIR: "/srv/forge/worktrees/mirrors"
+SCF_REPO_MIRRORS_DIR: "/srv/forge/worktrees/mirrors"
 # Run checkouts, one directory each, on the same volume.
-FORGE_SANDBOX_WORKTREE_ROOT: "/srv/forge/worktrees"
+SCF_SANDBOX_WORKTREE_ROOT: "/srv/forge/worktrees"
 # --- Postgres connection components (password is in the Secret) ---
 POSTGRES_HOST: {{ include "swarm-code-factory.postgresHost" . | quote }}
 {{- if .Values.postgresql.enabled }}
@@ -76,9 +76,9 @@ POSTGRES_PORT: {{ $db.port | quote }}
 POSTGRES_DB: {{ $db.database | quote }}
 POSTGRES_USER: {{ $db.user | quote }}
 # External Postgres (#405): no password in the URL; libpq reads PGPASSWORD (by
-# secretKeyRef on each pod), PGSSLMODE and PGSSLROOTCERT. A FORGE_DATABASE_URL
+# secretKeyRef on each pod), PGSSLMODE and PGSSLROOTCERT. A SCF_DATABASE_URL
 # in the operator Secret overrides this one (envFrom: the Secret comes last).
-FORGE_DATABASE_URL: {{ printf "postgresql+psycopg://%s@%s:%v/%s" $db.user $db.host $db.port $db.database | quote }}
+SCF_DATABASE_URL: {{ printf "postgresql+psycopg://%s@%s:%v/%s" $db.user $db.host $db.port $db.database | quote }}
 PGSSLMODE: {{ $db.sslMode | quote }}
 {{- if $db.caSecret }}
 PGSSLROOTCERT: {{ printf "/etc/forge/db-ca/%s" $db.caKey | quote }}
@@ -91,9 +91,9 @@ REDIS_PORT: "6379"
 {{- else }}
 {{- $r := .Values.externalRedis }}
 REDIS_PORT: {{ $r.port | quote }}
-# External Redis (#405): SCF inserts FORGE_REDIS_PASSWORD, escaped. Celery
+# External Redis (#405): SCF inserts SCF_REDIS_PASSWORD, escaped. Celery
 # refuses a rediss:// URL without ssl_cert_reqs. The operator Secret's URL wins.
-FORGE_REDIS_URL: {{ ternary (printf "rediss://%s:%v/0?ssl_cert_reqs=required" $r.host $r.port) (printf "redis://%s:%v/0" $r.host $r.port) $r.tls.enabled | quote }}
+SCF_REDIS_URL: {{ ternary (printf "rediss://%s:%v/0?ssl_cert_reqs=required" $r.host $r.port) (printf "redis://%s:%v/0" $r.host $r.port) $r.tls.enabled | quote }}
 {{- end }}
 # --- Object store: endpoint/bucket/region env is PARKED with the object-storage
 #     scope. No code reads MINIO_ENDPOINT / MINIO_BUCKET / MINIO_REGION yet, so

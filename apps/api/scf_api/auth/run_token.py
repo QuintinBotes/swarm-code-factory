@@ -110,7 +110,7 @@ def issue_run_token(
 
     ``run_deadline_seconds`` is the run's wall-clock limit plus the reconciler's grace
     (``scf_worker.run_executor.run_deadline_seconds``); the token lives that long, or
-    ``FORGE_RUN_TOKEN_TTL_SECONDS`` if shorter. ``LookupError`` when the run is not this
+    ``SCF_RUN_TOKEN_TTL_SECONDS`` if shorter. ``LookupError`` when the run is not this
     workspace's or is closed out; ``ValueError`` for a deadline that is not a finite,
     positive number of seconds.
     """

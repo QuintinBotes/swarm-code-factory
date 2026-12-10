@@ -1,6 +1,6 @@
 """Kubernetes pod sandbox provider (#233, spec 011 FR-001, FR-004, FR-006, FR-007, FR-010).
 
-With ``FORGE_SANDBOX_BACKEND=kubernetes`` the container-backed kinds (``container``,
+With ``SCF_SANDBOX_BACKEND=kubernetes`` the container-backed kinds (``container``,
 ``gvisor``, ``microvm``) run as one pod per sandbox session in a configured namespace,
 so a cluster install gets an isolation boundary without a container daemon. The kind
 still names the isolation class: ``gvisor`` and ``microvm`` select a configured
@@ -10,7 +10,7 @@ The pod carries the container provider's hardening, mapped to the pod spec: no s
 account token, non-root uid/gid, a read-only root filesystem with in-memory scratch,
 all capabilities dropped, no privilege escalation, CPU and memory limits, and labels
 that carry the run. The run's checkout reaches the pod by mounting its subpath of the
-shared worktree volume (``FORGE_SANDBOX_WORKTREE_VOLUME`` names the claim), as the
+shared worktree volume (``SCF_SANDBOX_WORKTREE_VOLUME`` names the claim), as the
 Docker backend mounts a volume subpath: no clone in the pod, so no credential in it.
 
 Commands run through the pod exec API with the same wrapper, output capping and
@@ -36,10 +36,12 @@ from scf_agent.sandbox.base import (
 )
 from scf_agent.sandbox.container import (
     _MAX_ARTIFACT_BYTES,
+    LEGACY_SANDBOX_LABEL,
     SANDBOX_LABEL,
     ContainerSandboxSession,
     _container_name,
     _validate_subpath,
+    sandbox_run_id,
 )
 from scf_contracts import SandboxKind, SandboxSpec
 
@@ -67,7 +69,7 @@ def _load_kubernetes() -> tuple[Any, Any, Callable[..., Any]]:
         from kubernetes.stream import stream
     except ModuleNotFoundError as exc:
         raise SandboxStartupError(
-            "FORGE_SANDBOX_BACKEND=kubernetes needs the kubernetes client: "
+            "SCF_SANDBOX_BACKEND=kubernetes needs the kubernetes client: "
             "install scf-agent[kubernetes]"
         ) from exc
     try:
@@ -99,7 +101,7 @@ def build_pod_body(spec: SandboxSpec, *, namespace: str, runtime_class: str | No
     if not spec.worktree_volume:
         raise SandboxStartupError(
             "the kubernetes backend mounts the run's checkout from the worktree claim: "
-            "set FORGE_SANDBOX_WORKTREE_VOLUME to its PersistentVolumeClaim name"
+            "set SCF_SANDBOX_WORKTREE_VOLUME to its PersistentVolumeClaim name"
         )
     # Same quantity for request and limit: the scheduler reserves what the sandbox may use.
     resources = {"cpu": str(spec.limits.cpus), "memory": f"{spec.limits.memory_mb}Mi"}
@@ -127,6 +129,8 @@ def build_pod_body(spec: SandboxSpec, *, namespace: str, runtime_class: str | No
                 "volumeMounts": [
                     {"name": "workspace", "mountPath": "/workspace", "subPath": subpath},
                     {"name": "tmp", "mountPath": "/tmp"},  # nosec B108  # pod-private tmpfs
+                    {"name": "home", "mountPath": "/home/scf"},
+                    # The home of sandbox images built before the rename (#595 follow-up).
                     {"name": "home", "mountPath": "/home/forge"},
                 ],
             }
@@ -148,13 +152,15 @@ def build_pod_body(spec: SandboxSpec, *, namespace: str, runtime_class: str | No
         "metadata": {
             "name": _container_name(spec.agent_run_id),
             "namespace": namespace,
-            "labels": {
-                SANDBOX_LABEL: "true",
-                "forge.agent_run_id": str(spec.agent_run_id),
-                "forge.workspace_id": str(spec.workspace_id),
-                # A network policy (#234) selects on this to deny or allow egress.
-                "forge.sandbox_network": spec.network.value,
-            },
+            "labels": _pod_labels(
+                {
+                    "sandbox": "true",
+                    "agent_run_id": str(spec.agent_run_id),
+                    "workspace_id": str(spec.workspace_id),
+                    # A network policy (#234) selects on this to deny or allow egress.
+                    "sandbox_network": spec.network.value,
+                }
+            ),
         },
         "spec": pod_spec,
     }
@@ -309,7 +315,7 @@ class KubernetesSandboxProvider:
             if status == 404:
                 raise SandboxStartupError(
                     f"sandbox namespace {self._namespace!r} does not exist "
-                    "(FORGE_SANDBOX_K8S_NAMESPACE)"
+                    "(SCF_SANDBOX_K8S_NAMESPACE)"
                 ) from exc
             raise SandboxStartupError(
                 f"cannot read sandbox namespace {self._namespace!r}: HTTP {status}"
@@ -394,9 +400,14 @@ class KubernetesSandboxProvider:
         core, _, _ = self._apis()
 
         def _reap() -> int:
-            pods = core.list_namespaced_pod(
-                self._namespace, label_selector=f"{SANDBOX_LABEL}=true"
-            ).items
+            # Pods started before the rename carry only the old label.
+            found: dict[str, Any] = {}
+            for label in (SANDBOX_LABEL, LEGACY_SANDBOX_LABEL):
+                for pod in core.list_namespaced_pod(
+                    self._namespace, label_selector=f"{label}=true"
+                ).items:
+                    found.setdefault(pod.metadata.name, pod)
+            pods = list(found.values())
             removed = 0
             for pod in select_orphan_pods(
                 pods,
@@ -416,6 +427,12 @@ class KubernetesSandboxProvider:
             return removed
 
         return await asyncio.to_thread(_reap)
+
+
+def _pod_labels(values: dict[str, str]) -> dict[str, str]:
+    """Each label under ``scf.`` and, until 0.2.0, ``forge.``: network policies an
+    operator wrote against the old keys keep selecting the pod (#595 follow-up)."""
+    return {f"{p}.{key}": value for p in ("scf", "forge") for key, value in values.items()}
 
 
 def _pending_reason(pod: Any) -> tuple[str, bool]:
@@ -440,16 +457,17 @@ def select_orphan_pods(
 ) -> list[Any]:
     """Pure selection: which labelled sandbox pods to delete.
 
-    Only pods labelled ``forge.sandbox=true`` are candidates. One is an orphan when it
+    Only pods labelled ``scf.sandbox=true`` (or, from before the rename,
+    ``forge.sandbox=true``) are candidates. One is an orphan when it
     has ended, its run is terminal, it names no run (its run is unknown), or it is
     older than the TTL. A pod of a live run inside the TTL is left alone.
     """
     orphans: list[Any] = []
     for pod in pods:
         labels = pod.metadata.labels or {}
-        if labels.get(SANDBOX_LABEL) != "true":
+        if "true" not in (labels.get(SANDBOX_LABEL), labels.get(LEGACY_SANDBOX_LABEL)):
             continue
-        run_id = labels.get("forge.agent_run_id")
+        run_id = sandbox_run_id(labels)
         created = pod.metadata.creation_timestamp
         expired = created is not None and (now - created).total_seconds() > max_ttl_seconds
         if pod.status.phase in _ENDED_PHASES or not run_id or run_id in terminal_run_ids or expired:

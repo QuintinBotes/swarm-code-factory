@@ -13,7 +13,7 @@ def _provider(env: dict[str, str]) -> EnvSecretProvider:
 
 
 def test_from_provider_reads_current_key_as_version_1() -> None:
-    ring = KeyRing.from_provider(_provider({"FORGE_SECRET_KEY": "current-key-material-00"}))
+    ring = KeyRing.from_provider(_provider({"SCF_SECRET_KEY": "current-key-material-00"}))
     assert ring is not None
     assert ring.current_version == 1
     assert ring.current_kek() == b"current-key-material-00"
@@ -24,9 +24,9 @@ def test_from_provider_reads_previous_versions() -> None:
     ring = KeyRing.from_provider(
         _provider(
             {
-                "FORGE_SECRET_KEY": "new-current-key-material",
-                "FORGE_SECRET_KEY_V1": "old-key-material-version1",
-                "FORGE_SECRET_KEY_VERSION": "2",
+                "SCF_SECRET_KEY": "new-current-key-material",
+                "SCF_SECRET_KEY_V1": "old-key-material-version1",
+                "SCF_SECRET_KEY_VERSION": "2",
             }
         )
     )
@@ -41,9 +41,9 @@ def test_current_version_defaults_to_highest_present() -> None:
     ring = KeyRing.from_provider(
         _provider(
             {
-                "FORGE_SECRET_KEY": "current-key-material-xx",
-                "FORGE_SECRET_KEY_V1": "v1-material-aaaaaaaaaaaa",
-                "FORGE_SECRET_KEY_V3": "v3-material-cccccccccccc",
+                "SCF_SECRET_KEY": "current-key-material-xx",
+                "SCF_SECRET_KEY_V1": "v1-material-aaaaaaaaaaaa",
+                "SCF_SECRET_KEY_V3": "v3-material-cccccccccccc",
             }
         )
     )
@@ -54,7 +54,7 @@ def test_current_version_defaults_to_highest_present() -> None:
 
 
 def test_from_provider_requires_a_key_by_default() -> None:
-    with pytest.raises(RuntimeError, match="FORGE_SECRET_KEY"):
+    with pytest.raises(RuntimeError, match="SCF_SECRET_KEY"):
         KeyRing.from_provider(_provider({}))
 
 
@@ -64,7 +64,7 @@ def test_from_provider_returns_none_when_not_required() -> None:
 
 def test_unknown_version_raises_keyerror() -> None:
     ring = KeyRing({1: b"k" * 32}, 1)
-    with pytest.raises(KeyError, match="FORGE_SECRET_KEY_V9"):
+    with pytest.raises(KeyError, match="SCF_SECRET_KEY_V9"):
         ring.kek(9)
 
 

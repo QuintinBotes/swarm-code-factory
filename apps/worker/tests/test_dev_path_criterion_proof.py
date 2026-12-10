@@ -52,7 +52,7 @@ def _git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture(autouse=True)
 def sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
 
 
 def _repo(tmp_path: Path, policy: str | None) -> tuple[Path, str, str]:

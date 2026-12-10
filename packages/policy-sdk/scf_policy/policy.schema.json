@@ -740,6 +740,19 @@
       "title": "Languages",
       "type": "array"
     },
+    "max_iterations": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Max Iterations"
+    },
     "name": {
       "anyOf": [
         {

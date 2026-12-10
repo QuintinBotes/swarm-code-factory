@@ -71,7 +71,7 @@ def factory() -> Iterator[sessionmaker[Session]]:
 def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The workspace's bare mirror of ``acme/app``."""
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
     work = tmp_path / "work"
     work.mkdir()
     (work / "README.md").write_text("app\n")
@@ -114,7 +114,7 @@ def _leftover_agent_worktree(
 async def test_cleanup_is_bound_without_fakes_and_idempotent(
     factory: sessionmaker[Session], mirror: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("FORGE_ALLOW_FAKE_ACTIVITIES", raising=False)
+    monkeypatch.delenv("SCF_ALLOW_FAKE_ACTIVITIES", raising=False)
     task_id = _seed_task(factory)
     run_id = uuid.uuid4()
     with factory() as s:
@@ -139,7 +139,7 @@ async def test_a_cancelled_feature_run_on_the_workers_activities_reaches_cancell
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Fakes stand in only for the agent / red-team bodies; cleanup is the real one.
-    monkeypatch.setenv("FORGE_ALLOW_FAKE_ACTIVITIES", "1")
+    monkeypatch.setenv("SCF_ALLOW_FAKE_ACTIVITIES", "1")
     task_id = _seed_task(factory)
     activities = tm.build_activities(factory)
 

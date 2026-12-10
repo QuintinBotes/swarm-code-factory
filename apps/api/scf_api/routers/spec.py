@@ -62,6 +62,7 @@ from scf_orchestration_policy import Tier
 from scf_spec import (
     FileSpecEngine,
     ManifestDiff,
+    SpecIdMismatchError,
     SpecKeyError,
     SpecNotFoundError,
     SpecParseError,
@@ -82,6 +83,22 @@ router = APIRouter(
 # is WRITE; reading a manifest is READ. A read-only viewer is denied writes.
 WriteGate = Depends(require_permission(Permission.WRITE))
 ReadGate = Depends(require_permission(Permission.READ))
+
+
+def require_decider(
+    principal: Annotated[Principal, Depends(require_permission(Permission.WRITE))],
+) -> Principal:
+    """WRITE, and a person: an API key that does not decide (unbound, or narrowed
+    without ``approvals:decide``) edits a spec but never decides its review (#680)."""
+    if principal.auth_method == "api_key" and not principal.decides:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="only a person approves, rejects or requests changes on a spec",
+        )
+    return principal
+
+
+DecideGate = Depends(require_decider)
 
 
 # --------------------------------------------------------------------------- #
@@ -156,6 +173,10 @@ def _spec_errors() -> Iterator[None]:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except SpecKeyError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except SpecIdMismatchError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
     except SpecGateError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValidationError as exc:
@@ -423,10 +444,15 @@ def write_manifest(
     principal: Annotated[Principal, Depends(get_current_principal)],
     board: BoardServiceDep,
 ) -> SpecManifest:
-    """Persist (create or update) a spec manifest; records a new version."""
+    """Persist (create or update) a spec manifest; records a new version.
+
+    The stored status is kept (statuses move only through the transition
+    routes), an edit to an approved spec returns it to ``draft``, and a body
+    whose ``id`` names another spec is a 422.
+    """
     _require_epic(board, manifest.epic_id)
     with _spec_errors():
-        updated = engine.write_manifest(manifest)
+        updated = engine.edit_manifest(manifest, spec_id)
     _record_version(engine, db, principal, updated)
     return updated
 
@@ -453,13 +479,13 @@ def write_spec_markdown(
 ) -> SpecManifest:
     """Save a spec edited as ``spec.md`` prose; re-renders ``manifest.yaml`` to match.
 
-    The spec being edited must already exist at ``spec_id`` (404 otherwise);
-    the document's own frontmatter id governs which spec is written, mirroring
+    The spec being edited must already exist at ``spec_id`` (404 otherwise),
+    and the frontmatter id must name it (422 otherwise). Status follows
     ``PUT /spec/specs/{spec_id}``. Records a new version on success.
     """
     with _spec_errors():
         engine.read_manifest(spec_id)
-        updated = engine.save_spec_md(body)
+        updated = engine.save_spec_md(body, spec_id)
     _record_version(engine, db, principal, updated)
     return updated
 
@@ -486,13 +512,13 @@ def write_spec_manifest_yaml(
 ) -> SpecManifest:
     """Save a spec edited as ``manifest.yaml``; re-renders ``spec.md`` to match.
 
-    Unlike the markdown endpoint, this may also *create* a new spec: when no
-    spec resolves to ``spec_id`` yet, the YAML's own id governs where it is
-    written (mirroring ``PUT /spec/specs/{spec_id}``'s create-or-update
-    semantics). Records a new version on success.
+    Unlike the markdown endpoint, this may also *create* a new spec (as
+    ``draft``). The YAML's own id must name ``spec_id`` (422 otherwise), and
+    status follows ``PUT /spec/specs/{spec_id}``. Records a new version on
+    success.
     """
     with _spec_errors():
-        updated = engine.save_manifest_yaml(body)
+        updated = engine.save_manifest_yaml(body, spec_id)
     _record_version(engine, db, principal, updated)
     return updated
 
@@ -524,7 +550,7 @@ def spec_plan(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
         return engine.spec_plan(spec_id)
 
 
-@router.post("/specs/{spec_id}/approve", response_model=SpecManifest, dependencies=[WriteGate])
+@router.post("/specs/{spec_id}/approve", response_model=SpecManifest, dependencies=[DecideGate])
 def approve_spec(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
     """Approve a spec (the human gate); moves it to ``approved``.
 
@@ -535,7 +561,7 @@ def approve_spec(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
         return engine.approve_spec(spec_id)
 
 
-@router.post("/specs/{spec_id}/reject", response_model=SpecManifest, dependencies=[WriteGate])
+@router.post("/specs/{spec_id}/reject", response_model=SpecManifest, dependencies=[DecideGate])
 def reject_spec(engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewRequest) -> SpecManifest:
     """Reject a spec at the human gate; moves it to ``rejected``.
 
@@ -547,7 +573,7 @@ def reject_spec(engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewReques
 
 
 @router.post(
-    "/specs/{spec_id}/request-changes", response_model=SpecManifest, dependencies=[WriteGate]
+    "/specs/{spec_id}/request-changes", response_model=SpecManifest, dependencies=[DecideGate]
 )
 def request_changes(
     engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewRequest
@@ -782,7 +808,7 @@ def get_draft_binding(
 ) -> DraftModelBinding:
     """Resolve the BYOK model client + router-chosen model for spec drafting.
 
-    The provider comes from the workspace's ``FORGE_MODEL_*`` env config; the
+    The provider comes from the workspace's ``SCF_MODEL_*`` env config; the
     ``ao-model-router`` maps the spec-authoring tier to a concrete model on that
     provider; the HARD-02 client is then resolved with the workspace's BYOK key
     bound to that model. Overridden in tests to inject a mocked client.
@@ -796,7 +822,7 @@ def get_draft_binding(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "no model provider configured for spec drafting; set FORGE_MODEL_PROVIDER "
+                "no model provider configured for spec drafting; set SCF_MODEL_PROVIDER "
                 "and a BYOK key"
             ),
         )

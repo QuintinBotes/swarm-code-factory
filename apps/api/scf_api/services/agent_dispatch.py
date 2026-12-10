@@ -50,7 +50,7 @@ from scf_contracts import (
     RepoTarget,
 )
 from scf_contracts.pm import ExternalTask, RoutingFacts
-from scf_db.default_branch import with_default_branch
+from scf_db.default_branch import stored_target, with_default_branch
 from scf_db.models import AgentRun, RepositoryConnection, Task, TaskDependency
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -378,7 +378,7 @@ def claim_task_repository(task: Task, objective: AgentObjective) -> bool:
         return True
     current = AgentObjective(objective="claim", repo_targets=task.repo_targets)
     if current.primary_repo_target is None:
-        task.repo_targets = [target.model_dump(mode="json")]
+        task.repo_targets = [stored_target(target)]
         return True
     return current.primary_repo_target.repo.lower() == target.repo.lower()
 

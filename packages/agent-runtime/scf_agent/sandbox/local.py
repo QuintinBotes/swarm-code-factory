@@ -27,7 +27,7 @@ _KILL_GRACE_SECONDS = 10
 
 
 #: The worker's source-control settings, under both prefixes (``scf_contracts.env``).
-_GITHUB_PREFIXES = tuple(sorted(scf_env.aliases(["FORGE_GITHUB_"])))
+_GITHUB_PREFIXES = tuple(sorted(scf_env.aliases(["SCF_GITHUB_"])))
 
 
 def _command_env(env: Mapping[str, str] | None) -> dict[str, str]:

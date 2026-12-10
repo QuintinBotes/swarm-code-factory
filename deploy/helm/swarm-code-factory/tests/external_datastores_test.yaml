@@ -23,15 +23,15 @@ tests:
     template: templates/configmap-env.yaml
     asserts:
       - equal:
-          path: data.FORGE_DATABASE_URL
+          path: data.SCF_DATABASE_URL
           value: postgresql+psycopg://forge@db.example.com:5432/forge
       - equal: {path: data.PGSSLMODE, value: prefer}
       - isNull: {path: data.PGSSLROOTCERT}
   - it: leaves the external URLs out of the chart's Secret
     template: templates/secret.yaml
     asserts:
-      - isNull: {path: stringData.FORGE_DATABASE_URL}
-      - isNull: {path: stringData.FORGE_REDIS_URL}
+      - isNull: {path: stringData.SCF_DATABASE_URL}
+      - isNull: {path: stringData.SCF_REDIS_URL}
   - it: gives every pod and hook that talks to Postgres PGPASSWORD from the operator secret
     templates:
       - templates/api/deployment.yaml
@@ -50,7 +50,7 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: FORGE_REDIS_PASSWORD
+            name: SCF_REDIS_PASSWORD
             valueFrom:
               secretKeyRef: {name: ops-redis, key: redis-password, optional: true}
   - it: reads the password from the chart's own Secret when no existingSecret is named
@@ -128,7 +128,7 @@ tests:
   - it: renders a redis:// URL without a password by default
     template: templates/configmap-env.yaml
     asserts:
-      - equal: {path: data.FORGE_REDIS_URL, value: "redis://cache.example.com:6379/0"}
+      - equal: {path: data.SCF_REDIS_URL, value: "redis://cache.example.com:6379/0"}
   - it: renders rediss:// with the certificate requirement Celery needs
     template: templates/configmap-env.yaml
     set:
@@ -136,7 +136,7 @@ tests:
       externalRedis.port: 6380
     asserts:
       - equal:
-          path: data.FORGE_REDIS_URL
+          path: data.SCF_REDIS_URL
           value: "rediss://cache.example.com:6380/0?ssl_cert_reqs=required"
   - it: tells the KEDA scaler to use TLS
     template: templates/worker/scaledobject.yaml
@@ -158,17 +158,17 @@ tests:
     template: templates/configmap-env.yaml
     asserts:
       - equal:
-          path: data.FORGE_DATABASE_URL
+          path: data.SCF_DATABASE_URL
           value: postgresql+psycopg://forge@forge-postgres.managed.example.com:5432/forge
       - equal: {path: data.PGSSLMODE, value: require}
       - equal:
-          path: data.FORGE_REDIS_URL
+          path: data.SCF_REDIS_URL
           value: "rediss://forge-redis.managed.example.com:6379/0?ssl_cert_reqs=required"
   - it: production reads only the passwords from the operator secret, and lets its URLs win
     template: templates/api/deployment.yaml
     asserts:
       # Explicit env beats envFrom, so no URL may be here; the Secret is the last
-      # envFrom source, so a FORGE_DATABASE_URL/FORGE_REDIS_URL in it overrides the
+      # envFrom source, so a SCF_DATABASE_URL/SCF_REDIS_URL in it overrides the
       # ConfigMap's.
       - equal:
           path: spec.template.spec.containers[0].env
@@ -176,7 +176,7 @@ tests:
             - name: PGPASSWORD
               valueFrom:
                 secretKeyRef: {name: forge-external, key: POSTGRES_PASSWORD, optional: true}
-            - name: FORGE_REDIS_PASSWORD
+            - name: SCF_REDIS_PASSWORD
               valueFrom:
                 secretKeyRef: {name: forge-external, key: REDIS_PASSWORD, optional: true}
             - name: TEMPORAL_CODEC_KEY

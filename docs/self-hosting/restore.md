@@ -51,7 +51,7 @@ existing objects before recreating them from the dump.
 
    ```bash
    docker compose -f deploy/docker-compose.yml run --rm --no-deps -T api \
-     sh -c 'ls "${FORGE_SPEC_ROOT:-/srv/forge/specs}"'
+     sh -c 'ls "${SCF_SPEC_ROOT:-/srv/forge/specs}"'
    ```
 
    The spec engine is filesystem backed, so a database-only restore brings back
@@ -109,7 +109,7 @@ docker compose -f deploy/docker-compose.yml exec -T minio sh -c \
 # 4. Spec documents are back, and a known spec reads through the API rather
 #    than merely existing on disk
 docker compose -f deploy/docker-compose.yml exec -T api \
-  sh -c 'ls "${FORGE_SPEC_ROOT:-/srv/forge/specs}"'
+  sh -c 'ls "${SCF_SPEC_ROOT:-/srv/forge/specs}"'
 curl -fsS -H "Authorization: Bearer $KEY" \
   "https://$DOMAIN/api/spec/specs/SPEC-1" | head -c 200
 ```

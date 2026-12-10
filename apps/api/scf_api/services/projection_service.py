@@ -1,8 +1,8 @@
 """F23 composition root: the traceability-projection repository seam.
 
 :func:`build_projection_repository` selects the ``ProjectionRepository`` backend
-via ``FORGE_PROJECTION_BACKEND`` (default ``memory``), exactly like the sibling
-``FORGE_BOARD_BACKEND`` / ``FORGE_APPROVAL_BACKEND`` seams:
+via ``SCF_PROJECTION_BACKEND`` (default ``memory``), exactly like the sibling
+``SCF_BOARD_BACKEND`` / ``SCF_APPROVAL_BACKEND`` seams:
 
 * ``memory`` (default) -> the hermetic
   :class:`~scf_spec.projection.InMemoryProjectionRepository` (the unit-test
@@ -50,7 +50,7 @@ __all__ = [
 
 
 def build_projection_repository() -> ProjectionRepository:
-    """Return the projection repository selected by ``FORGE_PROJECTION_BACKEND``."""
+    """Return the projection repository selected by ``SCF_PROJECTION_BACKEND``."""
     from scf_api.settings import get_settings
 
     if get_settings().projection_backend == "db":

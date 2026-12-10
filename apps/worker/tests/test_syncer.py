@@ -449,7 +449,7 @@ def test_the_worker_refuses_a_second_run_of_a_source_while_one_runs(
 
 def test_sync_tasks_get_their_own_time_limit_far_above_the_worker_default() -> None:
     # The worker-wide soft limit is 300 s; a full tree sync needs far more (#585).
-    assert syncer.SYNC_TIME_LIMIT_ENV == "FORGE_KNOWLEDGE_SYNC_TIME_LIMIT"
+    assert syncer.SYNC_TIME_LIMIT_ENV == "SCF_KNOWLEDGE_SYNC_TIME_LIMIT"
     assert sync_source_task.soft_time_limit == syncer.SYNC_TIME_LIMIT == 3600
     assert sync_source_task.time_limit == 3900
 

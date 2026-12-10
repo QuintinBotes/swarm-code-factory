@@ -20,7 +20,7 @@ set but malformed fails closed. With no key set, the API and the worker sign
 with the deployment's stored key (``scf_api.services.attestation_keys``, #175),
 so attestations verify across restarts and processes; this module alone falls
 back to a loudly-warned, process-ephemeral key only under the explicit
-``FORGE_DEV_INSECURE`` development opt-in, and otherwise refuses.
+``SCF_DEV_INSECURE`` development opt-in, and otherwise refuses.
 """
 
 from __future__ import annotations
@@ -53,8 +53,8 @@ __all__ = [
 ]
 
 #: Env var carrying the base64-encoded 32-byte Ed25519 seed used to sign
-#: attestations. Mirrors ``scf_auth.vault.EnvKeyProvider``'s ``FORGE_VAULT_KEYS``.
-SIGNING_KEY_ENV = "FORGE_ATTEST_SIGNING_KEY"
+#: attestations. Mirrors ``scf_auth.vault.EnvKeyProvider``'s ``SCF_VAULT_KEYS``.
+SIGNING_KEY_ENV = "SCF_ATTEST_SIGNING_KEY"
 
 _SEED_SIZE = 32
 _PAE_PREFIX = b"DSSEv1"
@@ -97,9 +97,9 @@ class SigningKey(Protocol):
 
 
 def dev_ephemeral_key_allowed(environ: dict[str, str] | None = None) -> bool:
-    """Whether ``FORGE_DEV_INSECURE`` opts in to a process-ephemeral signing key."""
+    """Whether ``SCF_DEV_INSECURE`` opts in to a process-ephemeral signing key."""
     env = scf_env.environ(environ)
-    return env.get("FORGE_DEV_INSECURE", "").strip().lower() in {"1", "true", "yes", "on"}
+    return env.get("SCF_DEV_INSECURE", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 class KeyPair:
@@ -133,9 +133,9 @@ class KeyPair:
     def ephemeral(cls) -> KeyPair:
         """A process-ephemeral key, with a loud warning (development only)."""
         warnings.warn(
-            "FORGE_DEV_INSECURE is set: signing attestations with a process-ephemeral "
+            "SCF_DEV_INSECURE is set: signing attestations with a process-ephemeral "
             "Ed25519 key. They will fail verification after a restart or from another "
-            "process. NEVER set FORGE_DEV_INSECURE in production.",
+            "process. NEVER set SCF_DEV_INSECURE in production.",
             stacklevel=3,
         )
         return cls(Ed25519PrivateKey.generate())
@@ -163,7 +163,7 @@ class KeyPair:
 class EnvSigningKeyProvider(KeyPair):
     """Ed25519 signing key sourced from :data:`SIGNING_KEY_ENV`.
 
-    Unset, it is a process-ephemeral key only under the ``FORGE_DEV_INSECURE``
+    Unset, it is a process-ephemeral key only under the ``SCF_DEV_INSECURE``
     opt-in; otherwise it refuses, and the caller signs with the deployment's
     stored key instead (``scf_api.services.attestation_keys``).
     """
@@ -178,7 +178,7 @@ class EnvSigningKeyProvider(KeyPair):
         else:
             raise KeyMaterialError(
                 f"{SIGNING_KEY_ENV} is not set. The API and the worker sign with the "
-                "deployment's stored key; elsewhere set the key, or FORGE_DEV_INSECURE=1 "
+                "deployment's stored key; elsewhere set the key, or SCF_DEV_INSECURE=1 "
                 "for a process-ephemeral development key."
             )
         super().__init__(key.private_key)

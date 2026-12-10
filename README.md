@@ -104,7 +104,7 @@ To work on the code, run the development stack instead. It needs Docker Engine
 ```bash
 git clone https://github.com/QuintinBotes/swarm-code-factory.git
 cd swarm-code-factory
-cp .env.example .env     # then set FORGE_SECRET_KEY, POSTGRES_PASSWORD, DOMAIN, ...
+cp .env.example .env     # then set SCF_SECRET_KEY, POSTGRES_PASSWORD, DOMAIN, ...
 make dev                 # build + start the dev stack, migrate, seed, wait healthy
 ```
 

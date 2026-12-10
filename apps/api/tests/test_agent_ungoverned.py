@@ -35,12 +35,12 @@ REPO = "acme/widgets"
 @pytest.fixture
 def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], None]]:
     def _set(name: str) -> None:
-        monkeypatch.setenv("FORGE_ENVIRONMENT", name)
+        monkeypatch.setenv("SCF_ENVIRONMENT", name)
         if name == "production":
             # Production refuses in-memory stores at load (#366); the app's are already built.
             for store in DURABLE_STORE_BACKENDS:
-                monkeypatch.setenv(f"FORGE_{store.upper()}", "db")
-            monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
+                monkeypatch.setenv(f"SCF_{store.upper()}", "db")
+            monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
         get_settings.cache_clear()
 
     yield _set

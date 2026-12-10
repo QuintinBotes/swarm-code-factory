@@ -122,7 +122,7 @@ def _attestation_session() -> Session:
 
 @lru_cache(maxsize=1)
 def get_override_grant_store() -> GrantStore:
-    """Return the override-grant store selected by ``FORGE_OVERRIDE_GRANT_BACKEND``.
+    """Return the override-grant store selected by ``SCF_OVERRIDE_GRANT_BACKEND``.
 
     ``memory`` (default) -> the hermetic :class:`InMemoryGrantStore` (unit-test
     default, no Postgres); ``db`` -> the durable
@@ -153,7 +153,7 @@ def get_gate_registry() -> GateRegistry:
 
 
 def build_approval_repository() -> ApprovalRepository:
-    """Return the approval repository selected by ``FORGE_APPROVAL_BACKEND``.
+    """Return the approval repository selected by ``SCF_APPROVAL_BACKEND``.
 
     ``memory`` (default) -> the hermetic :class:`InMemoryApprovalRepository`
     (unit-test default, no Postgres); ``db`` -> the durable

@@ -60,7 +60,7 @@ classes:
 | `gvisor` | gVisor user-space kernel boundary | Modelled + mapped; gated behind a virtualization-enabled CI job |
 | `microvm` | Firecracker micro-VM | Modelled + mapped; gated behind a virtualization-enabled CI job |
 
-The kind is chosen per workspace via `FORGE_SANDBOX_KIND` (defaults to
+The kind is chosen per workspace via `SCF_SANDBOX_KIND` (defaults to
 `worktree`).
 
 The kernel-boundary tiers (`gvisor`, `microvm`) share the same provider seam as

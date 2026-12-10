@@ -18,7 +18,7 @@ of needing its own copy of the CLI.
 
 ## Security model
 
-* **Binds `127.0.0.1` only** unless `FORGE_CLI_BRIDGE_ALLOW_NON_LOOPBACK=1` is
+* **Binds `127.0.0.1` only** unless `SCF_CLI_BRIDGE_ALLOW_NON_LOOPBACK=1` is
   explicitly set. Setting that variable is a loud, deliberate opt-out — the
   bridge executes host binaries, so exposing it beyond loopback widens the
   attack surface to anything that can reach the host. Run it with
@@ -26,7 +26,7 @@ of needing its own copy of the CLI.
   actually binds is the SAME validated value the guard checked — not a second,
   independently-typed `--host` flag on an ASGI server's own command line that
   the guard never sees.
-* **Refuses to start without `FORGE_CLI_BRIDGE_TOKEN`.** Every `/v1/complete`
+* **Refuses to start without `SCF_CLI_BRIDGE_TOKEN`.** Every `/v1/complete`
   call must carry `Authorization: Bearer <token>` (compared in constant time);
   a missing or wrong token is a `401`.
 * **Never reads or forwards CLI credentials.** Those stay in the host's
@@ -47,30 +47,30 @@ of needing its own copy of the CLI.
 
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
-| `FORGE_CLI_BRIDGE_TOKEN` | *(required)* | Bearer token every `/v1/complete` caller must present. |
-| `FORGE_CLI_BRIDGE_HOST` | `127.0.0.1` | Bind address. Non-loopback requires the override below. |
-| `FORGE_CLI_BRIDGE_PORT` | `8099` | Bind port. |
-| `FORGE_CLI_BRIDGE_ALLOW_NON_LOOPBACK` | unset | Set to `1`/`true`/`yes`/`on` to allow a non-loopback `FORGE_CLI_BRIDGE_HOST`. |
-| `FORGE_LOCAL_CLI_TIMEOUT_S` | `600` | Per-request CLI subprocess timeout, in seconds. |
-| `FORGE_CLI_BRIDGE_MAX_CONCURRENCY` | `4` | Max concurrent `/v1/complete` CLI subprocess spawns. |
-| `FORGE_LOCAL_CLI_PREFERENCE` | `claude,codex,muse` | Comma-separated order of CLIs to try. Read from **this** process's environment: the bridge is what spawns the binary, so this is the copy that decides which one runs (the worker's copy only labels the run). Also the candidate set — naming only an uninstalled CLI yields `provider_unavailable`. |
-| `FORGE_LOCAL_CLI_MODEL` | unset | The CLI's own model (`--model`, or `-m` for codex), e.g. `muse-wonder-full-1.0`. Unset keeps the CLI's default; a value that looks like a flag is ignored. |
+| `SCF_CLI_BRIDGE_TOKEN` | *(required)* | Bearer token every `/v1/complete` caller must present. |
+| `SCF_CLI_BRIDGE_HOST` | `127.0.0.1` | Bind address. Non-loopback requires the override below. |
+| `SCF_CLI_BRIDGE_PORT` | `8099` | Bind port. |
+| `SCF_CLI_BRIDGE_ALLOW_NON_LOOPBACK` | unset | Set to `1`/`true`/`yes`/`on` to allow a non-loopback `SCF_CLI_BRIDGE_HOST`. |
+| `SCF_LOCAL_CLI_TIMEOUT_S` | `600` | Per-request CLI subprocess timeout, in seconds. |
+| `SCF_CLI_BRIDGE_MAX_CONCURRENCY` | `4` | Max concurrent `/v1/complete` CLI subprocess spawns. |
+| `SCF_LOCAL_CLI_PREFERENCE` | `claude,codex,muse` | Comma-separated order of CLIs to try. Read from **this** process's environment: the bridge is what spawns the binary, so this is the copy that decides which one runs (the worker's copy only labels the run). Also the candidate set — naming only an uninstalled CLI yields `provider_unavailable`. |
+| `SCF_LOCAL_CLI_MODEL` | unset | The CLI's own model (`--model`, or `-m` for codex), e.g. `muse-wonder-full-1.0`. Unset keeps the CLI's default; a value that looks like a flag is ignored. |
 
 ## Endpoints
 
 * `GET /health` — returns detected CLIs and `non_loopback_override_set`: whether
-  `FORGE_CLI_BRIDGE_ALLOW_NON_LOOPBACK` was set on THIS process's config. This
+  `SCF_CLI_BRIDGE_ALLOW_NON_LOOPBACK` was set on THIS process's config. This
   is not a report of the actual bound socket — the process cannot see that
   when launched via `uvicorn scf_cli_bridge.main:app --host ...` (see
   "Running it" below); check the real listening socket (e.g. `lsof -i :8099`)
   if you need to confirm actual exposure. No authentication required.
 * `POST /v1/complete` — accepts a `ModelRequest` body, returns a `ModelResponse`.
-  Requires `Authorization: Bearer <FORGE_CLI_BRIDGE_TOKEN>`.
+  Requires `Authorization: Bearer <SCF_CLI_BRIDGE_TOKEN>`.
 
 ## Running it
 
 ```bash
-FORGE_CLI_BRIDGE_TOKEN=$(openssl rand -hex 32) \
+SCF_CLI_BRIDGE_TOKEN=$(openssl rand -hex 32) \
   uv run python -m scf_cli_bridge.main
 ```
 

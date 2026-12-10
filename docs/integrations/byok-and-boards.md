@@ -25,10 +25,10 @@ text.
 Set the provider and key in `.env` for a quick local run:
 
 ```bash
-FORGE_MODEL_PROVIDER=anthropic     # anthropic or openai (unset -> offline scripted model)
-FORGE_MODEL_API_KEY=<your-api-key> # e.g. sk-ant-... or sk-...; or set ANTHROPIC_API_KEY / OPENAI_API_KEY
+SCF_MODEL_PROVIDER=anthropic     # anthropic or openai (unset -> offline scripted model)
+SCF_MODEL_API_KEY=<your-api-key> # e.g. sk-ant-... or sk-...; or set ANTHROPIC_API_KEY / OPENAI_API_KEY
 # For OpenAI also set the model name:
-# FORGE_MODEL_NAME=gpt-4.1
+# SCF_MODEL_NAME=gpt-4.1
 ```
 
 For a deployed instance, add the key through the vault instead of the
@@ -36,7 +36,7 @@ environment so it is encrypted at rest — the API exposes a secrets endpoint, a
 the **Models & Effort** settings screen manages provider configuration per
 workspace. The runtime resolves credentials in this order: an explicit vault
 secret under `MODEL_PROVIDER`, then the `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` /
-`FORGE_MODEL_API_KEY` environment fallbacks.
+`SCF_MODEL_API_KEY` environment fallbacks.
 
 ### Embeddings & reranker
 
@@ -45,10 +45,10 @@ Hybrid retrieval can use a hosted embedding model and an optional reranker:
 ```bash
 EMBEDDING_MODEL=<model>
 # Optional reranker (Jina / Cohere / a self-hosted endpoint):
-FORGE_RERANK_ENABLED=true
-FORGE_RERANK_PROVIDER=jina        # jina | cohere | selfhosted
-FORGE_RERANK_MODEL=<model>
-FORGE_RERANK_BASE_URL=<url>       # for a self-hosted reranker
+SCF_RERANK_ENABLED=true
+SCF_RERANK_PROVIDER=jina        # jina | cohere | selfhosted
+SCF_RERANK_MODEL=<model>
+SCF_RERANK_BASE_URL=<url>       # for a self-hosted reranker
 JINA_API_KEY=<key>                # or COHERE_API_KEY
 ```
 

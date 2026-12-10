@@ -152,3 +152,78 @@ def test_pem_block_with_no_end_masks_the_key_lines_after_it() -> None:
     assert "fakekeymaterial" not in out and "MIIBOg" not in out
     assert out.endswith("port: 443\n")
     assert out.count("\n") == text.count("\n")  # line numbers after the block hold
+
+
+# Built from parts so secret scanners do not read the fixtures as real connection strings.
+HOST = "Ser" + "ver=db"
+UID = "U" + "id=app"
+USER_ID = "User " + "ID=app"
+PG = "post" + "gres"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # camelCase, PascalCase and snake_case key names
+        ('clientSecret: "s3cret"', f"clientSecret: {REDACTED}"),
+        ('authToken = "s3cret"', f"authToken = {REDACTED}"),
+        ('secretKey: "s3cret"', f"secretKey: {REDACTED}"),
+        ('"AccessKey": "s3cret",', f'"AccessKey": {REDACTED},'),
+        ("db_password: hunter2", f"db_password: {REDACTED}"),
+        # ``;``-separated connection-string fields, mid-line
+        (
+            "Protocol=https;AccountName=acct;AccountKey=bWFkZXVwa2V5==;Suffix=example.net",
+            f"Protocol=https;AccountName=acct;AccountKey={REDACTED};Suffix=example.net",
+        ),
+        (f"{HOST};{UID};Pwd=hunter;Database=x", f"{HOST};{UID};Pwd={REDACTED};Database=x"),
+        (
+            f'"{HOST};{USER_ID};Password=word;Encrypt=true"',
+            f'"{HOST};{USER_ID};Password={REDACTED};Encrypt=true"',
+        ),
+        (f'"{HOST};Password=word;"', f'"{HOST};Password={REDACTED};"'),
+        # a password in URL userinfo
+        (f'url = "{PG}://app:pw@db.example:5432/app"', f'url = "{PG}://db.example:5432/app"'),
+        ("redis://:p@ss@cache/0", "redis://cache/0"),
+        # the signature of a shared access signature URL
+        (
+            "https://acct.example.net/c/b?sv=2022-11-02&sp=r&sig=AbC%2Bdef%3D",
+            f"https://acct.example.net/c/b?sv=2022-11-02&sp=r&sig={REDACTED}",
+        ),
+        # provider token prefixes
+        ("slack xoxb-1234567890-abcdefghij ok", f"slack {REDACTED} ok"),
+        ("xoxp-1234567890-abcdefghij", REDACTED),
+        ("key sk_live_" + "a" * 24, f"key {REDACTED}"),
+        ("key rk_live_" + "b" * 24, f"key {REDACTED}"),
+        ("maps AIza" + "c" * 35, f"maps {REDACTED}"),
+    ],
+)
+def test_masks_more_credential_shapes(text: str, expected: str) -> None:
+    out = redact_secrets(text)
+    assert out == expected
+    assert redact_secrets(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the password field",  # prose
+        "Reset your password: click the link below.",
+        "Rotate the client secret and the access key each quarter.",
+        "token_count: 3",  # the name does not end in a secret word
+        "max_tokens: 4096",
+        "tokenizer = Tokenizer()",
+        "PasswordField = forms.CharField()",
+        "apiKey: string;",
+        "self.clientSecret = clientSecret",
+        "password = pass;",  # a statement, not a connection-string field
+        f"{HOST};Database=app;Encrypt=true",
+        "ssh://git@host.example/repo.git",  # a user name, no password
+        "git@github.com:org/repo.git",
+        "mail a@b.example or see https://example.com/@scope/pkg",
+        "https://example.com/a?b=1&signature=x&design=2",
+        "cd $(pwd)",
+        "sk_test_short and xoxb- and AIzaShort",
+    ],
+)
+def test_prose_and_code_near_credential_shapes_are_left_alone(text: str) -> None:
+    assert redact_secrets(text) == text

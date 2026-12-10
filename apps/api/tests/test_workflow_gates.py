@@ -212,7 +212,7 @@ def make_harness(factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
     # factory; point it at this database. No signing key is configured, as on
     # a deployment without one (the signer falls back to an ephemeral key).
     monkeypatch.setattr(scf_api.db, "get_session_factory", lambda: factory)
-    monkeypatch.delenv("FORGE_ATTEST_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("SCF_ATTEST_SIGNING_KEY", raising=False)
 
     def _make(
         authorizer: ApprovalAuthorizer | None = None, audit: ApprovalAuditSink | None = None

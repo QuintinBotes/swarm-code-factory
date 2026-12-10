@@ -43,7 +43,7 @@ variable "environments" {
       autostop_machines    = true
       autostart_machines   = true
       env = {
-        FORGE_ENV = "dev"
+        SCF_ENV = "dev"
       }
     }
     staging = {
@@ -59,7 +59,7 @@ variable "environments" {
       autostop_machines    = true
       autostart_machines   = true
       env = {
-        FORGE_ENV = "staging"
+        SCF_ENV = "staging"
       }
     }
     prod = {
@@ -75,7 +75,7 @@ variable "environments" {
       autostop_machines    = true
       autostart_machines   = true
       env = {
-        FORGE_ENV = "prod"
+        SCF_ENV = "prod"
       }
     }
   }

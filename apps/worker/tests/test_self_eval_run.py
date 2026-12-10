@@ -96,6 +96,10 @@ def test_coder_tools_read_write_list(tmp_path: Path) -> None:
     listed = _run_tool(tools, "list_files", {"path": "."})
     assert "a.py" in listed.output and "sub/b.py" in listed.output
 
+    edited = _run_tool(tools, "edit_file", {"path": "a.py", "old_text": "ell", "new_text": "ELL"})
+    assert edited.ok
+    assert (tmp_path / "a.py").read_text() == "hELLo"
+
 
 def test_coder_tools_reject_path_traversal(tmp_path: Path) -> None:
     tools = build_coder_tools(tmp_path)
@@ -304,8 +308,8 @@ def test_self_eval_run_task_is_noop_without_infra(monkeypatch: pytest.MonkeyPatc
     """The Celery task is an honest no-op until an operator provisions the clone."""
     from scf_worker.tasks.self_eval_run import _resolve_private_suite, self_eval_run_task
 
-    monkeypatch.delenv("FORGE_SELF_EVAL_REPO_ROOT", raising=False)
-    monkeypatch.delenv("FORGE_BENCHMARK_DIR", raising=False)
+    monkeypatch.delenv("SCF_SELF_EVAL_REPO_ROOT", raising=False)
+    monkeypatch.delenv("SCF_BENCHMARK_DIR", raising=False)
 
     assert _resolve_private_suite(uuid.uuid4()) is None
     result = self_eval_run_task(str(uuid.uuid4()), {"model": "x"})

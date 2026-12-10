@@ -1,7 +1,7 @@
 """Dispatcher: board task -> agent objective, over a fresh repository mirror (spec G §4a).
 
 ``ensure_mirror`` keeps one bare clone per connected repository under
-``FORGE_REPO_MIRRORS_DIR/<owner>/<name>`` and fetches it before a run with an
+``SCF_REPO_MIRRORS_DIR/<owner>/<name>`` and fetches it before a run with an
 installation token scoped to that repository and ``contents:read`` only, passed
 to git through environment configuration (never argv). ``objective_for_task``
 maps a ``task`` row onto the objective the worker runs; runs never share a
@@ -10,14 +10,18 @@ worktree, only the mirror's object store.
 
 from __future__ import annotations
 
+import fcntl
+import logging
 import os
 import re
 import subprocess
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from scf_auth.redaction import REDACTED, SecretRedactor
 from scf_contracts import AgentObjective, CodeHost
 from scf_contracts.env import getenv
 from scf_db.models import Task
@@ -28,17 +32,16 @@ from scf_worker.finalizer import github_code_host
 
 #: The only permission a mirror-fetch token carries.
 MIRROR_TOKEN_PERMISSIONS: dict[str, str] = {"contents": "read"}
-#: Run branches are never fetched back: they are made here and only pushed. A line run
-#: keeps its branch checked out in a worktree of the mirror, and git refuses a fetch
-#: into a checked-out branch, so fetching them would fail every fetch of the repository
-#: (#181). A negative refspec needs git 2.29 or later.
-RUN_BRANCHES_UNFETCHED = "^refs/heads/forge/run-*"
+#: A run branch: ``run_branch`` ends each in ``/run-<12 hex>``, whatever its prefix.
+RUN_BRANCH = re.compile(r"/run-[0-9a-f]{12}$")
 
 TokenMinter = Callable[[str], str]
 
+logger = logging.getLogger(__name__)
+
 
 def mirrors_dir() -> Path:
-    return Path(getenv("FORGE_REPO_MIRRORS_DIR", "/var/lib/forge/mirrors"))
+    return Path(getenv("SCF_REPO_MIRRORS_DIR", "/var/lib/forge/mirrors"))
 
 
 _REPO_PART = re.compile(r"[A-Za-z0-9_.-]{1,100}")
@@ -122,6 +125,107 @@ def _git_env(token: str | None, git_env: Callable[[str], dict[str, str]]) -> dic
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(git_env(token) if token else {})}
 
 
+class MirrorFetchFailed(subprocess.CalledProcessError):
+    """A clone or fetch git refused, with git's own reason, secrets removed (#643)."""
+
+    def __str__(self) -> str:
+        return f"{super().__str__()}: {self.stderr}" if self.stderr else super().__str__()
+
+
+@contextmanager
+def _mirror_lock(path: Path) -> Iterator[None]:
+    """One clone or fetch of the mirror ``path`` at a time, across processes (#643).
+
+    Two fetches into one repository race on its ref locks, and the loser fails.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with (path.parent / f"{path.name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # released when the file closes
+        yield
+
+
+#: A ref name git prints, standing alone or quoted (so never inside a URL).
+_REF_NAME = re.compile(r"(?<![^\s'\"])(refs/[^\s'\"]+)")
+_URL_USERINFO = re.compile(r"(?<=://)[^/@\s]+@")
+
+
+def _redact_git(text: str, token: str | None) -> str:
+    """``text`` without the token, credentials or URL userinfo, ref names kept (#643, #700).
+
+    Ref names are not secrets, but a long one looks like key material to the
+    redactor's entropy check, and they are what explains a ref clash.
+    """
+    redactor = SecretRedactor()
+    if token:
+        redactor.register_known_secret(token)
+    parts = _REF_NAME.split(_URL_USERINFO.sub(f"{REDACTED}@", text))
+    return "".join(
+        ((part.replace(token, REDACTED) if token else part) if i % 2 else redactor.redact(part))
+        for i, part in enumerate(parts)
+    )
+
+
+def _mirror_git(argv: list[str], token: str | None, **kwargs: Any) -> str:
+    try:
+        return subprocess.run(  # nosec B603  # git with an argv list; no shell
+            argv, check=True, capture_output=True, text=True, **kwargs
+        ).stdout
+    except subprocess.CalledProcessError as exc:
+        argv = [_redact_git(str(arg), token) for arg in exc.cmd]
+        reason = _redact_git(exc.stderr or "", token).strip()
+        raise MirrorFetchFailed(exc.returncode, argv, stderr=reason) from None
+
+
+def _dirs(ref: str) -> Iterator[str]:
+    """The directories a branch ref needs: ``refs/heads/a/b/c`` needs ``…/a`` and ``…/a/b``."""
+    parts = ref.split("/")
+    for end in range(3, len(parts)):
+        yield "/".join(parts[:end])
+
+
+def _ref_clashes(ours: Iterable[str], theirs: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """``(their ref, our ref)`` pairs git can't hold together: one is a directory of the other."""
+    have = set(ours)
+    under = {d: ref for ref in have for d in _dirs(ref)}
+    for ref in theirs:
+        if ref in under:
+            yield ref, under[ref]
+        elif clash := next((d for d in _dirs(ref) if d in have), None):
+            yield ref, clash
+
+
+def _unfetched(git: list[str], path: Path, remote_heads: Iterable[str]) -> list[str]:
+    """Negative refspecs for the branches a fetch leaves alone (#181, #643, #700).
+
+    Every run branch, whatever its prefix: they are made here and only pushed. Every
+    branch a worktree has checked out: git refuses a fetch into one, failing the whole
+    fetch. And every remote branch that clashes with a branch here, such as remote
+    ``p`` next to our ``p/run-<id>``: git can't hold both, failing the whole fetch.
+    """
+    listing = _mirror_git(
+        [*git, "for-each-ref", "--format=%(refname) %(worktreepath)", "refs/heads/"],
+        None,
+        cwd=path,
+    )
+    held = [line.partition(" ") for line in listing.splitlines()]
+    own = path.resolve()  # the bare mirror's own HEAD branch has no checkout
+    skip = [
+        f"^{ref}"
+        for ref, _, tree in held
+        if (tree and Path(tree).resolve() != own) or RUN_BRANCH.search(ref)
+    ]
+    for theirs, ours in _ref_clashes((ref for ref, _, _ in held), remote_heads):
+        logger.warning(
+            "mirror %s: not fetching remote branch %s, it clashes with the mirror's %s;"
+            " rename or delete one of them",
+            path,
+            theirs,
+            ours,
+        )
+        skip.append(f"^{theirs}")
+    return skip
+
+
 def ensure_mirror(
     repo_full_name: str,
     *,
@@ -136,33 +240,32 @@ def ensure_mirror(
     added from it per run. No ``--prune``: run branches that were never pushed
     live only here and must not be deleted by a fetch. ``git_env`` gives git the
     token for the code host; a direct caller without a host fetches from GitHub.
+    One clone or fetch of a mirror runs at a time (#643); a failure keeps git's
+    reason in its message. A remote branch whose name clashes with one here (``p``
+    next to ``p/run-<id>``, or the reverse) is skipped with a warning (#700).
     """
     owner, name = split_repo_name(repo_full_name)
     path = root / owner / name
     git = ["git", "-c", "core.hooksPath=/dev/null"]
-    if not (path / "HEAD").is_file():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [*git, "clone", "--bare", "--quiet", remote_url, str(path)],
-            env=_git_env(token, git_env),
-            check=True,
-            capture_output=True,
-        )
-    else:
-        subprocess.run(
-            [
-                *git,
-                "fetch",
-                "--quiet",
-                remote_url,
-                "+refs/heads/*:refs/heads/*",
-                RUN_BRANCHES_UNFETCHED,
-            ],
-            cwd=path,
-            env=_git_env(token, git_env),
-            check=True,
-            capture_output=True,
-        )
+    env = _git_env(token, git_env)
+    with _mirror_lock(path):
+        if not (path / "HEAD").is_file():
+            _mirror_git([*git, "clone", "--bare", "--quiet", remote_url, str(path)], token, env=env)
+        else:
+            # One round trip for the remote's branches, so a ref clash is skipped, not fatal.
+            listing = _mirror_git(
+                [*git, "ls-remote", "--heads", remote_url], token, cwd=path, env=env
+            )
+            heads = [line.partition("\t")[2] for line in listing.splitlines()]
+            # On stdin: one negative refspec per held branch can outgrow an argv.
+            refspecs = ["+refs/heads/*:refs/heads/*", *_unfetched(git, path, heads)]
+            _mirror_git(
+                [*git, "fetch", "--quiet", "--stdin", remote_url],
+                token,
+                cwd=path,
+                env=env,
+                input="\n".join(refspecs) + "\n",
+            )
     return path
 
 
@@ -203,6 +306,8 @@ def objective_for_task(
 
 __all__ = [
     "MIRROR_TOKEN_PERMISSIONS",
+    "RUN_BRANCH",
+    "MirrorFetchFailed",
     "RepositoryUnavailable",
     "ensure_mirror",
     "mirrors_dir",

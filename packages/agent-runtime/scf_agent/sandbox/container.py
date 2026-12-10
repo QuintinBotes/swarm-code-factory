@@ -35,7 +35,12 @@ from scf_agent.sandbox.base import (
 from scf_agent.sandbox.output import cap_output
 from scf_contracts import CommandOutput, SandboxKind, SandboxNetwork, SandboxSpec
 
-SANDBOX_LABEL = "forge.sandbox"
+SANDBOX_LABEL = "scf.sandbox"
+RUN_ID_LABEL = "scf.agent_run_id"
+#: The labels of sandboxes started before the rename (#595 follow-up). The
+#: reaper still finds and reads them, so an upgrade does not orphan any; drop in 0.2.0.
+LEGACY_SANDBOX_LABEL = "forge.sandbox"
+LEGACY_RUN_ID_LABEL = "forge.agent_run_id"
 _KILL_GRACE_SECONDS = 10
 #: Volume subpath mounts arrived in Docker Engine 26.1 (API 1.45).
 _MIN_API_VERSION = (1, 45)
@@ -53,7 +58,7 @@ def _load_docker() -> Any:
 
 
 def _container_name(agent_run_id: uuid.UUID) -> str:
-    return f"forge-sbx-{agent_run_id}"
+    return f"scf-sbx-{agent_run_id}"
 
 
 def _validate_subpath(spec: SandboxSpec) -> str:
@@ -62,7 +67,7 @@ def _validate_subpath(spec: SandboxSpec) -> str:
         # Without a subpath the sandbox would see every run's checkout on the volume.
         raise SandboxStartupError(
             "refusing to mount the whole worktree volume: the sandbox needs the run's "
-            "checkout under FORGE_SANDBOX_WORKTREE_ROOT"
+            "checkout under SCF_SANDBOX_WORKTREE_ROOT"
         )
     subpath = spec.worktree_subpath
     if {"", ".", ".."} & set(subpath.split("/")):  # absolute, the volume root, or out of it
@@ -94,8 +99,8 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         "name": _container_name(spec.agent_run_id),
         "labels": {
             SANDBOX_LABEL: "true",
-            "forge.agent_run_id": str(spec.agent_run_id),
-            "forge.workspace_id": str(spec.workspace_id),
+            RUN_ID_LABEL: str(spec.agent_run_id),
+            "scf.workspace_id": str(spec.workspace_id),
         },
         "user": f"{spec.run_as_uid}:{spec.run_as_gid}",
         "working_dir": "/workspace",
@@ -103,8 +108,14 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         "network_mode": network_mode,
         "read_only": True,
         "tmpfs": {
-            "/tmp": f"size={spec.limits.tmpfs_mb}m",
-            "/home/forge": "size=64m",
+            # exec: test runners run what they build there (go test, a test's own
+            # scripts), as they may in the writable /workspace already (#598).
+            "/tmp": f"size={spec.limits.tmpfs_mb}m,exec",
+            # Owned by the run's uid: a tmpfs over the image's home is root's otherwise,
+            # and tools that keep state there (the .NET CLI) fail (#598).
+            "/home/scf": f"size=64m,uid={spec.run_as_uid},gid={spec.run_as_gid}",
+            # The home of sandbox images built before the rename (#595 follow-up).
+            "/home/forge": f"size=64m,uid={spec.run_as_uid},gid={spec.run_as_gid}",
         },
         "mem_limit": f"{spec.limits.memory_mb}m",
         "nano_cpus": int(spec.limits.cpus * 1_000_000_000),
@@ -275,6 +286,7 @@ class ContainerSandboxProvider:
         *,
         docker_host: str = "tcp://docker-proxy:2375",
         client: Any = None,
+        # kept: persistent name, renaming would orphan existing data
         egress_network: str = "forge_sandbox_egress",
         artifact_store: ArtifactStore | None = None,
         output_cap_bytes: int = 262144,
@@ -377,9 +389,7 @@ class ContainerSandboxProvider:
         client = self._ensure_client()
 
         def _reap() -> int:
-            containers = client.containers.list(
-                all=True, filters={"label": f"{SANDBOX_LABEL}=true"}
-            )
+            containers = list_sandbox_containers(client)
             now = datetime.now(UTC)
             removed = 0
             for container in select_orphans(
@@ -396,6 +406,21 @@ class ContainerSandboxProvider:
             return removed
 
         return await asyncio.to_thread(_reap)
+
+
+def list_sandbox_containers(client: Any) -> list[Any]:
+    """Every sandbox container, under the current label or the pre-rename one."""
+    found: dict[str, Any] = {}
+    for label in (SANDBOX_LABEL, LEGACY_SANDBOX_LABEL):
+        for container in client.containers.list(all=True, filters={"label": f"{label}=true"}):
+            found.setdefault(container.id, container)
+    return list(found.values())
+
+
+def sandbox_run_id(labels: dict[str, str] | None) -> str | None:
+    """The run a sandbox container belongs to, from either label spelling."""
+    labels = labels or {}
+    return labels.get(RUN_ID_LABEL) or labels.get(LEGACY_RUN_ID_LABEL)
 
 
 def _to_text(value: Any) -> str:
@@ -429,14 +454,15 @@ def select_orphans(
     """Pure selection: which sandbox containers should be reaped.
 
     A container is an orphan when it is already exited/dead, OR its run is terminal
-    (``forge.agent_run_id`` in ``terminal_run_ids``), OR it is older than the TTL.
+    (``scf.agent_run_id``, or the pre-rename ``forge.agent_run_id``, in
+    ``terminal_run_ids``), OR it is older than the TTL.
     """
     orphans: list[Any] = []
     for container in containers:
         attrs = getattr(container, "attrs", {}) or {}
         status = str(attrs.get("State", {}).get("Status", "")).lower()
         labels = attrs.get("Config", {}).get("Labels", {}) or {}
-        run_id = labels.get("forge.agent_run_id")
+        run_id = sandbox_run_id(labels)
         is_terminal_status = status in {"exited", "dead", "removing"}
         is_terminal_run = run_id is not None and run_id in terminal_run_ids
         is_expired = _container_age_seconds(container, now) > max_ttl_seconds
@@ -449,5 +475,7 @@ __all__ = [
     "SANDBOX_LABEL",
     "ContainerSandboxProvider",
     "ContainerSandboxSession",
+    "list_sandbox_containers",
+    "sandbox_run_id",
     "select_orphans",
 ]

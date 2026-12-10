@@ -74,6 +74,9 @@ KNOWLEDGE_K = 20
 #: Characters of the task sent to the knowledge search as its query.
 MAX_QUERY_CHARS = 4_000
 
+#: Dropped items a bundle lists per kind; ``dropped_total`` counts them all (#671).
+MAX_DROPPED_PER_KIND = 5
+
 #: Page size when scanning every workspace entity for task mentions.
 ENTITY_SCAN_LIMIT = 200
 
@@ -702,6 +705,12 @@ def assemble_context(
             break
         moved = kept
     dropped = [*spec_dropped, *dropped]
+    per_kind: dict[str, int] = {}
+    listed: list[DroppedItemOut] = []
+    for item in dropped:
+        per_kind[item.kind] = per_kind.get(item.kind, 0) + 1
+        if per_kind[item.kind] <= MAX_DROPPED_PER_KIND:
+            listed.append(item)
 
     refs: list[ContextRefOut] = []
     seen_refs: set[tuple[str, str]] = set()
@@ -737,7 +746,8 @@ def assemble_context(
             )
             for candidate in included
         ],
-        dropped=dropped,
+        dropped=listed,
+        dropped_total=len(dropped),
         context_refs=refs,
         agent_run_id=agent_run_id,
     )

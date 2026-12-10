@@ -100,7 +100,7 @@ def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[sessionmaker[Session]]:
     session_factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     for module in (agent_runner_module, launched_runs):
         monkeypatch.setattr(module, "create_session_factory", lambda: session_factory)
-    for name in ("FORGE_MODEL_PROVIDER", "FORGE_RECORD_RUNS"):
+    for name in ("SCF_MODEL_PROVIDER", "SCF_RECORD_RUNS"):
         monkeypatch.delenv(name, raising=False)
     with session_factory() as s:
         s.add(Workspace(id=WS, name="Acme", slug="acme"))
@@ -268,9 +268,9 @@ def test_inline_or_unset_runs_the_loop_in_the_worker_as_before(
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("FORGE_RUN_TIME_LIMIT", "soon"),
-        ("FORGE_RUN_TIME_LIMIT", "0"),
-        ("FORGE_RUN_TIME_LIMIT", "inf"),
+        ("SCF_RUN_TIME_LIMIT", "soon"),
+        ("SCF_RUN_TIME_LIMIT", "0"),
+        ("SCF_RUN_TIME_LIMIT", "inf"),
         (RECONCILE_GRACE_ENV, "-1"),
         (RECONCILE_GRACE_ENV, "nan"),
     ],
@@ -292,10 +292,10 @@ def test_an_unusable_time_setting_stops_the_worker_naming_it(
 def test_a_run_is_prepared_launched_recorded_and_not_awaited(
     factory, executor, no_loop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_MODEL_API_KEY", MODEL_KEY)
-    monkeypatch.setenv("FORGE_DATABASE_URL", DATABASE_URL)
+    monkeypatch.setenv("SCF_MODEL_API_KEY", MODEL_KEY)
+    monkeypatch.setenv("SCF_DATABASE_URL", DATABASE_URL)
     # Neither allowed nor denied by name: the allowlist alone keeps it out.
-    monkeypatch.setenv("FORGE_REDIS_URL", "redis://:broker-password@redis:6379/0")
+    monkeypatch.setenv("SCF_REDIS_URL", "redis://:broker-password@redis:6379/0")
     run_id, inputs = _seed(factory)
 
     returned = run_agent_task(inputs)
@@ -303,9 +303,9 @@ def test_a_run_is_prepared_launched_recorded_and_not_awaited(
     assert returned["launched"] is True and returned["unit"] == "unit-0"
     [launch] = executor.launched
     assert (launch["run_id"], launch["workspace_id"]) == (run_id, WS)
-    assert launch["env"]["FORGE_MODEL_API_KEY"] == MODEL_KEY
+    assert launch["env"]["SCF_MODEL_API_KEY"] == MODEL_KEY
     assert set(launch["env"]) <= RUN_PROCESS_ALLOWED_ENV
-    assert not {"FORGE_DATABASE_URL", "FORGE_SECRET_KEY", "FORGE_REDIS_URL"} & set(launch["env"])
+    assert not {"SCF_DATABASE_URL", "SCF_SECRET_KEY", "SCF_REDIS_URL"} & set(launch["env"])
     assert DATABASE_URL not in repr(launch["env"])
     assert "broker-password" not in repr(launch["env"])
     row = _row(factory, run_id)
@@ -606,7 +606,7 @@ def test_a_handoff_recorded_after_the_reconcilers_scan_is_not_discarded_as_lost(
 def test_a_unit_past_its_wall_clock_limit_and_grace_is_stopped_and_escalated(
     factory, executor, no_loop, audits, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_RUN_TIME_LIMIT", "600")
+    monkeypatch.setenv("SCF_RUN_TIME_LIMIT", "600")
     monkeypatch.setenv(RECONCILE_GRACE_ENV, "60")
     run_id, inputs = _seed(factory)
     run_agent_task(inputs)
@@ -627,7 +627,7 @@ def test_a_unit_past_its_wall_clock_limit_and_grace_is_stopped_and_escalated(
 def test_an_unreachable_runtime_decides_nothing_until_the_deadline_then_escalates(
     factory, executor, no_loop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_RUN_TIME_LIMIT", "600")
+    monkeypatch.setenv("SCF_RUN_TIME_LIMIT", "600")
     monkeypatch.setenv(RECONCILE_GRACE_ENV, "60")
     run_id, inputs = _seed(factory)
     run_agent_task(inputs)
@@ -693,19 +693,19 @@ def test_docker_and_kubernetes_fail_every_run_until_they_are_built(
 @pytest.mark.parametrize(
     ("env", "message"),
     [
-        ({RUN_EXECUTOR_ENV: "docker", "FORGE_SANDBOX_KIND": "worktree"}, "FORGE_SANDBOX_KIND is"),
-        ({RUN_EXECUTOR_ENV: "kubernetes", "FORGE_SANDBOX_KIND": "worktree"}, "worktree"),
+        ({RUN_EXECUTOR_ENV: "docker", "SCF_SANDBOX_KIND": "worktree"}, "SCF_SANDBOX_KIND is"),
+        ({RUN_EXECUTOR_ENV: "kubernetes", "SCF_SANDBOX_KIND": "worktree"}, "worktree"),
         # #184: an unknown tier, or worktree outside development, stops any executor.
-        ({"FORGE_SANDBOX_KIND": "bogus"}, "bogus"),
+        ({"SCF_SANDBOX_KIND": "bogus"}, "bogus"),
         (
-            {"FORGE_SANDBOX_KIND": "worktree", "FORGE_ENVIRONMENT": "production"},
-            "FORGE_SANDBOX_KIND=worktree is development-only",
+            {"SCF_SANDBOX_KIND": "worktree", "SCF_ENVIRONMENT": "production"},
+            "SCF_SANDBOX_KIND=worktree is development-only",
         ),
-        ({RUN_EXECUTOR_ENV: "kubernetes", "FORGE_SANDBOX_KIND": "container"}, "different"),
+        ({RUN_EXECUTOR_ENV: "kubernetes", "SCF_SANDBOX_KIND": "container"}, "different"),
         (
             {
                 RUN_EXECUTOR_ENV: "docker",
-                "FORGE_SANDBOX_KIND": "gvisor",
+                "SCF_SANDBOX_KIND": "gvisor",
                 SANDBOX_BACKEND_ENV: "kubernetes",
             },
             "different platforms",
@@ -715,7 +715,7 @@ def test_docker_and_kubernetes_fail_every_run_until_they_are_built(
 def test_the_worker_refuses_an_executor_its_sandbox_cannot_serve(
     env: dict[str, str], message: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in (RUN_EXECUTOR_ENV, "FORGE_SANDBOX_KIND", SANDBOX_BACKEND_ENV, "FORGE_ENVIRONMENT"):
+    for name in (RUN_EXECUTOR_ENV, "SCF_SANDBOX_KIND", SANDBOX_BACKEND_ENV, "SCF_ENVIRONMENT"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -728,18 +728,18 @@ def test_the_worker_refuses_an_executor_its_sandbox_cannot_serve(
     "env",
     [
         {},
-        {RUN_EXECUTOR_ENV: "inline", "FORGE_SANDBOX_KIND": "worktree"},
+        {RUN_EXECUTOR_ENV: "inline", "SCF_SANDBOX_KIND": "worktree"},
         {RUN_EXECUTOR_ENV: "docker", RUN_API_URL_ENV: API_URL},  # container, the default tier
-        {RUN_EXECUTOR_ENV: "docker", "FORGE_SANDBOX_KIND": "container", RUN_API_URL_ENV: API_URL},
+        {RUN_EXECUTOR_ENV: "docker", "SCF_SANDBOX_KIND": "container", RUN_API_URL_ENV: API_URL},
         {
             RUN_EXECUTOR_ENV: "docker",
-            "FORGE_SANDBOX_KIND": "microvm",
+            "SCF_SANDBOX_KIND": "microvm",
             SANDBOX_BACKEND_ENV: "docker",
             RUN_API_URL_ENV: API_URL,
         },
         {
             RUN_EXECUTOR_ENV: "kubernetes",
-            "FORGE_SANDBOX_KIND": "container",
+            "SCF_SANDBOX_KIND": "container",
             SANDBOX_BACKEND_ENV: "kubernetes",
             RUN_API_URL_ENV: API_URL,
         },
@@ -754,7 +754,7 @@ def test_a_non_inline_executor_without_the_api_address_stops_the_worker_naming_i
     value: str | None,
 ) -> None:
     """Its units reach their run record only through SCF's API (#257)."""
-    env = {RUN_EXECUTOR_ENV: "docker", "FORGE_SANDBOX_KIND": "container"}
+    env = {RUN_EXECUTOR_ENV: "docker", "SCF_SANDBOX_KIND": "container"}
     if value is not None:
         env[RUN_API_URL_ENV] = value
 
@@ -770,7 +770,7 @@ def test_a_non_inline_executor_without_the_api_address_stops_the_worker_naming_i
 def test_launch_and_close_out_each_send_one_audit_event_without_environment_values(
     factory, executor, no_loop, audits, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_MODEL_API_KEY", MODEL_KEY)
+    monkeypatch.setenv("SCF_MODEL_API_KEY", MODEL_KEY)
     run_id, inputs = _seed(factory)
     run_agent_task(inputs)
     _hand_off(factory, run_id)
@@ -782,8 +782,8 @@ def test_launch_and_close_out_each_send_one_audit_event_without_environment_valu
     for event, outcome in zip(audits, ["launched", "succeeded"], strict=True):
         assert (event["workspace_id"], event["target_id"]) == (str(WS), str(run_id))
         assert event["details"] == {"executor": "docker", "unit": "unit-0", "outcome": outcome}
-    assert executor.launched[0]["env"]["FORGE_MODEL_API_KEY"] == MODEL_KEY
-    assert MODEL_KEY not in repr(audits) and "FORGE_" not in repr(audits)
+    assert executor.launched[0]["env"]["SCF_MODEL_API_KEY"] == MODEL_KEY
+    assert MODEL_KEY not in repr(audits) and "SCF_" not in repr(audits)
 
 
 def test_a_failed_launch_is_audited_as_an_error(factory, executor, no_loop, audits) -> None:
@@ -877,7 +877,7 @@ def test_a_launch_error_that_quotes_the_units_environment_stores_no_token(
 def test_close_out_and_the_reconciler_revoke_the_runs_token(
     end: str, factory, executor, no_loop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_RUN_TIME_LIMIT", "600")
+    monkeypatch.setenv("SCF_RUN_TIME_LIMIT", "600")
     monkeypatch.setenv(RECONCILE_GRACE_ENV, "60")
     run_id, inputs = _seed(factory)
     run_agent_task(inputs)
@@ -980,12 +980,12 @@ def test_close_out_and_the_reconciler_are_registered_and_scheduled(
 ) -> None:
     assert {CLOSE_OUT_TASK, RUN_RECONCILE_TASK} <= set(celery_app.tasks)
     assert BEAT_SCHEDULE["agent-reconcile-launched-runs"]["task"] == RUN_RECONCILE_TASK
-    monkeypatch.setenv("FORGE_RUN_RECONCILE_INTERVAL_SECONDS", "15")
+    monkeypatch.setenv("SCF_RUN_RECONCILE_INTERVAL_SECONDS", "15")
     assert run_reconcile_seconds() == 15.0
 
 
 # --------------------------------------------------------------------------- #
-# The row lock, on Postgres (skips without FORGE_TEST_DATABASE_URL)            #
+# The row lock, on Postgres (skips without SCF_TEST_DATABASE_URL)            #
 # --------------------------------------------------------------------------- #
 
 

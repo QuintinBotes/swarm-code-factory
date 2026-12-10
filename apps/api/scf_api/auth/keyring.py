@@ -5,8 +5,8 @@ Envelope encryption wraps a per-secret data key (DEK) under a key-encryption key
 *versioned*: every stored blob records which KEK version wrapped its DEK, and the
 :class:`KeyRing` resolves the material for any version still configured.
 
-The current KEK is ``FORGE_SECRET_KEY``; previous versions kept alive during a
-rotation window are ``FORGE_SECRET_KEY_V<n>``. All material is resolved through
+The current KEK is ``SCF_SECRET_KEY``; previous versions kept alive during a
+rotation window are ``SCF_SECRET_KEY_V<n>``. All material is resolved through
 the :mod:`~scf_api.auth.providers` secret provider (env / file / Vault), never a
 direct ``os.environ`` read, so a Vault- or file-backed KEK works unchanged.
 """
@@ -47,7 +47,7 @@ class KeyRing:
             return self._keys[version]
         except KeyError as exc:
             raise KeyError(
-                f"no KEK configured for version {version}; set FORGE_SECRET_KEY_V{version} "
+                f"no KEK configured for version {version}; set SCF_SECRET_KEY_V{version} "
                 f"(have versions {sorted(self._keys)})"
             ) from exc
 
@@ -67,11 +67,11 @@ class KeyRing:
         current_version: int | None = None,
         require: bool = True,
     ) -> KeyRing | None:
-        """Build a :class:`KeyRing` from ``FORGE_SECRET_KEY`` (+ ``_V<n>`` history).
+        """Build a :class:`KeyRing` from ``SCF_SECRET_KEY`` (+ ``_V<n>`` history).
 
-        ``FORGE_SECRET_KEY`` is the current KEK; ``FORGE_SECRET_KEY_V<n>`` are
+        ``SCF_SECRET_KEY`` is the current KEK; ``SCF_SECRET_KEY_V<n>`` are
         older versions retained during a rotation window. ``current_version``
-        defaults to ``FORGE_SECRET_KEY_VERSION`` when set, else the highest
+        defaults to ``SCF_SECRET_KEY_VERSION`` when set, else the highest
         configured version, else 1. When no current key is resolvable and
         ``require`` is true (production), this raises; with ``require=False`` it
         returns ``None`` so a dev caller can fall back to an ephemeral key.
@@ -80,27 +80,27 @@ class KeyRing:
 
         keys: dict[int, bytes] = {}
         for version in range(1, _MAX_KEK_VERSION + 1):
-            material = resolver.get(f"FORGE_SECRET_KEY_V{version}")
+            material = resolver.get(f"SCF_SECRET_KEY_V{version}")
             if material:
                 keys[version] = material.encode("utf-8")
 
         if current_version is None:
-            declared = resolver.get("FORGE_SECRET_KEY_VERSION")
+            declared = resolver.get("SCF_SECRET_KEY_VERSION")
             if declared:
                 current_version = int(declared)
         if current_version is None:
             current_version = max(keys) if keys else 1
 
-        current = resolver.get("FORGE_SECRET_KEY")
+        current = resolver.get("SCF_SECRET_KEY")
         if current:
             # The current key always occupies the current-version slot, even if a
-            # stale FORGE_SECRET_KEY_V<current> was left set.
+            # stale SCF_SECRET_KEY_V<current> was left set.
             keys[current_version] = current.encode("utf-8")
 
         if not keys:
             if require:
                 raise RuntimeError(
-                    "FORGE_SECRET_KEY must be set to build a KeyRing (no current KEK "
+                    "SCF_SECRET_KEY must be set to build a KeyRing (no current KEK "
                     "and no versioned KEKs resolved). Generate one with "
                     "`python -c 'import secrets; print(secrets.token_urlsafe(32))'`."
                 )

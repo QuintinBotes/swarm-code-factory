@@ -8,7 +8,7 @@ or a live model provider:
   :class:`~scf_agent.AgentRunner` and return its :class:`AgentRunResult`.
 * :func:`build_agent_runner` — build the default runner (offline-safe scripted
   model; a real BYOK ``ModelClient`` is configured per workspace). Behind
-  ``FORGE_RECORD_RUNS=1`` (default OFF) it additionally wires the two
+  ``SCF_RECORD_RUNS=1`` (default OFF) it additionally wires the two
   nondeterministic boundaries through the Time-Travel Runs recording wrappers
   (``scf_agent.replay``) and exposes the resulting cassette as
   ``runner.cassette``.
@@ -56,6 +56,7 @@ from scf_agent.providers import (
 )
 from scf_agent.replay import RecordingModelClient, RecordingToolRegistry, RunCassette
 from scf_agent.replay.cassette import canonical_json
+from scf_agent.runtime import DEFAULT_MAX_ITERATIONS, MAX_ITERATIONS_SETTING
 from scf_agent.sandbox import _git
 from scf_agent.sandbox.base import ArtifactStore
 from scf_agent.sandbox.output import cap_output
@@ -83,18 +84,28 @@ from scf_obs.genai import agent_span
 from scf_worker.celery_app import celery_app
 from scf_worker.criterion_proof import NO_TESTS_COMMAND, PROVEN, proof_summary, prove_criteria
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
-from scf_worker.finalizer import push_and_open_pr, workspace_credentials
+from scf_worker.finalizer import push_and_open_pr, push_branch, workspace_credentials
 from scf_worker.held_out_check import changed_test_hooks
 from scf_worker.observability import process_usage_meter
 from scf_worker.observability.cost import MeteredModelClient, RunCostScope
 from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
 from scf_worker.reliability import ScfTask
-from scf_worker.review_rules import default_branch_policy
+from scf_worker.review_rules import (
+    POLICY_COMMIT_KEY,
+    pin_policy_commit,
+    policy_at,
+    policy_ref,
+)
 from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
-from scf_worker.run_workspace import ToolchainMissing, prepared_workspace, run_declared_checks
+from scf_worker.run_workspace import (
+    RunWorkspace,
+    ToolchainMissing,
+    prepared_workspace,
+    run_declared_checks,
+)
 
 if TYPE_CHECKING:
     from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -108,6 +119,7 @@ __all__ = [
     "persist_run_recording",
     "prepare_run",
     "run_agent_task",
+    "run_max_iterations",
     "run_objective",
     "spend_cap_guard",
     "with_tests_command",
@@ -123,7 +135,7 @@ OUTCOME_RETRY_DELAY_S = 1.0
 _ERROR_TEXT_CAP = 500
 
 #: Cap (bytes) beyond which a recorded tool-call output is truncated inline and
-#: offloaded to the ``ArtifactStore`` (mirrors ``FORGE_SANDBOX_OUTPUT_CAP_BYTES``).
+#: offloaded to the ``ArtifactStore`` (mirrors ``SCF_SANDBOX_OUTPUT_CAP_BYTES``).
 _RECORDING_OUTPUT_CAP_BYTES = 262144
 
 
@@ -170,20 +182,44 @@ class _RecordableAgentRunner(AgentRunner):
         cassette: RunCassette | None = None,
         repo_root: Path | None = None,
         on_step: Callable[[Step], None] | None = None,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
     ) -> None:
-        super().__init__(model, tools=tools, repo_root=repo_root, on_step=on_step)
+        super().__init__(
+            model, tools=tools, repo_root=repo_root, on_step=on_step, max_iterations=max_iterations
+        )
         self.cassette = cassette
 
 
 def _recording_enabled() -> bool:
-    """``FORGE_RECORD_RUNS=1`` opt-in (default OFF) — the Time-Travel Runs recorder."""
-    return getenv("FORGE_RECORD_RUNS") == "1"
+    """``SCF_RECORD_RUNS=1`` opt-in (default OFF) — the Time-Travel Runs recorder."""
+    return getenv("SCF_RECORD_RUNS") == "1"
 
 
 def _run_token_budget() -> int:
-    """``FORGE_AGENT_RUN_TOKEN_BUDGET`` — the hard per-run token cap (ADR-0008)."""
-    raw = getenv("FORGE_AGENT_RUN_TOKEN_BUDGET", "").strip()
+    """``SCF_AGENT_RUN_TOKEN_BUDGET`` — the hard per-run token cap (ADR-0008)."""
+    raw = getenv("SCF_AGENT_RUN_TOKEN_BUDGET", "").strip()
     return int(raw) if raw else DEFAULT_RUN_TOKEN_BUDGET
+
+
+def run_max_iterations(objective: AgentObjective) -> int:
+    """The run's tool-turn cap (#637): the repository policy's, else the setting's.
+
+    ``max_iterations`` in the default branch's ``.forge/policy.yaml`` wins, so a
+    large repository can allow more; else ``SCF_AGENT_MAX_ITERATIONS``, else
+    :data:`DEFAULT_MAX_ITERATIONS`. A policy that cannot be read keeps the setting:
+    the token budget and the time limit still bound the run.
+    """
+    repo_path = objective.context.get("repo_path")
+    if repo_path:
+        try:
+            policy = default_branch_policy(Path(str(repo_path)))
+        except (ValueError, yaml.YAMLError, OSError, subprocess.SubprocessError):
+            logger.warning("repository policy unreadable; max_iterations from the setting")
+            policy = None
+        if policy is not None and policy.max_iterations is not None:
+            return policy.max_iterations
+    raw = getenv(MAX_ITERATIONS_SETTING, "").strip()
+    return int(raw) if raw else DEFAULT_MAX_ITERATIONS
 
 
 #: The objective context key that gives a run its own USD spend cap (#230).
@@ -288,8 +324,8 @@ def assisted_model(client: ModelClient, pinned: str | None) -> str | None:
 
 
 def _scripted_agent_allowed() -> bool:
-    """``FORGE_ALLOW_SCRIPTED_AGENT`` — the same opt-in the API's agent router honours."""
-    return getenv("FORGE_ALLOW_SCRIPTED_AGENT", "").strip().lower() in {
+    """``SCF_ALLOW_SCRIPTED_AGENT`` — the same opt-in the API's agent router honours."""
+    return getenv("SCF_ALLOW_SCRIPTED_AGENT", "").strip().lower() in {
         "1",
         "true",
         "yes",
@@ -308,7 +344,7 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
         except ModelClientError:
             # Provider SDK/extra absent (``ModelClientUnavailable``), or the
             # provider is configured but unusable — e.g. a local-CLI bridge
-            # URL with a blank ``FORGE_CLI_BRIDGE_TOKEN``, which is the
+            # URL with a blank ``SCF_CLI_BRIDGE_TOKEN``, which is the
             # operator guide's three-variable setup with one line forgotten
             # and which ``LocalCliBridgeClient.__init__`` rejects with the
             # parent ``ModelClientError``. Catching the parent covers both;
@@ -321,16 +357,16 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
         # ADR-0007: a run that cannot reach a model must fail, not report canned
         # success. The API's agent router refuses the same way (503).
         raise ModelClientUnavailable(
-            "no usable model provider for this agent run. Set FORGE_MODEL_PROVIDER and a "
-            "BYOK key, or FORGE_ALLOW_SCRIPTED_AGENT=1 for canned development output."
+            "no usable model provider for this agent run. Set SCF_MODEL_PROVIDER and a "
+            "BYOK key, or SCF_ALLOW_SCRIPTED_AGENT=1 for canned development output."
         )
     # Reached once per run when canned output was explicitly allowed: keep it loud
     # so nobody mistakes scripted output for a real run.
     logger.warning(
         "No live model provider resolved; falling back to the offline "
         "ScriptedModelClient (canned, deterministic output — not a real agent "
-        "run). Set FORGE_MODEL_PROVIDER (anthropic|openai) and a BYOK key "
-        "(ANTHROPIC_API_KEY / OPENAI_API_KEY, or FORGE_MODEL_API_KEY) to run a "
+        "run). Set SCF_MODEL_PROVIDER (anthropic|openai) and a BYOK key "
+        "(ANTHROPIC_API_KEY / OPENAI_API_KEY, or SCF_MODEL_API_KEY) to run a "
         "real provider."
     )
     return _scripted_client()
@@ -373,13 +409,14 @@ def build_agent_runner(
     cost_cap_usd: float | None = None,
     spend_cap: Callable[[], str | None] | None = None,
     cost_scope: RunCostScope | None = None,
+    max_iterations: int = DEFAULT_MAX_ITERATIONS,
 ) -> AgentRunner:
     """Build the agent runner, resolving a real BYOK ``ModelClient`` when possible.
 
     Resolution order:
 
     1. an explicitly injected ``model_client`` (tests / DI);
-    2. a real provider client when ``FORGE_MODEL_PROVIDER`` + a BYOK key are in
+    2. a real provider client when ``SCF_MODEL_PROVIDER`` + a BYOK key are in
        the environment (the integration lane) and the provider SDK is installed;
     3. otherwise the offline deterministic :class:`ScriptedModelClient`, so the
        worker still runs end-to-end (degraded, network-free).
@@ -388,7 +425,7 @@ def build_agent_runner(
     ``scf_api.auth.service.resolve_model_client``); the env path above is the
     integration-lane default and takes precedence when configured.
 
-    When ``FORGE_RECORD_RUNS=1`` (default OFF), the resolved model client and a
+    When ``SCF_RECORD_RUNS=1`` (default OFF), the resolved model client and a
     fresh (empty) tool registry are wrapped with the Time-Travel Runs recording
     wrappers (``scf_agent.replay.RecordingModelClient`` /
     ``RecordingToolRegistry``) bound to a new ``RunCassette`` seeded with a
@@ -427,7 +464,12 @@ def build_agent_runner(
         client = traced_model_client(client, resolved)
         registry = cast(ToolRegistry, TracedToolRegistry(registry))
     return _RecordableAgentRunner(
-        client, tools=registry, cassette=cassette, repo_root=repo_root, on_step=on_step
+        client,
+        tools=registry,
+        cassette=cassette,
+        repo_root=repo_root,
+        on_step=on_step,
+        max_iterations=max_iterations,
     )
 
 
@@ -528,7 +570,7 @@ def _maybe_persist_recording(runner: AgentRunner, objective: dict[str, Any]) -> 
     context = objective.get("context") or {}
     raw_workspace_id = context.get("workspace_id")
     if not raw_workspace_id:
-        logger.debug("FORGE_RECORD_RUNS=1 but no context.workspace_id — skipping persist")
+        logger.debug("SCF_RECORD_RUNS=1 but no context.workspace_id — skipping persist")
         return
     try:
         workspace_id = uuid.UUID(str(raw_workspace_id))
@@ -576,7 +618,7 @@ def run_agent_task(
     if objective.get("execution_mode") == ExecutionMode.SUPERVISED_MULTI_AGENT.value:
         # Task 17 (F27): a supervised-mode objective is driven by the
         # deterministic multi-agent Supervisor, never a single AgentRunner.
-        # FORGE_RECORD_RUNS is a documented no-op on this branch (see the
+        # SCF_RECORD_RUNS is a documented no-op on this branch (see the
         # scf_worker.multi_agent module docstring).
         from scf_worker.multi_agent import run_supervised_objective
 
@@ -683,7 +725,7 @@ def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | N
     run = PreparedRun(parsed, run_id, workspace_id, persisted_row, events)
     with _closed_out_on_failure(run):
         try:
-            run.objective = with_tests_command(resolve_run_repository(parsed))
+            run.objective = with_tests_command(pin_policy_commit(resolve_run_repository(parsed)))
         except RepositoryUnavailable as exc:
             return run, AgentRunResult(
                 run_id=run_id, task_id=parsed.task_id, status=RunStatus.FAILED, error=str(exc)
@@ -702,7 +744,7 @@ def with_tests_command(objective: AgentObjective) -> AgentObjective:
     if not objective.acceptance_criteria or not repo_path:
         return objective
     try:
-        policy = default_branch_policy(Path(str(repo_path)))
+        policy = policy_at(Path(str(repo_path)), policy_ref(objective))
     except (ValueError, yaml.YAMLError):
         return objective  # the gate pauses on an unreadable policy; nothing to tell
     if policy is None or not policy.tests_command:
@@ -729,7 +771,8 @@ def execute_run(
     application credentials. The agent works in a per-run worktree of the resolved
     repository; the run branch outlives it for close-out to deliver.
     """
-    parsed, events = run.objective, run.events
+    # A run process is handed its stored inputs, so it pins here when the worker's pin is absent.
+    parsed, events = pin_policy_commit(run.objective), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
     with prepared_workspace(
@@ -759,16 +802,27 @@ def execute_run(
             cost_cap_usd=_run_cost_cap(parsed),
             spend_cap=spend_cap,
             cost_scope=cost_scope,
+            max_iterations=run_max_iterations(parsed),
         )
         with agent_span(run_id=run.run_id, workspace_id=run.workspace_id):
-            result = run_objective(runner, parsed)
+            try:
+                result = run_objective(runner, parsed)
+            except Exception:  # a time limit too: the worktree goes with the run
+                keep_unfinished_work(workspace, "interrupted")
+                raise
         if workspace is not None:
+            if result.status is not RunStatus.SUCCEEDED:
+                wip = keep_unfinished_work(workspace, result.status.value)
+                if wip:
+                    result.artifacts["wip_commit"] = wip
             # The branch outlives the worktree; close-out delivers it.
             result.artifacts["branch"] = workspace.branch
             tree, git_dir = workspace.path, workspace.git_dir
             head = _git(tree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
             result.artifacts["head_commit"] = head
             result.artifacts["base_commit"] = workspace.base_commit
+            # The run's checks read the policy where its preflight did (#681).
+            result.artifacts[POLICY_COMMIT_KEY] = policy_ref(parsed)
             if head != workspace.base_commit:  # the run committed: record what (#533)
                 diff = f"{workspace.base_commit}..{head}"
                 result.repo_change_sets = [
@@ -800,6 +854,30 @@ def execute_run(
     if persist_recording:
         _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
     return result
+
+
+#: The message of the commit that keeps an unfinished run's uncommitted work (#648).
+WIP_COMMIT_MESSAGE = "WIP: work left uncommitted when the run ended {how}"
+
+
+def keep_unfinished_work(workspace: RunWorkspace | None, how: str) -> str | None:
+    """Commit what a run that did not succeed left uncommitted to its branch (#648).
+
+    The worktree is removed with the run but the branch stays, and only a succeeded
+    run's branch is delivered, so this keeps the work for the person who picks the run
+    up. It goes through the run's own ``git_commit`` tool, whose git calls name the
+    checkout's recorded git dir (#631). Returns the commit, or ``None`` when nothing
+    was left or the commit failed: keeping the work never changes the run's outcome.
+    """
+    commit = workspace.tools.get("git_commit") if workspace is not None else None
+    if commit is None:
+        return None
+    try:
+        kept = commit.run({"message": WIP_COMMIT_MESSAGE.format(how=how)})
+    except Exception:
+        logger.exception("could not commit an unfinished run's work")
+        return None
+    return str(kept.data["sha"]) if kept.ok else None
 
 
 def _run_cost_scope(
@@ -892,7 +970,7 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
     """Prove a development-path run's criteria with the repository's declared tests (#444).
 
     No workflow gate runs on this path, so close-out runs #384's proof itself: each
-    criterion's mapped tests, run with the ``tests_command`` the default branch declares
+    criterion's mapped tests, run with the ``tests_command`` the run's policy declares
     in the run's sandbox, must fail on the base and pass on the candidate. Each result
     is recorded in ``artifacts["criteria"]``, and the proven ids replace the agent's own
     claim. Any unproven criterion, or no ``tests_command`` to prove one with, escalates
@@ -911,7 +989,7 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
         return
     repo, base, head = Path(str(repo_path)), str(base), str(head)
     try:
-        policy = default_branch_policy(repo)
+        policy = policy_at(repo, policy_ref(objective, result.artifacts))
     except (ValueError, yaml.YAMLError):
         policy = None  # an unreadable policy declares nothing
     if policy is None or not policy.tests_command:
@@ -962,7 +1040,7 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
     if result.status == RunStatus.SUCCEEDED and repo_path and head:
         mirror = Path(str(repo_path))
         try:
-            policy = default_branch_policy(mirror)
+            policy = policy_at(mirror, policy_ref(run.objective, result.artifacts))
         except (ValueError, yaml.YAMLError):
             policy = None  # an unreadable policy declares no command
         runs = run_declared_checks(
@@ -1240,7 +1318,9 @@ def _finalize(
     Records the outcome in ``result.artifacts["pull_request"]``: ``opened`` with
     the PR, ``no_changes``, ``not_configured`` (the workspace has no GitHub App
     credentials, #186), or a failure that fails the run — delivery that did not
-    happen is not success.
+    happen is not success. A target with ``delivery: branch`` (#638) pushes the
+    branch and opens no PR: ``result.artifacts["delivery"]`` names the branch, its
+    commit and ``pushed``, ``not_configured`` or ``failed``.
     """
     from scf_api.services.agent_dispatch import ungoverned_runs_allowed
     from scf_api.services.workflow_engine import resolve_backend
@@ -1261,6 +1341,31 @@ def _finalize(
         return
     workspace_id = uuid.UUID(str(objective.context["workspace_id"]))
     credentials = workspace_credentials(workspace_id, str(repo_full_name))
+    if target is not None and target.delivery == "branch":
+        delivery: dict[str, Any] = {
+            "mode": "branch",
+            "branch": branch,
+            "commit": result.artifacts.get("head_commit"),
+            "status": "not_configured" if credentials is None else "pushed",
+        }
+        result.artifacts["delivery"] = delivery
+        if credentials is None:
+            return
+        try:
+            push_branch(
+                repo_path=repo_path,
+                branch=branch,
+                repo_full_name=str(repo_full_name),
+                workspace_id=workspace_id,
+                credentials=credentials,
+                run_id=run_id,
+            )
+        except Exception as exc:  # the branch was not delivered
+            message = SecretRedactor().redact(_default_redactor()(f"{type(exc).__name__}: {exc}"))
+            result.status = RunStatus.FAILED
+            result.error = f"run branch could not be pushed: {message}"
+            delivery.update(status="failed", error=message)
+        return
     if credentials is None:
         result.artifacts["pull_request"] = {"status": "not_configured"}
         return

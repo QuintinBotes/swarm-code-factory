@@ -5,7 +5,7 @@
 # the values an evaluator must set are listed here.
 #
 #   helm install forge deploy/helm/swarm-code-factory -n forge -f values.example.yaml \
-#     --set secrets.data.FORGE_SECRET_KEY="$(openssl rand -hex 32)" \
+#     --set secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \
 #     --set secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
 #     --set secrets.data.TEMPORAL_CODEC_KEY="$(openssl rand -hex 32)"
 

@@ -15,7 +15,7 @@
 # runs agent commands in the container sandbox tier, and worktree is
 # development-only (#184).
 #
-# It fails closed like the production file (ADR-0007): FORGE_ENVIRONMENT is
+# It fails closed like the production file (ADR-0007): SCF_ENVIRONMENT is
 # production, no development-only flag is set, and the secrets must be supplied
 # at start (``${VAR:?}``), never defaulted here.
 #
@@ -27,41 +27,42 @@
 name: scf-single-user
 
 x-python-env: &python-env
-  FORGE_ENVIRONMENT: production
-  FORGE_SECRET_KEY: ${FORGE_SECRET_KEY:?set FORGE_SECRET_KEY in deploy/.env.single-user (see docs/self-hosting/single-user.md)}
-  FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.single-user}@db:5432/${POSTGRES_DB:-forge}
-  FORGE_REDIS_URL: redis://redis:6379/0
+  SCF_ENVIRONMENT: production
+  SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set SCF_SECRET_KEY in deploy/.env.single-user (see docs/self-hosting/single-user.md)}}
+  SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.single-user}@db:5432/${POSTGRES_DB:-forge}
+  SCF_REDIS_URL: redis://redis:6379/0
   # Durable Postgres-backed stores (the settings default is in-memory, a test default).
-  FORGE_APIKEY_BACKEND: db
-  FORGE_APPROVAL_BACKEND: db
-  FORGE_AUDIT_BACKEND: db
-  FORGE_BOARD_BACKEND: db
-  FORGE_OVERRIDE_GRANT_BACKEND: db
-  FORGE_PM_LINK_BACKEND: db
-  FORGE_POLICY_AUDIT_BACKEND: db
-  FORGE_PROJECTION_BACKEND: db
-  FORGE_SECRET_BACKEND: db
-  FORGE_REALTIME_BACKEND: redis
-  FORGE_SPEC_ROOT: /srv/forge/specs
+  SCF_APIKEY_BACKEND: db
+  SCF_APPROVAL_BACKEND: db
+  SCF_AUDIT_BACKEND: db
+  SCF_BOARD_BACKEND: db
+  SCF_OVERRIDE_GRANT_BACKEND: db
+  SCF_PM_LINK_BACKEND: db
+  SCF_POLICY_AUDIT_BACKEND: db
+  SCF_PROJECTION_BACKEND: db
+  SCF_SECRET_BACKEND: db
+  SCF_REALTIME_BACKEND: redis
+  SCF_SPEC_ROOT: /srv/forge/specs
   # No workflow server here: the Postgres engine, so repository runs are refused (#277).
   WORKFLOW_ENGINE_BACKEND: postgres_fsm
   # BYOK model provider and embedder; empty means unset (see deploy/docker-compose.yml).
-  FORGE_MODEL_PROVIDER: ${FORGE_MODEL_PROVIDER:-}
-  FORGE_MODEL_NAME: ${FORGE_MODEL_NAME:-}
-  FORGE_MODEL_API_KEY: ${FORGE_MODEL_API_KEY:-}
+  SCF_MODEL_PROVIDER: ${SCF_MODEL_PROVIDER:-${FORGE_MODEL_PROVIDER:-}}
+  SCF_MODEL_NAME: ${SCF_MODEL_NAME:-${FORGE_MODEL_NAME:-}}
+  SCF_MODEL_API_KEY: ${SCF_MODEL_API_KEY:-${FORGE_MODEL_API_KEY:-}}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-  FORGE_EMBEDDING_PROVIDER: ${FORGE_EMBEDDING_PROVIDER:-}
-  FORGE_EMBEDDING_MODEL: ${FORGE_EMBEDDING_MODEL:-}
-  FORGE_EMBEDDING_BASE_URL: ${FORGE_EMBEDDING_BASE_URL:-}
-  FORGE_EMBEDDING_DIMENSION: ${FORGE_EMBEDDING_DIMENSION:-}
-  FORGE_EMBEDDING_API_KEY: ${FORGE_EMBEDDING_API_KEY:-}
+  SCF_EMBEDDING_PROVIDER: ${SCF_EMBEDDING_PROVIDER:-${FORGE_EMBEDDING_PROVIDER:-}}
+  SCF_EMBEDDING_MODEL: ${SCF_EMBEDDING_MODEL:-${FORGE_EMBEDDING_MODEL:-}}
+  SCF_EMBEDDING_BASE_URL: ${SCF_EMBEDDING_BASE_URL:-${FORGE_EMBEDDING_BASE_URL:-}}
+  SCF_EMBEDDING_DIMENSION: ${SCF_EMBEDDING_DIMENSION:-${FORGE_EMBEDDING_DIMENSION:-}}
+  SCF_EMBEDDING_API_KEY: ${SCF_EMBEDDING_API_KEY:-${FORGE_EMBEDDING_API_KEY:-}}
 
 services:
   db:
     image: pgvector/pgvector:pg16@sha256:ad2e18408bf447f62092a8a5259e7df10505c5a0360bd1a1853ac8b8b0763da2
     restart: unless-stopped
     environment:
+      # kept: persistent name, renaming would orphan existing data
       POSTGRES_USER: ${POSTGRES_USER:-forge}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.single-user}
       POSTGRES_DB: ${POSTGRES_DB:-forge}
@@ -90,7 +91,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/api:${FORGE_VERSION:-0.1.0}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     command: ["alembic", "-c", "packages/db/alembic.ini", "upgrade", "head"]
     environment: *python-env
     restart: "no"
@@ -102,14 +103,14 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/api:${FORGE_VERSION:-0.1.0}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     restart: unless-stopped
     user: "1000:1000"
     environment:
       <<: *python-env
-      FORGE_READINESS_REQUIRE_DEPS: "true"
+      SCF_READINESS_REQUIRE_DEPS: "true"
       # #304: the address browsers reach the API at; no edge proxy, so no /api prefix.
-      FORGE_PUBLIC_URL: ${FORGE_PUBLIC_URL:-http://127.0.0.1:${SCF_API_PORT:-8100}}
+      SCF_PUBLIC_URL: ${SCF_PUBLIC_URL:-${FORGE_PUBLIC_URL:-http://127.0.0.1:${SCF_API_PORT:-8100}}}
     volumes:
       - specs:/srv/forge/specs
     # The only published port, on loopback: nothing else on the network reaches it.
@@ -136,26 +137,26 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: ${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}/worker:${FORGE_VERSION:-0.1.0}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     restart: unless-stopped
     user: "1000:1000"
     # `-B` (#346): the one worker also runs the stack's one beat scheduler. Do not scale it.
     # Prefork processes: Celery defaults to one per host CPU, which on a large host
-    # holds gigabytes at idle; raise FORGE_WORKER_CONCURRENCY to run more tasks at once (#533).
-    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${FORGE_WORKER_CONCURRENCY:-2}", "-Q", "forge,incident"]
+    # holds gigabytes at idle; raise SCF_WORKER_CONCURRENCY to run more tasks at once (#533).
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${SCF_WORKER_CONCURRENCY:-${FORGE_WORKER_CONCURRENCY:-2}}", "-Q", "forge,incident"]
     environment:
       <<: *python-env
       # Container sandbox tier (#184), as in deploy/docker-compose.yml: the worker
       # reaches the daemon only through docker-proxy, never the host socket, and a
       # sandbox container mounts only its run's subpath of the worktree volume.
       # There is no egress proxy here, so a run that asks for network egress fails.
-      FORGE_SANDBOX_KIND: ${FORGE_SANDBOX_KIND:-container}
+      SCF_SANDBOX_KIND: ${SCF_SANDBOX_KIND:-${FORGE_SANDBOX_KIND:-container}}
       DOCKER_HOST: tcp://docker-proxy:2375
-      FORGE_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
-      FORGE_SANDBOX_WORKTREE_VOLUME: scf-single-user_repos
+      SCF_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
+      SCF_SANDBOX_WORKTREE_VOLUME: scf-single-user_repos
       # Run checkouts and repository mirrors live on that volume (mounted below, #237).
-      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
     volumes:
       - specs:/srv/forge/specs
       - repos:/srv/forge/worktrees

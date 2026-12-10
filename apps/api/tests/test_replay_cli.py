@@ -138,7 +138,7 @@ def test_replay_missing_recording_errors(tmp_path: Path) -> None:
 
 
 def test_replay_without_database_url_parks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SCF_DATABASE_URL", raising=False)
     objective_file = _write_objective(tmp_path, _objective())
     rc = main(["--recording", str(uuid.uuid4()), "--objective", str(objective_file)])
     assert rc == 3
