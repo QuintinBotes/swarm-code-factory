@@ -518,7 +518,7 @@ export class ScfApiClient {
     return this.request<InboxCount>("/inbox/count");
   }
 
-  /** Mark an inbox item done or dismissed for the member only. */
+  /** Mark an inbox item for the member only; `open` takes the mark back. */
   setInboxItemState(itemId: string, state: InboxItemState): Promise<void> {
     return this.request<void>(
       `/inbox/items/${encodeURIComponent(itemId)}/state`,

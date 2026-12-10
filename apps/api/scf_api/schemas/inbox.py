@@ -38,4 +38,5 @@ class InboxCount(BaseModel):
 
 
 class InboxItemStateIn(BaseModel):
-    state: Literal["done", "dismissed"]
+    #: ``open`` takes the mark back: the item is in the caller's inbox again (#726).
+    state: Literal["open", "done", "dismissed"]
