@@ -846,6 +846,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /approvals": ("ApprovalRequest",),
     "GET /change-audits": ("ChangeAudit",),
     "GET /attestations": ("Attestation",),
+    "GET /changes": ("ChangeOutcome",),
     "GET /cost/changes": ("ChangeOutcome",),
     "GET /audit": ("AuditLog",),
     "GET /agent/runs": ("AgentRun",),
