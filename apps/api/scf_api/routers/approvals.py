@@ -245,11 +245,13 @@ async def get_approval(
 
 @router.get("/{approval_id}/context", response_model=ApprovalContext)
 async def get_approval_context(
-    service: ServiceDep, principal: ReaderDep, approval_id: uuid.UUID
+    service: ServiceDep, principal: ReaderDep, approval_id: uuid.UUID, session: DbSession
 ) -> ApprovalContext:
     """The spec's nine "must-show" items, built by the gate's provider."""
     try:
-        return await service.get_context(approval_id, workspace_id=principal.workspace_id)
+        return await service.get_context(
+            approval_id, workspace_id=principal.workspace_id, session=session
+        )
     except ApprovalNotFoundError:
         raise _not_found(approval_id) from None
 

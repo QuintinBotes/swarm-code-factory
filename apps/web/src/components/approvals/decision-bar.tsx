@@ -22,16 +22,27 @@ const ACTION_ICON: Record<ApprovalAction, LucideIcon> = {
   escalate: ArrowUpCircle,
 };
 
-const NOTE_PROMPT: Record<"reject" | "request_changes", string> = {
+/** An action composed before it is sent: its prompt and the button that sends it. */
+export type ComposedAction = Exclude<ApprovalAction, "escalate">;
+
+const APPROVE_UNSEEN = "Approve without details";
+const NOTE_PROMPT: Record<ComposedAction, string> = {
+  approve: "There is not enough here to decide on. Approve it anyway?",
   reject: "Reason for rejecting",
   request_changes: "What needs to change?",
+};
+const CONFIRM_LABEL: Record<ComposedAction, string> = {
+  approve: APPROVE_UNSEEN,
+  reject: "Confirm reject",
+  request_changes: "Send request",
 };
 
 export interface DecisionBarProps {
   /** Item 9 — the gate-correct available actions. */
   actions: ApprovalAction[];
-  /** The action whose reason is being composed (`reject`/`request_changes`). */
-  activeNote: "reject" | "request_changes" | null;
+  /** The action being composed: `reject`, `request_changes`, or an `approve` of a
+   *  gate whose details are missing. */
+  activeNote: ComposedAction | null;
   note: string;
   onNoteChange: (value: string) => void;
   pending: boolean;
@@ -39,6 +50,8 @@ export interface DecisionBarProps {
    *  sends `note` with every decision (the approval inbox), so none is dropped. */
   offerReason?: boolean;
   disabled?: boolean;
+  /** The gate's details are not shown: Approve says so and is no longer the primary. */
+  detailsMissing?: boolean;
   errorMessage?: string | null;
   onTrigger: (action: ApprovalAction) => void;
   onConfirm: () => void;
@@ -60,6 +73,7 @@ export function DecisionBar({
   pending,
   offerReason = false,
   disabled = false,
+  detailsMissing = false,
   errorMessage,
   onTrigger,
   onConfirm,
@@ -112,7 +126,7 @@ export function DecisionBar({
             </Button>
             <Button
               size="sm"
-              variant={activeNote === "reject" ? "outline" : "secondary"}
+              variant={activeNote === "request_changes" ? "secondary" : "outline"}
               className={cn(
                 activeNote === "reject" &&
                   "border-danger/50 text-danger hover:bg-danger/10 hover:text-danger",
@@ -121,7 +135,7 @@ export function DecisionBar({
               disabled={pending}
               data-testid="confirm-decision"
             >
-              {activeNote === "reject" ? "Confirm reject" : "Send request"}
+              {CONFIRM_LABEL[activeNote]}
             </Button>
           </div>
         </div>
@@ -148,14 +162,15 @@ export function DecisionBar({
           {ordered.map((action) => {
             const meta = ACTION_META[action];
             const Icon = ACTION_ICON[action];
-            const isApprove = action === "approve";
+            const isUnseen = action === "approve" && detailsMissing;
+            const isApprove = action === "approve" && !detailsMissing;
             const isReject = action === "reject";
             return (
               <Button
                 key={action}
                 size="sm"
                 variant={
-                  isApprove ? "default" : isReject ? "outline" : "ghost"
+                  isApprove ? "default" : isReject || isUnseen ? "outline" : "ghost"
                 }
                 disabled={disabled || pending}
                 onClick={() => onTrigger(action)}
@@ -167,7 +182,7 @@ export function DecisionBar({
                 )}
               >
                 <Icon aria-hidden />
-                {meta.label}
+                {isUnseen ? APPROVE_UNSEEN : meta.label}
                 <kbd className="ml-1 rounded border border-current/30 px-1 font-mono text-[10px] uppercase opacity-70">
                   {meta.shortcut}
                 </kbd>
