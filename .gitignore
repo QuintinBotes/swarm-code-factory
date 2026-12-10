@@ -69,6 +69,7 @@ deploy/helm/*/charts/*.tgz
 *.swp
 
 # SCF runtime artifacts
+.scf/cache/
 .forge/cache/
 worktrees/
 *.log

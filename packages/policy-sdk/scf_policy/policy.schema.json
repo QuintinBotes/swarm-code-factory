@@ -291,7 +291,7 @@
       "type": "object"
     },
     "PolicySandboxBlock": {
-      "description": "The ``sandbox:`` block of ``.forge/policy.yaml`` (F19).\n\nA repo may *strengthen* isolation above the workspace minimum but never\nweaken it (enforced by ``scf_agent.sandbox.selection.resolve_sandbox_kind``).\n``isolation``/``network`` are stored as plain strings (``worktree``/\n``container``/``gvisor``/``microvm``, ``none``/``egress``) to keep the\ncontract dependency-free; they are validated when resolved into a\n``SandboxSpec``.",
+      "description": "The ``sandbox:`` block of ``.scf/policy.yaml`` (F19).\n\nA repo may *strengthen* isolation above the workspace minimum but never\nweaken it (enforced by ``scf_agent.sandbox.selection.resolve_sandbox_kind``).\n``isolation``/``network`` are stored as plain strings (``worktree``/\n``container``/``gvisor``/``microvm``, ``none``/``egress``) to keep the\ncontract dependency-free; they are validated when resolved into a\n``SandboxSpec``.",
       "properties": {
         "cpus": {
           "anyOf": [
@@ -714,7 +714,7 @@
       "type": "object"
     }
   },
-  "description": "Parsed ``.forge/policy.yaml`` (spec: policy.yaml Schema).\n\nF29 adds the optional, schema-versioned ``rules`` block of conditional rules.\nA ``schema_version: 1`` policy (no ``rules``) evaluates byte-for-byte like F04.",
+  "description": "Parsed ``.scf/policy.yaml`` (spec: policy.yaml Schema).\n\nF29 adds the optional, schema-versioned ``rules`` block of conditional rules.\nA ``schema_version: 1`` policy (no ``rules``) evaluates byte-for-byte like F04.",
   "properties": {
     "allow_flaky_pass": {
       "default": false,

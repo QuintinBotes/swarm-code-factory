@@ -134,7 +134,7 @@ def make_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., 
         work = tmp_path / "work"
         work.mkdir()
         _git(work, "init", "-q", "-b", "main")
-        _commit(work, {".forge/policy.yaml": policy, "README.md": "app\n", **(files or {})})
+        _commit(work, {".scf/policy.yaml": policy, "README.md": "app\n", **(files or {})})
         remote = tmp_path / "remotes" / "acme" / "app.git"
         remote.parent.mkdir(parents=True)
         _git(tmp_path, "clone", "-q", "--bare", str(work), str(remote))
@@ -324,7 +324,7 @@ def _inp(name: str, run_id: uuid.UUID, visit: int = 1, **inputs: Any) -> Service
 
 def _prepared(services: dict[str, Any], run_id: uuid.UUID, mirror: Path) -> Path:
     assert services["forge.prepare_worktree"](_inp("forge.prepare_worktree", run_id, repo=REPO))
-    worktree = run_worktree(mirror, run_branch("forge", run_id))
+    worktree = run_worktree(mirror, run_branch("scf", run_id))
     assert worktree is not None
     return worktree
 
@@ -347,11 +347,28 @@ def test_prepare_makes_one_worktree_per_run_on_the_run_branch(
 ) -> None:
     mirror, run_id, services = make_repo(), _seed(factory), bind()
     worktree = _prepared(services, run_id, mirror)
-    assert _git(worktree, "branch", "--show-current") == f"forge/run-{run_id.hex[:12]}"
+    assert _git(worktree, "branch", "--show-current") == f"scf/run-{run_id.hex[:12]}"
     # Idempotent: a retry finds the same worktree.
     assert _prepared(services, run_id, mirror) == worktree
     other = services["forge.prepare_worktree"](_inp("forge.prepare_worktree", run_id, repo="x/y"))
     assert (other.outcome, other.error_code) == ("failed", "repo_mismatch")
+
+
+def test_a_run_started_before_the_rename_keeps_its_old_branch(
+    factory: sessionmaker[Session], make_repo: Callable[..., Path], bind: Any
+) -> None:
+    """A line run whose ``forge/run-<hex>`` branch exists from before the upgrade keeps
+    working on it (until 0.2.0); a new run gets ``scf/run-<hex>``."""
+    mirror, run_id, services = make_repo(), _seed(factory), bind()
+    legacy = run_branch("forge", run_id)
+    _git(mirror, "branch", legacy, "main")
+
+    assert services["forge.prepare_worktree"](_inp("forge.prepare_worktree", run_id, repo=REPO))
+
+    worktree = run_worktree(mirror, legacy)
+    assert worktree is not None
+    assert _git(worktree, "branch", "--show-current") == legacy
+    assert run_worktree(mirror, run_branch("scf", run_id)) is None
 
 
 def test_a_refused_worktree_leaves_no_empty_holder(
@@ -377,7 +394,7 @@ def test_a_refused_worktree_leaves_no_empty_holder(
     with pytest.raises(subprocess.CalledProcessError):
         services["forge.prepare_worktree"](_inp("forge.prepare_worktree", run_id, repo=REPO))
     assert list(temp.iterdir()) == []
-    assert run_worktree(mirror, run_branch("forge", run_id)) is None
+    assert run_worktree(mirror, run_branch("scf", run_id)) is None
 
 
 @pytest.mark.parametrize("active", [None, False], ids=["never_connected", "deactivated"])
@@ -471,7 +488,7 @@ def test_local_checks_run_the_base_policy_on_a_clean_checkout(
     mirror, run_id, services = make_repo(), _seed(factory), bind()
     worktree = _prepared(services, run_id, mirror)
     # The agent loosens its own policy on the run branch, and leaves the fix uncommitted.
-    _commit(worktree, {**RED, ".forge/policy.yaml": 'repo_id: app\ncommands:\n  test: "true"\n'})
+    _commit(worktree, {**RED, ".scf/policy.yaml": 'repo_id: app\ncommands:\n  test: "true"\n'})
     (worktree / "feature.txt").write_text("not committed\n")
     failed = services["forge.run_checks"](_inp("forge.run_checks", run_id))
     assert failed.outcome == "checks_failed"
@@ -507,7 +524,7 @@ def test_the_draft_pull_request_is_opened_once_and_marked_ready(
     again = services["forge.open_pr"](_inp("forge.open_pr", run_id, task=task_id))
     assert first.outputs == again.outputs == {"pr_ref": "acme/app#1"}
     [pr] = github.prs
-    assert (pr["draft"], pr["head"]["ref"]) == (True, f"forge/run-{run_id.hex[:12]}")
+    assert (pr["draft"], pr["head"]["ref"]) == (True, f"scf/run-{run_id.hex[:12]}")
     # The target comes from the task alone: another task id is refused.
     other = services["forge.open_pr"](_inp("forge.open_pr", run_id, task=str(uuid.uuid4())))
     assert (other.outcome, other.error_code) == ("failed", "task_mismatch")
@@ -533,7 +550,7 @@ def test_branch_delivery_pushes_only_the_run_branch_with_a_one_repository_token(
 
     mirror, run_id, services = make_repo(), _seed(factory), bind(push=push)
     head = _commit(_prepared(services, run_id, mirror), RED)
-    branch = f"forge/run-{run_id.hex[:12]}"
+    branch = f"scf/run-{run_id.hex[:12]}"
     github.add_pr(branch)
     result = services["forge.push_branch"](_inp("forge.push_branch", run_id, pr="acme/app#1"))
     assert result.outcome == "succeeded"
@@ -555,7 +572,7 @@ def test_a_pushed_line_branch_leaves_the_shared_mirror_fetchable(
 ) -> None:
     """Review fix: a feature run's ``ensure_mirror`` still fetches while a line holds its branch."""
     mirror, run_id, services = make_repo(), _seed(factory), bind()
-    branch = run_branch("forge", run_id)
+    branch = run_branch("scf", run_id)
     _commit(_prepared(services, run_id, mirror), RED)
     remote, work = tmp_path / "remotes" / "acme" / "app.git", tmp_path / "work"
     _git(mirror, "push", "-q", str(remote), branch)  # as the draft pull request pushes it
@@ -629,7 +646,7 @@ def test_the_ci_wait_heartbeats_every_poll_and_reads_the_run_branch_head(
     )
     mirror, run_id, services = make_repo(), _seed(factory), bind(ci=polling)
     head = _commit(_prepared(services, run_id, mirror), RED)
-    github.add_pr(run_branch("forge", run_id))
+    github.add_pr(run_branch("scf", run_id))
     result = services["forge.await_ci"](_inp("forge.await_ci", run_id, pr="acme/app#1"))
     assert result.outcome == outcome
     assert result.outputs == ({"failure_summary": summary} if summary else {})
@@ -647,7 +664,7 @@ def test_the_ci_wait_stops_when_cancelled(
     )
     mirror, run_id, services = make_repo(), _seed(factory), bind(ci=polling)
     _commit(_prepared(services, run_id, mirror), RED)
-    github.add_pr(run_branch("forge", run_id))
+    github.add_pr(run_branch("scf", run_id))
     result = services["forge.await_ci"](_inp("forge.await_ci", run_id, pr="acme/app#1"))
     assert (result.outcome, result.error_code) == ("failed", "cancelled")
     assert len(reads) == 2
@@ -785,7 +802,7 @@ def test_the_update_merges_the_base_head_and_checks_the_result(
     for parent in (mine, landed):
         _git(worktree, "merge-base", "--is-ancestor", parent, head)
     assert (worktree / "later.txt").is_file()
-    assert _git(worktree, "branch", "--show-current") == run_branch("forge", run_id)
+    assert _git(worktree, "branch", "--show-current") == run_branch("scf", run_id)
     assert _git(tmp_path / "remotes" / "acme" / "app.git", "rev-parse", "main") == landed
     assert _slot_free(factory)
 
@@ -814,7 +831,7 @@ def test_the_update_ignores_a_rewritten_gitfile(
 
     assert result.outcome == "succeeded", result.outputs
     assert not marker.exists()
-    head = _git(mirror, "rev-parse", run_branch("forge", run_id))
+    head = _git(mirror, "rev-parse", run_branch("scf", run_id))
     for parent in (mine, landed):
         _git(mirror, "merge-base", "--is-ancestor", parent, head)
     assert (worktree / "later.txt").is_file()
@@ -845,7 +862,7 @@ def test_checks_failing_after_the_update_give_checks_failed(
     mirror, run_id, services = make_repo(), _seed(factory), bind()
     _commit(_prepared(services, run_id, mirror), GREEN)
     stricter = 'repo_id: app\ncommands:\n  test: "test -e other.txt"\n'
-    _land_on_main(tmp_path, {".forge/policy.yaml": stricter})
+    _land_on_main(tmp_path, {".scf/policy.yaml": stricter})
     result = services["forge.update_branch"](_inp("forge.update_branch", run_id))
     assert result.outcome == "checks_failed"
     assert result.outputs["failure_summary"].startswith("test (exit 1)")
@@ -992,7 +1009,7 @@ class Agents:
             result.decision, result.summary_ref = self.decision, "Already on main: see feature.txt."
             return result
         files = RED if state == "define_done" else self.implement(inp.attempt)
-        worktree = run_worktree(self.mirror, run_branch("forge", inp.workflow_run_id))
+        worktree = run_worktree(self.mirror, run_branch("scf", inp.workflow_run_id))
         assert worktree is not None  # prepare made it
         _commit(worktree, files, f"{state} {inp.attempt}")
         return result
@@ -1124,11 +1141,11 @@ async def test_the_line_retries_failed_checks_and_ci_then_ends_ready_for_review(
     assert agents.entered.count("implement") == 3
     assert "tests: failure" in agents.objectives[-1]  # the last CI failure reached the agent
     [pr] = github.prs
-    assert (pr["draft"], pr["head"]["ref"]) == (False, f"forge/run-{run_id.hex[:12]}")
+    assert (pr["draft"], pr["head"]["ref"]) == (False, f"scf/run-{run_id.hex[:12]}")
     # Criterion 11: main never moved, and nothing asked GitHub to merge.
     assert _git(remote, "rev-parse", "main") == main
     assert not [r for r in github.requests if "merge" in r[1]]
-    assert run_worktree(mirror, run_branch("forge", run_id)) is None  # removed once finished
+    assert run_worktree(mirror, run_branch("scf", run_id)) is None  # removed once finished
     # #183: the claim and update visits are recorded as every station's (what the stations
     # route lists), and the finished run holds no claim.
     with factory() as s:
@@ -1167,7 +1184,7 @@ async def test_ci_failing_every_time_parks_the_run_at_the_implementer_visit_limi
         [pr] = github.prs
         assert pr["draft"] is True
         assert ("POST", "/graphql") not in github.requests
-        assert run_worktree(mirror, run_branch("forge", run_id)) is not None  # kept while parked
+        assert run_worktree(mirror, run_branch("scf", run_id)) is not None  # kept while parked
 
         resume = WorkflowEventPayload(type="resume", actor=f"user:{uuid.uuid4()}")
         await handle.execute_update(StationWorkflow.submit_event, resume)
@@ -1213,4 +1230,4 @@ async def test_already_done_posts_one_tracker_comment_and_opens_no_pull_request(
     assert tracker.transitions == []
     assert github.prs == []
     assert agents.entered == ["assess"]
-    assert run_worktree(mirror, run_branch("forge", run_id)) is None
+    assert run_worktree(mirror, run_branch("scf", run_id)) is None

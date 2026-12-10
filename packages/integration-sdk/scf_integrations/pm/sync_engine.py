@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from scf_contracts.enums import Direction
+from scf_contracts.legacy_names import LEGACY_RUN_LABEL, RUN_LABEL, warn_once
 from scf_contracts.pm import (
     ConflictPolicy,
     ExternalTask,
@@ -232,14 +233,17 @@ TRACKER_OWNED_FIELDS: frozenset[str] = frozenset(
     {"title", "description", "status", "assignee", "priority", "labels"}
 )
 
-#: Hidden (``<!-- forge:run:<id> -->``) or visible (``forge:run:<id>``): each
-#: tracker keeps a different form of the comment it was sent (#379).
-_RUN_MARKER_RE = re.compile(r"forge:run:([0-9a-fA-F-]{36})")
+#: Hidden (``<!-- scf:run:<id> -->``) or visible (``scf:run:<id>``): each
+#: tracker keeps a different form of the comment it was sent (#379). Comments
+#: written before the rename carry ``forge:run:<id>``, still read until 0.2.0.
+_RUN_MARKER_RE = re.compile(
+    rf"({re.escape(RUN_LABEL)}|{re.escape(LEGACY_RUN_LABEL)}):([0-9a-fA-F-]{{36}})"
+)
 
 
 def run_comment_marker(run_id: UUID | str) -> str:
-    """The hidden marker every forge-authored run-state comment carries."""
-    return f"<!-- forge:run:{run_id} -->"
+    """The hidden marker every SCF-authored run-state comment carries."""
+    return f"<!-- {RUN_LABEL}:{run_id} -->"
 
 
 def render_run_comment(adapter: object, body: str, run_id: UUID | str) -> str:
@@ -266,7 +270,11 @@ def extract_run_marker(text: object) -> str | None:
     if not isinstance(text, str) or not text:
         return None
     match = _RUN_MARKER_RE.search(text)
-    return match.group(1) if match else None
+    if match is None:
+        return None
+    if match.group(1) == LEGACY_RUN_LABEL:
+        warn_once(f"{LEGACY_RUN_LABEL}:<id>", f"{RUN_LABEL}:<id>")
+    return match.group(2)
 
 
 class PMSyncEngine:

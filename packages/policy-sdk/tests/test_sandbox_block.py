@@ -1,4 +1,4 @@
-"""F19 — ``.forge/policy.yaml`` ``sandbox:`` block loads into the Policy DTO."""
+"""F19 — ``.scf/policy.yaml`` ``sandbox:`` block loads into the Policy DTO."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def test_policy_without_sandbox_block_defaults_to_none() -> None:
 
 
 def test_loads_sandbox_block(tmp_path: Path) -> None:
-    scf_dir = tmp_path / ".forge"
+    scf_dir = tmp_path / ".scf"
     scf_dir.mkdir()
     (scf_dir / "policy.yaml").write_text(SANDBOX_POLICY_YAML, encoding="utf-8")
 

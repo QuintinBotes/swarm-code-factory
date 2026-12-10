@@ -252,7 +252,7 @@ binds every activity except `forge.resume_agent`:
   `ci_no_check_runs`, `ci_pending: <names>`, `ci_failed: <names>`,
   `ci_unreadable: <why>`) and where `spec_validated` came from. A refused
   approval is applied later through `gates/pr/sync`, which reads CI again.
-- **An issue's `forge:run` label** starts a governed run for the issue's board
+- **An issue's `scf:run` label** starts a governed run for the issue's board
   task (creating the task when it has none). The label is not a spec approval
   (owner decision, 2026-11-15, FR-005): the spec gate still opens and waits for a
   person, and the label's sender is recorded as the run's starter on its first
@@ -525,7 +525,7 @@ and before the independent review, each criterion is proven on the change. The
 result is one more check, `criterion_proof`, so a failure takes the existing
 `checks_failed` route.
 
-- **The test command:** the run's `.forge/policy.yaml` (its base branch, at the
+- **The test command:** the run's `.scf/policy.yaml` (its base branch, at the
   commit the run started from) declares
   `tests_command`. The gate appends one test path or node id to it as a single,
   shell-quoted argument. A test id that is absolute, contains `..` or starts with
@@ -789,7 +789,7 @@ tool ends with two trailers:
 
 ```text
 Assisted-by: scf-agent:claude-sonnet-4-5
-Forge-Run: 6f1c...  (the agent run id)
+Scf-Run: 6f1c...  (the agent run id)
 ```
 
 - `Assisted-by:` names the agent and the model the run's client runs: the pinned
@@ -800,8 +800,8 @@ Forge-Run: 6f1c...  (the agent run id)
   Developer Certificate of Origin. A `Signed-off-by` line in an agent's message,
   in any letter case and behind any invisible format character (such as a
   zero-width space), is removed, and the tool result says so. So are
-  `Assisted-by` and `Forge-Run` lines, so that each commit has one of each,
-  written by SCF.
+  `Assisted-by` and `Scf-Run` lines (and the `Forge-Run` lines agent commits
+  carried before the rename), so that each commit has one of each, written by SCF.
 - A message with a line starting with `---` is refused: `git interpret-trailers`
   and `git am` end the message there, which would hide the trailers.
 - A squash merge or a cherry-pick makes a new commit. Its id is not the attested
@@ -929,7 +929,8 @@ workspace's API and the deployment's public key, and no access to its database:
 
 1. Find the attestation. The pull request's description names its id. From the
    commit alone, read the agent run id from its trailer
-   (`git log -1 --format='%(trailers:key=Forge-Run,valueonly)' <commit>`) and list
+   (`git log -1 --format='%(trailers:key=Scf-Run,valueonly)' <commit>`; a commit
+   made before the rename carries `Forge-Run` instead) and list
    `GET /attestations?agent_run_id=<id>`.
 2. Fetch the envelope: `GET /attestations/<id>/envelope > envelope.json`.
 3. Verify it offline:

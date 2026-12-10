@@ -1,4 +1,4 @@
-"""Schemas for the inbox (#389)."""
+"""Schemas for the inbox (#389, #617)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,17 @@ from pydantic import BaseModel
 
 __all__ = ["InboxCount", "InboxItem", "InboxItemStateIn", "InboxKind", "InboxPage"]
 
-InboxKind = Literal["approval", "run_parked", "run_failed", "run_needs_input", "changes_requested"]
+InboxKind = Literal[
+    "approval",
+    "run_parked",
+    "run_failed",
+    "run_needs_input",
+    "changes_requested",
+    "deploy_gate",
+    "spec_question",
+    "incident",
+    "budget_over_cap",
+]
 
 
 class InboxItem(BaseModel):
@@ -20,6 +30,8 @@ class InboxItem(BaseModel):
     kind: InboxKind
     title: str
     reason: str
+    #: ``blocking`` when work waits on it.
+    urgency: Literal["blocking", "normal"]
     waiting_since: datetime
     #: Where to act, as a path in the web app.
     link: str
@@ -38,4 +50,5 @@ class InboxCount(BaseModel):
 
 
 class InboxItemStateIn(BaseModel):
-    state: Literal["done", "dismissed"]
+    #: ``open`` takes the mark back: the item is in the caller's inbox again (#726).
+    state: Literal["open", "done", "dismissed"]

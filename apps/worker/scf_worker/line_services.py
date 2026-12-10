@@ -4,7 +4,7 @@
 composition root binds them to ``forge.run_service_station``. Each body finds the
 run's repository through its task in the database, never through an agent's output
 (ADR-0014), and checks every ``trust: task`` input against that task. They work on
-the run's own branch, ``forge/run-<hex>``, in the workspace mirror. None integrates a
+the run's own branch, ``scf/run-<hex>``, in the workspace mirror. None integrates a
 change into the base branch: they push only the run branch, open it as a draft pull
 request, wait for its CI and mark the pull request ready for a person.
 """
@@ -55,7 +55,12 @@ from scf_worker.finalizer import (
     workspace_credentials,
 )
 from scf_worker.review_rules import policy_at
-from scf_worker.run_workspace import CheckRun, _git_out, run_branch, run_declared_checks
+from scf_worker.run_workspace import (
+    CheckRun,
+    _git_out,
+    existing_run_branch,
+    run_declared_checks,
+)
 from scf_worker.tasks.pm_dispatch import (
     _connection_service,
     _post_writeback,
@@ -65,8 +70,6 @@ from scf_worker.temporal_services import _owned_run
 from scf_workflow.temporal.activities import ServiceFn, heartbeat_from_service, service_cancelled
 from scf_workflow.temporal.payloads import ServiceStationInput, ServiceStationResult
 
-#: A line run's branch is ``forge/run-<hex>`` (spec K §4.1); merge bookkeeping keys on it.
-BRANCH_PREFIX = "forge"
 #: Confirm-red runs the policy's test command, declared under one of these names.
 TEST_COMMANDS = ("test", "tests")
 #: A ``failure_summary`` keeps its last bytes; a visit's outputs are capped at 16 KiB.
@@ -184,13 +187,16 @@ def line_services(
                     non_retryable=True,
                 )
         owner, name = split_repo_name(target.repo)
+        mirror = workspace_mirrors(inp.workspace_id) / owner / name
         return _Run(
             task_id=task_id,
             title=title[:120],
             repo=target.repo,
             base=target.base_branch,
-            mirror=workspace_mirrors(inp.workspace_id) / owner / name,
-            branch=run_branch(BRANCH_PREFIX, inp.workflow_run_id),
+            mirror=mirror,
+            # A line run's branch is ``scf/run-<hex>`` (spec K §4.1); merge bookkeeping
+            # keys on it. A run started before the rename keeps its ``forge/`` branch.
+            branch=existing_run_branch(mirror, inp.workflow_run_id),
         )
 
     def creds_of(inp: ServiceStationInput, repo: str) -> GitHubAppCredentials | None:
@@ -530,4 +536,4 @@ def line_services(
     }
 
 
-__all__ = ["BRANCH_PREFIX", "CiPolling", "changed_paths", "line_services", "run_worktree"]
+__all__ = ["CiPolling", "changed_paths", "line_services", "run_worktree"]

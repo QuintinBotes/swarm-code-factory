@@ -73,7 +73,7 @@ def test_create_github_issues_connection_defaults_tracker_wins(client, project_i
     assert conn["conflict_policy"] == "external_wins"
     assert conn["dispatch"] == {
         "enabled": False,
-        "label": "forge:run",
+        "label": "scf:run",
         "allowed_senders": [],
         "min_sender_permission": "write",
         "max_active_runs": 2,
@@ -139,7 +139,7 @@ def test_scf_marker_comment_echo_suppressed_at_intake(
     secret = _secret(pm_service, vault, conn["id"])
     payload = _fixture("issue_comment.json")
     payload["comment"]["body"] = (
-        "SCF run finished.\n\n<!-- forge:run:12345678-1234-1234-1234-1234567890ab -->"
+        "SCF run finished.\n\n<!-- scf:run:12345678-1234-1234-1234-1234567890ab -->"
     )
     body = json.dumps(payload).encode()
 
@@ -166,7 +166,7 @@ def test_patch_dispatch_config_round_trips(client, project_id) -> None:
     assert resp.status_code == 200, resp.text
     dispatch = resp.json()["dispatch"]
     assert dispatch["enabled"] is True
-    assert dispatch["label"] == "forge:run"
+    assert dispatch["label"] == "scf:run"
     assert "repository" not in dispatch  # board routes choose it (#374)
     assert dispatch["allowed_senders"] == ["octocat"]
     assert dispatch["status_on_pr_opened"] == "started"

@@ -477,7 +477,7 @@ class PMConnectionService:
             status = PMDeliveryStatus.SKIPPED
         elif event.payload.get("forge_run_marker"):
             # Spec M M2: SCF's own run-state comment echoed back by the
-            # tracker (hidden ``<!-- forge:run:<id> -->`` marker) — never a
+            # tracker (hidden ``<!-- scf:run:<id> -->`` marker) — never a
             # board write, never a dispatch.
             status = PMDeliveryStatus.ECHO_SUPPRESSED
 

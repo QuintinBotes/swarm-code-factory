@@ -164,7 +164,7 @@ recent editor.
 
 SCF is configured declaratively through SDKs:
 
-- **Policy** (`scf_policy`) — a `.forge/policy.yaml` that constrains what
+- **Policy** (`scf_policy`) — a `.scf/policy.yaml` that constrains what
   agents may do (allowed actions, repos, guardrails).
 - **Skills** (`scf_skill`) — reusable **skill profiles** (e.g. `backend-tdd`)
   that shape how an agent works on a given spec.
@@ -220,7 +220,7 @@ scoped per team and workspace.
 | **Run** | One execution of agent work, fully traced |
 | **Sandbox** | Isolated environment an agent run executes in |
 | **Skill profile** | Reusable configuration for how an agent works |
-| **Policy** | `.forge/policy.yaml` constraining agent actions |
+| **Policy** | `.scf/policy.yaml` constraining agent actions |
 | **RRF** | Reciprocal Rank Fusion (k=60) — fuses semantic + keyword search |
 | **BYOK** | Bring-your-own-key model-provider credentials |
 | **MCP** | Model Context Protocol — tool-source gateway for agents |

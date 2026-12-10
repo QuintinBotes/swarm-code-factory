@@ -40,7 +40,7 @@ languages: [python]
 commands:
   test: ls -a
   lint: mkdir -p out && echo from-sandbox > out/written.txt
-  typecheck: find / -name sibling-marker.txt 2>/dev/null; ls ../forge-wt-* 2>&1
+  typecheck: find / -name sibling-marker.txt 2>/dev/null; ls ../scf-wt-* 2>&1
 """
 
 
@@ -67,8 +67,8 @@ def docker_volume(tmp_path: Path):
 
 def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "sample"
-    (repo / ".forge").mkdir(parents=True)
-    (repo / ".forge" / "policy.yaml").write_text(POLICY)
+    (repo / ".scf").mkdir(parents=True)
+    (repo / ".scf" / "policy.yaml").write_text(POLICY)
     (repo / "README.md").write_text("sample\n")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
     for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "init"]):
@@ -154,7 +154,7 @@ def test_a_rust_and_pnpm_repository_runs_its_tests_in_the_polyglot_image(
         image_polyglot=image,
     )
     repo = _repo(tmp_path)
-    (repo / ".forge" / "policy.yaml").write_text(POLYGLOT_POLICY)
+    (repo / ".scf" / "policy.yaml").write_text(POLYGLOT_POLICY)
     for name, text in POLYGLOT_REPO.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text)
