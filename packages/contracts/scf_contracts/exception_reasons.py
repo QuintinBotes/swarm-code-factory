@@ -13,13 +13,14 @@ import enum
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-from scf_contracts.run_context import CHECKS_KEY
+from scf_contracts.run_context import CHECKS_KEY, POLICY_HELD_KEY, PRECONDITIONS_UNMET_KEY
 
 __all__ = [
     "REASON_BY_CODE",
     "SECURITY_CHECKS",
     "ExceptionReason",
     "agent_run_reason",
+    "held_reason",
     "reason_for",
     "run_reasons",
 ]
@@ -107,6 +108,14 @@ REASON_BY_CODE: dict[str, ExceptionReason] = {
     "admission_refused": _R.NOT_READY,
     "activity_failed": _R.RUN_FAILED,
     "dsl_invalid": _R.RUN_FAILED,
+    # What holds a governed run before its first agent run (#793).
+    "no_checks_declared": _R.NO_TESTS_COMMAND,
+    "policy_invalid": _R.NOT_READY,
+    "repository_not_connected": _R.NOT_READY,
+    "repository_unavailable": _R.NOT_READY,
+    "repo_target_set": _R.NOT_READY,
+    "skill_profile_set": _R.NOT_READY,
+    "knowledge_synced": _R.NOT_READY,
     # A line station's outcomes.
     "attestation_missing": _R.COULD_NOT_VERIFY,
     "awaiting_input": _R.NEEDS_HUMAN_INPUT,
@@ -164,6 +173,12 @@ def agent_run_reason(output: Mapping[str, Any] | None) -> ExceptionReason:
     return reason_for(
         output.get("error"), supervised, output.get("stop_reason"), default=_R.RUN_FAILED
     )
+
+
+def held_reason(context: Mapping[str, Any]) -> ExceptionReason:
+    """Why a workflow run cannot start an agent yet (#793)."""
+    unmet = context.get(PRECONDITIONS_UNMET_KEY) or []
+    return reason_for(context.get(POLICY_HELD_KEY), *unmet, default=_R.NOT_READY)
 
 
 def run_reasons(context: Mapping[str, Any], *, status: str) -> list[ExceptionReason]:
