@@ -10,6 +10,7 @@ ever staged or committed. This README is the only tracked file.
 | File | Used by | Notes |
 |---|---|---|
 | `github-app.pem` | HARD-01 GitHub App auth | The GitHub App private key. Read at call time to sign the App JWT; the **value** is never an env var, never logged, never persisted to the DB or an audit row. Mounted read-only into `api` + `worker` at `/run/secrets/github-app.pem`. |
+| `github-webhook-secret` | Nothing reads it yet | The App's webhook secret, written by `scf-cli github create-app`. Set it as `SCF_GITHUB_WEBHOOK_SECRET` when you turn the App's webhook on. |
 
 ## Placing the GitHub App key
 

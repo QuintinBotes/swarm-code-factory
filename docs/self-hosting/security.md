@@ -116,8 +116,25 @@ workspace**, stored encrypted in that workspace's vault. A run never borrows
 another workspace's App, installation or token, so one host can serve several
 workspaces without one workspace's run acting with another's access.
 
-**Set them** (a workspace administrator; the route needs the `manage_keys`
-permission):
+**Create an App for your own repository** (one developer on github.com). From the
+checkout on your machine, with an administrator's API key in `SCF_TOKEN`:
+
+```bash
+export SCF_URL=http://localhost:8080/api
+uv run scf-cli github create-app --repo <owner>/<name>   # --org if the owner is an organization
+```
+
+The command opens GitHub in your browser with the App's permissions filled in (contents
+and pull requests read and write, checks read; its webhook is off). Confirm it there, then
+install it on the repository. The command stores the App in the workspace, as below, and
+prints its ids. It also writes the private key and the webhook secret to
+`deploy/secrets/github-app.pem` and `deploy/secrets/github-webhook-secret`, mode 600,
+and prints neither. It refuses to start when either file exists or the workspace already
+has an App. Run it on the host, not in a container: GitHub sends the browser back to a
+port on `127.0.0.1`.
+
+**Set them** by hand for an App you already have (a workspace administrator; the route
+needs the `manage_keys` permission):
 
 ```bash
 curl -X PUT "$SCF_API/integration/github/app-credentials" \
