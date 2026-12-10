@@ -10,7 +10,7 @@ only (its prerequisite is the run's base commit), so it stays small.
 from __future__ import annotations
 
 import base64
-import subprocess
+import subprocess  # nosec B404  # fixed-argv git calls, never a shell
 import tempfile
 import uuid
 from pathlib import Path
