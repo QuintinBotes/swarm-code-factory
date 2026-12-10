@@ -41,6 +41,7 @@ from scf_contracts.enums import (
     TaskKind,
     TaskStatus,
 )
+from scf_contracts.legacy_names import AGENT_AUTHOR
 from scf_contracts.risk import RiskRules
 
 #: What git refuses in a branch name (``git check-ref-format --branch``): checked on a
@@ -712,6 +713,22 @@ class E2ECheck(_Model):
     timeout_seconds: int = Field(default=1800, gt=0)
 
 
+class CommitIdentity(_Model):
+    """The ``commit_identity`` block: the git author and committer of agent commits (#640)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: One letter or digit at least: git refuses a name made of punctuation alone.
+    name: str = Field(
+        default=AGENT_AUTHOR, max_length=100, pattern=r"^[^<>\x00-\x1f\x7f]*\w[^<>\x00-\x1f\x7f]*$"
+    )
+    email: str = Field(
+        default="agent@scf.local",
+        max_length=254,
+        pattern=r"^[^\s<>@\x00-\x1f]+@[^\s<>@\x00-\x1f]+$",
+    )
+
+
 class Policy(_Model):
     """Parsed ``.scf/policy.yaml`` (spec: policy.yaml Schema).
 
@@ -736,6 +753,7 @@ class Policy(_Model):
     #: Tool turns a run on this repository may take; ``None`` keeps the worker's
     #: ``SCF_AGENT_MAX_ITERATIONS`` (#637).
     max_iterations: int | None = Field(default=None, gt=0)
+    commit_identity: CommitIdentity = Field(default_factory=CommitIdentity)
     write_rules: WriteRules = Field(default_factory=WriteRules)
     review_rules: ReviewRules = Field(default_factory=ReviewRules)
     deploy_rules: DeployRules = Field(default_factory=DeployRules)
