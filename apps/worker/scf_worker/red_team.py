@@ -54,7 +54,7 @@ RED_TEAM_OFF = "red_team_off"
 
 
 def adversary_model(
-    session: Session, *, workspace_id: uuid.UUID, project_id: uuid.UUID
+    session: Session, *, workspace_id: uuid.UUID, project_id: uuid.UUID | None
 ) -> str | None:
     """The adversary's model id (or ``off``) from the per-role configuration.
 

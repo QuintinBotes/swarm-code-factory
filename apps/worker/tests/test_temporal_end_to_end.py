@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import scf_api.db
 import scf_worker.agent_runner as agent_runner_module
+import scf_worker.readiness as readiness_module
 import scf_worker.temporal_main as tm
 import scf_worker.temporal_services as temporal_services_module
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
@@ -264,6 +265,9 @@ def independent_reviewer(monkeypatch: pytest.MonkeyPatch) -> None:
     """The builder runs on Anthropic's model; the reviewer, of OpenAI's family, approves,
     and the adversary, of OpenAI's family too, attacks with a test that passes (#283)."""
     monkeypatch.setattr(temporal_services_module, "configured_model", lambda: "claude-opus-5-5")
+    # Admission (#609) reads the same two models; their clients are the scripted ones below.
+    monkeypatch.setattr(readiness_module, "configured_model", lambda: "claude-opus-5-5")
+    monkeypatch.setattr(readiness_module, "reviewer_client", lambda _model: None)
 
     def reviewer(_model: str) -> ScriptedModelClient:
         return ScriptedModelClient(

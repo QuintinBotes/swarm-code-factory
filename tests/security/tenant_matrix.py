@@ -521,6 +521,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "GET /integration/repositories/{connection_id}",
             "PATCH /integration/repositories/{connection_id}",
             "DELETE /integration/repositories/{connection_id}",
+            "GET /repositories/{connection_id}/readiness",
         ],
         ("RepositoryConnection",),
     ),
@@ -1473,6 +1474,7 @@ def tenants() -> Iterator[Tenants]:
         get_slack_notifier,
     )
     from scf_api.routers.mcp import get_mcp_manager
+    from scf_api.routers.repositories import get_readiness_check
     from scf_api.routers.scim import require_scim_token
     from scf_api.settings import Settings
     from scf_contracts import SlackDeliveryResult
@@ -1535,6 +1537,7 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
+                    app.dependency_overrides[get_readiness_check] = lambda: lambda *_: []
                     # The Slack approval routes resolve ids in this store.
                     world.stores = {"approvals": ApprovalStore()}
                     app.dependency_overrides[get_approval_store] = lambda: world.stores["approvals"]

@@ -350,6 +350,8 @@ async def test_a_run_with_no_check_command_declared_waits_at_the_guard_and_runs_
     agent_calls: list[Any] = []
 
     def load(req: GuardInputsRequest) -> GuardInputs:
+        if req.phase == "admission":  # the check was still declared when the run began (#609)
+            return GuardInputs()
         # The engine's run lives in its own store; the guard reads the seeded run.
         inputs = guard(dataclasses.replace(req, workflow_run_id=run_id))
         if req.phase == "execute":
