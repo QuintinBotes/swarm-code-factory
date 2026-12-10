@@ -213,6 +213,20 @@ def _merge_data(row: WorldEntityMerge) -> MergeData:
     )
 
 
+def _evidence_data(row: WorldEvidence) -> EvidenceData:
+    return EvidenceData(
+        id=row.id,
+        fact_id=row.fact_id,
+        source_ref=row.source_ref,
+        chunk_index=row.chunk_index,
+        quote=row.quote,
+        start_offset=row.start_offset,
+        end_offset=row.end_offset,
+        doc_time=ensure_utc(row.doc_time) if row.doc_time else None,
+        document_id=row.document_id,
+    )
+
+
 class WorldRepository:
     """Workspace-scoped SQL over the world tables (flush-only)."""
 
@@ -761,8 +775,10 @@ class WorldRepository:
         start_offset: int,
         end_offset: int,
         doc_time: datetime | None,
+        document_id: uuid.UUID | None = None,
         now: datetime,
     ) -> EvidenceData:
+        """Record a quote, or return the one this document's reading already recorded."""
         row = WorldEvidence(
             workspace_id=workspace_id,
             fact_id=fact_id,
@@ -772,21 +788,26 @@ class WorldRepository:
             start_offset=start_offset,
             end_offset=end_offset,
             doc_time=doc_time,
+            document_id=document_id,
             created_at=now,
             updated_at=now,
         )
-        self._session.add(row)
-        self._session.flush()
-        return EvidenceData(
-            id=row.id,
-            fact_id=row.fact_id,
-            source_ref=row.source_ref,
-            chunk_index=row.chunk_index,
-            quote=row.quote,
-            start_offset=row.start_offset,
-            end_offset=row.end_offset,
-            doc_time=ensure_utc(row.doc_time) if row.doc_time else None,
-        )
+        try:
+            with self._session.begin_nested():
+                self._session.add(row)
+        except IntegrityError:
+            existing = self._session.scalar(
+                select(WorldEvidence).where(
+                    WorldEvidence.fact_id == fact_id,
+                    WorldEvidence.document_id == document_id,
+                    WorldEvidence.chunk_index == chunk_index,
+                    WorldEvidence.start_offset == start_offset,
+                )
+            )
+            if existing is None:
+                raise
+            row = existing
+        return _evidence_data(row)
 
     def evidence_for(
         self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
@@ -803,18 +824,7 @@ class WorldRepository:
         ).all()
         result: dict[uuid.UUID, list[EvidenceData]] = {}
         for row in rows:
-            result.setdefault(row.fact_id, []).append(
-                EvidenceData(
-                    id=row.id,
-                    fact_id=row.fact_id,
-                    source_ref=row.source_ref,
-                    chunk_index=row.chunk_index,
-                    quote=row.quote,
-                    start_offset=row.start_offset,
-                    end_offset=row.end_offset,
-                    doc_time=ensure_utc(row.doc_time) if row.doc_time else None,
-                )
-            )
+            result.setdefault(row.fact_id, []).append(_evidence_data(row))
         return result
 
     def insert_drop(

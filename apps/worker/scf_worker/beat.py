@@ -57,6 +57,8 @@ STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 INTEGRATION_SWEEP_TASK = "forge.integration.sweep_queues"
 # #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
 SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
+# #760: queue synced documents and start reading them for facts (every minute).
+WORLD_SWEEP_TASK = "scf.world.sweep"
 
 
 def reap_interval_seconds() -> float:
@@ -230,6 +232,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
         },
+        "world-sweep": {
+            "task": WORLD_SWEEP_TASK,
+            "schedule": 60.0,
+        },
     }
     existing = dict(getattr(app.conf, "beat_schedule", {}) or {})  # type: ignore[attr-defined]
     existing.update(schedule)
@@ -262,6 +268,7 @@ __all__ = [
     "SSO_REPLAY_CLEANUP_TASK",
     "STALE_INLINE_SWEEP_TASK",
     "SYNC_RUN_SWEEP_TASK",
+    "WORLD_SWEEP_TASK",
     "approval_expire_seconds",
     "audit_verify_seconds",
     "auth_purge_keys_seconds",

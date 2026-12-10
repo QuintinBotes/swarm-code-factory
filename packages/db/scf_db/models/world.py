@@ -22,18 +22,21 @@ the accepted tension: parent rows are never hard-deleted in practice).
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     DDL,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Table,
     Text,
@@ -45,7 +48,12 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.expression import FromClause
 
-from scf_db.base import WorkspaceScopedModel, attach_immutability_trigger, json_type
+from scf_db.base import (
+    WorkspaceScopedModel,
+    attach_immutability_trigger,
+    attach_truncate_trigger,
+    json_type,
+)
 
 #: Name of the plpgsql function guarding ``world_fact``'s one-way tombstone.
 _TOMBSTONE_FN = "forge_world_fact_guard"
@@ -242,7 +250,18 @@ class WorldEvidence(WorkspaceScopedModel):
     """A verbatim quote backing a document fact (append-only)."""
 
     __tablename__ = "world_evidence"
-    __table_args__ = (Index("ix_world_evidence_fact", "workspace_id", "fact_id"),)
+    __table_args__ = (
+        Index("ix_world_evidence_fact", "workspace_id", "fact_id"),
+        # One reading of a document quotes a place once; rows without a document may repeat.
+        Index(
+            "uq_world_evidence_place",
+            "fact_id",
+            "document_id",
+            "chunk_index",
+            "start_offset",
+            unique=True,
+        ),
+    )
 
     fact_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("world_fact.id", ondelete="CASCADE"), nullable=False
@@ -254,6 +273,9 @@ class WorldEvidence(WorkspaceScopedModel):
     start_offset: Mapped[int] = mapped_column(Integer, nullable=False)
     end_offset: Mapped[int] = mapped_column(Integer, nullable=False)
     doc_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: The ``world_document`` it was read from. The key is in migration 0085 only, so that
+    #: 0041 can still create this table before that one exists.
+    document_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
 
 
 class WorldExtractionDrop(WorkspaceScopedModel):
@@ -266,6 +288,57 @@ class WorldExtractionDrop(WorkspaceScopedModel):
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     reason: Mapped[str] = mapped_column(String(32), nullable=False)
     item: Mapped[dict[str, Any] | None] = mapped_column(json_type(), nullable=True)
+
+
+class WorldDocument(WorkspaceScopedModel):
+    """One version of a document that SCF reads for facts (#760)."""
+
+    __tablename__ = "world_document"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "source_ref", "version", name="uq_world_document_version"),
+        Index("ix_world_document_source", "knowledge_source_id", "status"),
+    )
+
+    #: The synced source it came from; null for a document handed to ``POST /world/ingest``.
+    knowledge_source_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("knowledge_source.id", ondelete="SET NULL"), nullable=True
+    )
+    source_ref: Mapped[str] = mapped_column(String(512), nullable=False)
+    path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: The text as read, credentials masked; null for one too long to read.
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: ``pending`` | ``running`` | ``done`` | ``failed`` | ``cancelled`` | ``waiting``
+    #: (for the daily limit).
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    #: The statements it yielded and the items thrown out.
+    facts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    drops: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    #: Totals over every attempt.
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(14, 8), default=Decimal(0), nullable=False)
+
+
+class WorldAllowance(WorkspaceScopedModel):
+    """What one daily limit has used on one UTC day (#760)."""
+
+    __tablename__ = "world_allowance"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "bucket", "day", name="uq_world_allowance_day"),
+    )
+
+    #: ``source:<knowledge source id>``.
+    bucket: Mapped[str] = mapped_column(String(64), nullable=False)
+    day: Mapped[date] = mapped_column(Date, nullable=False)
+    used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
 
 class WorldProposal(WorkspaceScopedModel):
@@ -392,12 +465,23 @@ attach_immutability_trigger(WorldExtractionDrop.__table__)
 attach_immutability_trigger(WorldDerivation.__table__)
 attach_immutability_trigger(WorldDecision.__table__)
 attach_immutability_trigger(WorldFactFeedback.__table__)
+for _append_only in (
+    WorldFact,
+    WorldEvidence,
+    WorldExtractionDrop,
+    WorldDerivation,
+    WorldDecision,
+    WorldFactFeedback,
+):
+    attach_truncate_trigger(_append_only.__table__)
 
 
 __all__ = [
+    "WorldAllowance",
     "WorldClass",
     "WorldDecision",
     "WorldDerivation",
+    "WorldDocument",
     "WorldEntity",
     "WorldEntityMerge",
     "WorldEvidence",

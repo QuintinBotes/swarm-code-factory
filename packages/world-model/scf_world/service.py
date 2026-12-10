@@ -19,18 +19,12 @@ from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
-from scf_contracts import PROVIDER_FAILURE_STOP_REASONS, ModelClient
+from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.redaction import redact_secrets
-from scf_knowledge.chunking import chunk_paragraphs
+from scf_db.models.world import WorldDocument
 from scf_world.conflicts import Conflict, functional_conflicts
 from scf_world.decisions import DriftReport, drift
-from scf_world.extraction import (
-    DropReason,
-    VerifiedStatement,
-    build_request,
-    parse_reply,
-    verify,
-)
+from scf_world.documents import content_hash, latest_version
 from scf_world.governance import Precedent, Verdict, gate
 from scf_world.identity import (
     ancestors,
@@ -70,6 +64,7 @@ from scf_world.ledger import (
     normalise_value,
     validate_key,
 )
+from scf_world.reading import INGEST_BATCH_CHARS, Reading, read_pages, split_pages
 from scf_world.reasoning import DerivedFact, Violation
 from scf_world.reasoning import derive as _derive_pure
 from scf_world.repository import WorldRepository
@@ -88,27 +83,6 @@ _MAX_MERGE_HOPS = 8
 # has fire-and-forget worker tasks (no job record to report progress through);
 # move it to a worker job with a progress row when longer documents are needed.
 MAX_INGEST_CHARS = 50_000
-#: Paragraphs are sent to the model in batches of up to this many characters,
-#: one call per batch rather than one per paragraph (#526).
-INGEST_BATCH_CHARS = 6_000
-
-
-def _batch_paragraphs(paragraphs: Sequence[str], max_chars: int) -> list[str]:
-    """Join consecutive paragraphs into batches of at most ``max_chars``.
-
-    A paragraph longer than ``max_chars`` is a batch on its own. Each batch is
-    what the model sees and what quotes and offsets are verified against.
-    """
-    batches: list[list[str]] = []
-    size = 0
-    for paragraph in paragraphs:
-        if batches and size + len(paragraph) + 2 <= max_chars:
-            batches[-1].append(paragraph)
-            size += len(paragraph) + 2
-        else:
-            batches.append([paragraph])
-            size = len(paragraph)
-    return ["\n\n".join(batch) for batch in batches]
 
 
 def _utc_now() -> datetime:
@@ -612,6 +586,7 @@ class WorldModelService:
                     start_offset=quote.start_offset,
                     end_offset=quote.end_offset,
                     doc_time=quote.doc_time,
+                    document_id=quote.document_id,
                     now=now,
                 )
         self._close_after(workspace_id, relation, now=now)
@@ -713,7 +688,7 @@ class WorldModelService:
         source_kind: SourceKind,
         actor: str,
         proposal_id: uuid.UUID | None,
-        evidence: tuple[str, int, str, int, int, datetime | None] | None,
+        evidence: Mapping[str, Any] | None,
         now: datetime,
     ) -> None:
         existing = {
@@ -739,18 +714,7 @@ class WorldModelService:
             now=now,
         )
         if evidence is not None:
-            source_ref, chunk_index, quote, start, end, doc_time = evidence
-            self._repo.insert_evidence(
-                workspace_id,
-                fact_id=fact.id,
-                source_ref=source_ref,
-                chunk_index=chunk_index,
-                quote=quote,
-                start_offset=start,
-                end_offset=end,
-                doc_time=doc_time,
-                now=now,
-            )
+            self._repo.insert_evidence(workspace_id, fact_id=fact.id, now=now, **evidence)
 
     def _recall_or_create(
         self,
@@ -761,7 +725,7 @@ class WorldModelService:
         source_kind: SourceKind,
         actor: str,
         proposal_id: uuid.UUID | None,
-        evidence: tuple[str, int, str, int, int, datetime | None] | None,
+        evidence: Mapping[str, Any] | None,
         now: datetime,
     ) -> tuple[EntityData, bool, bool]:
         entity = self._recall(workspace_id, name, type_key=type_key, now=now)
@@ -1241,6 +1205,7 @@ class WorldModelService:
                     start_offset=quote.start_offset,
                     end_offset=quote.end_offset,
                     doc_time=quote.doc_time,
+                    document_id=quote.document_id,
                     now=now,
                 )
 
@@ -1785,18 +1750,94 @@ class WorldModelService:
                 "configure a workspace model provider to ingest documents"
             )
         client = self._model_client
+        tokens = {"input": 0, "output": 0}
+
+        def complete(request: ModelRequest) -> ModelResponse:
+            response = client.complete(request)
+            if response.usage is not None:
+                tokens["input"] += response.usage.input_tokens
+                tokens["output"] += response.usage.output_tokens
+            return response
+
         # Masked whole, before any cut, so quotes are verbatim in the text as it is kept.
         text = redact_secrets(text)
+        pages = split_pages(source_ref, text, batch_chars)
+        reading = read_pages(
+            pages,
+            title=redact_secrets(title),
+            doc_head=text[:1500],
+            complete=complete,
+            model=self._model,
+        )
+        # Only now, so that no other reader waits for this one's model calls.
+        self._repo.lock_names(workspace_id)
+        session = self._repo.session
+        document = WorldDocument(
+            workspace_id=workspace_id,
+            source_ref=source_ref,
+            version=latest_version(session, workspace_id, source_ref) + 1,
+            content_hash=content_hash(text),
+            text=text,
+            status="done",
+            attempts=1,
+            pages=len(pages),
+            facts=len(reading.statements),
+            drops=len(reading.drops),
+            model=self._model or None,
+            input_tokens=tokens["input"],
+            output_tokens=tokens["output"],
+        )
+        session.add(document)
+        session.flush()
+        result, touched = self._store_reading(
+            workspace_id,
+            reading,
+            source_ref=source_ref,
+            actor=actor,
+            document_id=document.id,
+            doc_time=doc_time,
+        )
+        relations = self._relations_map(workspace_id)
+        now = self._now()
+        for key in sorted(touched):
+            self._close_after(workspace_id, relations.get(key), now=now)
+        return result
+
+    def store_reading(
+        self,
+        workspace_id: uuid.UUID,
+        reading: Reading,
+        *,
+        source_ref: str,
+        actor: str,
+        document_id: uuid.UUID,
+    ) -> IngestResult:
+        """Record what a document read in the background states.
+
+        It only adds. Unlike :meth:`ingest`, nothing already recorded is ended by it:
+        nobody chose to read this document, so that is left for the rules and people.
+        """
+        result, _ = self._store_reading(
+            workspace_id, reading, source_ref=source_ref, actor=actor, document_id=document_id
+        )
+        return result
+
+    def _store_reading(
+        self,
+        workspace_id: uuid.UUID,
+        reading: Reading,
+        *,
+        source_ref: str,
+        actor: str,
+        document_id: uuid.UUID,
+        doc_time: datetime | None = None,
+    ) -> tuple[IngestResult, set[str]]:
+        """Write a reading's drops and facts; also the relations the new facts use."""
+        self._repo.lock_names(workspace_id)
         now = self._now()
         doc_time_utc = ensure_utc(doc_time) if doc_time is not None else None
-        chunks = _batch_paragraphs(
-            [chunk.content for chunk in chunk_paragraphs(source_ref, text)], batch_chars
-        )
-        doc_head = text[:1500]
         relations = self._relations_map(workspace_id)
 
-        known_names: list[str] = []
-        seen_names: set[str] = set()
         fact_ids: list[uuid.UUID] = []
         facts_created = 0
         duplicates = 0
@@ -1804,6 +1845,18 @@ class WorldModelService:
         drops_by_reason: dict[str, int] = {}
         touched_predicates: set[str] = set()
         described_lookup: dict[str, EntityData] = {}
+        named_lookup: dict[str, EntityData] = {}
+
+        for index, drop in reading.drops:
+            drops_by_reason[drop.reason.value] = drops_by_reason.get(drop.reason.value, 0) + 1
+            self._repo.insert_drop(
+                workspace_id,
+                source_ref=source_ref,
+                chunk_index=index,
+                reason=drop.reason.value,
+                item=drop.item,
+                now=now,
+            )
 
         def described_entity(label: str) -> EntityData:
             nonlocal entities_created
@@ -1822,69 +1875,22 @@ class WorldModelService:
             entities_created += 1
             return created_entity
 
-        def note_name(name: str) -> None:
-            folded = name.casefold()
-            if folded not in seen_names:
-                seen_names.add(folded)
-                known_names.append(name)
-
-        def note_drop(index: int, reason: DropReason, item: dict[str, Any] | None) -> None:
-            drops_by_reason[reason.value] = drops_by_reason.get(reason.value, 0) + 1
-            self._repo.insert_drop(
-                workspace_id,
-                source_ref=source_ref,
-                chunk_index=index,
-                reason=reason.value,
-                item=item,
-                now=now,
-            )
-
-        readings: list[tuple[int, VerifiedStatement]] = []
-        for index, chunk in enumerate(chunks):
-            request = build_request(
-                title=redact_secrets(title),
-                doc_head=doc_head,
-                known_names=known_names,
-                chunk_text=chunk,
-                model=self._model,
-            )
-            try:
-                response = client.complete(request)
-            except Exception as exc:  # one chunk fails, the rest continue
-                note_drop(
-                    index,
-                    DropReason.CHUNK_UNEXTRACTED,
-                    {"error": f"{type(exc).__name__}: {exc}"[:512]},
+        def named_entity(name: str, evidence: Mapping[str, Any]) -> EntityData:
+            nonlocal entities_created
+            if name not in named_lookup:
+                named_lookup[name], made, _typed = self._recall_or_create(
+                    workspace_id,
+                    name,
+                    type_key=None,
+                    source_kind=SourceKind.DOCUMENT,
+                    actor=actor,
+                    proposal_id=None,
+                    evidence=evidence,
+                    now=now,
                 )
-                continue
-            if (
-                response.stop_reason in PROVIDER_FAILURE_STOP_REASONS
-                and not response.content.strip()
-            ):
-                note_drop(
-                    index,
-                    DropReason.CHUNK_UNEXTRACTED,
-                    {"stop_reason": response.stop_reason},
-                )
-                continue
+                entities_created += int(made)
+            return named_lookup[name]
 
-            raw_items, parse_drops = parse_reply(response.content)
-            for drop in parse_drops:
-                note_drop(index, drop.reason, drop.item)
-            accepted, verify_drops = verify(chunk, doc_head, raw_items, known_names=known_names)
-            for drop in verify_drops:
-                note_drop(index, drop.reason, drop.item)
-
-            for verified in accepted:
-                if verified.subject_kind != "described":
-                    note_name(verified.subject)
-                if verified.object_name is not None and verified.object_kind != "described":
-                    note_name(verified.object_name)
-                readings.append((index, verified))
-
-        # Only now, so that no other reader waits for this one's model calls.
-        self._repo.lock_names(workspace_id)
-        now = self._now()
         # Described things are reused only within their own document:
         # earliest wins (list_entities is creation-ordered), keyed by the
         # exact normalised label so suffix stripping cannot merge
@@ -1893,46 +1899,26 @@ class WorldModelService:
             if entity.described and entity.described_in == source_ref:
                 described_lookup.setdefault(normalise_name(entity.label), entity)
 
-        for index, verified in readings:
-            evidence = (
-                source_ref,
-                index,
-                verified.quote,
-                verified.start_offset,
-                verified.end_offset,
-                doc_time_utc,
-            )
+        for index, verified in reading.statements:
+            evidence: dict[str, Any] = {
+                "source_ref": source_ref,
+                "chunk_index": index,
+                "quote": verified.quote,
+                "start_offset": verified.start_offset,
+                "end_offset": verified.end_offset,
+                "doc_time": doc_time_utc,
+                "document_id": document_id,
+            }
             if verified.subject_kind == "described":
                 subject = described_entity(verified.subject)
             else:
-                subject, made, _typed = self._recall_or_create(
-                    workspace_id,
-                    verified.subject,
-                    type_key=None,
-                    source_kind=SourceKind.DOCUMENT,
-                    actor=actor,
-                    proposal_id=None,
-                    evidence=evidence,
-                    now=now,
-                )
-                entities_created += int(made)
+                subject = named_entity(verified.subject, evidence)
 
             object_id: uuid.UUID | None = None
             if verified.object_name is not None and verified.object_kind == "described":
                 object_id = described_entity(verified.object_name).id
             elif verified.object_name is not None:
-                target, made, _typed = self._recall_or_create(
-                    workspace_id,
-                    verified.object_name,
-                    type_key=None,
-                    source_kind=SourceKind.DOCUMENT,
-                    actor=actor,
-                    proposal_id=None,
-                    evidence=evidence,
-                    now=now,
-                )
-                entities_created += int(made)
-                object_id = target.id
+                object_id = named_entity(verified.object_name, evidence).id
 
             predicate_key: str | None = None
             layer = Layer.OPEN
@@ -1968,17 +1954,7 @@ class WorldModelService:
                 actor=actor,
                 now=now,
             )
-            self._repo.insert_evidence(
-                workspace_id,
-                fact_id=fact.id,
-                source_ref=source_ref,
-                chunk_index=index,
-                quote=verified.quote,
-                start_offset=verified.start_offset,
-                end_offset=verified.end_offset,
-                doc_time=doc_time_utc,
-                now=now,
-            )
+            self._repo.insert_evidence(workspace_id, fact_id=fact.id, now=now, **evidence)
             fact_ids.append(fact.id)
             if created:
                 facts_created += 1
@@ -1987,11 +1963,8 @@ class WorldModelService:
             else:
                 duplicates += 1
 
-        for key in sorted(touched_predicates):
-            self._close_after(workspace_id, relations.get(key), now=now)
-
-        return IngestResult(
-            chunks=len(chunks),
+        result = IngestResult(
+            chunks=reading.pages,
             facts_created=facts_created,
             duplicates=duplicates,
             entities_created=entities_created,
@@ -1999,6 +1972,7 @@ class WorldModelService:
             drops_by_reason=drops_by_reason,
             fact_ids=tuple(fact_ids),
         )
+        return result, touched_predicates
 
     # --- reasoning and conflicts ---------------------------------------- #
 
