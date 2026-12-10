@@ -591,7 +591,7 @@ def _maybe_persist_recording(runner: AgentRunner, objective: dict[str, Any]) -> 
 @celery_app.task(
     bind=True,
     base=ScfTask,
-    name="forge.agent.run",
+    name="scf.agent.run",
     # Its own limits, not every task's 300 s: a run makes many slow model calls (#635).
     soft_time_limit=RELIABILITY.agent_run_soft_time_limit,
     time_limit=RELIABILITY.agent_run_time_limit,
@@ -683,11 +683,11 @@ def _refuse_ungoverned_run(objective: AgentObjective) -> AgentRunResult | None:
 def run_agent_objective(
     parsed: AgentObjective, *, deliver: bool = True
 ) -> tuple[AgentRunResult, AgentObjective]:
-    """Run one agent objective: the body the Celery task and ``forge.run_agent`` share.
+    """Run one agent objective: the body the Celery task and ``scf.run_agent`` share.
 
     The three phases in order (#238): :func:`prepare_run`, :func:`execute_run` and
     :func:`close_out_run`. ``deliver`` pushes the branch and opens the pull request;
-    a workflow run opens its own through ``forge.open_pr_with_spec_traceability``.
+    a workflow run opens its own through ``scf.open_pr_with_spec_traceability``.
     Returns the result and the objective with its repository resolved. A failure,
     or Celery's soft time limit, is recorded on the run and then re-raised.
     """

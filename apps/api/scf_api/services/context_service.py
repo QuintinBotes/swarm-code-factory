@@ -228,8 +228,10 @@ def _fact_text(
         target = labels.get(fact.object_id, str(fact.object_id))
     else:  # pragma: no cover - the DB CHECK makes this unreachable
         target = ""
+    # A plan, a requirement or a condition must never read as something that is so.
+    mood = f"{fact.mood.value.upper()}, not how things are: " if fact.mood is not None else ""
     lines = [
-        f"{subject} {fact.phrase} {target} "
+        f"{mood}{subject} {fact.phrase} {target} "
         f"[layer={fact.layer.value}, confidence={fact.confidence:.2f}, "
         f"effective_confidence={effective:.2f}]"
     ]

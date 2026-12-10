@@ -202,6 +202,7 @@ def test_sweep_skipped_on_partial_enumeration() -> None:
         mode=SyncDirection.incremental,
     )
 
+    assert report.error == "enumeration aborted mid-cursor"
     assert report.sweep_skipped is True
     assert report.resources_deleted == 0
     # No resource was tombstoned despite the incomplete enumeration.

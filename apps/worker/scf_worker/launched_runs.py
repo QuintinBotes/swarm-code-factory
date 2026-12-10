@@ -1,6 +1,6 @@
 """Runs handed to a non-inline executor: launch, close-out and reconciliation (#239).
 
-With a non-inline ``SCF_RUN_EXECUTOR``, ``forge.agent.run`` prepares the run in the
+With a non-inline ``SCF_RUN_EXECUTOR``, ``scf.agent.run`` prepares the run in the
 worker and launches one unit for it (:func:`launch_run`), recording the executor and
 unit identifier under ``agent_run.output["executor"]``, next to the handoff the unit
 records (#238), and returns without waiting. Close-out (:func:`close_out_launched_run`,
