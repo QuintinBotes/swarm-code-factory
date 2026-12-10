@@ -1,5 +1,8 @@
 import errno
+import json
+import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -134,11 +137,13 @@ def test_claude_stdin_payload_is_the_user_prompt():
     assert payload == "U"
 
 
-def test_codex_argv_is_read_only_and_schema_bound():
-    argv = backend_for(CliName.codex).argv(system="S", user="U", schema_path="/tmp/s.json")
+def test_codex_argv_reads_nothing_and_refuses_settings_it_does_not_know():
+    argv = backend_for(CliName.codex).argv(system="S", user="U", schema_path=None)
     assert argv[:2] == ["codex", "exec"]
-    assert "--sandbox" in argv and "read-only" in argv
-    assert "--output-schema" in argv and "/tmp/s.json" in argv
+    assert "--strict-config" in argv
+    assert 'permissions.scf.filesystem={":minimal"="read"}' in argv
+    # Either flag would replace the permission profile.
+    assert "--sandbox" not in argv
     assert "--dangerously-bypass-approvals-and-sandbox" not in argv
 
 
@@ -150,7 +155,7 @@ def test_codex_argv_never_carries_a_prompt_positional():
     """
     argv = backend_for(CliName.codex).argv(system="S", user=_DANGEROUS_PROMPT, schema_path=None)
     assert _DANGEROUS_PROMPT not in argv
-    assert argv[-1] == "agents.enabled=false", "the last token is a flag's value, not a prompt"
+    assert argv[-2] == "-c", "the last token is a flag's value, not a prompt"
 
 
 def test_codex_argv_loads_no_user_configuration_and_turns_features_off():
@@ -162,9 +167,54 @@ def test_codex_argv_loads_no_user_configuration_and_turns_features_off():
         "--skip-git-repo-check",  # it runs in an empty directory, not in a repository
     } <= set(argv)
     off = {argv[i + 1] for i, token in enumerate(argv) if token == "--disable"}
-    assert {"shell_tool", "unified_exec", "apps", "plugins", "hooks"} <= off
+    assert {"shell_tool", "unified_exec", "apps", "plugins", "hooks", "code_mode_host"} <= off
     settings = {argv[i + 1] for i, token in enumerate(argv) if token == "-c"}
-    assert settings == {'web_search="disabled"', "agents.enabled=false"}
+    assert settings == {
+        'web_search="disabled"',
+        "agents.enabled=false",
+        "mcp_servers={}",
+        "project_doc_max_bytes=0",
+        "skills.include_instructions=false",
+        "skills.bundled.enabled=false",
+        'default_permissions="scf"',
+        'permissions.scf.filesystem={":minimal"="read"}',
+    }
+
+
+def test_codex_runs_in_a_home_that_only_links_to_the_hosts_sign_in(monkeypatch, tmp_path):
+    host = tmp_path / "host"
+    host.mkdir()
+    for name in ("auth.json", "config.toml", "AGENTS.md"):
+        (host / name).write_text("host\n")
+    monkeypatch.setenv("CODEX_HOME", str(host))
+    work = tmp_path / "work"
+    work.mkdir()
+
+    env = backend_for(CliName.codex).env(str(work))
+
+    home = Path(env["CODEX_HOME"])
+    assert home.parent == work and home.stat().st_mode & 0o777 == 0o700
+    assert sorted(p.name for p in home.iterdir()) == ["auth.json", "auth.lock"]
+    (home / "auth.json").write_text("refreshed\n")  # a refreshed sign-in reaches the host's
+    assert (host / "auth.json").read_text() == "refreshed\n"
+    assert os.environ["CODEX_HOME"] == str(host)
+    assert backend_for(CliName.claude).env(str(work)) is None
+
+
+def test_codex_answer_is_its_last_message():
+    backend = backend_for(CliName.codex)
+    stdout = "\n".join(
+        json.dumps(event)
+        for event in (
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "I will look"}},
+            {"type": "item.completed", "item": {"type": "error", "message": "a warning"}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}},
+            {"type": "turn.completed", "usage": {}},
+        )
+    )
+    assert backend.final_text(stdout) == "answer"
+    assert backend.error(stdout) is None
+    assert backend.final_text("not json") == ""
 
 
 def test_codex_stdin_payload_combines_system_and_user():
@@ -172,9 +222,9 @@ def test_codex_stdin_payload_combines_system_and_user():
     assert payload == "S\n\nU"
 
 
-def test_codex_declares_it_needs_a_schema_file():
-    assert backend_for(CliName.codex).needs_schema_file is True
-    assert backend_for(CliName.claude).needs_schema_file is False
+def test_only_muse_takes_a_schema_file():
+    """Codex would send it as a strict schema, which the envelope's is not."""
+    assert [name for name in CliName if backend_for(name).needs_schema_file] == [CliName.muse]
 
 
 def test_run_cli_captures_output():
@@ -277,7 +327,7 @@ def test_every_backend_suppresses_tools(name):
     joined = " ".join(argv)
     assert (
         ("--disallowedTools" in joined)
-        or ("--sandbox read-only" in joined.replace("  ", " "))
+        or ("--disable shell_tool" in joined)
         or {"--disable-shell", "--disable-write", "--disable-web-tools"} <= set(argv)
     )
 
