@@ -1964,6 +1964,7 @@ MCP_TOOLS: dict[str, str] = {
     "world_entity entity_id": "WorldEntity",
     "world_facts subject_id": "WorldEntity",
     "world_facts object_id": "WorldEntity",
+    "world_timeline entity_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
     "world_paths from_id": "WorldEntity",
