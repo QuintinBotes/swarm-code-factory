@@ -6,7 +6,7 @@ protocols to the real platform seams:
 * :class:`AutomationActionAuditSink` records every dispatched outcome on the
   central, hash-chained :class:`~scf_api.observability.audit.AuditLog`.
 * :class:`IncidentServiceDeclarer` wires ``DECLARE_INCIDENT`` to the real
-  (in-memory, F17) :class:`~scf_api.services.incident_service.IncidentService`.
+  (F17) :class:`~scf_api.services.incident_service.IncidentService`.
 * :class:`SprintServiceAutoStarter` wires ``START_SPRINT`` to the real,
   DB-backed :class:`~scf_board.sprint_service.SprintService` (F26).
 * :class:`PmAdapterIssueCreator` bridges ``CREATE_EXTERNAL_ISSUE`` to a
@@ -39,7 +39,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import TypeAdapter
 from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.realtime.approval_events import create_published, relay_url
@@ -63,6 +63,7 @@ from scf_approval.service import past_deadline
 from scf_board.automation.executor import ActionContext, ExternalActionExecutor
 from scf_board.automation.schemas import ActionSpec
 from scf_board.sprint_service import SprintService
+from scf_board.sql_service import SqlAlchemyBoardService
 from scf_contracts.automation import AutomationActionType
 from scf_contracts.enums import IncidentSeverity, SprintState
 from scf_contracts.pm import PMAdapter, ScfPriority, ScfTask, StatusCategory
@@ -163,19 +164,31 @@ class MockDeployDispatcher:
 
 
 class IncidentServiceDeclarer:
-    """Wires ``DECLARE_INCIDENT`` to the real (in-memory) incident service."""
+    """Wires ``DECLARE_INCIDENT`` to the real incident service.
 
-    def __init__(self, service: IncidentService, *, project_id: uuid.UUID) -> None:
-        self._service = service
+    The incident commits in a session of its own, apart from the automation's.
+    """
+
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        *,
+        workspace_id: uuid.UUID,
+        project_id: uuid.UUID,
+    ) -> None:
+        self._session_factory = session_factory
+        self._workspace_id = workspace_id
         self._project_id = project_id
 
     def declare_incident(
         self, *, title: str, severity: IncidentSeverity, ctx: ActionContext
     ) -> str:
-        record = self._service.declare(
-            project_id=self._project_id, title=title, severity=severity, actor="automation"
-        )
-        return record.key
+        board = SqlAlchemyBoardService(self._session_factory, self._workspace_id)
+        with self._session_factory() as session:
+            incident = IncidentService(session, self._workspace_id, board=board).declare(
+                project_id=self._project_id, title=title, severity=severity, actor="automation"
+            )
+            return incident.key
 
 
 class SprintServiceAutoStarter:
