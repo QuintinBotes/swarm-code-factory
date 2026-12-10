@@ -175,6 +175,33 @@ def test_a_malformed_key_is_rejected_by_validation(client: TestClient) -> None:
     assert resp.status_code == 422, resp.text
 
 
+def test_a_malformed_key_is_answered_with_the_key_format(client: TestClient) -> None:
+    """The create's own 422 says what a key is, not only a later read's 404 (#647)."""
+    resp = client.post(
+        "/spec/specs",
+        json={"epic_id": _epic(client), "name": "Bad", "key": "PM-1282D"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "<PREFIX>-<number>" in resp.text
+    assert "MOD-893" in resp.text
+
+
+def test_the_create_schema_states_the_key_format(client: TestClient) -> None:
+    schema = client.get("/openapi.json").json()["components"]["schemas"]["SpecCreateRequest"]
+    key = schema["properties"]["key"]
+    assert "<PREFIX>-<number>" in key["description"]
+    assert any(option.get("pattern") for option in key.get("anyOf", [key]))
+
+
+@pytest.mark.parametrize("decision", ["reject", "request-changes"])
+def test_review_decisions_accept_the_key(client: TestClient, decision: str) -> None:
+    """Like every other spec route, reject and request-changes take a key (#647)."""
+    key = _create(client)["id"]
+    resp = client.post(f"/spec/specs/{key}/{decision}", json={"note": "not yet"})
+    assert resp.status_code == 200, resp.text
+    assert client.post("/spec/specs/not-a-key/reject", json={}).status_code == 422
+
+
 # --- malformed documents answer, rather than 500 (issue #103) -------------- #
 
 
