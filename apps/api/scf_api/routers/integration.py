@@ -58,7 +58,9 @@ from scf_api.schemas.repositories import RepositoryCreate, RepositoryOut, Reposi
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.change_outcomes import (
     ClientFactory,
+    Integration,
     Revision,
+    integration_for_delivery,
     record_change_event,
     record_revision,
     revision_for_review,
@@ -765,7 +767,7 @@ def _record_pr_feedback(
     factory: sessionmaker[Session],
     event: WebhookEvent,
     client_for: ClientFactory | None = None,
-) -> Revision | None:
+) -> Revision | Integration | None:
     """Write what a run's PR delivery says (spec J §2.5, spec 005 FR-009); else no-op.
 
     A ``pull_request`` ``closed``/``reopened``/``synchronize`` or
@@ -777,7 +779,8 @@ def _record_pr_feedback(
     idempotent under redelivery. A PR that maps to no run is ignored.
 
     A review that requests changes returns the revision to send the run back to
-    work with, when ``client_for`` can confirm the reviewer may write (#387).
+    work with, when ``client_for`` can confirm the reviewer may write (#387). A
+    merged governed run's pull request returns the integration to tell it of (#614).
     """
     event_type = (event.event_type or "").lower()
     payload: dict[str, Any] = event.payload or {}
@@ -818,6 +821,9 @@ def _record_pr_feedback(
         )
         if payload.get("action") == "closed":
             record_pull_request_outcome(session, run=run, merged=pull_request.get("merged") is True)
+            integration = integration_for_delivery(
+                session, run=run, pull_request=pull_request, repo_full_name=repo, number=number
+            )
         record_change_event(
             session,
             run=run,
@@ -826,6 +832,8 @@ def _record_pr_feedback(
             repo_full_name=repo,
             number=number,
         )
+        if payload.get("action") == "closed":
+            return integration
         review = payload.get("review")
         if (
             client_for is None
@@ -898,10 +906,22 @@ async def github_webhook(
     # Signature-verified by here: a closed PR writes outcome feedback for
     # the facts its run consumed (spec J §2.5). Every other event keeps
     # the long-standing pure CI-parsing behaviour and response.
-    revision = _record_pr_feedback(feedback_factory, event, client_for)
-    if revision is not None:
-        await _send_back_to_work(feedback_factory, engine_for, revision)
+    feedback = _record_pr_feedback(feedback_factory, event, client_for)
+    if isinstance(feedback, Integration):
+        await _complete_run(engine_for, feedback)
+    elif feedback is not None:
+        await _send_back_to_work(feedback_factory, engine_for, feedback)
     return parse_github_webhook(event)
+
+
+async def _complete_run(engine_for: EngineFactory, done: Integration) -> None:
+    """Tell the run's workflow its change is integrated: it waits for no one then (#614)."""
+    try:
+        with engine_for(done.workspace_id) as engine:
+            if hasattr(engine, "achange_integrated"):  # only the durable engine's runs wait
+                await engine.achange_integrated(done.workflow_run_id, done.change)
+    except Exception:  # the delivery is recorded all the same
+        logger.exception("run %s was not told its change is integrated", done.workflow_run_id)
 
 
 async def _send_back_to_work(

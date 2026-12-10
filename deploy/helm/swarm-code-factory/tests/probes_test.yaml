@@ -34,6 +34,11 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].livenessProbe.exec.command
-          content: "celery -A scf_worker inspect ping"
+          content: "celery -A scf_worker inspect ping -d celery@$HOSTNAME"
       - isNull:
           path: spec.template.spec.containers[0].readinessProbe
+  - it: stopping a worker pod runs no command, since a Celery one reaches every worker (#872)
+    template: templates/worker/deployment.yaml
+    asserts:
+      - isNull:
+          path: spec.template.spec.containers[0].lifecycle
