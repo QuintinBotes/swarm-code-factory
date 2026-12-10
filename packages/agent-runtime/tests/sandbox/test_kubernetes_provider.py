@@ -354,6 +354,7 @@ async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
         "name": "workspace",
         "mountPath": "/workspace",
         "subPath": "runA/tree",
+        "readOnly": False,
     }
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["workspace"]["persistentVolumeClaim"] == {"claimName": "forge-worktrees"}
@@ -362,6 +363,14 @@ async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
     assert volumes["home"]["emptyDir"]["medium"] == "Memory"
     assert all(set(v) <= {"name", "emptyDir", "persistentVolumeClaim"} for v in pod["volumes"])
     assert "hostNetwork" not in pod and "hostPID" not in pod
+
+
+async def test_a_read_only_checkout_is_mounted_read_only() -> None:
+    kube = FakeKubernetes()
+    await _provider(kube).create(_spec(read_only_workspace=True))
+    (container,) = kube.created[0]["spec"]["containers"]
+    [workspace] = [m for m in container["volumeMounts"] if m["name"] == "workspace"]
+    assert workspace["readOnly"] is True
 
 
 @pytest.mark.parametrize("subpath", ["", "/", "../other", "runA/../.."])

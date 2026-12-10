@@ -89,7 +89,7 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         target="/workspace",
         source=spec.worktree_volume,
         type="volume",
-        read_only=False,
+        read_only=spec.read_only_workspace,
     )
     mount["VolumeOptions"] = {"Subpath": subpath}
     environment = dict(spec.env)

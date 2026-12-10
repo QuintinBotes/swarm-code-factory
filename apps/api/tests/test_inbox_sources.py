@@ -262,9 +262,10 @@ def test_an_unreadable_spec_does_not_take_the_inbox_down(world: World) -> None:
     world.spec("SPEC-1", SpecStatus.DRAFT, Q)
     [manifest] = world.specs.for_workspace(WS).root.glob("*/manifest.yaml")
     manifest.write_text("{", encoding="utf-8")
+    world.spec("SPEC-2", SpecStatus.DRAFT, Q)
     world.deployment()
 
-    assert [i["kind"] for i in _items(client)] == ["deploy_gate"]
+    assert {i["id"].split(":")[0] for i in _items(client)} == {"deploy", "spec"}
 
 
 def test_open_incidents_are_listed(world: World) -> None:
