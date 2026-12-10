@@ -229,6 +229,13 @@ def test_search_empty_index_returns_empty_results(client: TestClient) -> None:
     assert resp.json()["legs"] == ["bm25", "vector"]
 
 
+@pytest.mark.parametrize(("k", "status"), [(-1, 422), (0, 422), (1, 200), (50, 200), (51, 422)])
+def test_search_k_is_bounded_like_the_mcp_tool(client: TestClient, k: int, status: int) -> None:
+    """#672: ``k`` is 1..50, the bound the MCP ``knowledge_search`` tool already has."""
+    resp = client.post("/knowledge/search", json={"query": "anything", "k": k})
+    assert resp.status_code == status, resp.text
+
+
 def test_sync_full_indexes_inline_files(client: TestClient, source_id: uuid.UUID) -> None:
     resp = client.post(
         "/knowledge/sync",

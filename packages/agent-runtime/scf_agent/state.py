@@ -9,6 +9,14 @@ from dataclasses import dataclass, field
 from scf_agent.providers.usage import UsageAccumulator
 from scf_contracts import AgentObjective, ModelMessage, ModelToolCall, Step
 
+try:  # Celery's soft time limit is an Exception: a step listener must not swallow it (#635)
+    from celery.exceptions import SoftTimeLimitExceeded
+except ImportError:  # pragma: no cover - the runtime without Celery
+
+    class SoftTimeLimitExceeded(Exception):  # type: ignore[no-redef]
+        """Never raised: stands in when Celery is not installed."""
+
+
 __all__ = ["AgentState"]
 
 
@@ -48,6 +56,7 @@ class AgentState:
 
     #: Called with every step as it is recorded (run events, ADR-0013). A
     #: listener that raises is logged and ignored: observing never fails a run.
+    #: A time limit (Celery's soft limit, or any ``BaseException``) still stops it.
     on_step: Callable[[Step], None] | None = None
 
     def add_step(self, step: Step) -> Step:
@@ -56,6 +65,8 @@ class AgentState:
         if self.on_step is not None:
             try:
                 self.on_step(step)
+            except SoftTimeLimitExceeded:
+                raise  # the run is out of time, so it must stop and escalate
             except Exception:
                 logging.getLogger("scf_agent.state").exception("step listener failed")
         return step

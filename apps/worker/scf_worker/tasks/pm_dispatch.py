@@ -87,7 +87,7 @@ from scf_integrations.github import REPOSITORY_PERMISSIONS, GitHubClient
 from scf_integrations.pm import PMError
 from scf_integrations.pm.errors import NoTransition
 from scf_integrations.pm.sync_engine import render_run_comment
-from scf_worker.celery_app import celery_app
+from scf_worker.celery_app import RELIABILITY, celery_app
 from scf_worker.reliability import ScfTask as ScfReliableTask
 from scf_worker.reliability import TransientError
 from scf_worker.run_record import EXECUTOR_KEY
@@ -249,8 +249,8 @@ def _dispatch_guard(
     in the last 7 days — ``steps``/``output`` are never loaded.
 
     A PENDING/RUNNING row counts as active while it is queued (no
-    ``started_at``, created within the last day) or within the hard task time
-    limit plus 10 minutes of the worker starting it, so a run whose worker
+    ``started_at``, created within the last day) or within the agent run's hard
+    time limit (#635) plus 10 minutes of the worker starting it, so a run whose worker
     died without recording an outcome cannot block its issue and cap slot
     forever, and a run still waiting in the broker keeps counting. A run launched
     to an executor (#239) counts until it is closed out: its unit may run for the
@@ -260,7 +260,7 @@ def _dispatch_guard(
     recent_cutoff = now - timedelta(days=7)
     # shortcut: this age bound stands in for a stale-run reaper that should
     # terminally close dead PENDING/RUNNING runs; replace the bound with it.
-    started_cutoff = now - timedelta(seconds=_hard_time_limit_s() + 600)
+    started_cutoff = now - timedelta(seconds=RELIABILITY.agent_run_time_limit + 600)
     queued_cutoff = now - timedelta(days=1)
     tracker_connection = AgentRun.inputs[("context", "tracker", "connection_id")].as_string()
     tracker_external = AgentRun.inputs[("context", "tracker", "external_id")].as_string()

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -924,6 +925,43 @@ def test_stale_pending_run_no_longer_blocks_issue_or_cap(
     )
     assert second["dispatch_action"] == "dispatched"
     assert len(enqueued) == 2
+
+
+def test_a_started_run_blocks_its_issue_for_the_agent_run_time_limit(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#635: an agent run outlives the task time limit, so it counts by its own."""
+    monkeypatch.setattr(
+        pm_dispatch_module,
+        "RELIABILITY",
+        replace(
+            pm_dispatch_module.RELIABILITY,
+            agent_run_soft_time_limit=3000,
+            agent_run_time_limit=3060,
+        ),
+    )
+    connection_id = _seed_connection(
+        factory, project_id, dispatch=_dispatch_config(max_active_runs=1)
+    )
+    enqueued: list[AgentObjective] = []
+    first = _dispatch_delivery(
+        factory, connections, connection_id, delivery_id="gh-1", external_id="42", enqueued=enqueued
+    )
+    with factory() as session:
+        run = session.get(AgentRun, uuid.UUID(first["run_id"]))
+        assert run is not None
+        run.started_at = datetime.now(UTC) - timedelta(minutes=40)  # past 360 s + 10 min
+        session.commit()
+
+    second = _dispatch_delivery(
+        factory, connections, connection_id, delivery_id="gh-2", external_id="42", enqueued=enqueued
+    )
+    assert second["dispatch_reason"] == "issue_run_active"
+    assert len(enqueued) == 1
 
 
 def test_a_launched_run_keeps_blocking_its_issue_past_the_task_time_limit(
