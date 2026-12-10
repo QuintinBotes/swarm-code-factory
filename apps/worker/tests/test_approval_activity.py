@@ -13,8 +13,9 @@ from temporalio.exceptions import ApplicationError
 
 import scf_worker.temporal_main as tm
 from scf_api.services.approval_repository_db import SqlAlchemyApprovalRepository
+from scf_api.services.spec_version_service import record_version
 from scf_approval.models import GateStatus, GateType
-from scf_contracts import GateRequirements, RiskClass
+from scf_contracts import GateRequirements, RiskClass, SpecManifest
 from scf_db.base import Base
 from scf_db.models import (
     Project,
@@ -93,6 +94,38 @@ async def test_create_approval_opens_one_workflow_run_request_while_pending(
 
     # Idempotency is per gate: the plan gate is its own request.
     assert await create(_input(task_id, run_id, "plan")) != first
+
+
+async def test_a_plan_request_names_the_plan_written_on_the_run(
+    factory: sessionmaker[Session],
+) -> None:
+    """#727: a task with a spec gets a plan, named by hash; one without says none was written."""
+    task_id, run_id = _seed_run(factory)
+    create = make_create_approval_fn(factory)
+
+    await create(_input(task_id, run_id, "plan"))
+    with factory() as s:
+        assert "this task has none" in s.get_one(WorkflowRun, run_id).context["plan"]["missing"]
+        manifest = SpecManifest.model_validate(
+            {"id": "SPEC-1", "name": "Gate", "requirements": [{"id": "R1", "text": "Ship it"}]}
+        )
+        version = record_version(
+            s, workspace_id=WS, manifest=manifest, spec_md="", manifest_yaml="", created_by=None
+        )
+        s.get_one(Task, task_id).spec_id = version.spec_id
+        rerun = WorkflowRun(workspace_id=WS, task_id=task_id)
+        s.add(rerun)
+        s.commit()
+        rerun_id = rerun.id
+    await create(_input(task_id, rerun_id, "plan"))
+
+    rows = await SqlAlchemyApprovalRepository(factory).list(workspace_id=WS)
+    stamps = {r.workflow_run_id: r.gate_payload["plan"] for r in rows}
+    assert stamps[run_id]["sha256"] is None
+    with factory() as s:
+        plan = s.get_one(WorkflowRun, rerun_id).context["plan"]
+    assert [step["text"] for step in plan["steps"]] == ["Ship it"]
+    assert stamps[rerun_id] == {"sha256": plan["sha256"], "spec": "SPEC-1", "spec_version": 1}
 
 
 async def test_a_pr_request_needs_the_approvals_its_changes_class_enforces(

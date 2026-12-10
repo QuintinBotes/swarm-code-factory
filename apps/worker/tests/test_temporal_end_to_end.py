@@ -973,6 +973,10 @@ async def test_an_issue_delivery_reaches_the_pr_gate_and_the_issue_hears_of_it(
             await approvals.resolve(spec.id, approve, approver, workspace_id=WS)
             await _wait_awaiting(handle, "plan_approved_by_human")
             [plan] = await _pending(factory, GateType.PLAN)
+            # #727: an issue's task has no spec, so the gate says no plan was written.
+            with factory() as fresh:
+                shown = await approvals.get_context(plan.id, workspace_id=WS, session=fresh)
+            assert "No plan was written" in (shown.details_missing or "")
             await approvals.resolve(plan.id, approve, approver, workspace_id=WS)
 
             await _wait_awaiting(handle, "review_approved_by_human")
