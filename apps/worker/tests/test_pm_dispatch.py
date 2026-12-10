@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -37,7 +38,7 @@ from scf_api.auth.crypto import HmacAeadCipher
 from scf_api.auth.vault import SecretVault
 from scf_api.observability.audit import AuditLog
 from scf_api.services import pm_service as pm_service_module
-from scf_api.services.agent_dispatch import TaskNotFound
+from scf_api.services.agent_dispatch import TaskBlocked, TaskNotFound
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
 from scf_contracts.enums import Direction
@@ -956,6 +957,43 @@ def test_stale_pending_run_no_longer_blocks_issue_or_cap(
     assert len(enqueued) == 2
 
 
+def test_a_started_run_blocks_its_issue_for_the_agent_run_time_limit(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#635: an agent run outlives the task time limit, so it counts by its own."""
+    monkeypatch.setattr(
+        pm_dispatch_module,
+        "RELIABILITY",
+        replace(
+            pm_dispatch_module.RELIABILITY,
+            agent_run_soft_time_limit=3000,
+            agent_run_time_limit=3060,
+        ),
+    )
+    connection_id = _seed_connection(
+        factory, project_id, dispatch=_dispatch_config(max_active_runs=1)
+    )
+    enqueued: list[AgentObjective] = []
+    first = _dispatch_delivery(
+        factory, connections, connection_id, delivery_id="gh-1", external_id="42", enqueued=enqueued
+    )
+    with factory() as session:
+        run = session.get(AgentRun, uuid.UUID(first["run_id"]))
+        assert run is not None
+        run.started_at = datetime.now(UTC) - timedelta(minutes=40)  # past 360 s + 10 min
+        session.commit()
+
+    second = _dispatch_delivery(
+        factory, connections, connection_id, delivery_id="gh-2", external_id="42", enqueued=enqueued
+    )
+    assert second["dispatch_reason"] == "issue_run_active"
+    assert len(enqueued) == 1
+
+
 def test_a_launched_run_keeps_blocking_its_issue_past_the_task_time_limit(
     factory: sessionmaker[Session],
     connections: PMConnectionService,
@@ -1588,6 +1626,29 @@ def test_a_board_task_gone_before_the_run_is_created_is_skipped(
     )
 
     assert (result["dispatch_action"], result["dispatch_reason"]) == ("skipped", "no_board_task")
+    assert _runs(factory) == []
+
+
+def test_a_board_task_waiting_on_a_dependency_is_skipped(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#646: admission refuses a task whose dependencies are not done; that is data too."""
+    connection_id = _seed_connection(factory, project_id)
+    row_id = _seed_delivery(factory, connection_id, payload_hash="hash-task-blocked")
+
+    def _blocked(*_args: Any, **_kwargs: Any) -> None:
+        raise TaskBlocked(["CORE-1"])
+
+    monkeypatch.setattr(pm_dispatch_module, "create_and_enqueue_run", _blocked)
+    result = process_webhook(
+        factory, row_id, connections=connections, payload=_payload(), enqueue_run=lambda _o: None
+    )
+
+    assert (result["dispatch_action"], result["dispatch_reason"]) == ("skipped", "task_blocked")
     assert _runs(factory) == []
 
 

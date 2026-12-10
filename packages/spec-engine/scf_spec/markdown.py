@@ -34,6 +34,7 @@ Document shape (a YAML frontmatter block for scalar/list *metadata*, then
     ## Requirements
 
     - **R1**: <text>
+    - **R2** (after R1): <text>
 
     ## Acceptance Criteria
 
@@ -125,6 +126,10 @@ _ADR_SEP = " — "  # id — title (em dash, spaced)
 
 # ``- **ID**: text`` (Requirements / Open Questions).
 _BOLD_BULLET = re.compile(r"^- \*\*(?P<id>[^*]+)\*\*:\s?(?P<text>.*)$")
+# ``- **ID** (after R1, R2): text`` (Requirements / Non-Goals; the parenthetical is optional).
+_REQ_BULLET = re.compile(
+    r"^- \*\*(?P<id>[^*]+)\*\*(?: \(after (?P<deps>[^)]*)\))?:\s?(?P<text>.*)$"
+)
 # ``- **ID** (refs): text`` (Acceptance Criteria; the parenthetical is optional).
 _ACCEPT_BULLET = re.compile(r"^- \*\*(?P<id>[^*]+)\*\*(?: \((?P<refs>[^)]*)\))?:\s?(?P<text>.*)$")
 # ``  - Resolution: text`` (indented sub-bullet under an open question).
@@ -155,6 +160,11 @@ def _frontmatter(manifest: SpecManifest) -> str:
         allow_unicode=True,
     )
     return f"---\n{body}---"
+
+
+def _requirement_line(requirement: Requirement) -> str:
+    after = f" (after {', '.join(requirement.depends_on)})" if requirement.depends_on else ""
+    return f"- **{requirement.id}**{after}: {requirement.text}"
 
 
 def _acceptance_lines(criterion: AcceptanceCriterion) -> list[str]:
@@ -195,11 +205,11 @@ def render_spec_md(manifest: SpecManifest) -> str:
 
     if manifest.requirements:
         parts += ["", f"{_H2}Requirements", ""]
-        parts += [f"- **{r.id}**: {r.text}" for r in manifest.requirements]
+        parts += [_requirement_line(r) for r in manifest.requirements]
 
     if manifest.non_goals:
         parts += ["", f"{_H2}Non-Goals", ""]
-        parts += [f"- **{n.id}**: {n.text}" for n in manifest.non_goals]
+        parts += [_requirement_line(n) for n in manifest.non_goals]
 
     if manifest.acceptance_criteria:
         parts += ["", f"{_H2}Acceptance Criteria", ""]
@@ -298,10 +308,11 @@ def _parse_goal(section: _Section) -> str:
 def _parse_requirements(section: _Section) -> list[Requirement]:
     out: list[Requirement] = []
     for line_no, text in _nonblank(section):
-        match = _BOLD_BULLET.match(text)
+        match = _REQ_BULLET.match(text)
         if not match:
             raise SpecParseError("requirement must be '- **ID**: text'", line=line_no)
-        out.append(Requirement(id=match["id"].strip(), text=match["text"].strip()))
+        deps = [d.strip() for d in (match["deps"] or "").split(",") if d.strip()]
+        out.append(Requirement(id=match["id"].strip(), text=match["text"].strip(), depends_on=deps))
     return out
 
 

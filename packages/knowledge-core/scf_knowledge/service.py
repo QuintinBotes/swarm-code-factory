@@ -31,14 +31,15 @@ reported as :attr:`rerank_status` ``"off"`` (weighted-RRF order).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Iterable, Mapping
 
-from scf_contracts.dtos import Chunk, IndexResult, KnowledgeScope, RetrievedChunk
+from scf_contracts.dtos import Chunk, IndexResult, KnowledgeScope, Ranked, RetrievedChunk
 from scf_contracts.protocols import EmbeddingClient, RerankerClient
 from scf_knowledge.retriever import HybridRetriever
 from scf_knowledge.stores import Bm25Store, PgVectorStore, SessionFactory
 
-__all__ = ["KnowledgeService"]
+__all__ = ["KnowledgeService", "asks_about_tests", "is_test_path"]
 
 #: How many results each leg (semantic / keyword) contributes before fusion
 #: (spec pipeline: "top-50" per leg).
@@ -47,9 +48,47 @@ DEFAULT_CANDIDATE_K: int = 50
 #: How many fused candidates are sent to the (more expensive) reranker.
 DEFAULT_RERANK_CANDIDATES: int = 50
 
-#: Most passages one file contributes to a search's results (#525): one large
-#: file must not fill every top slot.
+#: Most passages one file sends to the reranker (#525): one large file must not
+#: fill every candidate slot. The results then keep one passage per file and list
+#: the file's other hits under ``metadata["related"]`` (#676).
 MAX_RESULTS_PER_FILE: int = 2
+
+#: Most other hits of a file one result lists under ``metadata["related"]``.
+MAX_RELATED: int = 5
+
+#: Weight factor of a test file's passages when the query does not ask about
+#: tests (#676): tests and mocks repeat a symbol's name more than its source does.
+TEST_PATH_WEIGHT: float = 0.5
+
+#: Directory names that hold tests, compared lower-cased; so does any ending in
+#: ``tests`` or ``.test`` (``UnitTests``, ``App.Tests``, ``App.Test``).
+_TEST_DIRS = frozenset(
+    {"test", "testing", "__tests__", "__mocks__", "mocks", "fixtures", "e2e", "testdata"}
+)
+_TEST_FILE_RE = re.compile(
+    r"^(?:test_|conftest\.py$)|_test\.\w+$|\.(?:test|spec|mock)s?\.\w+$"
+    r"|[a-z0-9](?:Tests?|Mocks?)\.\w+$|^(?:Test|Mock)[A-Z]\w*\.\w+$"
+)
+#: Query words that ask about tests, after splitting identifiers into words.
+_TEST_WORDS = frozenset(
+    {"test", "tests", "testing", "tested", "mock", "mocks", "fixture", "fixtures"}
+)
+
+
+def is_test_path(path: str | None) -> bool:
+    """Whether ``path`` names a test, mock or fixture file (#676)."""
+    if not path:
+        return False
+    *dirs, name = path.replace("\\", "/").split("/")
+    return bool(_TEST_FILE_RE.search(name)) or any(
+        d.lower() in _TEST_DIRS or d.lower().endswith(("tests", ".test")) for d in dirs
+    )
+
+
+def asks_about_tests(query: str) -> bool:
+    """Whether ``query`` mentions tests (``test_retry``, ``RetryTests``, "mocks")."""
+    return any(w.lower() in _TEST_WORDS for w in re.findall(r"[A-Za-z][a-z]*", query))
+
 
 #: Default per-call reranker latency budget (ms) — matches
 #: :data:`scf_knowledge.reranker.DEFAULT_RERANK_TIMEOUT_MS`.
@@ -170,6 +209,10 @@ class KnowledgeService:
         """Embed rows indexed before an embedder was configured (see the store)."""
         return self._require_store().embed_missing(source_id)
 
+    def refresh_counts(self, source_id: str) -> None:
+        """Store ``source_id``'s chunk and file counts on its row (see the store)."""
+        self._require_store().refresh_counts(source_id)
+
     # -- sync surface (Task 1.4): makes the service a ``sync.SyncStore``) ---- #
 
     def source_paths(self, source_id: str) -> set[str]:
@@ -210,14 +253,57 @@ class KnowledgeService:
             # "fused" ablation (corpus_eval) fuses [semantic, keyword].
             rankings.insert(0, self._retriever.semantic(query, scope, self._candidate_k))
         fused = self._retriever.fuse(rankings)
-        per_file: dict[object, int] = {}
+        if not asks_about_tests(query):
+            fused = _demote_tests(fused)
+        by_file: dict[object, list[Ranked]] = {}
         diverse = []
         for item in fused:
-            # A chunk without a path is its own "file".
-            chunk = item.chunk
-            key = (chunk.source_id, chunk.path) if chunk and chunk.path else item.chunk_id
-            per_file[key] = per_file.get(key, 0) + 1
-            if per_file[key] <= MAX_RESULTS_PER_FILE:
+            hits = by_file.setdefault(_file_key(item.chunk, item.chunk_id), [])
+            hits.append(item)
+            if len(hits) <= MAX_RESULTS_PER_FILE:
                 diverse.append(item)
         candidates = diverse[: self._rerank_candidates]
-        return self._retriever.rerank(query, candidates, k)
+        # One result per file, its best passage after the rerank; the file's
+        # other hits are listed under ``related`` (#676).
+        results: list[RetrievedChunk] = []
+        for chunk in self._retriever.rerank(query, candidates, len(candidates)):
+            key = _file_key(chunk, chunk.id)
+            if key not in by_file:  # the file's best passage is already a result
+                continue
+            hits = by_file.pop(key)
+            related = [
+                {"id": h.chunk.id, "start_line": h.chunk.start_line, "end_line": h.chunk.end_line}
+                for h in hits
+                if h.chunk is not None and h.chunk.id != chunk.id
+            ][:MAX_RELATED]
+            if related:
+                chunk = chunk.model_copy(
+                    update={"metadata": {**chunk.metadata, "related": related}}
+                )
+            results.append(chunk)
+            if len(results) == k:
+                break
+        return results
+
+
+def _file_key(chunk: RetrievedChunk | None, chunk_id: object) -> object:
+    """A passage's file; a chunk without a path is its own "file"."""
+    return (chunk.source_id, chunk.path) if chunk and chunk.path else chunk_id
+
+
+def _demote_tests(fused: list[Ranked]) -> list[Ranked]:
+    """``fused`` with test files' scores and weights at :data:`TEST_PATH_WEIGHT` (#676).
+
+    The weight carries the factor through the rerank (relevance x weight) and
+    its weighted-RRF fallback; the score reorders the candidates before it.
+    """
+    scored: list[tuple[float, Ranked]] = []
+    for item in fused:
+        chunk = item.chunk
+        if chunk is not None and is_test_path(chunk.path):
+            weight = (chunk.weight or 1.0) * TEST_PATH_WEIGHT
+            item = item.model_copy(update={"chunk": chunk.model_copy(update={"weight": weight})})
+            scored.append((item.score * TEST_PATH_WEIGHT, item))
+        else:
+            scored.append((item.score, item))
+    return [item for _, item in sorted(scored, key=lambda pair: pair[0], reverse=True)]

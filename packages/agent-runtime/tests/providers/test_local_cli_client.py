@@ -6,9 +6,12 @@ import os
 import subprocess
 import tempfile
 
+import pytest
+
+from scf_agent import AgentRunner
 from scf_agent.providers.local_cli.client import LocalCliModelClient
 from scf_agent.providers.local_cli.detect import CliName
-from scf_contracts import ModelMessage, ModelRequest
+from scf_contracts import AgentObjective, ModelMessage, ModelRequest, RunStatus, TokenUsage
 
 ENVELOPE = '{"content": "ok", "tool_calls": [], "stop_reason": "end_turn"}'
 
@@ -101,6 +104,66 @@ def test_repair_retry_can_succeed():
 
     client = LocalCliModelClient(cli_name=CliName.claude, runner=run)
     assert client.complete(_request()).content == "ok"
+
+
+def _claude_result(inner: str, **usage: int) -> str:
+    return json.dumps({"type": "result", "result": inner, "total_cost_usd": 0.1, "usage": usage})
+
+
+def test_claude_reports_the_tokens_it_spent_with_cache_as_input():
+    """#653: the CLI's own usage, not the envelope's, and never zero."""
+    raw = _claude_result(
+        ENVELOPE,
+        input_tokens=2,
+        cache_creation_input_tokens=38_000,
+        cache_read_input_tokens=10_000,
+        output_tokens=4,
+    )
+    client = LocalCliModelClient(cli_name=CliName.claude, runner=_runner(raw))
+    assert client.complete(_request()).usage == TokenUsage(input_tokens=48_002, output_tokens=4)
+
+
+def test_a_repair_retry_reports_both_invocations():
+    outputs = iter(
+        [
+            _claude_result("garbage", input_tokens=100, output_tokens=10),
+            _claude_result(ENVELOPE, input_tokens=120, output_tokens=5),
+        ]
+    )
+
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout=next(outputs), stderr="")
+
+    client = LocalCliModelClient(cli_name=CliName.claude, runner=run)
+    assert client.complete(_request()).usage == TokenUsage(input_tokens=220, output_tokens=15)
+
+
+def test_codex_reports_the_tokens_of_its_completed_turns():
+    events = [
+        {"type": "thread.started"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": ENVELOPE}},
+        {"type": "turn.completed", "usage": {"input_tokens": 19_533, "output_tokens": 5}},
+        {"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 7}},
+    ]
+    stdout = "\n".join(json.dumps(event) for event in events)
+    backend = LocalCliModelClient(cli_name=CliName.codex)._backend
+    assert backend.usage(stdout) == TokenUsage(input_tokens=19_633, output_tokens=12)
+    assert backend.usage('{"type":"thread.started"}') is None
+
+
+def test_a_cli_reporting_no_usage_leaves_usage_unknown_not_zero():
+    """Without a report the response carries none, so the budget charges an estimate."""
+    client = LocalCliModelClient(cli_name=CliName.claude, runner=_runner(ENVELOPE))
+    assert client.complete(_request()).usage is None
+    assert LocalCliModelClient(cli_name=CliName.muse)._backend.usage("{}") is None
+
+
+def test_malformed_cli_usage_counts_read_as_zero():
+    raw = _claude_result(ENVELOPE)
+    raw = raw.replace('"usage": {}', '"usage": {"input_tokens": "x", "output_tokens": true}')
+    client = LocalCliModelClient(cli_name=CliName.claude, runner=_runner(raw))
+    response = client.complete(_request())
+    assert response.content == "ok" and response.usage == TokenUsage()
 
 
 def test_stderr_passes_through_redactor(caplog):
@@ -388,6 +451,34 @@ def test_model_id_is_namespaced_on_every_failure_path():
         assert response.model == "local-cli:claude", (
             f"{expected_reason} must still be metered as a local-CLI run"
         )
+
+
+@pytest.mark.parametrize("name", list(CliName))
+def test_every_cli_runs_in_a_fresh_directory_that_is_removed_afterwards(name):
+    """No project file is there for the CLI to load: only the prompt file, if it takes one."""
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append((kwargs["cwd"], os.listdir(kwargs["cwd"])))
+        return subprocess.CompletedProcess(argv, 0, stdout=ENVELOPE, stderr="")
+
+    client = LocalCliModelClient(cli_name=name, runner=run)
+    client.complete(_request())
+    client.complete(_request())
+    dirs = {path for path, _ in seen}
+    assert len(dirs) == len(seen) >= 2
+    assert all(set(files) <= {"prompt.txt"} for _, files in seen)
+    assert not any(os.path.exists(path) for path in dirs)
+
+
+def test_a_cli_too_old_for_a_flag_says_so_in_the_run_error():
+    refusal = "error: unknown option '--safe-mode'"
+    client = LocalCliModelClient(
+        cli_name=CliName.claude, runner=_runner("", returncode=1, stderr=refusal)
+    )
+    result = AgentRunner(client).run(AgentObjective(objective="say ok"))
+    assert result.status is RunStatus.FAILED
+    assert refusal in (result.error or "")
 
 
 def test_muse_reads_a_private_prompt_file_that_is_removed_afterwards():

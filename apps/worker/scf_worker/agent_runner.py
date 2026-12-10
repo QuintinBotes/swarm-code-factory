@@ -34,7 +34,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -81,7 +81,7 @@ from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import SandboxKind as DbSandboxKind
 from scf_db.session import create_session_factory
 from scf_obs.genai import agent_span
-from scf_worker.celery_app import celery_app
+from scf_worker.celery_app import RELIABILITY, celery_app
 from scf_worker.criterion_proof import NO_TESTS_COMMAND, PROVEN, proof_summary, prove_criteria
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.finalizer import push_and_open_pr, push_branch, workspace_credentials
@@ -89,7 +89,7 @@ from scf_worker.held_out_check import changed_test_hooks
 from scf_worker.observability import process_usage_meter
 from scf_worker.observability.cost import MeteredModelClient, RunCostScope
 from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
-from scf_worker.reliability import ScfTask
+from scf_worker.reliability import AGENT_RUN_SOFT_TIME_LIMIT_ENV, ScfTask
 from scf_worker.review_rules import (
     POLICY_COMMIT_KEY,
     pin_policy_commit,
@@ -588,7 +588,14 @@ def _maybe_persist_recording(runner: AgentRunner, objective: dict[str, Any]) -> 
         logger.exception("failed to persist run recording (non-fatal)")
 
 
-@celery_app.task(bind=True, base=ScfTask, name="scf.agent.run")
+@celery_app.task(
+    bind=True,
+    base=ScfTask,
+    name="scf.agent.run",
+    # Its own limits, not every task's 300 s: a run makes many slow model calls (#635).
+    soft_time_limit=RELIABILITY.agent_run_soft_time_limit,
+    time_limit=RELIABILITY.agent_run_time_limit,
+)
 def run_agent_task(
     self: ScfTask,
     objective: dict[str, Any],
@@ -705,6 +712,8 @@ class PreparedRun:
     workspace_id: uuid.UUID
     persisted_row: bool
     events: RunRecord | None
+    #: The loop's steps as they are made, so a run stopped part way keeps its trace (#635).
+    steps: list[Step] = field(default_factory=list)
 
 
 def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | None]:
@@ -797,7 +806,7 @@ def execute_run(
             tools=workspace.tools if workspace else None,
             repo_root=workspace.path if workspace else None,
             token_budget=_run_token_budget(),
-            on_step=events.on_step if events is not None else None,
+            on_step=lambda step: _keep_step(run, step),
             genai_spans=True,
             cost_cap_usd=_run_cost_cap(parsed),
             spend_cap=spend_cap,
@@ -854,6 +863,12 @@ def execute_run(
     if persist_recording:
         _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
     return result
+
+
+def _keep_step(run: PreparedRun, step: Step) -> None:
+    run.steps.append(step)
+    if run.events is not None:
+        run.events.on_step(step)
 
 
 #: The message of the commit that keeps an unfinished run's uncommitted work (#648).
@@ -1078,25 +1093,47 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
 
 
 def failure_result(
-    run_id: uuid.UUID, task_id: uuid.UUID | None, exc: BaseException
+    run_id: uuid.UUID,
+    task_id: uuid.UUID | None,
+    exc: BaseException,
+    *,
+    steps: list[Step] | None = None,
+    time_limit: tuple[float, str] | None = None,
 ) -> AgentRunResult:
     """The result a failure leaves: Celery's soft time limit escalates, anything else fails.
 
     A provider that refuses for want of credit leaves ``model_credit_exhausted`` (#393).
+    The result keeps the ``steps`` made before the failure. An escalation names how
+    long the run had and the setting that raises it (#635): ``time_limit``, else the
+    limit of the Celery task it ran in.
     """
     from celery.exceptions import SoftTimeLimitExceeded
 
     if isinstance(exc, SoftTimeLimitExceeded):
+        seconds, setting = time_limit or _task_soft_time_limit()
         return AgentRunResult(
             run_id=run_id,
             task_id=task_id,
             status=RunStatus.ESCALATED,
-            error="soft_time_limit_exceeded",
+            steps=steps or [],
+            error=f"soft_time_limit_exceeded: the run had {seconds:g} s; raise {setting}"
+            " to give it longer",
         )
     error = (
         exc.reason if isinstance(exc, ModelCreditExhausted | ToolchainMissing) else _error_text(exc)
     )
-    return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
+    return AgentRunResult(
+        run_id=run_id, task_id=task_id, status=RunStatus.FAILED, steps=steps or [], error=error
+    )
+
+
+def _task_soft_time_limit() -> tuple[float, str]:
+    """The soft limit of the Celery task running now and the setting that raises it."""
+    from celery import current_task
+
+    if getattr(current_task, "name", None) == run_agent_task.name:
+        return RELIABILITY.agent_run_soft_time_limit, AGENT_RUN_SOFT_TIME_LIMIT_ENV
+    return RELIABILITY.task_soft_time_limit, "SCF_TASK_SOFT_TIME_LIMIT"
 
 
 def _error_text(exc: BaseException) -> str:
@@ -1124,7 +1161,7 @@ def _closed_out_on_failure(run: PreparedRun) -> Iterator[None]:
             run.objective,
             run.run_id,
             run.workspace_id,
-            failure_result(run.run_id, run.objective.task_id, exc),
+            failure_result(run.run_id, run.objective.task_id, exc, steps=run.steps),
             events=run.events,
             persisted_row=run.persisted_row,
         )
@@ -1158,13 +1195,16 @@ def _record_terminal(
 
 
 def _mark_started(run_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
-    """Stamp ``started_at`` when a worker picks the run up (best effort)."""
+    """Mark the run running, and stamp when, as a worker picks it up (best effort)."""
     try:
         with create_session_factory()() as session:
-            row = session.get(AgentRun, run_id)
-            if row is not None and row.workspace_id == workspace_id and row.started_at is None:
-                row.started_at = datetime.now(UTC)
-                session.commit()
+            row = session.get(AgentRun, run_id, with_for_update=True)
+            if row is None or row.workspace_id != workspace_id:
+                return
+            if row.status is DbRunStatus.PENDING:  # never reopens a run that ended
+                row.status = DbRunStatus.RUNNING
+            row.started_at = row.started_at or datetime.now(UTC)
+            session.commit()
     except Exception:
         logger.exception("could not mark agent run %s started", run_id)
 
@@ -1229,7 +1269,8 @@ def _write_run_outcome(
             # The bundle's refs travel with the recorded outcome (spec J §2.5).
             result.artifacts["context_refs"] = list(row.context_refs)
         row.status = DbRunStatus(result.status.value)
-        row.steps = [step.model_dump(mode="json") for step in result.steps]
+        if result.steps:  # a result made without the loop's keeps the steps already saved (#636)
+            row.steps = [step.model_dump(mode="json") for step in result.steps]
         # Preserve the write-back and executor claims: replacing output wholesale
         # would erase their at-most-once guards on a redelivery.
         previous = row.output or {}

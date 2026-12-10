@@ -27,7 +27,7 @@ from scf_knowledge import (
     build_reranker_from_settings,
     chunk_file,
 )
-from scf_knowledge.sync import embed_backlog
+from scf_knowledge.sync import embed_backlog, refresh_counts
 from scf_worker.celery_app import celery_app
 from scf_worker.reliability import ScfTask
 
@@ -52,6 +52,7 @@ def index_source(store: KnowledgeStore, source_id: str, files: Mapping[str, str]
     """Chunk ``files`` and index them into ``store`` for ``source_id``."""
     result = store.index(source_id, chunk_files(files))
     embedded, errors = embed_backlog(store, source_id)
+    refresh_counts(store, source_id)
     return result.model_copy(
         update={"updated": result.updated + embedded, "errors": [*result.errors, *errors]}
     )

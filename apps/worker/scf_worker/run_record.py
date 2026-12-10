@@ -20,6 +20,7 @@ from scf_api.services.run_record import (
     HANDOFF_KEY,
     RunEventSink,
     record_handoff,
+    record_step,
     record_usage,
     spend_cap_reason,
 )
@@ -87,6 +88,7 @@ class InProcessRunRecord:
         self._run_id = run_id
         self._workspace_id = workspace_id
         self._factory = session_factory
+        self._redact = redact
         self._events = RunEventSink(
             run_id, workspace_id, session_factory=session_factory, redact=redact
         )
@@ -102,7 +104,11 @@ class InProcessRunRecord:
         return self._events.emit(draft)
 
     def on_step(self, step: Step) -> None:
+        """The step's events, then the step itself on the run (#636)."""
         self._events.on_step(step)
+        with self._factory() as session:
+            record_step(session, self._run_id, self._workspace_id, step, self._redact)
+            session.commit()
 
     def record_handoff(self, result: AgentRunResult) -> bool:
         """Once, before close-out; never sets a terminal status or ``completed_at``."""

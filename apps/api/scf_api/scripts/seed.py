@@ -28,7 +28,8 @@ from scf_contracts.enums import APIKeyKind
 from scf_contracts.enums import UserRole as ContractUserRole
 from scf_contracts.env import getenv
 from scf_contracts.legacy_names import warn_once
-from scf_db.models import Project, User, Workspace
+from scf_db.models import Project, RoleGrant, User, Workspace
+from scf_db.models.enums import PrincipalType, ScopeType
 from scf_db.models.enums import UserRole as DbUserRole
 from scf_db.session import create_session_factory
 
@@ -155,6 +156,30 @@ def seed() -> None:
             logger.info("created demo admin user email=%s", DEMO_ADMIN_EMAIL)
         else:
             logger.info("demo admin user already present email=%s", admin.email)
+
+        # Project listing and access are read from role grants, not the user's flat
+        # role, so without this grant the admin (and its key) sees no project (#644).
+        grant = select(RoleGrant.id).where(
+            RoleGrant.workspace_id == workspace.id,
+            RoleGrant.principal_type == PrincipalType.USER,
+            RoleGrant.principal_id == admin.id,
+            RoleGrant.scope_type == ScopeType.WORKSPACE,
+            RoleGrant.scope_id == workspace.id,
+            RoleGrant.role == DbUserRole.ADMIN,
+        )
+        if session.scalar(grant) is None:
+            session.add(
+                RoleGrant(
+                    workspace_id=workspace.id,
+                    principal_type=PrincipalType.USER,
+                    principal_id=admin.id,
+                    scope_type=ScopeType.WORKSPACE,
+                    scope_id=workspace.id,
+                    role=DbUserRole.ADMIN,
+                )
+            )
+            session.flush()
+            logger.info("granted the demo admin the workspace admin role")
 
         # A task's project is a required FK, so a workspace with no project can
         # hold no work at all: the board's New-task dialog does not ask for a

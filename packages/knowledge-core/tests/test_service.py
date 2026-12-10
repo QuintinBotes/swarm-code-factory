@@ -23,6 +23,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts.dtos import Chunk, KnowledgeScope, RetrievedChunk
+from scf_contracts.enums import ChunkType
 from scf_contracts.protocols import KnowledgeStore
 from scf_db.base import Base
 from scf_db.models import KnowledgeSource, Workspace
@@ -30,7 +31,13 @@ from scf_db.session import create_session_factory
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.reranker import FixtureRerankerClient
-from scf_knowledge.service import MAX_RESULTS_PER_FILE, KnowledgeService
+from scf_knowledge.service import (
+    MAX_RELATED,
+    TEST_PATH_WEIGHT,
+    KnowledgeService,
+    asks_about_tests,
+    is_test_path,
+)
 from scf_knowledge.stores import VectorLegUnconfiguredError
 
 
@@ -302,6 +309,91 @@ def test_one_file_never_fills_every_result_slot() -> None:
     service, scope = _bm25_service(
         [*big, Chunk(content="widget handler", path="Small.cs", start_line=1)]
     )
-    paths = [hit.path for hit in service.search("widget handler", scope, k=5)]
-    assert paths.count("Big.cs") == MAX_RESULTS_PER_FILE
-    assert "Small.cs" in paths
+    hits = service.search("widget handler", scope, k=5)
+    # One result per file (#676); the file's other hits are listed as related.
+    assert sorted(hit.path or "" for hit in hits) == ["Big.cs", "Small.cs"]
+    [best] = [hit for hit in hits if hit.path == "Big.cs"]
+    related = best.metadata["related"]
+    assert 1 <= len(related) <= MAX_RELATED
+    assert best.id not in {r["id"] for r in related}
+    assert {r["start_line"] for r in related} <= {n * 10 for n in range(6)}
+
+
+def test_a_summary_and_its_code_chunk_make_one_result() -> None:
+    service, scope = _bm25_service(
+        [
+            Chunk(content="def retry_backoff(attempt): return 2 ** attempt", path="app/retry.py"),
+            Chunk(
+                content="app/retry.py: retry_backoff - def retry_backoff(attempt)",
+                chunk_type=ChunkType.SUMMARY,
+                path="app/retry.py",
+            ),
+        ]
+    )
+    hits = service.search("retry_backoff", scope, k=10)
+    assert [hit.path for hit in hits] == ["app/retry.py"]
+    assert len(hits[0].metadata["related"]) == 1
+
+
+def test_test_files_rank_below_the_source_unless_the_query_asks_for_tests() -> None:
+    service, scope = _bm25_service(
+        [
+            Chunk(content="def parse_retry_header(value): ...", path="app/retry.py"),
+            Chunk(
+                content="def test_parse_retry_header(): parse_retry_header parse_retry_header",
+                path="tests/test_retry.py",
+            ),
+            Chunk(
+                content="parse_retry_header mock parse_retry_header",
+                path="src/__mocks__/retry.ts",
+            ),
+        ]
+    )
+    plain = service.search("parse retry header", scope, k=3)
+    assert plain[0].path == "app/retry.py"
+    [demoted] = [hit for hit in plain if hit.path == "tests/test_retry.py"]
+    assert demoted.weight == pytest.approx(TEST_PATH_WEIGHT)
+    asked = service.search("tests for parse retry header", scope, k=3)
+    assert asked[0].path != "app/retry.py"
+    assert all(hit.weight == pytest.approx(1.0) for hit in asked)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/test_retry.py",
+        "pkg/retry_test.go",
+        "src/retry.test.ts",
+        "src/retry.spec.tsx",
+        "src/App.Tests/RetryPolicyTests.cs",
+        "src/Retry/RetryPolicyTest.java",
+        "src/__mocks__/http.ts",
+        "conftest.py",
+        "web/e2e/login.ts",
+        "src/MyApp.UnitTests/Helpers.cs",
+    ],
+)
+def test_test_paths_are_recognised(path: str) -> None:
+    assert is_test_path(path)
+
+
+@pytest.mark.parametrize(
+    "path", ["src/latest.py", "app/contest.py", "docs/testing-guide.md", "src/Attest.cs", None]
+)
+def test_source_paths_are_not_test_paths(path: str | None) -> None:
+    assert not is_test_path(path)
+
+
+@pytest.mark.parametrize(
+    ("query", "asks"),
+    [
+        ("how are retries backed off", False),
+        ("latest retry policy", False),
+        ("tests for the retry policy", True),
+        ("test_retry_policy", True),
+        ("RetryPolicyTests", True),
+        ("which mocks stub the http client", True),
+    ],
+)
+def test_a_query_asks_about_tests(query: str, asks: bool) -> None:
+    assert asks_about_tests(query) is asks
