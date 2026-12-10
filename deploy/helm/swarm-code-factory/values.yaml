@@ -299,6 +299,8 @@ config:
   rerankEnabled: "false"
   # "true" forces supervised mode in every workspace (docs/self-hosting/factory-pause.md).
   autonomyDisabled: ""
+  # Private hosts SCF may call, by exact name, such as an embedder on your network.
+  outboundAllowlist: []
 
 # --------------------------------------------------------------------------- #
 # Spec store (#366). The spec engine keeps its documents on a filesystem, so   #
