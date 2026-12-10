@@ -187,7 +187,11 @@ def classify_path(path: str | None) -> ChunkType:
     ext = f".{ext}" if "." in name else ""
 
     # Policy files / AGENTS.md — highest freshness.
-    if name == "agents.md" or name in {"policy.yaml", "policy.yml"} or ".forge" in parts:
+    if (
+        name == "agents.md"
+        or name in {"policy.yaml", "policy.yml"}
+        or {".scf", ".forge"} & set(parts)
+    ):  # .forge: pre-rename repos
         return ChunkType.POLICY
 
     # README files.

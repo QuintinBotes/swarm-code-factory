@@ -225,6 +225,28 @@ def embed_backlog(store: object, source_id: str) -> tuple[int, list[str]]:
         return 0, [f"embedding backlog: {type(exc).__name__}"]
 
 
+@runtime_checkable
+class CountingStore(Protocol):
+    """A store that keeps each source's chunk and file counts on its row (#675)."""
+
+    def refresh_counts(self, source_id: str) -> None: ...
+
+
+def refresh_counts(store: object, source_id: str) -> None:
+    """Store ``source_id``'s chunk and file counts, if the store can; never raises.
+
+    Called last by everything that writes or deletes a source's chunks, also
+    when that failed part-way. When the refresh itself fails, the old counts
+    stay until the next sync.
+    """
+    if not isinstance(store, CountingStore):
+        return
+    try:
+        store.refresh_counts(source_id)
+    except Exception:
+        _log.warning("a knowledge source's counts were not refreshed", exc_info=True)
+
+
 # --------------------------------------------------------------------------- #
 # Change set                                                                   #
 # --------------------------------------------------------------------------- #
@@ -881,45 +903,50 @@ def _reconcile(
         )
 
     errors: list[str] = []
-    for paths, chunks in batches:
-        written = store.index(source_id, list(chunks))
-        indexed += written.indexed
-        updated += written.updated
-        skipped += written.skipped
-        current: dict[str, set[str]] = {path: set() for path in paths}
-        for chunk in chunks:
-            content_hash = chunk.content_hash or hashlib.sha256(chunk.content.encode()).hexdigest()
-            current.setdefault(chunk.path or "", set()).add(content_hash)
-        if written.errors:
-            # Some new chunks were not written: deleting the old ones now could
-            # leave a file with none. The next sync retries them.
-            errors += written.errors
-        else:
-            replaced += store.delete_stale(source_id, current)
-        seen.update(current)
-        files += len(paths)
-        if progress is not None:
-            progress(files, totals(errors))
-    if errors:
-        return totals(errors)  # nothing else is deleted after a write failed
+    try:
+        for paths, chunks in batches:
+            written = store.index(source_id, list(chunks))
+            indexed += written.indexed
+            updated += written.updated
+            skipped += written.skipped
+            current: dict[str, set[str]] = {path: set() for path in paths}
+            for chunk in chunks:
+                content_hash = (
+                    chunk.content_hash or hashlib.sha256(chunk.content.encode()).hexdigest()
+                )
+                current.setdefault(chunk.path or "", set()).add(content_hash)
+            if written.errors:
+                # Some new chunks were not written: deleting the old ones now could
+                # leave a file with none. The next sync retries them.
+                errors += written.errors
+            else:
+                replaced += store.delete_stale(source_id, current)
+            seen.update(current)
+            files += len(paths)
+            if progress is not None:
+                progress(files, totals(errors))
+        if errors:
+            return totals(errors)  # nothing else is deleted after a write failed
 
-    # Changed paths no batch held (no longer readable) keep no chunks.
-    missing = set(expected) - seen
-    if missing:
-        replaced += store.delete_stale(source_id, dict.fromkeys(missing, ()))
-    gone = set(removed) - seen - set(expected)
-    deleted = store.delete_source_paths(source_id, gone) if gone else 0
-    if prune:
-        orphans = store.source_paths(source_id) - seen
-        if orphans and not seen:
-            # An unmounted volume or a wrong root reads as empty: never wipe on that alone.
-            return totals([EMPTY_SYNC_REFUSED])
-        if orphans:
-            deleted += store.delete_source_paths(source_id, orphans)
-    # After pruning, so a vanished file's text is never sent to the provider.
-    embedded, backlog_errors = embed_backlog(store, source_id)
-    updated += embedded
-    return totals(backlog_errors)
+        # Changed paths no batch held (no longer readable) keep no chunks.
+        missing = set(expected) - seen
+        if missing:
+            replaced += store.delete_stale(source_id, dict.fromkeys(missing, ()))
+        gone = set(removed) - seen - set(expected)
+        deleted = store.delete_source_paths(source_id, gone) if gone else 0
+        if prune:
+            orphans = store.source_paths(source_id) - seen
+            if orphans and not seen:
+                # An unmounted volume or a wrong root reads as empty: never wipe on that alone.
+                return totals([EMPTY_SYNC_REFUSED])
+            if orphans:
+                deleted += store.delete_source_paths(source_id, orphans)
+        # After pruning, so a vanished file's text is never sent to the provider.
+        embedded, backlog_errors = embed_backlog(store, source_id)
+        updated += embedded
+        return totals(backlog_errors)
+    finally:
+        refresh_counts(store, source_id)
 
 
 def incremental_sync(

@@ -59,7 +59,7 @@ def repo(tmp_path: Path) -> Path:
     (root / "a.txt").write_text("a\n")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "init")
-    _git(root, "checkout", "-q", "-b", "forge/run-1")
+    _git(root, "checkout", "-q", "-b", "scf/run-1")
     (root / "b.txt").write_text("b\n")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "change")
@@ -81,7 +81,7 @@ def test_push_and_open_pr_mints_a_one_repo_token_and_opens_the_pr(repo: Path, pe
                     "number": 7,
                     "html_url": "https://github.com/acme/widgets/pull/7",
                     "state": "open",
-                    "head": {"ref": "forge/run-1", "sha": "abc"},
+                    "head": {"ref": "scf/run-1", "sha": "abc"},
                     "base": {"ref": "main"},
                     "title": "t",
                 },
@@ -93,7 +93,7 @@ def test_push_and_open_pr_mints_a_one_repo_token_and_opens_the_pr(repo: Path, pe
     Base.metadata.create_all(engine)
     pr = push_and_open_pr(
         repo_path=repo,
-        branch="forge/run-1",
+        branch="scf/run-1",
         repo_full_name="acme/widgets",
         base_branch="main",
         title="Add b",
@@ -107,9 +107,9 @@ def test_push_and_open_pr_mints_a_one_repo_token_and_opens_the_pr(repo: Path, pe
 
     mint = json.loads(seen[0].content)
     assert mint == {"repositories": ["widgets"], "permissions": RUN_TOKEN_PERMISSIONS}
-    assert pushed == [(repo, "forge/run-1", "https://github.com/acme/widgets.git", TOKEN)]
+    assert pushed == [(repo, "scf/run-1", "https://github.com/acme/widgets.git", TOKEN)]
     opened = json.loads(seen[1].content)
-    assert (opened["head"], opened["base"]) == ("forge/run-1", "main")
+    assert (opened["head"], opened["base"]) == ("scf/run-1", "main")
     assert seen[1].headers["authorization"] == f"Bearer {TOKEN}"
     assert pr.number == 7
 
@@ -121,7 +121,7 @@ def test_git_push_keeps_the_token_out_of_argv(repo: Path, monkeypatch: pytest.Mo
         "run",
         lambda argv, **kw: calls.append((argv, kw["env"])),
     )
-    git_push(repo, "forge/run-1", "https://github.com/acme/widgets.git", TOKEN)
+    git_push(repo, "scf/run-1", "https://github.com/acme/widgets.git", TOKEN)
     ((argv, env),) = calls
     assert TOKEN not in " ".join(argv)
     assert "core.hooksPath=/dev/null" in argv and "--no-verify" in argv
@@ -132,8 +132,8 @@ def test_git_push_keeps_the_token_out_of_argv(repo: Path, monkeypatch: pytest.Mo
 def test_git_push_really_pushes_the_branch(repo: Path, tmp_path: Path) -> None:
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
-    git_push(repo, "forge/run-1", str(remote), TOKEN)
-    assert _git(remote, "rev-parse", "forge/run-1") == _git(repo, "rev-parse", "forge/run-1")
+    git_push(repo, "scf/run-1", str(remote), TOKEN)
+    assert _git(remote, "rev-parse", "scf/run-1") == _git(repo, "rev-parse", "scf/run-1")
 
 
 def test_credentials_repr_never_shows_the_key(pem: str) -> None:
@@ -176,19 +176,15 @@ def test_finalize_without_credentials_reports_not_configured(
 ) -> None:
     monkeypatch.setattr(GitHubAppCredentials, "from_env", classmethod(lambda cls: None))
     result = _succeeded()
-    agent_runner_module._finalize(
-        _objective(repo), result, branch="forge/run-1", run_id=uuid.uuid4()
-    )
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4())
     assert result.artifacts["pull_request"] == {"status": "not_configured"}
     assert result.status == RunStatus.SUCCEEDED
 
 
 def test_finalize_without_commits_opens_nothing(repo: Path) -> None:
-    _git(repo, "branch", "forge/empty", "main")
+    _git(repo, "branch", "scf/empty", "main")
     result = _succeeded()
-    agent_runner_module._finalize(
-        _objective(repo), result, branch="forge/empty", run_id=uuid.uuid4()
-    )
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/empty", run_id=uuid.uuid4())
     assert result.artifacts["pull_request"] == {"status": "no_changes"}
 
 
@@ -206,7 +202,7 @@ def test_finalize_opens_the_pr(repo: Path, monkeypatch: pytest.MonkeyPatch, pem:
     monkeypatch.setattr(agent_runner_module, "push_and_open_pr", fake_open)
     run_id = uuid.uuid4()
     result = _succeeded()
-    agent_runner_module._finalize(_objective(repo), result, branch="forge/run-1", run_id=run_id)
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/run-1", run_id=run_id)
     assert result.artifacts["pull_request"] == {
         "status": "opened",
         "number": 7,
@@ -227,9 +223,7 @@ def test_finalize_failure_fails_the_run_and_redacts(
 
     monkeypatch.setattr(agent_runner_module, "push_and_open_pr", boom)
     result = _succeeded()
-    agent_runner_module._finalize(
-        _objective(repo), result, branch="forge/run-1", run_id=uuid.uuid4()
-    )
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4())
     assert result.status == RunStatus.FAILED
     assert result.artifacts["pull_request"]["status"] == "failed"
     assert TOKEN not in (result.error or "") and TOKEN not in str(result.artifacts)
@@ -260,18 +254,18 @@ def test_branch_delivery_pushes_the_branch_and_opens_no_pr(
     result.artifacts["head_commit"] = "abc123"
 
     agent_runner_module._finalize(
-        _branch_only(repo), result, branch="forge/run-1", run_id=uuid.uuid4()
+        _branch_only(repo), result, branch="scf/run-1", run_id=uuid.uuid4()
     )
 
     assert result.status == RunStatus.SUCCEEDED
     assert result.artifacts["delivery"] == {
         "mode": "branch",
-        "branch": "forge/run-1",
+        "branch": "scf/run-1",
         "commit": "abc123",
         "status": "pushed",
     }
     assert "pull_request" not in result.artifacts
-    assert (pushed["branch"], pushed["repo_full_name"]) == ("forge/run-1", "acme/widgets")
+    assert (pushed["branch"], pushed["repo_full_name"]) == ("scf/run-1", "acme/widgets")
 
 
 def test_branch_delivery_without_credentials_keeps_the_run_and_says_so(
@@ -281,7 +275,7 @@ def test_branch_delivery_without_credentials_keeps_the_run_and_says_so(
     result = _succeeded()
 
     agent_runner_module._finalize(
-        _branch_only(repo), result, branch="forge/run-1", run_id=uuid.uuid4()
+        _branch_only(repo), result, branch="scf/run-1", run_id=uuid.uuid4()
     )
 
     assert result.status == RunStatus.SUCCEEDED
@@ -301,7 +295,7 @@ def test_a_failed_branch_push_fails_the_run_and_redacts(
     result = _succeeded()
 
     agent_runner_module._finalize(
-        _branch_only(repo), result, branch="forge/run-1", run_id=uuid.uuid4()
+        _branch_only(repo), result, branch="scf/run-1", run_id=uuid.uuid4()
     )
 
     assert result.status == RunStatus.FAILED
@@ -321,7 +315,7 @@ def test_push_branch_mints_a_contents_only_token_and_pushes(repo: Path, pem: str
     Base.metadata.create_all(engine)
     push_branch(
         repo_path=repo,
-        branch="forge/run-1",
+        branch="scf/run-1",
         repo_full_name="acme/widgets",
         workspace_id=uuid.uuid4(),
         credentials=GitHubAppCredentials(app_id="1", installation_id="2", private_key_pem=pem),
@@ -332,7 +326,7 @@ def test_push_branch_mints_a_contents_only_token_and_pushes(repo: Path, pem: str
 
     assert len(seen) == 1  # the mint, and no pull request call
     assert json.loads(seen[0].content)["permissions"] == {"contents": "write"}
-    assert pushed == [(repo, "forge/run-1", "https://github.com/acme/widgets.git", TOKEN)]
+    assert pushed == [(repo, "scf/run-1", "https://github.com/acme/widgets.git", TOKEN)]
 
 
 @pytest.mark.parametrize("status", [404, 422])
@@ -418,9 +412,7 @@ def test_the_finalizer_delivers_no_run_without_a_workflow_run_unless_in_developm
     monkeypatch.setattr(agent_runner_module, "push_and_open_pr", _never_open)
     result = _succeeded()
 
-    agent_runner_module._finalize(
-        _objective(repo), result, branch="forge/run-1", run_id=uuid.uuid4()
-    )
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4())
 
     assert result.artifacts["pull_request"] == {"status": "ungoverned_refused"}
     assert result.status == RunStatus.SUCCEEDED
@@ -443,9 +435,7 @@ def test_a_development_run_without_the_durable_engine_is_delivered_labelled_ungo
     monkeypatch.setattr(agent_runner_module, "push_and_open_pr", fake_open)
     result = _succeeded()
 
-    agent_runner_module._finalize(
-        _objective(repo), result, branch="forge/run-1", run_id=uuid.uuid4()
-    )
+    agent_runner_module._finalize(_objective(repo), result, branch="scf/run-1", run_id=uuid.uuid4())
 
     assert result.artifacts["pull_request"]["status"] == "opened"
     assert "ungoverned" in captured["body"].lower()

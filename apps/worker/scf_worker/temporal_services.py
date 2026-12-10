@@ -1042,7 +1042,7 @@ def run_checks_service(
     """Run the repository's declared checks on the agent's commit (#251).
 
     The commit is the head the attempt's agent run recorded, so a retry checks the same
-    code even if the run branch moved. The commands come from the ``.forge/policy.yaml``
+    code even if the run branch moved. The commands come from the ``.scf/policy.yaml``
     the agent run read: its base branch at the commit it pinned (#681), so an agent
     cannot change its own checks. A repository that declares none fails. Beside them
     run the gates on the diff (#187): ``secret_scan``, ``dependency_check`` (asking

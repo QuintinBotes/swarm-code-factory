@@ -18,7 +18,9 @@ from fastapi.testclient import TestClient
 from scf_api.deps import Principal
 from scf_api.main import create_app
 from scf_api.observability.redaction import redact_mapping
+from scf_api.routers.observability import get_observability_analytics_service
 from scf_api.services.approval_service import build_gate_registry, get_approval_service
+from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_approval import (
     ApprovalAuthorizer,
     ApprovalService,
@@ -70,6 +72,9 @@ def make_client(
         )
         authenticate_app(app, principal)
         app.dependency_overrides[get_approval_service] = lambda: service
+        app.dependency_overrides[get_observability_analytics_service] = lambda: (
+            build_analytics_service(workflow_db.factory)
+        )
         client = TestClient(app)
         client.__enter__()
         stack.append(client)
@@ -163,7 +168,7 @@ def _ids(client: TestClient, **query: Any) -> list[str]:
     return [item["id"] for item in resp.json()["items"]]
 
 
-def test_the_inbox_gathers_every_kind_oldest_first_in_the_callers_workspace(
+def test_the_inbox_gathers_the_kinds_by_urgency_then_age_in_the_callers_workspace(
     make_client: Callable[..., TestClient], workflow_db: Any
 ) -> None:
     """Criterion 1: kinds, fields, order, paging, approvals as /approvals has them,
@@ -197,10 +202,10 @@ def test_the_inbox_gathers_every_kind_oldest_first_in_the_callers_workspace(
     by_kind = {item["kind"]: item for item in body["items"]}
     assert list(by_kind) == [
         "run_parked",
-        "run_failed",
         "run_needs_input",
         "changes_requested",
         "approval",
+        "run_failed",  # nothing waits on it
     ]
     assert by_kind["run_parked"]["id"] == f"run:{parked}:review.1"
     assert by_kind["run_parked"]["reason"] == "budget_exhausted"
@@ -212,7 +217,16 @@ def test_the_inbox_gathers_every_kind_oldest_first_in_the_callers_workspace(
     assert by_kind["approval"]["id"] == f"approval:{approval_id}"
     assert by_kind["approval"]["link"] == f"/approvals?id={approval_id}"
     for item in body["items"]:
-        assert set(item) == {"id", "kind", "title", "reason", "waiting_since", "link", "state"}
+        assert set(item) == {
+            "id",
+            "kind",
+            "title",
+            "reason",
+            "urgency",
+            "waiting_since",
+            "link",
+            "state",
+        }
         assert item["state"] == "open" and item["link"].startswith("/")
     mine = client.get("/approvals", params={"mine": "true", "status": "pending"}).json()
     assert [f"approval:{a['id']}" for a in mine] == [

@@ -38,7 +38,7 @@ from typing import Annotated, Any, Self
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api._stubs import NotImplementedResponse
@@ -96,6 +96,7 @@ from scf_knowledge.sync import (
     freshness_sla_minutes,
     is_stale,
     is_tracker_source,
+    refresh_counts,
     resolve_sync_root,
 )
 from scf_knowledge.text import strip_uri_credentials
@@ -363,6 +364,7 @@ def index(
     _assert_source_in_workspace(factory, request.source_id, principal.workspace_id)
     result = svc.index(request.source_id, request.chunks)
     embedded, errors = embed_backlog(svc, request.source_id)
+    refresh_counts(svc, request.source_id)
     return result.model_copy(
         update={"updated": result.updated + embedded, "errors": [*result.errors, *errors]}
     )
@@ -509,43 +511,22 @@ def sources(
 ) -> list[KnowledgeSourceSummary]:
     """The caller's knowledge sources by name, with counts and freshness (READ).
 
-    One grouped query. ``config`` stays server-side except ``config.tracker``;
+    The counts are those its last sync stored (#675), never an aggregate over
+    its chunks. ``config`` stays server-side except ``config.tracker``;
     the uri loses its credentials. ``syncable`` is what ``POST /knowledge/sync``
     can sync with only a source id (a GitHub tracker or a local checkout source).
     """
     stmt = (
-        select(
-            KnowledgeSource,
-            func.count(RetrievalChunk.id),
-            func.count(RetrievalChunk.embedding),
-            func.max(RetrievalChunk.created_at),
-        )
-        .outerjoin(
-            RetrievalChunk,
-            and_(
-                RetrievalChunk.knowledge_source_id == KnowledgeSource.id,
-                RetrievalChunk.workspace_id == KnowledgeSource.workspace_id,
-            ),
-        )
+        select(KnowledgeSource)
         .where(KnowledgeSource.workspace_id == principal.workspace_id)
-        .group_by(KnowledgeSource.id)
         .order_by(KnowledgeSource.name, KnowledgeSource.id)
     )
     now = datetime.now(UTC)
     with factory() as session:
-        return [
-            _summary(source, now, chunks, embedded, newest)
-            for source, chunks, embedded, newest in session.execute(stmt).all()
-        ]
+        return [_summary(source, now) for source in session.scalars(stmt)]
 
 
-def _summary(
-    source: KnowledgeSource,
-    now: datetime,
-    chunks: int = 0,
-    embedded: int = 0,
-    newest: datetime | None = None,
-) -> KnowledgeSourceSummary:
+def _summary(source: KnowledgeSource, now: datetime) -> KnowledgeSourceSummary:
     tracker = (source.config or {}).get("tracker")
     return KnowledgeSourceSummary(
         id=str(source.id),
@@ -558,9 +539,10 @@ def _summary(
         last_synced_at=_utc(source.last_synced_at),
         freshness_sla_minutes=freshness_sla_minutes(source),
         stale=is_stale(source, now),
-        chunk_count=chunks,
-        embedded_chunk_count=embedded,
-        newest_chunk_at=_utc(newest),
+        chunk_count=source.chunk_count,
+        embedded_chunk_count=source.embedded_chunk_count,
+        file_count=source.file_count,
+        newest_chunk_at=_utc(source.newest_chunk_at),
     )
 
 

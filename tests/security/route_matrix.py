@@ -143,6 +143,7 @@ UNGUARDED: dict[str, str] = {
         [
             "GET /agent/runs/{run_id}/record/inputs",
             "POST /agent/runs/{run_id}/record/events",
+            "POST /agent/runs/{run_id}/record/steps",
             "POST /agent/runs/{run_id}/record/handoff",
             "POST /agent/runs/{run_id}/record/usage",
             "GET /agent/runs/{run_id}/record/spend-cap",
@@ -357,6 +358,7 @@ DECLARED: dict[str, Permission] = {
             "GET /workflow/runs/{run_id}",
             "GET /workflow/runs/{run_id}/red-team",
             "GET /workflow/runs/{run_id}/stations",
+            "GET /workflow/runs/{run_id}/evidence",
             "GET /workflow/claims",
             "GET /workflow/editor/catalog",
             "GET /workflow/editor/definitions",
@@ -420,6 +422,7 @@ DECLARED: dict[str, Permission] = {
             "GET /tasks/{task_id}/cost",
             "GET /cost/summary",
             "GET /cost/timeseries",
+            "GET /changes",
             "GET /cost/changes",
             "GET /cost/changes/{change_id}",
             "GET /cost/prices",

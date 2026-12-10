@@ -166,8 +166,8 @@ def remotes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(POLICY)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(POLICY)
     (work / "README.md").write_text("app\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
@@ -791,7 +791,7 @@ ISSUE = ExternalTask(
     description_md="Serve a health check.\n\n## Acceptance criteria\n- health() returns ok\n",
     status_name="open",
     status_category=StatusCategory.unstarted,
-    labels=["forge:run"],
+    labels=["scf:run"],
     external_updated_at=datetime(2026, 11, 17, 9, 0, tzinfo=UTC),
 )
 
@@ -857,7 +857,7 @@ def tracker(
 
 
 def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
-    """A connected tracker whose ``forge:run`` label dispatches to ``REPO``, and one
+    """A connected tracker whose ``scf:run`` label dispatches to ``REPO``, and one
     verified ``issues.labeled`` delivery for issue 42. No board task exists yet."""
     with factory() as s:
         project = _seed_workspace(s)
@@ -871,7 +871,7 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
             config={
                 "dispatch": {
                     "enabled": True,
-                    "label": "forge:run",
+                    "label": "scf:run",
                     "allowed_senders": ["octocat"],
                     "status_on_pr_opened": "started",
                 }
@@ -914,7 +914,7 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
 LABELED = {
     "event": "issues",
     "action": "labeled",
-    "label": "forge:run",
+    "label": "scf:run",
     "sender_login": "octocat",
     "repository_full_name": REPO,
     "is_pull_request": False,
