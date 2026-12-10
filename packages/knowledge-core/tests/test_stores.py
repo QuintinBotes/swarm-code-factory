@@ -941,3 +941,47 @@ def test_full_sync_never_sends_a_vanished_files_text_to_the_embedder(
     assert not any("vanished_secret_file" in text for text in sent)
     # One code chunk plus one symbol summary (D-c) per file.
     assert (result.deleted, result.updated) == (2, 2)
+
+
+def test_delete_source_leaves_the_statistics_of_the_other_sources(
+    session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#673: chunks go page by page, and BM25 reads as if the source had never been there."""
+    monkeypatch.setattr("scf_knowledge.stores._IN_PAGE", 2)
+    with session_factory() as session:
+        spaces = [Workspace(name=n, slug=n) for n in ("mine", "other")]
+        session.add_all(spaces)
+        session.commit()
+        mine, other = (w.id for w in spaces)
+    store = PgVectorStore(session_factory, None)
+    kept, gone, foreign = (
+        _make_source(session_factory, ws, uri=uri)
+        for ws, uri in ((mine, "kept"), (mine, "gone"), (other, "foreign"))
+    )
+    for source in (kept, gone, foreign):
+        chunks = [_chunk(f"retry helper number {i}", f"{i}.py") for i in range(5)]
+        store.index(str(source), chunks)
+
+    progress: list[int] = []
+    assert store.delete_source(str(gone), progress=progress.append) == 5
+    assert progress == [2, 4, 5]
+
+    with session_factory() as session:
+        assert {s.id for s in session.scalars(select(KnowledgeSource))} == {kept, foreign}
+        left = session.scalars(select(RetrievalChunk.knowledge_source_id)).all()
+        assert sorted(left) == sorted([kept] * 5 + [foreign] * 5)
+
+        def stats(ws: uuid.UUID) -> tuple[int, int, dict[str, int]]:
+            total = session.scalars(
+                select(RetrievalWorkspaceStat).where(RetrievalWorkspaceStat.workspace_id == ws)
+            ).one()
+            terms = session.execute(
+                select(RetrievalTermStat.term, RetrievalTermStat.df).where(
+                    RetrievalTermStat.workspace_id == ws
+                )
+            )
+            return total.chunk_count, total.total_tokens, dict(terms.all())
+
+        # The other workspace indexed the same five chunks once, and lost none.
+        assert stats(mine) == stats(other)
+    assert store.delete_source(str(gone)) == 0  # already deleted: nothing to do

@@ -334,6 +334,8 @@ export interface ApprovalContext {
   run_trace_ref?: Record<string, unknown> | null; // 8 — {workflow_run_id, agent_run_id}
   available_actions?: ApprovalAction[]; // 9
   gate_payload?: Record<string, unknown>;
+  /** Why the gate's details are not here, when they are not (#723). */
+  details_missing?: string | null;
   /** A held action's earlier decisions of the same type, newest first (#191). */
   precedents?: ApprovalPrecedent[] | null;
 }
