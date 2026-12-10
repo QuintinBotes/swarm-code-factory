@@ -50,6 +50,7 @@ from scf_contracts.attestation import (
     Statement,
     decode_statement,
 )
+from scf_contracts.autonomy import AutonomyPolicy, policy_decider
 from scf_db.base import Base
 from scf_db.models import AgentRun, Attestation, Project, Task, WorkflowRun, Workspace
 from scf_obs.attest.signing import DsseSigner, EnvSigningKeyProvider
@@ -548,6 +549,30 @@ def test_by_approval_returns_the_approvers_attestation_after_the_pull_requests(
         assert stored is not None
         predicate = decode_statement(stored.envelope["payload"]).predicate
     assert predicate["human_approver"] == str(approver)
+
+
+def test_by_approval_returns_the_attestation_that_names_the_policy(factory, signer) -> None:
+    """#608: a policy's approval is named as a person's would be, with its version."""
+    run_id = _seed_run(factory)
+    decider = policy_decider(AutonomyPolicy(id="low-risk"), {"paths": ["docs/**"]})
+    with factory() as s:
+        service_ = AttestationService(s, signer=signer)
+        service_.attest_pull_request(run_id, repository="acme/app", head_commit="a1" * 20)
+        approved_id = service_.attest_changeset(run_id, policy_approver=decider).id
+        s.commit()
+    service = _approval_service()
+    client = _client(factory, _principal(), approval_service=service)
+    approval_id = _open_pr_gate(service, workflow_run_id=run_id)
+
+    body = client.get(f"/approvals/{approval_id}/attestation").json()
+
+    assert body["id"] == str(approved_id)
+    with factory() as s:
+        stored = s.get(Attestation, approved_id)
+        assert stored is not None
+        predicate = decode_statement(stored.envelope["payload"]).predicate
+    assert predicate["policy_approver"] == decider
+    assert predicate["human_approver"] is None  # never said to be a person
 
 
 def test_by_approval_404_when_gate_has_no_workflow_run(factory) -> None:
