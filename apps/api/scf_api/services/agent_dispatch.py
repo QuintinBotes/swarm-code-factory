@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.services.board_routes import routed_target, routes_of
+from scf_api.services.factory_pause import FactoryPaused, refuse_paused
 from scf_api.services.observability_analytics_service import (
     ObservabilityAnalyticsService,
     build_analytics_service,
@@ -51,6 +52,7 @@ from scf_contracts import (
 )
 from scf_contracts.pm import ExternalTask, RoutingFacts
 from scf_db.default_branch import stored_target, with_default_branch
+from scf_db.factory_pause import target_repos
 from scf_db.models import AgentRun, RepositoryConnection, Task, TaskDependency
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -315,7 +317,8 @@ def create_and_enqueue_run(
     This is the direct path: outside development a repository-changing run is
     refused here (``UngovernedRunRefused``), before anything is persisted (#277).
     So is a run under a spent hard spend cap (``SpendCapRefused``, #230); ``caps``
-    defaults to reading budgets and the ledger through ``session``.
+    defaults to reading budgets and the ledger through ``session``. So is a run while the
+    factory is paused for it (``FactoryPaused``, #610).
     """
     refuse_ungoverned(objective)
     project_id = None
@@ -326,6 +329,7 @@ def create_and_enqueue_run(
         refuse_blocked_task(session, task)
         objective = _with_task_spec(objective, task)
         project_id = task.project_id
+    refuse_paused(session, workspace_id, [t.repo for t in objective.repo_targets])
     refuse_spent_caps(
         caps or session_analytics(session),
         workspace_id=workspace_id,
@@ -441,6 +445,7 @@ def start_governed_run(
     objective = with_default_branches(session, workspace_id, objective)
     if not claim_task_repository(task, objective):
         raise GovernedRunRefused("task_repository_mismatch")
+    refuse_paused(session, workspace_id, target_repos(task.repo_targets))
     objective = _with_task_spec(objective, task)
     own = {k: v for k, v in objective.context.items() if k not in STRIPPED_CONTEXT}
     trigger: dict[str, object] = {
@@ -625,6 +630,7 @@ __all__ = [
     "TRACKER_CONTEXT_KEYS",
     "AgentEnqueueFailed",
     "DurableEngineUnavailable",
+    "FactoryPaused",
     "GovernedRunRefused",
     "RepoNotConnected",
     "ResolvedTrackerRef",

@@ -236,6 +236,14 @@ class StationCarry:
 
 
 @dataclass
+class FactoryGateInput:
+    """Ask whether the factory lets this run enter its next station (#610)."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+
+
+@dataclass
 class GuardInputsRequest:
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -437,6 +445,7 @@ __all__ = [
     "DraftScenariosInput",
     "DraftScenariosResult",
     "EscalationPolicyDTO",
+    "FactoryGateInput",
     "GuardInputs",
     "GuardInputsRequest",
     "NotifyInput",

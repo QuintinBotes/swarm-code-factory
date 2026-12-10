@@ -17,6 +17,7 @@ from conftest import (
 from sqlalchemy.orm import Session
 
 from scf_contracts.dtos import DeployRules
+from scf_db.models import FactoryPause
 from scf_deploy.freeze import FakeClock
 from scf_deploy.gate import DeploymentGateEvaluator
 from scf_deploy.repository import DeploymentRepository
@@ -260,3 +261,41 @@ def test_evaluate_is_total(session: Session, project_id) -> None:
                 # Free the environment's active slot for the next iteration.
                 session.delete(dep)
                 session.flush()
+
+
+@pytest.mark.parametrize(
+    ("trigger", "waits"),
+    [
+        (DeploymentTrigger.AUTO_PROMOTE, True),
+        (DeploymentTrigger.AUTOMATION, True),
+        (DeploymentTrigger.MANUAL, False),
+    ],
+)
+@pytest.mark.parametrize("stopped_by", ["pause", "environment"])
+def test_a_stopped_factory_holds_what_no_person_asked_for(
+    session: Session,
+    project_id,
+    monkeypatch: pytest.MonkeyPatch,
+    trigger: DeploymentTrigger,
+    waits: bool,
+    stopped_by: str,
+) -> None:
+    """#610: a deploy released by policy waits for a person; a person's own does not."""
+    seeded = seed_pipeline(session, project_id=project_id)
+    dep = make_deployment(session, seeded["env"]["dev"], "abc123", trigger=trigger)
+    assert _evaluator(session).evaluate(dep.id).requires_human_approval is False
+    if stopped_by == "pause":
+        session.add(
+            FactoryPause(
+                workspace_id=WS_ID,
+                reason="r",
+                paused_by="user:a",
+                paused_at=datetime(2026, 6, 24, tzinfo=UTC),
+                cancel_in_flight=False,
+            )
+        )
+        session.flush()
+    else:
+        monkeypatch.setenv("SCF_AUTONOMY_DISABLED", "1")
+
+    assert _evaluator(session).evaluate(dep.id).requires_human_approval is waits

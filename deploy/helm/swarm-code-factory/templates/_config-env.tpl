@@ -20,6 +20,8 @@ SCF_SECRET_BACKEND: "db"
 SCF_REALTIME_BACKEND: "redis"
 # The spec engine's store: the shared spec-store volume (templates/pvc-specs.yaml).
 SCF_SPEC_ROOT: "/srv/scf/specs"
+# Set it to force supervised mode everywhere, whatever the database says (#610).
+SCF_AUTONOMY_DISABLED: {{ .Values.config.autonomyDisabled | quote }}
 # Knowledge sync from checkouts: a sync's root must lie in <root>/<workspace_id>/.
 # Uncomment with the knowledge-sync mount in the api and worker deployments
 # (docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.

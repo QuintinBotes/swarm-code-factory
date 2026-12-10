@@ -60,6 +60,8 @@ x-python-env: &python-env
   # Private hosts SCF may call, as a JSON list (docs/self-hosting/security.md, #813).
   SCF_OUTBOUND_ALLOWLIST: ${SCF_OUTBOUND_ALLOWLIST:-[]}
   <<: *persistence-env
+  # Set it to force supervised mode everywhere, whatever the database says (#610).
+  SCF_AUTONOMY_DISABLED: ${SCF_AUTONOMY_DISABLED:-}
   SCF_ENV: development
   SCF_ENVIRONMENT: development
   SCF_DEBUG: "true"
