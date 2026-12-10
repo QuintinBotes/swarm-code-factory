@@ -87,7 +87,7 @@ def test_redacts_named_secret_assignments(line: str) -> None:
 
 def test_named_assignment_keeps_its_name_and_masks_a_whole_quoted_value() -> None:
     assert redact_secrets("API_TOKEN=abc123") == f"API_TOKEN={REDACTED}"
-    assert redact_secrets('DB_PASSWORD = "two words"\n') == f"DB_PASSWORD = {REDACTED}\n"
+    assert redact_secrets('DB_PASSWORD = "two words"\n') == f'DB_PASSWORD = "{REDACTED}"\n'
 
 
 @pytest.mark.parametrize(
@@ -132,8 +132,8 @@ def test_code_and_placeholders_naming_a_secret_are_left_alone(text: str) -> None
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ('password = "hunter2";', f"password = {REDACTED};"),
-        ('"password": "s3cret",', f'"password": {REDACTED},'),
+        ('password = "hunter2";', f'password = "{REDACTED}";'),
+        ('"password": "s3cret",', f'"password": "{REDACTED}",'),
         ("api_key = changeme  # default", f"api_key = {REDACTED}  # default"),
         ("curl --password=abc123 -X POST", f"curl --password={REDACTED} -X POST"),
         ("Authorization: Bearer abcdef0123456789", f"Authorization: Bearer {REDACTED}"),
@@ -165,10 +165,10 @@ PG = "post" + "gres"
     ("text", "expected"),
     [
         # camelCase, PascalCase and snake_case key names
-        ('clientSecret: "s3cret"', f"clientSecret: {REDACTED}"),
-        ('authToken = "s3cret"', f"authToken = {REDACTED}"),
-        ('secretKey: "s3cret"', f"secretKey: {REDACTED}"),
-        ('"AccessKey": "s3cret",', f'"AccessKey": {REDACTED},'),
+        ('clientSecret: "s3cret"', f'clientSecret: "{REDACTED}"'),
+        ('authToken = "s3cret"', f'authToken = "{REDACTED}"'),
+        ('secretKey: "s3cret"', f'secretKey: "{REDACTED}"'),
+        ('"AccessKey": "s3cret",', f'"AccessKey": "{REDACTED}",'),
         ("db_password: hunter2", f"db_password: {REDACTED}"),
         # ``;``-separated connection-string fields, mid-line
         (

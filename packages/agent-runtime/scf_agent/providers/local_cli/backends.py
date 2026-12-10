@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from scf_agent.providers.local_cli.detect import CliName
+from scf_contracts import TokenUsage
 
 __all__ = [
     "ClaudeCliBackend",
@@ -34,12 +35,38 @@ __all__ = [
     "CliResult",
     "CodexCliBackend",
     "MuseCliBackend",
+    "add_usage",
     "backend_for",
     "run_cli",
 ]
 
 #: Claude Code tool names suppressed on every invocation.
 _CLAUDE_TOOLS = "Bash,Edit,Write,Read,Glob,Grep,NotebookEdit,WebFetch,WebSearch,Task,TodoWrite"
+
+
+def _count(raw: dict[str, object], key: str) -> int:
+    value = raw.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def add_usage(a: TokenUsage | None, b: TokenUsage | None) -> TokenUsage | None:
+    """``a + b``; ``None`` only when neither reports usage."""
+    if a is None or b is None:
+        return a or b
+    return TokenUsage(
+        input_tokens=a.input_tokens + b.input_tokens,
+        output_tokens=a.output_tokens + b.output_tokens,
+    )
+
+
+def _token_usage(raw: object, input_keys: tuple[str, ...]) -> TokenUsage | None:
+    """``TokenUsage`` from a CLI's usage object; malformed counts read as zero."""
+    if not isinstance(raw, dict):
+        return None
+    return TokenUsage(
+        input_tokens=sum(_count(raw, key) for key in input_keys),
+        output_tokens=_count(raw, "output_tokens"),
+    )
 
 
 @dataclass(frozen=True)
@@ -77,6 +104,10 @@ class CliBackend(Protocol):
 
     def final_text(self, stdout: str) -> str:
         """The CLI's final answer extracted from its raw stdout."""
+        ...
+
+    def usage(self, stdout: str) -> TokenUsage | None:
+        """The tokens the CLI reports it spent, or ``None`` when it reports none."""
         ...
 
     def prompt_file_text(self, *, system: str, user: str) -> str:
@@ -206,6 +237,23 @@ class ClaudeCliBackend:
     def final_text(self, stdout: str) -> str:
         return stdout
 
+    def usage(self, stdout: str) -> TokenUsage | None:
+        """The ``usage`` of the JSON result (#653).
+
+        Cache writes and reads count as input: ``TokenUsage`` has no cache field,
+        and a subscription run is unpriced, so the input is all the context sent.
+        """
+        try:
+            result = json.loads(stdout)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(result, dict):
+            return None
+        return _token_usage(
+            result.get("usage"),
+            ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
+        )
+
 
 class CodexCliBackend:
     """`codex exec` with a read-only sandbox and a schema-enforced result.
@@ -252,6 +300,24 @@ class CodexCliBackend:
 
     def final_text(self, stdout: str) -> str:
         return stdout
+
+    def usage(self, stdout: str) -> TokenUsage | None:
+        """The summed ``usage`` of the ``turn.completed`` events (#653).
+
+        Its ``input_tokens`` already include ``cached_input_tokens``.
+        """
+        total: TokenUsage | None = None
+        for line in stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "turn.completed":
+                continue
+            turn = _token_usage(event.get("usage"), ("input_tokens",))
+            if turn is not None:
+                total = turn if total is None else add_usage(total, turn)
+        return total
 
 
 class MuseCliBackend:
@@ -323,6 +389,10 @@ class MuseCliBackend:
                 text = (event.get("payload") or {}).get("text")
                 final = text if isinstance(text, str) else ""
         return final
+
+    def usage(self, stdout: str) -> TokenUsage | None:
+        """None: muse's events carry no usage, so the run charges an estimate."""
+        return None
 
 
 _BACKENDS: dict[CliName, CliBackend] = {

@@ -106,3 +106,13 @@ def test_track_1_4_resolution_recorded() -> None:
     assert TRACK_1_4_RESOLUTION.startswith("invalid/superseded")
     assert retrieval_eval.__doc__ is not None
     assert "Track 1.4" in retrieval_eval.__doc__
+
+
+def test_a_test_file_never_outranks_its_source_unless_the_query_asks() -> None:
+    """#676: the ``test-demotion`` and ``test-query`` cases rank their expected file first."""
+    service, scope = build_indexed_service()
+    retrieve = make_retrieve_fn(service, scope)
+    cases = [c for c in load_golden_retrieval() if {"test-demotion", "test-query"} & set(c.tags)]
+    assert len(cases) == 2
+    for case in cases:
+        assert next(iter(retrieve(case))) in case.expected_ids, case.id

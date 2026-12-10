@@ -317,19 +317,25 @@ def resolve_sync_root(sync_root: str, workspace_id: object, root: str) -> str:
 ROOT_REPLACED = "the sync root was replaced during the sync"
 
 
-def _read_at(dir_fd: int, name: str, max_bytes: int) -> tuple[str | None, str | None] | None:
-    """``_decode`` of the regular file ``name`` in ``dir_fd``; ``None`` if not one.
+def _not_regular(mode: int) -> str:
+    """The skip reason of a directory entry that is not a regular file (#672)."""
+    return "link" if stat.S_ISLNK(mode) else "special"
+
+
+def _read_at(dir_fd: int, name: str, max_bytes: int) -> tuple[str | None, str | None]:
+    """``_decode`` of the regular file ``name`` in ``dir_fd``, else ``(None, skip reason)``.
 
     Opened relative to the directory handle and never through a link, so a
     directory swapped for a link elsewhere in the path cannot redirect the read.
     """
-    if not stat.S_ISREG(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
-        return None  # a link or special file is never opened (a FIFO would block)
+    mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+    if not stat.S_ISREG(mode):
+        return None, _not_regular(mode)  # never opened (a FIFO would block)
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as fh:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            return None
+            return None, "special"
         if info.st_size > max_bytes:
             return None, "too_large"
         return _decode(fh.read())
@@ -359,14 +365,14 @@ def iter_source_files(
     ``rules.exclude_paths`` are kept. An excluded directory is recorded in ``skipped``
     under ``excluded_dir``: in a checkout as the files git lists under it that the rules
     would keep, elsewhere as the directory itself (``generated/``). Links (to files or
-    directories) and special files are skipped, so nothing outside ``root`` is read: the
-    tree is walked and its files opened by directory handle from ``root``, never by path,
-    so a directory swapped for a link mid-walk is never read through. ``root`` must not
-    be a link, and one replaced during the walk raises ``ValueError`` (:data:`ROOT_REPLACED`)
-    once the walk ends. Files
-    over ``max_bytes`` (``too_large``), binary files (``not_text``), text in another
-    encoding (``encoding``) and text holding a NUL (``nul``) are skipped and, given
-    ``skipped``, recorded there by reason. Output is deterministic (sorted) so repeated
+    directories) and special files are skipped and recorded (``link``, ``special``), so
+    nothing outside ``root`` is read: the tree is walked and its files opened by directory
+    handle from ``root``, never by path, so a directory swapped for a link mid-walk is never
+    read through. ``root`` must not be a link, and one replaced during the walk raises
+    ``ValueError`` (:data:`ROOT_REPLACED`) once the walk ends. Files over ``max_bytes``
+    (``too_large``), binary files (``not_text``), text in another encoding (``encoding``)
+    and text holding a NUL (``nul``) are skipped and, given ``skipped``, recorded there
+    by reason. Output is deterministic (sorted) so repeated
     syncs are stable.
     """
     root_path = Path(root)
@@ -424,6 +430,14 @@ def _walk(
         for d in sorted(dirnames):
             if wanted is not None and prefix + d not in wanted:
                 continue
+            try:
+                mode = os.stat(d, dir_fd=dir_fd, follow_symlinks=False).st_mode
+            except OSError:
+                continue
+            if not stat.S_ISDIR(mode):  # a link to a directory is never walked
+                if skipped is not None and (listed is None or prefix + d in listed):
+                    skipped.setdefault(_not_regular(mode), []).append(prefix + d)
+                continue
             # Re-included only when a glob, cut after a segment naming ``d``, matches
             # the directory's path from the root, not ``d`` at any depth (#589).
             if d not in exclude_dir_set or (
@@ -454,12 +468,9 @@ def _walk(
             ):
                 continue
             try:
-                read = _read_at(dir_fd, filename, max_bytes)
+                text, reason = _read_at(dir_fd, filename, max_bytes)
             except OSError:
                 continue
-            if read is None:
-                continue
-            text, reason = read
             if text is not None:
                 yield rel_path, text
             elif skipped is not None and reason is not None:

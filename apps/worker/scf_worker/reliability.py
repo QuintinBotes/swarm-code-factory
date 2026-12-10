@@ -21,6 +21,7 @@ in-process store when no Redis is reachable, so the unit suite needs no broker.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -35,6 +36,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 __all__ = [
+    "AGENT_RUN_SOFT_TIME_LIMIT_ENV",
+    "LOCAL_CLI_AGENT_RUN_SOFT_TIME_LIMIT",
+    "REDIS_VISIBILITY_TIMEOUT",
     "DedupBackend",
     "InMemoryDedupBackend",
     "RedisDedupBackend",
@@ -42,8 +46,22 @@ __all__ = [
     "TransientError",
     "WorkerReliabilitySettings",
     "configure_reliability",
+    "fit_visibility_timeout",
     "resolve_dedup_backend",
 ]
+
+
+logger = logging.getLogger(__name__)
+
+#: The agent run task's own soft limit (#635); an escalation names it.
+AGENT_RUN_SOFT_TIME_LIMIT_ENV = "SCF_AGENT_RUN_SOFT_TIME_LIMIT"
+#: The agent run's default soft limit with the local-CLI provider: one call takes about
+#: a minute there, so the 300 s every other task gets fits only a handful (#635).
+LOCAL_CLI_AGENT_RUN_SOFT_TIME_LIMIT = 3000
+#: Redis redelivers an unacknowledged message after this long (kombu's default). With
+#: ``acks_late`` a task still running past it would be redelivered, so it is raised to
+#: stay above every hard limit set here.
+REDIS_VISIBILITY_TIMEOUT = 3600
 
 
 class TransientError(Exception):
@@ -79,6 +97,10 @@ class WorkerReliabilitySettings:
     max_tasks_per_child: int = 200
     task_soft_time_limit: int = 300
     task_time_limit: int = 360
+    #: ``forge.agent.run``'s own limits: by default the task limits above, or
+    #: :data:`LOCAL_CLI_AGENT_RUN_SOFT_TIME_LIMIT` with the local-CLI provider.
+    agent_run_soft_time_limit: int = 300
+    agent_run_time_limit: int = 360
     max_retries: int = 3
     retry_backoff: bool = True
     acks_late: bool = True
@@ -87,11 +109,30 @@ class WorkerReliabilitySettings:
     @classmethod
     def from_env(cls) -> WorkerReliabilitySettings:
         """Resolve the reliability settings from the process environment."""
+        from scf_agent.providers.config import ModelClientConfig, ProviderName
+
+        soft = _env_int("SCF_TASK_SOFT_TIME_LIMIT", 300)
+        hard = _env_int("SCF_TASK_TIME_LIMIT", 360)
+        model = ModelClientConfig.from_env()  # the provider the worker's runs will use
+        local_cli = model is not None and model.provider is ProviderName.local_cli
+        run_default = LOCAL_CLI_AGENT_RUN_SOFT_TIME_LIMIT if local_cli else soft
+        run_soft = _env_int(AGENT_RUN_SOFT_TIME_LIMIT_ENV, run_default)
+        if model is not None and model.timeout_s >= run_soft:
+            logger.warning(
+                "one model call may take %.0f s, as long as the agent run's whole soft time "
+                "limit of %d s; raise %s",
+                model.timeout_s,
+                run_soft,
+                AGENT_RUN_SOFT_TIME_LIMIT_ENV,
+            )
         return cls(
             prefetch_multiplier=_env_int("SCF_WORKER_PREFETCH_MULTIPLIER", 1),
             max_tasks_per_child=_env_int("SCF_WORKER_MAX_TASKS_PER_CHILD", 200),
-            task_soft_time_limit=_env_int("SCF_TASK_SOFT_TIME_LIMIT", 300),
-            task_time_limit=_env_int("SCF_TASK_TIME_LIMIT", 360),
+            task_soft_time_limit=soft,
+            task_time_limit=hard,
+            agent_run_soft_time_limit=run_soft,
+            # A minute past the soft limit, so the run can record its escalation.
+            agent_run_time_limit=_env_int("SCF_AGENT_RUN_TIME_LIMIT", run_soft + 60),
             max_retries=_env_int("SCF_TASK_MAX_RETRIES", 3),
             retry_backoff=_env_bool("SCF_TASK_RETRY_BACKOFF", True),
             acks_late=_env_bool("SCF_TASK_ACKS_LATE", True),
@@ -241,8 +282,9 @@ def configure_reliability(
     """Apply the env-driven reliability knobs to ``app``.
 
     Bounds in-flight work (fair prefetch), caps per-child task count (memory),
-    sets soft/hard time limits (runaway tasks), and turns on ``acks_late`` +
-    ``reject_on_worker_lost`` (interrupted tasks re-queue). Returns the resolved
+    sets soft/hard time limits (runaway tasks), keeps the broker's visibility timeout
+    above the hard limits (no redelivery of a task still running), and turns on
+    ``acks_late`` + ``reject_on_worker_lost`` (interrupted tasks re-queue). Returns the resolved
     settings so callers/tests can assert what was applied.
     """
     cfg = settings or WorkerReliabilitySettings.from_env()
@@ -250,10 +292,32 @@ def configure_reliability(
     app.conf.worker_max_tasks_per_child = cfg.max_tasks_per_child
     app.conf.task_soft_time_limit = cfg.task_soft_time_limit
     app.conf.task_time_limit = cfg.task_time_limit
+    _set_visibility_timeout(app, max(cfg.task_time_limit, cfg.agent_run_time_limit))
     app.conf.task_acks_late = cfg.acks_late
     app.conf.task_reject_on_worker_lost = cfg.reject_on_worker_lost
     app.conf.task_default_retry_delay = 1
     return cfg
+
+
+def fit_visibility_timeout(app: celery.Celery) -> int:
+    """Raise the visibility timeout above the longest hard limit of any registered task.
+
+    Called once the worker has imported its task modules, before it connects, so a
+    task with its own limit (the knowledge sync, the agent run) is never delivered
+    twice while it still runs. Returns the timeout set.
+    """
+    limits = [app.conf.task_time_limit or 0]
+    limits += [task.time_limit or 0 for task in app.tasks.values()]
+    return _set_visibility_timeout(app, max(limits))
+
+
+def _set_visibility_timeout(app: celery.Celery, longest_hard_limit: int) -> int:
+    timeout = max(REDIS_VISIBILITY_TIMEOUT, longest_hard_limit + 300)
+    app.conf.broker_transport_options = {
+        **(app.conf.broker_transport_options or {}),
+        "visibility_timeout": timeout,
+    }
+    return timeout
 
 
 def transient_errors() -> Iterable[type[BaseException]]:

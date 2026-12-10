@@ -14,6 +14,8 @@ set -euo pipefail
 # shellcheck source=scripts/lib/scf-env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/scf-env.sh"
 scf_env_compat
+# shellcheck source=scripts/lib/bridge-token.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/bridge-token.sh"
 
 # Resolve repo root from this script's location so it works from any CWD.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,6 +25,14 @@ cd "${ROOT_DIR}"
 COMPOSE_FILE="deploy/docker-compose.dev.yml"
 ENV_FILE="deploy/.env.dev"
 PROJECT="forge-dev"
+
+# The local CLI bridge's token, from the file `make cli-bridge` reads too, so the
+# stack and the bridge always agree (#603). An exported SCF_CLI_BRIDGE_TOKEN wins.
+scf_bridge_token
+if [ -f "${ENV_FILE}" ] && grep -qE '^[A-Z]+_CLI_BRIDGE_TOKEN=' "${ENV_FILE}"; then
+  echo "note: ${ENV_FILE} sets the CLI bridge token, which is not used: the stack gets" \
+    "the one in ${scf_bridge_token_file} (or an exported SCF_CLI_BRIDGE_TOKEN). Remove the line." >&2
+fi
 
 WEB_PORT="${WEB_PORT:-3000}"
 API_PORT="${API_PORT:-8000}"
@@ -102,13 +112,13 @@ EOF
 
 Local agent CLI detected. To use it instead of an API key:
 
-  export SCF_CLI_BRIDGE_TOKEN=\$(openssl rand -hex 16)
   make cli-bridge                       # in another terminal, on the host
 
   Then add to deploy/.env.dev and re-run 'make dev-up':
     SCF_LOCAL_CLI_ENABLED=1
     SCF_CLI_BRIDGE_URL=http://host.docker.internal:8099
-    SCF_CLI_BRIDGE_TOKEN=<the same token>
+
+  Both sides read the bridge token from ${scf_bridge_token_file}.
 
   Dev/self-host convenience only — see docs/self-hosting/local-cli-provider.md.
 EOF

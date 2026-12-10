@@ -412,6 +412,29 @@ def test_iter_source_files_never_follows_a_link_out_of_the_root(tmp_path: Path) 
     assert dict(iter_source_files(repo)) == {"a.py": "a = 1\n"}
 
 
+def test_links_and_special_files_are_counted_as_skipped(
+    store: PgVectorStore, source_id: uuid.UUID, tmp_path: Path
+) -> None:
+    """#672: a link (to a file or a directory) or a FIFO is skipped and recorded."""
+    outside = tmp_path / "outside"
+    (outside / "dir").mkdir(parents=True)
+    (outside / "f.py").write_text("f = 1\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (repo / "pkg" / "f.py").symlink_to(outside / "f.py")
+    (repo / "linked").symlink_to(outside / "dir", target_is_directory=True)
+    os.mkfifo(repo / "pipe")
+
+    skipped: dict[str, list[str]] = {}
+    assert dict(iter_source_files(repo, skipped=skipped)) == {"a.py": "a = 1\n"}
+    assert skipped == {"link": ["linked", "pkg/f.py"], "special": ["pipe"]}
+
+    result = sync_source(store, str(source_id), repo, mode=SyncMode.FULL)
+    assert result.files_skipped == {"link": 2, "special": 1}
+    assert "pkg/f.py (link)" in result.files_skipped_sample
+
+
 def _swap_on_read(monkeypatch: pytest.MonkeyPatch, trigger: bytes, swap: Any) -> None:
     """Run ``swap`` once, while the walk reads the file whose bytes are ``trigger``."""
     decode = sync_module._decode
