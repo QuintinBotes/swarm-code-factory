@@ -353,6 +353,7 @@ DECLARED: dict[str, Permission] = {
             "GET /world/decisions/{decision_id}/drift",
             "GET /world/settings/run-lessons",
             "POST /context/assemble",
+            "GET /workflow/runs",
             "GET /workflow/runs/{run_id}",
             "GET /workflow/runs/{run_id}/red-team",
             "GET /workflow/runs/{run_id}/stations",

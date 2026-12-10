@@ -23,6 +23,8 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
 
 COMPOSE_FILE="deploy/docker-compose.dev.yml"
+# Your own settings on top of it, when the file exists (gitignored, #601).
+LOCAL_COMPOSE_FILE="deploy/docker-compose.dev.local.yml"
 ENV_FILE="deploy/.env.dev"
 PROJECT="forge-dev"
 
@@ -40,6 +42,7 @@ CADDY_PORT="${CADDY_PORT:-8080}"
 
 compose() {
   local args=(compose -p "${PROJECT}" -f "${COMPOSE_FILE}")
+  [ -f "${LOCAL_COMPOSE_FILE}" ] && args+=(-f "${LOCAL_COMPOSE_FILE}")
   [ -f "${ENV_FILE}" ] && args+=(--env-file "${ENV_FILE}")
   docker "${args[@]}" "$@"
 }

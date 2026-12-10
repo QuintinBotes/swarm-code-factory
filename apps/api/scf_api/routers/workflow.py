@@ -3,6 +3,7 @@
 Serves the FSM workflow surface over HTTP:
 
 * ``POST /workflow/runs``                    — start a run for a task.
+* ``GET  /workflow/runs``                    — list the workspace's runs, newest first.
 * ``GET  /workflow/runs/{run_id}``           — fetch a run.
 * ``POST /workflow/runs/{run_id}/transition``— apply an FSM event and return the run.
 * ``GET  /workflow/runs/{run_id}/red-team``  — Red-Team Gate verdict + evidence.
@@ -44,7 +45,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import anyio.from_thread
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -56,6 +57,7 @@ from scf_api.realtime import approval_events
 from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaster
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.red_team import RedTeamGateOut, RedTeamRecordOut, RedTeamTriggerOut
+from scf_api.schemas.workflow_runs import WorkflowRunPage
 from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.approval_service import get_approval_service, to_approval_principal
 from scf_api.services.factory_pause import FactoryPaused, refuse_paused
@@ -69,6 +71,7 @@ from scf_api.services.workflow_gate_hook import (
     agent_actor_for_run,
     sync_gate_event,
 )
+from scf_api.services.workflow_runs import list_workflow_runs, parse_cursor
 from scf_approval import ApprovalService
 from scf_approval.models import GateStatus, GateType
 from scf_contracts import LineDefinition, WorkflowDefinition, WorkflowRun, WorkflowState
@@ -581,6 +584,39 @@ def _reads_task_repo(line: LineDefinition) -> bool:
         if "task.repo" in [*PLACEHOLDER_RE.findall(text), *getattr(st, "inputs", {}).values()]:
             return True
     return False
+
+
+@router.get("/runs", response_model=WorkflowRunPage)
+def list_runs(
+    session: SessionDep,
+    principal: ReaderDep,
+    state: Annotated[str | None, Query(max_length=64)] = None,
+    repository: Annotated[str | None, Query(max_length=255)] = None,
+    active: bool | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    cursor: str | None = None,
+) -> WorkflowRunPage:
+    """The workspace's governed runs, newest first (#616).
+
+    ``state`` is a run's exact current state, ``repository`` an ``owner/name`` its
+    task targets, and ``active`` keeps the runs that have not ended (``true``) or
+    those that have (``false``).
+    """
+    try:
+        after = parse_cursor(cursor) if cursor else None
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid cursor"
+        ) from None
+    return list_workflow_runs(
+        session,
+        workspace_id=principal.workspace_id,
+        state=state,
+        repository=repository,
+        active=active,
+        limit=limit,
+        after=after,
+    )
 
 
 @router.get("/runs/{run_id}", response_model=WorkflowRun)

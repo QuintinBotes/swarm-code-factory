@@ -386,7 +386,8 @@ export type InboxKind =
   | "factory_paused"
   | "factory_resumed";
 
-export type InboxItemState = "done" | "dismissed";
+/** The member's mark on an item: `open` takes one back. */
+export type InboxItemState = "open" | "done" | "dismissed";
 
 /** One thing in the workspace waiting on the member. */
 export interface InboxItem {
@@ -398,7 +399,7 @@ export interface InboxItem {
   waiting_since: string;
   /** Where to act: a path in this app. */
   link: string;
-  state: "open" | InboxItemState;
+  state: InboxItemState;
 }
 
 export interface InboxPage {
