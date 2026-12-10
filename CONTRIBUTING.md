@@ -105,7 +105,7 @@ The worker image has only Python. For a repository that needs Node, Rust, Go or
 
 ```bash
 make dev-sandbox-images                          # or SANDBOX_IMAGES="rust node polyglot"
-FORGE_SANDBOX_KIND=container make dev-up         # every repository, or per repository:
+SCF_SANDBOX_KIND=container make dev-up         # every repository, or per repository:
 # .forge/policy.yaml:  sandbox: {isolation: container}
 ```
 
@@ -143,7 +143,7 @@ make fmt         # auto-format + auto-fix before you push
 
 Some Python tests need a live pgvector-enabled Postgres or a Redis (CI runs them
 against real `pgvector/pgvector:pg16` and `redis:7.4-alpine` services). Postgres
-tests skip, with the reason, when `FORGE_TEST_DATABASE_URL` is unset, but error
+tests skip, with the reason, when `SCF_TEST_DATABASE_URL` is unset, but error
 when it is set and the server is down. Redis tests skip, with the reason, when
 the configured Redis does not answer a ping. With Docker you can run them
 locally too:
@@ -156,11 +156,11 @@ make test-services-down  # stop and remove the two containers
 
 The services listen on loopback only: Postgres on `127.0.0.1:5432` and Redis on
 `127.0.0.1:6379`. Set `SCF_TEST_PG_PORT` or `SCF_TEST_REDIS_PORT` when a port is
-taken. `eval "$(scripts/test-services.sh env)"` exports `FORGE_TEST_DATABASE_URL`
-and `FORGE_REDIS_URL` for a plain `uv run pytest`; `scripts/test-services.sh status`
+taken. `eval "$(scripts/test-services.sh env)"` exports `SCF_TEST_DATABASE_URL`
+and `SCF_REDIS_URL` for a plain `uv run pytest`; `scripts/test-services.sh status`
 shows whether each container is running.
 
-**The test fixtures drop tables.** Point `FORGE_TEST_DATABASE_URL` only at this
+**The test fixtures drop tables.** Point `SCF_TEST_DATABASE_URL` only at this
 disposable test database, never at one whose data you want to keep.
 
 Tests are marked (`postgres`, `integration`, `docker`, `security`,
@@ -168,12 +168,12 @@ Tests are marked (`postgres`, `integration`, `docker`, `security`,
 `uv run pytest -m security`. On a machine with only Docker, these lanes still
 skip after `make test-full`, and you opt in to each:
 
-- `docker` (real sandbox containers): `FORGE_SANDBOX_DOCKER_TESTS=1` and a
-  curated `FORGE_SANDBOX_IMAGE_PYTHON`. The toolchain tests also take
-  `FORGE_SANDBOX_IMAGE_NODE`, `_RUST`, `_GO`, `_DOTNET` and `_POLYGLOT`, and skip
+- `docker` (real sandbox containers): `SCF_SANDBOX_DOCKER_TESTS=1` and a
+  curated `SCF_SANDBOX_IMAGE_PYTHON`. The toolchain tests also take
+  `SCF_SANDBOX_IMAGE_NODE`, `_RUST`, `_GO`, `_DOTNET` and `_POLYGLOT`, and skip
   any that are unset.
 - `kind` (the Helm chart on a kind cluster): `kind`, `helm` and `kubectl` on
-  `PATH` and the images from `make build-images`; `FORGE_KIND_CLUSTER` reuses an
+  `PATH` and the images from `make build-images`; `SCF_KIND_CLUSTER` reuses an
   existing cluster.
 - `gvisor` and `firecracker` (kernel-boundary sandboxes): the docker opt-in
   above, plus the `runsc` or `kata-fc` runtime registered with the daemon

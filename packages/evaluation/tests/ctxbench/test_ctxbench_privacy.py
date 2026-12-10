@@ -1,7 +1,7 @@
 """The subject's owner never appears in a ctxbench file (spec J §2.4.1).
 
 The organisation that owns the benchmark's subject repository is a runtime
-value (``FORGE_CTXBENCH_SUBJECT``), never source text. Skipped when the
+value (``SCF_CTXBENCH_SUBJECT``), never source text. Skipped when the
 variable is unset, as in a fork's CI.
 """
 
@@ -32,9 +32,9 @@ def _files() -> list[Path]:
     return [p for p in out if "__pycache__" not in p.parts]
 
 
-@pytest.mark.skipif(not getenv("FORGE_CTXBENCH_SUBJECT"), reason="FORGE_CTXBENCH_SUBJECT is unset")
+@pytest.mark.skipif(not getenv("SCF_CTXBENCH_SUBJECT"), reason="SCF_CTXBENCH_SUBJECT is unset")
 def test_subject_owner_never_appears_in_ctxbench_files() -> None:
-    owner = getenv("FORGE_CTXBENCH_SUBJECT", "").split("/", 1)[0].strip().casefold()
+    owner = getenv("SCF_CTXBENCH_SUBJECT", "").split("/", 1)[0].strip().casefold()
     assert owner
     files = _files()
     assert len(files) > 10

@@ -14,7 +14,7 @@
 #
 # Usage: deploy/scripts/backup.sh [output_dir]
 set -euo pipefail
-# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# SCF_* names, with the deprecated old-prefix names as fallbacks (#595).
 # shellcheck source=scripts/lib/scf-env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/scf-env.sh"
 scf_env_compat
@@ -27,7 +27,7 @@ DEST="${OUT_ROOT}/${STAMP}"
 POSTGRES_USER="${POSTGRES_USER:-forge}"
 POSTGRES_DB="${POSTGRES_DB:-forge}"
 MINIO_BUCKET="${MINIO_BUCKET:-forge-artifacts}"
-FORGE_SPEC_ROOT="${FORGE_SPEC_ROOT:-/srv/forge/specs}"
+SCF_SPEC_ROOT="${SCF_SPEC_ROOT:-/srv/forge/specs}"
 
 mkdir -p "${DEST}"
 echo "Backing up to ${DEST}"
@@ -45,7 +45,7 @@ docker compose -f "${COMPOSE_FILE}" cp "minio:/tmp/minio-backup" "${DEST}/minio"
 	echo "    (no MinIO data to copy yet)"
 
 echo "==> Spec documents (forge-specs volume)"
-docker compose -f "${COMPOSE_FILE}" cp "api:${FORGE_SPEC_ROOT}" "${DEST}/specs" 2>/dev/null ||
+docker compose -f "${COMPOSE_FILE}" cp "api:${SCF_SPEC_ROOT}" "${DEST}/specs" 2>/dev/null ||
 	echo "    (no spec documents to copy yet)"
 
 echo "OK: backup complete at ${DEST}"

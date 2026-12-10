@@ -71,8 +71,8 @@ _OPERATOR_CHARS = set("();<>|&")
 
 
 def scenario_timeout() -> int:
-    """``FORGE_HELD_OUT_TIMEOUT_SECONDS`` — the most one scenario's command may run."""
-    raw = getenv("FORGE_HELD_OUT_TIMEOUT_SECONDS", "").strip()
+    """``SCF_HELD_OUT_TIMEOUT_SECONDS`` — the most one scenario's command may run."""
+    raw = getenv("SCF_HELD_OUT_TIMEOUT_SECONDS", "").strip()
     return int(raw) if raw else DEFAULT_SCENARIO_TIMEOUT_SECONDS
 
 

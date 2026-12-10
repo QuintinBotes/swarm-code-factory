@@ -6,8 +6,8 @@ Self-Eval Gate (A1) blocks regressions against. It runs in the worker (never a
 request path) because a real run is minutes-long and agent-driven.
 
 It is an honest no-op until an operator has provisioned the prerequisites — a
-published private suite, its on-disk case dir (``FORGE_BENCHMARK_DIR``), a local
-git clone of its source repo (``FORGE_SELF_EVAL_REPO_ROOT/<repo_id>``), and a
+published private suite, its on-disk case dir (``SCF_BENCHMARK_DIR``), a local
+git clone of its source repo (``SCF_SELF_EVAL_REPO_ROOT/<repo_id>``), and a
 BYOK model — because the foundation ships no repo-clone manager. Every missing
 piece resolves to ``None`` and the task returns a ``scored: false`` reason
 rather than fabricating a score. The live branches below need that provisioned
@@ -34,7 +34,7 @@ __all__ = ["self_eval_run_task"]
 
 _NO_SUITE_REASON = (
     "no runnable private suite (needs a published private suite + "
-    "FORGE_BENCHMARK_DIR + FORGE_SELF_EVAL_REPO_ROOT/<repo_id> clone)"
+    "SCF_BENCHMARK_DIR + SCF_SELF_EVAL_REPO_ROOT/<repo_id> clone)"
 )
 
 
@@ -44,8 +44,8 @@ def _resolve_private_suite(workspace_id: uuid.UUID) -> SelfEvalSuiteHandle | Non
     ``None`` (the offline default) whenever the provisioning env vars are unset;
     otherwise delegates to the DB-backed resolver.
     """
-    repo_root = getenv("FORGE_SELF_EVAL_REPO_ROOT")
-    benchmark_root = getenv("FORGE_BENCHMARK_DIR")
+    repo_root = getenv("SCF_SELF_EVAL_REPO_ROOT")
+    benchmark_root = getenv("SCF_BENCHMARK_DIR")
     if not repo_root or not benchmark_root:
         return None
     return _query_private_suite(workspace_id, repo_root, benchmark_root)  # pragma: no cover

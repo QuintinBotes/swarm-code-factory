@@ -32,12 +32,12 @@ which git ignores (every `.env.*` file is ignored):
 
 ```bash
 umask 077
-[ -e deploy/.env.single-user ] || printf 'FORGE_SECRET_KEY=%s\nPOSTGRES_PASSWORD=%s\n' \
+[ -e deploy/.env.single-user ] || printf 'SCF_SECRET_KEY=%s\nPOSTGRES_PASSWORD=%s\n' \
   "$(openssl rand -hex 32)" "$(openssl rand -hex 24)" > deploy/.env.single-user
 ```
 
 The command writes the file only when it does not exist yet, so running it again
-never replaces the secrets of an instance already in use. Keep this file. `FORGE_SECRET_KEY` encrypts stored credentials and keys the
+never replaces the secrets of an instance already in use. Keep this file. `SCF_SECRET_KEY` encrypts stored credentials and keys the
 API-key hashes: a new key makes the credentials unreadable and every issued key
 invalid. `POSTGRES_PASSWORD` is fixed when the database
 volume is first created.
@@ -47,13 +47,13 @@ Optional variables, read from the same file:
 | Variable | Default | Effect |
 |---|---|---|
 | `SCF_API_PORT` | `8100` | Host port of the API, on `127.0.0.1`. The default avoids port 8000, which the development stack uses |
-| `FORGE_PUBLIC_URL` | `http://127.0.0.1:<SCF_API_PORT>` | The address at which a browser reaches the API. The CLI sign-in link and the cookie checks use it. If you put a proxy in front, set it to the proxy's `https://` address plus the path the proxy serves the API under |
-| `FORGE_MODEL_PROVIDER`, `FORGE_MODEL_NAME` | unset | `anthropic` or `openai`. Unset, the API refuses agent runs (HTTP 503) |
-| `FORGE_MODEL_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | unset | The model key (BYOK) |
-| `FORGE_EMBEDDING_PROVIDER`, `FORGE_EMBEDDING_MODEL`, `FORGE_EMBEDDING_BASE_URL`, `FORGE_EMBEDDING_DIMENSION`, `FORGE_EMBEDDING_API_KEY` | unset | The embedder. Unset, knowledge search is keyword (BM25) only |
+| `SCF_PUBLIC_URL` | `http://127.0.0.1:<SCF_API_PORT>` | The address at which a browser reaches the API. The CLI sign-in link and the cookie checks use it. If you put a proxy in front, set it to the proxy's `https://` address plus the path the proxy serves the API under |
+| `SCF_MODEL_PROVIDER`, `SCF_MODEL_NAME` | unset | `anthropic` or `openai`. Unset, the API refuses agent runs (HTTP 503) |
+| `SCF_MODEL_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | unset | The model key (BYOK) |
+| `SCF_EMBEDDING_PROVIDER`, `SCF_EMBEDDING_MODEL`, `SCF_EMBEDDING_BASE_URL`, `SCF_EMBEDDING_DIMENSION`, `SCF_EMBEDDING_API_KEY` | unset | The embedder. Unset, knowledge search is keyword (BM25) only |
 | `POSTGRES_USER`, `POSTGRES_DB` | `forge` | Database user and name |
-| `FORGE_VERSION` | `0.1.0` | Tag of the locally built `api` and `worker` images |
-| `FORGE_SANDBOX_KIND` | `container` | The sandbox tier agent commands run in: `container`, `gvisor` or `microvm` ([Sandbox tier](#sandbox-tier)) |
+| `SCF_VERSION` | `0.1.0` | Tag of the locally built `api` and `worker` images |
+| `SCF_SANDBOX_KIND` | `container` | The sandbox tier agent commands run in: `container`, `gvisor` or `microvm` ([Sandbox tier](#sandbox-tier)) |
 
 ## Start and stop
 
@@ -87,7 +87,7 @@ Every route is authenticated, and a fresh install has no account. Create the
 first workspace and admin and print a one-time admin API key:
 
 ```bash
-docker compose -p scf-single-user exec -e FORGE_SEED_ADMIN_KEY=1 api python -m scf_api.scripts.seed
+docker compose -p scf-single-user exec -e SCF_SEED_ADMIN_KEY=1 api python -m scf_api.scripts.seed
 ```
 
 The seed creates the workspace `demo` and the admin `admin@forge.local`, and
@@ -129,15 +129,15 @@ Compared with the full stack (`deploy/docker-compose.yml`):
 | Sandbox egress proxy (`sandbox-proxy`) | A sandbox gets no network. See the next section |
 
 The profile fails closed like the production file (FR-023, ADR-0007): it runs
-with `FORGE_ENVIRONMENT=production`, sets none of the development-only flags
-(`FORGE_DEV_INSECURE`, `FORGE_ALLOW_SCRIPTED_AGENT`, `FORGE_ALLOW_FAKE_ACTIVITIES`,
-`FORGE_DEBUG`, `FORGE_SEED_ADMIN_KEY`), and keeps authentication on. The API
+with `SCF_ENVIRONMENT=production`, sets none of the development-only flags
+(`SCF_DEV_INSECURE`, `SCF_ALLOW_SCRIPTED_AGENT`, `SCF_ALLOW_FAKE_ACTIVITIES`,
+`SCF_DEBUG`, `SCF_SEED_ADMIN_KEY`), and keeps authentication on. The API
 docs pages (`/docs`) are off, as in production.
 
 ## Sandbox tier
 
 The worker runs agent commands in the `container` sandbox tier
-(`FORGE_SANDBOX_KIND=container`, the default), as the full stack does: each run's
+(`SCF_SANDBOX_KIND=container`, the default), as the full stack does: each run's
 commands execute in a locked-down container that mounts only that run's part of
 the `scf-single-user_repos` volume. The worker reaches the Docker daemon only
 through `docker-proxy`, which holds the host's Docker socket read-only, allows
@@ -148,9 +148,9 @@ images ([security.md](security.md#container-sandboxing-f19)).
 
 There is no egress proxy here, so a repository policy that asks for
 `network: egress` fails the run. `gvisor` and `microvm` work when the host
-daemon has those runtimes registered. Set `FORGE_SANDBOX_KIND` in
+daemon has those runtimes registered. Set `SCF_SANDBOX_KIND` in
 `deploy/.env.single-user` to choose one.
 
 The `worktree` tier (host subprocesses of the worker, no isolation boundary) is
-for development only. This profile runs with `FORGE_ENVIRONMENT=production`, so
+for development only. This profile runs with `SCF_ENVIRONMENT=production`, so
 a worker set to `worktree` refuses to start.

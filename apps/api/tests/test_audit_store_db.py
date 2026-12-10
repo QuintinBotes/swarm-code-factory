@@ -9,7 +9,7 @@ a clean chain, out-of-band tamper detection, the unique-``seq`` constraint,
 durability + a continued global chain across independent store instances, and
 structural conformance to the same frozen ``AuditStore`` protocol the in-memory
 store implements. Skips cleanly (parked) when no Postgres is reachable; runs
-under ``FORGE_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
+under ``SCF_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
 
 Each behaviour mirrors ``tests/test_obs_audit.py`` (the in-memory contract), so
 both backends are proven to satisfy the same protocol identically.

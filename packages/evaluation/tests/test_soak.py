@@ -54,20 +54,20 @@ def test_run_soak_rejects_zero_tenants() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Full-duration soak — gated (runner + FORGE_RUN_SOAK=1)                       #
+# Full-duration soak — gated (runner + SCF_RUN_SOAK=1)                       #
 # --------------------------------------------------------------------------- #
 
 
 @pytest.mark.soak
 def test_full_soak_isolation_and_stability() -> None:
-    if not getenv("FORGE_RUN_SOAK"):
+    if not getenv("SCF_RUN_SOAK"):
         pytest.skip(
-            "PARKED: set FORGE_RUN_SOAK=1 on a resourced runner to run the "
-            "full-duration multi-tenant soak (FORGE_SOAK_TENANTS / "
-            "FORGE_SOAK_DURATION_SECONDS); see docs/self-hosting/performance.md."
+            "PARKED: set SCF_RUN_SOAK=1 on a resourced runner to run the "
+            "full-duration multi-tenant soak (SCF_SOAK_TENANTS / "
+            "SCF_SOAK_DURATION_SECONDS); see docs/self-hosting/performance.md."
         )
-    tenants = int(getenv("FORGE_SOAK_TENANTS", "5"))
-    duration = float(getenv("FORGE_SOAK_DURATION_SECONDS", "30"))
+    tenants = int(getenv("SCF_SOAK_TENANTS", "5"))
+    duration = float(getenv("SCF_SOAK_DURATION_SECONDS", "30"))
     report = run_soak(tenants=tenants, duration_s=duration)
     assert report.cross_tenant_leaks == 0
     assert report.resource_stable is True

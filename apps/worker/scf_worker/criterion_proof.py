@@ -50,7 +50,7 @@ TEST_GLOBS = ("tests/**", "**/test_*.py", "**/*_test.*", "**/*.test.*", "**/*.sp
 KINDS = frozenset({"change", "keep", "check", "person"})
 #: The most tests one criterion may map; more leaves it ``could_not_run``.
 MAX_TESTS_PER_CRITERION = 10
-#: The whole proof's time limit when ``FORGE_CRITERION_PROOF_BUDGET_SECONDS`` is unset.
+#: The whole proof's time limit when ``SCF_CRITERION_PROOF_BUDGET_SECONDS`` is unset.
 DEFAULT_BUDGET_SECONDS = 900
 
 #: A criterion's verdict.
@@ -75,8 +75,8 @@ _CANNOT_START = frozenset({126, 127})
 
 
 def proof_budget() -> int:
-    """``FORGE_CRITERION_PROOF_BUDGET_SECONDS`` — the most the whole proof may run."""
-    raw = getenv("FORGE_CRITERION_PROOF_BUDGET_SECONDS", "").strip()
+    """``SCF_CRITERION_PROOF_BUDGET_SECONDS`` — the most the whole proof may run."""
+    raw = getenv("SCF_CRITERION_PROOF_BUDGET_SECONDS", "").strip()
     return int(raw) if raw else DEFAULT_BUDGET_SECONDS
 
 

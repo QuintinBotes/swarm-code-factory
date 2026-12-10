@@ -1,6 +1,6 @@
 """Alembic environment for scf-db.
 
-Resolves the database URL from ``FORGE_DATABASE_URL`` (or the Alembic config),
+Resolves the database URL from ``SCF_DATABASE_URL`` (or the Alembic config),
 targets ``scf_db.base.Base.metadata`` (with every model imported so the full
 schema is visible to autogenerate), and renders pgvector types correctly.
 """
@@ -31,13 +31,13 @@ target_metadata = Base.metadata
 
 
 def _resolve_url() -> str:
-    env_url = getenv("FORGE_DATABASE_URL")
+    env_url = getenv("SCF_DATABASE_URL")
     if env_url:
         return env_url
     configured = config.get_main_option("sqlalchemy.url")
     if configured:
         return configured
-    raise RuntimeError("No database URL configured. Set FORGE_DATABASE_URL or sqlalchemy.url.")
+    raise RuntimeError("No database URL configured. Set SCF_DATABASE_URL or sqlalchemy.url.")
 
 
 def run_migrations_offline() -> None:

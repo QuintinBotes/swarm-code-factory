@@ -17,12 +17,12 @@ under [`deploy/load/`](../../deploy/load) and
 
 ## Retrieval latency (p50/p95/p99)
 
-The micro-bench indexes a corpus of `FORGE_PERF_CORPUS_SIZE` chunks through the
+The micro-bench indexes a corpus of `SCF_PERF_CORPUS_SIZE` chunks through the
 real hybrid pipeline and measures per-stage latency:
 
 ```bash
 # Resourced runner (writes deploy/load/reports/retrieval_latency.json):
-FORGE_RUN_PERF=1 FORGE_PERF_CORPUS_SIZE=10000 make perf
+SCF_RUN_PERF=1 SCF_PERF_CORPUS_SIZE=10000 make perf
 ```
 
 Reported stages: `total` (full search) and `embed` (standalone embed call, when
@@ -48,7 +48,7 @@ k6 run -e BASE_URL=http://localhost:8000 -e API_KEY=forge_xxx \
   deploy/load/k6/api_hotpaths.js
 
 # Or Locust:
-FORGE_LOAD_API_KEY=forge_xxx locust -f deploy/load/locustfile.py --headless \
+SCF_LOAD_API_KEY=forge_xxx locust -f deploy/load/locustfile.py --headless \
   -u 20 -r 5 -t 3m --host http://localhost:8000
 
 # CI non-blocking smoke (a few VUs, a few seconds; visible, not gating):
@@ -64,7 +64,7 @@ thresholds so the run fails when a budget is exceeded.
 
 ```bash
 # Bounded soak (N tenants, mixed read/write), writes a SoakReport:
-FORGE_RUN_SOAK=1 FORGE_SOAK_TENANTS=5 FORGE_SOAK_DURATION_SECONDS=900 make soak
+SCF_RUN_SOAK=1 SCF_SOAK_TENANTS=5 SCF_SOAK_DURATION_SECONDS=900 make soak
 ```
 
 The soak seeds **identical content under every tenant** and asserts, as hard

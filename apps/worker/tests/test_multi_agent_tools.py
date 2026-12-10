@@ -15,7 +15,7 @@ from scf_worker.multi_agent import _agent_factory
 @pytest.fixture(autouse=True)
 def _worktree_tier(monkeypatch: pytest.MonkeyPatch) -> None:
     """Subagent commands run as host processes here: no Docker daemon (#184)."""
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
 
 
 def _objective(root: Path, role: SubAgentRole, actions: list[str]) -> AgentObjective:

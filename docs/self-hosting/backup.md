@@ -6,7 +6,7 @@ all four together:
 | State | Where it lives | What you lose without it |
 |---|---|---|
 | Relational data | Postgres (`db` service, `db-data` volume) | Boards, runs, audit log, users, spec version history |
-| Spec documents | The `forge-specs` volume (`FORGE_SPEC_ROOT`, shared by `api`/`worker`/`mcp-gateway`) | Every live spec |
+| Spec documents | The `forge-specs` volume (`SCF_SPEC_ROOT`, shared by `api`/`worker`/`mcp-gateway`) | Every live spec |
 | Artifacts | MinIO (`minio` service, `minio-data` volume) | Run artifacts, logs, spec snapshots |
 | Secrets | `.env` in the repo root + the BYOK vault rows in Postgres | The keys needed to decrypt the vault |
 
@@ -37,7 +37,7 @@ It writes a timestamped directory `./backups/<UTC-timestamp>/` containing:
 - `postgres.dump` — a compressed custom-format dump (`pg_dump -Fc`).
 - `minio/` — a mirror of the artifact bucket (`forge-artifacts` by default).
 - `specs/` — the spec engine's documents, copied out of the `forge-specs`
-  volume (`FORGE_SPEC_ROOT`, `/srv/forge/specs` by default).
+  volume (`SCF_SPEC_ROOT`, `/srv/forge/specs` by default).
 
 The script reads `POSTGRES_USER`, `POSTGRES_DB`, and `MINIO_BUCKET` from the
 environment and falls back to the defaults in

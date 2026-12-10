@@ -13,12 +13,12 @@ none of this: only a sync that reads a server path (`root`) does.
 
 | Variable | Default | Read by | Meaning |
 | --- | --- | --- | --- |
-| `FORGE_KNOWLEDGE_SYNC_ROOT` | unset | `api`, `worker` | Base directory of the checkouts a sync may read. Unset on `api`, any request with a `root` is refused with `403` (`reading a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)`). Unset on `worker`, such a sync's run fails with `the worker has no knowledge sync root (FORGE_KNOWLEDGE_SYNC_ROOT)`. Give both the same value. |
-| `FORGE_KNOWLEDGE_SYNC_STALE_SECONDS` | `3600` | `worker` | How long a sync run may go without progress before the sweep fails it (see [Stuck runs](#stuck-runs)). |
+| `SCF_KNOWLEDGE_SYNC_ROOT` | unset | `api`, `worker` | Base directory of the checkouts a sync may read. Unset on `api`, any request with a `root` is refused with `403` (`reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)`). Unset on `worker`, such a sync's run fails with `the worker has no knowledge sync root (SCF_KNOWLEDGE_SYNC_ROOT)`. Give both the same value. |
+| `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` | `3600` | `worker` | How long a sync run may go without progress before the sweep fails it (see [Stuck runs](#stuck-runs)). |
 
 The same directory also bounds the `repo_root` the `/policy` routes accept.
 
-A sync task has its own time limit, `FORGE_KNOWLEDGE_SYNC_TIME_LIMIT` (read by
+A sync task has its own time limit, `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` (read by
 `worker`, default `3600` seconds), in place of the worker-wide 300 second one; the
 hard limit is 300 seconds later. A sync cut off by it ends `failed` with
 `time limit exceeded after N files`.
@@ -29,12 +29,12 @@ Each workspace gets its own directory under the root, named by the workspace
 id:
 
 ```text
-<FORGE_KNOWLEDGE_SYNC_ROOT>/
+<SCF_KNOWLEDGE_SYNC_ROOT>/
   <workspace_id>/
     <checkout>/        # e.g. example-app, a git checkout
 ```
 
-A request's `root` is taken relative to `<FORGE_KNOWLEDGE_SYNC_ROOT>/<workspace_id>`
+A request's `root` is taken relative to `<SCF_KNOWLEDGE_SYNC_ROOT>/<workspace_id>`
 (an absolute `root` must point inside it). The API resolves links and `..`
 before it checks containment, so a path that resolves outside the workspace's
 directory is refused with `403` (`path is outside the workspace's sync
@@ -51,7 +51,7 @@ the run fails with `the sync root is missing or not a directory`.
 
 The worker checks the path again, just before it reads the tree: links and
 `..` are resolved once more and the result must still lie in the workspace's
-directory, which must itself lie in `FORGE_KNOWLEDGE_SYNC_ROOT`. A link put in
+directory, which must itself lie in `SCF_KNOWLEDGE_SYNC_ROOT`. A link put in
 place of the checkout, or of a directory above it, after the API's check fails
 the run with `path is outside the workspace's sync directory`, and nothing is
 read or indexed.
@@ -90,12 +90,12 @@ setting and the mount on both `api` and `worker`:
 services:
   api:
     environment:
-      FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - /srv/scf/knowledge:/srv/forge/knowledge:ro
   worker:
     environment:
-      FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - /srv/scf/knowledge:/srv/forge/knowledge:ro
 ```
@@ -246,8 +246,8 @@ worker's mount (see above).
 
 ## Time limit
 
-A sync runs under the worker's task time limits, `FORGE_TASK_SOFT_TIME_LIMIT`
-(300 s) and `FORGE_TASK_TIME_LIMIT` (360 s), the same for every worker task
+A sync runs under the worker's task time limits, `SCF_TASK_SOFT_TIME_LIMIT`
+(300 s) and `SCF_TASK_TIME_LIMIT` (360 s), the same for every worker task
 (see [reliability.md](reliability.md)). A sync still going at the soft limit is
 stopped. Its run fails, or stays `running` until the sweep below ends it.
 
@@ -259,7 +259,7 @@ A worker that crashes or is killed mid-sync leaves its run `pending` or
 
 A sweep on the beat schedule ends such runs. Every 5 minutes it fails each
 `pending` or `running` run whose progress has not moved for
-`FORGE_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600). Its error reads
+`SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600). Its error reads
 `abandoned: no progress reported before the staleness timeout`. A sync of the
 source is accepted again after that. A run that is still working but writes no
 batch for that long is failed too, so raise the setting for very large trees.

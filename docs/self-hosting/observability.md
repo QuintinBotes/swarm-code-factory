@@ -88,7 +88,7 @@ with what a run reads and writes rather than with the square of its calls; past
 80% of it the model is asked to wrap up and finish. A provider that reports no
 usage is charged an estimate of four characters a token, which `model_usage`
 shows with `estimated_calls` and never prices. A run in its own process
-(`FORGE_RUN_EXECUTOR`) holds no database credential, so it reads the workspace and project caps through its run
+(`SCF_RUN_EXECUTOR`) holds no database credential, so it reads the workspace and project caps through its run
 token (`GET /agent/runs/{run_id}/record/spend-cap`) and stops the same way; a
 supervised multi-agent run checks them before each role's model calls.
 
@@ -101,7 +101,7 @@ supervised multi-agent run checks them before each role's model calls.
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | OTLP collector endpoint (reserved; see below) |
 | `OTEL_TRACES_SAMPLER_ARG` | `0.1` | Trace sampling ratio (reserved) |
 | `OBS_METRIC_WORKSPACE_LABEL` | `false` | Cardinality guard: never label series with workspace ids unless opted in |
-| `FORGE_OBS_FRESHNESS_INTERVAL_SECONDS` | `60` | Beat cadence of the MCP freshness gauge |
+| `SCF_OBS_FRESHNESS_INTERVAL_SECONDS` | `60` | Beat cadence of the MCP freshness gauge |
 
 ## Parked (documented deviation)
 

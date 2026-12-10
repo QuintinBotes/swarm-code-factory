@@ -20,10 +20,10 @@ Serves the hybrid-retrieval spine over HTTP:
 
 Handlers delegate to a :class:`KnowledgeService`. The default service is built
 from the API's DB session factory with the *configured* production embedder and
-reranker (spec J §2.5, ADR-0018): ``FORGE_EMBEDDING_PROVIDER`` selects the
+reranker (spec J §2.5, ADR-0018): ``SCF_EMBEDDING_PROVIDER`` selects the
 embedder (unset -> honest BM25-only search whose responses carry
 ``legs: ["bm25"]`` / ``vector_leg: "unconfigured"``; never the hash embedder)
-and ``FORGE_RERANK_PROVIDER`` defaults to ``none`` (``rerank: "off"``). Tests
+and ``SCF_RERANK_PROVIDER`` defaults to ``none`` (``rerank: "off"``). Tests
 swap in deterministic clients behind the same dependency via
 ``app.dependency_overrides``.
 """
@@ -168,7 +168,7 @@ def get_configured_embedder() -> EmbeddingClient | None:
     settings = get_settings()
     return build_embedding_client_from_settings(
         settings,
-        api_key=getenv("FORGE_EMBEDDING_API_KEY"),
+        api_key=getenv("SCF_EMBEDDING_API_KEY"),
         url_validator=partial(
             assert_safe_url,
             allow_private=settings.ssrf_allow_private,
@@ -184,7 +184,7 @@ def get_configured_embedder() -> EmbeddingClient | None:
 def _knowledge_service_singleton() -> KnowledgeService:
     settings = get_settings()
     # ``build_reranker_from_settings`` returns None by default
-    # (FORGE_RERANK_PROVIDER=none -> rerank "off"), and only builds a budgeted,
+    # (SCF_RERANK_PROVIDER=none -> rerank "off"), and only builds a budgeted,
     # SSRF-guarded live client when an operator opts in. The BYOK key is resolved
     # on demand and never stored on the settings object.
     reranker = build_reranker_from_settings(settings, api_key=_resolve_reranker_key(settings))
@@ -245,7 +245,7 @@ def _assert_source_in_workspace(
 def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> str:
     """``root`` resolved inside the workspace's sync directory (403 otherwise).
 
-    The directory is ``<FORGE_KNOWLEDGE_SYNC_ROOT>/<workspace_id>``; a relative
+    The directory is ``<SCF_KNOWLEDGE_SYNC_ROOT>/<workspace_id>``; a relative
     ``root`` is taken from it. Links are resolved before the containment check
     (:func:`~scf_knowledge.sync.resolve_sync_root`, which the worker repeats),
     so neither ``..`` nor a link can reach a path outside it.
@@ -253,7 +253,7 @@ def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> s
     if not settings.knowledge_sync_root:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="reading a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
+            detail="reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)",
         )
     try:
         return resolve_sync_root(settings.knowledge_sync_root, workspace_id, root)
@@ -320,7 +320,7 @@ def search(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "vector search is unconfigured (set FORGE_EMBEDDING_PROVIDER); "
+                "vector search is unconfigured (set SCF_EMBEDDING_PROVIDER); "
                 "BM25-only search remains available without require_vector"
             ),
         )

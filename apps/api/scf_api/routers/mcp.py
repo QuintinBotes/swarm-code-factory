@@ -124,18 +124,18 @@ def _mcp_token_resolver(conn: MCPConnection) -> str | None:
 
 
 def _mcp_audit_sink() -> AuditSink | None:
-    """Build the durable MCP audit bridge when ``FORGE_MCP_AUDIT_BACKEND=db``.
+    """Build the durable MCP audit bridge when ``SCF_MCP_AUDIT_BACKEND=db``.
 
     The bridge forwards every ``MCPAuditEntry`` to the platform
     :class:`~scf_api.observability.AuditLog` (redacted, hash-chained). When the
     backend is ``memory`` (default) the manager keeps only its in-memory trail.
     """
-    if getenv("FORGE_MCP_AUDIT_BACKEND", "memory").strip().lower() != "db":
+    if getenv("SCF_MCP_AUDIT_BACKEND", "memory").strip().lower() != "db":
         return None
     from scf_api.observability import MCPAuditSink
     from scf_api.observability.audit_db import default_audit_log
 
-    # ``default_audit_log`` selects the store via ``FORGE_AUDIT_BACKEND`` (default
+    # ``default_audit_log`` selects the store via ``SCF_AUDIT_BACKEND`` (default
     # ``memory``); set it to ``db`` for the entries to land in durable Postgres.
     return MCPAuditSink(default_audit_log())
 

@@ -1,7 +1,7 @@
 """``scf cost`` CLI (F38 Journey G): reprice, price set, summary.
 
 Operates directly against the configured database (``--database-url`` or
-``FORGE_DATABASE_URL``) through the same ``scf_obs.cost`` repositories the
+``SCF_DATABASE_URL``) through the same ``scf_obs.cost`` repositories the
 API and worker use, so the CLI can never disagree with the product surface.
 ``compute`` is a pure offline helper (price math sanity checks).
 """
@@ -28,10 +28,10 @@ __all__ = ["build_parser", "main"]
 def _session_factory(database_url: str | None) -> sessionmaker[Session] | None:
     from scf_db.session import create_db_engine, create_session_factory
 
-    url = database_url or getenv("FORGE_DATABASE_URL")
+    url = database_url or getenv("SCF_DATABASE_URL")
     if not url:
         print(
-            "no database configured: pass --database-url or set FORGE_DATABASE_URL", file=sys.stderr
+            "no database configured: pass --database-url or set SCF_DATABASE_URL", file=sys.stderr
         )
         return None
     return create_session_factory(create_db_engine(url))

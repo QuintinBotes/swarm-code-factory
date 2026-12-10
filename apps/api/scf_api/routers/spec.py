@@ -802,7 +802,7 @@ def get_draft_binding(
 ) -> DraftModelBinding:
     """Resolve the BYOK model client + router-chosen model for spec drafting.
 
-    The provider comes from the workspace's ``FORGE_MODEL_*`` env config; the
+    The provider comes from the workspace's ``SCF_MODEL_*`` env config; the
     ``ao-model-router`` maps the spec-authoring tier to a concrete model on that
     provider; the HARD-02 client is then resolved with the workspace's BYOK key
     bound to that model. Overridden in tests to inject a mocked client.
@@ -816,7 +816,7 @@ def get_draft_binding(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "no model provider configured for spec drafting; set FORGE_MODEL_PROVIDER "
+                "no model provider configured for spec drafting; set SCF_MODEL_PROVIDER "
                 "and a BYOK key"
             ),
         )

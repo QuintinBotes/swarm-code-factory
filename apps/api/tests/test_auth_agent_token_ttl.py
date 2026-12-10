@@ -1,7 +1,7 @@
 """Agent-runner token auto-expiry tests (HARD-13 AC9).
 
 Spec Security: "automatic expiry for agent tokens". A minted agent token carries
-``expires_at = now + FORGE_AGENT_TOKEN_TTL`` (default 24h) and ``apikeys.verify``
+``expires_at = now + SCF_AGENT_TOKEN_TTL`` (default 24h) and ``apikeys.verify``
 rejects it once expired.
 """
 
@@ -32,7 +32,7 @@ def test_minted_agent_token_gets_default_ttl() -> None:
 
 
 def test_agent_token_ttl_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_AGENT_TOKEN_TTL", "3600")
+    monkeypatch.setenv("SCF_AGENT_TOKEN_TTL", "3600")
     svc = _service()
     info, _ = svc.mint_agent_token(workspace_id=uuid.uuid4(), name="agent-run")
     assert info.expires_at is not None

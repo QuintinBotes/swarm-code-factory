@@ -76,7 +76,7 @@ def get_configured_embedder() -> EmbeddingClient | None:
     settings = get_settings()
     return build_embedding_client_from_settings(
         settings,
-        api_key=getenv("FORGE_EMBEDDING_API_KEY"),
+        api_key=getenv("SCF_EMBEDDING_API_KEY"),
         url_validator=partial(
             assert_safe_url,
             allow_private=settings.ssrf_allow_private,
@@ -92,12 +92,12 @@ def build_knowledge_service() -> KnowledgeService:
     """Build the default knowledge service from configuration.
 
     Uses the *configured* production embedder (spec J §2.5, ADR-0018):
-    ``FORGE_EMBEDDING_PROVIDER`` unset means no embedder, so indexing stores
+    ``SCF_EMBEDDING_PROVIDER`` unset means no embedder, so indexing stores
     chunks without embeddings for honest BM25-only search — never the hash
     embedder. The reranker is resolved by the shared
     :func:`build_reranker_from_settings` factory (HARD-03) so a worker-side
     ``search`` uses the same budgeted, SSRF-guarded live reranker the API does
-    when ``FORGE_RERANK_PROVIDER`` is set — and no reranker (``"off"``)
+    when ``SCF_RERANK_PROVIDER`` is set — and no reranker (``"off"``)
     otherwise. Reranking is query-time only, so indexing throughput is
     unaffected.
     """
