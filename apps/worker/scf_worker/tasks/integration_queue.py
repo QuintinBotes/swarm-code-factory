@@ -36,7 +36,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.services.attestation_service import attestation_for
 from scf_api.services.auto_approver import pre_build_estimate
 from scf_api.services.automation_actions import standing_authorisation
+from scf_api.services.change_outcomes import integration_on_host
 from scf_api.services.factory_pause import FACTORY_PAUSED
+from scf_api.services.workflow_engine import select_workflow_engine
 from scf_board.automation import ActionContext, MergeCheck
 from scf_contracts import AgentObjective, GatedChange, Policy, RiskClass, RiskRules
 from scf_contracts.audit import AuditEvent
@@ -62,6 +64,8 @@ from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
 from scf_worker.finalizer import mint_token, workspace_credentials
 from scf_worker.review_rules import policy_at
+from scf_workflow.temporal.engine import TemporalWorkflowEngine
+from scf_workflow.temporal.payloads import ChangeIntegrated
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +120,8 @@ class NativeHost(Host, Protocol):
 HostFactory = Callable[[uuid.UUID, str, dict[str, str]], Host]
 #: ``(workspace, repository)`` -> the repository policy's ``risk_rules``.
 RulesLoader = Callable[[uuid.UUID, str, str], RiskRules | None]
+#: ``(session, workspace, run, change)``: tells a governed run its change is integrated.
+RunTeller = Callable[[Session, uuid.UUID, uuid.UUID, ChangeIntegrated], object]
 
 
 def github_host(
@@ -527,6 +533,7 @@ def process_queue_step(
     *,
     host: HostFactory,
     rules: RulesLoader,
+    tell_run: RunTeller | None = None,
 ) -> Step:
     """Advance the oldest active entry of one repository and target branch by one step.
 
@@ -537,6 +544,9 @@ def process_queue_step(
     While the factory is paused nothing is integrated (#610): entries wait, or leave when
     the pause cancels work in flight. ``SCF_AUTONOMY_DISABLED`` takes out every entry no
     person approved.
+
+    The governed run of an integrated entry hears it through ``tell_run`` before the
+    entry is committed, so a run that could not be told is told by a later step (#614).
     """
     e = IntegrationQueueEntry
     with session_factory() as session:
@@ -574,6 +584,10 @@ def process_queue_step(
                 step = "wait" if "wait" in steps else "next"
             else:
                 step = _advance(session, entries[0], client, rules)
+            for entry in entries:
+                if tell_run and entry.state == "integrated" and entry.workflow_run_id:
+                    change = _integration(entry, client)
+                    tell_run(session, workspace_id, entry.workflow_run_id, change)
         finally:
             client.close()
         session.commit()
@@ -602,6 +616,24 @@ def _hold(
         if leave is not None:
             _done(session, entry, "left", leave)
     return "next" if all(entry.state not in ACTIVE_STATES for entry in entries) else "wait"
+
+
+def _integration(entry: IntegrationQueueEntry, host: Host) -> ChangeIntegrated:
+    """How ``entry`` was integrated; the host says who, when this queue did not (#614)."""
+    if entry.reason == "integrated":
+        details = {"pull_request": entry.pr_number, "commit": entry.commit_sha}
+        return ChangeIntegrated("integrated_by_policy", details=details)
+    return integration_on_host(
+        host.get_pull_request(entry.repository, entry.pr_number), queued=True
+    )
+
+
+def tell_run_integrated(
+    session: Session, workspace_id: uuid.UUID, run_id: uuid.UUID, change: ChangeIntegrated
+) -> bool:
+    """Tell a run's workflow; only a run on the durable engine waits for anything."""
+    engine = select_workflow_engine(session=session, workspace_id=workspace_id)
+    return isinstance(engine, TemporalWorkflowEngine) and engine.change_integrated(run_id, change)
 
 
 def _advance(
@@ -785,6 +817,7 @@ def process_queue_task(
         target_branch,
         host=partial(github_host, session_factory=factory),
         rules=repository_rules,
+        tell_run=tell_run_integrated,
     )
     if step != "idle":
         _kick(ws, repository, target_branch, countdown=0 if step == "next" else RETRY_SECONDS)

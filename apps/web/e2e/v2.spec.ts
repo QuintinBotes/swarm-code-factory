@@ -41,8 +41,79 @@ const INBOX = [
   state: "open",
 }));
 
+const RUNS = [
+  { id: "r1", station: "build", status: "running" },
+  { id: "r2", station: "spec", status: "running", waiting_on_person: true },
+  { id: "r3", station: "verify", status: "failed", repository: null },
+  { id: "r4", station: "triage", status: "cancelled" },
+].map((run) => ({
+  task_id: run.id,
+  title: `Run ${run.id}`,
+  repository: "acme/widgets",
+  state: "executing",
+  station_since: SINCE,
+  waiting_on_person: false,
+  started_at: SINCE,
+  updated_at: SINCE,
+  attempts: 2,
+  cost_usd: 1.5,
+  unpriced_calls: 0,
+  ...run,
+}));
+
+async function stubFactory(page: Page) {
+  await page.route("**/api/workflow/runs?**", (route) =>
+    json(route, {
+      items: RUNS.filter(
+        ({ status }) => (status === "running") === route.request().url().includes("active=true"),
+      ),
+      next_cursor: null,
+    }),
+  );
+  await page.route("**/api/workflow/runs/*/evidence", (route) =>
+    json(route, {
+      workflow_run_id: "r1",
+      title: "Run r1",
+      agent_run_id: "a1",
+      head_commit: "0123456789abcdef",
+      criteria: { verdict: "proven", proven: 2, total: 2 },
+      checks: {
+        verdict: "failed",
+        passed: 0,
+        total: 1,
+        checks: [{ name: "unit tests", passed: false }],
+        ci: "pending",
+      },
+      review: {
+        verdict: "approve",
+        reason: null,
+        builder_family: "anthropic",
+        reviewer_family: "openai",
+      },
+      red_team: { verdict: "not_run", reason: "no adversary configured" },
+      risk: { risk_class: "low", reasons: ["default"] },
+      attestation_id: null,
+    }),
+  );
+  await page.route("**/api/workflow/runs/*/stations", (route) =>
+    json(route, [
+      {
+        id: "v1",
+        state: "triage",
+        visit: 1,
+        status: "failed",
+        outcome: null,
+        error_message: "timed out",
+        started_at: SINCE,
+        finished_at: "2026-01-01T00:10:00Z",
+      },
+    ]),
+  );
+}
+
 async function openInbox(page: Page) {
   await stubApi(page, { signedIn: true });
+  await stubFactory(page);
   const decisions: unknown[] = [];
   await page.route("**/api/inbox?**", (route) =>
     json(route, { items: INBOX, next_cursor: null }),
@@ -89,13 +160,38 @@ async function openInbox(page: Page) {
 }
 
 for (const theme of ["light", "dark"] as const) {
-  test(`the inbox has no serious accessibility violation in the ${theme} theme`, async ({
-    page,
-  }) => {
-    await page.addInitScript(
+  const useTheme = (page: Page) =>
+    page.addInitScript(
       ([key, value]) => window.localStorage.setItem(key, value),
       [THEME_STORAGE_KEY, theme],
     );
+
+  test(`the factory has no serious accessibility violation in the ${theme} theme`, async ({
+    page,
+  }) => {
+    await useTheme(page);
+    await stubApi(page, { signedIn: true });
+    await stubFactory(page);
+    await page.goto("/v2/factory");
+    await expect(page.getByRole("link", { name: "Run r3" })).toBeVisible();
+    await expectAccessible(page);
+
+    await page.getByRole("link", { name: "Run r1" }).click();
+    const drawer = page.getByRole("dialog");
+    await expect(drawer.getByText("timed out")).toBeVisible();
+    for (const mark of await drawer.locator("summary").all()) await mark.click();
+    await expect(drawer.getByText("unit tests: failed")).toBeVisible();
+    await expectAccessible(page);
+
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(page).toHaveURL(/\/v2\/factory$/);
+  });
+
+  test(`the inbox has no serious accessibility violation in the ${theme} theme`, async ({
+    page,
+  }) => {
+    await useTheme(page);
     await openInbox(page);
     await expect(page.locator("html")).toHaveClass(theme === "dark" ? /dark/ : /^((?!dark).)*$/);
     await expectAccessible(page);
@@ -111,7 +207,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByText("1 snoozed").click();
     await expectAccessible(page);
 
-    await page.goto("/v2/factory");
+    await page.goto("/v2/shipped");
     await expect(page.getByText("This screen is not built yet")).toBeVisible();
     await expectAccessible(page);
   });
@@ -120,6 +216,11 @@ for (const theme of ["light", "dark"] as const) {
 test("decides from the keyboard, with ten seconds to take it back", async ({ page }) => {
   await page.clock.install();
   const decisions = await openInbox(page);
+  await page.getByRole("link", { name: "Show the change" }).click();
+  await expect(page.getByRole("dialog").getByText("2 of 2 proven")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
+
   await page.keyboard.press("j");
   await expect(page.getByRole("button", { name: /plan the search page/i })).toBeFocused();
   await page.keyboard.press("k");
