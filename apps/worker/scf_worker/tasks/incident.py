@@ -1,4 +1,4 @@
-"""Incident workflow effect bodies (F17, dedicated ``incident`` Celery queue).
+"""Incident workflow effect bodies (F17).
 
 These are the effect bodies the ``incident`` workflow definition dispatches by
 name. They are written as pure, framework-free async functions (decoupled from
@@ -51,7 +51,6 @@ from scf_skill import (
 from scf_worker.celery_app import celery_app
 
 __all__ = [
-    "INCIDENT_QUEUE",
     "assess_incident_impact",
     "execute_runbook",
     "gather_incident_context",
@@ -59,12 +58,9 @@ __all__ = [
     "incident_directives",
     "monitor_recovery",
     "propose_remediation",
-    "register_incident_queue",
     "run_post_approval_phase",
     "run_pre_approval_phase",
 ]
-
-INCIDENT_QUEUE = "incident"
 
 
 def incident_directives() -> SkillDirectives:
@@ -334,10 +330,11 @@ async def run_post_approval_phase(
 
 
 # --------------------------------------------------------------------------- #
-# Celery registration (the ``incident`` queue seam)                            #
+# Celery registration                                                          #
 # --------------------------------------------------------------------------- #
 
 
+@celery_app.task(name="scf_worker.tasks.incident.run_incident_diagnosis")
 def run_incident_diagnosis_task(incident_id: str) -> str:
     """Celery seam: enqueue read-only diagnosis for an incident.
 
@@ -347,14 +344,3 @@ def run_incident_diagnosis_task(incident_id: str) -> str:
     back to the engine. Kept thin and side-effect-free at import time.
     """
     return incident_id
-
-
-def register_incident_queue() -> None:
-    """Register the incident task on the dedicated ``incident`` Celery queue."""
-    celery_app.task(
-        name="scf_worker.tasks.incident.run_incident_diagnosis",
-        queue=INCIDENT_QUEUE,
-    )(run_incident_diagnosis_task)
-
-
-register_incident_queue()
