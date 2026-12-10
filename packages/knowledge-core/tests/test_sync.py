@@ -710,6 +710,63 @@ def test_sync_source_incremental_reindexes_only_changed(
     assert after["churn.py"] != before["churn.py"]
 
 
+def test_incremental_sync_of_a_subdirectory_reads_the_diff_from_its_root(
+    store: PgVectorStore, source_id: uuid.UUID, git_repo: Path
+) -> None:
+    root = git_repo / "sub"
+    root.mkdir()
+    for name in ("plain.txt", "edit.txt", "drop.txt", "move_out.txt", "same.txt"):
+        (git_repo / name).write_text(f"top {name} before\n", encoding="utf-8")
+        (root / name).write_text(f"sub {name} before, a line of its own\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "baseline")
+    sync_source(store, str(source_id), root)
+
+    (git_repo / "plain.txt").unlink()  # sub/plain.txt stays
+    (git_repo / "same.txt").write_text("top changed\n", encoding="utf-8")
+    (git_repo / "outside.txt").write_text("added outside\n", encoding="utf-8")
+    (root / "edit.txt").write_text("sub edited\n", encoding="utf-8")
+    (root / "drop.txt").unlink()
+    (root / "new.txt").write_text("added inside\n", encoding="utf-8")
+    _git(git_repo, "mv", "sub/move_out.txt", "moved.txt")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "change")
+
+    changes = git_changed_files(root, "HEAD~1", "HEAD")
+    assert changes.changed_paths == {"edit.txt", "new.txt"}
+    assert changes.removed_paths == {"drop.txt", "move_out.txt"}
+    sync_source(store, str(source_id), root, mode=SyncMode.INCREMENTAL, base_ref="HEAD~1")
+    assert store.source_paths(str(source_id)) == {"plain.txt", "edit.txt", "same.txt", "new.txt"}
+
+
+def test_incremental_sync_follows_files_whose_names_git_quotes(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    git_repo: Path,
+) -> None:
+    edited, deleted, old, new = "naïve.txt", "a\tb.txt", 'say "hi".txt', "café\tnew.txt"
+    for name in (edited, deleted, old):
+        (git_repo / name).write_text(f"{name!r} as first indexed\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "baseline")
+    sync_source(store, str(source_id), git_repo)
+    before = _rows_by_path(session_factory, source_id)
+    assert set(before) == {edited, deleted, old}
+
+    (git_repo / edited).write_text("edited since\n", encoding="utf-8")
+    (git_repo / deleted).unlink()
+    _git(git_repo, "mv", old, new)
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "change")
+
+    assert git_changed_files(git_repo, "HEAD~1", "HEAD").renamed == [(old, new)]
+    sync_source(store, str(source_id), git_repo, mode=SyncMode.INCREMENTAL, base_ref="HEAD~1")
+    after = _rows_by_path(session_factory, source_id)
+    assert set(after) == {edited, new}
+    assert after[edited] != before[edited]
+
+
 def test_sync_source_incremental_requires_base_ref(
     store: PgVectorStore, source_id: uuid.UUID, tmp_path: Path
 ) -> None:
@@ -1092,7 +1149,8 @@ def test_sync_source_refuses_a_ref_git_could_read_as_an_option(
 def test_git_changed_files_ends_options_before_the_revision() -> None:
     seen: list[list[str]] = []
     git_changed_files("/repo", "main", "topic", runner=lambda root, args: seen.append(args) or "")
-    assert seen == [["diff", "--name-status", "-M", "--end-of-options", "main..topic"]]
+    assert len(seen) == 1
+    assert seen[0][-2:] == ["--end-of-options", "main..topic"]
 
 
 class _FlakyEmbedder(DeterministicEmbeddingClient):
