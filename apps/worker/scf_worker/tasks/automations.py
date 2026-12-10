@@ -45,7 +45,6 @@ from scf_api.services.automation_actions import (
     PmAdapterIssueCreator,
     SprintServiceAutoStarter,
 )
-from scf_api.services.incident_service import IncidentService
 from scf_api.services.pm_service import PMConnectionService
 from scf_board.automation import (
     ActionContext,
@@ -255,23 +254,6 @@ def _render_template(template: str, task: Task, ctx: ActionContext) -> str:
 # F40-AUT-ACTIONS: composing ExternalActionExecutor onto DbActionExecutor      #
 # --------------------------------------------------------------------------- #
 
-#: Process-wide, per-workspace in-memory incident service. Mirrors the API's
-#: ``IncidentServiceRegistry`` (``scf_api/routers/incidents.py``) — F17's
-#: incident service has no DB persistence in this foundation (see its module
-#: docstring), so incidents the worker declares live only in *this* worker
-#: process's memory, separate from the API process's registry. A pre-existing
-#: foundation limitation (not introduced by this wiring); a DB-backed
-#: ``IncidentService`` would close it for both call sites at once.
-_INCIDENT_SERVICES: dict[uuid.UUID, IncidentService] = {}
-
-
-def _incident_service_for(workspace_id: uuid.UUID) -> IncidentService:
-    service = _INCIDENT_SERVICES.get(workspace_id)
-    if service is None:
-        service = IncidentService()
-        _INCIDENT_SERVICES[workspace_id] = service
-    return service
-
 
 @lru_cache(maxsize=1)
 def _pm_connection_service() -> PMConnectionService:  # pragma: no cover - prod seam
@@ -325,7 +307,7 @@ def _build_executor(
         lambda provider: _resolve_pm_adapter(envelope.workspace_id, project_id, provider)
     )
     incidents = IncidentServiceDeclarer(
-        _incident_service_for(envelope.workspace_id), project_id=project_id
+        session_factory, workspace_id=envelope.workspace_id, project_id=project_id
     )
     sprints = SprintServiceAutoStarter(
         SprintService(session_factory), workspace_id=envelope.workspace_id

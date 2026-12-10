@@ -1065,6 +1065,13 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "TaskEstimateEvent": ("GET /tasks/{task_id}/estimate-history",),
     "TaskStatusEvent": ("GET /projects/{project_id}/cfd",),
     "TeamMember": ("GET /teams/{team_id}/members",),
+    # Swept as DeclaredIncident: an incident's own rows, reached by the incident's id.
+    "IncidentEvent": ("GET /incidents/{incident_id}/timeline",),
+    "RemediationPlan": ("GET /incidents/{incident_id}/remediation",),
+    "Postmortem": ("GET /incidents/{incident_id}/postmortem",),
+    "PostmortemActionItem": ("GET /incidents/{incident_id}/postmortem",),
+    # An alert attaches to an open incident of its own workspace only.
+    "IncidentAlert": ("POST /integrations/alerts/manual",),
     "WorkflowDefinitionRevision": ("GET /workflow/editor/definitions/{name}/revisions",),
     "WorkflowStationVisit": ("GET /workflow/runs/{run_id}/stations",),
     "WorldDerivation": ("POST /world/derive",),
@@ -1092,11 +1099,6 @@ NO_API_SURFACE: dict[str, str] = {
     "request's workspace (swept as ApprovalRequest); no route serves it",
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
     "queue (#195), keyed by the entry's own workspace; no route serves it",
-    **dict.fromkeys(
-        ["IncidentAlert", "IncidentEvent", "RemediationPlan", "Postmortem", "PostmortemActionItem"],
-        "The incident routes keep incidents in process memory per workspace "
-        "(IncidentServiceRegistry), swept as DeclaredIncident; no API code reads this table",
-    ),
     **dict.fromkeys(
         ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument"],
         "No code outside its model and migrations reads or writes this table",

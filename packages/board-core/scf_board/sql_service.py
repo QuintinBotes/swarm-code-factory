@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, select
 
-from scf_board.exceptions import EntityNotFoundError, NoProjectError
+from scf_board.exceptions import EntityNotFoundError, IncidentHasHistoryError, NoProjectError
 from scf_board.graph import has_cycle, would_create_cycle
 from scf_board.service import (
     _epic_matches,
@@ -115,6 +115,30 @@ def _dedup(ids: list[uuid.UUID]) -> list[uuid.UUID]:
     return out
 
 
+def next_key(
+    session: Session,
+    workspace_id: uuid.UUID,
+    model: type[Epic] | type[Task] | type[Incident],
+    prefix: str,
+) -> str:
+    """The next ``<prefix>-N`` key of ``model`` in the workspace."""
+    keys = (
+        session.execute(
+            select(model.key).where(
+                model.workspace_id == workspace_id, model.key.like(f"{prefix}-%")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    max_n = 0
+    for key in keys:
+        suffix = str(key).rsplit("-", 1)[-1]
+        if suffix.isdigit():
+            max_n = max(max_n, int(suffix))
+    return f"{prefix}-{max_n + 1}"
+
+
 class SqlAlchemyBoardService:
     """A Postgres-backed board domain service (implements ``BoardService``)."""
 
@@ -141,25 +165,6 @@ class SqlAlchemyBoardService:
         for model, ref, entity in refs:
             if ref is not None:
                 self._get(session, model, ref, entity)
-
-    def _next_key(
-        self, session: Session, model: type[Epic] | type[Task] | type[Incident], prefix: str
-    ) -> str:
-        keys = (
-            session.execute(
-                select(model.key).where(
-                    model.workspace_id == self._ws, model.key.like(f"{prefix}-%")
-                )
-            )
-            .scalars()
-            .all()
-        )
-        max_n = 0
-        for key in keys:
-            suffix = str(key).rsplit("-", 1)[-1]
-            if suffix.isdigit():
-                max_n = max(max_n, int(suffix))
-        return f"{prefix}-{max_n + 1}"
 
     def _task_edges(self, session: Session) -> dict[uuid.UUID, set[uuid.UUID]]:
         edges: dict[uuid.UUID, set[uuid.UUID]] = {}
@@ -229,7 +234,7 @@ class SqlAlchemyBoardService:
                 id=uuid.uuid4(),
                 workspace_id=self._ws,
                 project_id=self._resolve_project_id(session, data.project_id),
-                key=self._next_key(session, Epic, "EPIC"),
+                key=next_key(session, self._ws, Epic, "EPIC"),
                 title=data.title,
                 description=data.description,
                 status=data.status,
@@ -409,7 +414,7 @@ class SqlAlchemyBoardService:
             row = Task(
                 id=new_id,
                 workspace_id=self._ws,
-                key=self._next_key(session, Task, "TASK"),
+                key=next_key(session, self._ws, Task, "TASK"),
                 created_at=now,
                 updated_at=now,
             )
@@ -661,7 +666,7 @@ class SqlAlchemyBoardService:
                 id=uuid.uuid4(),
                 workspace_id=self._ws,
                 project_id=self._resolve_project_id(session, data.project_id),
-                key=self._next_key(session, Incident, "INC"),
+                key=next_key(session, self._ws, Incident, "INC"),
                 title=data.title,
                 description=data.description,
                 severity=dbe.IncidentSeverity(data.severity.value),
@@ -685,7 +690,9 @@ class SqlAlchemyBoardService:
             row.title = data.title
             row.description = data.description
             row.severity = dbe.IncidentSeverity(data.severity.value)
-            row.state = dbe.IncidentState(data.state.value)
+            # An incident the workflow drives changes state only through its events (#613).
+            if row.lifecycle_state is None:
+                row.state = dbe.IncidentState(data.state.value)
             row.updated_at = _now()
             session.commit()
             return self._incident_to_dto(row)
@@ -713,7 +720,10 @@ class SqlAlchemyBoardService:
 
     def delete_incident(self, incident_id: uuid.UUID) -> None:
         with self._sf() as session:
-            session.delete(self._get(session, Incident, incident_id, "incident"))
+            row = self._get(session, Incident, incident_id, "incident")
+            if row.lifecycle_state is not None:
+                raise IncidentHasHistoryError(row.key)
+            session.delete(row)
             session.commit()
 
     # ------------------------------------------------------------------ #
