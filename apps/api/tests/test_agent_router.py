@@ -174,10 +174,10 @@ def test_agent_enqueue_uses_worker_task_contract(monkeypatch: pytest.MonkeyPatch
     )
     agent.enqueue_agent_run(objective)
     celery.send_task.assert_called_once_with(
-        "forge.agent.run",
+        "scf.agent.run",
         args=[objective.model_dump(mode="json")],
         kwargs={"idempotency_key": objective.context["agent_run_id"]},
-        queue="forge",
+        queue="scf",
     )
 
 

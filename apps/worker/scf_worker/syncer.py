@@ -322,7 +322,7 @@ tracker_client_factory: TrackerClientFactory = _github_tracker_client
 @celery_app.task(
     bind=True,
     base=ScfTask,
-    name="forge.knowledge.sync_source",
+    name="scf.knowledge.sync_source",
     soft_time_limit=SYNC_TIME_LIMIT,
     time_limit=SYNC_TIME_LIMIT + 300,
     throws=(ValueError,),  # a bad ref or a refused policy: logged without a traceback

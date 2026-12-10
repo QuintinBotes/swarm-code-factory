@@ -19,7 +19,6 @@ from scf_api.auth.rbac import Permission
 from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.approvals import DeciderDep, ServiceDep
-from scf_api.routers.incidents import ServiceDep as IncidentServiceDep
 from scf_api.routers.observability import AnalyticsDep
 from scf_api.routers.spec import EngineDep
 from scf_api.schemas.inbox import InboxCount, InboxItem, InboxItemStateIn, InboxPage
@@ -36,13 +35,10 @@ def get_source_items(
     session: DbSession,
     principal: ReaderDep,
     specs: EngineDep,
-    incidents: IncidentServiceDep,
     analytics: AnalyticsDep,
 ) -> list[InboxItem]:
     """The items read from deployments, specs, incidents and budgets (#617)."""
-    return source_items(
-        session, principal=principal, specs=specs, incidents=incidents, analytics=analytics
-    )
+    return source_items(session, principal=principal, specs=specs, analytics=analytics)
 
 
 async def get_items(
