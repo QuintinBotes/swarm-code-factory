@@ -8,7 +8,7 @@ apiVersion: 1
 
 datasources:
   - name: Prometheus
-    uid: forge-prometheus
+    uid: scf-prometheus
     type: prometheus
     access: proxy
     url: http://prometheus:9090
@@ -18,10 +18,10 @@ datasources:
       manageAlerts: false
       exemplarTraceIdDestinations:
         - name: trace_id
-          datasourceUid: forge-tempo
+          datasourceUid: scf-tempo
 
   - name: Loki
-    uid: forge-loki
+    uid: scf-loki
     type: loki
     access: proxy
     url: http://loki:3100
@@ -30,22 +30,22 @@ datasources:
         - name: trace_id
           matcherRegex: '"trace_id":"(\w+)"'
           url: "$${__value.raw}"
-          datasourceUid: forge-tempo
+          datasourceUid: scf-tempo
 
   - name: Tempo
-    uid: forge-tempo
+    uid: scf-tempo
     type: tempo
     access: proxy
     url: http://tempo:3200
     jsonData:
       tracesToLogsV2:
-        datasourceUid: forge-loki
+        datasourceUid: scf-loki
         filterByTraceID: true
         spanStartTimeShift: "-1h"
         spanEndTimeShift: "1h"
       tracesToMetrics:
-        datasourceUid: forge-prometheus
+        datasourceUid: scf-prometheus
       serviceMap:
-        datasourceUid: forge-prometheus
+        datasourceUid: scf-prometheus
       nodeGraph:
         enabled: true

@@ -49,7 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # defaults false -> no-op providers + JSON logging only), idempotent, and
     # never raises — the app boots identically with or without the
     # observability stack (spec AC1/AC18).
-    setup_telemetry("forge-api")
+    setup_telemetry("scf-api")
 
     # HARD-13: install the structural log-redaction filter on the root + ASGI
     # loggers so an accidental ``logger.info(secret)`` anywhere is scrubbed at

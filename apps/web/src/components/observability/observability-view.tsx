@@ -155,7 +155,7 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
     try {
       const a = document.createElement("a");
       a.href = `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`;
-      a.download = `forge-cost-${groupBy}.csv`;
+      a.download = `scf-cost-${groupBy}.csv`;
       document.body.appendChild(a);
       a.click();
       a.remove();

@@ -10,12 +10,14 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
   external_labels:
-    cluster: forge
-    monitor: forge-observability
+    cluster: scf
+    monitor: scf-observability
 
 rule_files:
-  - /etc/prometheus/rules/forge.rules.yml
-  - /etc/prometheus/rules/forge.alerts.yml
+  - /etc/prometheus/rules/scf.rules.yml
+  - /etc/prometheus/rules/scf.alerts.yml
+  # The metric and rule names from before the rename, until 0.2.0.
+  - /etc/prometheus/rules/legacy-names.rules.yml
 
 alerting:
   alertmanagers:
@@ -40,11 +42,11 @@ scrape_configs:
     static_configs:
       - targets: ["api:9100"]
         labels:
-          service: forge-api
+          service: scf-api
 
   - job_name: scf-mcp-gateway
     metrics_path: /metrics
     static_configs:
       - targets: ["mcp-gateway:9100"]
         labels:
-          service: forge-mcp-gateway
+          service: scf-mcp-gateway

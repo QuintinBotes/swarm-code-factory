@@ -37,7 +37,7 @@ receivers:
 inhibit_rules:
   # A down collector makes the app-scrape alerts noise; suppress them.
   - source_matchers:
-      - alertname="ForgeOtlpExporterDown"
+      - alertname="ScfOtlpExporterDown"
     target_matchers:
       - component=~"api|cost|agent|retrieval|mcp"
     equal: ["cluster"]

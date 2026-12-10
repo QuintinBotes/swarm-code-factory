@@ -9,7 +9,7 @@ ledger is Postgres, not the metrics stack.
 ## What ships today
 
 - **`scf_obs`** (`packages/observability`): one `setup_telemetry()` init per
-  service (`forge-api`, `forge-worker`, `forge-mcp-gateway`), the typed
+  service (`scf-api`, `scf-worker`, `scf-mcp-gateway`), the typed
   `ScfMetrics` Key-Metric facade with a frozen instrument catalog and bounded
   label cardinality, secret-redacted JSON logging with `trace_id`/`span_id`
   correlation, and the single `UsageMeter` cost-emission path.
@@ -28,7 +28,7 @@ ledger is Postgres, not the metrics stack.
   that port. The worker's metrics are not scraped: they live in its pool's child
   processes.
 - **Worker**: `cost.reprice` task + the `obs.refresh_freshness_gauges` beat
-  entry (samples `forge_mcp_freshness_lag_seconds` per MCP connection, 60s).
+  entry (samples `scf_mcp_freshness_lag_seconds` per MCP connection, 60s).
 - **CLI**: `scf cost compute | price-set | reprice | summary`.
 
 ## GenAI spans for agent runs

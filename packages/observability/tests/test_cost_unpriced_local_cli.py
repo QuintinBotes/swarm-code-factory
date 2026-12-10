@@ -125,11 +125,11 @@ def test_local_cli_run_is_recorded_unpriced_with_volume_preserved(
     """End-to-end through ``UsageMeter.record``: the run lands in the ledger with
 
     real token volume, ``priced=False`` (never silently free), and the
-    ``forge_unpriced_model_total`` gap counter increments — a subscription run
+    ``scf_unpriced_model_total`` gap counter increments — a subscription run
     is visible, not billed and not dropped.
     """
     ledger = InMemoryCostLedger()
-    metrics = RecordingMetrics(service="forge-worker")
+    metrics = RecordingMetrics(service="scf-worker")
     meter = UsageMeter(ledger=ledger, price_book=anthropic_priced_book, metrics=metrics)
 
     usage = ModelUsage(
@@ -158,6 +158,4 @@ def test_local_cli_run_is_recorded_unpriced_with_volume_preserved(
     assert rows[0]["completion_tokens"] == 1200
     assert rows[0]["price_id"] is None
 
-    assert (
-        metrics.counter_value("forge_unpriced_model_total", provider="local_cli", model=model) == 1
-    )
+    assert metrics.counter_value("scf_unpriced_model_total", provider="local_cli", model=model) == 1
