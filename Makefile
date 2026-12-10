@@ -57,7 +57,7 @@ dev-sandbox-images: ## Build the dev stack's sandbox images (SANDBOX_IMAGES="rus
 
 cli-bridge: ## Run the host-side local-CLI bridge (dev/self-host only; see docs/self-hosting/local-cli-provider.md)
 	. scripts/lib/scf-env.sh && scf_env_compat && \
-	SCF_CLI_BRIDGE_TOKEN=$${SCF_CLI_BRIDGE_TOKEN:?set SCF_CLI_BRIDGE_TOKEN} \
+	. scripts/lib/bridge-token.sh && scf_bridge_token && \
 	uv run python -m scf_cli_bridge.main
 
 test: ## Run the python test suite
