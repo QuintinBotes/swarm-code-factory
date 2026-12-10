@@ -13,8 +13,10 @@ def test_per_language_defaults() -> None:
     assert resolve_image("python", None, settings) == settings.image_python
     assert resolve_image("node", None, settings) == settings.image_node
     assert resolve_image("go", None, settings) == settings.image_go
+    assert resolve_image("rust", None, settings) == settings.image_rust
+    assert resolve_image("polyglot", None, settings) == settings.image_polyglot
     # Unknown language falls back to python.
-    assert resolve_image("rust", None, settings) == settings.image_python
+    assert resolve_image("cobol", None, settings) == settings.image_python
     assert resolve_image(None, None, settings) == settings.image_python
 
 

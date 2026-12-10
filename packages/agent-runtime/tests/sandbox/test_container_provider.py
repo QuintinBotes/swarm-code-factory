@@ -32,9 +32,9 @@ async def test_create_args_hardening(fake_docker_client: FakeDockerClient, conta
     assert kwargs["nano_cpus"] == 2_000_000_000
     assert kwargs["pids_limit"] == 512
     assert kwargs["network_mode"] == "none"
-    assert kwargs["labels"]["forge.sandbox"] == "true"
-    assert kwargs["labels"]["forge.agent_run_id"] == str(container_spec.agent_run_id)
-    assert kwargs["name"] == f"forge-sbx-{container_spec.agent_run_id}"
+    assert kwargs["labels"]["scf.sandbox"] == "true"
+    assert kwargs["labels"]["scf.agent_run_id"] == str(container_spec.agent_run_id)
+    assert kwargs["name"] == f"scf-sbx-{container_spec.agent_run_id}"
 
     # Exactly one mount, targeting /workspace at the run's subpath.
     mounts = kwargs["mounts"]
@@ -45,6 +45,20 @@ async def test_create_args_hardening(fake_docker_client: FakeDockerClient, conta
 
     # The container was actually started.
     assert fake_docker_client.created[0].started is True
+
+
+async def test_every_tmpfs_is_writable_by_the_sandbox_user(
+    fake_docker_client: FakeDockerClient, container_spec
+) -> None:
+    """#660: a tmpfs over an image directory (HOME) is otherwise root 0755."""
+    await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+
+    tmpfs = fake_docker_client.create_kwargs["tmpfs"]
+    assert {"/tmp", "/home/forge"} <= set(tmpfs)
+    home = tmpfs["/home/forge"].split(",")
+    assert f"uid={container_spec.run_as_uid}" in home
+    assert f"gid={container_spec.run_as_gid}" in home
+    assert tmpfs["/tmp"].startswith("size=")
 
 
 async def test_an_empty_subpath_is_refused_before_any_container(

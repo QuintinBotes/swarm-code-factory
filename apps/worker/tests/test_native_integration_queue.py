@@ -177,7 +177,9 @@ def _native(factory: sessionmaker[Session]) -> NativeIntegrationQueue:
 
 
 def _step(factory: sessionmaker[Session], host: Any) -> Step:
-    return process_queue_step(factory, WS, REPO, "main", host=host, rules=lambda ws, repo: RULES)
+    return process_queue_step(
+        factory, WS, REPO, "main", host=host, rules=lambda ws, repo, branch: RULES
+    )
 
 
 def _entry(factory: sessionmaker[Session]) -> IntegrationQueueEntry:

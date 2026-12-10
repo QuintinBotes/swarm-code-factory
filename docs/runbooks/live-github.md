@@ -67,6 +67,13 @@ Required keys (all `SCF_`-prefixed — the authoritative names; the spec's bare
 | `SCF_GITHUB_TEST_REPO` | `owner/repo` of the disposable test repo. |
 | `SCF_GITHUB_API_URL` | Optional; override for GitHub Enterprise Server. |
 
+These variables drive this live lane. On a running stack, agent runs and
+repository registration use the workspace's own App, set with
+`PUT /integration/github/app-credentials`; only a development stack falls back
+to the `SCF_GITHUB_*` App when the workspace has none.
+`GET /integration/github/health` names the App it checked (see
+[GitHub App credentials per workspace](../self-hosting/security.md#github-app-credentials-per-workspace)).
+
 ## 4. Run the live lane
 
 ```bash

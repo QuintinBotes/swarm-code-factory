@@ -167,6 +167,17 @@ def test_a_long_item_repeats_its_header_on_every_piece() -> None:
     assert len({c.content_hash for c in chunks}) == len(chunks)
 
 
+def test_a_long_title_and_a_comment_near_the_cap_stay_within_it() -> None:
+    # #670: the header counts against max_chars, a long one is shortened.
+    issue = {**ISSUE, "title": "Retry storm " * 40}
+    comment = {"user": _user("u"), "body": "x" * 480, "created_at": "2026-09-10T00:00:00Z"}
+    chunks = issue_chunks(issue, [comment], max_chars=500)
+
+    assert all(len(c.content) <= 500 for c in chunks)
+    assert all(c.content.startswith("Issue #7 [closed 2026-09-05] Retry storm") for c in chunks)
+    assert sum(c.content.count("x") for c in chunks) == 480
+
+
 def _commit(subject: str, body: str = "", paths: tuple[str, ...] = ("a.py",)) -> CommitRecord:
     return CommitRecord(
         sha="0123456789abcdef0123456789abcdef01234567",

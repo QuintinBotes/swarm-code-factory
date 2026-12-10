@@ -725,6 +725,9 @@ class Policy(_Model):
     flaky_reruns: int = Field(default=1, ge=0, le=3)
     #: Whether a flaky check counts as passed. Off by default: luck is not a pass.
     allow_flaky_pass: bool = False
+    #: Tool turns a run on this repository may take; ``None`` keeps the worker's
+    #: ``SCF_AGENT_MAX_ITERATIONS`` (#637).
+    max_iterations: int | None = Field(default=None, gt=0)
     write_rules: WriteRules = Field(default_factory=WriteRules)
     review_rules: ReviewRules = Field(default_factory=ReviewRules)
     deploy_rules: DeployRules = Field(default_factory=DeployRules)
