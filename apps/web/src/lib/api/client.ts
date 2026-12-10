@@ -144,9 +144,16 @@ import type {
   TaskStatus,
   ValidationReport,
   WorldChangeQuery,
+  WorldClassEditIn,
+  WorldClassIn,
+  WorldClassOut,
   WorldEntityQuery,
   WorldProposalQuery,
+  WorldRelationEditIn,
+  WorldRelationIn,
+  WorldRelationOut,
   WorldTimeQuery,
+  WorldVocabularyProblemOut,
   VelocityDashboard,
   HrdDiscoverRequest,
   HrdDiscoverResponse,
@@ -1732,6 +1739,62 @@ export class ScfApiClient {
       `/world/proposals/${encodeURIComponent(proposalId)}/decision`,
       { method: "POST", body },
     );
+  }
+
+  /** The vocabulary's kinds of things. */
+  listWorldClasses(): Promise<{ items: WorldClassOut[] }> {
+    return this.request("/world/ontology/classes");
+  }
+
+  createWorldClass(body: WorldClassIn): Promise<WorldClassOut> {
+    return this.request("/world/ontology/classes", { method: "POST", body });
+  }
+
+  updateWorldClass(key: string, body: WorldClassEditIn): Promise<WorldClassOut> {
+    return this.request(`/world/ontology/classes/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      body,
+    });
+  }
+
+  /** Remove a kind; one in use is refused (409) unless another replaces it. */
+  deleteWorldClass(key: string, replaceWith?: string): Promise<void> {
+    return this.request(`/world/ontology/classes/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+      query: { replace_with: replaceWith },
+    });
+  }
+
+  /** The vocabulary's relations. */
+  listWorldRelations(): Promise<{ items: WorldRelationOut[] }> {
+    return this.request("/world/ontology/relations");
+  }
+
+  createWorldRelation(body: WorldRelationIn): Promise<WorldRelationOut> {
+    return this.request("/world/ontology/relations", { method: "POST", body });
+  }
+
+  updateWorldRelation(
+    key: string,
+    body: WorldRelationEditIn,
+  ): Promise<WorldRelationOut> {
+    return this.request(
+      `/world/ontology/relations/${encodeURIComponent(key)}`,
+      { method: "PUT", body },
+    );
+  }
+
+  /** Remove a relation; one in use is refused (409) unless another replaces it. */
+  deleteWorldRelation(key: string, replaceWith?: string): Promise<void> {
+    return this.request(
+      `/world/ontology/relations/${encodeURIComponent(key)}`,
+      { method: "DELETE", query: { replace_with: replaceWith } },
+    );
+  }
+
+  /** What is wrong with the vocabulary as a whole. */
+  checkWorldVocabulary(): Promise<{ items: WorldVocabularyProblemOut[] }> {
+    return this.request("/world/ontology/check");
   }
 }
 

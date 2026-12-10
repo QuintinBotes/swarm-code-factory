@@ -2931,6 +2931,60 @@ export interface WorldChangeQuery {
   until?: string;
 }
 
+/** What a kind of thing says (body for PUT /world/ontology/classes/{key}). */
+export interface WorldClassEditIn {
+  label: string;
+  parent_keys: string[];
+  disjoint_with: string[];
+  iri: string | null;
+}
+
+/** Body for POST /world/ontology/classes. */
+export interface WorldClassIn extends WorldClassEditIn {
+  key: string;
+}
+
+/** One kind of thing in the vocabulary. */
+export interface WorldClassOut extends WorldClassIn {
+  id: string | null;
+  /** The first of `parent_keys`. */
+  parent_key: string | null;
+}
+
+/** What a relation says (body for PUT /world/ontology/relations/{key}). */
+export interface WorldRelationEditIn {
+  label: string;
+  kind: "state" | "event" | "eternal";
+  domain_class: string | null;
+  /** A kind's key, or `value` when the relation leads to a plain value. */
+  range_class: string | null;
+  functional: boolean;
+  inverse_functional: boolean;
+  transitive: boolean;
+  symmetric: boolean;
+  inverse_of: string | null;
+  sub_property_of: string | null;
+  iri: string | null;
+}
+
+/** Body for POST /world/ontology/relations. */
+export interface WorldRelationIn extends WorldRelationEditIn {
+  key: string;
+}
+
+/** One relation in the vocabulary. */
+export interface WorldRelationOut extends WorldRelationIn {
+  id: string | null;
+}
+
+/** One thing wrong with one entry (GET /world/ontology/check). */
+export interface WorldVocabularyProblemOut {
+  problem: "loop" | "missing" | "inverse" | "contradiction" | "unused";
+  entry: "class" | "relation";
+  key: string;
+  detail: string;
+}
+
 /** Query parameters accepted by GET /world/proposals (all optional). */
 export interface WorldProposalQuery {
   status?: "proposed" | "accepted" | "rejected";

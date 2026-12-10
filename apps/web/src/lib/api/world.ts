@@ -11,10 +11,10 @@
  * with the focal entity: clicking a neighbour refocuses onto data that is
  * already warm.
  *
- * Deciding a proposal is the one write. On success it invalidates the
- * proposal queue, every cached profile and the entity search, because an
- * accepted proposal writes a fact (and may create entities) that all three
- * surfaces show.
+ * Deciding a proposal invalidates, on success, the proposal queue, every
+ * cached profile and the entity search, because an accepted proposal writes
+ * a fact (and may create entities) that all three surfaces show. Changing
+ * the vocabulary invalidates everything: it can move facts and things.
  */
 
 import {
@@ -36,9 +36,12 @@ import type {
   ProposalDecisionOut,
   ProposalListOut,
   WorldChangeQuery,
+  WorldClassOut,
   WorldEntityQuery,
   WorldProposalQuery,
+  WorldRelationOut,
   WorldTimeQuery,
+  WorldVocabularyProblemOut,
 } from "./types";
 
 export const worldKeys = {
@@ -55,6 +58,7 @@ export const worldKeys = {
   proposalLists: () => ["world", "proposals"] as const,
   proposalList: (query?: WorldProposalQuery) =>
     ["world", "proposals", query ?? {}] as const,
+  vocabulary: () => ["world", "vocabulary"] as const,
 } as const;
 
 /** Entity search (name/label, optionally typed) on both clocks. */
@@ -180,6 +184,48 @@ export function useDecideWorldProposal(
       void queryClient.invalidateQueries({
         queryKey: worldKeys.entityLists(),
       });
+    },
+  });
+}
+
+export interface WorldVocabulary {
+  classes: WorldClassOut[];
+  relations: WorldRelationOut[];
+  problems: WorldVocabularyProblemOut[];
+}
+
+/** The kinds of things, the relations, and what is wrong with them. */
+export function useWorldVocabulary(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<WorldVocabulary> {
+  return useQuery({
+    queryKey: worldKeys.vocabulary(),
+    queryFn: async () => {
+      const [classes, relations, check] = await Promise.all([
+        client.listWorldClasses(),
+        client.listWorldRelations(),
+        client.checkWorldVocabulary(),
+      ]);
+      return {
+        classes: classes.items,
+        relations: relations.items,
+        problems: check.items,
+      };
+    },
+  });
+}
+
+/** One change to the vocabulary, given the client to make it with. */
+export type WorldVocabularyChange = (client: ScfApiClient) => Promise<unknown>;
+
+export function useChangeWorldVocabulary(
+  client: ScfApiClient = apiClient,
+): UseMutationResult<unknown, Error, WorldVocabularyChange> {
+  const queryClient = useQueryClient();
+  return useMutation<unknown, Error, WorldVocabularyChange>({
+    mutationFn: (change) => change(client),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: worldKeys.all() });
     },
   });
 }
