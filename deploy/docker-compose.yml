@@ -44,6 +44,8 @@ x-persistence-env: &persistence-env
   # path `specs` on each container's own writable layer: specs do not survive
   # a redeploy, and the API and worker cannot see each other's.
   SCF_SPEC_ROOT: /srv/forge/specs
+  # Private hosts SCF may call, as a JSON list (docs/self-hosting/security.md, #813).
+  SCF_OUTBOUND_ALLOWLIST: ${SCF_OUTBOUND_ALLOWLIST:-[]}
 
 services:
   # --------------------------------------------------------------------- #

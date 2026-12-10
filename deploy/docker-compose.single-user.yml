@@ -43,6 +43,8 @@ x-python-env: &python-env
   SCF_SECRET_BACKEND: db
   SCF_REALTIME_BACKEND: redis
   SCF_SPEC_ROOT: /srv/forge/specs
+  # Private hosts SCF may call, as a JSON list (docs/self-hosting/security.md, #813).
+  SCF_OUTBOUND_ALLOWLIST: ${SCF_OUTBOUND_ALLOWLIST:-[]}
   # No workflow server here: the Postgres engine, so repository runs are refused (#277).
   WORKFLOW_ENGINE_BACKEND: postgres_fsm
   # BYOK model provider and embedder; empty means unset (see deploy/docker-compose.yml).

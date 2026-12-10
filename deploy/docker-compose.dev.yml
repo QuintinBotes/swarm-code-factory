@@ -96,6 +96,8 @@ x-python-env: &python-env
   # reissues a key that is already in use, and the worker cannot see a spec the
   # API wrote because each container has its own copy.
   SCF_SPEC_ROOT: /srv/forge/specs
+  # Private hosts SCF may call, as a JSON list (docs/self-hosting/security.md, #813).
+  SCF_OUTBOUND_ALLOWLIST: ${SCF_OUTBOUND_ALLOWLIST:-[]}
   # HARD-02 BYOK model provider, passed through so a key set in your shell or in
   # deploy/.env.dev actually reaches the container — this shared env map has no
   # env_file, so a value only arrives via an explicit ${VAR} reference, and this
