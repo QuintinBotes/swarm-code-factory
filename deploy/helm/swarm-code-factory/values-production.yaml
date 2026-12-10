@@ -1,16 +1,16 @@
 # Production profile — managed datastores, HA, digest-pinned images.
 #
 # Usage:
-#   helm install forge deploy/helm/swarm-code-factory -n forge -f values-production.yaml
+#   helm install scf deploy/helm/swarm-code-factory -n scf -f values-production.yaml
 #
 # Layered ON TOP of values.yaml. Bundled datastores are OFF; the chart points at
 # managed Postgres (pgvector), Redis and S3 and reads every secret from an
 # operator-managed Secret (secrets.existingSecret). Replace the placeholder image
-# digests below with the released forge-{api,worker,web,mcp-gateway} digests
+# digests below with the released scf-{api,worker,web,mcp-gateway} digests
 # (verify against the release notes / `cosign verify`) before rollout.
 
-forge:
-  domain: forge.example.com
+scf:
+  domain: scf.example.com
   logLevel: info
 
 image:
@@ -28,7 +28,7 @@ image:
 # a blank value is not caught (the chart cannot read this Secret).
 secrets:
   create: false
-  existingSecret: forge-external
+  existingSecret: scf-external
 
 api:
   replicaCount: 3
@@ -117,32 +117,32 @@ minio:
 # Managed endpoints over TLS. Passwords live in secrets.existingSecret; see
 # docs/self-hosting/kubernetes.md, "Managed datastores".
 externalDatabase:
-  host: forge-postgres.managed.example.com
+  host: scf-postgres.managed.example.com
   port: 5432
-  user: forge
-  database: forge
-  existingSecret: forge-external
+  user: scf
+  database: scf
+  existingSecret: scf-external
   passwordKey: POSTGRES_PASSWORD
   # verify-full with caSecret also checks the server's name; require only encrypts.
   sslMode: require
 externalRedis:
-  host: forge-redis.managed.example.com
+  host: scf-redis.managed.example.com
   port: 6379
-  existingSecret: forge-external
+  existingSecret: scf-external
   passwordKey: REDIS_PASSWORD
   tls:
     enabled: true
 externalObjectStore:
   endpoint: https://s3.us-east-1.amazonaws.com
-  bucket: forge-prod
+  bucket: scf-prod
   region: us-east-1
-  existingSecret: forge-external
+  existingSecret: scf-external
 
 # Durable engine ON against a managed Temporal frontend: without it production
 # refuses every repository-changing run (#277). The codec key is in the Secret.
 temporal:
   enabled: true
-  host: forge-temporal.managed.example.com:7233
+  host: scf-temporal.managed.example.com:7233
   worker:
     # ONE replica: a run's unpushed branch lives in the pod's own mirror
     # (emptyDir), and the run's later activities can land on any replica.

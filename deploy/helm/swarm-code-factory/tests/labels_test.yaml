@@ -1,14 +1,14 @@
 suite: recommended labels + selector labels (AC17)
 release:
-  name: forge
-  namespace: forge
+  name: scf
+  namespace: scf
 tests:
   - it: api deployment carries the full recommended label set
     template: templates/api/deployment.yaml
     asserts:
       - equal:
           path: metadata.labels["app.kubernetes.io/name"]
-          value: forge
+          value: scf
       - equal:
           path: metadata.labels["app.kubernetes.io/part-of"]
           value: scf
@@ -30,8 +30,8 @@ tests:
       - equal:
           path: spec.selector.matchLabels
           value:
-            app.kubernetes.io/name: forge
-            app.kubernetes.io/instance: forge
+            app.kubernetes.io/name: scf
+            app.kubernetes.io/instance: scf
             app.kubernetes.io/component: api
   - it: the Service carries recommended labels
     template: templates/api/service.yaml
