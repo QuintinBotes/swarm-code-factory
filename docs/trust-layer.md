@@ -313,6 +313,9 @@ binds every activity except `forge.resume_agent`:
     runs are ungoverned; set `COMPOSE_PROFILES=temporal` and
     `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` to start a dev
     Temporal and the Temporal worker and take the governed path (#638).
+  - A report run (`run_kind: report`, #649) changes no repository, so it takes the
+    direct path on every stack. Its checkout is mounted read-only and the agent has no
+    tool that writes, commits or pushes; its report is in `artifacts.report`.
   - A repository target's `delivery` (#638) says how the direct path delivers:
     `pull_request` (the default) pushes the run branch and opens a pull
     request; `branch` pushes the branch with a `contents:write` token and opens
