@@ -49,7 +49,8 @@ class KnowledgeDocumentResponse(BaseModel):
 
     ``passages`` are whole chunks in document order, each labelled with its
     source (ADR-0014), until the next would pass ``max_tokens``
-    (``ceil(len / 4)`` per passage); ``truncated`` says the rest was left out.
+    (``ceil(len / 4)`` of each serialized passage, metadata included);
+    ``truncated`` says the rest was left out.
     """
 
     source_id: str
