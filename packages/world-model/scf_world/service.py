@@ -31,7 +31,13 @@ from scf_world.extraction import (
     verify,
 )
 from scf_world.governance import Precedent, Verdict, gate
-from scf_world.identity import classes_disjoint, names_match, normalise_name, types_compatible
+from scf_world.identity import (
+    ancestors,
+    classes_disjoint,
+    names_match,
+    normalise_name,
+    types_compatible,
+)
 from scf_world.ledger import (
     KNOWN_AS_KEY,
     KNOWN_AS_RELATION,
@@ -68,6 +74,7 @@ from scf_world.reasoning import derive as _derive_pure
 from scf_world.repository import WorldRepository
 from scf_world.temporal import Closure, compute_ends
 from scf_world.time import WorldBound, ensure_utc, parse_bound, period_end
+from scf_world.vocabulary import VocabularyProblem, check_vocabulary
 
 Clock = Callable[[], datetime]
 
@@ -247,6 +254,72 @@ class ProposalDecisionOutcome:
     result: AssertResult | None = None
 
 
+@dataclass(frozen=True)
+class VocabularyChange[D: ClassDef | RelationDef]:
+    """A vocabulary entry before and after."""
+
+    old: D
+    new: D
+
+
+@dataclass(frozen=True)
+class VocabularyRemoval:
+    """A removed vocabulary entry and what another took over from it."""
+
+    old: ClassDef | RelationDef
+    replaced_by: str | None = None
+    #: The things of a removed class, or the facts of a removed relation.
+    moved: int = 0
+    #: The entries that named the removed one.
+    changes: tuple[VocabularyChange[ClassDef | RelationDef], ...] = ()
+
+
+def _check_class(definition: ClassDef, classes: Mapping[str, ClassDef]) -> None:
+    """Refuse a class that names unknown classes or would be its own ancestor."""
+    key = definition.key
+    for parent in definition.parent_keys:
+        validate_key(parent, what="parent key")
+        if parent == key:
+            raise WorldValidationError(f"class {key!r} lists itself as parent")
+        if parent not in classes:
+            raise WorldValidationError(f"unknown parent class {parent!r}")
+        if key in ancestors(parent, classes):
+            raise WorldValidationError(f"class {key!r} is already above {parent!r}: a loop")
+    for other in definition.disjoint_with:
+        validate_key(other, what="disjoint class key")
+        if other != key and other not in classes:
+            raise WorldValidationError(f"unknown disjoint class {other!r}")
+
+
+def _check_relation(
+    definition: RelationDef, relations: Mapping[str, RelationDef], classes: Mapping[str, ClassDef]
+) -> None:
+    """Refuse a relation that names unknown entries or would be a kind of itself."""
+    if definition.domain_class is not None and definition.domain_class not in classes:
+        raise WorldValidationError(f"unknown domain class {definition.domain_class!r}")
+    if definition.range_class not in (None, "value") and definition.range_class not in classes:
+        raise WorldValidationError(f"unknown range class {definition.range_class!r}")
+    inverse_of, general = definition.inverse_of, definition.sub_property_of
+    for ref, what in ((inverse_of, "inverse_of"), (general, "sub_property_of")):
+        if ref is not None and ref != KNOWN_AS_KEY:
+            validate_key(ref, what=f"{what} key")
+            if ref not in relations:
+                raise WorldValidationError(f"unknown relation key {ref!r} for {what}")
+    seen: set[str] = set()
+    while general is not None and general not in seen:
+        if general == definition.key:
+            raise WorldValidationError(f"relation {general!r} is already above itself: a loop")
+        seen.add(general)
+        above = relations.get(general)
+        general = above.sub_property_of if above is not None else None
+
+
+def _in_use(what: str, facts: str, named_by: Sequence[str]) -> str:
+    """Why an entry can't simply be removed."""
+    also = f", and named by {', '.join(sorted(named_by))}" if named_by else ""
+    return f"{what} is in use: {facts}{also}. Replace it with another to remove it"
+
+
 class WorldModelService:
     """Orchestrates the pure domain modules over the repository."""
 
@@ -282,34 +355,103 @@ class WorldModelService:
         *,
         key: str,
         label: str,
-        parent_key: str | None = None,
+        parent_keys: Sequence[str] = (),
         disjoint_with: Sequence[str] = (),
         iri: str | None = None,
     ) -> ClassDef:
         validate_key(key, what="class key")
         if self._repo.get_class(workspace_id, key) is not None:
             raise ConflictError(f"class {key!r} already exists")
-        if parent_key is not None:
-            validate_key(parent_key, what="parent key")
-            if parent_key == key:
-                raise WorldValidationError(f"class {key!r} lists itself as parent")
-            if self._repo.get_class(workspace_id, parent_key) is None:
-                raise WorldValidationError(f"unknown parent class {parent_key!r}")
-        for other in disjoint_with:
-            validate_key(other, what="disjoint class key")
-            if other != key and self._repo.get_class(workspace_id, other) is None:
-                raise WorldValidationError(f"unknown disjoint class {other!r}")
-        return self._repo.insert_class(
-            workspace_id,
-            ClassDef(
-                key=key,
-                label=label,
-                parent_key=parent_key,
-                disjoint_with=tuple(disjoint_with),
-                iri=iri,
-            ),
-            now=self._now(),
+        definition = ClassDef(
+            key=key,
+            label=label,
+            parent_keys=tuple(parent_keys),
+            disjoint_with=tuple(disjoint_with),
+            iri=iri,
         )
+        _check_class(definition, self._classes_map(workspace_id))
+        return self._repo.insert_class(workspace_id, definition, now=self._now())
+
+    def update_class(
+        self, workspace_id: uuid.UUID, definition: ClassDef
+    ) -> VocabularyChange[ClassDef]:
+        """Replace the class with ``definition``'s key; the key itself never changes."""
+        classes = self._classes_map(workspace_id)
+        old = classes.get(definition.key)
+        if old is None:
+            raise NotFoundError(f"no class {definition.key!r}")
+        _check_class(definition, classes)
+        return VocabularyChange(
+            old, self._repo.update_class(workspace_id, definition, now=self._now())
+        )
+
+    def delete_class(
+        self, workspace_id: uuid.UUID, key: str, *, replace_with: str | None = None
+    ) -> VocabularyRemoval:
+        """Remove a class. One in use goes only when another takes its place everywhere."""
+        now = self._now()
+        classes = self._classes_map(workspace_id)
+        if key not in classes:
+            raise NotFoundError(f"no class {key!r}")
+        if replace_with is not None and (replace_with == key or replace_with not in classes):
+            raise WorldValidationError(f"unknown replacement class {replace_with!r}")
+        things = self._repo.count_entities_of_type(workspace_id, key)
+        facts = self._repo.count_live_facts_of_type(workspace_id, key)
+        old_relations = [
+            relation
+            for relation in self._repo.list_relations(workspace_id)
+            if key in (relation.domain_class, relation.range_class)
+        ]
+        old_classes = [
+            entry
+            for entry in classes.values()
+            if entry.key != key and key in (*entry.parent_keys, *entry.disjoint_with)
+        ]
+        if replace_with is None:
+            named_by = [c.key for c in old_classes] + [r.key for r in old_relations]
+            if things or named_by:
+                raise ConflictError(
+                    _in_use(f"class {key!r}", f"{facts} facts about {things} things", named_by)
+                )
+            self._repo.delete_class(workspace_id, key)
+            return VocabularyRemoval(classes[key])
+
+        def swap(keys: Sequence[str], owner: str) -> tuple[str, ...]:
+            swapped = (replace_with if item == key else item for item in keys)
+            return tuple(dict.fromkeys(item for item in swapped if item != owner))
+
+        new_classes = [
+            replace(
+                entry,
+                parent_keys=swap(entry.parent_keys, entry.key),
+                disjoint_with=swap(entry.disjoint_with, entry.key),
+            )
+            for entry in old_classes
+        ]
+        after = {name: entry for name, entry in classes.items() if name != key}
+        after |= {entry.key: entry for entry in new_classes}
+        for entry in new_classes:
+            _check_class(entry, after)
+        changes: list[VocabularyChange[ClassDef | RelationDef]] = [
+            VocabularyChange(old, self._repo.update_class(workspace_id, new, now=now))
+            for old, new in zip(old_classes, new_classes, strict=True)
+        ]
+        for relation in old_relations:
+            new_relation = replace(
+                relation,
+                domain_class=(
+                    replace_with if relation.domain_class == key else relation.domain_class
+                ),
+                range_class=replace_with if relation.range_class == key else relation.range_class,
+            )
+            changes.append(
+                VocabularyChange(
+                    relation, self._repo.update_relation(workspace_id, new_relation, now=now)
+                )
+            )
+        self._repo.retype_entities(workspace_id, key, replace_with, now=now)
+        self._repo.delete_class(workspace_id, key)
+        return VocabularyRemoval(classes[key], replace_with, things, tuple(changes))
 
     def list_classes(self, workspace_id: uuid.UUID) -> list[ClassDef]:
         return self._repo.list_classes(workspace_id)
@@ -335,36 +477,161 @@ class WorldModelService:
         iri: str | None = None,
     ) -> RelationDef:
         validate_key(key, what="relation key")
-        if self.get_relation(workspace_id, key) is not None:
+        relations = self._relations_map(workspace_id)
+        if key in relations:
             raise ConflictError(f"relation {key!r} already exists")
-        classes = self._classes_map(workspace_id)
-        if domain_class is not None and domain_class not in classes:
-            raise WorldValidationError(f"unknown domain class {domain_class!r}")
-        if range_class is not None and range_class != "value" and range_class not in classes:
-            raise WorldValidationError(f"unknown range class {range_class!r}")
-        for ref, what in ((inverse_of, "inverse_of"), (sub_property_of, "sub_property_of")):
-            if ref is not None and ref != KNOWN_AS_KEY:
-                validate_key(ref, what=f"{what} key")
-                if self._repo.get_relation(workspace_id, ref) is None:
-                    raise WorldValidationError(f"unknown relation key {ref!r} for {what}")
-        return self._repo.insert_relation(
-            workspace_id,
-            RelationDef(
-                key=key,
-                label=label,
-                kind=kind,
-                domain_class=domain_class,
-                range_class=range_class,
-                functional=functional,
-                inverse_functional=inverse_functional,
-                transitive=transitive,
-                symmetric=symmetric,
-                inverse_of=inverse_of,
-                sub_property_of=sub_property_of,
-                iri=iri,
-            ),
-            now=self._now(),
+        definition = RelationDef(
+            key=key,
+            label=label,
+            kind=kind,
+            domain_class=domain_class,
+            range_class=range_class,
+            functional=functional,
+            inverse_functional=inverse_functional,
+            transitive=transitive,
+            symmetric=symmetric,
+            inverse_of=inverse_of,
+            sub_property_of=sub_property_of,
+            iri=iri,
         )
+        _check_relation(definition, relations, self._classes_map(workspace_id))
+        return self._repo.insert_relation(workspace_id, definition, now=self._now())
+
+    def update_relation(
+        self, workspace_id: uuid.UUID, definition: RelationDef
+    ) -> VocabularyChange[RelationDef]:
+        """Replace the relation with ``definition``'s key, and end its facts by its new rules.
+
+        The key itself never changes. What the rules worked out follows at the next derive.
+        """
+        now = self._now()
+        relations = self._relations_map(workspace_id)
+        old = self._declared_relation(workspace_id, definition.key)
+        _check_relation(definition, relations, self._classes_map(workspace_id))
+        new = self._repo.update_relation(workspace_id, definition, now=now)
+        if new.kind is RelationKind.STATE and (new.functional or new.inverse_functional):
+            self._close_after(workspace_id, new, now=now)
+        else:  # nothing ends a fact of this relation any more: reopen what did
+            facts = self._repo.group_facts(workspace_id, as_of=now, predicate_key=new.key)
+            closures, _ = compute_ends(facts, sides=())
+            self._apply_closures(workspace_id, closures, facts, now=now)
+        return VocabularyChange(old, new)
+
+    def delete_relation(
+        self, workspace_id: uuid.UUID, key: str, *, replace_with: str | None = None
+    ) -> VocabularyRemoval:
+        """Remove a relation. One in use goes only when another takes its place everywhere.
+
+        Its live facts are then corrected to the other relation, quotes included.
+        """
+        now = self._now()
+        old = self._declared_relation(workspace_id, key)
+        relations = self._repo.list_relations(workspace_id)
+        naming = [r for r in relations if r.key != key and key in (r.inverse_of, r.sub_property_of)]
+        facts = self._repo.group_facts(workspace_id, as_of=now, predicate_key=key)
+        if replace_with is None:
+            if facts or naming:
+                raise ConflictError(
+                    _in_use(f"relation {key!r}", f"{len(facts)} facts", [r.key for r in naming])
+                )
+            self._repo.delete_relation(workspace_id, key)
+            return VocabularyRemoval(old)
+        target = self._repo.get_relation(workspace_id, replace_with)
+        if target is None or replace_with in (key, KNOWN_AS_KEY):
+            raise WorldValidationError(f"unknown replacement relation {replace_with!r}")
+        if target.kind is not old.kind:
+            raise WorldValidationError(
+                f"relation {key!r} can only be replaced by another {old.kind.value}"
+            )
+
+        def swap(named: str | None, owner: str) -> str | None:
+            swapped = replace_with if named == key else named
+            return None if swapped == owner else swapped
+
+        new_relations = [
+            replace(
+                relation,
+                inverse_of=swap(relation.inverse_of, relation.key),
+                sub_property_of=swap(relation.sub_property_of, relation.key),
+            )
+            for relation in naming
+        ]
+        after = {r.key: r for r in (*relations, *new_relations) if r.key != key}
+        classes = self._classes_map(workspace_id)
+        for relation in new_relations:
+            _check_relation(relation, after, classes)
+        changes: list[VocabularyChange[ClassDef | RelationDef]] = [
+            VocabularyChange(before, self._repo.update_relation(workspace_id, new, now=now))
+            for before, new in zip(naming, new_relations, strict=True)
+        ]
+        self._restate(workspace_id, facts, target, now=now)
+        self._repo.delete_relation(workspace_id, key)
+        return VocabularyRemoval(old, replace_with, len(facts), tuple(changes))
+
+    def _restate(
+        self,
+        workspace_id: uuid.UUID,
+        facts: Sequence[FactData],
+        relation: RelationDef,
+        *,
+        now: datetime,
+    ) -> None:
+        """Correct live ``facts`` to say ``relation`` instead; what was worked out goes."""
+        quotes = self._repo.evidence_for(workspace_id, [fact.id for fact in facts])
+        for fact in facts:
+            worked_out = fact.layer is Layer.DERIVED
+            self._repo.invalidate_fact(
+                workspace_id,
+                fact.id,
+                reason=InvalidatedReason.UNDERIVED if worked_out else InvalidatedReason.SUPERSEDED,
+                now=now,
+            )
+            if worked_out:
+                continue
+            statement = replace(fact.to_statement(), predicate_key=relation.key)
+            if fact.end_derived:  # another relation's rules ended it: these ones decide anew
+                statement = replace(statement, valid_to=WorldBound.unknown(), end_derived=False)
+            statement, _ = self._validate_statement(workspace_id, statement)
+            restated, _ = self._repo.insert_fact(
+                workspace_id,
+                statement,
+                source_kind=fact.source_kind,
+                actor=fact.actor,
+                proposal_id=fact.proposal_id,
+                supersedes_id=fact.id,
+                now=now,
+            )
+            for quote in quotes.get(fact.id, []):
+                self._repo.insert_evidence(
+                    workspace_id,
+                    fact_id=restated.id,
+                    source_ref=quote.source_ref,
+                    chunk_index=quote.chunk_index,
+                    quote=quote.quote,
+                    start_offset=quote.start_offset,
+                    end_offset=quote.end_offset,
+                    doc_time=quote.doc_time,
+                    now=now,
+                )
+        self._close_after(workspace_id, relation, now=now)
+
+    def check_vocabulary(self, workspace_id: uuid.UUID) -> list[VocabularyProblem]:
+        """What is wrong with the vocabulary as it stands (:mod:`scf_world.vocabulary`)."""
+        used_classes, used_relations = self._repo.keys_in_use(workspace_id)
+        return check_vocabulary(
+            self._classes_map(workspace_id),
+            self._relations_map(workspace_id),
+            used_classes=used_classes,
+            used_relations=used_relations,
+        )
+
+    def _declared_relation(self, workspace_id: uuid.UUID, key: str) -> RelationDef:
+        relation = self._repo.get_relation(workspace_id, key)
+        if relation is not None:
+            return relation
+        if key == KNOWN_AS_KEY:
+            raise WorldValidationError("every name uses this relation, so it stays as it is")
+        raise NotFoundError(f"no relation {key!r}")
 
     def get_relation(self, workspace_id: uuid.UUID, key: str) -> RelationDef | None:
         row = self._repo.get_relation(workspace_id, key)
