@@ -311,7 +311,7 @@ def _open_gate_approval(
 ) -> None:
     """Open the approval request for the gate ``run`` just entered (A2).
 
-    The same request the Temporal ``forge.create_approval`` activity opens
+    The same request the Temporal ``scf.create_approval`` activity opens
     (one pending per ``(run, gate)`` — :meth:`ApprovalService.create` is
     idempotent while pending), requested by the run's agent identity so the
     approval authorizer's rules decide who may resolve it. The gate is then
@@ -380,7 +380,7 @@ def _admit_definition(
 
     The name resolves as the engine will resolve it (the workspace's published
     revision over the bundled file); an unknown name never falls back to
-    ``default_feature``. Lines need ``forge.StationWorkflow``, so the V1 engine
+    ``default_feature``. Lines need ``scf.StationWorkflow``, so the V1 engine
     refuses them (503, ADR-0007); on the Temporal engine a published line is
     validated again, since a stricter release may refuse an old one (409
     ``line_invalid``), and an explicit station ``model`` is refused until a
@@ -660,7 +660,7 @@ def transition(
     submits them engine-direct). And when a V1 transition lands the run in a
     review state, the matching approval request is opened next to the
     red-team mint, exactly where the Temporal spine calls
-    ``forge.create_approval``.
+    ``scf.create_approval``.
     """
     if request.event in GATE_EVENTS:
         raise HTTPException(

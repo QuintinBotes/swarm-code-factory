@@ -145,7 +145,7 @@ services:
     # `-B` (#346): the one worker also runs the stack's one beat scheduler. Do not scale it.
     # Prefork processes: Celery defaults to one per host CPU, which on a large host
     # holds gigabytes at idle; raise SCF_WORKER_CONCURRENCY to run more tasks at once (#533).
-    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${SCF_WORKER_CONCURRENCY:-${FORGE_WORKER_CONCURRENCY:-2}}", "-Q", "forge,incident"]
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${SCF_WORKER_CONCURRENCY:-${FORGE_WORKER_CONCURRENCY:-2}}", "-Q", "scf,forge,incident"]
     environment:
       <<: *python-env
       # Container sandbox tier (#184), as in deploy/docker-compose.yml: the worker

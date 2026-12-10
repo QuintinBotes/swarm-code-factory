@@ -132,3 +132,62 @@ def test_sqlalchemy_store_writes_the_pinned_revision(sqlite_session: Session) ->
 
     assert sqlite_session.get(DbWorkflowRun, pinned.id).definition_revision_id == revision  # type: ignore[union-attr]
     assert sqlite_session.get(DbWorkflowRun, unpinned.id).definition_revision_id is None  # type: ignore[union-attr]
+
+
+def test_a_run_moves_its_task_on_the_board_unless_a_person_has(sqlite_session: Session) -> None:
+    """#652: every move a workflow run makes, and none over a status a person set."""
+    from scf_db.models import Project, Task, TaskStatus, Workspace
+
+    ws, other = uuid.uuid4(), uuid.uuid4()
+    sqlite_session.add(Workspace(id=ws, name="WS", slug="ws"))
+    project = Project(workspace_id=ws, name="Core", key="CORE")
+    sqlite_session.add(project)
+    sqlite_session.flush()
+    task = Task(workspace_id=ws, project_id=project.id, key="CORE-1", title="t")
+    sqlite_session.add(task)
+    sqlite_session.flush()
+    store = SqlAlchemyWorkflowStore(sqlite_session, workspace_id=ws)
+
+    def move(run: WorkflowRun, state: str, status: RunStatus) -> str:
+        run.current_state, run.status = state, status
+        store.update(run)
+        return task.status.value
+
+    run = store.create(WorkflowRun(task_id=task.id))
+    assert task.status is TaskStatus.IN_PROGRESS
+    running = RunStatus.RUNNING
+    assert move(run, "needs_human_input", RunStatus.ESCALATED) == "blocked"
+    assert move(run, "executing", running) == "in_progress"
+    assert move(run, "pr_opened", running) == "in_review"
+    assert move(run, "awaiting_review", running) == "in_review"
+    assert move(run, "executing", running) == "in_progress"  # changes requested
+    assert move(run, "awaiting_review", running) == "in_review"
+    assert move(run, "merged", RunStatus.SUCCEEDED) == "done"
+
+    store.create(WorkflowRun(task_id=task.id))
+    assert task.status is TaskStatus.DONE  # a finished task is not reopened
+
+    task.status = TaskStatus.READY_FOR_AGENT
+    run = store.create(WorkflowRun(task_id=task.id))
+    assert move(run, "executing", running) == "in_progress"
+    task.status = TaskStatus.BACKLOG  # a person's
+    assert move(run, "awaiting_review", running) == "backlog"
+    assert move(run, "cancelled", RunStatus.CANCELLED) == "backlog"
+
+    SqlAlchemyWorkflowStore(sqlite_session, workspace_id=other).create(WorkflowRun(task_id=task.id))
+    assert task.status is TaskStatus.BACKLOG  # another workspace's run
+
+
+def test_a_line_run_moves_its_task_by_its_status(sqlite_session: Session) -> None:
+    from scf_db.models.enums import RunStatus as DbRunStatus
+    from scf_db.task_board import board_status
+
+    moves = {s.value: board_status(s, "build").value for s in DbRunStatus}
+    assert moves == {
+        "pending": "in_progress",
+        "running": "in_progress",
+        "succeeded": "in_review",
+        "failed": "blocked",
+        "escalated": "blocked",
+        "cancelled": "ready",
+    }

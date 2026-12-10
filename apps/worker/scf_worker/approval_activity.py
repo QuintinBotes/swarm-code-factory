@@ -1,6 +1,6 @@
-"""The ``forge.create_approval`` Temporal activity body (spec K P0, A1).
+"""The ``scf.create_approval`` Temporal activity body (spec K P0, A1).
 
-``FeatureWorkflow`` calls ``forge.create_approval`` before each human gate,
+``FeatureWorkflow`` calls ``scf.create_approval`` before each human gate,
 but the production worker never wired it, so every Temporal feature run
 failed at its first gate with ``ActivityNotConfigured``. This module builds
 the real body: open the gate's approval request through the approval service
@@ -120,7 +120,7 @@ def expire_open_gates(
 def make_create_approval_fn(
     factory: sessionmaker[Session],
 ) -> Callable[[ApprovalInput], Awaitable[uuid.UUID]]:
-    """Build the async ``forge.create_approval`` body bound to ``factory``."""
+    """Build the async ``scf.create_approval`` body bound to ``factory``."""
     redis_url = relay_url()
 
     async def _create_approval(inp: ApprovalInput) -> uuid.UUID:

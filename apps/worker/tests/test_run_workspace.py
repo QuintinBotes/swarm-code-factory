@@ -379,7 +379,7 @@ def test_a_subagent_commits_with_the_model_it_actually_runs(
 
 
 def test_remove_run_worktrees_removes_only_that_runs_worktree_once(repo: Path) -> None:
-    """``forge.cleanup_worktree`` (spec K §4.11): a worktree a cancelled run
+    """``scf.cleanup_worktree`` (spec K §4.11): a worktree a cancelled run
     left behind is removed, its branch kept; a second call is a no-op."""
     from scf_agent.sandbox import WorktreeSandbox
     from scf_worker.run_workspace import remove_run_worktrees, run_branch

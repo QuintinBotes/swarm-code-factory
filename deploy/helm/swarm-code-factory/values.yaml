@@ -134,9 +134,9 @@ worker:
     limits:
       cpu: "2"
       memory: 2Gi
-  # Celery queues consumed (mirrors the compose worker command, F14/F17).
-  # kept: persistent name, renaming would orphan existing data
-  queues: "forge,incident"
+  # Celery queues consumed (mirrors the compose worker command, F14/F17). `forge`
+  # is the queue before the rename: messages queued there drain until 0.2.0.
+  queues: "scf,forge,incident"
   # Celery prefork processes per pod, bounded so the pod stays inside
   # resources.limits.memory (#533). Empty = one per node CPU: Celery counts the
   # node's CPUs, not the pod's limit, so a large node can OOM the pod.
@@ -154,8 +154,10 @@ worker:
   # ScaledObject replaces the CPU HPA for the worker.
   keda:
     enabled: false
-    # kept: persistent name, renaming would orphan existing data
-    listName: forge
+    listName: scf
+    # The pre-rename queue, also counted until 0.2.0 so its backlog scales the
+    # workers that drain it. Empty disables.
+    legacyListName: forge
     lagThreshold: 20
     minReplicaCount: 1
     maxReplicaCount: 10
@@ -551,9 +553,16 @@ temporal:
   enabled: false
   # External Temporal frontend, host:port. Required when enabled.
   host: ""
-  # kept: persistent name, renaming would orphan existing data
-  namespace: forge
-  taskQueue: forge-feature
+  # A namespace that exists on the server (the dev server creates it). Upgrading
+  # from a release before the rename: create `scf` there first, or keep `forge`
+  # and `forge-feature` (docs/self-hosting/rename-to-swarm-code-factory.md).
+  namespace: scf
+  taskQueue: scf-feature
+  # Until 0.2.0 the Temporal worker also polls the namespace and queue from before
+  # the rename, when the namespace exists, so the workflows started there finish.
+  # Empty stops it once that namespace has no open workflows.
+  legacyNamespace: forge
+  legacyTaskQueue: forge-feature
   # EVALUATION ONLY (#377): run Temporal's single-process dev server
   # (`temporal server start-dev`, SQLite on a PersistentVolumeClaim) in the release
   # and point temporal.host at it. One replica, no HA, no backups. Needs

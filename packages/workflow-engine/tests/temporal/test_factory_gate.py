@@ -113,7 +113,7 @@ async def _parked_line(harness: Any, factory: Factory) -> tuple[Any, list[Servic
         return ServiceStationResult()
 
     return harness(
-        factory_paused_fn=factory, service_bodies={"forge.prepare_worktree": prepare}
+        factory_paused_fn=factory, service_bodies={"scf.prepare_worktree": prepare}
     ), visits
 
 

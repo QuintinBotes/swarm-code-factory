@@ -98,9 +98,9 @@ from scf_worker.tasks.integration_queue import (
     repository_policy,
 )
 
-EVALUATE_TASK = "forge.automations.evaluate_trigger"
-SWEEP_TASK = "forge.automations.sweep_unprocessed_triggers"
-SCHEDULED_DISPATCH_TASK = "forge.automations.dispatch_due_scheduled"
+EVALUATE_TASK = "scf.automations.evaluate_trigger"
+SWEEP_TASK = "scf.automations.sweep_unprocessed_triggers"
+SCHEDULED_DISPATCH_TASK = "scf.automations.dispatch_due_scheduled"
 
 #: Deterministic namespace for a scheduled tick's ``trigger_event_id`` — stable
 #: per (rule, entity, minute) so a re-run of the same Beat minute dedupes via the

@@ -1,4 +1,4 @@
-"""#187 criteria 6 and 7: the gates on the diff join ``forge.run_checks``'s check set.
+"""#187 criteria 6 and 7: the gates on the diff join ``scf.run_checks``'s check set.
 
 On a local bare mirror and the worktree sandbox (tests only), as #251's tests run
 the checks. The registry is a fake, so nothing reaches the network; bandit is a

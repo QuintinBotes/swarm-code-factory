@@ -244,7 +244,7 @@ def wake_worker(resumed: list[uuid.UUID]) -> None:  # pragma: no cover - prod se
     from scf_api.services.pm_service import enqueue_resume_dispatch
 
     try:
-        celery_app().send_task("forge.integration.sweep_queues")
+        celery_app().send_task("scf.integration.sweep_queues")
         for workspace_id in resumed:
             enqueue_resume_dispatch(workspace_id)
     except Exception:  # the row stands, and the sweep runs on its own schedule

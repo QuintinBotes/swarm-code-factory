@@ -102,6 +102,11 @@ and runs tracked in one place. If you already live in another tool, SCF can
 sync to it instead — see *Integrations* below and
 [BYO board](./integrations/byok-and-boards.md).
 
+A run moves its task: to **in progress** when it starts, to **in review** when it
+succeeds or opens its pull request, to **blocked** when it fails or needs a person,
+and to **done** when its pull request merges. A status a person sets during the run
+stays. The task's card links its last run and names the run's branch.
+
 ## Knowledge & retrieval (RAG)
 
 The **knowledge pipeline** (`scf_knowledge`) grounds agents in your codebase

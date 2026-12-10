@@ -12,6 +12,8 @@ database in this order:
 This keeps the unit suite green in a no-network sandbox while letting Phase 2
 run the same tests against real Postgres (docker compose / CI service).
 
+Tests that hold on both databases request :func:`db_engine` and run once on each.
+
 Tests that need Redis request :func:`redis_url`, which yields ``SCF_REDIS_URL``
 (or the worker's default) when it answers a ping and skips otherwise.
 ``make test-services-up`` starts both services locally (``scripts/test-services.sh``).
@@ -215,6 +217,73 @@ def pg_engine(postgres_url: str) -> Iterator[Engine]:
                 conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         finally:
             teardown.dispose()
+
+
+@pytest.fixture(scope="session")
+def _pg_tables(pg_engine: Engine) -> Iterator[Engine]:
+    """Every table, in a schema where no other test leaves rows or drops a table."""
+    import uuid
+
+    from sqlalchemy import create_engine, text
+
+    import scf_db.models  # noqa: F401  (registers all models)
+    from scf_db.base import Base
+
+    schema = f"scf_test_{uuid.uuid4().hex}"
+    with pg_engine.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    engine = create_engine(
+        pg_engine.url.update_query_dict({"options": f"-c search_path={schema},public"})
+    )
+    try:
+        Base.metadata.create_all(engine)
+        yield engine
+    finally:
+        engine.dispose()
+        with pg_engine.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+
+
+@pytest.fixture
+def pg_database(_pg_tables: Engine) -> Iterator[Engine]:
+    """A Postgres with every table there and empty."""
+    from sqlalchemy import text
+
+    from scf_db.base import Base
+
+    yield _pg_tables
+    deletes = ";".join(f'DELETE FROM "{table.name}"' for table in Base.metadata.sorted_tables)
+    with _pg_tables.begin() as conn:
+        # Past the append-only triggers and the foreign keys. A TRUNCATE takes 300 times as long.
+        conn.execute(text("SET LOCAL session_replication_role = replica"))
+        # A test that left a transaction open fails here, rather than hangs.
+        conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+        conn.execute(text(deletes))
+
+
+@pytest.fixture
+def sqlite_database() -> Iterator[Engine]:
+    """An in-memory SQLite with every table there and empty."""
+    from sqlalchemy import StaticPool, create_engine
+
+    import scf_db.models  # noqa: F401  (registers all models)
+    from scf_db.base import Base
+
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def db_engine(request: pytest.FixtureRequest) -> Engine:
+    """An empty database: the test runs once on SQLite and once on Postgres."""
+    engine: Engine = request.getfixturevalue(
+        "pg_database" if request.param == "postgres" else "sqlite_database"
+    )
+    return engine
 
 
 @pytest.fixture

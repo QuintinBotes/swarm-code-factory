@@ -47,6 +47,8 @@ WORKFLOW_ENGINE_BACKEND: {{ ternary "temporal" "postgres_fsm" .Values.temporal.e
 TEMPORAL_HOST: {{ include "swarm-code-factory.temporalHost" . | quote }}
 TEMPORAL_NAMESPACE: {{ .Values.temporal.namespace | quote }}
 TEMPORAL_TASK_QUEUE: {{ .Values.temporal.taskQueue | quote }}
+TEMPORAL_LEGACY_NAMESPACE: {{ .Values.temporal.legacyNamespace | default "" | quote }}
+TEMPORAL_LEGACY_TASK_QUEUE: {{ .Values.temporal.legacyTaskQueue | default "" | quote }}
 {{- end }}
 MCP_GATEWAY_URL: {{ printf "http://%s-mcp-gateway:%d" (include "swarm-code-factory.fullname" .) (int .Values.mcpGateway.service.port) | quote }}
 # --- BYOK vault: the ACTIVE key VERSION is non-secret; the key MATERIAL
