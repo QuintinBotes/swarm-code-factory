@@ -9,12 +9,13 @@ default offline gate skips them — parked, never faked).
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 
 import pytest
 
 from scf_agent.sandbox import ContainerSandboxProvider, SandboxStartupError
-from scf_contracts import SandboxKind, SandboxSpec
+from scf_contracts import SandboxKind, SandboxNetwork, SandboxSpec
 from scf_contracts.env import getenv
 
 pytestmark = pytest.mark.docker
@@ -82,7 +83,7 @@ async def test_the_sandbox_user_can_write_home(real_docker, run_volume) -> None:
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created += [f"scf-sbx-{spec.agent_run_id}", f"forge-sbx-{spec.agent_run_id}"]
     out = await session.run(
         'touch "$HOME/.probe" && mkdir -p "$HOME/.cache/x" && id -u',
         cwd="/workspace",
@@ -100,7 +101,7 @@ async def test_the_python_image_answers_to_python(real_docker, run_volume) -> No
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created += [f"scf-sbx-{spec.agent_run_id}", f"forge-sbx-{spec.agent_run_id}"]
     out = await session.run("id -u && python --version", cwd="/workspace", timeout_s=20)
     assert out.exit_code == 0, out.stderr
     uid, name, version = out.stdout.split()
@@ -134,6 +135,54 @@ async def test_network_none_keeps_loopback_and_nothing_else(real_docker, run_vol
     outside = await session.run(_REACH_OUTSIDE, cwd="/workspace", timeout_s=20)
     assert local.exit_code == 0, local.stderr
     assert outside.exit_code != 0
+    await session.teardown(reason="completed")
+
+
+@skip_unless_docker
+async def test_egress_joins_only_the_internal_network_with_the_proxy_env(
+    real_docker, run_volume
+) -> None:
+    """AC6 — an egress sandbox is on the egress network alone, never ``bridge``."""
+    client, _ = real_docker
+    network = client.networks.create(f"scf-test-egress-{uuid.uuid4().hex[:8]}", internal=True)
+    spec = _spec(run_volume, "run").model_copy(update={"network": SandboxNetwork.EGRESS})
+    try:
+        provider = ContainerSandboxProvider(
+            client=client, egress_network=network.name, egress_proxy="http://sandbox-proxy:3128"
+        )
+        session = await provider.create(spec)
+        info = client.containers.get(session.sandbox_id).attrs
+        assert info["HostConfig"]["NetworkMode"] == network.name
+        assert set(info["NetworkSettings"]["Networks"]) == {network.name}
+        outside = await session.run(_REACH_OUTSIDE, cwd="/workspace", timeout_s=20)
+        assert outside.exit_code != 0
+        env = await session.run("env", cwd="/workspace", timeout_s=20)
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            assert f"{name}=http://sandbox-proxy:3128" in env.stdout.splitlines()
+        assert "NO_PROXY=localhost,127.0.0.1" in env.stdout.splitlines()
+    finally:
+        with contextlib.suppress(Exception):  # the network cannot go while a container is on it
+            client.containers.get(f"scf-sbx-{spec.agent_run_id}").remove(force=True)
+        network.remove()
+
+
+@skip_unless_docker
+async def test_a_commands_exit_status_is_the_daemons(real_docker, run_volume, monkeypatch) -> None:
+    client, created = real_docker
+    spec = _spec(run_volume, "run")
+    session = await ContainerSandboxProvider(client=client).create(spec)
+    created.append(f"scf-sbx-{spec.agent_run_id}")
+    start = client.api.exec_start
+
+    def detached(exec_id: str, **_: object):
+        start(exec_id, detach=True)
+        return iter(())
+
+    monkeypatch.setattr(client.api, "exec_start", detached)
+    out = await session.run("sleep 3; exit 3", cwd="/workspace", timeout_s=30)
+    assert out.exit_code == 3
+    out = await session.run("sleep 30", cwd="/workspace", timeout_s=2)
+    assert out.timed_out
     await session.teardown(reason="completed")
 
 

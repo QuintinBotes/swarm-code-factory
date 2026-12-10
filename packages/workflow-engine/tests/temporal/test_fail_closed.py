@@ -68,7 +68,7 @@ async def test_injected_service_is_used_without_fakes() -> None:
         status="succeeded",
         confidence=0.9,
         checks={"tests": True},
-        branch_name="forge/x",
+        branch_name="scf/x",
         head_commit_sha="abc",
     )
     activities = WorkflowActivities(run_agent_fn=lambda _: expected)

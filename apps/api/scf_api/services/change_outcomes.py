@@ -12,7 +12,9 @@ feedback of spec J. Every write is keyed so a redelivery writes nothing new:
 * A landed pull request whose body carries GitHub's revert reference
   (``Reverts owner/repo#N``) marks change ``N`` of the same repository reverted.
 * ``pull_request_review`` ``submitted`` with state ``changes_requested`` records a
-  ``review_changes_requested`` intervention, keyed by the review id.
+  ``review_changes_requested`` intervention, keyed by the review id. Any other
+  submitted review by a person is a ``review_comment``: a touch, not an intervention
+  (#611).
 * ``pull_request`` ``synchronize`` whose sender is not the account that opened the
   pull request (SCF's own identity on a run's pull request) records a
   ``foreign_commit`` intervention, keyed by the pushed head.
@@ -45,7 +47,11 @@ from scf_db.models import (
 from scf_db.models.factory_metrics import CHANGE_CLOSED, CHANGE_LANDED
 from scf_integrations.errors import GitHubError
 from scf_integrations.github import GitHubClient
-from scf_obs.analytics.factory import FOREIGN_COMMIT, REVIEW_CHANGES_REQUESTED
+from scf_obs.analytics.factory import (
+    FOREIGN_COMMIT,
+    REVIEW_CHANGES_REQUESTED,
+    REVIEW_COMMENT,
+)
 from scf_workflow.temporal.payloads import ChangeIntegrated
 
 __all__ = [
@@ -79,6 +85,14 @@ def _utc(value: datetime) -> datetime:
 def _login(value: object) -> str | None:
     login = value.get("login") if isinstance(value, dict) else None
     return login if isinstance(login, str) and login else None
+
+
+def _by_a_person(reviewer: object, author: object) -> bool:
+    """The reviewer is named and is neither a bot nor SCF, whose account opened the change."""
+    login = _login(reviewer)
+    if login is None or not isinstance(reviewer, dict) or reviewer.get("type") == "Bot":
+        return False
+    return login.casefold() != (_login(author) or "").casefold()
 
 
 def record_change_event(
@@ -134,9 +148,12 @@ def record_change_event(
         review = review if isinstance(review, dict) else {}
         state = str(review.get("state") or "").lower()
         review_id = review.get("id")
-        if state == "changes_requested" and type(review_id) is int:
-            at = _time(review.get("submitted_at"))
-            _record_intervention(session, run, REVIEW_CHANGES_REQUESTED, f"review:{review_id}", at)
+        if type(review_id) is int:
+            at, key = _time(review.get("submitted_at")), f"review:{review_id}"
+            if state == "changes_requested":
+                _record_intervention(session, run, REVIEW_CHANGES_REQUESTED, key, at)
+            elif _by_a_person(review.get("user"), pull_request.get("user")):
+                _record_intervention(session, run, REVIEW_COMMENT, key, at)
     try:
         session.commit()
     except IntegrityError:  # a concurrent redelivery wrote the same row first

@@ -111,7 +111,7 @@ def test_live_token_mint_and_health(client: GitHubClient) -> None:
 def test_live_push_open_pr_and_read_reviews(client: GitHubClient, creds: _LiveCreds) -> None:
     """AC9/AC10/AC12: branch + push + open PR + read reviews, then clean up."""
     run_id = uuid.uuid4().hex[:12]
-    branch = f"forge/hardening-smoke-{run_id}"
+    branch = f"scf/hardening-smoke-{run_id}"
     pr = None
     try:
         client.create_branch(creds.test_repo, new_branch=branch, from_ref="main")

@@ -238,7 +238,7 @@ def test_prepare_stamps_the_run_and_resolves_its_mirror(factory, mirror) -> None
     assert (run.run_id, run.workspace_id, run.persisted_row) == (run_id, WS, True)
     row = _row(factory, run_id)
     assert row.started_at is not None
-    assert row.status is DbRunStatus.PENDING
+    assert row.status is DbRunStatus.RUNNING  # #636
     assert _events(factory, run_id) == []
 
 
@@ -270,7 +270,11 @@ def test_execute_runs_the_loop_and_leaves_the_run_open(factory, mirror, scripted
     assert "tool.completed" in types
     assert not {"thread.completed", "thread.failed"} & set(types)
     row = _row(factory, run_id)
-    assert row.status is DbRunStatus.PENDING and row.completed_at is None
+    assert row.status is DbRunStatus.RUNNING and row.completed_at is None
+    # #636: a client following the run sees its steps, redacted, before close-out.
+    assert [s["index"] for s in row.steps] == list(range(len(result.steps)))
+    assert [s["tool"] for s in row.steps if s["kind"] == "tool_call"] == ["write_file", "read_file"]
+    assert SECRET not in repr(row.steps)
 
 
 def test_a_run_that_commits_records_its_change_set(
@@ -542,7 +546,8 @@ def test_off_the_main_thread_the_process_refuses_to_start() -> None:
 def test_the_wall_clock_limit_hands_off_an_escalated_run(
     factory, mirror, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def runaway(*_a: Any) -> Any:
+    def runaway(runner: Any, *_a: Any) -> Any:
+        runner._on_step(Step(thought="read the repository first"))
         try:
             time.sleep(30)
         except Exception:  # the loop's own handlers must not swallow the limit
@@ -556,7 +561,11 @@ def test_the_wall_clock_limit_hands_off_an_escalated_run(
 
     assert time.monotonic() - started < 10
     handoff = _handoff(factory, run_id)
-    assert (handoff.status, handoff.error) == (RunStatus.ESCALATED, "soft_time_limit_exceeded")
+    assert handoff.status is RunStatus.ESCALATED
+    assert handoff.error == (
+        "soft_time_limit_exceeded: the run had 0.3 s; raise SCF_RUN_TIME_LIMIT to give it longer"
+    )
+    assert [step.thought for step in handoff.steps] == ["read the repository first"]  # #635
     row = _row(factory, run_id)
     assert row.status is DbRunStatus.PENDING and row.completed_at is None
 
@@ -740,7 +749,7 @@ def test_the_api_record_reads_appends_and_hands_off_through_the_run_record_route
         AgentRunResult(run_id=run_id, status=RunStatus.SUCCEEDED, summary="done")
     )
 
-    assert wire.calls() == ["GET inputs", "POST events", "POST events", "POST handoff"]
+    assert wire.calls() == ["GET inputs", "POST events", "POST steps", "POST handoff"]
     assert {r.url.path.rsplit("/", 1)[0] for r in wire.requests} == {f"/agent/runs/{run_id}/record"}
     assert all(r.headers["authorization"] == f"Bearer {token}" for r in wire.requests)
     events = _events(factory, run_id)
@@ -767,8 +776,8 @@ def test_with_its_token_and_the_api_address_the_entry_point_records_through_the_
     assert wire.calls()[0] == "GET inputs" and wire.calls()[-1] == "POST handoff"
     types = _types(factory, run_id)
     assert types[0] == "thread.started" and "tool.completed" in types
-    assert len(types) == wire.calls().count("POST events")
     row = _row(factory, run_id)
+    assert len(row.steps) == wire.calls().count("POST steps") == len(handoff.steps)
     assert row.status is DbRunStatus.PENDING and row.completed_at is None
 
 
@@ -1235,7 +1244,7 @@ def test_an_escalated_run_keeps_what_it_never_committed(
 
     message, content = _wip(mirror, run_id)
     assert message.startswith("WIP: work left uncommitted when the run ended escalated")
-    assert f"Forge-Run: {run_id}" in message
+    assert f"Scf-Run: {run_id}" in message
     assert content == "ok = True"
     head = _git(mirror, "rev-parse", run_branch("scf", run_id))
     assert result.artifacts["wip_commit"] == result.artifacts["head_commit"] == head

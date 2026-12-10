@@ -90,8 +90,8 @@ def sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
 def _work(tmp_path: Path, *, policy: str = POLICY, change: dict[str, str] = CHANGE) -> Path:
     """A clone whose ``main`` declares ``policy`` and whose run branch commits ``change``."""
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(policy)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(policy)
     (work / "README.md").write_text("app\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")

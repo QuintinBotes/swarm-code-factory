@@ -108,7 +108,7 @@ def _leftover_agent_worktree(
         s.add(agent)
         s.commit()
         agent_id = agent.id
-    return WorktreeSandbox(mirror).create(branch=run_branch("forge", agent_id))
+    return WorktreeSandbox(mirror).create(branch=run_branch("scf", agent_id))
 
 
 async def test_cleanup_is_bound_without_fakes_and_idempotent(

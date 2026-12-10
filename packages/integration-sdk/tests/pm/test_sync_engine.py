@@ -540,8 +540,10 @@ def test_run_comment_marker_round_trip() -> None:
 
     run_id = uuid4()
     marker = run_comment_marker(run_id)
-    assert marker == f"<!-- forge:run:{run_id} -->"
+    assert marker == f"<!-- scf:run:{run_id} -->"
     assert extract_run_marker(f"state **failed**.\n\n{marker}") == str(run_id)
     assert extract_run_marker("a human comment") is None
     assert extract_run_marker(None) is None
-    assert extract_run_marker("<!-- forge:run:not-a-uuid -->") is None
+    assert extract_run_marker("<!-- scf:run:not-a-uuid -->") is None
+    # Comments written before the rename carry the old marker (read until 0.2.0).
+    assert extract_run_marker(f"<!-- forge:run:{run_id} -->") == str(run_id)

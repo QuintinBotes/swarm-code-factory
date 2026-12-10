@@ -239,7 +239,7 @@ class StationCarry:
 class GuardInputsRequest:
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
-    phase: str  # "plan" | "execute" | "merge"
+    phase: str  # "admission" | "plan" | "execute" | "merge"
 
 
 @dataclass
@@ -250,6 +250,8 @@ class GuardInputs:
     preconditions: dict[str, bool] = field(default_factory=dict)
     ci_status_green: bool | None = None
     spec_validated: bool | None = None
+    #: What the run's repository lacks for an unattended run, each ``{code, detail}`` (#609).
+    gaps: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass

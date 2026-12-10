@@ -1,4 +1,4 @@
-# Example .forge/policy.yaml — Python data / ML pipeline repo.
+# Example .scf/policy.yaml — Python data / ML pipeline repo.
 #
 # Pipelines read from many sources, so query_mcp is allowed for warehouse and
 # catalog lookups, but production DAGs and credentials are write-denied and any

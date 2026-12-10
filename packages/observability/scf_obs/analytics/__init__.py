@@ -6,7 +6,7 @@ live Grafana/OTLP dashboards.
   rate, MTTR from deploy events.
 * :mod:`scf_obs.analytics.lead_time` — commit-to-production lead time per change,
   split into waiting and active time.
-* :mod:`scf_obs.analytics.factory` — the five factory metrics (spec 005,
+* :mod:`scf_obs.analytics.factory` — the factory metrics (spec 005,
   ``docs/metrics/factory-metrics.md``).
 * :mod:`scf_obs.analytics.fx` + :mod:`scf_obs.analytics.budgets` — spend
   budgets with hard-cap alerts, multi-currency via an FX rate table.

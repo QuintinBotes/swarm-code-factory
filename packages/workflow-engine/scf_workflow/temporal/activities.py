@@ -36,6 +36,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scf_contracts import RunStatus, WorkflowRun, WorkflowState
+from scf_contracts.legacy_names import BRANCH_PREFIX
 from scf_contracts.lines import SERVICE_CATALOG
 from scf_workflow.red_team_gate import evaluate_red_team
 from scf_workflow.store import (
@@ -147,7 +148,7 @@ def _default_agent_result() -> AgentRunResultDTO:
         status="succeeded",
         confidence=1.0,
         checks=dict.fromkeys(DEFAULT_CHECKS, True),
-        branch_name="forge/auto",
+        branch_name=f"{BRANCH_PREFIX}/auto",
         head_commit_sha=None,
     )
 
@@ -335,6 +336,8 @@ class WorkflowActivities:
                 "skill": rec.skill,
                 "payload": dict(rec.payload),
                 "idempotency_key": rec.idempotency_key,
+                # When a run paused for a person and was resumed (#611).
+                "at": _now().isoformat(),
             }
         )
         run.context["transitions"] = transitions

@@ -119,7 +119,7 @@ def _ensure_parent_agent_run(
     workspace_id: uuid.UUID,
     objective: AgentObjective,
 ) -> None:
-    """Insert the supervisor's own ``agent_run`` row if it does not exist yet.
+    """The supervisor's own ``agent_run`` row, running: the one the API made, or a new one.
 
     Every ``sub_agent_run`` row FKs ``parent_agent_run_id -> agent_run.id``, so
     the parent row must exist before the graph dispatches (the coordinator's own
@@ -129,7 +129,12 @@ def _ensure_parent_agent_run(
     from scf_db.models import AgentRun
 
     with session_factory() as session:
-        if session.get(AgentRun, parent_id) is not None:
+        row = session.get(AgentRun, parent_id, with_for_update=True)
+        if row is not None:
+            if row.workspace_id == workspace_id and row.status is DbRunStatus.PENDING:
+                row.status = DbRunStatus.RUNNING
+                row.started_at = row.started_at or datetime.now(UTC)
+                session.commit()
             return
         session.add(
             AgentRun(
