@@ -6,7 +6,7 @@ all four together:
 | State | Where it lives | What you lose without it |
 |---|---|---|
 | Relational data | Postgres (`db` service, `db-data` volume) | Boards, runs, audit log, users, spec version history |
-| Spec documents | The `forge-specs` volume (`SCF_SPEC_ROOT`, shared by `api`/`worker`/`mcp-gateway`) | Every live spec |
+| Spec documents | The `scf-specs` volume (`SCF_SPEC_ROOT`, shared by `api`/`worker`/`mcp-gateway`) | Every live spec |
 | Artifacts | MinIO (`minio` service, `minio-data` volume) | Run artifacts, logs, spec snapshots |
 | Secrets | `.env` in the repo root + the BYOK vault rows in Postgres | The keys needed to decrypt the vault |
 
@@ -14,7 +14,7 @@ all four together:
 engine is filesystem backed. Postgres holds each spec's *version history* in
 `spec_version`, but the live document — what `GET /spec/specs/{id}` returns and
 what the implementation gate reads before allowing a run — is a file on the
-`forge-specs` volume. A Postgres-and-MinIO backup restores a stack whose specs
+`scf-specs` volume. A Postgres-and-MinIO backup restores a stack whose specs
 all 404, and whose key allocator starts again at `SPEC-1`.
 
 The BYOK secrets vault is encrypted at rest using `SECRET_KEY` from `.env`. A
@@ -36,8 +36,8 @@ It writes a timestamped directory `./backups/<UTC-timestamp>/` containing:
 
 - `postgres.dump` — a compressed custom-format dump (`pg_dump -Fc`).
 - `minio/` — a mirror of the artifact bucket (`forge-artifacts` by default).
-- `specs/` — the spec engine's documents, copied out of the `forge-specs`
-  volume (`SCF_SPEC_ROOT`, `/srv/forge/specs` by default).
+- `specs/` — the spec engine's documents, copied out of the `scf-specs`
+  volume (`SCF_SPEC_ROOT`, `/srv/scf/specs` by default).
 
 The script reads `POSTGRES_USER`, `POSTGRES_DB`, and `MINIO_BUCKET` from the
 environment and falls back to the defaults in
@@ -48,7 +48,7 @@ environment and falls back to the defaults in
 ```bash
 # Postgres: logical dump in custom format (compressed, restorable selectively)
 docker compose -f deploy/docker-compose.yml exec -T db \
-  pg_dump -U forge -d forge -Fc > backups/<stamp>/postgres.dump
+  pg_dump -U scf -d scf -Fc > backups/<stamp>/postgres.dump
 
 # MinIO: mirror the artifact bucket out of the container
 docker compose -f deploy/docker-compose.yml exec -T minio sh -c \

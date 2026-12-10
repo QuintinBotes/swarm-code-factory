@@ -70,10 +70,8 @@ kept, and a later change will need a migration or a staged rollout.
 
 - Every `FORGE_*` environment variable was kept at first. They are now `SCF_*`, and the old
   names are still read until 0.2.0: see [Compatibility aliases due for removal](#compatibility-aliases-due-for-removal).
-- The Compose defaults for the database name, user and volumes (`forge`, `forge_repos`,
-  `forge-specs`) and the data paths inside the images (`/srv/forge`, `/etc/forge`,
-  `/var/lib/forge/mirrors`). The unix user is now `scf`, with the same uid, and the
-  runtime names changed: see [Runtime names](#runtime-names).
+- The Compose defaults for the database, MinIO, volumes and data paths changed later, with a
+  migration: see [Data names](#data-names).
 - The Helm values keys (`forge.domain`, `forge.publicUrl`, ...), and the names of the objects
   the chart renders. See [Helm](#helm) below.
 
@@ -90,9 +88,8 @@ kept, and a later change will need a migration or a staged rollout.
   a serialisation alias): `forge_task_id`, `forge_version`, `min_forge_version`,
   `forge_version_at_sync`, the `forge_version_incompatible` error code, the `forge_wins`
   conflict policy, the `forge_run_marker` webhook payload key.
-- Terraform variables (`forge_repo_url`, `forge_repo_ref`), Docker volume, network and secret
-  names (`forge_repos`, `forge_sandbox_egress`, `forge_secret_key`), database trigger and
-  function names, and the Prometheus alert names (`ForgeApiScrapeDown`, ...).
+- Terraform variables (`forge_repo_url`, `forge_repo_ref`), database trigger and function
+  names, and the Prometheus alert names (`ForgeApiScrapeDown`, ...).
 
 **Signed and hashed material**
 
@@ -210,7 +207,8 @@ informational `helm.sh/chart` label. If you override `nameOverride` yourself, ke
 ## Runtime names
 
 The names the running system gives to containers, pods, labels and monitoring objects
-changed from `forge` to `scf`. Nothing that holds data was renamed.
+changed from `forge` to `scf`. None of them holds data; the names that do are under
+[Data names](#data-names).
 
 | What | Before | Now | Overlap until 0.2.0 |
 |---|---|---|---|
@@ -227,6 +225,53 @@ changed from `forge` to `scf`. Nothing that holds data was renamed.
 
 If you wrote your own network policy, alert or query against `forge.*` labels or a
 `job="forge-*"` label, move it to the new names.
+
+## Data names
+
+A new install creates its data under `scf` names. An existing Compose install keeps its data
+under the old names until you move it, which takes one stop of the stack. Do it before
+upgrading, or keep the old names with the settings in the last column.
+
+| What | Before | Now | To keep the old name |
+|---|---|---|---|
+| Postgres user and database (Compose) | `forge`, `forge` | `scf`, `scf` (password default `scf`) | `POSTGRES_USER=forge`, `POSTGRES_DB=forge` (and your `POSTGRES_PASSWORD`) |
+| Worktrees volume | `forge_repos` | `scf_repos` | `SCF_WORKTREE_VOLUME=forge_repos` |
+| Specs volume | `<project>_forge-specs` | `<project>_scf-specs` | none: copy it |
+| MinIO root user | `forge` | `scf` | `MINIO_ROOT_USER=forge` |
+| Data paths in the images | `/srv/forge/...` | `/srv/scf/...` | none needed: `/srv/forge` is a link to `/srv/scf` until 0.2.0, so a setting or a git worktree that names the old path still works |
+| Default mirrors directory (outside Compose and Helm) | `/var/lib/forge/mirrors` | `/var/lib/scf/mirrors` | none needed: the old one is used while only it exists, until 0.2.0 |
+| Sandbox egress network, secret key file | `forge_sandbox_egress`, `forge_secret_key` | `scf_*` | none needed: Compose creates them; they hold no data |
+| Dev stack project (`scripts/dev.sh`) | `forge-dev` | `scf-dev` | none: `scripts/dev.sh up` moves it |
+
+**Moving a Compose install.** `deploy/scripts/migrate-names.sh` does each step once and skips
+it when it is done. It never deletes the old volumes; remove them yourself once the stack runs
+on the new ones.
+
+```bash
+docker compose -f deploy/docker-compose.yml stop
+deploy/scripts/migrate-names.sh volumes          # forge_repos and <project>_forge-specs, copied
+docker compose -f deploy/docker-compose.yml up -d --wait db
+deploy/scripts/migrate-names.sh postgres "$(docker compose -f deploy/docker-compose.yml ps -q db)"
+# then upgrade as docs/self-hosting/upgrade.md says
+```
+
+- `volumes [PROJECT]` takes the Compose project (default `$COMPOSE_PROJECT_NAME`, else
+  `deploy`).
+- `postgres` renames the role and the database in place. Temporal's databases are owned by the
+  role and follow it. It sets the role's password to `$POSTGRES_PASSWORD`, so export the value
+  your `.env` sets. It refuses while anything but itself is connected.
+- MinIO reads its root user and password at start. If your `.env` sets neither, the defaults
+  change from `forge` and `forge-change-me` to `scf` and `scf-change-me`. Either set the old
+  values in `.env`, or change them with `mc admin user` before upgrading.
+
+**The dev stack.** `scripts/dev.sh up` runs the same steps for the dev project:
+- It copies every `forge-dev_*` volume to `scf-dev_*`, and `forge-specs` to `scf-specs`.
+  A volume that already has its new copy is left alone, including a `scf-dev_forge-specs`
+  made by hand, which wins over the `forge-dev` one.
+- It renames the role and database when the dev env file does not pin the old user.
+
+**Helm.** The chart's Postgres and MinIO names are covered in [Helm](#helm). Its mounts moved
+to `/srv/scf`; the volumes behind them are the same claims.
 
 ## Agent-facing names
 
@@ -296,6 +341,7 @@ its database.
 | Celery task names `forge.*` and the `forge` queue, still consumed | 0.1.0 | 0.2.0 | Nothing; check the queue is empty before 0.2.0 |
 | The `forge` Temporal namespace and `forge-feature` queue, drained with the `forge.*` workflow and activity types | 0.1.0 | 0.2.0 | Let open workflows finish, then set `TEMPORAL_LEGACY_NAMESPACE=` |
 | `forge.<service>` service names in a saved line definition | 0.1.0 | 0.2.0 | Save the line again (the editor writes `scf.<service>`) |
+| The `/srv/forge` link to `/srv/scf` in the images, and the `/var/lib/forge/mirrors` default while only it exists | 0.1.0 | 0.2.0 | Set paths under `/srv/scf`; move the mirrors directory |
 
 **`FORGE_*` environment variables (#595).** Every setting is read as `SCF_X` first, then as
 the old `FORGE_X`. This holds for the API and worker settings, every other place the code

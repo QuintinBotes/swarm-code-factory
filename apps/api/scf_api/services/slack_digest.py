@@ -327,7 +327,8 @@ def collect_snapshot(
                 opened.append(DigestChange(title(run.task_id, fallback), _url(pr.get("url"))))
         for flow in flows:
             pr = _pull_request(flow.context) or {}
-            if flow.id not in settled_flows:
+            # Nor is one whose run completed, whether or not the host's word came (#614).
+            if flow.id not in settled_flows and flow.current_state not in ("merged", "closed"):
                 fallback = f"Pull request #{pr['number']}"
                 opened.append(DigestChange(title(flow.task_id, fallback), _url(pr.get("url"))))
 

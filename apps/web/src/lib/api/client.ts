@@ -60,6 +60,7 @@ import type {
   FactoryStatus,
   GoalAlignment,
   HealthResponse,
+  HeldOutScenario,
   IncidentDeclareRequest,
   IncidentDetailView,
   IncidentDTO,
@@ -93,6 +94,7 @@ import type {
   PortfolioVelocity,
   Principal,
   ProjectAccess,
+  ProjectSummary,
   ProjectTeamAccess,
   ProjectTeamAccessInput,
   ProjectVisibilityInput,
@@ -115,6 +117,8 @@ import type {
   RoutingPreviewRequest,
   RoutingPreviewResponse,
   RunTrace,
+  RunEvidence,
+  StationVisit,
   StartRunResult,
   SelfEvalRunAccepted,
   SelfEvalStatusOut,
@@ -172,6 +176,7 @@ import type {
   WorkflowDefinitionSummary,
   WorkflowRevisionDetail,
   WorkflowRevisionSummary,
+  WorkflowRunPage,
   WorkflowValidationIssue,
 } from "./types";
 
@@ -542,6 +547,27 @@ export class ScfApiClient {
     );
   }
 
+  // --- Governed runs (#616, #619) ------------------------------------------ //
+
+  /** The workspace's governed runs, newest first. */
+  listWorkflowRuns(query?: RequestOptions["query"]): Promise<WorkflowRunPage> {
+    return this.request<WorkflowRunPage>("/workflow/runs", { query });
+  }
+
+  /** The trust marks of one governed run's change. */
+  getRunEvidence(workflowRunId: string): Promise<RunEvidence> {
+    return this.request<RunEvidence>(
+      `/workflow/runs/${encodeURIComponent(workflowRunId)}/evidence`,
+    );
+  }
+
+  /** The stations a line run visited, in order; none for any other run. */
+  listRunStations(workflowRunId: string): Promise<StationVisit[]> {
+    return this.request<StationVisit[]>(
+      `/workflow/runs/${encodeURIComponent(workflowRunId)}/stations`,
+    );
+  }
+
   // --- Factory pause (#610) ------------------------------------------------ //
 
   /** Whether the factory runs for the caller's workspace, and what is paused. */
@@ -614,6 +640,23 @@ export class ScfApiClient {
   /** The nine "must-show" review items, built by the gate's provider. */
   getApprovalContext(approvalId: string): Promise<ApprovalContext> {
     return this.request<ApprovalContext>(`/approvals/${approvalId}/context`);
+  }
+
+  /** A task's held-out scenarios, for people with write access. */
+  listHeldOutScenarios(taskId: string): Promise<HeldOutScenario[]> {
+    return this.request<HeldOutScenario[]>(`/tasks/${taskId}/held-out-scenarios`);
+  }
+
+  /** Approve or reject a drafted held-out scenario. */
+  decideHeldOutScenario(
+    taskId: string,
+    scenarioId: string,
+    decision: "approve" | "reject",
+  ): Promise<HeldOutScenario> {
+    return this.request<HeldOutScenario>(
+      `/tasks/${taskId}/held-out-scenarios/${scenarioId}/${decision}`,
+      { method: "POST" },
+    );
   }
 
   /** The immutable per-approver decision trail. */
@@ -1576,6 +1619,11 @@ export class ScfApiClient {
       `/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
       { method: "DELETE" },
     );
+  }
+
+  /** The projects the caller can see, oldest first. */
+  listProjects(): Promise<ProjectSummary[]> {
+    return this.request<ProjectSummary[]>("/projects");
   }
 
   /** A project's visibility + per-team access (404 when invisible/foreign). */

@@ -70,14 +70,14 @@ Check the mount before the first sync. On the production stack:
 
 ```bash
 docker compose -f deploy/docker-compose.yml exec worker \
-  ls /srv/forge/knowledge/00000000-0000-0000-0000-000000000001
+  ls /srv/scf/knowledge/00000000-0000-0000-0000-000000000001
 ```
 
 On the dev stack:
 
 ```bash
 docker compose -p forge-dev -f deploy/docker-compose.dev.yml exec worker \
-  ls /srv/forge/knowledge/00000000-0000-0000-0000-000000000001
+  ls /srv/scf/knowledge/00000000-0000-0000-0000-000000000001
 ```
 
 - Both images run as uid 1000. The checkouts must be readable by it. Git
@@ -95,14 +95,14 @@ setting and the mount on both `api` and `worker`:
 services:
   api:
     environment:
-      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
     volumes:
-      - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      - /srv/scf/knowledge:/srv/scf/knowledge:ro
   worker:
     environment:
-      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
     volumes:
-      - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      - /srv/scf/knowledge:/srv/scf/knowledge:ro
 ```
 
 **Helm.** The chart carries the same lines commented out in
@@ -122,7 +122,7 @@ API key whose role may write. The base URL depends on the stack:
 
 The example uses workspace `00000000-0000-0000-0000-000000000001` and a
 checkout of `example-app` at
-`/srv/forge/knowledge/00000000-0000-0000-0000-000000000001/example-app`.
+`/srv/scf/knowledge/00000000-0000-0000-0000-000000000001/example-app`.
 
 ### 1. `POST /knowledge/sources`: create the source
 
@@ -307,6 +307,10 @@ A sync that does not stop within another 300 s is killed. Its run stays
 
 ## Stuck runs
 
+A worker that is restarted or redeployed ends the syncs it runs: they fail with
+`abandoned: the worker was stopped`, and can be started again straight away. The
+next full sync skips the files already indexed.
+
 A worker that crashes or is killed mid-sync leaves its run `pending` or
 `running`. Until that run ends, every new sync of the source is refused with
 `409`.
@@ -359,10 +363,13 @@ git checkout as the files git lists under it, elsewhere as one entry.
 Before a file's text is chunked and stored, a sync masks credentials in it
 with `[redacted]`: private-key blocks, bearer tokens, JWTs, cloud and provider
 tokens, the values of secret-named assignments (`password: "..."`,
-`clientSecret = "..."`, `API_TOKEN=...`), `;`-separated connection-string
-fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL parameter, and the
-`user:password@` part of a URL. A key name stays, so code that names a secret
-is still found by search.
+`clientSecret = "..."`, `signingKey: "..."`, `API_TOKEN=...`), `;`-separated
+connection-string fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL
+parameter, the path of a chat webhook URL, and the `user:password@` part of a
+URL. The value of such a name is also masked as XML text or the `value` next to
+a `name` or `key`, on the line after it, as a `||` or `??` fallback, and after a
+command-line flag (`--password ...`). A key name stays, so code that names a
+secret is still found by search.
 
 Chunks already in the index keep the text they were stored with. After an
 upgrade that masks more shapes, run a full sync (`"mode": "full"`) of each

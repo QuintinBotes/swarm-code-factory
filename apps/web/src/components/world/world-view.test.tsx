@@ -161,9 +161,11 @@ const proposal: ProposalOut = {
   status: "proposed",
   proposer_kind: "agent",
   proposer: "agent-1",
+  proposer_name: null,
   rationale: "Found in the memoir translation.",
   gate: { decision: "accept", confidence: 0.8 },
   decided_by: null,
+  decided_by_name: null,
   decided_at: null,
   decision_reason: null,
   fact_id: null,
@@ -483,6 +485,40 @@ describe("WorldView", () => {
       }),
     );
   });
+
+  it.each([
+    ["agent", "u1", "Ada Lovelace", "an agent working for Ada Lovelace"],
+    ["agent", "run-lessons", null, "an agent (run-lessons)"],
+    ["person", "u1", "Ada Lovelace", "Ada Lovelace"],
+    ["mcp", "u1", "Ada Lovelace", "Ada Lovelace over MCP"],
+  ])(
+    "says whose a suggestion by %s %s is",
+    async (kind, proposer, name, text) => {
+      const client = makeClient({
+        listWorldProposals: vi.fn(() =>
+          Promise.resolve({
+            items: [
+              {
+                ...proposal,
+                proposer_kind: kind,
+                proposer,
+                proposer_name: name,
+              },
+            ],
+          }),
+        ),
+      });
+      renderView(client);
+
+      fireEvent.click(screen.getByRole("tab", { name: "Proposals" }));
+
+      expect(
+        await screen.findByText((content) =>
+          content.startsWith(`Proposed by ${text} ·`),
+        ),
+      ).toBeInTheDocument();
+    },
+  );
 
   it("shows the API detail when a decision is refused with 403", async () => {
     const client = makeClient({

@@ -30,6 +30,7 @@ from scf_db.models import (
 )
 from scf_db.models.enums import RunStatus
 from scf_deploy.freeze import FakeClock
+from scf_deploy.health import NullHealthChecker
 
 HEAD = "a" * 40
 MERGE = "b" * 40
@@ -94,6 +95,7 @@ def service(
         ci_reader=FakeGitHub("success"),
         commit_resolver=FakeHost(),
         clock=clock,
+        health_resolver=lambda config: NullHealthChecker(),
     )
 
 

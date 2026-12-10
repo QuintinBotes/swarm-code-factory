@@ -289,9 +289,15 @@ def run_pull_request_status(
 
 
 def workspace_github_client(
-    session: Session, workspace_id: uuid.UUID, repo: str
+    session: Session,
+    workspace_id: uuid.UUID,
+    repo: str,
+    *,
+    permissions: dict[str, str] = READ_PERMISSIONS,
 ) -> GitHubClient | None:
-    """A read-only client for ``repo`` from the workspace's own App, or ``None`` (#186).
+    """A client for ``repo`` from the workspace's own App, or ``None`` (#186).
+
+    It has only ``permissions``, which by default read.
 
     The installation is the one the workspace's active connection of ``repo``
     names, else the stored one. Only development falls back to the process-wide
@@ -333,7 +339,7 @@ def workspace_github_client(
         installation_id=installation,
         base_url=settings.github_api_url,
         repositories=[repo.partition("/")[2]],
-        permissions=READ_PERMISSIONS,
+        permissions=permissions,
     )
     try:
         token = provider.token()
@@ -349,7 +355,7 @@ def workspace_github_client(
             details={
                 "repository": repo,
                 "installation_id": installation,
-                "permissions": dict(READ_PERMISSIONS),
+                "permissions": dict(permissions),
                 "expires_at": expires_at,
             },
         )

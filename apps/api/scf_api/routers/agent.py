@@ -498,6 +498,11 @@ def run(
     402 and a detail naming the cap (#230).
     """
     server_context: dict | None = None
+    if body.tracker_ref and body.run_kind == "report":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="a report run takes an objective, not a tracker_ref",
+        )
     if body.tracker_ref:
         objective, server_context = _objective_from_tracker_ref(
             principal, store, tracker_adapters, body
@@ -523,6 +528,8 @@ def run(
         objective.primary_repo_target is not None
         # A supervised run stays on its direct path (ADR-0007), governed nowhere (#277).
         and objective.execution_mode != ExecutionMode.SUPERVISED_MULTI_AGENT
+        # A report run changes nothing, so no workflow gate applies to it (#649).
+        and objective.run_kind != "report"
     )
     try:
         if governable and resolve_backend() == "temporal":

@@ -66,7 +66,7 @@ both round-trip, and a spec.md and its manifest.yaml parse to the *same*
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, cast, get_args
 
 import yaml
 
@@ -79,6 +79,7 @@ from scf_contracts import (
     ScfError,
     SpecManifest,
 )
+from scf_contracts.dtos import CriterionKind
 
 # --------------------------------------------------------------------------- #
 # Error                                                                        #
@@ -180,6 +181,8 @@ def _acceptance_lines(criterion: AcceptanceCriterion) -> list[str]:
         inner.append(", ".join(criterion.req_refs))
     if criterion.spec_ref:
         inner.append(f"spec={criterion.spec_ref}")
+    if criterion.kind:
+        inner.append(f"kind={criterion.kind}")
     paren = f" ({'; '.join(inner)})" if inner else ""
     text_lines = criterion.text.split("\n")
     head = text_lines[0] if text_lines else ""
@@ -316,20 +319,23 @@ def _parse_requirements(section: _Section) -> list[Requirement]:
     return out
 
 
-def _parse_refs(refs: str | None) -> tuple[list[str], str | None]:
-    if refs is None:
-        return [], None
+def _parse_refs(refs: str | None) -> tuple[list[str], str | None, str | None]:
     req_refs: list[str] = []
     spec_ref: str | None = None
+    kind: str | None = None
+    if refs is None:
+        return req_refs, spec_ref, kind
     for part in refs.split(";"):
         chunk = part.strip()
         if not chunk:
             continue
         if chunk.startswith("spec="):
             spec_ref = chunk[len("spec=") :].strip() or None
+        elif chunk.startswith("kind="):
+            kind = chunk[len("kind=") :].strip() or None
         else:
             req_refs = [ref.strip() for ref in chunk.split(",") if ref.strip()]
-    return req_refs, spec_ref
+    return req_refs, spec_ref, kind
 
 
 def _parse_acceptance(section: _Section) -> list[AcceptanceCriterion]:
@@ -348,13 +354,18 @@ def _parse_acceptance(section: _Section) -> list[AcceptanceCriterion]:
             raise SpecParseError(
                 "acceptance criterion must be '- **ID** (refs): text'", line=line_no
             )
-        req_refs, spec_ref = _parse_refs(match["refs"])
+        req_refs, spec_ref, kind = _parse_refs(match["refs"])
+        if kind is not None and kind not in get_args(CriterionKind):
+            raise SpecParseError(
+                f"criterion kind must be one of {', '.join(get_args(CriterionKind))}", line=line_no
+            )
         out.append(
             AcceptanceCriterion(
                 id=match["id"].strip(),
                 text=match["text"].strip(),
                 req_refs=req_refs,
                 spec_ref=spec_ref,
+                kind=cast("CriterionKind | None", kind),
             )
         )
     return out

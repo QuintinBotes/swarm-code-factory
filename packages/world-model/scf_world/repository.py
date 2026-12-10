@@ -13,17 +13,18 @@ transaction (methods flush, never commit).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import Select, and_, delete, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import InstrumentedAttribute, Session
 from sqlalchemy.sql.elements import ColumnElement
 
+from scf_contracts.redaction import REDACTED, redact_secrets
 from scf_db.models.world import (
     WorldClass,
     WorldDecision,
@@ -69,6 +70,35 @@ class DerivationRecord:
     fact_id: uuid.UUID
     rule: str
     premise_ids: tuple[uuid.UUID, ...]
+
+
+def _masked(value: Any) -> Any:
+    """``value`` as it may be stored: credentials masked as the knowledge index masks them.
+
+    In a mapping, also the value of a key that names a credential.
+    """
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, Mapping):
+        return {
+            key: REDACTED
+            if item is not None and redact_secrets(f"{key}=x") != f"{key}=x"
+            else _masked(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_masked(item) for item in value]
+    return value
+
+
+class Link(NamedTuple):
+    """A fact between two things, as a step of a path."""
+
+    fact_id: uuid.UUID
+    subject_id: uuid.UUID
+    phrase: str
+    predicate_key: str | None
+    object_id: uuid.UUID
 
 
 def _holds_at_sql(at: datetime) -> ColumnElement[bool]:
@@ -402,7 +432,7 @@ class WorldRepository:
     ) -> EntityData:
         row = WorldEntity(
             workspace_id=workspace_id,
-            label=label,
+            label=_masked(label),
             type_key=type_key,
             type_source=type_source,
             described=described,
@@ -443,9 +473,27 @@ class WorldRepository:
         limit: int,
         offset: int,
     ) -> list[EntityData]:
-        stmt = select(WorldEntity).where(WorldEntity.workspace_id == workspace_id)
+        rows = self._session.scalars(
+            select(WorldEntity)
+            .where(*self._entity_matches(workspace_id, q=q, type_key=type_key, at=at, as_of=as_of))
+            .order_by(WorldEntity.label, WorldEntity.id)
+            .limit(limit)
+            .offset(offset)
+        ).all()
+        return [_entity_data(row) for row in rows]
+
+    @staticmethod
+    def _entity_matches(
+        workspace_id: uuid.UUID,
+        *,
+        q: str | None,
+        type_key: str | None,
+        at: datetime,
+        as_of: datetime,
+    ) -> list[ColumnElement[bool]]:
+        matches = [WorldEntity.workspace_id == workspace_id]
         if type_key is not None:
-            stmt = stmt.where(WorldEntity.type_key == type_key)
+            matches.append(WorldEntity.type_key == type_key)
         if q:
             needle = q.casefold()
             named = (
@@ -459,16 +507,74 @@ class WorldRepository:
                 )
                 .scalar_subquery()
             )
-            stmt = stmt.where(
+            matches.append(
                 or_(
                     func.lower(WorldEntity.label).contains(needle),
                     WorldEntity.id.in_(named),
                 )
             )
+        return matches
+
+    def find_entities(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        q: str | None,
+        type_key: str | None,
+        without_relation: str | None,
+        survivors: Mapping[uuid.UUID, uuid.UUID],
+        at: datetime,
+        as_of: datetime,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[EntityData], int]:
+        """One page of the matching things, and how many there are.
+
+        ``survivors`` maps each merged thing to the one it became, which is found in its
+        place. ``without_relation`` keeps those with no value for that relation.
+        """
+        merged = list(survivors)
+
+        def now_of(ids: Select[Any], column: InstrumentedAttribute[uuid.UUID]) -> set[uuid.UUID]:
+            """What the merged things among ``ids`` became."""
+            return {survivors[i] for i in self._session.scalars(ids.where(column.in_(merged)))}
+
+        matches = self._entity_matches(workspace_id, q=q, type_key=type_key, at=at, as_of=as_of)
+        stmt = select(WorldEntity).where(
+            WorldEntity.workspace_id == workspace_id,
+            WorldEntity.id.not_in(merged),
+            or_(
+                and_(*matches),
+                WorldEntity.id.in_(now_of(select(WorldEntity.id).where(*matches), WorldEntity.id)),
+            ),
+        )
+        if without_relation is not None:
+            having = select(WorldFact.subject_id).where(
+                WorldFact.workspace_id == workspace_id,
+                WorldFact.predicate_key == without_relation,
+                WorldFact.mood.is_(None),
+                _holds_at_sql(at),
+                _held_at_sql(as_of),
+            )
+            stmt = stmt.where(
+                WorldEntity.id.not_in(having),
+                WorldEntity.id.not_in(now_of(having, WorldFact.subject_id)),
+            )
+        total = self._session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         rows = self._session.scalars(
             stmt.order_by(WorldEntity.label, WorldEntity.id).limit(limit).offset(offset)
         ).all()
-        return [_entity_data(row) for row in rows]
+        return [_entity_data(row) for row in rows], total
+
+    def entities_by_ids(
+        self, workspace_id: uuid.UUID, entity_ids: Iterable[uuid.UUID]
+    ) -> dict[uuid.UUID, EntityData]:
+        rows = self._session.scalars(
+            select(WorldEntity).where(
+                WorldEntity.workspace_id == workspace_id, WorldEntity.id.in_(list(entity_ids))
+            )
+        ).all()
+        return {row.id: _entity_data(row) for row in rows}
 
     def set_entity_type(
         self,
@@ -514,6 +620,12 @@ class WorldRepository:
         insert runs in a SAVEPOINT and an integrity conflict resolves to the
         live row the index protected. Returns ``(fact, created)``.
         """
+        statement = replace(
+            statement,
+            phrase=_masked(statement.phrase),
+            value=_masked(statement.value),
+            qualifiers=_masked(statement.qualifiers),
+        )
         key = dedup_key(statement)
         row = WorldFact(
             workspace_id=workspace_id,
@@ -637,6 +749,62 @@ class WorldRepository:
             stmt = stmt.offset(offset)
         return [_fact_data(row) for row in self._session.scalars(stmt).all()]
 
+    def links(
+        self,
+        workspace_id: uuid.UUID,
+        entity_ids: Sequence[uuid.UUID],
+        *,
+        at: datetime,
+        as_of: datetime,
+        limit: int | None = None,
+    ) -> list[Link]:
+        """The facts between two things that touch one of ``entity_ids``; plans are left out."""
+        rows = self._session.execute(
+            select(
+                WorldFact.id,
+                WorldFact.subject_id,
+                WorldFact.phrase,
+                WorldFact.predicate_key,
+                WorldFact.object_id,
+            )
+            .where(
+                WorldFact.workspace_id == workspace_id,
+                WorldFact.mood.is_(None),
+                _holds_at_sql(at),
+                _held_at_sql(as_of),
+                WorldFact.object_id.is_not(None),
+                or_(WorldFact.subject_id.in_(entity_ids), WorldFact.object_id.in_(entity_ids)),
+            )
+            .order_by(WorldFact.created_at, WorldFact.id)
+            .limit(limit)
+        ).all()
+        return [Link._make(row) for row in rows]
+
+    def count_facts(
+        self,
+        workspace_id: uuid.UUID,
+        entity_ids: Sequence[uuid.UUID],
+        *,
+        at: datetime,
+        as_of: datetime,
+    ) -> dict[tuple[uuid.UUID, uuid.UUID | None], int]:
+        """How many facts there are by subject and object, for those touching ``entity_ids``.
+
+        A thing's names are not counted.
+        """
+        rows = self._session.execute(
+            select(WorldFact.subject_id, WorldFact.object_id, func.count())
+            .where(
+                WorldFact.workspace_id == workspace_id,
+                _holds_at_sql(at),
+                _held_at_sql(as_of),
+                func.coalesce(WorldFact.predicate_key, "") != "known_as",
+                or_(WorldFact.subject_id.in_(entity_ids), WorldFact.object_id.in_(entity_ids)),
+            )
+            .group_by(WorldFact.subject_id, WorldFact.object_id)
+        ).all()
+        return {(subject, obj): count for subject, obj, count in rows}
+
     def facts_by_ids(
         self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, FactData]:
@@ -742,7 +910,7 @@ class WorldRepository:
             fact_id=fact_id,
             source_ref=source_ref,
             chunk_index=chunk_index,
-            quote=quote,
+            quote=_masked(quote),
             start_offset=start_offset,
             end_offset=end_offset,
             doc_time=doc_time,
@@ -807,7 +975,7 @@ class WorldRepository:
                 source_ref=source_ref,
                 chunk_index=chunk_index,
                 reason=reason,
-                item=dict(item) if item is not None else None,
+                item=_masked(item),
                 created_at=now,
                 updated_at=now,
             )
@@ -888,11 +1056,11 @@ class WorldRepository:
         row = WorldProposal(
             workspace_id=workspace_id,
             kind=kind,
-            payload=dict(payload),
+            payload=_masked(payload),
             status=ProposalStatus.PROPOSED.value,
             proposer_kind=proposer_kind.value,
             proposer=proposer,
-            rationale=rationale,
+            rationale=_masked(rationale),
             gate=dict(gate),
             created_at=now,
             updated_at=now,

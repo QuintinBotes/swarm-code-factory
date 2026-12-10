@@ -318,6 +318,7 @@ class _SubAgentRuntime:
                     commands=policy.commands if policy else None,
                     run_command=run_command,
                     git_dir=git_dir,
+                    identity=policy.commit_identity if policy else None,
                 )
                 tools = ToolRegistry()
                 for name in belt.names():
