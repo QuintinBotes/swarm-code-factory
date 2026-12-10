@@ -11,7 +11,7 @@ Items are read from where each waiting state is already recorded, never copied:
 * ``changes_requested``: a review that requested changes on a run's pull request,
   until a new commit is pushed, a new attempt starts or the pull request closes;
 * ``factory_paused``: a pause in force over the workspace, and for a day after it ends
-  ``factory_resumed`` (#610).
+  ``factory_resumed`` (#610);
 * ``deploy_gate``, ``spec_question``, ``incident`` and ``budget_over_cap``: see
   :mod:`scf_api.services.inbox_sources` (#617).
 
