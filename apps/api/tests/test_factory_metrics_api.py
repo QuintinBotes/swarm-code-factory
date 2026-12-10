@@ -389,7 +389,7 @@ def test_the_route_reports_the_metrics_for_the_callers_workspace_only(factory, c
     body = resp.json()
     assert body["since"].startswith("2026-06-01") and body["until"].startswith("2026-07-01")
     metrics = [value for value in body.values() if isinstance(value, dict)]
-    assert len(metrics) == 7  # each with what it was computed from
+    assert len(metrics) == 8  # each with what it was computed from
     assert all({"value", "numerator", "denominator", "sample_size"} <= m.keys() for m in metrics)
     amr = body["autonomous_merge_rate"]
     assert (amr["value"], amr["numerator"], amr["denominator"]) == (0.5, 1, 2)
