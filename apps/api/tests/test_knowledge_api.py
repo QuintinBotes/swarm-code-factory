@@ -26,7 +26,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import StaticPool, create_engine, select
+from sqlalchemy import StaticPool, create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.main import create_app
@@ -853,6 +853,7 @@ def test_sources_are_workspace_scoped_with_counts_and_embedding_coverage(
         ).one()
         first.embedding = None
         session.commit()
+    service.refresh_counts(str(source_id))
     empty = _add_source(session_factory, WORKSPACE_ID, kind="document", uri="docs/handbook")
     _, foreign = _seed_other_workspace(session_factory)
     service.index(str(foreign), [Chunk(content="other tenant", path="x.md")])
@@ -864,11 +865,39 @@ def test_sources_are_workspace_scoped_with_counts_and_embedding_coverage(
     # Sorted by name ("api" < "s"); the other workspace's source never appears.
     assert [r["id"] for r in rows] == [str(source_id), str(empty)]
     api, docs = rows
-    assert (api["chunk_count"], api["embedded_chunk_count"]) == (3, 2)
+    assert (api["chunk_count"], api["embedded_chunk_count"], api["file_count"]) == (3, 2, 3)
     assert api["newest_chunk_at"] is not None
     assert (api["kind"], api["uri"], api["sync_mode"]) == ("repo", "github.com/org/api", "full")
     assert (docs["chunk_count"], docs["embedded_chunk_count"]) == (0, 0)
     assert docs["newest_chunk_at"] is None
+
+
+def test_the_list_reads_stored_counts_and_never_the_chunk_table(
+    client: TestClient, session_factory: sessionmaker[Session], source_id: uuid.UUID
+) -> None:
+    """#675: a sync and an index request store the counts; the list only reads them."""
+
+    def counts() -> tuple[int, int, int]:
+        (row,) = client.get("/knowledge/sources").json()
+        return row["chunk_count"], row["embedded_chunk_count"], row["file_count"]
+
+    sync = {"source_id": str(source_id), "files": {"a.md": "# A\n\nalpha\n", "b.md": "# B\n"}}
+    assert client.post("/knowledge/sync", json=sync).status_code == 200
+    chunks, embedded, files = counts()
+    assert chunks == embedded >= 2 and files == 2
+    sync["files"] = {"b.md": "# B\n"}  # a.md vanished
+    assert client.post("/knowledge/sync", json=sync).status_code == 200
+    assert counts() == (1, 1, 1)
+    assert client.post("/knowledge/index", json=_index_payload(source_id)).status_code == 200
+
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+    event.listen(
+        engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql.lower())
+    )
+    assert counts() == (4, 4, 4)
+    assert any("knowledge_source" in sql for sql in statements)
+    assert not [sql for sql in statements if "retrieval_chunk" in sql or "count(" in sql]
 
 
 def test_sources_flag_a_sync_older_than_the_freshness_sla(
@@ -979,6 +1008,7 @@ def test_sources_never_return_config_or_uri_credentials(
         "stale",
         "chunk_count",
         "embedded_chunk_count",
+        "file_count",
         "newest_chunk_at",
     }
 

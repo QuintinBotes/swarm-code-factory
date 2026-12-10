@@ -170,6 +170,10 @@ class KnowledgeService:
         """Embed rows indexed before an embedder was configured (see the store)."""
         return self._require_store().embed_missing(source_id)
 
+    def refresh_counts(self, source_id: str) -> None:
+        """Store ``source_id``'s chunk and file counts on its row (see the store)."""
+        self._require_store().refresh_counts(source_id)
+
     # -- sync surface (Task 1.4): makes the service a ``sync.SyncStore``) ---- #
 
     def source_paths(self, source_id: str) -> set[str]:
