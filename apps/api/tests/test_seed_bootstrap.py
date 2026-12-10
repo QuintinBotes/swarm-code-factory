@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.auth.service import AuthenticationError, AuthService
 from scf_api.scripts import seed as seed_module
 from scf_db.base import Base
-from scf_db.models import PlatformAPIKey, Project, User, Workspace
+from scf_db.models import PlatformAPIKey, Project, RoleGrant, User, Workspace
 
 
 @pytest.fixture
@@ -135,6 +135,26 @@ def test_a_demo_admin_seeded_before_the_rename_stays_the_admin(
     with factory() as session:
         assert [u.email for u in session.scalars(select(User))] == ["admin@forge.local"]
     assert "admin='admin@forge.local'" in capsys.readouterr().out
+
+
+def test_the_seeded_admin_lists_the_demo_project(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GET /projects reads role grants, so the admin needs one to see DEMO (#644)."""
+    from scf_api.services.authz_service import AuthzService
+
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
+    seed_module.seed()
+    seed_module.seed()  # a re-run adds no second grant
+
+    with factory() as session:
+        admin = session.scalar(select(User).where(User.email == seed_module.DEMO_ADMIN_EMAIL))
+        assert admin is not None
+        assert len(session.scalars(select(RoleGrant)).all()) == 1
+        service = AuthzService(session)
+        ctx = service.load_principal_context(admin.workspace_id, admin.id)
+        keys = [p.key for p in service.list_projects(ctx, admin.workspace_id)]
+    assert keys == [seed_module.DEMO_PROJECT_KEY]
 
 
 # --- the bootstrap key ------------------------------------------------------ #

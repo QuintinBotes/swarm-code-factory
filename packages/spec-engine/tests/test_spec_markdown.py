@@ -119,6 +119,46 @@ def test_acceptance_req_refs_and_spec_ref_survive_round_trip() -> None:
     assert a2.spec_ref == "SPEC-9"
 
 
+def test_a_criterions_kind_survives_round_trip() -> None:
+    """#615: ``kind=person`` in a criterion's parentheses."""
+    manifest = SpecManifest(
+        id="SPEC-9",
+        name="Kinds",
+        acceptance_criteria=[
+            AcceptanceCriterion(id="A1", req_refs=["R1"], text="It looks right", kind="person"),
+            AcceptanceCriterion(id="A2", text="Tests pass", kind="check"),
+        ],
+    )
+
+    text = render_spec_md(manifest)
+
+    assert "- **A1** (R1; kind=person): It looks right" in text
+    assert parse_spec_md(text) == manifest
+
+
+def test_an_unknown_criterion_kind_is_refused() -> None:
+    text = render_spec_md(_full_manifest()).replace("**A1** (R1)", "**A1** (R1; kind=robot)")
+    with pytest.raises(SpecParseError, match="criterion kind must be one of"):
+        parse_spec_md(text)
+
+
+def test_requirement_dependencies_survive_round_trip() -> None:
+    """#646: ``- **R2** (after R1): text`` is how spec.md writes a dependency."""
+    manifest = SpecManifest(
+        id="SPEC-9",
+        name="Deps",
+        requirements=[
+            Requirement(id="R1", text="Add it."),
+            Requirement(id="R2", text="Extend it (carefully).", depends_on=["R1"]),
+        ],
+    )
+
+    text = render_spec_md(manifest)
+
+    assert "- **R2** (after R1): Extend it (carefully)." in text
+    assert parse_spec_md(text) == manifest
+
+
 def test_open_question_resolution_optional_round_trip() -> None:
     parsed = parse_spec_md(render_spec_md(_full_manifest()))
     assert parsed.open_questions[0].resolution is None

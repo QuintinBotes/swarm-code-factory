@@ -13,8 +13,10 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
 
+const PROJECT_ID = "00000000-0000-4000-8000-0000000000a1";
+
 const dashboard: SpecDashboardData = {
-  project_id: "p1",
+  project_id: PROJECT_ID,
   constitution: {
     principles: ["Ship the smallest correct change"],
     architecture_guardrails: ["No shared mutable state"],
@@ -83,7 +85,7 @@ function renderDashboard(client: ScfApiClient) {
       </QueryClientProvider>
     );
   }
-  return render(<SpecDashboard projectId="p1" client={client} />, { wrapper: Wrapper });
+  return render(<SpecDashboard projectId={PROJECT_ID} client={client} />, { wrapper: Wrapper });
 }
 
 describe("SpecDashboard", () => {
@@ -150,7 +152,7 @@ describe("SpecDashboard", () => {
   it("shows the empty state when the project has no specs", async () => {
     const client = makeClient({
       getProjectSpecOverview: vi.fn(() =>
-        Promise.resolve({ project_id: "p1", constitution: null, specs: [] }),
+        Promise.resolve({ project_id: PROJECT_ID, constitution: null, specs: [] }),
       ),
     });
     renderDashboard(client);

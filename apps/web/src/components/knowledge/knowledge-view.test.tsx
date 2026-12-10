@@ -180,6 +180,50 @@ describe("KnowledgeView", () => {
     await screen.findByText("forge tracker"); // a syncable row: an admin would see the button
     await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("member"));
     expect(screen.queryByRole("button", { name: /Sync/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
+  });
+
+  it("lets an admin delete a source after confirming, until the worker has removed it", async () => {
+    const listKnowledgeSources = vi
+      .fn()
+      .mockResolvedValueOnce([source(), tracker])
+      .mockResolvedValue([tracker]);
+    const client = makeClient({
+      me: asAdmin(),
+      listKnowledgeSources,
+      deleteKnowledgeSource: vi.fn(() => Promise.resolve({ status: "enqueued", source_id: "s1" })),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Delete forge repo" }));
+    expect(client.deleteKnowledgeSource).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Confirm delete forge repo" }));
+
+    expect(client.deleteKnowledgeSource).toHaveBeenCalledWith("s1");
+    await waitFor(() => expect(screen.queryByText("forge repo")).toBeNull());
+    expect(screen.getByText("forge tracker", { selector: "div" })).toBeInTheDocument();
+  });
+
+  it("says why a source was not deleted, and keeps it", async () => {
+    const client = makeClient({
+      me: asAdmin(),
+      deleteKnowledgeSource: vi.fn(() =>
+        Promise.reject(
+          new ApiError(409, "DELETE /knowledge/sources/s1 failed with 409", {
+            detail: "sync run r1 of this source is running",
+          }),
+        ),
+      ),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Delete forge repo" }));
+    await user.click(screen.getByRole("button", { name: "Confirm delete forge repo" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "sync run r1 of this source is running",
+    );
+    expect(screen.getByRole("button", { name: "Confirm delete forge repo" })).toBeEnabled();
   });
 
   const jira = { ...tracker, id: "s4", name: "jira tracker", tracker: "jira", syncable: false };
@@ -198,10 +242,10 @@ describe("KnowledgeView", () => {
 
     const user = userEvent.setup();
     const button = await screen.findByRole("button", { name: "Sync now forge tracker" });
-    const repoRow = screen.getByText("forge repo").closest("tr") as HTMLElement;
-    expect(within(repoRow).queryByRole("button")).toBeNull(); // the endpoint can't sync it by id
-    const jiraRow = screen.getByText("jira tracker").closest("tr") as HTMLElement;
-    expect(within(jiraRow).queryByRole("button")).toBeNull(); // a url source, but not syncable
+    const repoRow = screen.getByText("forge repo", { selector: "div" }).closest("tr") as HTMLElement;
+    expect(within(repoRow).queryByRole("button", { name: /Sync/ })).toBeNull(); // the endpoint can't sync it by id
+    const jiraRow = screen.getByText("jira tracker", { selector: "div" }).closest("tr") as HTMLElement;
+    expect(within(jiraRow).queryByRole("button", { name: /Sync/ })).toBeNull(); // a url source, but not syncable
     await user.click(button);
 
     expect(client.syncKnowledgeSource).toHaveBeenCalledWith("s2");

@@ -2,7 +2,8 @@
 
 Swarm Code Factory ships three Compose files: a hardened single-node production stack, a
 lighter local-development stack, and a single-user profile that runs only the API, the
-worker and their data stores ([single-user.md](single-user.md)). This guide explains the
+worker and their data stores, and cannot change a repository
+([single-user.md](single-user.md)). This guide explains the
 production topology, the hardening applied, and how to operate it. To get running quickly
 first, see [quickstart.md](quickstart.md).
 

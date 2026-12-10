@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from temporalio.api.common.v1 import Payload
 
@@ -82,3 +84,84 @@ def test_redact_secrets_masks_prefixed_names_schemes_and_token_shapes(
 def test_redact_secrets_keeps_ordinary_names() -> None:
     text = '{"max_tokens": 4096, "tokens_used": 12, "token_count": 3, "note": "rotate the api key"}'
     assert redact_secrets(text) == text
+
+
+#: Text #590 changed knowledge sync's answer on: a key and a literal, a key and code.
+FIXTURES_590 = [
+    'password = "hunter2";',
+    '"password": "s3cret",',
+    "api_key = changeme  # default",
+    "curl --password=abc123 -X POST",
+    "Authorization: Bearer abcdef0123456789",
+    'clientSecret: "s3cret"',
+    "db_password: hunter2",
+    # Built from parts so secret scanners do not read it as a real connection string.
+    "Protocol=https;AccountName=acct;Account" + "Key=word;Suffix=example.net",
+    "interface Login { password: string; token: string }",
+    "password = GetPassword();",
+    "self.password = password",
+    "DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}",
+    "Authorization: Bearer {token}",
+    "token_count: 3",
+]
+
+
+@pytest.mark.parametrize("text", FIXTURES_590)
+def test_the_codec_and_knowledge_sync_mask_alike(text: str) -> None:
+    """One set of patterns: a fix in either path reaches the other (#604)."""
+    from scf_knowledge.redaction import redact_secrets as knowledge_redact
+
+    assert redact_secrets(text) == knowledge_redact(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('password: str = "x"', f'password: str = "{REDACTED}"'),
+        ("token: string = 'x'", f"token: string = '{REDACTED}'"),
+        ("password: str = get_password()", "password: str = get_password()"),
+    ],
+)
+def test_a_typed_assignment_loses_only_its_literal_value_in_both_paths(
+    text: str, expected: str
+) -> None:
+    from scf_knowledge.redaction import redact_secrets as knowledge_redact
+
+    assert redact_secrets(text) == knowledge_redact(text) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_redacted_json_payload_still_decodes() -> None:
+    """A quoted secret keeps its quotes, also in JSON nested as a string."""
+    doc = {"password": "s3cret", "inner": json.dumps({"token": "abc123"}), "note": "ok"}
+    codec = RedactingEncryptionCodec(KEY)
+    [decoded] = await codec.decode(await codec.encode([_payload(json.dumps(doc))]))
+
+    out = json.loads(decoded.data)
+    assert out["password"] == REDACTED
+    assert json.loads(out["inner"]) == {"token": REDACTED}
+    assert out["note"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "host: db\npassword: hunter2\nport: 1",
+        "host: db\npassword: |\n  hunter2\nport: 1",
+        "- name: API_TOKEN\n  value: hunter2\n- name: LEVEL",
+        'key = config["ApiKey"]\n    ?? "hunter2";',
+        'password = """\n  hunter2\n  """\nport = 1',
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_value_on_its_own_line_of_a_json_string_is_masked(text: str) -> None:
+    """A line break in a payload's string is ``\\n`` in its JSON text."""
+    codec = RedactingEncryptionCodec(KEY)
+    payload = _payload(json.dumps({"diff": text, "note": "a\tb \\ é", "count": 1.5}))
+    [decoded] = await codec.decode(await codec.encode([payload]))
+
+    out = json.loads(decoded.data)
+    assert "hunter2" not in out["diff"]
+    assert REDACTED in out["diff"]
+    assert out["diff"].count("\n") == text.count("\n")
+    assert (out["note"], out["count"]) == ("a\tb \\ é", 1.5)

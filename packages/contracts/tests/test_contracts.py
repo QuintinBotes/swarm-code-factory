@@ -424,12 +424,16 @@ def test_agent_objective_round_trip() -> None:
 def test_agent_run_result_round_trip() -> None:
     result = fc.AgentRunResult(
         status=fc.RunStatus.SUCCEEDED,
-        steps=[fc.Step(kind=fc.StepKind.OUTPUT, output="done")],
+        steps=[
+            fc.Step(kind=fc.StepKind.OUTPUT, output="done"),
+            fc.Step(kind=fc.StepKind.TOOL_CALL, tool_call=fc.ToolCall(tool="read_file")),
+        ],
         confidence=0.91,
     )
     again = fc.AgentRunResult.model_validate(result.model_dump())
     assert again.status is fc.RunStatus.SUCCEEDED
-    assert len(again.steps) == 1
+    assert again.steps == result.steps
+    assert [step.tool for step in again.steps] == [None, "read_file"]  # #636
 
 
 def test_policy_round_trip_matches_schema() -> None:
@@ -457,6 +461,31 @@ def test_policy_flaky_settings_default_to_one_rerun_and_no_flaky_pass() -> None:
     for out_of_range in (-1, 4):
         with pytest.raises(ValidationError):
             fc.Policy(repo_id="r", flaky_reruns=out_of_range)
+
+
+def test_policy_commit_identity_defaults_to_the_scf_agent() -> None:
+    """#640: a policy may name the author of agent commits, and git must accept it."""
+    from pydantic import ValidationError
+
+    default = fc.Policy(repo_id="r").commit_identity
+    assert (default.name, default.email) == ("scf-agent", "agent@scf.local")
+    named = fc.Policy.model_validate({"repo_id": "r", "commit_identity": {"name": "Zoë (bot)"}})
+    assert (named.commit_identity.name, named.commit_identity.email) == (
+        "Zoë (bot)",
+        "agent@scf.local",
+    )
+    for bad in (
+        {"name": ""},
+        {"name": "..."},
+        {"name": "a <b>"},
+        {"name": "a\nb"},
+        {"email": "nobody"},
+        {"email": "a b@c"},
+        {"email": "a@b\n"},
+        {"nmae": "typo"},
+    ):
+        with pytest.raises(ValidationError):
+            fc.Policy.model_validate({"repo_id": "r", "commit_identity": bad})
 
 
 def test_skill_profile_covers_all_spec_fields() -> None:

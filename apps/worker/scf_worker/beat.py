@@ -57,6 +57,8 @@ STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 INTEGRATION_SWEEP_TASK = "scf.integration.sweep_queues"
 # #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
 SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
+# #615: judge each decided pr gate again, now that its checks have run (every 5m).
+AUTONOMY_JUDGE_TASK = "scf.autonomy.judge_decided_gates"
 
 
 def reap_interval_seconds() -> float:
@@ -226,6 +228,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": INTEGRATION_SWEEP_TASK,
             "schedule": 300.0,
         },
+        "autonomy-judge-decided-gates": {
+            "task": AUTONOMY_JUDGE_TASK,
+            "schedule": 300.0,
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
@@ -245,6 +251,7 @@ __all__ = [
     "AUTHZ_PURGE_TASK",
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
+    "AUTONOMY_JUDGE_TASK",
     "BEAT_SCHEDULE",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",

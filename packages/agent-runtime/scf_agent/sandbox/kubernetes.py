@@ -33,6 +33,7 @@ from scf_agent.sandbox.base import (
     ArtifactStore,
     SandboxRuntimeUnavailable,
     SandboxStartupError,
+    known_status,
 )
 from scf_agent.sandbox.container import (
     _MAX_ARTIFACT_BYTES,
@@ -231,7 +232,7 @@ class KubernetesSandboxSession(ContainerSandboxSession):
         finally:
             ws.close()
         return {
-            "exit_code": 0 if exit_code is None else int(exit_code),
+            "exit_code": known_status(exit_code),
             "stdout": bytes(stdout_b),
             "stderr": bytes(stderr_b),
             "timed_out": False,

@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 # whitelisted primitive lifted in F29). F21 previously carried its own drifted
 # ``ConditionOp`` copy; it now re-exports the shared enum so producers, the rule
 # engine, the API, and the policy engine all speak one vocabulary.
+from scf_contracts.autonomy import POLICY_SIGNAL
 from scf_contracts.conditions import ConditionOp
 
 
@@ -154,14 +155,15 @@ class AutomationEntityType(enum.StrEnum):
     SPRINT = "sprint"
 
 
-#: Workflow events that grant a human approval — an automation may NEVER send
+#: Workflow events that grant a gate's approval — an automation may NEVER send
 #: these (double-enforced at validate time + run time). Conforms to the real
-#: ``default_feature`` workflow's ``*_by_human`` gate events.
+#: ``default_feature`` workflow's ``*_by_human`` gate events, plus the policy's (#608).
 HUMAN_GATE_EVENTS: frozenset[str] = frozenset(
     {
         "spec_approved_by_human",
         "plan_approved_by_human",
         "review_approved_by_human",
+        POLICY_SIGNAL,
     }
 )
 

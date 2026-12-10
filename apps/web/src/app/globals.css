@@ -143,6 +143,41 @@
     --chart-5: 42 92% 37%;
     --chart-6: 330 62% 58%;
   }
+
+  /* /v2 (#620): orange means "needs you" and nothing else, so its accents are steel.
+     On :root, so dialogs and toasts outside the shell match it; the status colours
+     are also text there, so they are dark (or light) enough to read. */
+  :root:has([data-shell="v2"]) {
+    --needs-you: 20 88% 52%;
+    --needs-you-foreground: 24 45% 12%;
+    --primary: 215 32% 22%;
+    --primary-foreground: 0 0% 100%;
+    --accent: 214 20% 91%;
+    --accent-foreground: 215 32% 15%;
+    --ring: 215 70% 45%;
+    --spark: 215 70% 45%;
+    --success: 150 70% 24%;
+    --warning: 34 92% 26%;
+    --warning-foreground: 0 0% 100%;
+    --danger: 2 78% 40%;
+    --destructive: 2 78% 40%;
+  }
+
+  .dark:has([data-shell="v2"]) {
+    --primary: 210 18% 86%;
+    --primary-foreground: 215 32% 12%;
+    --accent: 217 16% 20%;
+    --accent-foreground: 210 18% 92%;
+    --ring: 210 70% 65%;
+    --spark: 210 70% 65%;
+    --success: 150 52% 56%;
+    --warning: 45 92% 60%;
+    --warning-foreground: 30 45% 10%;
+    --danger: 2 90% 72%;
+    --danger-foreground: 2 45% 10%;
+    --destructive: 2 90% 72%;
+    --destructive-foreground: 2 45% 10%;
+  }
 }
 
 @layer base {

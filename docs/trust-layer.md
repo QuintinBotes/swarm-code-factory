@@ -131,6 +131,7 @@ binds every activity except `scf.resume_agent`:
     records `scope: undeclared`. Generated files get no exemption. Agent
     instruction files the change touches (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` at
     any depth, `.claude/**`, `.cursor/rules/**`, `.github/copilot-instructions.md`,
+    and `CONTRIBUTING.md` at the root, in `.github/` or in `docs/`;
     case-insensitive, deletions included) are listed as `instruction_files`, and
     the reviewer reads their diff first. The attestation records the scope result
     and how many instruction files changed.
@@ -154,17 +155,27 @@ binds every activity except `scf.resume_agent`:
   request body says which. SCF does not install browsers: a journey that drives one
   needs a sandbox image that has it (and its driver, such as Playwright's), since
   the sandbox cannot download one.
+- **Admission** (#609) is a governed run's first step, before any model spend. It
+  checks what every later step needs of the repository: a readable policy on the base
+  branch that declares a `tests_command` and at least one check, a usable reviewer and
+  adversary (below), the static analyser on the worker, and each declared command's
+  program in the sandbox. A run with a gap ends `failed` with `admission_refused` and
+  the list of gaps on its transition. `GET /repositories/{id}/readiness` gives the same
+  list for a connected repository (`{id}` is its connection's), read with the
+  workspace's roles.
 - **The independent reviewer** (#173) judges a change whose checks all pass,
   before its pull request. It is an agent run with role `reviewer` on the
   workflow run, with read-only tools (`read_file`, `list_dir`, `search_code`).
   It is given the diff against the base branch and the acceptance criteria as
   untrusted data, cut at 60,000 characters (the verdict then says `truncated`).
-  Its repository instructions are the base branch's root `AGENTS.md`, never
-  one the change adds or edits.
+  Its repository instructions are the base branch's root `AGENTS.md` (or the
+  file that stands in for it, such as `CONTRIBUTING.md`), never one the change adds or edits.
   - **Its model** is the `reviewer` role's model in the workspace's or project's
     role configuration. The built-in default and a tier name count as not
     configured, and the provider's key comes from the worker's environment
-    (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`).
+    (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). `local-cli:codex` runs the Codex CLI
+    through the [CLI bridge](self-hosting/local-cli-provider.md#review-with-the-codex-cli)
+    instead, with no key.
   - **Its family** must differ from the builder's model, which the builder's run
     records; the red-team harness uses the same family comparison
     (`scf_agent.providers.family`).
@@ -174,8 +185,9 @@ binds every activity except `scf.resume_agent`:
     not succeed, as `reviewer_run_failed`) fails the checks, so the
     builder's next attempt sees the findings within the retry budget.
   - **Without a usable reviewer**, the run moves to `needs_human_input` with
-    the reason: `reviewer_not_configured`, `reviewer_same_family` or
-    `reviewer_family_unknown`.
+    the reason: `reviewer_not_configured`, `reviewer_same_family`,
+    `reviewer_family_unknown`, or `reviewer_unavailable` when its local CLI gave no
+    answer.
   - **Each verdict**, its findings and both model ids are on the run's context
     under `reviews`.
 - **The red-team adversary** (#283) attacks a change the reviewer approved,
@@ -184,7 +196,7 @@ binds every activity except `scf.resume_agent`:
   branch and the acceptance criteria only as untrusted data, in the same fenced
   block as the reviewer, cut at the same 60,000 characters (the record's
   evidence then says `truncated`). Its repository instructions are the base
-  branch's root `AGENTS.md`. Its test runs in the sandbox the declared checks
+  branch's, as for the reviewer. Its test runs in the sandbox the declared checks
   get (the workspace's settings strengthened by the run's policy, no
   network) on a fresh, detached worktree of the head commit, which is removed
   afterwards, so the test never reaches the run branch.
@@ -336,10 +348,10 @@ binds every activity except `scf.resume_agent`:
   image with the SDK on `sandbox-base`, list it in
   `SCF_SANDBOX_ALLOWED_IMAGES` and name it in the policy's `sandbox.image`.
 - **Some builders cannot be reviewed.** A scripted builder records no model,
-  and a local CLI other than Claude's (`local-cli:codex`, for example) names no
-  family the reviewer can be shown to differ from, so their runs pause with
+  and a local CLI other than Claude's or Codex's (`local-cli:muse`, for example) names
+  no family the reviewer can be shown to differ from, so their runs pause with
   `reviewer_family_unknown` once their checks pass. A `local-cli:claude`
-  builder is of Anthropic's family.
+  builder is of Anthropic's family, and a `local-cli:codex` one of OpenAI's.
 - **The review shares the check stage's time limit.** It runs in
   `scf.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
   an attempt that runs out of time runs the checks again.
@@ -611,6 +623,33 @@ criterion `not_met` or would not accept) and the false rejects (the gate failed
 earlier on the run, and the person accepted). It never names the auditor.
 `failed_outcomes` stays `unmeasured` until #228 records outcome verdicts.
 
+### The auto-approver, in shadow (#615)
+
+When a governed run's `spec`, `plan` or `pr` gate opens, the worker records what
+policy would decide there, and why, as an `autonomy.gate_opinion` audit entry. It
+decides nothing: a person decides every gate as before, and no gate shows the
+opinion, so that it cannot sway them. It would approve only when all of these hold:
+
+- **`spec`:** the run has acceptance criteria and none is of kind `person`
+  (`- **AC-1** (kind=person): ...` in `spec.md`), a held-out scenario is present
+  that nobody rejected, and the risk estimate is `low` or below.
+- **`plan`:** the run's plan covers every criterion, its predicted paths are inside
+  the task's `allowed_paths`, and the estimate is `low` or below.
+- **`pr`:** the change is eligible for automatic integration (below), standing
+  authorisation aside, and its final class is `low` or below.
+
+The **estimate** is the highest class the policy's `derive` rules could give a change
+in the plan's predicted paths, or in the task's `allowed_paths` when it predicts none.
+With neither, the rules' `fallback` applies. A change whose final class is above its
+run's estimate is an estimate miss, and is not integrated automatically.
+
+A `pr` gate opens before its checks have run, so it is judged again within five
+minutes of a person's decision, and only that opinion counts.
+`GET /autonomy/agreement` reports, per repository, how many built changes were
+compared with their estimate and how many were above it, and per gate how many people
+decided, the share that agreed with the opinion, the lower end of that share's 95%
+Wilson interval, and each disagreement. It does not name who decided.
+
 ---
 
 ## Automatic integration (#195)
@@ -630,8 +669,9 @@ repository's own policy must allow merging
   request's head commit, did not use the fallback, and its final class is at or
   below `risk_rules.automatic_threshold` (default `low`; a policy setting it
   above `low` does not load, and `high` or `critical` is never eligible); every
-  check run on that head passed; the latest independent review approved; and
-  the run's attestation names that head.
+  check run on that head passed; the latest independent review approved; the
+  run's attestation names that head; and the final class is not above the run's
+  estimate from before the build, when it has one (#615).
 - **Standing authorisation.** A repository is opted in by an approved
   `automation_action` request with `subject_type: auto_integration` and
   `gate_payload: {"repository": "<owner>/<name>"}` (`POST /approvals`), decided
@@ -793,6 +833,8 @@ Scf-Run: 6f1c...  (the agent run id)
   or configured model for a provider, `local-cli:<cli>` for a local CLI (which
   ignores a pinned model), and `scf-agent` alone for the scripted client or an
   unknown model. A model is never guessed. The format is SCF's own (ADR-0016).
+- The author and committer are `scf-agent <agent@scf.local>`, or the `name` and
+  `email` of the `commit_identity` block in the default branch's policy file.
 - No agent commit carries `Signed-off-by`: only a person can certify the
   Developer Certificate of Origin. A `Signed-off-by` line in an agent's message,
   in any letter case and behind any invisible format character (such as a

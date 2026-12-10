@@ -20,13 +20,14 @@ import tempfile
 from collections.abc import Callable, Iterator
 
 from scf_agent.providers import translate
-from scf_agent.providers.local_cli.backends import CliResult, backend_for, run_cli
+from scf_agent.providers.local_cli.backends import CliResult, add_usage, backend_for, run_cli
 from scf_agent.providers.local_cli.detect import CliName
 from scf_contracts import (
     ModelRequest,
     ModelResponse,
     ModelStreamEvent,
     ProviderFailureStopReason,
+    TokenUsage,
 )
 
 __all__ = ["LocalCliModelClient"]
@@ -55,6 +56,9 @@ _AUTH_MARKERS = (
     "run `codex login` to authenticate",
     "not logged in",
     "authentication_error",
+    "401 unauthorized",
+    "log in again",
+    "sign in again",
     "invalid api key",
 )
 
@@ -152,15 +156,17 @@ class LocalCliModelClient:
             return failure
 
         response = translate.parse_local_cli_response(self._text(result.stdout))
+        usage = self._backend.usage(result.stdout)
         if response.stop_reason != "parse_error":
-            return self._tagged(response)
+            return self._tagged(response, usage)
 
         _logger.warning("local cli %s returned unparseable output; retrying once", self._cli_name)
         retry = self._invoke(f"{system}\n\n{_REPAIR}", user)
         failure = self._failure_for(retry)
         if failure is not None:
             return failure
-        return self._tagged(translate.parse_local_cli_response(self._text(retry.stdout)))
+        usage = add_usage(usage, self._backend.usage(retry.stdout))
+        return self._tagged(translate.parse_local_cli_response(self._text(retry.stdout)), usage)
 
     def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
         response = self.complete(request)
@@ -178,15 +184,16 @@ class LocalCliModelClient:
         invocation that happens before ``run_cli`` is ever reached.
         """
         schema_path: str | None = None
-        prompt_dir: str | None = None
+        work_dir: str | None = None
         try:
             if self._backend.needs_schema_file:
                 schema_path = _write_schema_file()
+            # The CLI runs in a fresh directory, so it finds no project files to load.
+            work_dir = tempfile.mkdtemp(prefix="scf-cli-")
             prompt_path: str | None = None
             if self._backend.needs_prompt_file:
-                prompt_dir = tempfile.mkdtemp(prefix="scf-cli-")
                 prompt_path = _write_prompt_file(
-                    prompt_dir, self._backend.prompt_file_text(system=system, user=user)
+                    work_dir, self._backend.prompt_file_text(system=system, user=user)
                 )
             argv = self._backend.argv(
                 system=system,
@@ -197,7 +204,12 @@ class LocalCliModelClient:
             )
             stdin_payload = self._backend.stdin_payload(system=system, user=user)
             return run_cli(
-                argv, timeout_s=self._timeout_s, runner=self._runner, input=stdin_payload
+                argv,
+                timeout_s=self._timeout_s,
+                runner=self._runner,
+                input=stdin_payload,
+                cwd=work_dir,
+                env=self._backend.env(work_dir),
             )
         except Exception as exc:
             # Mirrors run_cli's own "never raises" contract: anything that can go
@@ -209,17 +221,21 @@ class LocalCliModelClient:
             if schema_path:
                 with contextlib.suppress(OSError):
                     os.unlink(schema_path)
-            if prompt_dir:
-                shutil.rmtree(prompt_dir, ignore_errors=True)
+            if work_dir:
+                shutil.rmtree(work_dir, ignore_errors=True)
 
-    def _tagged(self, response: ModelResponse) -> ModelResponse:
+    def _tagged(self, response: ModelResponse, usage: TokenUsage | None = None) -> ModelResponse:
         """Stamp the namespaced ``local-cli:<cli>`` model id onto a response.
 
         The CLI envelope carries no model id of its own, and an untagged
         response makes ``AgentRunner`` price the run under the objective's
-        pinned model instead (see ``_model_id``).
+        pinned model instead (see ``_model_id``). ``usage``, the tokens the CLI
+        itself reported, replaces any the model wrote into its envelope (#653).
         """
-        return response.model_copy(update={"model": self._model_id})
+        update: dict[str, object] = {"model": self._model_id}
+        if usage is not None:
+            update["usage"] = usage
+        return response.model_copy(update=update)
 
     def _failure(self, reason: ProviderFailureStopReason, detail: str = "") -> ModelResponse:
         """A failed turn, carrying the namespaced model id like any other.
@@ -244,19 +260,24 @@ class LocalCliModelClient:
             # unavailable. A real CLI invocation can legitimately return 124/127
             # as ordinary shell-convention exit codes, so the numeric code alone
             # must never be treated as a sentinel (see backends.CliResult docs).
-            return self._failure("provider_unavailable")
+            return self._failure(
+                "provider_unavailable", f"the {self._cli_name} CLI is not installed"
+            )
         if result.returncode != 0:
             # Amendment C: this branch is reachable only on a non-zero exit;
             # stderr on a *successful* (zero-exit) run is never inspected here,
             # since a healthy CLI can still print startup noise to stderr.
-            stderr = result.stderr or ""
+            stderr = self._backend.error(result.stdout) or result.stderr or ""
             scrubbed = self._scrub(stderr)
             reason: ProviderFailureStopReason = (
                 "auth_error" if _looks_like_auth_failure(stderr) else "provider_error"
             )
             _logger.warning("local cli %s failed (%s): %s", self._cli_name, reason, scrubbed)
             # The tail of stderr names the cause; bounded so a run's error stays short.
-            return self._failure(reason, scrubbed.strip()[-_FAILURE_DETAIL_CAP:])
+            detail = scrubbed.strip()[-_FAILURE_DETAIL_CAP:]
+            if reason == "auth_error":
+                detail = f"sign in with `{self._cli_name} login` on the CLI's host: {detail}"
+            return self._failure(reason, detail)
         return None
 
     def _scrub(self, stderr: str) -> str:

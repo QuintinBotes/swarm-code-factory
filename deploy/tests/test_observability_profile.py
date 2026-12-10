@@ -14,9 +14,12 @@ import os
 import re
 import shutil
 import subprocess
+import urllib.request
 from pathlib import Path
 
 import pytest
+
+from scf_obs.scrape import start_scrape_server
 
 yaml = pytest.importorskip("yaml")
 
@@ -105,6 +108,57 @@ def test_collector_and_prometheus_reach_backend() -> None:
     """The collector receives OTLP and Prometheus scrapes the apps (on backend)."""
     assert "backend" in _service("otel-collector")["networks"]
     assert "backend" in _service("prometheus")["networks"]
+
+
+def _scrape_targets() -> dict[str, tuple[str, str, str]]:
+    """Each scrape job's ``(host, port, path)`` in ``prometheus.yml``."""
+    config = DEPLOY / "observability" / "prometheus" / "prometheus.yml"
+    jobs = yaml.safe_load(config.read_text(encoding="utf-8"))["scrape_configs"]
+    found = {}
+    for job in jobs:
+        [target] = job["static_configs"][0]["targets"]
+        found[job["job_name"]] = (*target.split(":"), job.get("metrics_path", "/metrics"))
+    return found
+
+
+def test_every_scrape_job_matches_an_endpoint_its_service_serves() -> None:
+    """#661: a job for a port or path nothing serves is a target that is always down."""
+    targets = _scrape_targets()
+    assert targets.pop("prometheus") == ("localhost", "9090", "/metrics")
+    collector = DEPLOY / "observability" / "otel-collector" / "config.yaml"
+    exporter = yaml.safe_load(collector.read_text(encoding="utf-8"))["exporters"]["prometheus"]
+    assert targets.pop("otel-collector") == (
+        "otel-collector",
+        exporter["endpoint"].rpartition(":")[2],
+        "/metrics",
+    )
+    assert {host for host, _, _ in targets.values()} == {"api", "mcp-gateway"}
+    server = start_scrape_server(0)
+    assert server is not None
+    try:
+        for host, port, path in targets.values():
+            service = _service(host)
+            assert service["environment"]["SCF_METRICS_PORT"] == port, host
+            assert "backend" in service["networks"], host
+            url = f"http://127.0.0.1:{server.server_port}{path}"
+            with urllib.request.urlopen(url, timeout=5) as response:
+                assert response.status == 200, host
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_scrape_port_is_not_reachable_from_outside() -> None:
+    """It asks for no credentials: no compose file publishes it, no edge routes to it."""
+    ports = {port for host, port, _ in _scrape_targets().values() if host in ("api", "mcp-gateway")}
+    assert ports == {"9100"}
+    for compose in DEPLOY.glob("docker-compose*.yml"):
+        services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
+        for name, service in services.items():
+            published = [str(p) for p in service.get("ports", []) if "9100" in str(p)]
+            assert not published, (compose.name, name)
+    for edge in ("caddy/Caddyfile", "nginx/swarm-code-factory.conf"):
+        assert ":9100" not in (DEPLOY / edge).read_text(encoding="utf-8"), edge
 
 
 def test_grafana_reachable_via_caddy_edge() -> None:

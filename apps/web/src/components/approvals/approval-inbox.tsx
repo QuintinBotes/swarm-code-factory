@@ -33,11 +33,11 @@ import {
   STATUS_LABELS,
 } from "./approval-meta";
 import { ApprovalList } from "./approval-list";
-import { DecisionBar } from "./decision-bar";
+import { DecisionBar, type ComposedAction } from "./decision-bar";
 import { actorLabel, relativeTime } from "./format";
 import { ReviewPanel } from "./review-panel";
 
-const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
+export const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -50,7 +50,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-function decisionErrorMessage(error: unknown): string {
+export function decisionErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
       return "You don't have permission to decide this gate.";
@@ -61,6 +61,8 @@ function decisionErrorMessage(error: unknown): string {
 
 export interface ApprovalInboxProps {
   client?: ScfApiClient;
+  /** The gate to open first (`/approvals?id=`); without one, the top of the queue. */
+  linkedId?: string;
 }
 
 /**
@@ -70,12 +72,13 @@ export interface ApprovalInboxProps {
  * the focused gate (spec: keyboard-first, no mouse required). Decisions are
  * optimistic (the gate leaves the queue instantly, rolling back on error).
  */
-export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
+export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxProps) {
   const [mine, setMine] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [noteAction, setNoteAction] = useState<"reject" | "request_changes" | null>(
-    null,
-  );
+  const [selectedId, setSelectedId] = useState<string | null>(linkedId ?? null);
+  // True until the reviewer picks or decides a gate: while it is, a linked gate that
+  // has left the queue is reported, never swapped for another one.
+  const [followLink, setFollowLink] = useState(linkedId !== undefined);
+  const [noteAction, setNoteAction] = useState<ComposedAction | null>(null);
   const [note, setNote] = useState("");
   const [decisionError, setDecisionError] = useState<string | null>(null);
 
@@ -98,8 +101,9 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
   const explicitIndex = selectedId
     ? items.findIndex((item) => item.id === selectedId)
     : -1;
+  const linkGone = followLink && approvalsQuery.isSuccess && explicitIndex < 0;
   const effectiveIndex =
-    explicitIndex >= 0 ? explicitIndex : items.length > 0 ? 0 : -1;
+    explicitIndex >= 0 ? explicitIndex : items.length > 0 && !followLink ? 0 : -1;
   const selected = effectiveIndex >= 0 ? items[effectiveIndex] : null;
   const effectiveSelectedId = selected?.id ?? null;
 
@@ -120,11 +124,14 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
   const selectGate = useCallback(
     (id: string) => {
       setSelectedId(id);
+      setFollowLink(false);
       resetComposer();
     },
     [resetComposer],
   );
 
+  const detailsMissing =
+    contextQuery.isError || Boolean(contextQuery.data?.details_missing);
   const availableActions =
     contextQuery.data?.available_actions && contextQuery.data.available_actions.length > 0
       ? contextQuery.data.available_actions
@@ -134,6 +141,7 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
     (action: ApprovalAction, reason?: string) => {
       if (!selected) return;
       setDecisionError(null);
+      setFollowLink(false);
       decide.mutate(
         { approvalId: selected.id, body: { decision: action, note: reason ?? null } },
         {
@@ -150,17 +158,26 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
 
   const triggerAction = useCallback(
     (action: ApprovalAction) => {
-      if (!selected || decide.isPending) return;
+      // No one decides a gate whose details are still on their way (#723).
+      if (!selected || decide.isPending || contextQuery.isLoading) return;
       if (!availableActions.includes(action)) return;
-      if (ACTION_META[action].requiresNote) {
+      if (ACTION_META[action].requiresNote || (action === "approve" && detailsMissing)) {
         // The composer keeps any reason already typed in the decision bar.
         setDecisionError(null);
-        setNoteAction(action as "reject" | "request_changes");
+        setNoteAction(action as ComposedAction);
       } else {
         submitDecision(action, note.trim() || undefined);
       }
     },
-    [availableActions, decide.isPending, note, selected, submitDecision],
+    [
+      availableActions,
+      contextQuery.isLoading,
+      decide.isPending,
+      detailsMissing,
+      note,
+      selected,
+      submitDecision,
+    ],
   );
 
   const moveSelection = useCallback(
@@ -319,6 +336,8 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
                 onNoteChange={setNote}
                 offerReason
                 pending={decide.isPending}
+                disabled={contextQuery.isLoading}
+                detailsMissing={detailsMissing}
                 errorMessage={decisionError}
                 onTrigger={triggerAction}
                 onConfirm={() =>
@@ -331,7 +350,7 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
               />
             </>
           ) : (
-            <NoSelection empty={isEmpty} />
+            <NoSelection empty={isEmpty} linkGone={linkGone} />
           )}
         </div>
       </div>
@@ -416,7 +435,18 @@ function EmptyQueue({ mine }: { mine: boolean }) {
   );
 }
 
-function NoSelection({ empty }: { empty: boolean }) {
+function NoSelection({ empty, linkGone }: { empty: boolean; linkGone: boolean }) {
+  if (linkGone) {
+    return (
+      <EmptyState
+        data-testid="link-gone"
+        icon={<Inbox />}
+        title="That approval is not in this queue"
+        description="It was probably decided or expired since the link was made."
+        className="h-full border-none bg-transparent"
+      />
+    );
+  }
   return (
     <EmptyState
       icon={<Inbox />}

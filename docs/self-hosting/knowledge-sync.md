@@ -1,7 +1,7 @@
 # Knowledge sync from checked-out repositories
 
 The knowledge index can be filled from a repository checkout that already sits
-on the server. This page covers the one setting that turns it on, the
+on the server. This page covers the setting that turns it on, the
 directory layout both the `api` and `worker` containers must share, the three
 calls that create a source, start a sync and follow its progress, and what a
 sync reads.
@@ -11,17 +11,22 @@ none of this: only a sync that reads a server path (`root`) does.
 
 ## The settings
 
+Set `SCF_KNOWLEDGE_SYNC_ROOT` on **both** `api` and `worker`, to the same path.
+The API checks a request's path against it, and the worker checks the path
+again before it reads it. With it set on only one of them, no checkout syncs.
+
 | Variable | Default | Read by | Meaning |
 | --- | --- | --- | --- |
-| `SCF_KNOWLEDGE_SYNC_ROOT` | unset | `api`, `worker` | Base directory of the checkouts a sync may read. Unset on `api`, any request with a `root` is refused with `403` (`reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)`). Unset on `worker`, such a sync's run fails with `the worker has no knowledge sync root (SCF_KNOWLEDGE_SYNC_ROOT)`. Give both the same value. |
+| `SCF_KNOWLEDGE_SYNC_ROOT` | unset | `api`, `worker` | Base directory of the checkouts a sync may read. Unset on `api`, any request with a `root` is refused with `403` (`reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)`). Unset on `worker`, such a sync's run fails with `the worker has no knowledge sync root (SCF_KNOWLEDGE_SYNC_ROOT)`. |
+| `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` | `3600` | `worker` | Seconds a sync may run before it is stopped (see [Time limit](#time-limit)). |
 | `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` | `3600` | `worker` | How long a sync run may go without progress before the sweep fails it (see [Stuck runs](#stuck-runs)). |
 
 The same directory also bounds the `repo_root` the `/policy` routes accept.
 
-A sync task has its own time limit, `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` (read by
-`worker`, default `3600` seconds), in place of the worker-wide 300 second one; the
-hard limit is 300 seconds later. A sync cut off by it ends `failed` with
-`time limit exceeded after N files`.
+The Compose files pass a container only the variables they name, so a value in
+`.env` alone does not reach it. Add these to the `environment` of the service
+that reads them, as the example under [Directory layout](#directory-layout)
+does.
 
 ## Directory layout
 
@@ -133,8 +138,11 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 The `root` is checked as a sync's is (see [Directory layout](#directory-layout)):
 outside the workspace's directory it is refused with `403`, and when it is
 missing or not a directory with `422`. The source keeps the root relative to
-that directory as its `uri`, and every sync resolves it again. One source per
-root; a second is refused with `409`.
+that directory as its `uri`, and every sync resolves it again.
+
+Two sources never cover the same files. A `root` that is the workspace's whole
+directory (`.`), or that is, contains or lies inside another source's root, is
+refused with `409`.
 
 Any role that may write can create a source this way through the API, as it
 can a source on a repository connection. The web app's knowledge page
@@ -210,9 +218,7 @@ curl -fsS "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1/sync"
 It returns the source's latest enqueued run (`null` before the first one).
 `status` moves from `pending` to `running` to `succeeded` or `failed`. While
 it runs, `resources_seen` (files read and written) and the chunk counts grow
-batch by batch; `resources_skipped` is set when it ends, with `files_skipped`
-counting those files per reason and `files_skipped_sample` listing up to 20 of
-them as `"<path> (<reason>)"`.
+batch by batch. The skipped files are set when it ends.
 
 ```json
 {
@@ -233,10 +239,32 @@ them as `"<path> (<reason>)"`.
 }
 ```
 
-`resources_skipped` counts files left out because they are too large, are not
-text, or sit under an excluded directory (see
-[What a sync reads](#what-a-sync-reads)). It is one total: the run does not
-record which reason applied to which file.
+`resources_skipped` is how many files the sync left out, and `files_skipped`
+counts them per reason:
+
+| Reason | The file |
+| --- | --- |
+| `too_large` | is over 1 MB |
+| `not_text` | is binary |
+| `encoding` | is text that is neither UTF-8 nor UTF-16 |
+| `nul` | is text that holds a NUL character |
+| `excluded_dir` | sits under an excluded directory (see [What a sync reads](#what-a-sync-reads)) |
+| `link` | is a link, to a file or a directory |
+| `special` | is a special file, such as a FIFO |
+
+`files_skipped_sample` lists up to 20 of them as `"<path> (<reason>)"`. For
+example, a run that left out one large file and two binaries ends with:
+
+```json
+{
+  "resources_skipped": 3,
+  "files_skipped": {"not_text": 2, "too_large": 1},
+  "files_skipped_sample": ["data/a.dat (not_text)", "data/b.dat (not_text)", "data/dump.sql (too_large)"]
+}
+```
+
+Files left out by name are not counted: lock files, media types, files git
+ignores, and files `knowledge_rules` leaves out.
 
 A failed run carries the reason in `error`. A git failure reads `git failed:`
 followed by git's first error line, with server paths replaced by `<path>`.
@@ -244,12 +272,38 @@ Other errors that may name a server path are reported by their type only. A
 run that ends `succeeded` with `resources_seen: 0` read nothing: check the
 worker's mount (see above).
 
+### 4. `DELETE /knowledge/sources/{id}`: remove the source
+
+```bash
+curl -fsS -X DELETE "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1" \
+  -H "Authorization: Bearer $KEY"
+```
+
+This deletes the source, its chunks and its sync history. Any role that may
+create a source may delete one, and the audit log records who did. The files
+in the checkout are left alone.
+
+It returns `202`: the worker deletes the chunks, and the source stays listed
+until it is done. The call in step 3 shows the deletion's run, then `404` once
+the source is gone. A deletion is refused with `409` while a sync is open, and
+no sync starts while a deletion is. When the run ends `failed`, delete the
+source again.
+
+The knowledge page offers it to admins as **Delete** on the source's row.
+
 ## Time limit
 
-A sync runs under the worker's task time limits, `SCF_TASK_SOFT_TIME_LIMIT`
-(300 s) and `SCF_TASK_TIME_LIMIT` (360 s), the same for every worker task
-(see [reliability.md](reliability.md)). A sync still going at the soft limit is
-stopped. Its run fails, or stays `running` until the sweep below ends it.
+A sync stops after `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` seconds, 3600 by default. The
+300 s limit most worker tasks have (`SCF_TASK_SOFT_TIME_LIMIT`, see
+[reliability.md](reliability.md)) does not apply to it. Its run ends `failed`
+with `time limit exceeded after N files`.
+
+The chunks written so far are kept, and the next full sync skips the ones that
+did not change. Raise the limit when a first sync of a large repository does
+not finish in time.
+
+A sync that does not stop within another 300 s is killed. Its run stays
+`running` until the sweep below ends it.
 
 ## Stuck runs
 
@@ -278,6 +332,10 @@ It also leaves out binary, media and archive files, lock files, `*.min.js`,
 UTF-16 text. In a git checkout it reads only the files git lists, so
 everything git's ignore rules leave out stays out.
 
+A sync never follows a link, to a file or a directory, and never opens a
+special file such as a FIFO. Each one it meets is counted in `files_skipped`,
+under `link` or `special`.
+
 A repository can narrow the sync with a `knowledge_rules` block in
 `.scf/policy.yaml` at the sync root. A policy file that does not parse fails
 the run with `policy file is not valid`.
@@ -301,10 +359,13 @@ git checkout as the files git lists under it, elsewhere as one entry.
 Before a file's text is chunked and stored, a sync masks credentials in it
 with `[redacted]`: private-key blocks, bearer tokens, JWTs, cloud and provider
 tokens, the values of secret-named assignments (`password: "..."`,
-`clientSecret = "..."`, `API_TOKEN=...`), `;`-separated connection-string
-fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL parameter, and the
-`user:password@` part of a URL. A key name stays, so code that names a secret
-is still found by search.
+`clientSecret = "..."`, `signingKey: "..."`, `API_TOKEN=...`), `;`-separated
+connection-string fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL
+parameter, the path of a chat webhook URL, and the `user:password@` part of a
+URL. The value of such a name is also masked as XML text or the `value` next to
+a `name` or `key`, on the line after it, as a `||` or `??` fallback, and after a
+command-line flag (`--password ...`). A key name stays, so code that names a
+secret is still found by search.
 
 Chunks already in the index keep the text they were stored with. After an
 upgrade that masks more shapes, run a full sync (`"mode": "full"`) of each

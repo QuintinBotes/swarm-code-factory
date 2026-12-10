@@ -56,6 +56,8 @@ import type {
   CostTimeseries,
   CostTimeseriesQuery,
   EpicDTO,
+  FactoryPauseScope,
+  FactoryStatus,
   GoalAlignment,
   HealthResponse,
   IncidentDeclareRequest,
@@ -91,6 +93,7 @@ import type {
   PortfolioVelocity,
   Principal,
   ProjectAccess,
+  ProjectSummary,
   ProjectTeamAccess,
   ProjectTeamAccessInput,
   ProjectVisibilityInput,
@@ -143,9 +146,16 @@ import type {
   TaskStatus,
   ValidationReport,
   WorldChangeQuery,
+  WorldClassEditIn,
+  WorldClassIn,
+  WorldClassOut,
   WorldEntityQuery,
   WorldProposalQuery,
+  WorldRelationEditIn,
+  WorldRelationIn,
+  WorldRelationOut,
   WorldTimeQuery,
+  WorldVocabularyProblemOut,
   VelocityDashboard,
   HrdDiscoverRequest,
   HrdDiscoverResponse,
@@ -480,6 +490,13 @@ export class ScfApiClient {
     });
   }
 
+  /** Delete a source and its chunks; the worker does it, so the source stays listed until then. */
+  deleteKnowledgeSource(sourceId: string): Promise<unknown> {
+    return this.request<unknown>(`/knowledge/sources/${encodeURIComponent(sourceId)}`, {
+      method: "DELETE",
+    });
+  }
+
   /** One document's chunks in order (`source` is a source id, uri or `kind:uri`). */
   getKnowledgeDocument(
     source: string,
@@ -518,12 +535,29 @@ export class ScfApiClient {
     return this.request<InboxCount>("/inbox/count");
   }
 
-  /** Mark an inbox item done or dismissed for the member only. */
+  /** Mark an inbox item for the member only; `open` takes the mark back. */
   setInboxItemState(itemId: string, state: InboxItemState): Promise<void> {
     return this.request<void>(
       `/inbox/items/${encodeURIComponent(itemId)}/state`,
       { method: "PUT", body: { state } },
     );
+  }
+
+  // --- Factory pause (#610) ------------------------------------------------ //
+
+  /** Whether the factory runs for the caller's workspace, and what is paused. */
+  factoryStatus(): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/status");
+  }
+
+  /** Pause the workspace: no new runs, and runs in flight park (admin). */
+  pauseFactory(reason: string): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/pause", { method: "POST", body: { reason } });
+  }
+
+  /** Lift the pause at exactly this scope (admin). */
+  resumeFactory(scope: FactoryPauseScope): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/resume", { method: "POST", body: scope });
   }
 
   // --- Repositories and board routes (#427 / #373) ----------------------- //
@@ -762,7 +796,7 @@ export class ScfApiClient {
     );
   }
 
-  /** Run the clarification pass: surface + resolve open questions. */
+  /** Add a question template for a person to answer. */
   clarifySpec(specId: string): Promise<SpecManifest> {
     return this.request<SpecManifest>(
       `/spec/specs/${encodeURIComponent(specId)}/clarify`,
@@ -770,7 +804,7 @@ export class ScfApiClient {
     );
   }
 
-  /** Generate the technical plan + ADRs. */
+  /** Write a plan template + placeholder ADR for a person to fill in. */
   planSpec(specId: string): Promise<SpecManifest> {
     return this.request<SpecManifest>(
       `/spec/specs/${encodeURIComponent(specId)}/plan`,
@@ -1545,6 +1579,11 @@ export class ScfApiClient {
     );
   }
 
+  /** The projects the caller can see, oldest first. */
+  listProjects(): Promise<ProjectSummary[]> {
+    return this.request<ProjectSummary[]>("/projects");
+  }
+
   /** A project's visibility + per-team access (404 when invisible/foreign). */
   getProjectAccess(projectId: string): Promise<ProjectAccess> {
     return this.request<ProjectAccess>(
@@ -1720,6 +1759,62 @@ export class ScfApiClient {
       `/world/proposals/${encodeURIComponent(proposalId)}/decision`,
       { method: "POST", body },
     );
+  }
+
+  /** The vocabulary's kinds of things. */
+  listWorldClasses(): Promise<{ items: WorldClassOut[] }> {
+    return this.request("/world/ontology/classes");
+  }
+
+  createWorldClass(body: WorldClassIn): Promise<WorldClassOut> {
+    return this.request("/world/ontology/classes", { method: "POST", body });
+  }
+
+  updateWorldClass(key: string, body: WorldClassEditIn): Promise<WorldClassOut> {
+    return this.request(`/world/ontology/classes/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      body,
+    });
+  }
+
+  /** Remove a kind; one in use is refused (409) unless another replaces it. */
+  deleteWorldClass(key: string, replaceWith?: string): Promise<void> {
+    return this.request(`/world/ontology/classes/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+      query: { replace_with: replaceWith },
+    });
+  }
+
+  /** The vocabulary's relations. */
+  listWorldRelations(): Promise<{ items: WorldRelationOut[] }> {
+    return this.request("/world/ontology/relations");
+  }
+
+  createWorldRelation(body: WorldRelationIn): Promise<WorldRelationOut> {
+    return this.request("/world/ontology/relations", { method: "POST", body });
+  }
+
+  updateWorldRelation(
+    key: string,
+    body: WorldRelationEditIn,
+  ): Promise<WorldRelationOut> {
+    return this.request(
+      `/world/ontology/relations/${encodeURIComponent(key)}`,
+      { method: "PUT", body },
+    );
+  }
+
+  /** Remove a relation; one in use is refused (409) unless another replaces it. */
+  deleteWorldRelation(key: string, replaceWith?: string): Promise<void> {
+    return this.request(
+      `/world/ontology/relations/${encodeURIComponent(key)}`,
+      { method: "DELETE", query: { replace_with: replaceWith } },
+    );
+  }
+
+  /** What is wrong with the vocabulary as a whole. */
+  checkWorldVocabulary(): Promise<{ items: WorldVocabularyProblemOut[] }> {
+    return this.request("/world/ontology/check");
   }
 }
 
