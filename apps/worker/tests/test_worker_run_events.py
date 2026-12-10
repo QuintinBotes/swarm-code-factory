@@ -5,15 +5,18 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_worker.agent_runner as agent_runner_module
 from scf_contracts import (
     ENFORCEMENT,
+    AgentObjective,
     AgentRunResult,
     Decision,
     DecisionEffect,
+    RunEventDraft,
     RunEventType,
     RunStatus,
     Step,
@@ -121,6 +124,61 @@ def test_a_failing_store_never_raises() -> None:
 
     sink = RunEventSink(uuid.uuid4(), uuid.uuid4(), session_factory=broken, redact=str)
     sink.on_step(Step(kind=StepKind.PLAN, thought="still runs"))
+
+
+def _run_out_of_time_writing(monkeypatch: pytest.MonkeyPatch, *, nth: int) -> None:
+    """Celery's soft time limit fires while the run's ``nth`` event is written."""
+    real, writes = RunEventSink._write, []
+
+    def write(self: RunEventSink, draft: RunEventDraft, event_id: uuid.UUID | None) -> bool:
+        writes.append(draft)
+        if len(writes) == nth:
+            raise SoftTimeLimitExceeded
+        return real(self, draft, event_id)
+
+    monkeypatch.setattr(RunEventSink, "_write", write)
+
+
+def test_a_time_limit_during_an_event_write_escalates_the_run(
+    factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#805: ``SoftTimeLimitExceeded`` is an ``Exception``, but not a failed write."""
+    workspace_id, run_id = _run(factory)
+    monkeypatch.setattr(agent_runner_module, "create_session_factory", lambda: factory)
+    _run_out_of_time_writing(monkeypatch, nth=2)  # the first step's: the start was the first
+
+    out = run_agent_task(
+        {
+            "objective": "do the thing",
+            "context": {"agent_run_id": str(run_id), "workspace_id": str(workspace_id)},
+        }
+    )
+
+    assert out["reason"] == "soft_time_limit_exceeded"
+    with factory() as session:
+        run = session.get(AgentRun, run_id)
+        assert run is not None and run.status.value == "escalated"
+        assert run.output["error"].startswith("soft_time_limit_exceeded")
+
+
+def test_a_time_limit_during_a_final_event_keeps_the_outcome(
+    factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run is over by then, so there is nothing left to stop."""
+    workspace_id, run_id = _run(factory)
+    monkeypatch.setattr(agent_runner_module, "create_session_factory", lambda: factory)
+    _run_out_of_time_writing(monkeypatch, nth=1)
+    agent_runner_module._record_terminal(
+        AgentObjective(objective="do the thing"),
+        run_id,
+        workspace_id,
+        AgentRunResult(status=RunStatus.SUCCEEDED),
+        events=InProcessRunRecord(run_id, workspace_id, session_factory=factory, redact=str),
+        persisted_row=True,
+    )
+    with factory() as session:
+        run = session.get(AgentRun, run_id)
+        assert run is not None and run.status.value == "succeeded"
 
 
 def test_terminal_drafts_report_the_pr_cost_and_outcome() -> None:
