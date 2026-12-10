@@ -64,6 +64,7 @@ GATE_EVENTS = (
     "spec_approved_by_human",
     "plan_approved_by_human",
     "review_approved_by_human",
+    "approved_by_policy",  # nor may a caller say policy approved (#608)
     "spec_changes_requested",
 )
 
@@ -548,6 +549,7 @@ _GATE_FOR_EVENT = {
     "spec_changes_requested": "spec",
     "plan_approved_by_human": "plan",
     "review_approved_by_human": "pr",
+    "approved_by_policy": "pr",
 }
 
 

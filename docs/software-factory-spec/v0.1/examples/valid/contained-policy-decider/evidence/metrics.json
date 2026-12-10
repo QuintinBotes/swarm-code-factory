@@ -1,0 +1,32 @@
+{
+  "window": {
+    "since": "2026-10-21T00:00:00Z",
+    "until": "2026-11-20T00:00:00Z"
+  },
+  "definitions": {
+    "uri": "https://factory.example.com/metric-definitions",
+    "digest": {
+      "sha256": "1db9dfa5b6626734bcb1fc419cb5ac7936d38f3a57afc4ca2173a7437717559f"
+    }
+  },
+  "metrics": [
+    {
+      "name": "autonomous_merge_rate",
+      "value": 0.4,
+      "numerator": 4,
+      "denominator": 10,
+      "sample_size": 10,
+      "available": true,
+      "reason": null
+    },
+    {
+      "name": "revert_rate",
+      "value": null,
+      "numerator": 0,
+      "denominator": 0,
+      "sample_size": 0,
+      "available": false,
+      "reason": "no landed change in the window"
+    }
+  ]
+}

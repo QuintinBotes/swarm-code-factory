@@ -259,6 +259,7 @@ class AttestationService:
         workflow_run_id: uuid.UUID,
         *,
         human_approver: uuid.UUID | None = None,
+        policy_approver: str | None = None,
         pr_numbers: list[int] | None = None,
         policy: Mapping[str, Any] | None = None,
         actor_id: uuid.UUID | None = None,
@@ -270,6 +271,8 @@ class AttestationService:
         Reads the truthful provenance, signs an in-toto Statement, inserts the
         append-only :class:`Attestation`, and chains a ``changeset.attested``
         audit event whose ``seq`` is recorded on the row. Returns the row.
+
+        ``policy_approver`` is the decider of a policy approval (``policy_decider``).
 
         ``head`` is ``(repository, head commit)``: the statement then names the
         commit as a subject, and the run that built it is the one attested (#175).
@@ -309,6 +312,7 @@ class AttestationService:
             policy_version_hash=compute_policy_version_hash(policy_source),
             tool_calls=_tool_calls(agent.steps),
             human_approver=human_approver,
+            policy_approver=policy_approver,
             workflow_run_id=workflow_run_id,
             agent_run_id=agent.id,
             pr_numbers=list(resolved_prs),
