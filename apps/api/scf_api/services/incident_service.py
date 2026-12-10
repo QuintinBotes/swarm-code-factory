@@ -1,42 +1,56 @@
-"""In-memory incident service (F17).
+"""The incident service (F17), over the incident tables (#613).
 
-Drives the incident FSM (``scf_workflow.incident``), persists the incident
-timeline / remediation plans / postmortem in process memory (mirroring the
-board/approval routers' Phase-1 pattern; a DB-backed implementation swaps in
-behind the same surface), and enforces the structural safety properties:
+Drives the incident FSM (``scf_workflow.incident``), stores the incident, its timeline,
+remediation plans and postmortem, and enforces the structural safety properties:
 
 * every remediation proposal is validated against the ``incident-response``
   blast-radius posture (``assert_runbook_within_policy``), and
 * moving to ``executing_runbook`` re-checks the approved plan at execution time
   (defense in depth) — a stale approval can never execute an over-blast step.
+
+A service serves one workspace: every row it reads or writes is that workspace's. A
+change to an incident holds the incident's row lock, and a new incident the workspace's,
+so replicas change one incident in turn and open one incident per alert.
 """
 
 from __future__ import annotations
 
 import builtins
+import hashlib
 import uuid
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
-from scf_board import InMemoryBoardService
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
 from scf_board.incidents import (
     TemplatePostmortemComposer,
     assert_runbook_within_policy,
+    content_hash,
     create_action_item_tasks,
     derive_dedup_key,
+    render_postmortem_md,
     runbook_max_blast_radius,
 )
+from scf_board.incidents.actions import TaskCreator
 from scf_board.incidents.errors import BlastRadiusExceeded, IncidentNotFound
+from scf_board.sql_service import next_key
+from scf_contracts import TaskDTO
 from scf_contracts.enums import IncidentSeverity, IncidentState
 from scf_contracts.incident import (
-    BlastRadius,
     IncidentAlert,
     IncidentEventDTO,
     IncidentSnapshot,
-    Postmortem,
     Runbook,
     RunbookStep,
 )
+from scf_contracts.incident import Postmortem as PostmortemDocument
+from scf_db.base import in_workspace
+from scf_db.models import Incident, IncidentEvent, Postmortem, RemediationPlan, Task, Workspace
+from scf_db.models import IncidentAlert as AlertRow
+from scf_db.models import enums as dbe
+from scf_db.models.incidents import PostmortemActionItem
 from scf_obs.analytics.incidents import (
     IncidentReliabilityMetrics,
     compute_incident_reliability,
@@ -45,10 +59,12 @@ from scf_skill import SkillProfileRegistry, to_directives
 from scf_workflow import allowed_incident_events, drive_incident
 from scf_workflow.incident.fsm import PAUSED_FROM_KEY
 
-#: States considered "open" for dedup-attach purposes.
-_CLOSED_STATES = frozenset({"resolved", "postmortem_created", "closed", "cancelled", "failed"})
+#: States an incident no longer takes duplicate alerts in (the model's open-dedup index).
+_CLOSED_STATES = ("resolved", "postmortem_created", "closed", "cancelled", "failed")
 _FORWARD_STATES = frozenset(s.value for s in IncidentState)
 _MAX_RETRIES = 2
+_TITLE_CHARS = 512
+_KEY_CHARS = 256
 
 _INCIDENT_DIRECTIVES = to_directives(SkillProfileRegistry().get("incident-response"))
 
@@ -57,92 +73,49 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-@dataclass
-class _Event:
-    id: uuid.UUID
-    sequence: int
-    kind: str
-    actor: str
-    summary: str
-    data: dict
-    created_at: datetime
+def _naive_now() -> datetime:
+    """UTC now, for the incident's own timestamps, which are stored without a zone."""
+    return _now().replace(tzinfo=None)
 
 
-@dataclass
-class _Plan:
-    id: uuid.UUID
-    attempt: int
-    max_blast_radius: BlastRadius
-    status: str
-    steps: list[RunbookStep]
-    offending_step_ids: list[str]
+def _fit(key: str) -> str:
+    """``key``, or its digest when it is longer than its column."""
+    return key if len(key) <= _KEY_CHARS else hashlib.sha256(key.encode()).hexdigest()
 
 
-@dataclass
-class IncidentRecord:
-    """The full in-memory state of one incident."""
+def utc(at: datetime | None) -> datetime | None:
+    """A stored time as UTC; the incident's own are stored without a zone."""
+    return at.replace(tzinfo=UTC) if at is not None and at.tzinfo is None else at
 
-    id: uuid.UUID
-    key: str
-    project_id: uuid.UUID
-    title: str
-    severity: IncidentSeverity
-    lifecycle_state: str
-    source: str
-    description: str | None = None
-    dedup_key: str | None = None
-    commander_id: uuid.UUID | None = None
-    blast_radius: str | None = None
-    impact_summary: str | None = None
-    repo_id: str | None = None
-    state: IncidentState = IncidentState.ALERT_RECEIVED
-    retry_count: int = 0
-    context: dict[str, bool | str] = field(default_factory=dict)
-    created_at: datetime = field(default_factory=_now)
-    detected_at: datetime | None = None
-    acknowledged_at: datetime | None = None
-    resolved_at: datetime | None = None
-    #: The deployment the incident is attributed to, and whether that was inferred (#483).
-    deployment_id: uuid.UUID | None = None
-    deployment_inferred: bool = False
-    events: list[_Event] = field(default_factory=list)
-    plans: list[_Plan] = field(default_factory=list)
-    alerts: list[dict] = field(default_factory=list)
-    postmortem: Postmortem | None = None
-    postmortem_status: str = "draft"
-    action_item_task_keys: list[str] = field(default_factory=list)
 
-    @property
-    def is_open(self) -> bool:
-        return self.lifecycle_state not in _CLOSED_STATES
+def lifecycle(incident: Incident) -> str:
+    """The incident's FSM state; one made on the board has only its forward state."""
+    return incident.lifecycle_state or incident.state.value
+
+
+def plan_steps(plan: RemediationPlan) -> list[RunbookStep]:
+    return [RunbookStep.model_validate(step) for step in plan.steps]
+
+
+def action_item_task_keys(postmortem: Postmortem) -> list[str]:
+    return list(postmortem.data.get("action_item_task_keys", []))
 
 
 class IncidentService:
-    """A per-workspace, in-memory incident orchestrator."""
+    """One workspace's incidents. Each change is committed before it returns."""
 
     def __init__(
         self,
+        session: Session,
+        workspace_id: uuid.UUID,
         *,
-        board: InMemoryBoardService | None = None,
+        board: TaskCreator,
         composer: TemplatePostmortemComposer | None = None,
     ) -> None:
-        self._incidents: dict[uuid.UUID, IncidentRecord] = {}
-        self._board = board or InMemoryBoardService()
+        self._session = session
+        self._ws = workspace_id
+        self._board = board
         self._composer = composer or TemplatePostmortemComposer()
-        self._key_counter = 0
-        self._deliveries: set[tuple[str, str]] = set()
-
-    # -- webhook idempotency --------------------------------------------- #
-
-    def register_delivery(self, provider: str, delivery_id: str | None) -> bool:
-        """Record a webhook delivery id; return ``False`` if already processed."""
-        if not delivery_id:
-            return True
-        key = (provider, delivery_id)
-        if key in self._deliveries:
-            return False
-        self._deliveries.add(key)
-        return True
 
     # -- reads ------------------------------------------------------------ #
 
@@ -152,58 +125,70 @@ class IncidentService:
         project_id: uuid.UUID | None = None,
         state: str | None = None,
         severity: IncidentSeverity | None = None,
-    ) -> list[IncidentRecord]:
-        items = list(self._incidents.values())
+    ) -> list[Incident]:
+        stmt = select(Incident).where(Incident.workspace_id == self._ws)
         if project_id is not None:
-            items = [i for i in items if i.project_id == project_id]
-        if state is not None:
-            items = [i for i in items if i.lifecycle_state == state]
+            stmt = stmt.where(Incident.project_id == project_id)
         if severity is not None:
-            items = [i for i in items if i.severity == severity]
-        return items
+            stmt = stmt.where(Incident.severity == dbe.IncidentSeverity(severity.value))
+        rows = self._session.scalars(stmt.order_by(Incident.created_at, Incident.id))
+        return [row for row in rows if state is None or lifecycle(row) == state]
 
-    def get(self, incident_id: uuid.UUID) -> IncidentRecord:
-        record = self._incidents.get(incident_id)
-        if record is None:
+    def get(self, incident_id: uuid.UUID) -> Incident:
+        row = in_workspace(self._session, Incident, incident_id, self._ws)
+        if row is None:
             raise IncidentNotFound(incident_id)
-        return record
+        return row
 
-    def timeline(self, incident_id: uuid.UUID) -> builtins.list[_Event]:
-        return list(self.get(incident_id).events)
+    def timeline(self, incident_id: uuid.UUID) -> builtins.list[IncidentEvent]:
+        self.get(incident_id)
+        return builtins.list(
+            self._session.scalars(
+                select(IncidentEvent)
+                .where(IncidentEvent.incident_id == incident_id)
+                .order_by(IncidentEvent.sequence)
+            )
+        )
 
-    def latest_plan(self, incident_id: uuid.UUID) -> _Plan | None:
-        plans = self.get(incident_id).plans
-        return plans[-1] if plans else None
+    def plans(self, incident_id: uuid.UUID) -> builtins.list[RemediationPlan]:
+        self.get(incident_id)
+        return builtins.list(
+            self._session.scalars(
+                select(RemediationPlan)
+                .where(RemediationPlan.incident_id == incident_id)
+                .order_by(RemediationPlan.created_at, RemediationPlan.attempt)
+            )
+        )
 
-    def allowed_events(self, record: IncidentRecord) -> builtins.list[str]:
+    def latest_plan(self, incident_id: uuid.UUID) -> RemediationPlan | None:
+        return next(reversed(self.plans(incident_id)), None)
+
+    def postmortem(self, incident_id: uuid.UUID) -> Postmortem | None:
+        self.get(incident_id)
+        return self._session.scalar(select(Postmortem).where(Postmortem.incident_id == incident_id))
+
+    def allowed_events(self, incident: Incident) -> builtins.list[str]:
         return allowed_incident_events(
-            record.lifecycle_state,
-            context=dict(record.context),
-            retry_count=record.retry_count,
+            lifecycle(incident),
+            context=dict(incident.context),
+            retry_count=incident.retry_count,
             max_retries=_MAX_RETRIES,
         )
 
     def reliability_metrics(
         self, *, project_id: uuid.UUID | None = None
     ) -> IncidentReliabilityMetrics:
-        """MTTA/MTTR/remediation-accept-rate over this workspace's incidents (F40).
-
-        Reads straight off the in-memory ``detected_at``/``acknowledged_at``/
-        ``resolved_at`` timestamps and each incident's proposed remediation
-        plans — no new state, purely an aggregation over what F17 already
-        tracks (mirrors ``scf_obs.analytics.incidents.compute_incident_
-        reliability``, which a DB-backed service would call over the ``incident``
-        / ``remediation_plan`` tables behind the same surface).
-        """
-        records = self.list(project_id=project_id)
-        plans = [plan for record in records for plan in record.plans]
-        return compute_incident_reliability(records, plans)
+        """MTTA/MTTR/remediation-accept-rate over this workspace's incidents (F40)."""
+        incidents = self.list(project_id=project_id)
+        plans = self._session.scalars(
+            select(RemediationPlan).where(
+                RemediationPlan.workspace_id == self._ws,
+                RemediationPlan.incident_id.in_([i.id for i in incidents]),
+            )
+        )
+        return compute_incident_reliability(incidents, plans)
 
     # -- creation --------------------------------------------------------- #
-
-    def _next_key(self) -> str:
-        self._key_counter += 1
-        return f"INC-{self._key_counter}"
 
     def declare(
         self,
@@ -215,12 +200,10 @@ class IncidentService:
         repo_id: str | None = None,
         commander_id: uuid.UUID | None = None,
         actor: str = "system",
-    ) -> IncidentRecord:
+    ) -> Incident:
         """Declare a manual incident; the FSM starts at ``incident_created``."""
-        now = _now()
-        record = IncidentRecord(
-            id=uuid.uuid4(),
-            key=self._next_key(),
+        self._lock_workspace()
+        incident = self._new(
             project_id=project_id,
             title=title,
             severity=severity,
@@ -228,49 +211,87 @@ class IncidentService:
             repo_id=repo_id,
             commander_id=commander_id,
             source="manual",
-            lifecycle_state="incident_created",
             state=IncidentState.INCIDENT_CREATED,
-            detected_at=now,
-            acknowledged_at=now,
         )
-        self._incidents[record.id] = record
-        self._append_event(record, "state_change", actor, "incident declared (manual)")
-        return record
+        incident.acknowledged_at = incident.detected_at
+        self._append_event(incident, "state_change", actor, "incident declared (manual)")
+        self._session.commit()
+        return incident
 
     def ingest_alert(
-        self, *, alert: IncidentAlert, project_id: uuid.UUID, actor: str = "system"
-    ) -> tuple[IncidentRecord, str]:
-        """Create-or-attach an incident from a normalized alert (dedup by key)."""
-        dedup_key = derive_dedup_key(alert)
-        for record in self._incidents.values():
-            if record.dedup_key == dedup_key and record.is_open:
-                record.alerts.append({"dedup_key": dedup_key, "status": "attached"})
-                self._append_event(
-                    record, "note", actor, f"duplicate alert attached ({alert.provider.value})"
-                )
-                return record, "attached"
+        self,
+        *,
+        alert: IncidentAlert,
+        project_id: uuid.UUID,
+        actor: str = "system",
+        payload_hash: str = "",
+    ) -> tuple[Incident | None, str]:
+        """Create or attach an incident for a normalized alert (dedup by key).
 
-        now = _now()
-        record = IncidentRecord(
-            id=uuid.uuid4(),
-            key=self._next_key(),
-            project_id=project_id,
-            title=alert.title,
-            severity=alert.severity or IncidentSeverity.MEDIUM,
-            description=alert.description,
-            repo_id=alert.repo_id,
-            dedup_key=dedup_key,
-            source=alert.provider.value,
-            lifecycle_state="alert_received",
-            state=IncidentState.ALERT_RECEIVED,
-            detected_at=now,
+        ``(None, "skipped")`` for a delivery already taken, by any replica.
+        """
+        self._lock_workspace()
+        delivery_id = _fit(alert.delivery_id) if alert.delivery_id else None
+        if delivery_id and self._delivered(alert.provider.value, delivery_id):
+            self._session.rollback()  # gives the lock up
+            return None, "skipped"
+        dedup_key = _fit(derive_dedup_key(alert))
+        incident = self._session.scalar(
+            select(Incident)
+            .where(
+                Incident.workspace_id == self._ws,
+                Incident.dedup_key == dedup_key,
+                Incident.lifecycle_state.not_in(_CLOSED_STATES),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        record.alerts.append({"dedup_key": dedup_key, "status": "created_incident"})
-        self._incidents[record.id] = record
-        self._append_event(record, "state_change", "system", "alert received")
-        # Auto-advance alert_received -> incident_created.
-        self.send_event(record.id, "alert_ingested", actor="system")
-        return record, "created_incident"
+        status = "attached" if incident is not None else "created_incident"
+        if incident is None:
+            incident = self._new(
+                project_id=project_id,
+                title=alert.title,
+                severity=alert.severity or IncidentSeverity.MEDIUM,
+                description=alert.description,
+                repo_id=alert.repo_id,
+                source=alert.provider.value,
+                state=IncidentState.ALERT_RECEIVED,
+                dedup_key=dedup_key,
+            )
+            self._append_event(incident, "state_change", "system", "alert received")
+            # Auto-advance alert_received -> incident_created.
+            self._apply(incident, "alert_ingested", actor="system")
+        else:
+            self._append_event(
+                incident, "note", actor, f"duplicate alert attached ({alert.provider.value})"
+            )
+        self._session.add(
+            AlertRow(
+                workspace_id=self._ws,
+                incident_id=incident.id,
+                provider=alert.provider.value,
+                external_id=_fit(alert.external_id) if alert.external_id else None,
+                delivery_id=delivery_id,
+                dedup_key=dedup_key,
+                severity=(alert.severity or IncidentSeverity.MEDIUM).value,
+                title=alert.title,
+                payload_hash=payload_hash,
+                status=status,
+                received_at=_naive_now(),
+            )
+        )
+        self._session.commit()
+        return incident, status
+
+    def _delivered(self, provider: str, delivery_id: str) -> bool:
+        found = self._session.scalar(
+            select(AlertRow.id).where(
+                AlertRow.workspace_id == self._ws,
+                AlertRow.provider == provider,
+                AlertRow.delivery_id == delivery_id,
+            )
+        )
+        return found is not None
 
     def link_deployment(
         self,
@@ -279,54 +300,64 @@ class IncidentService:
         *,
         inferred: bool = False,
         actor: str = "system",
-    ) -> IncidentRecord:
-        """Attribute the incident to ``deployment_id``; ``None`` removes the link (#483)."""
-        record = self.get(incident_id)
-        record.deployment_id = deployment_id
-        record.deployment_inferred = inferred and deployment_id is not None
+    ) -> Incident:
+        """Attribute the incident to ``deployment_id``; ``None`` removes the link (#483).
+
+        The outcome sweep reads the link from the incident's row.
+        """
+        incident = self._locked(incident_id)
+        incident.deployment_id = deployment_id
+        incident.deployment_inferred = inferred and deployment_id is not None
         if deployment_id is None:
             summary = "deployment link removed"
         else:
             summary = f"linked to deployment {deployment_id}" + (" (inferred)" if inferred else "")
         self._append_event(
-            record,
+            incident,
             "deployment_link",
             actor,
             summary,
             data={
                 "deployment_id": str(deployment_id) if deployment_id else None,
-                "inferred": record.deployment_inferred,
+                "inferred": incident.deployment_inferred,
             },
         )
-        return record
+        self._session.commit()
+        return incident
 
     # -- remediation ------------------------------------------------------ #
 
     def propose_remediation(
         self, incident_id: uuid.UUID, *, steps: builtins.list[RunbookStep], actor: str = "agent"
-    ) -> _Plan:
+    ) -> RemediationPlan:
         """Store a proposed runbook and set the blast-radius guard context flags."""
-        record = self.get(incident_id)
-        runbook = Runbook(incident_id=incident_id, attempt=record.retry_count + 1, steps=steps)
+        incident = self._locked(incident_id)
+        runbook = Runbook(incident_id=incident_id, attempt=incident.retry_count + 1, steps=steps)
         offending = assert_runbook_within_policy(runbook, _INCIDENT_DIRECTIVES)
-        plan = _Plan(
-            id=uuid.uuid4(),
-            attempt=record.retry_count + 1,
-            max_blast_radius=BlastRadius(runbook_max_blast_radius(runbook)),
+        plan = RemediationPlan(
+            workspace_id=self._ws,
+            incident_id=incident_id,
+            attempt=runbook.attempt,
+            max_blast_radius=runbook_max_blast_radius(runbook),
             status="proposed",
-            steps=steps,
+            steps=[step.model_dump(mode="json") for step in steps],
             offending_step_ids=offending,
+            created_at=_now(),
         )
-        record.plans.append(plan)
-        record.context["remediation_within_blast_radius"] = not offending
-        record.context["remediation_exceeds_blast_radius"] = bool(offending)
+        self._session.add(plan)
+        incident.context = {
+            **incident.context,
+            "remediation_within_blast_radius": not offending,
+            "remediation_exceeds_blast_radius": bool(offending),
+        }
         self._append_event(
-            record,
+            incident,
             "remediation_proposed",
             actor,
             f"remediation proposed ({len(steps)} steps)",
             data={"offending_step_ids": offending},
         )
+        self._session.commit()
         return plan
 
     # -- FSM driving ------------------------------------------------------ #
@@ -339,126 +370,238 @@ class IncidentService:
         actor: str = "system",
         context: dict[str, bool] | None = None,
         note: str | None = None,
-    ) -> IncidentRecord:
+    ) -> Incident:
         """Apply an FSM event to the incident (raising on invalid transitions)."""
-        record = self.get(incident_id)
-        if context:
-            record.context.update(context)
+        incident = self._locked(incident_id)
+        try:
+            self._apply(incident, event, actor=actor, context=context, note=note)
+        except Exception:
+            self._session.rollback()
+            raise
+        self._session.commit()
+        return incident
+
+    def _apply(
+        self,
+        incident: Incident,
+        event: str,
+        *,
+        actor: str,
+        context: dict[str, bool] | None = None,
+        note: str | None = None,
+    ) -> None:
+        known: dict[str, Any] = {**incident.context, **(context or {})}
 
         # Defense in depth: approving remediation re-validates the latest plan.
         if event == "remediation_approved":
-            plan = record.plans[-1] if record.plans else None
+            plan = self.latest_plan(incident.id)
             if plan is not None:
-                runbook = Runbook(incident_id=incident_id, attempt=plan.attempt, steps=plan.steps)
+                runbook = Runbook(
+                    incident_id=incident.id, attempt=plan.attempt, steps=plan_steps(plan)
+                )
                 offending = assert_runbook_within_policy(runbook, _INCIDENT_DIRECTIVES)
                 if offending:
                     raise BlastRadiusExceeded(offending)
-            record.context["approval_granted"] = True
+            known["approval_granted"] = True
 
-        prev_state = record.lifecycle_state
+        prev_state = lifecycle(incident)
         outcome = drive_incident(
-            record.lifecycle_state,
+            prev_state,
             event,
-            context=dict(record.context),
-            retry_count=record.retry_count,
+            context=dict(known),
+            retry_count=incident.retry_count,
             max_retries=_MAX_RETRIES,
         )
-        record.retry_count = outcome.retry_count
-        record.lifecycle_state = outcome.to_state
-        if outcome.to_state in _FORWARD_STATES:
-            record.state = IncidentState(outcome.to_state)
         if outcome.to_state == "needs_human_input":
-            record.context[PAUSED_FROM_KEY] = prev_state
+            known[PAUSED_FROM_KEY] = prev_state
+        document = None
+        tasks: builtins.list[TaskDTO] = []
+        if outcome.to_state == "postmortem_created" and self.postmortem(incident.id) is None:
+            # shortcut: the board commits its tasks before the incident does, so a crash
+            # between the two leaves tasks a retry makes again; share one transaction if
+            # that is ever seen. Nothing of this session is written before the board's.
+            document = self._compose(incident)
+            tasks = create_action_item_tasks(
+                self._board,
+                project_id=incident.project_id,
+                action_items=document.action_items,
+                incident_key=incident.key,
+            )
+            known["postmortem_persisted"] = True
 
-        self._on_enter(record, outcome.to_state, actor=actor)
+        incident.context = known
+        incident.retry_count = outcome.retry_count
+        incident.lifecycle_state = outcome.to_state
+        if outcome.to_state in _FORWARD_STATES:
+            incident.state = dbe.IncidentState(outcome.to_state)
+        if outcome.to_state == "incident_created" and incident.acknowledged_at is None:
+            incident.acknowledged_at = _naive_now()
+        elif outcome.to_state == "resolved":
+            incident.resolved_at = _naive_now()
+        if document is not None:
+            self._store_postmortem(incident, document, tasks)
         self._append_event(
-            record,
+            incident,
             "state_change",
             actor,
             note or f"{prev_state} -> {outcome.to_state} ({event})",
         )
-        return record
-
-    def _on_enter(self, record: IncidentRecord, state: str, *, actor: str) -> None:
-        if state == "incident_created" and record.acknowledged_at is None:
-            record.acknowledged_at = _now()
-        elif state == "resolved":
-            record.resolved_at = _now()
-        elif state == "postmortem_created" and record.postmortem is None:
-            self._generate_postmortem(record)
 
     # -- postmortem ------------------------------------------------------- #
 
-    def _generate_postmortem(self, record: IncidentRecord) -> None:
+    def _compose(self, incident: Incident) -> PostmortemDocument:
         snapshot = IncidentSnapshot(
-            id=record.id,
-            key=record.key,
-            project_id=record.project_id,
-            title=record.title,
-            description=record.description,
-            severity=record.severity,
-            state=record.state,
-            blast_radius=record.blast_radius,
-            impact_summary=record.impact_summary,
-            detected_at=record.detected_at,
-            resolved_at=record.resolved_at,
+            id=incident.id,
+            key=incident.key,
+            project_id=incident.project_id,
+            title=incident.title,
+            description=incident.description,
+            severity=IncidentSeverity(incident.severity.value),
+            state=IncidentState.POSTMORTEM_CREATED,
+            blast_radius=incident.blast_radius,
+            impact_summary=incident.impact_summary,
+            detected_at=utc(incident.detected_at),
+            resolved_at=utc(incident.resolved_at),
         )
         events = [
             IncidentEventDTO(
                 id=ev.id,
-                incident_id=record.id,
+                incident_id=incident.id,
                 sequence=ev.sequence,
                 kind=ev.kind,
                 actor=ev.actor,
                 summary=ev.summary,
                 data=ev.data,
-                created_at=ev.created_at,
+                created_at=utc(ev.created_at),
             )
-            for ev in record.events
+            for ev in self.timeline(incident.id)
         ]
         plans = [
-            Runbook(incident_id=record.id, attempt=p.attempt, steps=p.steps) for p in record.plans
+            Runbook(incident_id=incident.id, attempt=p.attempt, steps=plan_steps(p))
+            for p in self.plans(incident.id)
         ]
-        postmortem = self._composer.compose(incident=snapshot, events=events, plans=plans)
-        record.postmortem = postmortem
-        record.postmortem_status = "draft"
-        record.context["postmortem_persisted"] = True
-        tasks = create_action_item_tasks(
-            self._board,
-            project_id=record.project_id,
-            action_items=postmortem.action_items,
-            incident_key=record.key,
+        return self._composer.compose(incident=snapshot, events=events, plans=plans)
+
+    def _store_postmortem(
+        self, incident: Incident, document: PostmortemDocument, tasks: builtins.list[TaskDTO]
+    ) -> None:
+        content_md = render_postmortem_md(document)
+        postmortem = Postmortem(
+            id=uuid.uuid4(),
+            workspace_id=self._ws,
+            incident_id=incident.id,
+            status="draft",
+            content_md=content_md,
+            content_hash=content_hash(content_md),
+            root_cause=document.root_cause,
+            data={
+                "document": document.model_dump(mode="json"),
+                "action_item_task_keys": [t.key for t in tasks if t.key],
+            },
         )
-        record.action_item_task_keys = [t.key for t in tasks if t.key]
+        self._session.add(postmortem)
+        self._session.flush()
+        incident.postmortem_id = postmortem.id
+        for item, task in zip(document.action_items, tasks, strict=True):
+            stored = task.id is not None and in_workspace(self._session, Task, task.id, self._ws)
+            self._session.add(
+                PostmortemActionItem(
+                    workspace_id=self._ws,
+                    postmortem_id=postmortem.id,
+                    task_id=task.id if stored else None,  # the memory board stores no row
+                    title=item.title,
+                    description=item.description,
+                    kind=item.kind,
+                    priority=item.priority,
+                    owner_hint=item.owner_hint,
+                )
+            )
         self._append_event(
-            record,
-            "note",
-            "system",
-            f"postmortem generated ({len(tasks)} follow-up tasks)",
+            incident, "note", "system", f"postmortem generated ({len(tasks)} follow-up tasks)"
         )
 
-    def publish_postmortem(self, incident_id: uuid.UUID) -> IncidentRecord:
-        record = self.get(incident_id)
-        if record.postmortem is None:
+    def publish_postmortem(self, incident_id: uuid.UUID) -> Postmortem:
+        postmortem = self.postmortem(incident_id)
+        if postmortem is None:
             raise IncidentNotFound(f"postmortem for {incident_id}")
-        record.postmortem_status = "published"
-        return record
+        postmortem.status = "published"
+        self._session.commit()
+        return postmortem
 
     # -- helpers ---------------------------------------------------------- #
 
+    def _lock_workspace(self) -> None:
+        """Make the workspace's new incidents in turn: each takes the next key, and an
+        alert two replicas received at once opens one incident."""
+        self._session.execute(
+            select(Workspace.id).where(Workspace.id == self._ws).with_for_update(key_share=True)
+        )
+
+    def _locked(self, incident_id: uuid.UUID) -> Incident:
+        """The incident as stored now, held until this change commits."""
+        row = self._session.scalar(
+            select(Incident)
+            .where(Incident.id == incident_id, Incident.workspace_id == self._ws)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if row is None:
+            raise IncidentNotFound(incident_id)
+        return row
+
+    def _new(
+        self,
+        *,
+        project_id: uuid.UUID,
+        title: str,
+        severity: IncidentSeverity,
+        description: str | None,
+        repo_id: str | None,
+        source: str,
+        state: IncidentState,
+        dedup_key: str | None = None,
+        commander_id: uuid.UUID | None = None,
+    ) -> Incident:
+        incident = Incident(
+            id=uuid.uuid4(),
+            workspace_id=self._ws,
+            project_id=project_id,
+            key=next_key(self._session, self._ws, Incident, "INC"),
+            title=title[:_TITLE_CHARS],
+            description=description,
+            severity=dbe.IncidentSeverity(severity.value),
+            state=dbe.IncidentState(state.value),
+            lifecycle_state=state.value,
+            source=source,
+            dedup_key=dedup_key,
+            repo_id=repo_id,
+            commander_id=commander_id,
+            context={},
+            retry_count=0,
+            detected_at=_naive_now(),
+            created_at=_now(),
+        )
+        self._session.add(incident)
+        self._session.flush()
+        return incident
+
     def _append_event(
         self,
-        record: IncidentRecord,
+        incident: Incident,
         kind: str,
         actor: str,
         summary: str,
         *,
-        data: dict | None = None,
+        data: dict[str, Any] | None = None,
     ) -> None:
-        record.events.append(
-            _Event(
-                id=uuid.uuid4(),
-                sequence=len(record.events) + 1,
+        last = self._session.scalar(
+            select(func.max(IncidentEvent.sequence)).where(IncidentEvent.incident_id == incident.id)
+        )
+        self._session.add(
+            IncidentEvent(
+                workspace_id=self._ws,
+                incident_id=incident.id,
+                sequence=(last or 0) + 1,
                 kind=kind,
                 actor=actor,
                 summary=summary,
@@ -468,4 +611,10 @@ class IncidentService:
         )
 
 
-__all__ = ["IncidentRecord", "IncidentService"]
+__all__ = [
+    "IncidentService",
+    "action_item_task_keys",
+    "lifecycle",
+    "plan_steps",
+    "utc",
+]
