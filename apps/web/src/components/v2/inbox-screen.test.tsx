@@ -110,6 +110,16 @@ describe("InboxScreen", () => {
     expect(screen.queryByTestId("decision-bar")).not.toBeInTheDocument();
   });
 
+  it("opens the change of a run, and of a run's gate", async () => {
+    await renderScreen(
+      makeClient(ITEMS, () => Promise.resolve({ run_trace_ref: { workflow_run_id: "w9" } })),
+    );
+    const change = () => screen.getByRole("link", { name: "Show the change" });
+    expect(change()).toHaveAttribute("href", expect.stringMatching(/\?change=w9$/));
+    fireEvent.click(rows()[2]);
+    expect(change()).toHaveAttribute("href", expect.stringMatching(/\?change=r1$/));
+  });
+
   it("moves with j and k, and opens with Enter", async () => {
     await renderScreen();
     press("k");

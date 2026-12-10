@@ -36,7 +36,12 @@ from scf_worker.criterion_proof import (
     _test_paths,
 )
 from scf_worker.held_out_drafting import VERIFIER_ROLE, verifier_tools
-from scf_worker.review import ReviewerRefused, ensure_heterogeneous, reviewer_model
+from scf_worker.review import (
+    ReviewerRefused,
+    ensure_heterogeneous,
+    refuse_silent_cli,
+    reviewer_model,
+)
 from scf_worker.run_workspace import CheckRun, file_at
 from scf_workflow.temporal.payloads import RunChecksInput
 
@@ -134,7 +139,7 @@ def audit_files(repo: Path, head: str, tests: list[str]) -> list[dict[str, str]]
 
 
 def _audit_one(
-    client: ModelClient, criterion: str, files: list[dict[str, str]]
+    client: ModelClient, model: str, criterion: str, files: list[dict[str, str]]
 ) -> tuple[AgentObjective | None, RunStatus | None, str | None, str]:
     """One verifier run: its objective, how it ended, its answer and the reason."""
     if sum(len(f["content"]) for f in files) > AUDIT_CAP_CHARS:
@@ -152,6 +157,7 @@ def _audit_one(
         result = run_objective(runner, objective)  # no step sink: its steps are never recorded
     except ModelClientError:
         return objective, RunStatus.FAILED, None, "verifier_run_failed"
+    refuse_silent_cli(model, result.status, result.error)
     if result.status != RunStatus.SUCCEEDED:
         return objective, result.status, None, "verifier_run_failed"
     answer, reason = parse_audit(result.output)
@@ -175,7 +181,8 @@ def audit_criteria(
     ``model``, ``agent_run_id``) and, unless the answer is ``no``, becomes unproven with
     reason ``audit_failed``. Returns the check ``criterion_audit`` (none when nothing is
     audited) and the reason to pause for a person: ``verifier_not_configured``, with
-    nothing audited. A retry of the same attempt reuses each recorded answer.
+    nothing audited, or ``verifier_unavailable`` when its local CLI gave no answer. A
+    retry of the same attempt reuses each recorded answer.
     """
     audited = [c for c in criteria if c["verdict"] == PROVEN and c["kind"] in ("change", "keep")]
     if not audited:
@@ -201,7 +208,12 @@ def audit_criteria(
             answer, reason = recorded["would_still_pass"], str(recorded.get("reason") or "")
         else:
             files = audit_files(mirror, head, list(entry["tests"]))
-            objective, status, answer, reason = _audit_one(client, texts[entry["id"]], files)
+            try:
+                objective, status, answer, reason = _audit_one(
+                    client, model, texts[entry["id"]], files
+                )
+            except ReviewerRefused as refused:
+                return None, f"verifier_unavailable: {refused}"
             if objective is not None and status is not None:
                 with factory() as session:
                     session.merge(

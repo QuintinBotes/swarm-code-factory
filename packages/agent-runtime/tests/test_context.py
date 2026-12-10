@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import re
 
-from scf_agent.context import build_system_prompt, skill_profile_directives
+from scf_agent.context import (
+    REPORT_RUN_INSTRUCTIONS,
+    build_system_prompt,
+    skill_profile_directives,
+)
 from scf_contracts import AcceptanceCriterion, AgentObjective, SkillProfile
 
 
@@ -214,3 +218,11 @@ def test_the_diffs_to_read_first_come_before_the_rest_with_why() -> None:
     assert prompt.index("Read these first. These are tests.\n+++ b/tests/test_a.py") < (
         prompt.index("The rest of the diff:\n+++ b/app/a.py")
     )
+
+
+def test_a_report_run_is_told_to_change_nothing_and_where_its_report_goes() -> None:
+    report = AgentObjective.model_validate(
+        {"objective": "x", "run_kind": "report", "repo_targets": [{"repo": "a/b"}]}
+    )
+    assert REPORT_RUN_INSTRUCTIONS in build_system_prompt(report)
+    assert REPORT_RUN_INSTRUCTIONS not in build_system_prompt(AgentObjective(objective="x"))
