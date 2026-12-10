@@ -199,8 +199,10 @@ into it, then uninstall the old release. `helm uninstall` keeps the `forge-specs
 **Sandbox pods on Kubernetes** (`SCF_SANDBOX_BACKEND=kubernetes`):
 
 - The worker uses `scf-sandbox` and the `scf-*` RuntimeClasses. While only the `forge-*`
-  object of a default name exists in the cluster, it uses that one and logs the deprecation;
-  a name you set yourself is never replaced. The reaper also sweeps `forge-sandbox`.
+  object of a default name exists in the cluster, or the worker's role covers only that one,
+  it uses that one and logs the deprecation; a name you set yourself is never replaced. The
+  reaper also sweeps `forge-sandbox`. To move, create `scf-sandbox` and grant the worker the
+  same role there.
 - The chart renders the RuntimeClasses under the new names, selecting nodes labelled
   `scf.dev/sandbox-runtime`. Label your sandbox nodes before upgrading:
   `kubectl label nodes -l forge.dev/sandbox-runtime=gvisor scf.dev/sandbox-runtime=gvisor`

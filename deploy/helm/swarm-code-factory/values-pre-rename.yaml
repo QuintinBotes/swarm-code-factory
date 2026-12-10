@@ -16,6 +16,7 @@ secrets:
     # The chart's defaults before the rename; your own values file overrides them.
     POSTGRES_PASSWORD: "forge"
     MINIO_ROOT_USER: "forge"
+    MINIO_ROOT_PASSWORD: "forge-change-me"
 
 postgresql:
   auth:

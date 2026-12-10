@@ -129,7 +129,12 @@ def build_pod_body(spec: SandboxSpec, *, namespace: str, runtime_class: str | No
                 },
                 "resources": {"limits": resources, "requests": resources},
                 "volumeMounts": [
-                    {"name": "workspace", "mountPath": "/workspace", "subPath": subpath},
+                    {
+                        "name": "workspace",
+                        "mountPath": "/workspace",
+                        "subPath": subpath,
+                        "readOnly": spec.read_only_workspace,
+                    },
                     {"name": "tmp", "mountPath": "/tmp"},  # nosec B108  # pod-private tmpfs
                     {"name": "home", "mountPath": "/home/scf"},
                     # The home of sandbox images built before the rename (#595 follow-up).
@@ -350,7 +355,7 @@ class KubernetesSandboxProvider:
             core.read_namespace(self._namespace)
         except Exception as exc:
             old = self._legacy_namespace
-            if _status(exc) != 404 or not old or not _exists(core.read_namespace, old):
+            if _status(exc) not in _UNSEEN or not old or not _exists(core.read_namespace, old):
                 raise
             warn_once(f"sandbox namespace {old!r}", f"{self._namespace!r}")
             self._namespace = old
@@ -361,7 +366,7 @@ class KubernetesSandboxProvider:
             node.read_runtime_class(name)
         except Exception as exc:
             old = self._legacy_runtime_classes.get(kind)
-            if _status(exc) != 404 or not old or not _exists(node.read_runtime_class, old):
+            if _status(exc) not in _UNSEEN or not old or not _exists(node.read_runtime_class, old):
                 raise
             warn_once(f"RuntimeClass {old!r}", f"{name!r}")
             self._runtime_classes[kind] = old
@@ -430,6 +435,9 @@ class KubernetesSandboxProvider:
         core, _, _ = self._apis()
 
         def _reap() -> int:
+            if self._legacy_namespace and not self._namespace_found:
+                with contextlib.suppress(Exception):  # the list below reports it
+                    self._find_namespace(core)
             # Pods started before the rename carry only the old label, and may run in
             # the old namespace when the new one has since been created.
             found: dict[str, Any] = {}
@@ -467,6 +475,10 @@ class KubernetesSandboxProvider:
             return removed
 
         return await asyncio.to_thread(_reap)
+
+
+# A role that names only the old objects gets 403 for the new names, not 404.
+_UNSEEN = (403, 404)
 
 
 def _exists(read: Callable[[str], Any], name: str) -> bool:

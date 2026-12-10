@@ -24,6 +24,11 @@ class WorkflowRunSummary(BaseModel):
     #: for a feature run, the line's own station for a line run. A run that paused or
     #: ended early keeps the station it stopped at; ``None`` when that was not recorded.
     station: str | None
+    #: When it last came to that station; ``None`` when that was not recorded.
+    station_since: datetime | None
+    #: A person must act before it goes on: a gate, a pull request to review, or a run
+    #: that stopped to ask.
+    waiting_on_person: bool
     started_at: datetime
     updated_at: datetime
     #: Builder agent runs started for it.

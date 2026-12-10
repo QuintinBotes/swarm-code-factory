@@ -4,9 +4,8 @@ import { notFound } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 
-/** The destinations without a screen yet (#621, #622), and where their work is today. */
+/** The destinations without a screen yet (#622), and where their work is today. */
 const TODAY: Record<string, { title: string; href: string }> = {
-  factory: { title: "Factory", href: "/runs" },
   requests: { title: "Requests", href: "/specs" },
   shipped: { title: "Shipped", href: "/observability" },
   controls: { title: "Controls", href: "/settings/repositories" },
