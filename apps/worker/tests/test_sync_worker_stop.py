@@ -43,7 +43,7 @@ def start(**kwargs):
     syncer.sync_source_task.delay(source_id, root="app", sync_run_id=run_id)
 
 celery_app.worker_main(
-    ["worker", "--concurrency=1", "-Q", "forge", "--without-gossip", "--without-mingle"]
+    ["worker", "--concurrency=1", "--without-gossip", "--without-mingle"]
 )
 """
 
