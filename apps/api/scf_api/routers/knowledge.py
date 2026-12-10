@@ -140,7 +140,7 @@ MAX_SEARCH_K = 50
 
 #: The worker's ``scf_worker.syncer.sync_source_task`` — by name, because
 #: ``forge-api`` cannot import ``forge-worker`` (mirrors ``FULL_SYNC_TASK``).
-SYNC_SOURCE_TASK = "forge.knowledge.sync_source"
+SYNC_SOURCE_TASK = "scf.knowledge.sync_source"
 
 #: The worker's ``scf_worker.syncer.delete_source_task``, by name too.
 DELETE_SOURCE_TASK = "knowledge.delete_source"

@@ -1,4 +1,4 @@
-"""``forge.persist_station`` (spec K §4.3, §4.11): one row per station visit.
+"""``scf.persist_station`` (spec K §4.3, §4.11): one row per station visit.
 
 The activity upserts the visit by its id, never moves its status backward, redacts
 and caps what it stores, and mirrors outputs, spend and ``parked`` into the run's
@@ -389,4 +389,4 @@ def test_persist_station_is_registered() -> None:
         fn.__temporal_activity_definition.name  # type: ignore[attr-defined]
         for fn in WorkflowActivities(allow_fakes=True).register()
     }
-    assert "forge.persist_station" in names
+    assert "scf.persist_station" in names

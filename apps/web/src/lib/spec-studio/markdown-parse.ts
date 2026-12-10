@@ -149,15 +149,24 @@ function parseRequirements(section: Section, issues: MarkdownIssue[]): Requireme
   return out;
 }
 
-function parseRefs(refs: string | undefined): { reqRefs: string[]; specRef: string | null } {
+const CRITERION_KINDS = ["change", "keep", "check", "person"] as const;
+
+function parseRefs(refs: string | undefined): {
+  reqRefs: string[];
+  specRef: string | null;
+  kind?: string;
+} {
   if (refs === undefined) return { reqRefs: [], specRef: null };
   let reqRefs: string[] = [];
   let specRef: string | null = null;
+  let kind: string | undefined;
   for (const part of refs.split(";")) {
     const chunk = part.trim();
     if (!chunk) continue;
     if (chunk.startsWith("spec=")) {
       specRef = chunk.slice("spec=".length).trim() || null;
+    } else if (chunk.startsWith("kind=")) {
+      kind = chunk.slice("kind=".length).trim() || undefined;
     } else {
       reqRefs = chunk
         .split(",")
@@ -165,7 +174,7 @@ function parseRefs(refs: string | undefined): { reqRefs: string[]; specRef: stri
         .filter(Boolean);
     }
   }
-  return { reqRefs, specRef };
+  return { reqRefs, specRef, kind };
 }
 
 function parseAcceptance(section: Section, issues: MarkdownIssue[]): AcceptanceCriterion[] {
@@ -191,8 +200,22 @@ function parseAcceptance(section: Section, issues: MarkdownIssue[]): AcceptanceC
       });
       continue;
     }
-    const { reqRefs, specRef } = parseRefs(match[2]);
-    out.push({ id: match[1].trim(), text: match[3].trim(), req_refs: reqRefs, spec_ref: specRef });
+    const { reqRefs, specRef, kind: named } = parseRefs(match[2]);
+    const kind = CRITERION_KINDS.find((k) => k === named);
+    if (named && !kind) {
+      issues.push({
+        line: lineNo,
+        message: `criterion kind must be one of ${CRITERION_KINDS.join(", ")}`,
+        severity: "error",
+      });
+    }
+    out.push({
+      id: match[1].trim(),
+      text: match[3].trim(),
+      req_refs: reqRefs,
+      spec_ref: specRef,
+      ...(kind ? { kind } : {}),
+    });
   }
   return out;
 }

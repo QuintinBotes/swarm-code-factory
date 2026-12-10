@@ -16,7 +16,6 @@ from fastapi.testclient import TestClient
 from scf_api.deps import Principal
 from scf_api.main import create_app
 from scf_api.observability.redaction import redact_mapping
-from scf_api.routers.incidents import IncidentServiceRegistry, get_incident_registry
 from scf_api.routers.observability import get_observability_analytics_service
 from scf_api.routers.spec import SpecEngineRegistry, get_spec_registry
 from scf_api.services.approval_service import build_gate_registry, get_approval_service
@@ -54,7 +53,6 @@ class World:
         self.db = db
         self.authenticate = authenticate
         self.specs = SpecEngineRegistry(root)
-        self.incidents = IncidentServiceRegistry()
         self.approvals = ApprovalService(
             InMemoryApprovalRepository(),
             build_gate_registry(InMemoryGrantStore()),
@@ -86,7 +84,6 @@ class World:
         )
         app.dependency_overrides[get_approval_service] = lambda: self.approvals
         app.dependency_overrides[get_spec_registry] = lambda: self.specs
-        app.dependency_overrides[get_incident_registry] = lambda: self.incidents
         app.dependency_overrides[get_observability_analytics_service] = lambda: (
             build_analytics_service(self.db.factory)
         )
@@ -270,22 +267,19 @@ def test_an_unreadable_spec_does_not_take_the_inbox_down(world: World) -> None:
     assert [i["kind"] for i in _items(client)] == ["deploy_gate"]
 
 
-def test_open_incidents_are_listed_from_both_places_they_are_kept(world: World) -> None:
+def test_open_incidents_are_listed(world: World) -> None:
     client = world.client()
-    service = world.incidents.for_workspace(WS)
-    record = service.declare(project_id=world.project(), title="Errors up")
+    record = Incident(
+        workspace_id=WS,
+        project_id=world.project(),
+        key="INC-1",
+        title="Errors up",
+        lifecycle_state="incident_created",
+    )
     board = Incident(workspace_id=WS, project_id=world.project(), key="INC-7", title="Slow")
     world.add(
         board,
-        # The row a linked incident leaves is a copy: only the service moves it on.
-        Incident(
-            id=record.id,
-            workspace_id=WS,
-            project_id=world.project(),
-            key="INC-1:copy",
-            title="Errors up",
-            lifecycle_state="incident_created",
-        ),
+        record,
         Incident(
             workspace_id=WS,
             project_id=world.project(),
@@ -306,11 +300,11 @@ def test_open_incidents_are_listed_from_both_places_they_are_kept(world: World) 
     # Waiting on a decision is a new wait, and a blocking one.
     mark = client.put(f"/inbox/items/{declared['id']}/state", json={"state": "dismissed"})
     assert mark.status_code == 204, mark.text
-    record.lifecycle_state = "awaiting_approval"
+    _set(world, Incident, record.id, lifecycle_state="awaiting_approval")
     waiting = {i["title"]: i for i in _items(client)}["INC-1: Errors up"]
     assert waiting["urgency"] == "blocking"
 
-    record.lifecycle_state = "resolved"
+    _set(world, Incident, record.id, lifecycle_state="cancelled")
     _set(world, Incident, board.id, state=IncidentState.RESOLVED)
     assert _items(client) == []
 

@@ -313,7 +313,7 @@ async def test_a_run_started_for_someone_names_them_once_and_waits_at_the_spec_g
 
 async def test_the_first_agent_run_takes_the_id_its_starter_was_given(harness: Any) -> None:
     """#276: ``POST /agent/runs`` returns ``agent_run_id(run)`` before the agent runs;
-    the agent step's key derives that id (``forge.run_agent`` takes uuid5 of it)."""
+    the agent step's key derives that id (``scf.run_agent`` takes uuid5 of it)."""
     from scf_workflow.temporal.ids import agent_run_id
 
     calls: list[Any] = []
@@ -361,7 +361,7 @@ async def test_the_check_activity_takes_its_configured_limit_and_heartbeats(
         e.activity_task_scheduled_event_attributes
         for e in history.events
         if e.HasField("activity_task_scheduled_event_attributes")
-        and e.activity_task_scheduled_event_attributes.activity_type.name == "forge.run_checks"
+        and e.activity_task_scheduled_event_attributes.activity_type.name == "scf.run_checks"
     ]
     assert scheduled.start_to_close_timeout.seconds == 2400
     assert scheduled.heartbeat_timeout.seconds > 0

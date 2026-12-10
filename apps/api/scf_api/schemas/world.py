@@ -139,12 +139,56 @@ class EntityListOut(BaseModel):
     offset: int
 
 
+class EntityHitOut(EntityOut):
+    names: list[str]
+    #: Facts about it or naming it, its own names aside.
+    fact_count: int
+
+
+class EntityHitsOut(BaseModel):
+    items: list[EntityHitOut]
+    total: int
+    #: The ``cursor`` of the next page; null on the last one.
+    next_cursor: int | None
+
+
+class NeighbourOut(BaseModel):
+    id: uuid.UUID
+    label: str
+    type_key: str | None
+
+
+class PathFactOut(BaseModel):
+    fact_id: uuid.UUID
+    subject_id: uuid.UUID
+    phrase: str
+    predicate_key: str | None
+    object_id: uuid.UUID
+
+
+class PathStepOut(BaseModel):
+    start: NeighbourOut
+    end: NeighbourOut
+    #: Up to five; a fact may run either way.
+    facts: list[PathFactOut]
+
+
+class PathsOut(BaseModel):
+    paths: list[list[PathStepOut]]
+    #: ``facts``, ``time`` or ``paths`` (more than asked for) when that limit was hit, so
+    #: there may be paths this answer leaves out.
+    limit_hit: str | None
+
+
 class EntityProfileOut(BaseModel):
     entity: EntityOut
     resolved_id: uuid.UUID
     names: list[str]
     facts: list[FactOut]
     object_of: list[FactOut]
+    #: The other things in the facts, by the id the fact gives. A merged thing is given as
+    #: the one it became.
+    neighbours: dict[uuid.UUID, NeighbourOut]
 
 
 class ChangeOut(BaseModel):
@@ -220,10 +264,14 @@ class ProposalOut(BaseModel):
     payload: dict[str, Any]
     status: str
     proposer_kind: str
+    #: The person, the person the agent worked for, or an agent key's id or a job's name.
     proposer: str
+    #: The name or email of ``proposer`` when it is a person.
+    proposer_name: str | None
     rationale: str
     gate: dict[str, Any]
     decided_by: str | None
+    decided_by_name: str | None
     decided_at: datetime | None
     decision_reason: str | None
     fact_id: uuid.UUID | None
@@ -376,6 +424,17 @@ class RelationOut(BaseModel):
 
 class RelationsOut(BaseModel):
     items: list[RelationOut]
+
+
+class LogicRuleOut(BaseModel):
+    rule: str
+    text: str
+
+
+class RulesOut(BaseModel):
+    kinds: list[ClassOut]
+    relations: list[RelationOut]
+    logic: list[LogicRuleOut]
 
 
 class VocabularyProblemOut(BaseModel):

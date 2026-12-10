@@ -15,6 +15,14 @@ only proposes for this reason. Forge's `agent-runner` role has `READ` and `RUN_A
 
 - Agents, MCP clients and passive capture create `world_proposal` rows; they never write facts.
 - Proposing needs `WRITE` or `RUN_AGENT`; deciding needs `WRITE` and a decider who is not the proposer.
+- A person and their agent are told apart by the credential, never by what the request says. An
+  agent's token and any key with the `agent-runner` role (a personal token that starts runs is one)
+  are an agent; the proposal is recorded as the agent's, with the person it worked for. Any other
+  key bound to a person is that person, over MCP too. A key bound to nobody may not propose, unless
+  it is an agent's.
+- Only a person signed in on the web decides: no API key or token does. A person may decide what
+  their agent proposed, and never what they proposed themselves, whichever credential they used.
+  A proposal recorded as `mcp` before this rule could be either's, so its proposer may not decide it.
 - A pure governance gate records, on every proposal, what it **would** decide (shadow). Nothing is
   auto-applied until the measured agreement with human decisions justifies it (programme principle
   1), and then only with a fuse: two reverts of auto-applied decisions within seven days switches

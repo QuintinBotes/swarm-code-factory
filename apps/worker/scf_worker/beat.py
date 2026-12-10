@@ -16,9 +16,9 @@ from scf_contracts.env import getenv
 from scf_worker.celery_app import celery_app
 
 SANDBOX_REAP_TASK = "sandbox.reap_orphans"
-MCP_REFRESH_TASK = "forge.knowledge.refresh_stale_mcp_sources"
+MCP_REFRESH_TASK = "scf.knowledge.refresh_stale_mcp_sources"
 # F40: minute-resolution cron dispatch for SCHEDULED automation rules.
-AUTOMATION_SCHEDULED_TASK = "forge.automations.dispatch_due_scheduled"
+AUTOMATION_SCHEDULED_TASK = "scf.automations.dispatch_due_scheduled"
 # F26: daily burndown snapshot for every active sprint (workspace-naive UTC).
 SPRINT_SNAPSHOT_TASK = "sprint.snapshot_burndown"
 # F30: purge expired role grants every 5m (hygiene + audit; expiry is
@@ -49,16 +49,18 @@ RUN_RECONCILE_TASK = "agent.reconcile_launched_runs"
 # (default every 5m; the once-a-day key lives in the database, not the beat).
 SLACK_DIGEST_TASK = "slack.post_daily_digests"
 # #380: re-enqueue stuck tracker deliveries; poll boards whose webhooks go quiet.
-PM_REPROCESS_TASK = "forge.pm.reprocess_stuck_deliveries"
-PM_POLL_TASK = "forge.pm.poll_connections"
+PM_REPROCESS_TASK = "scf.pm.reprocess_stuck_deliveries"
+PM_POLL_TASK = "scf.pm.poll_connections"
 # #514: fail inline runs left open past a staleness timeout (every 5m).
 STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 # #195: resume every automatic integration queue with an active entry (default 5m).
-INTEGRATION_SWEEP_TASK = "forge.integration.sweep_queues"
+INTEGRATION_SWEEP_TASK = "scf.integration.sweep_queues"
 # #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
 SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
 # #760: queue synced documents and start reading them for facts (every minute).
 WORLD_SWEEP_TASK = "scf.world.sweep"
+# #615: judge each decided pr gate again, now that its checks have run (every 5m).
+AUTONOMY_JUDGE_TASK = "scf.autonomy.judge_decided_gates"
 
 
 def reap_interval_seconds() -> float:
@@ -228,6 +230,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": INTEGRATION_SWEEP_TASK,
             "schedule": 300.0,
         },
+        "autonomy-judge-decided-gates": {
+            "task": AUTONOMY_JUDGE_TASK,
+            "schedule": 300.0,
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
@@ -251,6 +257,7 @@ __all__ = [
     "AUTHZ_PURGE_TASK",
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
+    "AUTONOMY_JUDGE_TASK",
     "BEAT_SCHEDULE",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",

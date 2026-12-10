@@ -287,8 +287,9 @@ Then set:
 |---|---|
 | `temporal.enabled` | `true` |
 | `temporal.host` | The frontend as `host:port`, for example `<namespace>.<account>.tmprl.cloud:7233` |
-| `temporal.namespace` | A namespace that already exists on that server (default `forge`) |
-| `temporal.taskQueue` | Default `forge-feature` |
+| `temporal.namespace` | A namespace that already exists on that server (default `scf`) |
+| `temporal.taskQueue` | Default `scf-feature` |
+| `temporal.legacyNamespace`, `temporal.legacyTaskQueue` | Drained until 0.2.0 when the namespace exists (default `forge`, `forge-feature`); empty stops it. See [the rename](rename-to-swarm-code-factory.md#queue-and-workflow-names) |
 | `TEMPORAL_CODEC_KEY` in the SCF Secret | Required. It encrypts workflow payloads before they leave the pod. |
 | `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `TEMPORAL_TLS_CA` in the SCF Secret | The mTLS client certificate, its key and the server CA, when the server requires mTLS (Temporal Cloud does) |
 
