@@ -1,13 +1,15 @@
 """Provider alert adapters (F17).
 
-Maps PagerDuty / Datadog / Sentry / Grafana webhooks to the normalized
+Maps PagerDuty / Datadog / Sentry / Grafana / Alertmanager webhooks to the normalized
 :class:`scf_contracts.incident.IncidentAlert`. Adapters are pure (no network)
-and signature-verify over the exact raw request bytes.
+and signature-verify over the exact raw request bytes (Alertmanager, which cannot
+sign, by a bearer token).
 """
 
 from __future__ import annotations
 
 from scf_contracts.incident import AlertProvider
+from scf_integrations.alerts.alertmanager import AlertmanagerAlertAdapter
 from scf_integrations.alerts.base import BaseAlertAdapter
 from scf_integrations.alerts.datadog import DatadogAlertAdapter
 from scf_integrations.alerts.grafana import GrafanaAlertAdapter
@@ -16,6 +18,7 @@ from scf_integrations.alerts.sentry import SentryAlertAdapter
 
 __all__ = [
     "ALERT_ADAPTERS",
+    "AlertmanagerAlertAdapter",
     "BaseAlertAdapter",
     "DatadogAlertAdapter",
     "GrafanaAlertAdapter",
@@ -30,6 +33,7 @@ ALERT_ADAPTERS: dict[AlertProvider, BaseAlertAdapter] = {
     AlertProvider.DATADOG: DatadogAlertAdapter(),
     AlertProvider.SENTRY: SentryAlertAdapter(),
     AlertProvider.GRAFANA: GrafanaAlertAdapter(),
+    AlertProvider.ALERTMANAGER: AlertmanagerAlertAdapter(),
 }
 
 

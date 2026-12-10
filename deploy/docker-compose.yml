@@ -1139,9 +1139,12 @@ services:
       - "--storage.path=/alertmanager"
     volumes:
       - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      # Where its alerts go and with which secret (docs/self-hosting/observability.md).
+      - ./secrets/alertmanager:/run/secrets/alertmanager:ro
       - alertmanager-data:/alertmanager
     networks:
       - observability
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://localhost:9093/-/healthy || exit 1"]
       interval: 30s
@@ -1181,8 +1184,8 @@ networks:
     name: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-scf_sandbox_egress}}
     driver: bridge
     internal: true
-  # HARD-10 observability stack — no route to the internet; the collector and
-  # Prometheus are additionally dual-homed on `backend` to reach the apps.
+  # HARD-10 observability stack — no route to the internet; the collector,
+  # Prometheus and Alertmanager are also on `backend` to reach the apps.
   observability:
     driver: bridge
     internal: true

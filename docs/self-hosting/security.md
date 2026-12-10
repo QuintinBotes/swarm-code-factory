@@ -236,6 +236,9 @@ used only when the API runs as development (`SCF_ENVIRONMENT=development`, or
 unset) and the named workspace stored no secret of its own. In any other
 environment they are ignored.
 
+Alertmanager cannot sign a body, so its deliveries carry the workspace's secret as a
+bearer token ([setup](observability.md#sending-alerts-to-scf)).
+
 **Upgrade in this order:**
 
 1. Upgrade the API. From now on, outside development, a workspace without a
