@@ -83,6 +83,17 @@ def test_the_policy_commit_is_the_base_branchs_and_holds_when_it_moves(repo: Pat
     assert policy.tests_command == "python -m pytest"
 
 
+def test_a_missing_base_branch_is_named_with_its_repository(repo: Path) -> None:
+    objective = _objective(repo)
+    _git(repo, "branch", "-q", "-D", "integration")
+
+    missing = f"^{repo.parent.name}/app has no branch or commit integration$"
+    with pytest.raises(subprocess.CalledProcessError, match=missing):  # what callers catch
+        pin_policy_commit(objective)
+    with pytest.raises(subprocess.CalledProcessError, match=missing):
+        policy_at(repo, policy_ref(objective))
+
+
 def test_tests_command_comes_from_the_base_branch_not_the_default(repo: Path) -> None:
     objective = with_tests_command(pin_policy_commit(_objective(repo)))
 

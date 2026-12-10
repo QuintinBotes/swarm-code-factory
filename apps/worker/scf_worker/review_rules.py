@@ -70,8 +70,7 @@ def pin_policy_commit(objective: AgentObjective) -> AgentObjective:
     if not repo_path or objective.context.get(POLICY_COMMIT_KEY):
         return objective
     ref = base_branch(objective.primary_repo_target)
-    commit = _git(Path(str(repo_path)), "rev-parse", "--verify", f"{ref}^{{commit}}")
-    context = {**objective.context, POLICY_COMMIT_KEY: commit.decode().strip()}
+    context = {**objective.context, POLICY_COMMIT_KEY: _commit(Path(str(repo_path)), ref)}
     return objective.model_copy(update={"context": context})
 
 
@@ -100,8 +99,29 @@ def _git(mirror: Path, *args: str) -> bytes:
     ).stdout
 
 
+class RefNotFound(subprocess.CalledProcessError):
+    """A repository has no such branch or commit (#834)."""
+
+    def __str__(self) -> str:
+        return str(self.stderr)
+
+
+def _commit(mirror: Path, ref: str) -> str:
+    """The commit ``ref`` (a commit or a branch) names."""
+    try:
+        commit = _git(mirror, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:  # git itself failed
+            raise
+        repo = f"{mirror.parent.name}/{mirror.name}"
+        reason = f"{repo} has no branch or commit {ref}"
+        raise RefNotFound(exc.returncode, exc.cmd, stderr=reason) from None
+    return commit.decode().strip()
+
+
 def _policy_bytes(mirror: Path, ref: str) -> bytes | None:
     """The policy file at ``ref``, undecoded; ``None`` when ``ref`` has none."""
+    ref = _commit(mirror, ref)
     for path in (POLICY_RELATIVE_PATH, LEGACY_POLICY_RELATIVE_PATH):
         if _git(mirror, "ls-tree", "--name-only", ref, "--", path.as_posix()).strip():
             if path is LEGACY_POLICY_RELATIVE_PATH:
