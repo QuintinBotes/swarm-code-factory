@@ -80,6 +80,7 @@ from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import SandboxKind as DbSandboxKind
 from scf_db.session import create_session_factory
+from scf_db.task_board import agent_run_ended, agent_run_started
 from scf_obs.genai import agent_span
 from scf_worker.celery_app import RELIABILITY, celery_app
 from scf_worker.criterion_proof import NO_TESTS_COMMAND, PROVEN, proof_summary, prove_criteria
@@ -607,6 +608,7 @@ def run_agent_task(
     ``idempotency_key`` (defaulting to the objective's ``task_id``) guards against
     a re-delivered / retried enqueue starting a second run: the duplicate returns
     a ``{"deduplicated": True}`` marker instead of re-invoking the model loop.
+    A delivery after the run's worker died fails the run (#806).
     """
     from celery.exceptions import SoftTimeLimitExceeded
 
@@ -622,6 +624,9 @@ def run_agent_task(
         from scf_worker.launched_runs import launch_run
 
         return launch_run(AgentObjective.model_validate(objective), executor)
+    lost = _fail_lost_run(AgentObjective.model_validate(objective))
+    if lost is not None:
+        return lost.model_dump(mode="json")
     if objective.get("execution_mode") == ExecutionMode.SUPERVISED_MULTI_AGENT.value:
         # Task 17 (F27): a supervised-mode objective is driven by the
         # deterministic multi-agent Supervisor, never a single AgentRunner.
@@ -641,9 +646,7 @@ def run_agent_task(
     try:
         result, _ = run_agent_objective(AgentObjective.model_validate(objective))
     except SoftTimeLimitExceeded:
-        # The run is already recorded ESCALATED. ``acks_late`` means the message is
-        # not acked, so an operator can re-drive it (dedup-guarded) after raising
-        # the budget.
+        # The run is already recorded ESCALATED, so its message is done with.
         return {
             "escalated": True,
             "reason": "soft_time_limit_exceeded",
@@ -678,6 +681,44 @@ def _refuse_ungoverned_run(objective: AgentObjective) -> AgentRunResult | None:
         )
         return refused
     return None
+
+
+#: The error of a run whose message came again after its worker died (#806).
+WORKER_LOST = "worker_lost: the worker stopped before the run ended"
+
+
+def _fail_lost_run(objective: AgentObjective) -> AgentRunResult | None:
+    """Fail a run that an earlier delivery started and its worker died before ending (#806).
+
+    It isn't run again: a run that exhausts its worker's memory would do so each time,
+    and the first attempt may already have pushed its work.
+    """
+    run_id = _opt_uuid(objective.context.get("agent_run_id"))
+    workspace_id = _opt_uuid(objective.context.get("workspace_id"))
+    if run_id is None or workspace_id is None:
+        return None
+    try:
+        with create_session_factory()() as session:
+            row = session.get(AgentRun, run_id)
+            if row is None or row.workspace_id != workspace_id:
+                return None
+            if row.status is not DbRunStatus.RUNNING:
+                return None
+    except Exception:
+        logger.exception("could not check whether agent run %s was started before", run_id)
+        return None
+    failed = AgentRunResult(
+        run_id=run_id, task_id=objective.task_id, status=RunStatus.FAILED, error=WORKER_LOST
+    )
+    _record_terminal(
+        objective,
+        run_id,
+        workspace_id,
+        failed,
+        events=_event_sink(run_id, workspace_id),
+        persisted_row=True,
+    )
+    return failed
 
 
 def run_agent_objective(
@@ -1203,7 +1244,9 @@ def _mark_started(run_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
                 return
             if row.status is DbRunStatus.PENDING:  # never reopens a run that ended
                 row.status = DbRunStatus.RUNNING
-            row.started_at = row.started_at or datetime.now(UTC)
+            if row.started_at is None:
+                row.started_at = datetime.now(UTC)
+                agent_run_started(session, row)
             session.commit()
     except Exception:
         logger.exception("could not mark agent run %s started", run_id)
@@ -1282,6 +1325,8 @@ def _write_run_outcome(
         sandbox_kind = result.artifacts.get("sandbox_kind")
         if isinstance(sandbox_kind, str) and sandbox_kind in DbSandboxKind.__members__.values():
             row.sandbox_kind = DbSandboxKind(sandbox_kind)
+        if row.completed_at is None:
+            agent_run_ended(session, row)
         row.completed_at = datetime.now(UTC)
         session.commit()
 

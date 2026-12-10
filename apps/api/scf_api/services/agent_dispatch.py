@@ -347,6 +347,7 @@ def create_and_enqueue_run(
     row = AgentRun(
         id=run_id,
         workspace_id=workspace_id,
+        task_id=objective.task_id,
         inputs=objective.model_dump(mode="json"),
         skill_profile=objective.skill_profile.name if objective.skill_profile else None,
         is_supervisor=objective.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT,
