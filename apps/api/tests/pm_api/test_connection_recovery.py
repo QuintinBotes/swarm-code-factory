@@ -71,13 +71,13 @@ def test_detail_shows_last_webhook_and_last_poll(
     with session_factory() as session:
         row = session.get(PMConnection, uuid.UUID(conn["id"]))
         row.last_polled_at = polled
-        row.missed_triggers = [{"external_id": "uuid-9", "label": "forge:run"}]
+        row.missed_triggers = [{"external_id": "uuid-9", "label": "scf:run"}]
         session.commit()
 
     detail = client.get(f"/integrations/pm/connections/{conn['id']}").json()
     assert detail["last_webhook_at"] is not None
     assert datetime.fromisoformat(detail["last_polled_at"]).replace(tzinfo=UTC) == polled
-    assert detail["missed_triggers"] == [{"external_id": "uuid-9", "label": "forge:run"}]
+    assert detail["missed_triggers"] == [{"external_id": "uuid-9", "label": "scf:run"}]
 
 
 def test_a_connection_with_no_webhook_in_its_window_is_degraded(

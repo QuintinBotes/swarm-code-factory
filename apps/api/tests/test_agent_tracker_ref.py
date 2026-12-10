@@ -49,7 +49,7 @@ class FakeTrackerAdapter:
 
     def __init__(self) -> None:
         self.fetch_calls: list[str] = []
-        self.labels = ["forge:run"]
+        self.labels = ["scf:run"]
 
     def map_status(self, value: str, direction: Direction) -> str:
         return StatusCategory.started.value
@@ -363,7 +363,7 @@ def test_tracker_ref_runs_on_the_repository_the_boards_routes_choose(
         agent_session,
         routes=[(1, {"labels": ["docs"]}, ["acme/docs"]), (1000, {}, ["acme/widgets"])],
     )
-    tracker_adapter.labels = ["forge:run", "Docs"]
+    tracker_adapter.labels = ["scf:run", "Docs"]
     assert client.post("/agent/runs", json=REF).status_code == 202
     assert enqueued[0].context["repo_full_name"] == "acme/docs"
 

@@ -48,7 +48,7 @@ def test_subagent_objective_is_isolated_to_its_context_refs() -> None:
         parent=parent,
         assignment=assignment,
         repo=None,
-        integration_branch="forge/int",
+        integration_branch="scf/int",
         worktree_path=None,
         branch_name=None,
     )

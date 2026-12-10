@@ -55,7 +55,7 @@ def _principal() -> Principal:
         user_id=USER_ID,
         workspace_id=WS_ID,
         role=UserRole.ADMIN,
-        email="slack-test@forge.local",
+        email="slack-test@scf.local",
         auth_method="test",
         scopes=["*"],
     )

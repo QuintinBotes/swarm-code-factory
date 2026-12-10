@@ -253,7 +253,7 @@ def _policy_simulate(args: argparse.Namespace) -> int:
 
 
 def _policy_test(path: str) -> int:
-    """Run a repo's ``.forge/policy.tests.yaml`` suite; exit 0 (pass) / 1 (fail)."""
+    """Run a repo's ``.scf/policy.tests.yaml`` suite; exit 0 (pass) / 1 (fail)."""
     from scf_policy import load_policy, load_test_suite, run_policy_tests, suite_path_for
     from scf_policy.loader import resolve_policy_path
 
@@ -327,7 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
     simulate.add_argument("--skill-profile", default=None, dest="skill_profile")
     simulate.add_argument("--execution-mode", default=None, dest="execution_mode")
     simulate.add_argument("--now", default=None, help="UTC ISO-8601 eval clock")
-    test = psub.add_parser("test", help="run .forge/policy.tests.yaml (exit 0/1)")
+    test = psub.add_parser("test", help="run .scf/policy.tests.yaml (exit 0/1)")
     test.add_argument("path", help="repo directory or a policy .yaml file path")
 
     knowledge = sub.add_parser("knowledge", help="Knowledge/BM25 maintenance commands")

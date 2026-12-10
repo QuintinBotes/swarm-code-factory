@@ -70,7 +70,7 @@ class _SlowFakeAdapter:
             description_md="Fix the widget.",
             status_name="open",
             status_category=StatusCategory.unstarted,
-            labels=["forge:run"],
+            labels=["scf:run"],
             external_updated_at=datetime(2026, 11, 7, 10, 0, 0, tzinfo=UTC),
         )
 
@@ -112,7 +112,7 @@ def _payload() -> dict:
     return {
         "action": "labeled",
         "event": "issues",
-        "label": "forge:run",
+        "label": "scf:run",
         "sender_login": "octocat",
         "repository_full_name": "acme/widgets",
         "is_pull_request": False,
@@ -143,7 +143,7 @@ def _seed(
             config={
                 "dispatch": {
                     "enabled": True,
-                    "label": "forge:run",
+                    "label": "scf:run",
                     "allowed_senders": ["octocat"],
                     "max_active_runs": max_active_runs,
                     "status_on_pr_opened": None,
