@@ -417,6 +417,7 @@ DECLARED: dict[str, Permission] = {
             "GET /approvals/{approval_id}/attestation",
             "GET /risk/classifications",
             "GET /risk/agreement",
+            "GET /autonomy/agreement",
             "POST /risk/classify",
             "GET /flags",
             "GET /flags/stale",

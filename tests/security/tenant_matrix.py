@@ -268,6 +268,21 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ),
     ("HeldOutScenario", "POST /tasks/{Task}/held-out-scenarios", {}),
     ("AuditLog", "AuditLog", {"action": "a.action", "actor_id": "{User}", "target_id": "{Task}"}),
+    (
+        "GateOpinion",
+        "AuditLog",
+        {
+            "action": "autonomy.gate_opinion",
+            "target_id": "{ApprovalRequest}",
+            "details": {
+                "gate": "spec",
+                "repository": "a-only/repo",
+                "decider": "policy:a@sha256:" + "0" * 64,
+                "reasons": [],
+            },
+        },
+    ),
+    ("JudgedRepository", "=a-only/repo", {}),
     ("DeclaredIncident", "POST /incidents", {"project_id": "{Project}", "title": "a-inc"}),
     ("Remediation", "POST /incidents/{DeclaredIncident}/remediation", {}),
     ("Budget", "Budget", {"name": "a-budget", "amount": 10}),
@@ -866,6 +881,8 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /flags": ("FeatureFlag",),
     # Per-gate counts only: a gate only A observed must not appear in B's.
     "GET /risk/agreement": ("RiskGate",),
+    # A repository only A has had gates judged on must not appear in B's.
+    "GET /autonomy/agreement": ("JudgedRepository",),
     "GET /scim/v2/Users": ("Users",),
     "GET /scim/v2/Groups": ("Groups",),
 }

@@ -224,13 +224,21 @@ class Step(_Model):
         return self
 
 
+#: How a criterion is proven (#384); only a person can judge a ``person`` one.
+CriterionKind = Literal["change", "keep", "check", "person"]
+
+
 class AcceptanceCriterion(_Model):
-    """An acceptance criterion (spec / task schema). ``req_refs`` link requirements."""
+    """An acceptance criterion (spec / task schema). ``req_refs`` link requirements.
+
+    ``kind`` is how it is to be proven, when its author says (#615).
+    """
 
     id: str
     text: str
     req_refs: list[str] = Field(default_factory=list)
     spec_ref: str | None = None
+    kind: CriterionKind | None = None
 
 
 class RepoTarget(_Model):

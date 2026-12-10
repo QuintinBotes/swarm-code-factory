@@ -31,6 +31,7 @@ celery_app = Celery(
         "scf_worker.agent_runner",
         "scf_worker.run_export",
         "scf_worker.readiness",
+        "scf_worker.auto_approver",
         "scf_worker.launched_runs",
         "scf_worker.run_lessons",
         "scf_worker.tasks.incident",
