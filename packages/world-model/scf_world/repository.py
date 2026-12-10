@@ -72,6 +72,18 @@ class DerivationRecord:
     premise_ids: tuple[uuid.UUID, ...]
 
 
+@dataclass(frozen=True)
+class DropData:
+    """One thing read in a document and thrown out."""
+
+    id: uuid.UUID
+    source_ref: str
+    chunk_index: int
+    reason: str
+    item: Mapping[str, Any] | None
+    created_at: datetime
+
+
 def _masked(value: Any) -> Any:
     """``value`` as it may be stored: credentials masked as the knowledge index masks them.
 
@@ -1029,18 +1041,27 @@ class WorldRepository:
         self._session.flush()
 
     def list_drops(
-        self, workspace_id: uuid.UUID, *, source_ref: str | None = None
-    ) -> list[tuple[str, int, str]]:
-        """Stored drops as ``(source_ref, chunk_index, reason)`` (audit/tests)."""
-        stmt = select(
-            WorldExtractionDrop.source_ref,
-            WorldExtractionDrop.chunk_index,
-            WorldExtractionDrop.reason,
-        ).where(WorldExtractionDrop.workspace_id == workspace_id)
-        if source_ref is not None:
-            stmt = stmt.where(WorldExtractionDrop.source_ref == source_ref)
-        stmt = stmt.order_by(WorldExtractionDrop.created_at, WorldExtractionDrop.id)
-        return [(ref, index, reason) for ref, index, reason in self._session.execute(stmt).all()]
+        self, workspace_id: uuid.UUID, *, limit: int | None = None, offset: int = 0
+    ) -> list[DropData]:
+        """What was read and thrown out, newest first."""
+        rows = self._session.scalars(
+            select(WorldExtractionDrop)
+            .where(WorldExtractionDrop.workspace_id == workspace_id)
+            .order_by(WorldExtractionDrop.created_at.desc(), WorldExtractionDrop.id)
+            .limit(limit)
+            .offset(offset)
+        ).all()
+        return [
+            DropData(
+                id=row.id,
+                source_ref=row.source_ref,
+                chunk_index=row.chunk_index,
+                reason=row.reason,
+                item=row.item,
+                created_at=ensure_utc(row.created_at),
+            )
+            for row in rows
+        ]
 
     def insert_derivation(
         self,
@@ -1443,4 +1464,4 @@ class WorldRepository:
         ]
 
 
-__all__ = ["DerivationRecord", "WorldRepository"]
+__all__ = ["DerivationRecord", "DropData", "WorldRepository"]

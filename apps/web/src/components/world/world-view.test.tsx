@@ -53,6 +53,7 @@ function fact(over: Partial<FactOut> = {}): FactOut {
     mood: null,
     qualifiers: {},
     confidence: 0.92,
+    effective_confidence: 0.92,
     valid_from: "1843-01-01T00:00:00Z",
     valid_from_precision: "year",
     valid_to: null,
@@ -77,8 +78,14 @@ function fact(over: Partial<FactOut> = {}): FactOut {
         doc_time: null,
       },
     ],
+    why: null,
     ...over,
   };
+}
+
+/** A thing as a profile lists the ones its facts lead to. */
+function neighbour({ id, label, type_key }: EntityOut) {
+  return { [id]: { id, label, type_key } };
 }
 
 const ada = entity("e1", "Ada Lovelace");
@@ -114,6 +121,7 @@ function profileFor(id: string): EntityProfileOut {
           evidence: [],
         }),
       ],
+      neighbours: { ...neighbour(engine), ...neighbour(babbage) },
     };
   }
   if (id === "e2") {
@@ -123,6 +131,7 @@ function profileFor(id: string): EntityProfileOut {
       names: ["Analytical Engine"],
       facts: [],
       object_of: [fact()],
+      neighbours: neighbour(ada),
     };
   }
   if (id === "e3") {
@@ -141,6 +150,7 @@ function profileFor(id: string): EntityProfileOut {
         }),
       ],
       object_of: [],
+      neighbours: neighbour(ada),
     };
   }
   throw new ApiError(404, "GET /world/entities failed with 404", {
@@ -178,6 +188,10 @@ const conflict: ConflictOut = {
   subject_id: "e1",
   object_id: null,
   fact_ids: ["f2", "f4"],
+  facts: [
+    { fact_id: "f2", subject_id: "e1", text: "Ada Lovelace born in London" },
+    { fact_id: "f4", subject_id: "e3", text: "Charles Babbage born in York" },
+  ],
   detail: "Two different birthplaces are asserted.",
 };
 
@@ -312,17 +326,187 @@ describe("WorldView", () => {
     ).toBeInTheDocument();
   });
 
+  it("marks worked-out and disputed facts, and leads to why", async () => {
+    const client = makeClient({
+      getWorldEntity: vi.fn((id: string) =>
+        Promise.resolve(
+          id !== "e1"
+            ? profileFor(id)
+            : {
+                ...profileFor("e1"),
+                facts: [
+                  fact({
+                    layer: "derived",
+                    evidence: [],
+                    qualifiers: { role: "translator", hours: 3 },
+                    confidence: 0.92,
+                    effective_confidence: 0.6,
+                    why: {
+                      rule: "transitive",
+                      premises: [
+                        {
+                          fact_id: "f2",
+                          subject_id: "e1",
+                          text: "Ada Lovelace lived in London",
+                        },
+                      ],
+                    },
+                  }),
+                  ...profileFor("e1").facts.slice(1),
+                ],
+              },
+        ),
+      ),
+    });
+    await selectAda(client);
+
+    // In the table and in the graph's list, in words.
+    const row = screen
+      .getByRole("cell", { name: "worked out: worked on" })
+      .closest("tr") as HTMLElement;
+    expect(
+      screen.getByRole("button", {
+        name: /Ada Lovelace — worked out: worked on →/,
+      }),
+    ).toBeInTheDocument();
+    const disputed = (
+      await screen.findByRole("cell", { name: "disputed: born in" })
+    ).closest("tr") as HTMLElement;
+
+    // The confidence now and as recorded, and the extra detail.
+    expect(within(row).getByText("60%")).toBeInTheDocument();
+    expect(within(row).getByText("92% when recorded")).toBeInTheDocument();
+    expect(within(row).getByText("role: translator")).toBeInTheDocument();
+    expect(within(row).getByText("hours: 3")).toBeInTheDocument();
+    expect(within(disputed).getByText("92%")).toBeInTheDocument();
+    expect(within(disputed).queryByText(/when recorded/)).toBeNull();
+
+    // Why it was worked out leads to the fact it follows from.
+    fireEvent.click(
+      within(row).getByRole("button", { name: "Why worked out: worked on" }),
+    );
+    expect(
+      screen.getByText(/because the relation carries on from thing to thing/),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Ada Lovelace lived in London" }),
+    );
+    expect(disputed).toHaveFocus();
+
+    // What it disagrees with is about something else, so that opens.
+    fireEvent.click(
+      within(disputed).getByRole("button", {
+        name: "Charles Babbage born in York",
+      }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Charles Babbage" }),
+    ).toBeInTheDocument();
+  });
+
+  it("steps out from a neighbour, and says how many more there are", async () => {
+    const others = Array.from({ length: 10 }, (_, index) =>
+      entity(`o${index}`, `Other ${index}`),
+    );
+    const client = makeClient({
+      getWorldEntity: vi.fn((id: string) => {
+        const other = others.find((one) => one.id === id);
+        if (other) {
+          return Promise.resolve({
+            ...profileFor("e2"),
+            entity: other,
+            object_of: [],
+          });
+        }
+        if (id !== "e2") {
+          return Promise.resolve(profileFor(id));
+        }
+        return Promise.resolve({
+          ...profileFor("e2"),
+          facts: others.map((one) =>
+            fact({ id: `f-${one.id}`, subject_id: "e2", object_id: one.id }),
+          ),
+          neighbours: Object.assign(neighbour(ada), ...others.map(neighbour)),
+        });
+      }),
+    });
+    const { container } = await selectAda(client);
+    const node = (label: string) =>
+      container.querySelector(`g[aria-label="${label}"]`);
+
+    const more = await screen.findByLabelText(
+      "Show 10 more from Analytical Engine",
+    );
+    expect(node("Focus Other 0")).toBeNull();
+    fireEvent.keyDown(more, { key: "Enter" });
+
+    // Eight of them, and the way back to Ada is not drawn twice.
+    await waitFor(() => expect(node("Focus Other 7")).not.toBeNull());
+    expect(node("Focus Other 8")).toBeNull();
+    expect(
+      screen.getByText("Not drawn: 2 more from Analytical Engine"),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Show .* more/)).toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: /Analytical Engine — worked on → Other 0/,
+      }),
+    ).toBeInTheDocument();
+
+    // Another focus starts afresh.
+    fireEvent.click(node("Focus Charles Babbage") as Element);
+    await screen.findByRole("heading", { name: "Charles Babbage" });
+    expect(node("Focus Other 0")).toBeNull();
+  });
+
+  it("lists what was thrown out, a page at a time", async () => {
+    const drop = {
+      id: "d1",
+      source_ref: "doc:memoir",
+      reason: "quote_not_in_chunk",
+      text: "Ada flew to the moon",
+      statement: "Ada Lovelace flew to Moon",
+      created_at: "2026-01-05T00:00:00Z",
+    };
+    const listWorldDrops = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [drop], next_cursor: 50 })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            ...drop,
+            id: "d2",
+            reason: "something_new",
+            text: "cut off",
+            statement: null,
+          },
+        ],
+        next_cursor: null,
+      });
+    renderView(makeClient({ listWorldDrops }));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Thrown out" }));
+    expect(
+      await screen.findByText("Ada Lovelace flew to Moon"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("“Ada flew to the moon”")).toBeInTheDocument();
+    expect(
+      screen.getByText("The document doesn't have these words."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("doc:memoir")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("something_new")).toBeInTheDocument();
+    expect(screen.getByText("“Ada flew to the moon”")).toBeInTheDocument();
+    expect(listWorldDrops).toHaveBeenLastCalledWith({ offset: 50 });
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
   it("clicking a neighbour node refocuses on it and updates the URL", async () => {
     mockReplace.mockClear();
     const client = makeClient();
     const { container } = await selectAda(client);
 
-    // Wait until the neighbour's label has resolved before clicking it.
-    await waitFor(() =>
-      expect(
-        container.querySelector('g[aria-label="Focus Analytical Engine"]'),
-      ).not.toBeNull(),
-    );
     fireEvent.click(
       container.querySelector(
         'g[aria-label="Focus Analytical Engine"]',
@@ -345,11 +529,6 @@ describe("WorldView", () => {
     const client = makeClient();
     const { container } = await selectAda(client);
 
-    await waitFor(() =>
-      expect(
-        container.querySelector('g[aria-label="Focus Charles Babbage"]'),
-      ).not.toBeNull(),
-    );
     fireEvent.keyDown(
       container.querySelector(
         'g[aria-label="Focus Charles Babbage"]',

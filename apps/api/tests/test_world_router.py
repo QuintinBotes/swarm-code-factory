@@ -38,7 +38,7 @@ from scf_auth.tokens import encode_session_jwt
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent, UserRole
 from scf_contracts.auth import SessionClaims
 from scf_db.base import Base
-from scf_db.models import AuditLog, User, Workspace
+from scf_db.models import AuditLog, User, Workspace, WorldExtractionDrop
 from scf_world import SourceKind, StatementInput, WorldModelService
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
@@ -717,7 +717,13 @@ def test_derive_and_conflicts_endpoints(factory, clock) -> None:
     conflicts = client.get("/world/conflicts", params={"at": "2024-01-01T00:00:00Z"}).json()[
         "items"
     ]
-    assert any(item["kind"] == "functional_overlap" for item in conflicts)
+    [overlap] = [item for item in conflicts if item["kind"] == "functional_overlap"]
+    assert {fact["text"] for fact in overlap["facts"]} == {
+        "Acme based in Berlin",
+        "Acme based in Munich",
+    }
+    assert [fact["fact_id"] for fact in overlap["facts"]] == overlap["fact_ids"]
+    assert {fact["subject_id"] for fact in overlap["facts"]} == {overlap["subject_id"]}
 
 
 # --- decisions ------------------------------------------------------------------- #
@@ -826,7 +832,7 @@ def test_ingest_with_fake_model(factory, clock) -> None:
                     "object_kind": "value",
                     "time": {"from": "2020", "to": None, "words": "in 2020"},
                     "mood": None,
-                    "qualifiers": {},
+                    "qualifiers": {"role": "tenant"},
                 },
                 {
                     "quote": "Acme moved to London",
@@ -857,6 +863,40 @@ def test_ingest_with_fake_model(factory, clock) -> None:
     moved = [item for item in facts if item["phrase"] == "moved to"]
     assert len(moved) == 1
     assert moved[0]["evidence"][0]["quote"] == "Acme moved to Berlin in 2020"
+    assert moved[0]["qualifiers"] == {"role": "tenant"}
+
+    [drop] = client.get("/world/drops").json()["items"]
+    assert drop["source_ref"] == "doc.md"
+    assert drop["reason"] == "quote_not_in_chunk"
+    assert drop["text"] == "Acme moved to London"
+    assert drop["statement"] == "Acme moved to London"
+
+
+def test_drops_page_newest_first_and_stay_in_their_workspace(factory, clock) -> None:
+    with factory() as session:
+        for number in range(3):
+            session.add(
+                WorldExtractionDrop(
+                    workspace_id=WS,
+                    source_ref=f"doc{number}.md",
+                    chunk_index=0,
+                    reason="malformed_item",
+                    item={"item": f"item {number}"} if number else None,
+                    created_at=clock.now + timedelta(minutes=number),
+                )
+            )
+        session.commit()
+    client = _client(factory, clock, _principal())
+    first = client.get("/world/drops", params={"limit": 2}).json()
+    assert [drop["source_ref"] for drop in first["items"]] == ["doc2.md", "doc1.md"]
+    assert first["items"][0]["text"] == "item 2"
+    assert first["items"][0]["statement"] is None
+    rest = client.get("/world/drops", params={"offset": first["next_cursor"]}).json()
+    assert [(drop["source_ref"], drop["text"]) for drop in rest["items"]] == [("doc0.md", "")]
+    assert rest["next_cursor"] is None
+
+    theirs = _client(factory, clock, _principal(workspace_id=WS2))
+    assert theirs.get("/world/drops").json() == {"items": [], "next_cursor": None}
 
 
 def test_ingest_refuses_an_oversized_document_before_any_model_call(factory, clock) -> None:

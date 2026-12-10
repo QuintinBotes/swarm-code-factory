@@ -263,6 +263,23 @@ class IngestOut(BaseModel):
     fact_ids: list[uuid.UUID]
 
 
+class DropOut(BaseModel):
+    id: uuid.UUID
+    source_ref: str
+    reason: str
+    #: The words it was read from, or else what went wrong.
+    text: str
+    #: What was made of them, when that much could be read.
+    statement: str | None
+    created_at: datetime
+
+
+class DropListOut(BaseModel):
+    items: list[DropOut]
+    #: The ``offset`` of the next page; null on the last one.
+    next_cursor: int | None
+
+
 class ProposalIn(StatementIn):
     """A proposed fact plus its rationale and (optional) gate inputs."""
 
@@ -352,6 +369,7 @@ class ConflictOut(BaseModel):
     subject_id: uuid.UUID | None
     object_id: uuid.UUID | None
     fact_ids: list[uuid.UUID]
+    facts: list[FactTextOut]
     detail: str
 
 

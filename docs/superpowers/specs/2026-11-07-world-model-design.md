@@ -317,6 +317,7 @@ cross-workspace ids are `404`. Reads need `READ`. Times are ISO-8601 query param
 | POST | `/world/proposals/{id}/decision` | WRITE, not the proposer | Accept or reject |
 | POST | `/world/merges` / `/world/merges/{id}/revert` | WRITE | Merge / revert entities |
 | POST | `/world/derive` | WRITE | Run reasoning; returns counts, capped predicates, violations |
+| GET | `/world/drops?limit=&offset=` | READ | What was read and thrown out, newest first |
 | GET | `/world/conflicts?at=` | READ | Functional conflicts + unordered successions + violations |
 | GET/POST | `/world/ontology/classes`, `/world/ontology/relations` | READ / WRITE | Minimal ontology |
 | POST | `/world/decisions` | WRITE or RUN_AGENT | Record a decision and the facts it rested on |
