@@ -112,12 +112,12 @@ def _toolchain_gaps(
             detached_worktree(mirror, base) as worktree,
             _sandbox_commands(
                 worktree,
-                policy,
+                policy.model_copy(update={"setup": None}),  # the images alone hold the programs
                 run_id=run_id,
                 workspace_id=workspace_id,
                 settings=None,
                 network=SandboxNetwork.NONE,
-            ) as (_, run_command),
+            ) as (_, run_command, _),
         ):
             check_toolchains(policy, run_command)
     except ToolchainMissing as exc:
