@@ -1,7 +1,6 @@
 # 0004. The world model is an append-only bitemporal ledger on forge's Postgres
 
-**Status:** Accepted. Amendment of 2026-12-10 proposed (below); it takes effect when the owner
-approves the H2 design.
+**Status:** Accepted, with the amendment of 2026-12-10 below.
 **Date:** 2026-11-07
 
 ## Context
@@ -30,7 +29,7 @@ pgvector, has an immutability-trigger helper, and tests on SQLite for speed.
 - Concurrency safety comes from the database, not from application locks.
 - Range queries on very large ledgers may need the GiST index (H4).
 
-## Amendment, 2026-12-10 (proposed): removing a fact for good
+## Amendment, 2026-12-10: removing a fact for good
 
 An admin must be able to remove personal or customer information, and a ledger that can only add
 cannot do that. The design is in section 11.6 of

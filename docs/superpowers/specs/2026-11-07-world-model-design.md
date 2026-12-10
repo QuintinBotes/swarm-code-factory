@@ -1,7 +1,7 @@
 # H — World model (utopia++)
 
 **Date:** 2026-11-07
-**Status:** H1 approved. **H2 proposed** (§11, 2026-12-10). H3–H4 draft: scope only.
+**Status:** H1 approved. H2 approved (§11, 2026-12-10). H3–H4 draft: scope only.
 **Depends on:** nothing (uses `forge_contracts.ModelClient`, `forge_db`, existing RBAC and audit)
 **Blocks:** I (MCP server), J (context and memory)
 **Decisions:** ADR-0003 (rebuild, not embed), ADR-0004 (bitemporal ledger on Postgres), ADR-0005
@@ -233,7 +233,7 @@ Utopia lists decision replay as "in development" and has no code for it. Forge s
 | Phase | Scope | Status |
 |---|---|---|
 | **H1** | Everything in §3 and §5–§10 | Implementation-ready |
-| **H2** | Reading in the background, linking to the vocabulary, dates, duplicates, typed values, business rules, removal and measured opinions: **§11 is the design** (#759–#771). Importing standard vocabularies moved to #787 | Proposed |
+| **H2** | Reading in the background, linking to the vocabulary, dates, duplicates, typed values, business rules, removal and measured opinions: **§11 is the design** (#759–#771). Importing standard vocabularies moved to #787 | Approved |
 | **H3** | Actions with typed params, grants, preview and an execution gate wired to forge policy + approvals (utopia ADR 0034 proposed, unbuilt); scenarios (what-if on a forked `as_of`); chat with `[n]` citations and the two-axis system prompt; RDF + PROV-O export; ask-the-data (one SELECT, read-only session, 10 s timeout) | Draft |
 | **H4** | Incremental reasoning and versioned proofs; parallel extraction with per-task model routing through forge's cost router; bitemporal full text and `at`-aware retrieval; connectors via existing PM adapters | Draft |
 
@@ -396,7 +396,7 @@ decision(fact_ids, as_of) ──► drift = their status now
 
 ## 11. H2 design
 
-**Status:** H2 proposed, 2026-12-10. No H2 code is written until the owner approves this section.
+**Status:** H2 approved, 2026-12-10.
 
 Covers #759 to #771. Each part says what is stored, which API and screens change, what happens on
 failure and how it is tested. Where §3 and this section disagree about H2 behaviour, this section

@@ -1,7 +1,7 @@
 # 0005. Machines propose; people decide
 
 **Status:** Accepted. Superseded in part by ADR-0021 (autonomy is earned per repository and risk tier).
-Amendment of 2026-12-10 proposed (below); it takes effect when the owner approves the H2 design.
+Amended on 2026-12-10 (below).
 **Date:** 2026-11-07
 
 ## Context
@@ -30,7 +30,7 @@ only proposes for this reason. Forge's `agent-runner` role has `READ` and `RUN_A
   safely.
 - Two review queues exist until H2.
 
-## Amendment, 2026-12-10 (proposed): how suggestions are decided in H2
+## Amendment, 2026-12-10: how suggestions are decided in H2
 
 The design is in section 11 of `docs/superpowers/specs/2026-11-07-world-model-design.md`.
 
