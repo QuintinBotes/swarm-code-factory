@@ -9,7 +9,7 @@ run inside that session; the model only chooses which one.
 
 The worktree is removed afterwards but the run branch and its commits stay in
 the clone, so the finalizer (G2) can push them. :func:`remove_run_worktrees`
-removes a worktree a crashed or cancelled run left behind (``forge.cleanup_worktree``).
+removes a worktree a crashed or cancelled run left behind (``scf.cleanup_worktree``).
 """
 
 from __future__ import annotations

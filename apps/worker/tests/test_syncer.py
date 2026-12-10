@@ -132,8 +132,8 @@ def test_sync_files_is_idempotent(service: KnowledgeService, source_id: uuid.UUI
 def test_celery_task_is_registered() -> None:
     from scf_worker.celery_app import celery_app
 
-    assert "forge.knowledge.sync_source" in celery_app.tasks
-    assert sync_source_task.name == "forge.knowledge.sync_source"
+    assert "scf.knowledge.sync_source" in celery_app.tasks
+    assert sync_source_task.name == "scf.knowledge.sync_source"
 
 
 def test_sync_repo_full_sync_from_tree(

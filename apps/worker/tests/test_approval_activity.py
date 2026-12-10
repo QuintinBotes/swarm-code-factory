@@ -1,4 +1,4 @@
-"""``forge.create_approval`` (spec K P0, A1): the worker opens a feature run's
+"""``scf.create_approval`` (spec K P0, A1): the worker opens a feature run's
 gate request through the approval service on the database repository."""
 
 from __future__ import annotations

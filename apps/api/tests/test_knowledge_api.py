@@ -638,7 +638,7 @@ def test_sync_of_a_tracker_source_enqueues_the_worker_sync(
     assert resp.status_code == 202, resp.text
     assert resp.json() == {"status": "enqueued", "source_id": str(tracker), "sync_run_id": None}
     assert enqueued == [str(tracker)]
-    assert knowledge_router.SYNC_SOURCE_TASK == "forge.knowledge.sync_source"
+    assert knowledge_router.SYNC_SOURCE_TASK == "scf.knowledge.sync_source"
 
     # Another tenant's tracker is never enqueued.
     other_ws, _ = _seed_other_workspace(session_factory)

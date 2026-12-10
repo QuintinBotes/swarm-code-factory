@@ -34,7 +34,7 @@ from scf_knowledge.sync import (
 
 SessionFactory = Callable[[], Session] | sessionmaker[Session]
 
-FULL_SYNC_TASK = "forge.knowledge.mcp_full_sync"
+FULL_SYNC_TASK = "scf.knowledge.mcp_full_sync"
 
 
 def _delete_on_disable() -> bool:

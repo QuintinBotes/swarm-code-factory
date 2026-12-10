@@ -356,14 +356,14 @@ async def test_cancelling_a_running_agent_cancels_the_activity(fast_heartbeat: f
         release.set()  # the thread itself runs to completion (documented shortcut)
 
 
-@workflow.defn(name="forge.test.AgentHeartbeatProbe")
+@workflow.defn(name="scf.test.AgentHeartbeatProbe")
 class _AgentProbe:
-    """Calls ``forge.run_agent`` with a heartbeat timeout shorter than the body."""
+    """Calls ``scf.run_agent`` with a heartbeat timeout shorter than the body."""
 
     @workflow.run
     async def run(self, inp: RunAgentInput) -> AgentRunResultDTO:
         return await workflow.execute_activity(
-            "forge.run_agent",
+            "scf.run_agent",
             arg=inp,
             start_to_close_timeout=timedelta(seconds=60),
             heartbeat_timeout=timedelta(seconds=1),
@@ -401,7 +401,7 @@ async def test_an_agent_longer_than_the_heartbeat_timeout_completes(
 
 
 async def test_a_service_body_heartbeats_and_sees_a_cancel_from_its_own_thread() -> None:
-    """#181: a polling body (``forge.await_ci``) heartbeats per poll and stops on cancel."""
+    """#181: a polling body (``scf.await_ci``) heartbeats per poll and stops on cancel."""
     polled, stopped = threading.Event(), threading.Event()
 
     def poller(_: ServiceStationInput) -> ServiceStationResult:
@@ -415,8 +415,8 @@ async def test_a_service_body_heartbeats_and_sees_a_cancel_from_its_own_thread()
     env = ActivityEnvironment()
     beats: list[object] = []
     env.on_heartbeat = lambda *details: beats.append(details)
-    acts = WorkflowActivities(service_bodies={"forge.await_ci": poller})
-    inp = ServiceStationInput(uuid.uuid4(), WS, "forge.await_ci", "k")
+    acts = WorkflowActivities(service_bodies={"scf.await_ci": poller})
+    inp = ServiceStationInput(uuid.uuid4(), WS, "scf.await_ci", "k")
     task = asyncio.ensure_future(env.run(acts.run_service_station, inp))
     assert await asyncio.wait_for(asyncio.to_thread(polled.wait, 2), 3)
     await asyncio.sleep(0.05)  # the loop runs the heartbeat the thread queued

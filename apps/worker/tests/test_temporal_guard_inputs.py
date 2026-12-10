@@ -1,4 +1,4 @@
-"""``forge.load_guard_inputs`` reads the execute preconditions from stored data (#250).
+"""``scf.load_guard_inputs`` reads the execute preconditions from stored data (#250).
 
 Owner decisions (2026-11-15): a repository target on the task is always required;
 policy counts as loaded when the default branch's policy file parses, or when there

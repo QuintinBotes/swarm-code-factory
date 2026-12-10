@@ -7,6 +7,7 @@ runs against a real SQLite schema here; ``run``/``main`` wiring uses fakes.
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -147,22 +148,93 @@ def test_build_activities_default_factory(monkeypatch: pytest.MonkeyPatch) -> No
     assert activities is not None
 
 
-async def test_run_wires_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    ran = {"worker": False}
+class _Cluster:
+    """Temporal namespaces that exist; ``connect`` returns a client for one of them."""
+
+    def __init__(self, *namespaces: str) -> None:
+        self.namespaces = set(namespaces)
+
+    async def connect(self, settings: tm.TemporalSettings) -> object:
+        from temporalio.service import RPCError, RPCStatusCode
+
+        async def describe_namespace(request: object) -> None:
+            if request.namespace not in self.namespaces:  # type: ignore[attr-defined]
+                raise RPCError("namespace not found", RPCStatusCode.NOT_FOUND, b"")
+
+        return SimpleNamespace(
+            namespace=settings.temporal_namespace,
+            workflow_service=SimpleNamespace(describe_namespace=describe_namespace),
+        )
+
+
+@pytest.fixture
+def built(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """The workers ``build_workers`` asks for: client namespace and arguments."""
+    workers: list[dict[str, object]] = []
+
+    def build(client: SimpleNamespace, _activities: object, **kw: object) -> dict[str, object]:
+        workers.append({"namespace": client.namespace, **kw})
+        return workers[-1]
+
+    monkeypatch.setattr(tm, "build_temporal_worker", build)
+    return workers
+
+
+def _settings(**env: str) -> tm.TemporalSettings:
+    return tm.TemporalSettings(_env_file=None, **env)  # type: ignore[call-arg]
+
+
+async def test_a_new_install_runs_one_worker_on_the_new_names(
+    built: list[dict[str, object]],
+) -> None:
+    await tm.build_workers(_settings(), "activities", _Cluster("scf").connect)  # type: ignore[arg-type]
+    assert built == [{"namespace": "scf", "task_queue": "scf-feature", "legacy": False}]
+
+
+async def test_an_upgraded_install_also_drains_the_old_namespace(
+    built: list[dict[str, object]],
+) -> None:
+    await tm.build_workers(_settings(), "activities", _Cluster("scf", "forge").connect)  # type: ignore[arg-type]
+    assert built == [
+        {"namespace": "scf", "task_queue": "scf-feature", "legacy": False},
+        {"namespace": "forge", "task_queue": "forge-feature", "current": False, "legacy": True},
+    ]
+
+
+async def test_an_install_that_kept_the_old_names_registers_both_type_names(
+    built: list[dict[str, object]],
+) -> None:
+    kept = _settings(temporal_namespace="forge", temporal_task_queue="forge-feature")
+    await tm.build_workers(kept, "activities", _Cluster("forge").connect)  # type: ignore[arg-type]
+    assert built == [{"namespace": "forge", "task_queue": "forge-feature", "legacy": True}]
+
+
+async def test_an_empty_legacy_namespace_stops_the_drain(
+    built: list[dict[str, object]],
+) -> None:
+    drained = _settings(temporal_legacy_namespace="")
+    await tm.build_workers(drained, "activities", _Cluster("scf", "forge").connect)  # type: ignore[arg-type]
+    assert built == [{"namespace": "scf", "task_queue": "scf-feature", "legacy": False}]
+
+
+async def test_run_runs_every_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[str] = []
 
     class _FakeWorker:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
         async def run(self) -> None:
-            ran["worker"] = True
+            ran.append(self.name)
 
-    async def _fake_client(_settings: object) -> str:
-        return "client"
+    async def _workers(*_a: object, **_k: object) -> list[_FakeWorker]:
+        return [_FakeWorker("scf"), _FakeWorker("forge")]
 
-    monkeypatch.setattr(tm, "get_temporal_client", _fake_client)
     monkeypatch.setattr(tm, "build_activities", lambda: "activities")
-    monkeypatch.setattr(tm, "build_temporal_worker", lambda *a, **k: _FakeWorker())
+    monkeypatch.setattr(tm, "build_workers", _workers)
 
-    await tm.run(tm.TemporalSettings())
-    assert ran["worker"] is True
+    await tm.run(_settings())
+    assert sorted(ran) == ["forge", "scf"]
 
 
 def test_main_invokes_run(monkeypatch: pytest.MonkeyPatch) -> None:

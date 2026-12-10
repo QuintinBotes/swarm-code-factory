@@ -12,8 +12,8 @@ Two halves, both driven from data SCF already persists:
   selected the label starts a governed workflow run for the issue's board task
   instead, which walks every gate, the spec gate first (#171). Every refusal is returned as a
   reason for the caller to record on the delivery — never an error to GitHub.
-  ``forge.pm.process_webhook`` calls this inline (single owner of the delivery
-  row); the ``forge.pm.dispatch_issue`` task below is the standalone re-drive
+  ``scf.pm.process_webhook`` calls this inline (single owner of the delivery
+  row); the ``scf.pm.dispatch_issue`` task below is the standalone re-drive
   seam for the same logic. An issue that finds its connection at
   ``max_active_runs`` is queued instead (#386); :func:`start_next_queued` starts
   the next one, by priority then age and only once its dependencies are closed,
@@ -99,11 +99,11 @@ logger = logging.getLogger(__name__)
 #: Standalone re-drive task for one delivery's dispatch decision. Registered
 #: when this module is imported — which ``scf_worker.tasks.pm_sync`` (in the
 #: Celery ``include`` list) does — mirroring ``register_pm_sync_tasks``.
-PM_DISPATCH_TASK = "forge.pm.dispatch_issue"
+PM_DISPATCH_TASK = "scf.pm.dispatch_issue"
 #: Duplicate and already-fixed checks on a newly opened issue (#398, ``tasks.triage``).
-TRIAGE_TASK = "forge.pm.triage_issue"
+TRIAGE_TASK = "scf.pm.triage_issue"
 #: Starts a workspace's queued issues once a person resumes dispatch (#393).
-PM_RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
+PM_RESUME_DISPATCH_TASK = "scf.pm.resume_dispatch"
 
 _ACTIVE_RUN_STATUSES = (DbRunStatus.PENDING, DbRunStatus.RUNNING)
 #: A workflow run waiting at a gate is still active (it holds its issue's slot).

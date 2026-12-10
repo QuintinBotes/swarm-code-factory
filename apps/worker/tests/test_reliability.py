@@ -191,8 +191,8 @@ def test_is_duplicate_ignores_empty_key() -> None:
 
 def test_dedup_key_is_namespaced_by_task_name() -> None:
     task = ScfTask()
-    task.name = "forge.agent.run"
-    assert task.dedup_key("abc") == "forge:task:dedup:forge.agent.run:abc"
+    task.name = "scf.agent.run"
+    assert task.dedup_key("abc") == "forge:task:dedup:scf.agent.run:abc"
 
 
 def test_redis_dedup_backend_setnx_semantics() -> None:

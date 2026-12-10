@@ -107,7 +107,7 @@ def test_a_repository_changing_run_starts_a_workflow_run(
     assert params.started_by == f"user:{TEST_USER_ID}"
     trigger = run.context["trigger"]
     assert (trigger["source"], trigger["started_by"]) == ("api", f"user:{TEST_USER_ID}")
-    # The objective is kept on the run for forge.run_agent, as issue dispatch keeps it.
+    # The objective is kept on the run for scf.run_agent, as issue dispatch keeps it.
     kept = AgentObjective.model_validate(trigger["objective"])
     assert (kept.objective, kept.description) == (
         "Make widgets accessible",

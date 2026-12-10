@@ -1,5 +1,5 @@
 """Spec K P0 on the durable engine: a ``FeatureWorkflow`` run reaching its spec
-gate opens the request through ``forge.create_approval`` (the worker's
+gate opens the request through ``scf.create_approval`` (the worker's
 DB-backed body), and resolving it runs the gate hook, whose
 ``submit_gate_event`` moves the run on through
 ``TemporalWorkflowEngine.atransition`` with the decider as actor.

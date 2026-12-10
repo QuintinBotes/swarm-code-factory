@@ -120,7 +120,7 @@ MAX_DOCUMENT_TOKENS = 64_000
 
 #: The worker's ``scf_worker.syncer.sync_source_task`` — by name, because
 #: ``forge-api`` cannot import ``forge-worker`` (mirrors ``FULL_SYNC_TASK``).
-SYNC_SOURCE_TASK = "forge.knowledge.sync_source"
+SYNC_SOURCE_TASK = "scf.knowledge.sync_source"
 
 
 def enqueue_source_sync(source_id: str, **kwargs: Any) -> None:  # pragma: no cover - prod seam
