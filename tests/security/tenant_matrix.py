@@ -837,6 +837,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/ontology/relations": ("WorldRelation",),
     "GET /workflow/editor/definitions": ("WorkflowDefinition",),
     "GET /workflow/claims": ("LinePathClaim",),
+    "GET /workflow/runs": ("WorkflowRun",),
     "GET /policy/rule-evaluations": ("PolicyRuleEvaluation",),
     "GET /mcp/connections": ("MCPConnection",),
     "GET /marketplace/registries": ("MarketplaceRegistry",),
