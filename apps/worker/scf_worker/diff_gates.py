@@ -1,6 +1,6 @@
 """The gates on a governed run's diff, beside its declared checks (#187, #316, #390, #396).
 
-``forge.run_checks`` judges the change from the merge base with the base branch to
+``scf.run_checks`` judges the change from the merge base with the base branch to
 the head commit: ``secret_scan``, ``dependency_check`` and ``sast`` (``scf_policy``'s
 secret, dependency and SAST gates), ``test_integrity``, which finds tests the change
 deletes, skips or hooks into, and ``scope``, which holds every changed path to the

@@ -1016,7 +1016,7 @@ export class ScfApiClient {
   }
 
   /**
-   * Enqueue the worker-owned `forge.self_eval.run` task for this workspace
+   * Enqueue the worker-owned `scf.self_eval.run` task for this workspace
    * (admin, 202). The run itself is minutes-long and agent-driven — it scores
    * the private suite and records the baseline; this call only queues it.
    */
