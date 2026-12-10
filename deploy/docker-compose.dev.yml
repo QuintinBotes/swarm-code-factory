@@ -145,6 +145,24 @@ x-github-env: &github-env
   SCF_GITHUB_WEBHOOK_SECRET: ${SCF_GITHUB_WEBHOOK_SECRET:-${FORGE_GITHUB_WEBHOOK_SECRET:-}}
   SCF_GITHUB_API_URL: ${SCF_GITHUB_API_URL:-${FORGE_GITHUB_API_URL:-https://api.github.com}}
 
+# The container sandbox tier (#598), for both workers: a sandbox container mounts one
+# run's checkout from the worktree volume, by its Docker name, and runs a toolchain image
+# built locally by `make dev-sandbox-images`. A policy's dependency setup (#693) reaches
+# its registries through sandbox-proxy, on the egress network.
+x-sandbox-env: &sandbox-env
+  # Run checkouts and repository mirrors, on a volume the image makes writable.
+  SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
+  SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
+  SCF_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
+  SCF_SANDBOX_WORKTREE_VOLUME: ${COMPOSE_PROJECT_NAME}_dev-worktrees
+  SCF_SANDBOX_EGRESS_NETWORK: ${COMPOSE_PROJECT_NAME}_sandbox_egress
+  SCF_SANDBOX_IMAGE_PYTHON: ${SCF_SANDBOX_IMAGE_PYTHON:-${FORGE_SANDBOX_IMAGE_PYTHON:-swarm-code-factory/sandbox-python:dev}}
+  SCF_SANDBOX_IMAGE_NODE: ${SCF_SANDBOX_IMAGE_NODE:-${FORGE_SANDBOX_IMAGE_NODE:-swarm-code-factory/sandbox-node:dev}}
+  SCF_SANDBOX_IMAGE_GO: ${SCF_SANDBOX_IMAGE_GO:-${FORGE_SANDBOX_IMAGE_GO:-swarm-code-factory/sandbox-go:dev}}
+  SCF_SANDBOX_IMAGE_RUST: ${SCF_SANDBOX_IMAGE_RUST:-${FORGE_SANDBOX_IMAGE_RUST:-swarm-code-factory/sandbox-rust:dev}}
+  SCF_SANDBOX_IMAGE_DOTNET: ${SCF_SANDBOX_IMAGE_DOTNET:-${FORGE_SANDBOX_IMAGE_DOTNET:-swarm-code-factory/sandbox-dotnet:dev}}
+  SCF_SANDBOX_IMAGE_POLYGLOT: ${SCF_SANDBOX_IMAGE_POLYGLOT:-${FORGE_SANDBOX_IMAGE_POLYGLOT:-swarm-code-factory/sandbox-polyglot:dev}}
+
 services:
   # --------------------------------------------------------------------- #
   # Data tier — internal only (no published host ports)                   #
@@ -270,21 +288,7 @@ services:
     # holds gigabytes at idle; raise SCF_WORKER_CONCURRENCY to run more tasks at once (#533).
     command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${SCF_WORKER_CONCURRENCY:-${FORGE_WORKER_CONCURRENCY:-2}}"]
     environment:
-      <<: [*python-env, *github-env]
-      # Run checkouts and repository mirrors, on a volume the image makes writable.
-      SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
-      SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
-      # The container tier (#598): a sandbox container mounts one run's checkout from
-      # this volume, by its Docker name, and runs a toolchain image built locally by
-      # `make dev-sandbox-images`.
-      SCF_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
-      SCF_SANDBOX_WORKTREE_VOLUME: ${COMPOSE_PROJECT_NAME}_dev-worktrees
-      SCF_SANDBOX_IMAGE_PYTHON: ${SCF_SANDBOX_IMAGE_PYTHON:-${FORGE_SANDBOX_IMAGE_PYTHON:-swarm-code-factory/sandbox-python:dev}}
-      SCF_SANDBOX_IMAGE_NODE: ${SCF_SANDBOX_IMAGE_NODE:-${FORGE_SANDBOX_IMAGE_NODE:-swarm-code-factory/sandbox-node:dev}}
-      SCF_SANDBOX_IMAGE_GO: ${SCF_SANDBOX_IMAGE_GO:-${FORGE_SANDBOX_IMAGE_GO:-swarm-code-factory/sandbox-go:dev}}
-      SCF_SANDBOX_IMAGE_RUST: ${SCF_SANDBOX_IMAGE_RUST:-${FORGE_SANDBOX_IMAGE_RUST:-swarm-code-factory/sandbox-rust:dev}}
-      SCF_SANDBOX_IMAGE_DOTNET: ${SCF_SANDBOX_IMAGE_DOTNET:-${FORGE_SANDBOX_IMAGE_DOTNET:-swarm-code-factory/sandbox-dotnet:dev}}
-      SCF_SANDBOX_IMAGE_POLYGLOT: ${SCF_SANDBOX_IMAGE_POLYGLOT:-${FORGE_SANDBOX_IMAGE_POLYGLOT:-swarm-code-factory/sandbox-polyglot:dev}}
+      <<: [*python-env, *github-env, *sandbox-env]
       # Time limits (docs/self-hosting/reliability.md). Empty keeps the code's
       # default: 300/360 s for every task; an agent run gets 3000 s with the
       # local-CLI provider (#635).
@@ -342,6 +346,21 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  # The production file's allow-listing proxy: a sandbox's only way out of the stack.
+  sandbox-proxy:
+    image: ubuntu/squid:6.6-24.04_edge@sha256:8a3baed477e2c282ab8aa5edad442f69873246964f225c5c2ae8364b6610963c
+    volumes:
+      - ./sandbox/squid.conf:/etc/squid/squid.conf:ro
+    networks:
+      - default
+      - sandbox_egress
+    healthcheck:
+      test: ["CMD-SHELL", "squid -k check >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
 
   mcp-gateway:
     build:
@@ -403,20 +422,23 @@ services:
     profiles: [temporal]
     command: ["python", "-m", "scf_worker.temporal_main"]
     environment:
-      <<: [*python-env, *github-env]
+      # The worker's mirrors, checkouts and sandboxes: a governed run's branch is made here.
+      <<: [*python-env, *github-env, *sandbox-env]
       WORKFLOW_ENGINE_BACKEND: temporal
-      # The worker's mirrors and run checkouts: a governed run's branch is made here.
-      SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
-      SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
     volumes:
       - scf-specs:/srv/scf/specs
       - ./secrets:/run/secrets:ro
       - dev-worktrees:/srv/scf/worktrees
+    networks:
+      - default
+      - sandbox_ctl
     depends_on:
       temporal:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      docker-proxy:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import scf_worker.temporal_main' || exit 1"]
       interval: 15s
@@ -482,8 +504,11 @@ services:
 
 networks:
   default:
-  # Worker <-> docker-proxy only.
+  # Workers <-> docker-proxy only.
   sandbox_ctl:
+    internal: true
+  # Sandbox containers <-> sandbox-proxy only; the proxy bridges out.
+  sandbox_egress:
     internal: true
 
 volumes:

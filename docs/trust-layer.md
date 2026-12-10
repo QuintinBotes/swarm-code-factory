@@ -47,8 +47,10 @@ binds every activity except `scf.resume_agent`:
   rerun is `flaky`, with every attempt's exit status and duration recorded; it
   counts as failed and reaches the builder marked flaky, unless the policy sets
   `allow_flaky_pass: true`, when it counts as passed and the pull request body
-  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (30 minutes
-  by default).
+  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (two hours
+  by default). A policy's `setup` installs the repository's dependencies first
+  (#693): it is recorded as the check `dependency_setup`, and when it fails no
+  command runs ([dependencies](self-hosting/security.md#dependencies)).
 - **The diff gates** (#187, #316) run beside the declared checks, in the worker, on
   the diff from the merge base to the head commit
   (`apps/worker/scf_worker/diff_gates.py` over `scf_policy`'s `secret_gate`,
@@ -561,8 +563,9 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   of the head commit. Only the exit status is read. Any other outcome leaves the
   criterion unproven with its reason: `passed_before`, `failed_before` (a `keep`
   test), `failed_after` or `could_not_run` (a timeout, an exit of `126` or `127`,
-  a sandbox or overlay failure, more than 10 tests, or the time budget
-  `SCF_CRITERION_PROOF_BUDGET_SECONDS`, 900 s by default, ran out).
+  a sandbox or overlay failure, more than 10 tests, or the time budget,
+  the policy's `proof_timeout_seconds` or else
+  `SCF_CRITERION_PROOF_BUDGET_SECONDS` (900 s by default), ran out).
 - **Pauses:** a task with criteria on a repository whose default branch declares
   no `tests_command` pauses for a person with `no_tests_command`; the builder is
   not retried. When the map would run a `change` or `keep` test, a change to a

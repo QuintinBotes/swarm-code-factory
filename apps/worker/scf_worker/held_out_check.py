@@ -15,10 +15,13 @@ any, no scenario runs. It is a deny-list, not a boundary.
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import stat
 import time
 import tomllib
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -153,24 +156,47 @@ def changed_test_hooks(repo: Path, base: str, head: str, commands: list[str]) ->
     return found
 
 
-def _overlay(worktree: Path, files: list[dict[str, Any]]) -> None:
-    """Write the scenario's files into ``worktree``, never through a link the change made.
+_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
-    The store refused paths that leave the checkout already (a ``ValidationError`` is
-    a ``ValueError``). A link in a file's directory path is refused, and a link at the
-    file's own path is replaced, so the overlay cannot land outside the checkout or
-    overwrite the code under test.
+
+def _overlay(worktree: Path, files: list[dict[str, Any]]) -> None:
+    """Write the scenario's files into ``worktree``, never through a link it holds.
+
+    For a sandbox that has started, so what it set up cannot depend on the files. The
+    store refused paths that leave the checkout already (a ``ValidationError`` is a
+    ``ValueError``). Whatever else is at a file's own path is replaced; a link or a file
+    on the way to it, or a directory at it, is refused (``OSError``). So the overlay cannot
+    land outside the checkout or overwrite the code under test.
     """
-    root = worktree.resolve()
     for raw in files:
         file = ScenarioFile.model_validate(raw)
-        target = root / file.path
-        if target.parent.resolve() != target.parent:
-            raise ValueError(f"{file.path} lies under a link")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink():
-            target.unlink()
-        target.write_text(file.content)
+        *parents, name = PurePosixPath(file.path).parts
+        folder = os.open(worktree, _FOLDER)
+        try:
+            for parent in parents:  # one at a time: a sandbox may be changing the tree
+                made = False
+                with suppress(FileExistsError):
+                    os.mkdir(parent, dir_fd=folder)
+                    made = True
+                inner = os.open(parent, _FOLDER, dir_fd=folder)
+                os.close(folder)
+                folder = inner
+                if made:  # the sandbox is another uid, and a test may write beside itself
+                    # The holder is 0700.
+                    # nosemgrep: insecure-file-permissions
+                    os.fchmod(folder, 0o777)  # nosec B103
+            mode = 0o644
+            with suppress(FileNotFoundError):
+                found = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
+                if stat.S_ISREG(found):  # an executable test stays one
+                    mode = found & 0o777
+                os.unlink(name, dir_fd=folder)
+            new = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
+            with open(new, "w") as out:
+                os.fchmod(new, mode)
+                out.write(file.content)
+        finally:
+            os.close(folder)
 
 
 def run_scenario(
@@ -193,7 +219,6 @@ def run_scenario(
     started = time.monotonic()
     with detached_worktree(repo_path, commit) as worktree:
         try:
-            _overlay(worktree, files)
             with _sandbox_commands(
                 worktree,
                 policy,
@@ -202,7 +227,8 @@ def run_scenario(
                 settings=None,
                 network=SandboxNetwork.NONE,  # whatever the policy asks for
                 timeout_s=scenario_timeout(),
-            ) as (_, run_command):
+            ) as (_, run_command, _):
+                _overlay(worktree, files)
                 output = run_command(command)
         except (SandboxError, OSError, ValueError):
             elapsed = int((time.monotonic() - started) * 1000)

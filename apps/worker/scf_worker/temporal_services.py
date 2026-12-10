@@ -21,7 +21,6 @@ import httpx
 import yaml
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, sessionmaker
-from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scf_agent.sandbox import resolve_sandbox_settings
@@ -135,7 +134,9 @@ from scf_worker.run_workspace import (
     E2E_NOT_REQUIRED,
     NO_DECLARED_CHECKS,
     REVISION_BRANCH_KEY,
+    SETUP_CHECK,
     CheckRun,
+    activity_deadline,
     e2e_not_run_reason,
     run_declared_checks,
     run_e2e_check,
@@ -1158,7 +1159,7 @@ def run_checks_service(
             policy,
             run_id=agent_run.id,
             workspace_id=inp.workspace_id,
-            deadline=_activity_deadline(),
+            deadline=activity_deadline(),
         )
         gates_pause: str | None = None  # a gate the worker could not run asks a person
         facts: dict[str, Any] = {}  # what the gates found beyond pass or fail
@@ -1172,6 +1173,8 @@ def run_checks_service(
                 name: {**sandbox, "command_sha256": _sha256(command)}
                 for name, command in policy.commands.items()
             }
+            if policy.setup is not None:
+                bound[SETUP_CHECK] = {**sandbox, "command_sha256": _sha256(policy.setup.command)}
             gates, gates_pause, facts = diff_gate_checks(
                 mirror,
                 base=target.base_branch,
@@ -1394,15 +1397,6 @@ def _criterion_proof(
         [asdict(r) for r in results],
         None,
     )
-
-
-def _activity_deadline() -> datetime | None:
-    """When this activity attempt times out, so a check's reruns stop before it (#402)."""
-    if not activity.in_activity():
-        return None
-    info = activity.info()
-    timeout = info.start_to_close_timeout
-    return info.started_time + timeout if timeout else None
 
 
 def _held_out(

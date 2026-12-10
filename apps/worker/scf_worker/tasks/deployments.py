@@ -79,7 +79,7 @@ def _run_in_sandbox(workspace_id: uuid.UUID, command: str, timeout_s: int) -> in
             workspace_id=workspace_id,
             settings=None,
             timeout_s=timeout_s,
-        ) as (_, run_command):
+        ) as (_, run_command, _):
             output = run_command(command)
     return 124 if output.timed_out else output.exit_code
 

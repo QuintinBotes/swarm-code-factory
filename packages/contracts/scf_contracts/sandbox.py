@@ -113,10 +113,13 @@ class SandboxSpec(_Model):
     host_worktree_path: str  # absolute host path of the worktree
     worktree_volume: str = ""  # named volume backing worktrees (container only)
     worktree_subpath: str = ""  # subpath within the volume == this run's worktree dir
+    deps_subpath: str = ""  # the checkout's package caches, mounted at /deps (#693)
     read_only_workspace: bool = False  # mount the worktree read-only (container tiers)
     image: str | None = None  # digest-pinned; required for kind=container, allow-listed
     network: SandboxNetwork = SandboxNetwork.NONE
     egress_allowlist: list[str] = Field(default_factory=list)
+    #: The only package registries a setup sandbox may reach (#693).
+    registries: list[str] = Field(default_factory=list)
     limits: SandboxResourceLimits = Field(default_factory=SandboxResourceLimits)
     env: dict[str, str] = Field(default_factory=dict)  # non-secret env only
     setup_commands: list[str] = Field(default_factory=list)

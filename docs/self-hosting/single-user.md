@@ -157,7 +157,7 @@ Docker Engine (26.1 or newer, for volume subpath mounts) and the curated sandbox
 images ([security.md](security.md#container-sandboxing-f19)).
 
 There is no egress proxy here, so a repository policy that asks for
-`network: egress` fails the run. `gvisor` and `microvm` work when the host
+`network: egress`, or declares a `setup` with `registries`, fails the run. `gvisor` and `microvm` work when the host
 daemon has those runtimes registered. Set `SCF_SANDBOX_KIND` in
 `deploy/.env.single-user` to choose one.
 

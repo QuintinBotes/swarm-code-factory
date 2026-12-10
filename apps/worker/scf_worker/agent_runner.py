@@ -104,7 +104,9 @@ from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
 from scf_worker.run_workspace import (
+    CheckRun,
     RunWorkspace,
+    SetupFailed,
     ToolchainMissing,
     prepared_workspace,
     run_declared_checks,
@@ -919,11 +921,23 @@ def execute_run(
             ).stdout.split()
             if authored:
                 result.artifacts["first_commit_at"] = authored[0]
+            if workspace.setup is not None:
+                result.artifacts["setup"] = _setup_record(workspace.setup)
             if workspace.sandbox_kind is not None:  # recorded on the run's row (#184)
                 result.artifacts["sandbox_kind"] = workspace.sandbox_kind.value
     if persist_recording:
         _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
     return result
+
+
+def _setup_record(setup: CheckRun) -> dict[str, Any]:
+    """What a run keeps of its policy's setup (#693)."""
+    return {
+        "exit_code": setup.exit_code,
+        "timed_out": setup.timed_out,
+        "duration_ms": setup.duration_ms,
+        "output_tail": SecretRedactor().redact(_default_redactor()(setup.output_tail)),
+    }
 
 
 def _keep_step(run: PreparedRun, step: Step) -> None:
@@ -986,9 +1000,10 @@ def close_out_run(
     close-out that may be a retry.
     """
     if deliver:  # a workflow run (deliver=False) is judged by its own gates
-        _prove_criteria_on_candidate(run, result)
-        _escalate_unproven_work(run.objective, result)
-        _check_claimed_criteria(run, result)
+        with _closed_out_on_failure(run):  # checks that outlast the run's time limit too (#693)
+            _prove_criteria_on_candidate(run, result)
+            _escalate_unproven_work(run.objective, result)
+            _check_claimed_criteria(run, result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -1186,7 +1201,9 @@ def failure_result(
             stop_detail=error,
         )
     error = (
-        exc.reason if isinstance(exc, ModelCreditExhausted | ToolchainMissing) else _error_text(exc)
+        exc.reason
+        if isinstance(exc, ModelCreditExhausted | SetupFailed | ToolchainMissing)
+        else _error_text(exc)
     )
     stop = RunStopReason.ERROR
     if isinstance(exc, ModelCreditExhausted):
@@ -1199,6 +1216,7 @@ def failure_result(
         status=RunStatus.FAILED,
         steps=steps or [],
         error=error,
+        artifacts={"setup": _setup_record(exc.run)} if isinstance(exc, SetupFailed) else {},
         stop_reason=stop,
         stop_detail=error,
     )

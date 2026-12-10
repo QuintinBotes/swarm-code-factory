@@ -225,6 +225,15 @@ def test_a_sandbox_that_does_not_start_is_a_gap(
     assert _codes(factory) == ["sandbox_unavailable"]
 
 
+def test_admission_does_not_install_the_dependencies(
+    factory: sessionmaker[Session], mirrors: Path, tmp_path: Path
+) -> None:
+    """A policy's setup may take longer than admission does, and reaches the network (#693)."""
+    _mirror(mirrors, tmp_path, READY_POLICY + "setup:\n  command: exit 1\n")
+    _roles(factory)
+    assert _codes(factory) == []
+
+
 def _admission(factory: sessionmaker[Session], *, connected: bool) -> list[dict[str, str]]:
     with factory() as session:
         if connected:
