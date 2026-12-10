@@ -426,6 +426,75 @@ export interface InboxCount {
   count: number;
 }
 
+// --- Governed runs (/workflow/runs, #616 and #619) ------------------------- //
+
+/** One governed run. */
+export interface WorkflowRunSummary {
+  id: string;
+  task_id: string;
+  title: string;
+  repository: string | null;
+  state: string;
+  status: RunStatus;
+  /** `spec`, `plan`, `build`, `verify`, `review` or `done`; a line run's own station; or
+   *  `null` when a stopped run's was not recorded. */
+  station: string | null;
+  station_since: string | null;
+  waiting_on_person: boolean;
+  started_at: string;
+  updated_at: string;
+  /** Builder runs started for it; each after the first is a repair. */
+  attempts: number;
+  /** Its priced cost so far; `null` when none of its calls has a price. */
+  cost_usd: number | null;
+  /** Calls without a price, which `cost_usd` leaves out. */
+  unpriced_calls: number;
+}
+
+export interface WorkflowRunPage {
+  items: WorkflowRunSummary[];
+  next_cursor: string | null;
+}
+
+/** A run's five trust marks. What was not recorded reads `unknown`, never a pass. */
+export interface RunEvidence {
+  workflow_run_id: string;
+  title: string;
+  /** The newest builder attempt, whose trace shows its steps. */
+  agent_run_id: string | null;
+  /** The commit the marks are about. */
+  head_commit: string | null;
+  criteria: { verdict: string; proven: number | null; total: number | null };
+  checks: {
+    verdict: string;
+    passed: number | null;
+    total: number | null;
+    checks: { name: string; passed: boolean }[];
+    ci: string;
+  };
+  review: {
+    verdict: string;
+    reason: string | null;
+    builder_family: string;
+    reviewer_family: string;
+  };
+  red_team: { verdict: string; reason: string | null };
+  risk: { risk_class: string; reasons: string[] };
+  attestation_id: string | null;
+}
+
+/** One visit of a line run to a station. */
+export interface StationVisit {
+  id: string;
+  state: string;
+  visit: number;
+  status: "running" | "waiting" | "succeeded" | "failed" | "parked" | "cancelled";
+  outcome: string | null;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
 // --- Factory pause (/factory, #610) ---------------------------------------- //
 
 /** One pause in force over the workspace. */
