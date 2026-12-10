@@ -34,6 +34,7 @@ from scf_contracts.enums import (
     RepoProvider,
     RuleEffect,
     RunStatus,
+    RunStopReason,
     SpecStatus,
     StepKind,
     SyncMode,
@@ -388,6 +389,14 @@ class RepoChangeSet(_Model):
     has_changes: bool = False
 
 
+class UnmetCriterion(_Model):
+    """An acceptance criterion a run ended without meeting, and why (#639)."""
+
+    id: str
+    text: str
+    reason: str
+
+
 class AgentRunResult(_Model):
     """Structured output of ``AgentRuntime.run`` (spec: AgentRun ``steps``/output)."""
 
@@ -402,6 +411,11 @@ class AgentRunResult(_Model):
     acceptance_criteria_satisfied: list[str] = Field(default_factory=list)
     artifacts: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
+    #: Why the run stopped before it finished its instructions; ``None`` when it did not (#639).
+    stop_reason: RunStopReason | None = None
+    #: The same in a sentence, naming the setting that raises a limit.
+    stop_detail: str | None = None
+    unmet_criteria: list[UnmetCriterion] = Field(default_factory=list)
     # F22: one change set per repo target (empty on the V1 single-repo path).
     repo_change_sets: list[RepoChangeSet] = Field(default_factory=list)
 

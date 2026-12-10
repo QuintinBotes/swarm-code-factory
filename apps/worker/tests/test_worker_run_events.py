@@ -11,11 +11,14 @@ from sqlalchemy.orm import Session, sessionmaker
 import scf_worker.agent_runner as agent_runner_module
 from scf_contracts import (
     ENFORCEMENT,
+    AcceptanceCriterion,
+    AgentObjective,
     AgentRunResult,
     Decision,
     DecisionEffect,
     RunEventType,
     RunStatus,
+    RunStopReason,
     Step,
     StepKind,
     ToolCall,
@@ -162,6 +165,63 @@ def test_a_real_run_streams_from_started_to_a_terminal_event(
         assert run is not None and run.completed_at is not None
 
 
+def _unmet(result: AgentRunResult) -> dict[str, str]:
+    objective = AgentObjective(
+        objective="o",
+        acceptance_criteria=[AcceptanceCriterion(id=f"AC-{n}", text=f"text {n}") for n in (1, 2)],
+    )
+    agent_runner_module._explain_stop(objective, result)
+    return {c.id: c.reason for c in result.unmet_criteria}
+
+
+def test_each_unmet_criterion_is_named_with_why_the_run_stopped() -> None:
+    """#639: what the run left, and the reason, whichever way it ended."""
+    cap = "Stopped at the iteration cap of 12; raise SCF_AGENT_MAX_ITERATIONS to allow more."
+    result = AgentRunResult(
+        status=RunStatus.ESCALATED, stop_reason=RunStopReason.ITERATION_CAP, stop_detail=cap
+    )
+    assert _unmet(result) == {"AC-1": cap, "AC-2": cap}
+    assert result.unmet_criteria[0].text == "text 1"
+
+    low = "Escalated: confidence 0.5 below threshold 0.72."
+    result = AgentRunResult(
+        status=RunStatus.ESCALATED,
+        stop_reason=RunStopReason.CONFIDENCE_GATE,
+        stop_detail=low,
+        acceptance_criteria_satisfied=["AC-1"],
+    )
+    assert _unmet(result) == {
+        "AC-2": f"The model finished the run without claiming it. {low}",
+    }
+
+    result = AgentRunResult(status=RunStatus.FAILED, error="RuntimeError: upstream 503")
+    assert _unmet(result) == dict.fromkeys(("AC-1", "AC-2"), "RuntimeError: upstream 503")
+    assert result.stop_reason is RunStopReason.ERROR
+
+    result = AgentRunResult(
+        status=RunStatus.SUCCEEDED, acceptance_criteria_satisfied=["AC-1", "AC-2"]
+    )
+    assert _unmet(result) == {} and result.stop_reason is None
+
+
+def test_a_criterion_close_out_could_not_prove_says_so() -> None:
+    tests = [
+        {"id": "AC-1", "verdict": "proven", "reason": None},
+        {"id": "AC-2", "verdict": "unproven", "reason": "failed_after"},
+    ]
+    result = AgentRunResult(
+        status=RunStatus.ESCALATED,
+        acceptance_criteria_satisfied=["AC-1"],
+        artifacts={"criteria": tests},
+    )
+    assert _unmet(result) == {"AC-2": "not proven by its tests: failed_after"}
+    claims = {"proven": [], "claimed": ["AC-1", "AC-2"]}
+    result = AgentRunResult(status=RunStatus.SUCCEEDED, artifacts={"criteria": claims})
+    assert _unmet(result) == dict.fromkeys(
+        ("AC-1", "AC-2"), "claimed by the agent, but no check proved it"
+    )
+
+
 def test_soft_time_limit_records_terminal_escalated(factory, monkeypatch, fresh_dedup) -> None:
     """The soft-limit path closes the run out instead of leaving it PENDING."""
     from celery.exceptions import SoftTimeLimitExceeded
@@ -198,6 +258,8 @@ def test_soft_time_limit_records_terminal_escalated(factory, monkeypatch, fresh_
         )
         assert [step["thought"] for step in run.steps] == ["read the repository first"]
         assert run.output["steps"] == run.steps
+        assert run.output["stop_reason"] == "time_limit"  # #639
+        assert rows[-1].payload["stop_reason"] == "time_limit"
         assert run.completed_at is not None
 
 
