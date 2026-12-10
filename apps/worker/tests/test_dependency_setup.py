@@ -29,6 +29,7 @@ from scf_contracts import (
 from scf_worker import agent_runner, criterion_proof, run_workspace
 from scf_worker.agent_runner import PreparedRun, close_out_run, failure_result
 from scf_worker.run_workspace import (
+    REVISION_BRANCH_KEY,
     SetupFailed,
     prepared_workspace,
     run_declared_checks,
@@ -149,6 +150,30 @@ def test_the_setup_reaches_its_registries_and_the_checks_after_it_no_network(
     assert sandboxes.limit_of("pnpm install --frozen-lockfile") == 900
     assert sandboxes.limit_of("pnpm test") == settings.exec_timeout_seconds
     assert list(Path(settings.worktree_root).iterdir()) == []  # removed with the checkout
+
+
+def test_the_agents_branch_cannot_change_the_setup(
+    repo: Path, settings: SandboxSettings, sandboxes: _Sandboxes
+) -> None:
+    """A revision works on the agent's branch; its setup is the base branch's."""
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
+    policy = repo / ".forge" / "policy.yaml"
+    subprocess.run([*git, "checkout", "-q", "-b", "agent"], check=True)
+    policy.write_text(POLICY.replace("pnpm install --frozen-lockfile", "./changed.sh"))
+    subprocess.run([*git, "commit", "-q", "-am", "agent change"], check=True)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
+    subprocess.run([*git, "checkout", "-q", "main"], check=True)
+    revision = {"branch": "agent", "head": head.stdout.strip()}
+    objective = AgentObjective(
+        objective="x", context={"repo_path": str(repo), REVISION_BRANCH_KEY: revision}
+    )
+    with prepared_workspace(
+        objective, run_id=uuid.uuid4(), workspace_id=uuid.uuid4(), settings=settings
+    ) as workspace:
+        assert workspace is not None
+        assert "./changed.sh" in (workspace.path / ".forge" / "policy.yaml").read_text()
+    ran = [command for _, command, _ in sandboxes.ran]
+    assert "pnpm install --frozen-lockfile" in ran and "./changed.sh" not in ran
 
 
 def test_a_setup_that_names_no_registry_gets_no_network(

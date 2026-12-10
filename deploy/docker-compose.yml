@@ -728,6 +728,8 @@ services:
       start_period: 15s
     labels:
       - autoheal=true
+      # Squid reads its file only at start: change this with it, so an upgrade restarts it.
+      - scf.squid-conf=693
     deploy:
       resources:
         limits:

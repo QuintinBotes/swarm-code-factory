@@ -6,7 +6,11 @@ hermetic lane into the scripted client. Tests of the refusal path unset it.
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
 import pytest
+from temporalio.testing import ActivityEnvironment
 
 
 @pytest.fixture(autouse=True)
@@ -32,3 +36,17 @@ def _github_says_senders_can_write(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(pm_dispatch, "_github_client_for", lambda *_: _WriterGitHub())
     monkeypatch.setattr(pm_dispatch, "_permission_cache", {})
+
+
+@pytest.fixture(autouse=True)
+def _activities_have_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Temporal's test activity ends one second after 1970; a run's commands stop with
+    their activity (#693)."""
+    info = ActivityEnvironment.default_info
+
+    def running() -> object:
+        return replace(
+            info(), started_time=datetime.now(UTC), start_to_close_timeout=timedelta(hours=2)
+        )
+
+    monkeypatch.setattr(ActivityEnvironment, "default_info", staticmethod(running))

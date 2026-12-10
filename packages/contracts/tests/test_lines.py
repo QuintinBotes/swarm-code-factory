@@ -355,7 +355,7 @@ def test_unknown_service() -> None:
         {"kind": "service", "service": "forge.run_checks", "params": {"command": "rm -rf /"}},
         {"kind": "service", "service": "forge.open_pr", "params": {"draft": "maybe"}},
         {"kind": "service", "service": "forge.run_checks", "inputs": {"repo": "task.repo"}},
-        {"kind": "service", "service": "forge.run_checks", "timeout_seconds": 1801},
+        {"kind": "service", "service": "forge.run_checks", "timeout_seconds": 7201},
         # Not idempotent: retry is forced to one attempt.
         {"kind": "service", "service": "forge.open_pr", "retry": {"max_attempts": 2}},
         # Idempotent: capped by the catalog.
