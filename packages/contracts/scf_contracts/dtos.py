@@ -41,6 +41,7 @@ from scf_contracts.enums import (
     TaskKind,
     TaskStatus,
 )
+from scf_contracts.legacy_names import AGENT_AUTHOR
 from scf_contracts.risk import RiskRules
 
 #: What git refuses in a branch name (``git check-ref-format --branch``): checked on a
@@ -224,13 +225,21 @@ class Step(_Model):
         return self
 
 
+#: How a criterion is proven (#384); only a person can judge a ``person`` one.
+CriterionKind = Literal["change", "keep", "check", "person"]
+
+
 class AcceptanceCriterion(_Model):
-    """An acceptance criterion (spec / task schema). ``req_refs`` link requirements."""
+    """An acceptance criterion (spec / task schema). ``req_refs`` link requirements.
+
+    ``kind`` is how it is to be proven, when its author says (#615).
+    """
 
     id: str
     text: str
     req_refs: list[str] = Field(default_factory=list)
     spec_ref: str | None = None
+    kind: CriterionKind | None = None
 
 
 class RepoTarget(_Model):
@@ -712,6 +721,22 @@ class E2ECheck(_Model):
     timeout_seconds: int = Field(default=1800, gt=0)
 
 
+class CommitIdentity(_Model):
+    """The ``commit_identity`` block: the git author and committer of agent commits (#640)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: One letter or digit at least: git refuses a name made of punctuation alone.
+    name: str = Field(
+        default=AGENT_AUTHOR, max_length=100, pattern=r"^[^<>\x00-\x1f\x7f]*\w[^<>\x00-\x1f\x7f]*$"
+    )
+    email: str = Field(
+        default="agent@scf.local",
+        max_length=254,
+        pattern=r"^[^\s<>@\x00-\x1f]+@[^\s<>@\x00-\x1f]+$",
+    )
+
+
 class Policy(_Model):
     """Parsed ``.scf/policy.yaml`` (spec: policy.yaml Schema).
 
@@ -736,6 +761,7 @@ class Policy(_Model):
     #: Tool turns a run on this repository may take; ``None`` keeps the worker's
     #: ``SCF_AGENT_MAX_ITERATIONS`` (#637).
     max_iterations: int | None = Field(default=None, gt=0)
+    commit_identity: CommitIdentity = Field(default_factory=CommitIdentity)
     write_rules: WriteRules = Field(default_factory=WriteRules)
     review_rules: ReviewRules = Field(default_factory=ReviewRules)
     deploy_rules: DeployRules = Field(default_factory=DeployRules)
@@ -959,6 +985,15 @@ class EpicDTO(_Model):
     updated_at: datetime | None = None
 
 
+class TaskRun(_Model):
+    """An agent run of a task, as the board links it (#652)."""
+
+    run_id: uuid.UUID
+    workflow_run_id: uuid.UUID | None = None
+    status: RunStatus
+    branch: str | None = None
+
+
 class TaskDTO(_Model):
     """A board task (spec: Task Schema)."""
 
@@ -992,6 +1027,8 @@ class TaskDTO(_Model):
     sprint_id: uuid.UUID | None = None
     milestone_id: uuid.UUID | None = None
     depends_on: list[uuid.UUID] = Field(default_factory=list)
+    #: The task's newest agent run: read-only, and set only by the database board (#652).
+    last_run: TaskRun | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

@@ -44,6 +44,7 @@ from scf_contracts.audit import AuditEvent
 from scf_db.models import AgentRun
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
+from scf_db.task_board import agent_run_ended
 from scf_worker.agent_runner import (
     PreparedRun,
     _event_sink,
@@ -368,6 +369,7 @@ def sweep_stale_inline_runs(*, now: datetime | None = None) -> int:
             row.status = DbRunStatus.FAILED
             row.output = (row.output or {}) | failed.model_dump(mode="json")
             row.completed_at = now
+            agent_run_ended(session, row)
             swept += 1
             logger.warning("failed stale inline agent run %s", row.id)
         session.commit()
