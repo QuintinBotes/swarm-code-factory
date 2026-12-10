@@ -43,6 +43,8 @@ from scf_api.schemas.world import (
     DeriveOut,
     DriftItemOut,
     DriftOut,
+    DropListOut,
+    DropOut,
     EntityListOut,
     EntityOut,
     EntityProfileOut,
@@ -89,6 +91,7 @@ from scf_world import (
     ClassDef,
     ConflictError,
     DecisionData,
+    DropData,
     EntityData,
     EvidenceData,
     FactData,
@@ -788,6 +791,35 @@ def ingest(
     )
 
 
+def _drop_out(drop: DropData) -> DropOut:
+    item = drop.item or {}
+    said = [item.get("subject"), item.get("phrase"), item.get("object") or item.get("value")]
+    keys = ("quote", "text", "item", "error", "stop_reason")
+    return DropOut(
+        id=drop.id,
+        source_ref=drop.source_ref,
+        reason=drop.reason,
+        text=next((str(item[key]) for key in keys if item.get(key)), ""),
+        statement=" ".join(map(str, said)) if all(said) else None,
+        created_at=drop.created_at,
+    )
+
+
+@router.get("/drops", response_model=DropListOut)
+def list_drops(
+    principal: ReaderDep,
+    service: ServiceDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
+) -> DropListOut:
+    """What was read in documents and thrown out, newest first."""
+    drops = service.repository.list_drops(principal.workspace_id, limit=limit + 1, offset=offset)
+    return DropListOut(
+        items=[_drop_out(drop) for drop in drops[:limit]],
+        next_cursor=offset + limit if len(drops) > limit else None,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Proposals (machines propose, people decide)                                 #
 # --------------------------------------------------------------------------- #
@@ -1010,6 +1042,10 @@ def list_conflicts(
     """Functional conflicts, unordered successions, reasoning violations."""
     with _world_errors():
         conflicts = service.conflicts(principal.workspace_id, at=at)
+    facts = service.repository.facts_by_ids(
+        principal.workspace_id, [fact_id for conflict in conflicts for fact_id in conflict.fact_ids]
+    )
+    things = service.things_in(principal.workspace_id, facts.values())
     return ConflictsOut(
         items=[
             ConflictOut(
@@ -1018,6 +1054,7 @@ def list_conflicts(
                 subject_id=conflict.subject_id,
                 object_id=conflict.object_id,
                 fact_ids=list(conflict.fact_ids),
+                facts=[_fact_text(facts[fact_id], things) for fact_id in conflict.fact_ids],
                 detail=conflict.detail,
             )
             for conflict in conflicts

@@ -152,6 +152,7 @@ import type {
   WorldClassEditIn,
   WorldClassIn,
   WorldClassOut,
+  WorldDropsOut,
   WorldEntityQuery,
   WorldProposalQuery,
   WorldRelationEditIn,
@@ -1776,6 +1777,13 @@ export class ScfApiClient {
       `/world/entities/${encodeURIComponent(entityId)}/changes`,
       { query: query as RequestOptions["query"] },
     );
+  }
+
+  /** What was read in documents and thrown out, newest first. */
+  listWorldDrops(query?: { offset?: number }): Promise<WorldDropsOut> {
+    return this.request<WorldDropsOut>("/world/drops", {
+      query: { ...query },
+    });
   }
 
   /** Functional conflicts and reasoning violations at a world time. */

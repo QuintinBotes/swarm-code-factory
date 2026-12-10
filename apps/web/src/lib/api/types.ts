@@ -2917,6 +2917,13 @@ export interface EvidenceOut {
 export type WorldPrecision =
   "year" | "month" | "day" | "hour" | "minute" | "second" | "unknown";
 
+/** What a fact says, in words. */
+export interface WorldFactText {
+  fact_id: string;
+  subject_id: string;
+  text: string;
+}
+
 /** One statement in the graph, with its evidence and both clocks. */
 export interface FactOut {
   id: string;
@@ -2928,7 +2935,10 @@ export interface FactOut {
   layer: string;
   mood: string | null;
   qualifiers: Record<string, unknown>;
+  /** As recorded. */
   confidence: number;
+  /** Now, with its age and the results of the runs that used it. */
+  effective_confidence: number;
   valid_from: string | null;
   valid_from_precision: WorldPrecision;
   valid_to: string | null;
@@ -2943,6 +2953,8 @@ export interface FactOut {
   invalidated_at: string | null;
   invalidated_reason: string | null;
   evidence: EvidenceOut[];
+  /** How it was worked out from other facts (null for one that was stated). */
+  why: { rule: string | null; premises: WorldFactText[] } | null;
 }
 
 /** A proposed fact awaiting a person's decision (machines propose). */
@@ -2984,6 +2996,14 @@ export interface EntityProfileOut {
   names: string[];
   facts: FactOut[];
   object_of: FactOut[];
+  /**
+   * The other things in the facts, by the id the fact gives. A merged thing is
+   * given as the one it became.
+   */
+  neighbours: Record<
+    string,
+    { id: string; label: string; type_key: string | null }
+  >;
 }
 
 /** One record-axis event for an entity (asserted / invalidated). */
@@ -3006,12 +3026,32 @@ export interface ConflictOut {
   subject_id: string | null;
   object_id: string | null;
   fact_ids: string[];
+  facts: WorldFactText[];
   detail: string;
 }
 
 /** The workspace's conflicts at a world time (GET /world/conflicts). */
 export interface ConflictsOut {
   items: ConflictOut[];
+}
+
+/** Something read in a document and thrown out. */
+export interface WorldDropOut {
+  id: string;
+  source_ref: string;
+  reason: string;
+  /** The words it was read from, or else what went wrong. */
+  text: string;
+  /** What was made of them, when that much could be read. */
+  statement: string | null;
+  created_at: string;
+}
+
+/** One page of GET /world/drops, newest first. */
+export interface WorldDropsOut {
+  items: WorldDropOut[];
+  /** The `offset` of the next page; null on the last one. */
+  next_cursor: number | null;
 }
 
 /** The proposal review queue (GET /world/proposals), newest first. */

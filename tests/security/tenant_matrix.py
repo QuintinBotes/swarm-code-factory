@@ -179,6 +179,11 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("WorldEntity", "WorldEntity", {"label": "a-entity"}),
     ("WorldEntity2", "WorldEntity", {"label": "a-entity-2"}),
     (
+        "WorldExtractionDrop",
+        "WorldExtractionDrop",
+        {"source_ref": "a.md", "chunk_index": 0, "reason": "malformed_item"},
+    ),
+    (
         "WorldFact",
         "POST /world/facts",
         {"subject_id": "{WorldEntity}", "phrase": "is", "value": "x"},
@@ -856,6 +861,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /knowledge/sources": ("KnowledgeSource",),
     "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
+    "GET /world/drops": ("WorldExtractionDrop",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),

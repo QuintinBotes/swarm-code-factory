@@ -63,6 +63,74 @@ export function radialLayout(
   return points;
 }
 
+/** A thing in a graph, and the one it was reached from (null for the focal one). */
+export interface GraphStep {
+  id: string;
+  parentId: string | null;
+}
+
+export interface GraphLayout {
+  points: Map<string, GraphPoint>;
+  width: number;
+  height: number;
+}
+
+const RING = 168;
+const NEXT_RING = 120;
+/** Room along the first ring for one thing at the end of its branch. */
+const SLOT = 42;
+
+/**
+ * Positions for a focal thing (first in `steps`) and those reached from it: each a
+ * ring further out than the one it was reached from, and beside its own. With one
+ * ring of up to 25 it is `radialLayout`; more make the drawing larger.
+ */
+export function treeLayout(steps: GraphStep[]): GraphLayout {
+  const children = new Map<string, string[]>();
+  for (const { id, parentId } of steps) {
+    if (parentId !== null) {
+      children.set(parentId, [...(children.get(parentId) ?? []), id]);
+    }
+  }
+  const ends = steps.filter(({ id }) => !children.has(id)).length;
+  const ring = Math.max(RING, (ends * SLOT) / (2 * Math.PI));
+
+  const placed: { id: string; angle: number; radius: number }[] = [];
+  let slot = 0;
+  let outer = ring;
+  /** Places a thing and all beyond it; gives its angle. */
+  const place = (id: string, depth: number): number => {
+    const angles = (children.get(id) ?? []).map((child) =>
+      place(child, depth + 1),
+    );
+    const angle =
+      angles.length > 0
+        ? (angles[0] + angles[angles.length - 1]) / 2
+        : -Math.PI / 2 + (slot++ * 2 * Math.PI) / ends;
+    const radius = depth === 0 ? 0 : ring + (depth - 1) * NEXT_RING;
+    outer = Math.max(outer, radius);
+    placed.push({ id, angle, radius });
+    return angle;
+  };
+  place(steps[0].id, 0);
+
+  const width = GRAPH_WIDTH + 2 * (outer - RING);
+  const height = GRAPH_HEIGHT + 2 * (outer - RING);
+  return {
+    width,
+    height,
+    points: new Map(
+      placed.map(({ id, angle, radius }) => [
+        id,
+        {
+          x: width / 2 + radius * Math.cos(angle),
+          y: height / 2 + radius * Math.sin(angle),
+        },
+      ]),
+    ),
+  };
+}
+
 /** The categorical chart ramp, in its fixed order (theme tokens only). */
 export const CHART_COLORS = [
   "hsl(var(--chart-1))",

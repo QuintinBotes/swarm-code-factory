@@ -1324,7 +1324,9 @@ def test_ingest_writes_only_verbatim_with_server_offsets(
     assert result.entities_created == 1
     assert result.drops == 2
     assert result.drops_by_reason == {"quote_not_in_chunk": 1, "time_not_in_quote": 1}
-    assert sorted(svc.repository.list_drops(WS, source_ref="report.md")) == [
+    assert sorted(
+        (drop.source_ref, drop.chunk_index, drop.reason) for drop in svc.repository.list_drops(WS)
+    ) == [
         ("report.md", 0, "quote_not_in_chunk"),
         ("report.md", 0, "time_not_in_quote"),
     ]

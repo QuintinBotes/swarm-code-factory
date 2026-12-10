@@ -62,7 +62,7 @@ from scf_world.ledger import (
     validate_key,
 )
 from scf_world.reasoning import Axioms, DerivedFact, Violation, derive
-from scf_world.repository import DerivationRecord, WorldRepository
+from scf_world.repository import DerivationRecord, DropData, WorldRepository
 from scf_world.service import (
     AssertResult,
     ChangeEvent,
@@ -106,6 +106,7 @@ __all__ = [
     "DerivedFact",
     "DriftItem",
     "DriftReport",
+    "DropData",
     "DropReason",
     "EntityData",
     "EntityProfile",
