@@ -664,6 +664,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /teams/{team_id}/members/{user_id}": ("Team", "User"),
     "DELETE /access/grants/{grant_id}": ("RoleGrant",),
     "GET /knowledge/sources/{source_id}/sync": ("KnowledgeSource",),
+    "DELETE /knowledge/sources/{source_id}": ("KnowledgeSource",),
     "PUT /ao/role-config/{role}": ("=coder",),
     "DELETE /ao/role-config/{role}": ("=coder",),
     **dict.fromkeys(
