@@ -23,7 +23,12 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy as ActivityRetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError, FailureError
+from temporalio.exceptions import (
+    ActivityError,
+    ApplicationError,
+    FailureError,
+    is_cancelled_exception,
+)
 
 with workflow.unsafe.imports_passed_through():
     from scf_contracts import WorkflowState
@@ -49,6 +54,8 @@ with workflow.unsafe.imports_passed_through():
         AgentRunResultDTO,
         ApprovalInput,
         ChecksResult,
+        ClarifyInput,
+        ClarifyResult,
         CleanupInput,
         DraftScenariosInput,
         DraftScenariosResult,
@@ -95,6 +102,11 @@ CHANGES_REQUESTED_PATCH = "changes-requested-387"
 ADMISSION_PATCH = "admission-609"
 #: The control event of that refusal, and the run's failure reason.
 EVENT_ADMISSION_REFUSED = "admission_refused"
+#: #625: a clarifier tries to answer a builder's question before a person is asked.
+CLARIFIER_PATCH = "clarifier-625"
+#: How a builder that has a question stops (``RunStopReason``).
+_ASKED = frozenset({"model_choice", "confidence_gate"})
+_CLARIFY_TIMEOUT = timedelta(seconds=900)
 _ADMISSION_TIMEOUT = timedelta(seconds=300)  # fetches the mirror and starts a sandbox
 _DEFAULT_AGENT_TIMEOUT = timedelta(seconds=7200)
 _AGENT_HEARTBEAT = timedelta(seconds=120)
@@ -300,6 +312,12 @@ class FeatureWorkflow:
             attempt = self._next_attempt
             self._next_attempt += 1
             agent = await self._run_agent(attempt, review)
+            if await self._clarified(agent, attempt):
+                # Once more, with the answer; a second question goes to a person.
+                self._check_cancel()
+                attempt = self._next_attempt
+                self._next_attempt += 1
+                agent = await self._run_agent(attempt, review)
 
             while agent.status == "awaiting_input":
                 # executing → needs_human_input (DSL low_confidence edge)
@@ -668,6 +686,34 @@ class FeatureWorkflow:
             retry_policy=_ONCE,
             result_type=AgentRunResultDTO,
         )
+
+    async def _clarified(self, agent: AgentRunResultDTO, attempt: int) -> bool:
+        """True when the agent stopped on a question and the clarifier answered it (#625)."""
+        assert self._params is not None
+        if agent.status != "failed" or agent.stop_reason not in _ASKED:
+            return False
+        if not workflow.patched(CLARIFIER_PATCH):
+            return False
+        try:
+            result: ClarifyResult = await workflow.execute_activity(
+                activity_name("clarify"),
+                arg=ClarifyInput(
+                    workflow_run_id=self._params.workflow_run_id,
+                    workspace_id=self._params.workspace_id,
+                    agent_run_id=agent.agent_run_id,
+                    attempt=attempt,
+                    idempotency_key=f"{self._params.workflow_run_id}:clarify:{attempt}",
+                ),
+                start_to_close_timeout=_CLARIFY_TIMEOUT,
+                heartbeat_timeout=_AGENT_HEARTBEAT,
+                retry_policy=_ONCE,
+                result_type=ClarifyResult,
+            )
+        except ActivityError as exc:
+            if is_cancelled_exception(exc):
+                raise
+            return False  # whatever stopped it, a person is asked as before
+        return result.answered
 
     async def _resume_agent(self, attempt: int) -> AgentRunResultDTO:
         assert self._params is not None

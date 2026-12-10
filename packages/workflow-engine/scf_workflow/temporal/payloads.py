@@ -388,6 +388,24 @@ class DraftScenariosResult:
 
 
 @dataclass
+class ClarifyInput:
+    """Argument to the clarifier, which reads the question an attempt stopped on (#625)."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    agent_run_id: uuid.UUID
+    attempt: int
+    idempotency_key: str
+
+
+@dataclass
+class ClarifyResult:
+    """Whether it found an answer; the answer itself stays out of the workflow history."""
+
+    answered: bool = False
+
+
+@dataclass
 class CleanupInput:
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -411,6 +429,8 @@ __all__ = [
     "AgentRunResultDTO",
     "ApprovalInput",
     "ChecksResult",
+    "ClarifyInput",
+    "ClarifyResult",
     "CleanupInput",
     "DraftScenariosInput",
     "DraftScenariosResult",

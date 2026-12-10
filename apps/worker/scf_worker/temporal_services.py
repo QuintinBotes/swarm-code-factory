@@ -85,6 +85,7 @@ from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredential
 from scf_policy.dependency_gate import RegistryClient
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
 from scf_worker.approval_activity import build_approval_service, make_create_approval_fn
+from scf_worker.clarifier import CLARIFICATIONS_KEY
 from scf_worker.code_hosts import run_code_host
 from scf_worker.criterion_audit import CRITERION_AUDIT_CHECK, audit_criteria
 from scf_worker.criterion_proof import (
@@ -884,6 +885,13 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             if held_out and held_out.get("failed"):
                 # Of the held-out scenarios, only how many failed (#286).
                 objective.context["held_out_failed"] = held_out["failed"]
+            asked = workflow_run.context.get(CLARIFICATIONS_KEY) or []
+            answered = [c for c in asked if c["answer"]]
+            if answered:
+                # What an earlier attempt asked, and what the clarifier found (#625).
+                objective.context[CLARIFICATIONS_KEY] = [
+                    {k: c[k] for k in ("question", "answer", "source")} for c in answered
+                ]
             if inp.review is not None:
                 # A revision (#387): the review as data, on the pull request's branch.
                 objective.context["requested_changes"] = inp.review
