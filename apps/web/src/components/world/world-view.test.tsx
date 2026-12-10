@@ -271,6 +271,37 @@ describe("WorldView", () => {
     );
   });
 
+  it("says in words that a fact is a plan or a requirement", async () => {
+    const client = makeClient({
+      getWorldEntity: vi.fn(() =>
+        Promise.resolve({
+          ...profileFor("e1"),
+          facts: [fact({ mood: "plan" })],
+          object_of: [
+            fact({
+              id: "f3",
+              subject_id: "e3",
+              object_id: "e1",
+              phrase: "collaborated with",
+              mood: "requirement",
+            }),
+          ],
+        }),
+      ),
+    });
+    await selectAda(client);
+
+    expect(
+      screen.getByRole("cell", { name: "plan: worked on" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("cell", { name: "requirement: collaborated with" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Ada Lovelace — plan: worked on →/ }),
+    ).toBeInTheDocument();
+  });
+
   it("clicking a neighbour node refocuses on it and updates the URL", async () => {
     mockReplace.mockClear();
     const client = makeClient();
