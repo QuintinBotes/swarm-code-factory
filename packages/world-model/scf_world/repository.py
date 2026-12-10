@@ -41,6 +41,7 @@ from scf_db.models.world import (
 )
 from scf_knowledge.removed import RemovalKey, Removals
 from scf_world.ledger import (
+    KNOWN_AS_KEY,
     ClassDef,
     ConflictError,
     DecisionData,
@@ -1015,6 +1016,83 @@ class WorldRepository:
         for row in rows:
             result.setdefault(row.fact_id, []).append(_evidence_data(row))
         return result
+
+    def facts_read_from(self, workspace_id: uuid.UUID, source_ref: str) -> list[FactData]:
+        """The live facts that only documents state, this one among them.
+
+        A fact that a person entered or accepted has evidence without a document.
+        """
+        rows = self._session.scalars(
+            select(WorldFact)
+            .where(
+                WorldFact.workspace_id == workspace_id,
+                WorldFact.invalidated_at.is_(None),
+                WorldFact.source_kind == SourceKind.DOCUMENT.value,
+                WorldFact.proposal_id.is_(None),
+                WorldFact.id.in_(
+                    select(WorldEvidence.fact_id).where(
+                        WorldEvidence.workspace_id == workspace_id,
+                        WorldEvidence.source_ref == source_ref,
+                    )
+                ),
+                WorldFact.id.not_in(
+                    select(WorldEvidence.fact_id).where(
+                        WorldEvidence.workspace_id == workspace_id,
+                        WorldEvidence.document_id.is_(None),
+                    )
+                ),
+                WorldFact.id.not_in(
+                    select(WorldProposal.fact_id).where(
+                        WorldProposal.workspace_id == workspace_id,
+                        WorldProposal.fact_id.is_not(None),
+                    )
+                ),
+            )
+            .order_by(WorldFact.created_at, WorldFact.id)
+        )
+        return [_fact_data(row) for row in rows]
+
+    def facts_of_document(self, workspace_id: uuid.UUID, source_ref: str) -> list[FactData]:
+        """The live facts that some version of a document states, but for names."""
+        rows = self._session.scalars(
+            select(WorldFact)
+            .where(
+                WorldFact.workspace_id == workspace_id,
+                WorldFact.invalidated_at.is_(None),
+                WorldFact.predicate_key.is_distinct_from(KNOWN_AS_KEY),
+                WorldFact.id.in_(
+                    select(WorldEvidence.fact_id).where(
+                        WorldEvidence.workspace_id == workspace_id,
+                        WorldEvidence.source_ref == source_ref,
+                        WorldEvidence.document_id.is_not(None),
+                    )
+                ),
+            )
+            .order_by(WorldFact.created_at, WorldFact.id)
+        )
+        return [_fact_data(row) for row in rows]
+
+    def facts_withdrawn_with(
+        self, workspace_id: uuid.UUID, source_ref: str, *, since: datetime
+    ) -> list[FactData]:
+        """The facts withdrawn since a document was deleted, because it was."""
+        rows = self._session.scalars(
+            select(WorldFact)
+            .where(
+                WorldFact.workspace_id == workspace_id,
+                WorldFact.invalidated_reason == InvalidatedReason.SOURCE_DELETED.value,
+                WorldFact.invalidated_at >= since,
+                WorldFact.removed_at.is_(None),
+                WorldFact.id.in_(
+                    select(WorldEvidence.fact_id).where(
+                        WorldEvidence.workspace_id == workspace_id,
+                        WorldEvidence.source_ref == source_ref,
+                    )
+                ),
+            )
+            .order_by(WorldFact.created_at, WorldFact.id)
+        )
+        return [_fact_data(row) for row in rows]
 
     def insert_drop(
         self,

@@ -22,7 +22,7 @@ from scf_contracts import (
     TokenUsage,
 )
 from scf_db.base import Base
-from scf_db.models import CostEvent, KnowledgeSource, Workspace
+from scf_db.models import AuditLog, CostEvent, KnowledgeSource, Workspace
 from scf_db.models.cost import ModelPrice
 from scf_db.models.world import WorldDocument, WorldEvidence, WorldFact
 from scf_knowledge import DeterministicEmbeddingClient, FixtureRerankerClient, KnowledgeService
@@ -445,3 +445,166 @@ def test_a_documents_text_can_only_add_facts(
     with factory() as s:
         facts = s.scalars(select(WorldFact).where(WorldFact.actor == "scf:reading")).all()
         assert {fact.source_kind for fact in facts} == {"document"}
+
+
+# --- versions and deletions (#761) ------------------------------------------- #
+
+NOTHING = '{"statements": []}'
+GUIDE = "# Guide\n\nOrion uses Postgres.\n\nOrion costs 40.\n"
+SAID = json.dumps(
+    {
+        "statements": [
+            {"quote": quote, "subject": "Orion", "phrase": phrase, "value": value}
+            for quote, phrase, value in (
+                ("Orion uses Postgres", "uses", "Postgres"),
+                ("Orion costs 40", "costs", "40"),
+            )
+        ]
+    }
+)
+
+
+def _stated(factory: sessionmaker[Session]) -> dict[str, str | None]:
+    """The newest of each fact but a name, and why it was withdrawn."""
+    with factory() as s:
+        rows = s.scalars(select(WorldFact).order_by(WorldFact.created_at))
+        return {row.phrase: row.invalidated_reason for row in rows if row.phrase != "known as"}
+
+
+@pytest.fixture
+def guide(factory: sessionmaker[Session], knowledge: KnowledgeService) -> uuid.UUID:
+    """A source whose one document has been read."""
+    source_id = _source(factory)
+    _sync(factory, knowledge, source_id, {"guide.md": GUIDE, "app.py": "x = 1\n"})
+    assert _read(factory, _reader(SAID)) == ["done"]
+    assert _stated(factory) == {"uses": None, "costs": None}
+    return source_id
+
+
+def test_a_new_version_sends_what_changed_and_withdraws_what_it_dropped(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, guide: uuid.UUID
+) -> None:
+    at = NOW + timedelta(hours=1)
+    text = "# Guide\n\nOrion uses Postgres.\n\nOrion is free.\n"
+    _sync(factory, knowledge, guide, {"guide.md": text, "app.py": "x = 1\n"}, at)
+    client, model, provider = _reader(NOTHING)
+    assert _read(factory, (client, model, provider), at) == ["done"]
+
+    [request] = client.requests  # type: ignore[attr-defined]
+    page = request.messages[-1].content.rpartition("Orion is free.")
+    assert page[1] and "Orion costs" not in repr(request)
+    # The model repeats nothing of the paragraph that stayed, and its fact stays all the same.
+    assert _stated(factory) == {"uses": None, "costs": "unstated"}
+    first, second = _documents(factory)
+    assert (first.version, first.text) == (1, GUIDE.strip())
+    assert (second.pages, second.status) == (1, "done")
+    with factory() as s:
+        [read] = [
+            entry.details
+            for entry in s.scalars(select(AuditLog).order_by(AuditLog.created_at))
+            if entry.target_id == second.id
+        ]
+    assert read["facts_withdrawn"] == 1
+
+
+def test_a_version_that_only_drops_a_paragraph_costs_no_model_call(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, guide: uuid.UUID
+) -> None:
+    at = NOW + timedelta(hours=1)
+    text = "# Guide\n\nOrion   uses\nPostgres.\n"
+    _sync(factory, knowledge, guide, {"guide.md": text, "app.py": "x = 1\n"}, at)
+    reader = _reader()
+    assert _read(factory, reader, at) == ["done"]
+    assert reader[0].requests == []  # type: ignore[attr-defined]
+    assert _stated(factory) == {"uses": None, "costs": "unstated"}
+
+
+def test_a_reading_that_failed_withdraws_nothing(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, guide: uuid.UUID
+) -> None:
+    text = "# Guide\n\nOrion is free.\n"
+    at = NOW + timedelta(hours=1)
+    _sync(factory, knowledge, guide, {"guide.md": text, "app.py": "x = 1\n"}, at)
+    reader = _reader(*[RuntimeError("the model is down")] * 4)
+    for _ in range(4):
+        assert _read(factory, reader, at) == ["failed"]
+        at += timedelta(minutes=30)
+    assert [d.status for d in _documents(factory)] == ["done", "failed"]
+    assert _stated(factory) == {"uses": None, "costs": None}
+
+
+def test_a_source_keeps_as_many_versions_as_it_says(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    source_id = _source(factory)
+    with factory() as s:
+        source = s.get_one(KnowledgeSource, source_id)
+        source.config = {"world": {"pages_per_day": 100, "versions_kept": 2}}
+        s.commit()
+    for number in range(4):
+        at = NOW + timedelta(hours=number)
+        _sync(factory, knowledge, source_id, {"a.md": f"# A\n\nDraft {number}.\n"}, at)
+        assert _read(factory, _reader(NOTHING), at) == ["done"]
+    assert [d.text is not None for d in _documents(factory)] == [False, False, True, True]
+
+
+def test_a_document_gone_from_its_source_takes_its_facts_and_brings_them_back(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, guide: uuid.UUID
+) -> None:
+    at = datetime.now(UTC) + timedelta(hours=1)
+    _sync(factory, knowledge, guide, {"app.py": "x = 1\n"}, at)
+    _sweep(factory, at)
+    assert set(_stated(factory).values()) == {"source_deleted"}
+    [document] = _documents(factory)
+    assert (document.deleted_by, document.text) == ("scf:sync", GUIDE.strip())
+    _sweep(factory, at)  # followed once
+    assert _count(factory, WorldFact) == 3
+
+    at += timedelta(hours=1)
+    _sync(factory, knowledge, guide, {"guide.md": GUIDE, "app.py": "x = 1\n"}, at)
+    assert _sweep(factory, at) == []  # the same text is not read again
+    assert _stated(factory) == {"uses": None, "costs": None}
+    [document] = _documents(factory)
+    assert document.deleted_at is None
+    with factory() as s:
+        actions = [
+            entry.action
+            for entry in s.scalars(select(AuditLog).order_by(AuditLog.created_at, AuditLog.id))
+            if entry.action.startswith("world.document_")
+        ]
+    assert sorted(actions) == [
+        "world.document_deleted",
+        "world.document_read",
+        "world.document_restored",
+    ]
+
+
+def test_a_document_gone_for_long_is_read_anew_when_it_returns(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, guide: uuid.UUID
+) -> None:
+    at = datetime.now(UTC) + timedelta(hours=1)
+    _sync(factory, knowledge, guide, {"app.py": "x = 1\n"}, at)
+    _sweep(factory, at)
+    at += timedelta(days=31)
+    _sweep(factory, at)
+    assert [d.text for d in _documents(factory)] == [None]
+
+    _sync(factory, knowledge, guide, {"guide.md": GUIDE, "app.py": "x = 1\n"}, at)
+    reader = _reader(SAID)
+    assert _read(factory, reader, at) == ["done"]
+    assert len(reader[0].requests) == 1  # type: ignore[attr-defined]
+    assert _stated(factory) == {"uses": None, "costs": None}
+    assert [d.text for d in _documents(factory)] == [None, GUIDE.strip()]
+
+
+def test_a_document_still_in_search_when_a_sync_broke_off_is_not_deleted(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, guide: uuid.UUID
+) -> None:
+    knowledge.documents_gone(str(guide), ["guide.md"])  # and then the sync broke off
+    at = datetime.now(UTC) + timedelta(hours=1)
+    _sweep(factory, at)
+    assert _stated(factory) == {"uses": None, "costs": None}
+    _sync(factory, knowledge, guide, {"guide.md": GUIDE, "app.py": "x = 1\n"}, at)
+    _sweep(factory, at)
+    assert _documents(factory)[0].deleted_at is None
+    assert _stated(factory) == {"uses": None, "costs": None}

@@ -245,6 +245,7 @@ counts them per reason:
 | Reason | The file |
 | --- | --- |
 | `too_large` | is over 1 MB |
+| `unreadable` | could not be opened |
 | `not_text` | is binary |
 | `encoding` | is text that is neither UTF-8 nor UTF-16 |
 | `nul` | is text that holds a NUL character |
@@ -368,7 +369,8 @@ and costs tokens.
   neither is a document over 200,000 characters.
 - **When**: the worker queues new and changed documents within a minute of a
   sync, or of switching the source on. Search works before they are read. An
-  unchanged document is not read again.
+  unchanged document is not read again, and of a changed one only the
+  paragraphs that changed.
 - **The daily limit** counts pages. A page is one model call over at most
   6,000 characters. A document that does not fit in what is left of the day
   waits until the next day (UTC). One with more pages than the whole limit
@@ -379,8 +381,42 @@ and costs tokens.
 - **Cost**: each reading records its model, tokens and cost. The Knowledge
   page shows a source's total, and `GET /world/documents` each document's.
 
-A document is data to the model: its text cannot call a tool, and a reading
-only adds facts and suggestions.
+A document is data to the model: its text cannot call a tool. A reading adds
+facts and suggestions, and withdraws a fact only as described below.
+
+## Versions of a document
+
+A changed document keeps its earlier versions. A quote under a fact opens the
+version it was read from, scrolled to the quote. That page lists the other
+versions and the facts read from the document.
+
+After a changed document is read, a fact is withdrawn with the reason
+`unstated` when all of these hold:
+
+- None of its quotes is in the newest version that was read of any document,
+  ignoring spacing. The model is not asked, so a fact it fails to repeat stays.
+- It comes from documents alone: nobody entered, corrected or accepted it.
+- It has no end. A fact that a later value ended is history.
+
+A reading that fails withdraws nothing.
+
+**How many versions are kept**: the text of the newest 5 by default. An admin
+sets 1 to 50 for a source on the Knowledge page, or with `versions_kept` in
+`PUT /knowledge/sources/{id}/reading`. An older version keeps its text while a
+fact still quotes it.
+
+**Deleting a document**: anyone with write access who is signed in on the web
+can delete one, on its page or under **Documents** on the Knowledge page. It
+leaves search, the facts that only it states are withdrawn with the reason
+`source_deleted`, and later syncs leave it out. **Undo** brings all of it back
+for 30 days; its passages are found by meaning again after the next sync. Then
+its text is deleted. To leave no trace of a fact's words, use
+[Removing a fact for good](#removing-a-fact-for-good).
+
+**A document gone from its source** is treated the same way once a sync has
+removed it from the index, and it returns by itself when the source has it
+again. A sync that fails, stops half-way or reads nothing never counts, and
+neither does a file that is there but could not be read.
 
 ## Removing a fact for good
 

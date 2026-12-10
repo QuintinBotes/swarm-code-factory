@@ -233,3 +233,31 @@ export function gateSummary(gate: Record<string, unknown>): string | null {
   }
   return decision;
 }
+
+/** Where a document is, without the source's id. */
+export function documentName(document: { path: string | null; source_ref: string }): string {
+  return document.path ?? sourceName(document.source_ref);
+}
+
+export function sourceName(sourceRef: string): string {
+  return sourceRef.replace(/^knowledge:[^/]*\//, "");
+}
+
+/** The start and end of `quote` in `text`, however either is spaced. */
+export function findQuote(text: string, quote: string): [number, number] | null {
+  const letters = [...quote.replace(/\s+/g, "")];
+  if (letters.length === 0) return null;
+  const pattern = letters.map((c) => c.replace(/[.*+?^${}()|[\]\\/-]/, "\\$&")).join("\\s*");
+  const match = new RegExp(pattern).exec(text);
+  return match ? [match.index, match.index + match[0].length] : null;
+}
+
+const WITHDRAWN: Record<string, string> = {
+  source_deleted: "source deleted",
+  unstated: "no document states it any more",
+};
+
+/** Why a fact was withdrawn, in words. */
+export function formatWithdrawn(reason: string): string {
+  return WITHDRAWN[reason] ?? reason;
+}

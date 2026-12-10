@@ -44,6 +44,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -79,6 +80,7 @@ from scf_db.models import (
     RetrievalTermStat,
     RetrievalWorkspaceStat,
 )
+from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.redaction import redact_secrets
 from scf_knowledge.removed import RemovalKey, Removals, redacted_chunks
@@ -551,6 +553,18 @@ class PgVectorStore:
             # Masked by the sync already, but a fact may have been removed since it began.
             removals = Removals.of(session, workspace_id, self._removal_key)
             chunks = redacted_chunks(chunks, removals.mask)
+            # A document that a person deleted stays out (#761).
+            kept_out = set(
+                session.scalars(
+                    select(WorldDocument.path).where(
+                        WorldDocument.knowledge_source_id == source_uuid,
+                        WorldDocument.deleted_at.is_not(None),
+                        WorldDocument.deleted_by != SYNC_ACTOR,
+                    )
+                )
+            )
+            given = len(chunks)
+            chunks = [c for c in chunks if c.path is None or c.path not in kept_out]
             is_postgres = session.get_bind().dialect.name == "postgresql"
 
             # Only the paths being written: a sync writing batch by batch never
@@ -568,7 +582,7 @@ class PgVectorStore:
 
             pending: list[tuple[Chunk, str]] = []
             seen: set[tuple[str | None, str]] = set()
-            skipped = 0
+            skipped = given - len(chunks)
             for chunk in chunks:
                 key = (chunk.path, chunk.content_hash or _hash(chunk.content))
                 if key in existing or key in seen:
@@ -785,6 +799,29 @@ class PgVectorStore:
         chunks of files that changed (before re-indexing) or were deleted.
         """
         return self._delete_in(uuid.UUID(str(source_id)), RetrievalChunk.path, paths)
+
+    def documents_gone(self, source_id: str, paths: Iterable[str]) -> None:
+        """Mark the documents at ``paths`` as gone from their source (#761).
+
+        Only a mark: what reads documents withdraws their facts, or takes the mark off
+        again when the source turns out to have them.
+        """
+        with self._session_factory() as session:
+            for page in _pages(sorted(paths), _IN_PAGE):
+                session.execute(
+                    update(WorldDocument)
+                    .where(
+                        WorldDocument.knowledge_source_id == uuid.UUID(str(source_id)),
+                        WorldDocument.path.in_(list(page)),
+                        WorldDocument.deleted_at.is_(None),
+                    )
+                    .values(
+                        deleted_at=datetime.now(UTC),
+                        status=case((WorldDocument.status == "done", "done"), else_="cancelled"),
+                        lease_until=None,
+                    )
+                )
+            session.commit()
 
     def delete_chunks(self, source_id: str, ids: Iterable[uuid.UUID]) -> int:
         """Delete these chunks of ``source_id``."""

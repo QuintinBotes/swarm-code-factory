@@ -233,6 +233,10 @@ class KnowledgeService:
         """Delete every indexed chunk of ``source_id`` whose path is in ``paths``."""
         return self._require_store().delete_source_paths(source_id, paths)
 
+    def documents_gone(self, source_id: str, paths: Iterable[str]) -> None:
+        """Note that a source no longer has the documents at ``paths`` (see the store)."""
+        self._require_store().documents_gone(source_id, paths)
+
     def delete_stale(self, source_id: str, current: Mapping[str, Collection[str]]) -> int:
         """Delete chunks at ``current``'s paths whose hash is no longer listed there."""
         return self._require_store().delete_stale(source_id, current)

@@ -39,15 +39,21 @@ class Reading:
     drops: tuple[tuple[int, ExtractionDrop], ...]
 
 
-def split_pages(source_ref: str, text: str, max_chars: int = INGEST_BATCH_CHARS) -> list[str]:
+def split_pages(
+    source_ref: str, text: str, max_chars: int = INGEST_BATCH_CHARS, *, read_before: str = ""
+) -> list[str]:
     """Join consecutive paragraphs into pages of at most ``max_chars``.
 
-    A paragraph longer than ``max_chars`` is a page on its own. Each page is
-    what the model sees and what quotes and offsets are verified against.
+    Paragraphs of ``read_before``, the version that was read last, are left out. A
+    paragraph longer than ``max_chars`` is a page on its own. Each page is what the model
+    sees and what quotes and offsets are verified against.
     """
+    known = {" ".join(c.content.split()) for c in chunk_paragraphs(source_ref, read_before)}
     pages: list[list[str]] = []
     size = 0
     for paragraph in (chunk.content for chunk in chunk_paragraphs(source_ref, text)):
+        if " ".join(paragraph.split()) in known:
+            continue
         if pages and size + len(paragraph) + 2 <= max_chars:
             pages[-1].append(paragraph)
             size += len(paragraph) + 2

@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -42,8 +42,11 @@ from scf_api.schemas.world import (
     DecisionIn,
     DecisionOut,
     DeriveOut,
+    DocumentChangeOut,
+    DocumentFactOut,
     DocumentListOut,
     DocumentOut,
+    DocumentPageOut,
     DriftItemOut,
     DriftOut,
     EntityListOut,
@@ -88,7 +91,7 @@ from scf_api.services.world_service import (
 )
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
-from scf_db.models import User, Workspace
+from scf_db.models import User, Workspace, WorldDocument
 from scf_world import (
     ClassDef,
     ConflictError,
@@ -117,6 +120,7 @@ from scf_world.removal import (
     plan_removal,
     remove_fact,
 )
+from scf_world.versions import can_restore, delete_document, restore_document, versions_of
 
 router = APIRouter(
     prefix="/world",
@@ -263,6 +267,7 @@ def _evidence_out(evidence: EvidenceData) -> EvidenceOut:
         start_offset=evidence.start_offset,
         end_offset=evidence.end_offset,
         doc_time=evidence.doc_time,
+        document_id=evidence.document_id,
     )
 
 
@@ -697,24 +702,36 @@ def retract_fact(principal: WriterDep, service: ServiceDep, fact_id: uuid.UUID) 
     return _fact_out(fact, effective_confidence=effective[fact.id])
 
 
-def _removal_preview(
-    service: WorldModelService, workspace_id: uuid.UUID, plan: RemovalPlan
-) -> RemovalPreviewOut:
-    facts = [*plan.facts, *plan.optional]
+def _shown(
+    service: WorldModelService, workspace_id: uuid.UUID, facts: Sequence[FactData]
+) -> list[DocumentFactOut]:
+    """Facts as a person reads them."""
     things = {end for f in facts for end in (f.subject_id, f.object_id) if end is not None}
     named = service.repository.entities_by_ids(workspace_id, things)
-
-    def shown(fact: FactData) -> RemovalFactOut:
-        return RemovalFactOut(
+    return [
+        DocumentFactOut(
             id=fact.id,
             subject=named[fact.subject_id].label,
+            subject_id=fact.subject_id,
             phrase=fact.phrase,
             target=(fact.value or "") if fact.object_id is None else named[fact.object_id].label,
         )
+        for fact in facts
+    ]
+
+
+def _removal_preview(
+    service: WorldModelService, workspace_id: uuid.UUID, plan: RemovalPlan
+) -> RemovalPreviewOut:
+    def shown(facts: Sequence[FactData]) -> list[RemovalFactOut]:
+        return [
+            RemovalFactOut(**line.model_dump(exclude={"subject_id"}))
+            for line in _shown(service, workspace_id, facts)
+        ]
 
     return RemovalPreviewOut(
-        facts=[shown(fact) for fact in plan.facts],
-        optional=[shown(fact) for fact in plan.optional],
+        facts=shown(plan.facts),
+        optional=shown(plan.optional),
         counts=plan.counts,
         digest=plan.digest,
     )
@@ -808,6 +825,7 @@ def ingest(
             "entities_created": result.entities_created,
             "drops": result.drops,
             "drops_by_reason": result.drops_by_reason,
+            "facts_withdrawn": result.facts_withdrawn,
         },
     )
     service.session.commit()
@@ -820,6 +838,7 @@ def ingest(
         drops=result.drops,
         drops_by_reason=result.drops_by_reason,
         fact_ids=list(result.fact_ids),
+        facts_withdrawn=result.facts_withdrawn,
     )
 
 
@@ -829,19 +848,110 @@ def list_documents(
     session: DbSession,
     source: uuid.UUID | None = None,
     status_filter: Annotated[str | None, Query(alias="status", max_length=16)] = None,
+    latest: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> DocumentListOut:
-    """The documents read for facts, newest first, by knowledge source and status."""
+    """The documents read for facts, newest first, by knowledge source and status.
+
+    A document has one item per version, or with ``latest`` only its newest.
+    """
     rows = documents_of(
         session,
         principal.workspace_id,
         source_id=source,
         status=status_filter,
+        latest=latest,
         limit=limit,
         offset=offset,
     )
-    return DocumentListOut(items=[DocumentOut.model_validate(row) for row in rows])
+    return DocumentListOut(items=[_document_out(row) for row in rows])
+
+
+def _document_out(row: WorldDocument) -> DocumentOut:
+    return DocumentOut.model_validate(row).model_copy(
+        update={"can_restore": can_restore(row, now=datetime.now(UTC))}
+    )
+
+
+def _document(
+    service: WorldModelService, principal: Principal, document_id: uuid.UUID
+) -> WorldDocument:
+    row = service.session.get(WorldDocument, document_id)
+    if row is None or row.workspace_id != principal.workspace_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"no document {document_id}")
+    return row
+
+
+@router.get("/documents/{document_id}", response_model=DocumentPageOut)
+def get_document(
+    principal: ReaderDep, service: ServiceDep, document_id: uuid.UUID
+) -> DocumentPageOut:
+    """One version of a document, with its text and the facts read from any version of it."""
+    row = _document(service, principal, document_id)
+    facts = service.repository.facts_of_document(principal.workspace_id, row.source_ref)
+    return DocumentPageOut(
+        **_document_out(row).model_dump(),
+        text=row.text,
+        read_facts=_shown(service, principal.workspace_id, facts),
+    )
+
+
+@router.get("/documents/{document_id}/versions", response_model=DocumentListOut)
+def list_document_versions(
+    principal: ReaderDep, service: ServiceDep, document_id: uuid.UUID
+) -> DocumentListOut:
+    """Every version of a document, newest first."""
+    row = _document(service, principal, document_id)
+    versions = versions_of(service.session, row)
+    return DocumentListOut(items=[_document_out(version) for version in versions])
+
+
+@router.delete("/documents/{document_id}", response_model=DocumentChangeOut)
+def delete_a_document(
+    principal: PersonDep, service: ServiceDep, document_id: uuid.UUID
+) -> DocumentChangeOut:
+    """Delete a document, all its versions (WRITE, signed in on the web).
+
+    It leaves search, and the facts that only it states are withdrawn. A later sync leaves
+    it out. For 30 days it can be brought back.
+    """
+    row = _document(service, principal, document_id)
+    with _world_errors():
+        facts = delete_document(service, row, actor=_actor(principal))
+    return _document_changed(service, principal, "document_deleted", row, facts)
+
+
+@router.post("/documents/{document_id}/restore", response_model=DocumentChangeOut)
+def restore_a_document(
+    principal: PersonDep, service: ServiceDep, document_id: uuid.UUID
+) -> DocumentChangeOut:
+    """Bring a deleted document back to search, with its facts (WRITE, signed in on the web)."""
+    row = _document(service, principal, document_id)
+    with _world_errors():
+        facts = restore_document(service, row)
+    return _document_changed(service, principal, "document_restored", row, facts)
+
+
+def _document_changed(
+    service: WorldModelService,
+    principal: Principal,
+    action: str,
+    row: WorldDocument,
+    facts: Sequence[FactData],
+) -> DocumentChangeOut:
+    fact_ids = [fact.id for fact in facts]
+    _audit(
+        service,
+        principal,
+        action,
+        target_type="world_document",
+        target_id=row.id,
+        details={"fact_ids": [str(fact_id) for fact_id in fact_ids]},
+    )
+    service.session.commit()
+    service.session.refresh(row)
+    return DocumentChangeOut(document=_document_out(row), fact_ids=fact_ids)
 
 
 # --------------------------------------------------------------------------- #

@@ -214,6 +214,8 @@ export interface KnowledgeSourceSummary {
 /** `GET /knowledge/sources/{id}/reading`: reading its documents for facts. 0 pages a day is off. */
 export interface KnowledgeReading {
   pages_per_day: number;
+  /** How many versions of each document keep their text. */
+  versions_kept: number;
   /** Today in UTC. */
   pages_today: number;
   cost_usd: number;
@@ -225,9 +227,28 @@ export interface KnowledgeReading {
 /** One `GET /world/documents` row, as far as a screen shows it. */
 export interface WorldDocumentOut {
   id: string;
+  source_ref: string;
   path: string | null;
+  version: number;
   status: string;
   error: string | null;
+  created_at: string;
+  deleted_at: string | null;
+  /** Whether a person can undo its deletion. */
+  can_restore: boolean;
+}
+
+/** `GET /world/documents/{id}`: one version, with the facts read from any version. */
+export interface WorldDocumentPageOut extends WorldDocumentOut {
+  /** Null when it is no longer kept. */
+  text: string | null;
+  read_facts: {
+    id: string;
+    subject: string;
+    subject_id: string;
+    phrase: string;
+    target: string;
+  }[];
 }
 
 // --- Service / stub envelopes (apps/api) ----------------------------------- //
@@ -2839,6 +2860,8 @@ export interface EvidenceOut {
   start_offset: number;
   end_offset: number;
   doc_time: string | null;
+  /** The version of a document it was read from. */
+  document_id?: string | null;
 }
 
 /** How precisely a valid-time bound is known (the precision ladder). */

@@ -1256,7 +1256,8 @@ def test_the_reading_is_audited_and_says_what_it_used_and_cost(
             select(AuditLog).where(AuditLog.action == "knowledge_source.reading_changed")
         ).all()
         changes = [(e.before, e.after) for e in entries]
-        assert ({"pages_per_day": 0}, {"pages_per_day": 25}) in changes
+        off, on = ({"pages_per_day": pages, "versions_kept": 5} for pages in (0, 25))
+        assert (off, on) in changes
 
 
 @pytest.mark.parametrize("pages", [-1, 10_001, "x", None])
@@ -1266,6 +1267,36 @@ def test_a_daily_limit_out_of_bounds_is_refused(
     url = f"/knowledge/sources/{source_id}/reading"
     assert client.put(url, json={"pages_per_day": pages}).status_code == 422
     assert client.get(url).json()["pages_per_day"] == 0
+
+
+def test_an_admin_says_how_many_versions_of_a_document_are_kept(
+    client: TestClient, source_id: uuid.UUID, session_factory: sessionmaker[Session]
+) -> None:
+    url = f"/knowledge/sources/{source_id}/reading"
+    with session_factory() as session:
+        for version in (1, 2, 3):
+            session.add(
+                WorldDocument(
+                    workspace_id=uuid.UUID(WORKSPACE_ID),
+                    knowledge_source_id=source_id,
+                    source_ref="a",
+                    version=version,
+                    content_hash="a",
+                    text="words",
+                    status="done",
+                )
+            )
+        session.commit()
+    assert client.get(url).json()["versions_kept"] == 5
+    for bad in (0, 51):
+        assert client.put(url, json={"pages_per_day": 0, "versions_kept": bad}).status_code == 422
+    saved = client.put(url, json={"pages_per_day": 0, "versions_kept": 1})
+    assert saved.json()["versions_kept"] == 1
+    # A limit saved without it leaves it as it is.
+    assert client.put(url, json={"pages_per_day": 3}).json()["versions_kept"] == 1
+    with session_factory() as session:
+        rows = session.scalars(select(WorldDocument).order_by(WorldDocument.version))
+        assert [row.text for row in rows] == [None, None, "words"]
 
 
 def test_the_reading_of_another_workspaces_source_is_not_found(
