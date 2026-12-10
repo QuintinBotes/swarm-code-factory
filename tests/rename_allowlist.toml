@@ -120,12 +120,12 @@ reason = "The deprecated FORGE_* environment names, read as fallbacks for SCF_* 
 [[spans]]
 pattern = '(?i)\bx-forge-[a-z-]+'
 category = "compatibility"
-reason = "HTTP headers on the wire: X-Forge-Signature, X-Forge-PM-Secret."
+reason = "The headers before the rename, until 0.2.0: X-Forge-PM-Secret is still accepted and X-Forge-Signature still sent next to the X-Scf-* ones."
 
 [[spans]]
 pattern = '\bforge_session\b'
 category = "compatibility"
-reason = "The session cookie name; renaming it signs every user out."
+reason = "The session cookie's name before the rename, still read until 0.2.0 so signed-in browsers stay signed in."
 
 [[spans]]
 pattern = '\$\{TEMPORAL_LEGACY_NAMESPACE-forge\}'
@@ -158,9 +158,9 @@ category = "compatibility"
 reason = "The attestation predicate type: written into every signed in-toto statement, the attestation.predicate_type column and the audit chain, and matched by outside verifiers."
 
 [[spans]]
-pattern = '\bforge_(system|svc|pat|scim|agt|int|sc|sy|mc|xxx|zz|x|not|secret|mig|drift|bm25)(_[A-Za-z0-9_-]*)?\b'
+pattern = '\bforge_(system|svc|pat|scim|agt|int|sc|sy|mc|xxx|zz|x|not|secret|mig|drift|bm25)(_[A-Za-z0-9_-]*)?\b|\(scf\|forge\)_'
 category = "compatibility"
-reason = "Prefixes of issued credentials and stored keys (API keys, service tokens, SCIM tokens, advisory-lock and index names); existing values are recognised by prefix."
+reason = "Prefixes of credentials issued before the rename (API keys, service and SCIM tokens), still recognised until 0.2.0 while new ones are issued as scf_, and stored key names (advisory-lock and index names)."
 
 [[spans]]
 pattern = '"authority"\]? ?[:=]=? "forge_policy"'

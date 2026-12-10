@@ -45,7 +45,8 @@ python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"
   (`SecretVault.rotate`); old versions keep decrypting until removed
   (crypto-shred by deleting a retired version).
 - `API_KEY_PEPPER` — HMAC pepper for platform API-key hashing. Platform keys
-  (`forge_pat_*` / `forge_svc_*` / `forge_agt_*`) are one-way hashed and shown
+  (`scf_pat_*` / `scf_svc_*` / `scf_agt_*`; keys minted before the rename as `forge_pat_*`
+  and so on keep working) are one-way hashed and shown
   once at mint; a database dump cannot recover a usable token.
 - Startup is **fail-closed**: missing/malformed key material raises
   immediately rather than falling back to an insecure default.
@@ -333,7 +334,7 @@ the triage of every automated finding is in
 The web app keeps no credential in the browser and has no API-key field. A
 visitor enters a work email; the app asks the API which identity provider owns
 that address (`POST /auth/saml/discover`) and sends the browser to its login
-address. When sign-in completes, the API sets the HTTP-only `forge_session`
+address. When sign-in completes, the API sets the HTTP-only `scf_session`
 cookie, which page scripts cannot read, and every request and WebSocket carries
 it by itself. A sign-in through OIDC that fails sends the browser
 back to the sign-in screen with one of a fixed set of codes (`expired`,

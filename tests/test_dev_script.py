@@ -10,13 +10,15 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "dev.sh"
 
 FAKE_DOCKER = """#!/usr/bin/env bash
 [ -n "${DOCKER_LOG:-}" ] && echo "$*" >>"$DOCKER_LOG"
 case "$*" in
-  *" logs "*) echo "forge_pat_abcdefghijklmnopqrstuvwxyz" ;;
+  *" logs "*) echo "${SEED_KEY:-scf_system_abcdefghijklmnopqrstuvwxyz}" ;;
   *" config "*) echo '{"services": {"db": {"environment": {"POSTGRES_USER": "scf"}}}}' ;;
 esac
 exit 0
@@ -87,3 +89,11 @@ def test_up_moves_a_dev_stack_from_before_the_rename_first(tmp_path: Path) -> No
     first_build = next(i for i, c in enumerate(calls) if "--build" in c)
     role_check = next(i for i, c in enumerate(calls) if "psql -U scf" in c)
     assert role_check < first_build
+
+
+@pytest.mark.parametrize("prefix", ["scf_system", "forge_system"])
+def test_up_prints_the_seeded_key_minted_before_or_after_the_rename(
+    tmp_path: Path, prefix: str
+) -> None:
+    key = f"{prefix}_abcdefghijklmnopqrstuvwxyz"
+    assert f"Bearer {key}" in _up(tmp_path, SEED_KEY=key)

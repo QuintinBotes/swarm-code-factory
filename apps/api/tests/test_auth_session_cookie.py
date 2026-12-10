@@ -1,6 +1,6 @@
 """The SSO session cookie authenticates the API, ``/ws`` and sign-out (#220, FR-001..005).
 
-The OIDC and SAML callbacks set the HTTP-only ``forge_session`` cookie to a 12-hour
+The OIDC and SAML callbacks set the HTTP-only ``scf_session`` cookie to a 12-hour
 session key. A header credential always wins over it; a state-changing request it
 alone authenticates must come from SCF's own origin (``public_url``); a socket opened
 with it must come from SCF's own pages and closes at the API-key socket lifetime, so
@@ -28,12 +28,13 @@ from scf_api.main import create_app
 from scf_api.realtime.manager import ConnectionManager, get_connection_manager
 from scf_api.routers.realtime import get_api_key_socket_lifetime
 from scf_api.settings import Settings, get_settings
+from scf_contracts import legacy_names
 from scf_contracts.enums import APIKeyKind, UserRole
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000220a1")
 OTHER_WS = uuid.UUID("00000000-0000-0000-0000-0000000220a2")
 PERSON = uuid.UUID("00000000-0000-0000-0000-0000000220b1")
-COOKIE = "forge_session"
+COOKIE = "scf_session"
 FOREIGN = "https://evil.example"
 
 
@@ -431,3 +432,58 @@ def test_logout_from_another_origin_is_refused_and_revokes_nothing(
         client.post("/auth/logout", headers=with_cookie(token, origin=FOREIGN)).status_code == 403
     )
     assert client.get("/auth/me", headers=with_cookie(token)).status_code == 200
+
+
+# --------------------------------------------------------------------------- #
+# The cookie's name before the rename is still read until 0.2.0               #
+# --------------------------------------------------------------------------- #
+
+LEGACY_COOKIE = "forge_session"
+
+
+@pytest.fixture
+def warned(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(legacy_names, "_warned", set())
+
+
+def test_a_browser_signed_in_before_the_rename_stays_signed_in(
+    client: TestClient, auth: AuthService, warned: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    _, token = session_key(auth)
+
+    resp = client.get("/auth/me", headers={"cookie": f"{LEGACY_COOKIE}={token}"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["user_id"] == str(PERSON)
+    assert f"the {LEGACY_COOKIE} cookie is deprecated, use {COOKIE}" in caplog.text
+
+
+def test_the_new_cookie_wins_over_the_old_one(client: TestClient, auth: AuthService) -> None:
+    _, token = session_key(auth)
+    both = {"cookie": f"{LEGACY_COOKIE}=not-a-key; {COOKIE}={token}"}
+    assert client.get("/auth/me", headers=both).status_code == 200
+
+
+def test_ws_authenticates_with_the_old_cookie(
+    client: TestClient, auth: AuthService, manager: ConnectionManager
+) -> None:
+    _, token = session_key(auth)
+    headers = {"cookie": f"{LEGACY_COOKIE}={token}", "origin": own_origin()}
+    with client.websocket_connect("/ws", headers=headers):
+        wait_connected(manager)
+
+
+def test_logout_with_the_old_cookie_revokes_its_key_and_clears_both_names(
+    client: TestClient, auth: AuthService
+) -> None:
+    _, token = session_key(auth)
+
+    resp = client.post(
+        "/auth/logout", headers={"cookie": f"{LEGACY_COOKIE}={token}", "origin": own_origin()}
+    )
+
+    assert resp.status_code == 204
+    cleared = resp.headers.get_list("set-cookie")
+    assert [c.split("=", 1)[0] for c in cleared] == [COOKIE, LEGACY_COOKIE]
+    assert all("Max-Age=0" in c for c in cleared)
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401

@@ -11,6 +11,7 @@ docs/self-hosting/rename-to-swarm-code-factory.md lists them for operators.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 
 from scf_contracts.env import REMOVED_IN
 
@@ -43,6 +44,10 @@ LEGACY_CELERY_QUEUE = "forge"
 TASK_PREFIX = "scf."
 LEGACY_TASK_PREFIX = "forge."
 
+#: Header that carries the shared secret of Jira and monday.com webhook deliveries.
+PM_SECRET_HEADER = "x-scf-pm-secret"
+LEGACY_PM_SECRET_HEADER = "x-forge-pm-secret"
+
 
 def warn_once(old: str, new: str) -> None:
     """Log that ``old`` was read and ``new`` should be used, once per process."""
@@ -52,6 +57,16 @@ def warn_once(old: str, new: str) -> None:
     logger.warning("%s is deprecated, use %s (removed in %s)", old, new, REMOVED_IN)
 
 
+def pm_secret(headers: Mapping[str, str]) -> str | None:
+    """The webhook secret in ``headers`` (lower-cased names), under the new header or the old."""
+    if value := headers.get(PM_SECRET_HEADER):
+        return value
+    if value := headers.get(LEGACY_PM_SECRET_HEADER):
+        warn_once(f"the {LEGACY_PM_SECRET_HEADER} header", PM_SECRET_HEADER)
+        return value
+    return None
+
+
 __all__ = [
     "AGENT_AUTHOR",
     "BRANCH_PREFIX",
@@ -59,14 +74,17 @@ __all__ = [
     "LEGACY_AGENT_AUTHOR",
     "LEGACY_BRANCH_PREFIX",
     "LEGACY_CELERY_QUEUE",
+    "LEGACY_PM_SECRET_HEADER",
     "LEGACY_POLICY_DIR",
     "LEGACY_RUN_LABEL",
     "LEGACY_RUN_TRAILER",
     "LEGACY_TASK_PREFIX",
+    "PM_SECRET_HEADER",
     "POLICY_DIR",
     "REMOVED_IN",
     "RUN_LABEL",
     "RUN_TRAILER",
     "TASK_PREFIX",
+    "pm_secret",
     "warn_once",
 ]

@@ -20,7 +20,7 @@ def _store() -> APIKeyStore:
 
 def test_generate_api_token_has_forge_prefix() -> None:
     token = generate_api_token(APIKeyKind.SYSTEM)
-    assert token.startswith("forge_")
+    assert token.startswith("scf_")
     assert len(token) > 30
 
 
@@ -29,7 +29,7 @@ def test_mint_returns_token_once_and_redacted_info() -> None:
     ws = uuid.uuid4()
     info, token = store.mint(workspace_id=ws, name="ci", role=UserRole.AGENT_RUNNER)
     assert isinstance(info, APIKeyInfo)
-    assert token.startswith("forge_")
+    assert token.startswith("scf_")
     # The redacted info must never carry the token or its hash.
     dumped = json.dumps(info.model_dump(mode="json"))
     assert token not in dumped
