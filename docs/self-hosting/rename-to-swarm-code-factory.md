@@ -77,9 +77,10 @@ kept, and a later change will need a migration or a staged rollout.
 
 **Stored data**
 
-- Database tables, columns, indexes, constraints and enum values, including columns such as
-  `forge_task_id`. Alembic revision identifiers and existing migrations: only their first-party
-  import lines changed, and the revision chain is the same.
+- Database tables, indexes, constraints and enum values. Alembic revision identifiers and
+  existing migrations: only their first-party import lines changed, and the revision chain is
+  the same. Three columns were renamed later, by a migration: see
+  [Database columns and API fields](#database-columns-and-api-fields).
 - The key-derivation and MAC labels behind stored secrets and issued tokens
   (`forge-secret-enc-v1`, `forge-internal-service-token-v1`, ...). Credentials are now issued
   with `scf_` prefixes, and those issued before still work: see
@@ -87,10 +88,11 @@ kept, and a later change will need a migration or a staged rollout.
 - Marketplace manifest fields (`min_forge_version`). The `forge-swe` benchmark suite and the
   `forge-official` registry slug. The manifest file name changed later: see
   [Wire names and credentials](#wire-names-and-credentials).
-- Fields that are persisted or on the wire, and the Python attributes that carry them (none has
-  a serialisation alias): `forge_task_id`, `forge_version`, `min_forge_version`,
-  `forge_version_at_sync`, the `forge_version_incompatible` error code, the `forge_wins`
-  conflict policy, the `forge_run_marker` webhook payload key.
+- Values that are persisted or on the wire: `min_forge_version` (the field of signed
+  marketplace manifests and registry indexes, and the API field, column and CLI flag that
+  mirror it), the `forge_version_incompatible` error code, the `forge_wins` conflict policy,
+  the `forge_run_marker` webhook payload key, and the `forge_task_id` key of stored audit
+  metadata.
 - Database trigger and function names. The Terraform variables changed later: see
   [Wire names and credentials](#wire-names-and-credentials).
 
@@ -398,6 +400,23 @@ to `secret/scf`, or set `SCF_VAULT_PATH=forge`. Keys and tokens need nothing: ro
 when you would anyway. The key-derivation labels did not change, so nothing stored is
 re-encrypted.
 
+## Database columns and API fields
+
+Migration `0080_scf_column_names` renames three columns, keeping their values, indexes and
+constraints. The API emits the new field names and still accepts the old ones as input until
+0.2.0; reading one logs `the <old> field is deprecated, use <new> (removed in 0.2.0)` once.
+
+| Column | Before | Now | API field |
+|---|---|---|---|
+| `pm_task_link` | `forge_task_id` | `scf_task_id` | `scf_task_id` in task links and sync outcomes; `forge_task_id` is accepted in a sync outcome |
+| `pm_task_link` | `forge_version_at_sync` | `scf_version_at_sync` | not in the API |
+| `benchmark_submission` | `forge_version` | `scf_version` | `scf_version` in submissions and the leaderboard; `forge_version` is accepted when submitting |
+
+**What to do.** Run the migrations as on any upgrade (`alembic upgrade head`; the Compose and
+Helm installs do it for you). API clients that read `forge_task_id` or `forge_version` from a
+response must read the new names; a client that sends `forge_version` keeps working until
+0.2.0. `alembic downgrade 0079_sync_run_files_skipped` renames the columns back.
+
 ## Queue and workflow names
 
 Celery tasks, the worker queue and the Temporal namespace, task queue, workflow and activity
@@ -455,6 +474,7 @@ reason, and the rename check fails on any other use.
 | Grafana dashboard uids (`forge-cost`, ...) | Grafana's file provisioning cannot change the uid of a dashboard it already has: see [Observability names](#observability-names). |
 | The `forge-official` registry slug, and Semgrep rule ids (`forge-no-*`) | Stored in installs, waivers, `nosemgrep` comments and code-scanning alerts. |
 | `TERVIN_FORGE_TOKEN` | It belongs to the tervin client. |
+| `min_forge_version` | A field of signed package manifests and of registry indexes other registries publish; its API field, column and CLI flag mirror it. |
 | `CHANGELOG.md`, the ADRs, `docs/superpowers/`, recorded scanner output and SBOM snapshots, the triage fixture | History and recorded data, as they were written. SBOMs change at the next release. |
 
 ## Compatibility aliases due for removal
@@ -480,6 +500,7 @@ reason, and the rename check fails on any other use.
 | Browser storage keys `forge.*` / `forge-theme`, moved when first read | 0.1.0 | 0.2.0 | Nothing; a browser that has not opened SCF since the upgrade loses its saved views and theme |
 | `forge-package.yaml`, fetched when a registry has no `scf-package.yaml` | 0.1.0 | 0.2.0 | Publish manifests as `scf-package.yaml` |
 | Terraform variables `forge_repo_url` and `forge_repo_ref` | 0.1.0 | 0.2.0 | Rename them in your tfvars to `scf_repo_url` and `scf_repo_ref` |
+| `forge_version` and `forge_task_id` accepted as input fields | 0.1.0 | 0.2.0 | Send `scf_version` and `scf_task_id` |
 | The `forge-sandbox` namespace and `forge-gvisor` / `forge-kata-fc` RuntimeClasses, used while only they exist, and the `forge.dev/sandbox-runtime` toleration | 0.1.0 | 0.2.0 | Create the `scf-*` objects, label nodes `scf.dev/sandbox-runtime`, and retaint them |
 
 **`FORGE_*` environment variables (#595).** Every setting is read as `SCF_X` first, then as

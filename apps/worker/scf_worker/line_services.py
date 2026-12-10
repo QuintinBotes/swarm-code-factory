@@ -495,7 +495,7 @@ def line_services(
             link = session.scalars(
                 select(PMTaskLink).where(
                     PMTaskLink.workspace_id == inp.workspace_id,
-                    PMTaskLink.forge_task_id == run.task_id,
+                    PMTaskLink.scf_task_id == run.task_id,
                     or_(PMTaskLink.external_id == ticket, PMTaskLink.external_key == ticket),
                 )
             ).first()

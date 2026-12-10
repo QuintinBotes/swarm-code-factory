@@ -237,7 +237,7 @@ reason = "The evaluation corpus and golden sets; their text is what the retrieva
 [[spans]]
 pattern = '\bforge_(task_id|version_at_sync|version_incompatible|version|wins|run_marker)\b|\bmin_forge_version\b'
 category = "compatibility"
-reason = "Fields that are persisted or on the wire, and the Python names that carry them (no serialisation alias renames them): forge_task_id (pm_links column, API schema, event payload), forge_version (benchmark submission and leaderboard API field and column, build manifest key), min_forge_version (signed marketplace manifest field, API field, CLI flag), forge_version_at_sync (column), forge_version_incompatible (API error code), forge_wins (stored conflict-policy value), forge_run_marker (webhook event payload key)."
+reason = "Names that are stored or on the wire: forge_task_id and forge_version, still read as input under their names before migration 0080 renamed them (until 0.2.0), and kept as keys of stored audit metadata; forge_version_at_sync in that migration; forge_version as the build manifest key; min_forge_version (the field of signed marketplace manifests and registry indexes, mirrored by its API field, column and CLI flag); forge_version_incompatible (API error code); forge_wins (stored conflict-policy value); forge_run_marker (webhook event payload key)."
 
 [[spans]]
 pattern = '\bforge_(repo_url|repo_ref|repos|sandbox_egress|egress|secret_key|test|world_fact_guard|block_mutation)\b|\bforge_test_|\bforge_(?=\{|<|\(\?:|"|\.\.\.|\[)|\bnotaforgekey\b|\\bforge_(?=\(\?:)'
