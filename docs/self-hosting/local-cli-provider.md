@@ -64,9 +64,15 @@ credentials.
 2. **Start the bridge on the host**, in its own terminal:
 
    ```bash
-   export SCF_CLI_BRIDGE_TOKEN=$(openssl rand -hex 16)
    make cli-bridge
    ```
+
+   The bridge's token lives in `deploy/secrets/bridge-token` (gitignored, mode
+   600). `make cli-bridge` creates it on first use and `scripts/dev.sh` hands
+   the same file's token to the dev stack, so the two always agree, across
+   restarts and new terminals. An exported `SCF_CLI_BRIDGE_TOKEN` overrides
+   the file on either side. To rotate the token, delete the file and restart
+   both.
 
    `make cli-bridge` runs `uv run python -m scf_cli_bridge.main` —
    **not** `uvicorn scf_cli_bridge.main:app --host ... --port ...`. This
@@ -102,20 +108,24 @@ credentials.
    `/health` requires no auth. `clis` is empty if neither `claude` nor
    `codex` is on the bridge process's `PATH`.
 
-4. **Add these three variables to `deploy/.env.dev`** (or your `.env` for a
-   non-dev compose file) and re-run `make dev-up` / `scripts/dev.sh up` so the
-   worker and API containers pick them up:
+4. **Add these two variables to `deploy/.env.dev`** and re-run
+   `make dev-up` / `scripts/dev.sh up` so the worker and API containers pick
+   them up (`scripts/dev.sh` adds the token from `deploy/secrets/bridge-token`
+   itself; for a non-dev compose file, also set `SCF_CLI_BRIDGE_TOKEN` to that
+   file's contents in its `.env`):
 
    ```bash
    SCF_LOCAL_CLI_ENABLED=1
    SCF_CLI_BRIDGE_URL=http://host.docker.internal:8099
-   SCF_CLI_BRIDGE_TOKEN=<the same token you exported above>
    ```
+
+   A `SCF_CLI_BRIDGE_TOKEN` line left in `deploy/.env.dev` from an older setup
+   is not used; `scripts/dev.sh` says so, and you can remove it.
 
    Leave `SCF_MODEL_PROVIDER` unset — `SCF_LOCAL_CLI_ENABLED` is the
    auto-detect opt-in that only takes effect when no other provider is
    explicitly configured (see "Resolution order" below). `scripts/dev.sh`
-   prints these same three lines automatically whenever it detects `claude`
+   prints these same lines automatically whenever it detects `claude`
    or `codex` on your `PATH` and no `SCF_MODEL_PROVIDER` is set.
 
 5. **Run an agent objective.** A run that previously returned `503 no model
@@ -198,7 +208,6 @@ which CLI is preferred when more than one is detected; it defaults to
 > same shell you start the bridge from:
 >
 > ```bash
-> export SCF_CLI_BRIDGE_TOKEN=$(openssl rand -hex 16)
 > export SCF_LOCAL_CLI_PREFERENCE=codex   # optional; defaults to claude,codex
 > make cli-bridge
 > ```
