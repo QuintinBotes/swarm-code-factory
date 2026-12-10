@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+import pytest
+
+from scf_contracts import legacy_names
 from scf_integrations.pm.jira.webhooks import (
     parse_jira,
     synthesize_delivery_id,
@@ -179,6 +182,23 @@ def test_verify_monday_secret_match_mismatch() -> None:
     assert verify_monday(SECRET, SECRET) is True
     assert verify_monday(SECRET, "wrong") is False
     assert verify_monday(SECRET, None) is False
+
+
+@pytest.mark.parametrize("adapter", ["jira_adapter", "monday_adapter"])
+@pytest.mark.parametrize("header", ["X-Scf-PM-Secret", "X-Forge-PM-Secret"])
+def test_the_secret_is_read_under_the_new_header_and_the_one_before_the_rename(
+    adapter: str, header: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(legacy_names, "_warned", set())
+    verify = request.getfixturevalue(adapter).verify_webhook
+    assert verify(b"{}", {header: SECRET}, SECRET) is True
+    assert verify(b"{}", {header: "wrong"}, SECRET) is False
+    assert verify(b"{}", {}, SECRET) is False
+
+
+def test_the_new_header_wins_over_the_old(jira_adapter) -> None:
+    both = {"X-Scf-PM-Secret": SECRET, "X-Forge-PM-Secret": "wrong"}
+    assert jira_adapter.verify_webhook(b"{}", both, SECRET) is True
 
 
 def test_monday_challenge_handshake() -> None:
