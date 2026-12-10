@@ -165,8 +165,11 @@ tells you exactly why:
 
 The statuses are set by **explicit transitions**, not inferred from the
 document's contents: `POST /spec/specs/{id}/clarify` moves a spec to
-`clarifying`, and `POST /spec/specs/{id}/approve` to `approved`. Unresolved
-`open_questions` do **not** move a spec to `clarifying` on their own — a spec
+`clarifying`, and `POST /spec/specs/{id}/approve` to `approved`. `clarify` and
+`plan` write **templates** (a question, and an ADR of `TODO:` fields) and analyse
+nothing: you answer the question and write the decision in the spec. `approve`
+refuses (409) while an open question has no resolution or a decision still holds
+`TODO:` text. Unresolved `open_questions` do **not** move a spec to `clarifying` on their own — a spec
 with open questions sits at `draft`, which the gate blocks just the same. A
 save never sets the status: the `status` in a saved document is ignored, and
 saving a changed `approved` spec sends it back to `draft` for re-approval. Only

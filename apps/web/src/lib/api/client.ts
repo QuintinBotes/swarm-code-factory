@@ -762,7 +762,7 @@ export class ScfApiClient {
     );
   }
 
-  /** Run the clarification pass: surface + resolve open questions. */
+  /** Add a question template for a person to answer. */
   clarifySpec(specId: string): Promise<SpecManifest> {
     return this.request<SpecManifest>(
       `/spec/specs/${encodeURIComponent(specId)}/clarify`,
@@ -770,7 +770,7 @@ export class ScfApiClient {
     );
   }
 
-  /** Generate the technical plan + ADRs. */
+  /** Write a plan template + placeholder ADR for a person to fill in. */
   planSpec(specId: string): Promise<SpecManifest> {
     return this.request<SpecManifest>(
       `/spec/specs/${encodeURIComponent(specId)}/plan`,

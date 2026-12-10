@@ -539,14 +539,22 @@ def read_constitution(engine: EngineDep, project_id: uuid.UUID) -> Constitution:
 
 @router.post("/specs/{spec_id}/clarify", response_model=SpecManifest, dependencies=[WriteGate])
 def spec_clarify(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
-    """Run the clarification pass."""
+    """Add a question template for a person to answer; moves the spec to ``clarifying``.
+
+    A fixed template: no model reads the spec. A spec that already has open
+    questions keeps them.
+    """
     with _spec_errors():
         return engine.spec_clarify(spec_id)
 
 
 @router.post("/specs/{spec_id}/plan", response_model=SpecManifest, dependencies=[WriteGate])
 def spec_plan(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
-    """Generate the technical plan + ADRs."""
+    """Write a plan template and a placeholder ADR for a person to fill in.
+
+    A fixed template: no model reads the spec or its repositories. A spec that
+    already has decisions keeps them.
+    """
     with _spec_errors():
         return engine.spec_plan(spec_id)
 
@@ -562,6 +570,8 @@ def approve_spec(
 
     409 naming what is missing when the spec has no repositories or no
     acceptance criteria: its tasks would have nothing to run against or verify.
+    409 too while an ADR holds TODO text or a question has no answer from a person
+    (#645), naming the ADR or question.
     409 too naming each of its ``repos`` that is not a repository registered and
     active in the workspace (#682): no run could resolve it.
     """
