@@ -56,6 +56,7 @@ from scf_contracts.enums import KnowledgeSourceKind, SyncMode
 from scf_db.models import KnowledgeSource
 from scf_knowledge.chunking import DEFAULT_MAX_CHARS, chunk_file
 from scf_knowledge.redaction import redact_secrets
+from scf_knowledge.removed import redacted_chunks
 from scf_knowledge.symbols import symbol_chunks
 from scf_knowledge.tracker import CommitRecord, commit_chunks, issue_chunks, pull_chunks
 from scf_policy.loader import PolicyFileRefused, load_policy_mapping
@@ -190,6 +191,10 @@ MAX_COMMITS: int = 5000
 # --------------------------------------------------------------------------- #
 
 
+#: Masks what must not be stored.
+Redact = Callable[[str], str]
+
+
 class SyncStore(Protocol):
     """The minimal store surface sync needs (``PgVectorStore`` satisfies it)."""
 
@@ -245,6 +250,18 @@ def refresh_counts(store: object, source_id: str) -> None:
         store.refresh_counts(source_id)
     except Exception:
         _log.warning("a knowledge source's counts were not refreshed", exc_info=True)
+
+
+@runtime_checkable
+class RedactingStore(Protocol):
+    """A store that also knows which words were removed for good (#759)."""
+
+    def redactor(self, source_id: str) -> Redact: ...
+
+
+def redactor(store: object, source_id: str) -> Redact:
+    """What masks text before it is stored for ``source_id``."""
+    return store.redactor(source_id) if isinstance(store, RedactingStore) else redact_secrets
 
 
 # --------------------------------------------------------------------------- #
@@ -760,7 +777,7 @@ def commit_limit(config: Mapping[str, Any] | None) -> int | None:
     return min(count, MAX_COMMITS)
 
 
-def _history(root: Path, rev: str, max_count: int | None) -> list[Chunk]:
+def _history(root: Path, rev: str, max_count: int | None, redact: Redact) -> list[Chunk]:
     """Commit chunks for ``rev`` when enabled and ``root`` is a git checkout's top."""
     if max_count is None or not (root / ".git").exists():
         return []
@@ -769,7 +786,7 @@ def _history(root: Path, rev: str, max_count: int | None) -> list[Chunk]:
     except subprocess.CalledProcessError:
         return []  # a repository with no commits yet has no history to index
     records = git_log(root, rev, max_count=max_count)
-    return [chunk for record in records for chunk in commit_chunks(record)]
+    return [chunk for record in records for chunk in commit_chunks(record, redact=redact)]
 
 
 # --------------------------------------------------------------------------- #
@@ -790,20 +807,24 @@ SyncProgress = Callable[[int, IndexResult], None]
 _Batch = tuple[Collection[str], Sequence[Chunk]]
 
 
-def _chunk_files(files: Mapping[str, str], paths: Iterable[str], max_chars: int) -> list[Chunk]:
+def _chunk_files(
+    files: Mapping[str, str], paths: Iterable[str], max_chars: int, redact: Redact
+) -> list[Chunk]:
     chunks: list[Chunk] = []
     for path in sorted(paths):
         src = files.get(path)
         if src is None:
             continue
         # Masked whole, before any cut, so no secret is split across chunks unmasked.
-        file_chunks = chunk_file(path, redact_secrets(src), max_chars=max_chars)
+        file_chunks = chunk_file(path, redact(src), max_chars=max_chars)
         chunks.extend(file_chunks)
         chunks.extend(symbol_chunks(file_chunks))
     return chunks
 
 
-def _file_batches(files: Iterable[tuple[str, str]], max_chars: int) -> Iterator[_Batch]:
+def _file_batches(
+    files: Iterable[tuple[str, str]], max_chars: int, redact: Redact
+) -> Iterator[_Batch]:
     """Chunk ``files`` a batch at a time, so only one batch's text is held at once."""
     batch: dict[str, str] = {}
     size = 0
@@ -811,10 +832,10 @@ def _file_batches(files: Iterable[tuple[str, str]], max_chars: int) -> Iterator[
         batch[path] = text
         size += len(text)
         if len(batch) >= SYNC_BATCH_FILES or size >= SYNC_BATCH_CHARS:
-            yield list(batch), _chunk_files(batch, batch, max_chars)
+            yield list(batch), _chunk_files(batch, batch, max_chars, redact)
             batch, size = {}, 0
     if batch:
-        yield list(batch), _chunk_files(batch, batch, max_chars)
+        yield list(batch), _chunk_files(batch, batch, max_chars, redact)
 
 
 def full_sync(
@@ -835,11 +856,12 @@ def full_sync(
     changes indexes and deletes nothing. ``extra`` chunks (commit history)
     are reconciled with the files' own, path by path.
     """
-    batches = _file_batches(files.items(), max_chars)
-    return _reconcile(store, source_id, _then(batches, extra), prune=prune)
+    redact = redactor(store, source_id)
+    batches = _file_batches(files.items(), max_chars, redact)
+    return _reconcile(store, source_id, _then(batches, extra, redact), prune=prune)
 
 
-def _then(batches: Iterable[_Batch], extra: Sequence[Chunk]) -> Iterator[_Batch]:
+def _then(batches: Iterable[_Batch], extra: Sequence[Chunk], redact: Redact) -> Iterator[_Batch]:
     """``batches``, then ``extra`` (commit history) as a batch of its own.
 
     File text is masked whole before it is chunked (:func:`_chunk_files`), and
@@ -849,19 +871,7 @@ def _then(batches: Iterable[_Batch], extra: Sequence[Chunk]) -> Iterator[_Batch]
     """
     yield from batches
     if extra:
-        yield (), _redacted(extra)
-
-
-def _redacted(chunks: Sequence[Chunk]) -> list[Chunk]:
-    """``chunks`` with :func:`redact_secrets` applied, re-hashing any it changed."""
-    out: list[Chunk] = []
-    for chunk in chunks:
-        content = redact_secrets(chunk.content)
-        if content != chunk.content:
-            content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
-            chunk = chunk.model_copy(update={"content": content, "content_hash": content_hash})
-        out.append(chunk)
-    return out
+        yield (), redacted_chunks(extra, redact)
 
 
 #: The error of a pruning sync that read nothing for a source with chunks: it deletes nothing.
@@ -972,7 +982,8 @@ def incremental_sync(
     """
     changed = changes.changed_paths
     read = ((path, files[path]) for path in sorted(changed) if path in files)
-    return _incremental(store, source_id, read, changes, max_chars, extra, None)
+    redact = redactor(store, source_id)
+    return _incremental(store, source_id, read, changes, max_chars, extra, None, redact)
 
 
 def _incremental(
@@ -983,11 +994,12 @@ def _incremental(
     max_chars: int,
     extra: Sequence[Chunk],
     progress: SyncProgress | None,
+    redact: Redact,
 ) -> IndexResult:
     return _reconcile(
         store,
         source_id,
-        _then(_file_batches(files, max_chars), extra),
+        _then(_file_batches(files, max_chars, redact), extra, redact),
         prune=False,
         expected=changes.changed_paths,
         removed=changes.removed_paths,
@@ -1028,10 +1040,11 @@ def sync_source(
         raise ValueError("the sync root is missing or not a directory")
     skipped: dict[str, list[str]] = {}
     rules = knowledge_rules(root)
+    redact = redactor(store, source_id)
     if mode in (SyncMode.FULL, SyncMode.SYNC_AND_INDEX):
-        history = _history(root, "HEAD", max_commits)
+        history = _history(root, "HEAD", max_commits, redact)
         files = iter_source_files(root, skipped=skipped, rules=rules)
-        batches = _then(_file_batches(files, DEFAULT_MAX_CHARS), history)
+        batches = _then(_file_batches(files, DEFAULT_MAX_CHARS, redact), history, redact)
         result = _reconcile(store, source_id, batches, prune=prune, progress=progress)
         return _with_skipped(result, skipped)
 
@@ -1039,11 +1052,11 @@ def sync_source(
         if not base_ref:
             raise ValueError("incremental sync requires a base_ref (the git ref to diff from)")
         changes = git_changed_files(root, base_ref, head_ref)
-        history = _history(root, f"{base_ref}..{head_ref or 'HEAD'}", max_commits)
+        history = _history(root, f"{base_ref}..{head_ref or 'HEAD'}", max_commits, redact)
         changed = changes.changed_paths
         files = iter_source_files(root, skipped=skipped, rules=rules, paths=changed)
         result = _incremental(
-            store, source_id, files, changes, DEFAULT_MAX_CHARS, history, progress
+            store, source_id, files, changes, DEFAULT_MAX_CHARS, history, progress, redact
         )
         return _with_skipped(result, skipped, changed)
 
@@ -1143,11 +1156,16 @@ def sync_tracker(
     repo = tracker_repo(source.uri)
     comments = _by_number(client.iter_pages(repo, "issues/comments", _COMMENTS), "issue_url")
     reviews = _by_number(client.iter_pages(repo, "pulls/comments", _COMMENTS), "pull_request_url")
+    redact = redactor(store, str(source.id))
     chunks: list[Chunk] = []
     for issue in client.iter_pages(repo, "issues", _ITEMS):
         if "pull_request" not in issue:  # the issues listing includes PRs
-            chunks += issue_chunks(issue, comments[issue["number"]], max_chars=max_chars)
+            chunks += issue_chunks(
+                issue, comments[issue["number"]], max_chars=max_chars, redact=redact
+            )
     for pull in client.iter_pages(repo, "pulls", _ITEMS):
         number = pull["number"]
-        chunks += pull_chunks(pull, comments[number], reviews[number], max_chars=max_chars)
-    return _reconcile(store, str(source.id), _then((), chunks), prune=True)
+        chunks += pull_chunks(
+            pull, comments[number], reviews[number], max_chars=max_chars, redact=redact
+        )
+    return _reconcile(store, str(source.id), _then((), chunks, redact), prune=True)

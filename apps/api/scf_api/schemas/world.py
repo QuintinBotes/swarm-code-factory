@@ -17,6 +17,7 @@ from scf_world import (
     RelationKind,
     StatementInput,
 )
+from scf_world.removal import MAX_OPTIONAL
 from scf_world.service import MAX_INGEST_CHARS
 
 
@@ -103,6 +104,9 @@ class FactOut(BaseModel):
     recorded_at: datetime
     invalidated_at: datetime | None
     invalidated_reason: str | None
+    #: When its words were removed for good, and the kind of reason given (#759).
+    removed_at: datetime | None = None
+    removed_reason: str | None = None
     evidence: list[EvidenceOut] = Field(default_factory=list)
 
 
@@ -112,6 +116,42 @@ class FactWriteOut(FactOut):
 
 class FactListOut(BaseModel):
     items: list[FactOut]
+
+
+class RemovalFactOut(BaseModel):
+    """A fact as the person removing it reads it."""
+
+    id: uuid.UUID
+    subject: str
+    phrase: str
+    target: str
+
+
+class RemovalPreviewOut(BaseModel):
+    """What removing a fact for good takes with it (#759)."""
+
+    facts: list[RemovalFactOut]
+    #: Other facts with the same value, or that lose a quote: removed only when asked.
+    optional: list[RemovalFactOut]
+    #: The rows that change, by table.
+    counts: dict[str, int]
+    #: Stands for all of it: sent back, so that nothing else is removed.
+    digest: str
+
+
+class RemovalIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason_kind: Literal["personal_data", "agreement_ended", "added_by_mistake", "other"]
+    #: The optional facts to remove too.
+    also_fact_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_OPTIONAL)
+    digest: str
+
+
+class RemovalOut(BaseModel):
+    id: uuid.UUID
+    fact_ids: list[uuid.UUID]
+    counts: dict[str, int]
 
 
 class FeedbackOut(BaseModel):

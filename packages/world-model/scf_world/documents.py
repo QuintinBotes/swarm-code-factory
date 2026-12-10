@@ -23,6 +23,7 @@ from scf_contracts.redaction import redact_secrets
 from scf_db.models import KnowledgeSource, RetrievalChunk
 from scf_db.models.enums import ChunkType
 from scf_db.models.world import WorldAllowance, WorldDocument
+from scf_knowledge.removed import RemovalKey, Removals
 from scf_world.reading import split_pages
 
 #: Longest document that is read.
@@ -136,7 +137,9 @@ def latest_version(session: Session, workspace_id: uuid.UUID, source_ref: str) -
     return newest or 0
 
 
-def queue_documents(session: Session, source_id: uuid.UUID, *, now: datetime) -> int:
+def queue_documents(
+    session: Session, source_id: uuid.UUID, *, now: datetime, removal_key: RemovalKey | None = None
+) -> int:
     """Queue what is new or changed in a source since its last sync was looked at; how many.
 
     A source that is off, or has not synced since, queues nothing. The source's row lock
@@ -162,9 +165,10 @@ def queue_documents(session: Session, source_id: uuid.UUID, *, now: datetime) ->
     ):
         latest[ref] = (version, known)
 
+    removals = Removals.of(session, source.workspace_id, removal_key)
     queued = 0
     for path, stored in _source_documents(session, source_id):
-        text = redact_secrets(stored)
+        text = removals.mask(redact_secrets(stored))
         ref, digest = document_ref(source_id, path), content_hash(text)
         version, known = latest.get(ref, (0, ""))
         if digest == known:

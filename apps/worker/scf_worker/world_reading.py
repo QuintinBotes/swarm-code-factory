@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from scf_agent.providers import ModelClientConfig, build_model_client
 from scf_agent.providers.router import ModelRouter
 from scf_api.observability.redaction import redact_text
-from scf_api.services.world_service import make_world_service
+from scf_api.services.world_service import make_world_service, removal_key
 from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.audit import AuditEvent
 from scf_db.audit.writer import SqlAuditWriter
@@ -92,7 +92,7 @@ def sweep(
     for source_id in sources:
         try:
             with factory() as session:
-                queue_documents(session, source_id, now=now)
+                queue_documents(session, source_id, now=now, removal_key=removal_key)
                 session.commit()
         except Exception:  # one source's trouble leaves the others alone
             logger.exception("could not queue the documents of knowledge source %s", source_id)

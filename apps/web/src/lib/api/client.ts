@@ -175,6 +175,8 @@ import type {
   WorkflowRevisionDetail,
   WorkflowRevisionSummary,
   WorkflowValidationIssue,
+  WorldRemovalIn,
+  WorldRemovalPreviewOut,
 } from "./types";
 
 /**
@@ -1759,6 +1761,25 @@ export class ScfApiClient {
   listWorldConflicts(query?: { at?: string }): Promise<ConflictsOut> {
     return this.request<ConflictsOut>("/world/conflicts", {
       query: query as RequestOptions["query"],
+    });
+  }
+
+  /** What removing a fact for good takes with it (admin, signed in). */
+  previewWorldRemoval(
+    factId: string,
+    alsoFactIds: string[] = [],
+  ): Promise<WorldRemovalPreviewOut> {
+    const also = alsoFactIds.map((id) => `also_fact_ids=${encodeURIComponent(id)}`);
+    return this.request(
+      `/world/facts/${encodeURIComponent(factId)}/removal?${also.join("&")}`,
+    );
+  }
+
+  /** Remove a fact's content for good; 409 when what would go has changed. */
+  removeWorldFact(factId: string, body: WorldRemovalIn): Promise<unknown> {
+    return this.request(`/world/facts/${encodeURIComponent(factId)}/removal`, {
+      method: "POST",
+      body,
     });
   }
 

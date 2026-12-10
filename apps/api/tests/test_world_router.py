@@ -451,12 +451,16 @@ def auth(monkeypatch: pytest.MonkeyPatch) -> AuthService:
     return service
 
 
-def _jwt(user_id: uuid.UUID = MEMBER, workspace_id: uuid.UUID = WS) -> str:
+def _jwt(
+    user_id: uuid.UUID = MEMBER,
+    workspace_id: uuid.UUID = WS,
+    role: UserRole = UserRole.MEMBER,
+) -> str:
     now = int(time.time())
     claims = SessionClaims(
         sub=user_id,
         wsid=workspace_id,
-        role=UserRole.MEMBER,
+        role=role,
         email="ada@acme.test",
         exp=now + 3600,
         iat=now,
@@ -464,14 +468,19 @@ def _jwt(user_id: uuid.UUID = MEMBER, workspace_id: uuid.UUID = WS) -> str:
     return encode_session_jwt(claims, secret=AUTH_SECRET)
 
 
-def _key(auth: AuthService, kind: str, workspace_id: uuid.UUID = WS) -> str:
+def _key(
+    auth: AuthService,
+    kind: str,
+    workspace_id: uuid.UUID = WS,
+    role: UserRole = UserRole.MEMBER,
+) -> str:
     """One of MEMBER's credentials, or (``unbound``) a key that is nobody's."""
     if kind == "agent":
         return auth.mint_agent_token(workspace_id=workspace_id, name="run", user_id=MEMBER)[1]
     return auth.api_keys.mint(
         workspace_id=workspace_id,
         name=kind,
-        role=UserRole.MEMBER,
+        role=role,
         user_id=None if kind == "unbound" else MEMBER,
         scopes=["read", RUNS_EXECUTE] if kind == "start-runs" else None,
         surface={"web-session": "web", "start-runs": "cli"}.get(kind),
@@ -1050,3 +1059,151 @@ def test_documents_are_listed_by_source_and_status_for_their_own_workspace(
     assert {d["path"] for d in everything.json()["items"]} == {"done.md", "failed.md", "b.md"}
     assert [(d["path"], d["error"]) for d in failed.json()["items"]] == [("failed.md", "why")]
     assert "never listed" not in everything.text
+
+
+# --- removing a fact for good (#759) ------------------------------------------- #
+
+ADMIN = UserRole.ADMIN
+MARKER = "Quux-77 Harbour Street"
+
+
+def _remove(client: TestClient, fact: dict, preview: dict, token: str, **extra: object):
+    return client.post(
+        f"/world/facts/{fact['id']}/removal",
+        json={"reason_kind": "personal_data", "digest": preview["digest"], **extra},
+        headers=_bearer(token),
+    )
+
+
+def _preview(client: TestClient, fact: dict, token: str, **params: object):
+    return client.get(f"/world/facts/{fact['id']}/removal", params=params, headers=_bearer(token))
+
+
+def _facts(client: TestClient, **params: str) -> list[dict]:
+    """The facts but the names, which every thing has."""
+    items = client.get("/world/facts", params=params).json()["items"]
+    return [item for item in items if item["predicate_key"] != "known_as"]
+
+
+@pytest.fixture
+def recorded(factory, clock, auth) -> tuple[TestClient, dict]:
+    """A fact recorded over the API, and the client that did it."""
+    client = _client(factory, clock, None)
+    client.headers.update(_bearer(_jwt()))
+    _declare_based_in(client)
+    fact = _assert_based(client, MARKER)
+    clock.tick(days=1)
+    return client, fact
+
+
+def test_an_admin_removes_a_fact_for_good(factory, clock, recorded) -> None:
+    client, fact = recorded
+    admin = _jwt(MEMBER2, role=ADMIN)
+    before = _facts(client)
+    assert (before[0]["removed_at"], before[0]["removed_reason"]) == (None, None)
+
+    preview = _preview(client, fact, admin).json()
+    assert preview["facts"] == [
+        {"id": fact["id"], "subject": "Acme", "phrase": "based in", "target": MARKER}
+    ]
+    assert (preview["optional"], preview["counts"]["world_fact"]) == ([], 1)
+    resp = _remove(client, fact, preview, admin)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["fact_ids"] == [fact["id"]]
+
+    # Gone from now, and "removed" at the moment it was known.
+    clock.tick(days=1)
+    assert _facts(client) == []
+    [past] = [item for item in _facts(client, as_of=T0.isoformat()) if item["removed_at"]]
+    assert (past["id"], past["removed_reason"]) == (fact["id"], "personal_data")
+    assert past["removed_at"].startswith("2026-01-02")
+    assert past["invalidated_reason"] == "removed"
+    assert (past["phrase"], past["value"]) == ("[removed]", "[removed]")
+    profile = client.get(f"/world/entities/{fact['subject_id']}", params={"as_of": T0.isoformat()})
+    assert profile.json()["facts"][0]["removed_reason"] == "personal_data"
+
+    # A person who states it again is told, and nothing is stored.
+    again = client.post(
+        "/world/facts",
+        json={
+            "subject": "acme",
+            "phrase": "based in",
+            "predicate_key": "based_in",
+            "value": MARKER,
+        },
+    )
+    assert again.status_code == 409
+    assert _facts(client) == []
+    # It can't be removed twice.
+    assert _preview(client, fact, admin).status_code == 409
+
+
+def test_every_removal_is_in_the_audit_log_without_the_words(factory, clock, recorded) -> None:
+    client, fact = recorded
+    admin = _jwt(MEMBER2, role=ADMIN)
+    preview = _preview(client, fact, admin).json()
+    removal = _remove(client, fact, preview, admin).json()
+
+    with factory() as session:
+        rows = list(session.scalars(select(AuditLog).where(AuditLog.action.like("world.%"))))
+    [entry] = [row for row in rows if row.action == "world.fact_removed"]
+    assert (entry.target_id, entry.actor_id) == (uuid.UUID(fact["id"]), MEMBER2)
+    assert entry.details == {
+        "removal_id": removal["id"],
+        "reason_kind": "personal_data",
+        "fact_ids": [fact["id"]],
+        "counts": preview["counts"],
+    }
+    of_facts = [row for row in rows if not row.action.startswith("world.relation_")]
+    for words in (MARKER, "based in", "Acme"):
+        assert not any(words in json.dumps(row.details) for row in of_facts)
+    checked = client.post("/audit/verify", json={}, headers=_bearer(admin))
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["ok"] is True
+
+
+@pytest.mark.parametrize("who", ["member", "admin's key", "agent", "viewer"])
+def test_only_an_admin_signed_in_on_the_web_removes(
+    factory, clock, auth, recorded, who: str
+) -> None:
+    client, fact = recorded
+    token = {
+        "member": lambda: _jwt(MEMBER2),
+        "viewer": lambda: _jwt(MEMBER2, role=UserRole.VIEWER),
+        "admin's key": lambda: _key(auth, "person-bound", role=ADMIN),
+        "agent": lambda: _key(auth, "agent"),
+    }[who]()
+    preview = _preview(client, fact, _jwt(MEMBER2, role=ADMIN)).json()
+
+    assert _preview(client, fact, token).status_code == 403
+    assert _remove(client, fact, preview, token).status_code == 403
+    assert _facts(client)[0]["value"] == MARKER
+
+
+def test_another_workspaces_admin_finds_no_fact_to_remove(clock, recorded) -> None:
+    client, fact = recorded
+    theirs = _jwt(MEMBER2, WS2, ADMIN)
+    assert _preview(client, fact, theirs).status_code == 404
+    assert _remove(client, fact, {"digest": "x"}, theirs).status_code == 404
+
+
+def test_what_changed_since_the_preview_is_shown_before_anything_goes(clock, recorded) -> None:
+    client, fact = recorded
+    admin = _jwt(MEMBER2, role=ADMIN)
+    preview = _preview(client, fact, admin).json()
+    other = client.post(
+        "/world/facts",
+        json={"subject": "Globex", "phrase": "ships from", "value": MARKER},
+    ).json()
+
+    resp = _remove(client, fact, preview, admin)
+
+    assert resp.status_code == 409
+    new = resp.json()["detail"]["preview"]
+    assert [item["id"] for item in new["optional"]] == [other["id"]]
+    assert len(_facts(client)) == 2
+    ticked = _preview(client, fact, admin, also_fact_ids=other["id"]).json()
+    assert {item["id"] for item in ticked["facts"]} == {fact["id"], other["id"]}
+    resp = _remove(client, fact, ticked, admin, also_fact_ids=[other["id"]])
+    assert resp.status_code == 200, resp.text
+    assert _facts(client) == []

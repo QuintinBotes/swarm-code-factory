@@ -53,6 +53,7 @@ class InvalidatedReason(enum.StrEnum):
     UNDERIVED = "underived"
     SOURCE_DELETED = "source_deleted"
     MERGED_AWAY = "merged_away"
+    REMOVED = "removed"
 
 
 class ProposalStatus(enum.StrEnum):
@@ -76,6 +77,10 @@ class NotFoundError(WorldModelError):
 
 class ConflictError(WorldModelError):
     """The request conflicts with current ledger state (HTTP 409)."""
+
+
+class RemovedError(ConflictError):
+    """The statement was removed for good, and is not recorded again (HTTP 409)."""
 
 
 class ForbiddenError(WorldModelError, PermissionError):
@@ -209,6 +214,8 @@ class FactData:
     recorded_at: datetime
     invalidated_at: datetime | None
     invalidated_reason: InvalidatedReason | None
+    #: When its words were removed for good (#759).
+    removed_at: datetime | None = None
 
     @property
     def from_bound(self) -> WorldBound:
