@@ -83,7 +83,7 @@ def _principal(role: UserRole) -> Principal:
         user_id=uuid.uuid4(),
         workspace_id=WORKSPACE_ID,
         role=role,
-        email="x@forge.local",
+        email="x@scf.local",
         auth_method="test",
         scopes=["*"],
     )

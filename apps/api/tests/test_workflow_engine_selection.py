@@ -23,7 +23,7 @@ def make_test_principal(*, workspace_id: uuid.UUID) -> Principal:
         user_id=uuid.uuid4(),
         workspace_id=workspace_id,
         role=UserRole.MEMBER,
-        email="m@forge.local",
+        email="m@scf.local",
         auth_method="test",
         scopes=["*"],
     )

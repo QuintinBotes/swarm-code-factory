@@ -434,7 +434,7 @@ than weaken them:
   writes disabled.
 - **MCP token binding (RFC 8707).** Tokens are bound to the specific MCP resource
   they were issued for, so a token cannot be replayed against another server.
-- **Repo policy is deny-by-default.** `.forge/policy.yaml` governs what an agent
+- **Repo policy is deny-by-default.** `.scf/policy.yaml` governs what an agent
   may touch; a `deny` glob beats an `allow` glob and unknown actions are denied.
   A run reads it from its base branch (the task's `base_branch`, which defaults
   to the repository's registered default branch), at the commit that branch
@@ -586,7 +586,7 @@ escape suite, is published in [Sandbox isolation levels](../security/isolation-l
 
 - **Monotonic isolation lattice.** `worktree < container < gvisor < microvm`.
   `SCF_SANDBOX_KIND` is the workspace **minimum**; a repo's
-  `.forge/policy.yaml` `sandbox.isolation` may *strengthen* it but never weaken
+  `.scf/policy.yaml` `sandbox.isolation` may *strengthen* it but never weaken
   it. An operator mandate of `microvm` cannot be undercut by a repo policy.
 - **No silent downgrade — ever.** If the resolved kind's runtime is not
   registered (or `/dev/kvm` is missing for `microvm`), worker boot and the run
@@ -907,6 +907,7 @@ Kubernetes pod is still open (FR-013).
 |---|---|
 | `GET /agent/runs/{run_id}/record/inputs` | The run's stored objective. |
 | `POST /agent/runs/{run_id}/record/events` | Appends one event (`type`, `summary`, `payload`). SCF numbers it, redacts and truncates its text as the worker does, and sets its provenance (`enforcement`, `observed_by`, `enforceable`); the caller's claims are ignored. A type outside the event vocabulary gets `422`. A retry with the same `Idempotency-Key` stores one event. |
+| `POST /agent/runs/{run_id}/record/steps` | Saves one step of the run, so a client following the run sees it, and appends the step's events as the route above does. SCF redacts and truncates its text. |
 | `POST /agent/runs/{run_id}/record/handoff` | Records the run's result for close-out, once: a second attempt gets `409` and the first is kept. |
 | `POST /agent/runs/{run_id}/record/usage` | Records one model call (`request_id`, `provider`, `model`, `kind`, `prompt_tokens`, `completion_tokens`) in the cost ledger, priced. SCF sets the workspace, run, task, project and time; the caller's claims are ignored. A retry with the same `request_id` stores one row; a ledger failure gets `503`. |
 | `GET /agent/runs/{run_id}/record/spend-cap` | Why a hard spend cap over the run's workspace or project stops it (`reason`), or `null`. The run asks before its model calls and stops as an in-process run does; a cap whose ledger cannot be read stops it, and caps that cannot be read at all stop nothing, since admission checked them. |

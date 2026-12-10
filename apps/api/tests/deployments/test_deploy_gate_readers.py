@@ -42,6 +42,7 @@ class FakeGitHub:
 
     def __init__(self) -> None:
         self.policy: str | None = None
+        self.policy_dir = ".scf"
         self.there = True
         self.checks: list[dict[str, Any]] = [GREEN]
         self.app = True
@@ -66,8 +67,8 @@ class FakeGitHub:
             return httpx.Response(404, json={"message": "Not Found"})
         if path.endswith("/check-runs"):
             return httpx.Response(200, json={"check_runs": self.checks})
-        if path.endswith("/.forge/policy.yaml"):
-            if self.policy is None:
+        if path.endswith("/policy.yaml"):
+            if self.policy is None or f"/{self.policy_dir}/" not in path:
                 return httpx.Response(404, json={"message": "Not Found"})
             content = base64.b64encode(self.policy.encode()).decode()
             return httpx.Response(200, json={"encoding": "base64", "content": content})
@@ -111,9 +112,11 @@ def service(
 
 
 # ---------------------------------------------------------------------- the policy
+@pytest.mark.parametrize("policy_dir", [".scf", ".forge"])
 def test_the_policy_is_the_one_on_the_repositorys_default_branch(
-    github: FakeGitHub, readers: GateReaders
+    github: FakeGitHub, readers: GateReaders, policy_dir: str
 ) -> None:
+    github.policy_dir = policy_dir  # the second is where it was kept before the rename
     github.policy = (
         "repo_id: api\n"
         "deploy_rules: {allow_agent_deploy: true, restricted_environments: [production]}\n"

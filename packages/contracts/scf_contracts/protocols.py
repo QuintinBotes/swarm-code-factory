@@ -214,7 +214,7 @@ class WorkflowEngine(Protocol):
 
 @runtime_checkable
 class PolicyEvaluator(Protocol):
-    """Load ``.forge/policy.yaml`` and evaluate tool calls against it."""
+    """Load ``.scf/policy.yaml`` and evaluate tool calls against it."""
 
     def load(self, repo_root: str | Path) -> Policy: ...
 

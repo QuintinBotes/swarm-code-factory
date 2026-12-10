@@ -93,8 +93,10 @@ up a tool that doesn't have a dedicated adapter without writing code.
 
 ### Who may start a run with a label
 
-A connection's `dispatch` settings let a label (`forge:run` by default) on a
-tracker issue start a run. Each label event is checked against the person who
+A connection's `dispatch` settings let a label (`scf:run` by default) on a
+tracker issue start a run. While the label is the default, the label used before
+the rename, `forge:run`, also starts a run until 0.2.0, so issues already labelled
+keep working; rename the label in your tracker before then. Each label event is checked against the person who
 added it:
 
 - **GitHub Issues.** SCF asks GitHub what permission that person has on the

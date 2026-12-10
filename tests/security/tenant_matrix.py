@@ -427,6 +427,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "GET /workflow/runs/{run_id}",
             "POST /workflow/runs/{run_id}/transition",
             "GET /workflow/runs/{run_id}/stations",
+            "GET /workflow/runs/{run_id}/evidence",
             "GET /workflow/runs/{run_id}/red-team",
             "POST /workflow/runs/{run_id}/red-team",
         ],
@@ -847,6 +848,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /approvals": ("ApprovalRequest",),
     "GET /change-audits": ("ChangeAudit",),
     "GET /attestations": ("Attestation",),
+    "GET /changes": ("ChangeOutcome",),
     "GET /cost/changes": ("ChangeOutcome",),
     "GET /audit": ("AuditLog",),
     "GET /agent/runs": ("AgentRun",),
@@ -1112,7 +1114,7 @@ NO_API_SURFACE: dict[str, str] = {
 #: Routes taking a path parameter that the matrix does not sweep, each with why.
 NOT_AN_IDENTIFIER: dict[str, str] = {
     "PUT /inbox/items/{item_id}/state": "An inbox item id (``approval:<id>``, "
-    "``run:<id>:<n>``, ``review:<id>``) is looked up only among the caller's own "
+    "``run:<id>:<n>``, ``deploy:<id>``...) is looked up only among the caller's own "
     "workspace's waiting items; any other id is 404 and nothing is stored",
     "WS /ws/spec/{spec_id}": "A WebSocket: the spec room resolves the spec in the caller's own "
     "spec root, as the spec routes swept here do",
@@ -1129,6 +1131,7 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
         [
             "GET /agent/runs/{run_id}/record/inputs",
             "POST /agent/runs/{run_id}/record/events",
+            "POST /agent/runs/{run_id}/record/steps",
             "POST /agent/runs/{run_id}/record/handoff",
             "POST /agent/runs/{run_id}/record/usage",
             "GET /agent/runs/{run_id}/record/spend-cap",
@@ -1276,6 +1279,7 @@ NOT_NAMED: dict[str, str] = {
             "POST /policy/test suite.cases[].tool_call.connection_id",
             "POST /observability/runs/{run_id}/trace steps[].tool_call.connection_id",
             "POST /agent/runs/{run_id}/record/handoff steps[].tool_call.connection_id",
+            "POST /agent/runs/{run_id}/record/steps tool_call.connection_id",
         ],
         "An MCP connection's id: a name its workspace chooses, evaluated or recorded as "
         "text, never looked up",
@@ -1290,10 +1294,11 @@ NOT_NAMED: dict[str, str] = {
     ),
     **dict.fromkeys(
         [
-            f"{route} steps[].decision.conditional_matches[].rule_id"
+            f"{route}decision.conditional_matches[].rule_id"
             for route in (
-                "POST /observability/runs/{run_id}/trace",
-                "POST /agent/runs/{run_id}/record/handoff",
+                "POST /observability/runs/{run_id}/trace steps[].",
+                "POST /agent/runs/{run_id}/record/handoff steps[].",
+                "POST /agent/runs/{run_id}/record/steps ",
             )
         ],
         "A policy rule's key recorded in the caller's own trace",

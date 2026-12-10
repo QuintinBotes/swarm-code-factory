@@ -32,7 +32,7 @@ from scf_deploy.gate import (
 )
 from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_integrations.github import GitHubClient
-from scf_policy.loader import POLICY_RELATIVE_PATH
+from scf_policy.loader import LEGACY_POLICY_RELATIVE_PATH, POLICY_RELATIVE_PATH
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
@@ -120,7 +120,10 @@ class _RepositoryReader:
         why = f"the policy of {repo_id} could not be read"
         try:
             with self._github(repo_id, "contents") as client:
-                data = client.default_branch_file(repo_id, POLICY_RELATIVE_PATH.as_posix())
+                for path in (POLICY_RELATIVE_PATH, LEGACY_POLICY_RELATIVE_PATH):
+                    data = client.default_branch_file(repo_id, path.as_posix())
+                    if data is not None:
+                        break
         except Exception as exc:
             if isinstance(exc, _NoGitHubAppError) and get_settings().environment == "development":
                 return None
