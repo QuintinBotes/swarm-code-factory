@@ -393,15 +393,25 @@ _GOVERNED_FIELDS = frozenset(
 )
 
 
-def _unsupported_settings(objective: AgentObjective, task: Task) -> list[str]:
+#: Where a setting goes instead, when that is not the task's field of its name.
+_SETTING_GOES = {
+    "instructions": "put it in the task's description",
+    "repo_targets": "name one repository, and set its skill profile on the task",
+    "execution_mode": "set single_agent on the task",
+} | dict.fromkeys(("model", "run_kind", "confidence_threshold", "max_retries"), "leave it out")
+
+
+def _unsupported_settings(objective: AgentObjective, task: Task | None) -> list[str]:
     """The settings a governed run's agent would not apply, so must not be accepted."""
     unsupported = set(objective.model_dump(exclude_defaults=True)) - _GOVERNED_FIELDS
     targets = objective.repo_targets
     if len(targets) > 1 or (targets and targets[0].skill_profile):
         unsupported.add("repo_targets")  # one repository, with the task's skill profile
-    if task.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
+    if task is not None and task.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
         unsupported.add("execution_mode")  # the agent step refuses it (ADR-0007)
-    return sorted(unsupported)
+    return [
+        f"{name} ({_SETTING_GOES.get(name, 'set it on the task')})" for name in sorted(unsupported)
+    ]
 
 
 def start_governed_run(
@@ -416,7 +426,8 @@ def start_governed_run(
 
     The agent runs in the workflow, after its gates, on the objective's text kept
     on the run (as issue dispatch keeps it, #171) and the task's settings. A
-    request that sets anything else is refused rather than accepted and dropped.
+    request that sets anything else is refused rather than accepted and dropped, with
+    every problem it has in the one refusal (#724).
     Returns the workflow run's id and the id its first agent step will take.
     Server-owned and tracker context keys are stripped: ``server_context`` is
     SCF's own provenance for a tracker reference.
@@ -426,21 +437,38 @@ def start_governed_run(
     from scf_workflow.temporal.engine import TemporalWorkflowEngine
     from scf_workflow.temporal.ids import agent_run_id
 
+    problems: list[str] = []
+    task = None
     if objective.task_id is None:
-        raise GovernedRunRefused("governed_run_requires_task")
-    task = session.get(Task, objective.task_id)
-    if task is None or task.workspace_id != workspace_id:
-        raise TaskNotFound(str(objective.task_id))
-    refuse_blocked_task(session, task)
+        problems.append(
+            "governed_run_requires_task: create one with POST /board/tasks and send its id "
+            "as task_id"
+        )
+    else:
+        task = session.get(Task, objective.task_id)
+        if task is None or task.workspace_id != workspace_id:
+            raise TaskNotFound(str(objective.task_id))
+        try:
+            refuse_blocked_task(session, task)
+        except TaskBlocked as exc:
+            problems.append(exc.reason)
     unsupported = _unsupported_settings(objective, task)
     if unsupported:
-        raise GovernedRunRefused(f"governed_run_unsupported: {', '.join(unsupported)}")
-    for target in objective.repo_targets:
-        if not repo_connected(session, workspace_id, target.repo):
-            raise RepoNotConnected(target.repo)
+        problems.append(f"governed_run_unsupported: {', '.join(unsupported)}")
+    unconnected = [
+        target.repo
+        for target in objective.repo_targets
+        if not repo_connected(session, workspace_id, target.repo)
+    ]
+    if unconnected and not problems:
+        raise RepoNotConnected(unconnected[0])
+    problems += [f"repository {repo!r} is not connected to this workspace" for repo in unconnected]
     objective = with_default_branches(session, workspace_id, objective)
-    if not claim_task_repository(task, objective):
-        raise GovernedRunRefused("task_repository_mismatch")
+    # A refusal commits nothing, so the claim is not kept.
+    if task is not None and not claim_task_repository(task, objective):
+        problems.append("task_repository_mismatch")
+    if problems or task is None:
+        raise GovernedRunRefused("; ".join(problems))
     objective = _with_task_spec(objective, task)
     own = {k: v for k, v in objective.context.items() if k not in STRIPPED_CONTEXT}
     trigger: dict[str, object] = {

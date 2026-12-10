@@ -137,8 +137,57 @@ def test_a_governed_run_without_a_task_is_refused(
     resp = client.post("/agent/runs", json=_body(None))
 
     assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == "governed_run_requires_task"
+    assert resp.json()["detail"] == (
+        "governed_run_requires_task: create one with POST /board/tasks and send its id as task_id"
+    )
     assert enqueued == [] and _runs(agent_session) == [] and fake_temporal.started == []
+
+
+def test_a_refusal_names_every_problem_and_where_each_setting_belongs(
+    client: TestClient,
+    agent_session: Session,
+    fake_temporal: Any,
+) -> None:
+    """#724: one refusal says all a request that ran on the direct path needs."""
+    task = _task(agent_session, repo_targets=[{"repo": "acme/other"}])
+    settings = {"instructions": "Only touch docs/", "restricted_actions": ["run_command"]}
+    unsupported = (
+        "governed_run_unsupported: instructions (put it in the task's description), "
+        "restricted_actions (set it on the task)"
+    )
+
+    resp = client.post("/agent/runs", json=_body(None, **settings))
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == (
+        "governed_run_requires_task: create one with POST /board/tasks and send its id as "
+        f"task_id; {unsupported}"
+    )
+
+    # A task elsewhere, and a repository nobody connected.
+    body = _body(task, repo_targets=[{"repo": "acme/unknown"}], **settings)
+
+    resp = client.post("/agent/runs", json=body)
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == (
+        f"{unsupported}; repository 'acme/unknown' is not connected to this workspace; "
+        "task_repository_mismatch"
+    )
+    assert _runs(agent_session) == [] and fake_temporal.started == []
+
+
+def test_a_refused_request_does_not_give_the_task_its_repository(
+    client: TestClient, agent_session: Session, fake_temporal: Any
+) -> None:
+    task = _task(agent_session)
+
+    resp = client.post("/agent/runs", json=_body(task, instructions="Only touch docs/"))
+
+    assert resp.status_code == 409, resp.text
+    agent_session.rollback()
+    agent_session.refresh(task)
+    assert task.repo_targets == []
 
 
 def test_a_run_with_no_repository_target_is_unaffected(
@@ -346,7 +395,9 @@ def test_a_supervised_task_is_refused_before_its_gates(
     resp = client.post("/agent/runs", json=_body(task))
 
     assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == "governed_run_unsupported: execution_mode"
+    assert resp.json()["detail"] == (
+        "governed_run_unsupported: execution_mode (set single_agent on the task)"
+    )
     assert _runs(agent_session) == [] and fake_temporal.started == []
 
 
@@ -363,6 +414,10 @@ def test_a_run_whose_agent_has_not_started_says_where_it_is_and_why(
     assert waiting.status_code == 200, waiting.text
     assert waiting.json()["status"] == "pending" and not waiting.json()["needs_human"]
     assert waiting.json()["summary"].startswith("No agent has started on this run: it is at ")
+    assert waiting.json()["artifacts"] == {
+        "workflow_run_id": str(run.id),
+        "workflow_state": run.current_state,
+    }
 
     run.current_state = "task_ready"
     run.context = {**run.context, "policy_not_loaded": "no_checks_declared"}
