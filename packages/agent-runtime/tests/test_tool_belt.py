@@ -9,6 +9,7 @@ import pytest
 
 from scf_agent.tools import agent_tool_belt
 from scf_contracts import CommandOutput
+from scf_contracts.dtos import CommitIdentity
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -155,6 +156,18 @@ def test_every_commit_names_the_agent_and_model_once(repo: Path) -> None:
     assert _trailers(repo, "Forge-Run") == []
     author = _git(repo, "log", "-1", "--format=%an <%ae>")
     assert author.strip() == "scf-agent <agent@scf.local>"
+
+
+def test_a_commit_is_authored_by_the_policys_identity(repo: Path) -> None:
+    """#640: the repository's policy names who its agent commits come from."""
+    identity = CommitIdentity(name="Acme Bot", email="bot@acme.example")
+    belt = agent_tool_belt(repo, run_id="run-42", identity=identity)
+    _change(repo)
+    assert belt.dispatch("git_commit", {"message": "Implement handler"}).ok
+
+    author = _git(repo, "log", "-1", "--format=%an <%ae> %cn <%ce>")
+    assert author.strip() == "Acme Bot <bot@acme.example> Acme Bot <bot@acme.example>"
+    assert _trailers(repo, "Scf-Run") == ["run-42"]
 
 
 def test_a_commit_without_a_known_model_names_the_agent_alone(repo: Path) -> None:

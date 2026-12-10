@@ -42,9 +42,9 @@ spec:
               mountPath: /tmp
             {{- include "swarm-code-factory.dbCaVolumeMount" . | nindent 12 }}
             - name: specs
-              mountPath: /srv/forge/specs
+              mountPath: /srv/scf/specs
             - name: worktrees
-              mountPath: /srv/forge/worktrees
+              mountPath: /srv/scf/worktrees
             - name: github-app-key
               mountPath: /etc/forge/secrets
               readOnly: true

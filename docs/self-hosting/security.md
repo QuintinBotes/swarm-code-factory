@@ -480,9 +480,9 @@ ran in as `agent_run.sandbox_kind`.
   other task's worktree or host path is mounted.
 - **Where checkouts and mirrors live.** Each run's checkout is a directory of its
   own under `SCF_SANDBOX_WORKTREE_ROOT`, the path where the worker mounts the
-  worktree volume (`/srv/forge/worktrees` in Compose and Helm). Repository mirrors
+  worktree volume (`/srv/scf/worktrees` in Compose and Helm). Repository mirrors
   live on the same volume, under `SCF_REPO_MIRRORS_DIR`
-  (`/srv/forge/worktrees/mirrors`), and are never mounted into a sandbox. With a
+  (`/srv/scf/worktrees/mirrors`), and are never mounted into a sandbox. With a
   container tier, a run whose checkout root is unset, or whose checkout is not
   under it, fails before any container is created; SCF never mounts the whole
   volume. The worker opens only that run's checkout to the sandbox user (uid
@@ -640,7 +640,7 @@ backend.
 | `SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS` | `forge-gvisor` | the `runtimeClassName` of the `gvisor` tier |
 | `SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS` | `forge-kata-fc` | the `runtimeClassName` of the `microvm` tier |
 | `SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS` | `120` | how long a sandbox pod may take to start |
-| `SCF_SANDBOX_WORKTREE_VOLUME` | `forge_repos` | on Kubernetes, the PersistentVolumeClaim that holds run checkouts |
+| `SCF_SANDBOX_WORKTREE_VOLUME` | `scf_repos` | on Kubernetes, the PersistentVolumeClaim that holds run checkouts |
 
 The worker needs the `kubernetes` Python client (`scf-agent[kubernetes]`). It
 reads in-cluster credentials, or a kubeconfig outside a cluster.
@@ -762,7 +762,7 @@ carries one of three fixed scope sets:
 |---|---|---|
 | `read` | `"decide": false` (the default) | Read what a workspace viewer reads. |
 | `read`, `approvals:decide` | `"decide": true` | Also decide approvals, as its owner with the owner's current role. |
-| `read`, `runs:execute` | `"start_runs": true` | Also what the agent-runner role may do, such as starting and forking agent runs (`POST /agent/runs`), simulating policy, calling the read tools of a connected MCP server, and proposing world-model facts (recorded as an agent's). It cannot record a world-model decision, which would be stored as the person's own. |
+| `read`, `runs:execute` | `"start_runs": true` | Also what the agent-runner role may do, such as starting and forking agent runs (`POST /agent/runs`), simulating policy, calling the read tools of a connected MCP server, and proposing world-model facts (recorded as an agent's, which its owner may then accept or reject in the browser). It cannot record a world-model decision, which would be stored as the person's own. |
 
 ```bash
 curl -fsS -X POST https://<host>/api/auth/personal-tokens \

@@ -303,13 +303,13 @@ The chart's ConfigMap selects the same durable stores as the compose stack's
 `SCF_APPROVAL_BACKEND`, `SCF_AUDIT_BACKEND`, `SCF_BOARD_BACKEND`,
 `SCF_OVERRIDE_GRANT_BACKEND`, `SCF_PM_LINK_BACKEND`, `SCF_POLICY_AUDIT_BACKEND`,
 `SCF_PROJECTION_BACKEND` and `SCF_SECRET_BACKEND` are `db`,
-`SCF_REALTIME_BACKEND` is `redis`, and `SCF_SPEC_ROOT` is `/srv/forge/specs`.
+`SCF_REALTIME_BACKEND` is `redis`, and `SCF_SPEC_ROOT` is `/srv/scf/specs`.
 With `SCF_ENVIRONMENT=production` (which the chart always sets) the API refuses
 to start while any of these stores is `memory` or `SCF_SPEC_ROOT` is a relative
 path, and names each offending setting.
 
 The spec engine keeps its documents on a filesystem, so the chart renders a
-`PersistentVolumeClaim` (`<release>-specs`) and mounts it at `/srv/forge/specs` in
+`PersistentVolumeClaim` (`<release>-specs`) and mounts it at `/srv/scf/specs` in
 the `api`, `worker`, Temporal worker and `mcp-gateway` pods. The claim is kept on
 `helm uninstall`.
 

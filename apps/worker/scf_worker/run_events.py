@@ -52,8 +52,14 @@ def terminal_drafts(result: AgentRunResult) -> list[RunEventDraft]:
         drafts.append(
             RunEventDraft(
                 type=RunEventType.THREAD_FAILED,
-                summary=result.error or f"Run {result.status.value}",
-                payload={"status": result.status.value, "error": result.error},
+                summary=result.error or result.stop_detail or f"Run {result.status.value}",
+                payload={
+                    "status": result.status.value,
+                    "error": result.error,
+                    "stop_reason": result.stop_reason,
+                    "stop_detail": result.stop_detail,
+                    "unmet_criteria": [c.id for c in result.unmet_criteria],
+                },
             )
         )
     return drafts

@@ -98,7 +98,10 @@ the cap only stops a run that never finishes. With two turns left the model is
 asked to commit and finish. A run stopped by either limit before `finish` still
 gets a hand-off as its summary, built from its steps with no model call: the
 limit and the setting that raises it, the steps taken, the files changed, the
-commits made and the last assistant message. A provider that reports no
+commits made and the last assistant message. `GET /agent/runs/{run_id}` names why
+a run stopped short in `stop_reason` (such as `iteration_cap`, `budget`,
+`confidence_gate`, `missing_tool` or `model_choice`) and `stop_detail`, and lists
+each acceptance criterion it left in `unmet_criteria` with the reason. A provider that reports no
 usage is charged an estimate of four characters a token, which `model_usage`
 shows with `estimated_calls` and never prices. A run in its own process
 (`SCF_RUN_EXECUTOR`) holds no database credential, so it reads the workspace and project caps through its run
