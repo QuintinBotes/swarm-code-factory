@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx
 import yaml
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -57,6 +57,7 @@ from scf_contracts.run_context import (
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
     INSTRUCTION_FILES_KEY,
+    KNOWLEDGE_FAILED_KEY,
     MERGE_GUARD_KEY,
     POLICY_HELD_KEY,
     PRECONDITIONS_UNMET_KEY,
@@ -75,6 +76,7 @@ from scf_db.models import (
     ApprovalStatus,
     Attestation,
     KnowledgeSource,
+    KnowledgeSyncRun,
     SkillProfile,
     Task,
     User,
@@ -724,13 +726,21 @@ def _read_preconditions(
                 select(SkillProfile.name).where(SkillProfile.workspace_id == workspace_id)
             )
         )
-        synced_at = list(
-            session.scalars(
-                select(KnowledgeSource.last_synced_at).where(
-                    KnowledgeSource.workspace_id == workspace_id
-                )
-            )
+        syncs = select(KnowledgeSyncRun.id).where(
+            KnowledgeSyncRun.knowledge_source_id == KnowledgeSource.id
         )
+        still_open = KnowledgeSyncRun.status.in_((RunStatus.PENDING, RunStatus.RUNNING))
+        # A source that cannot sync does not hold the run: it may never be able to (#830).
+        failed = and_(
+            syncs.where(KnowledgeSyncRun.status == RunStatus.FAILED).exists(),
+            ~syncs.where(still_open).exists(),
+        )
+        sources = session.execute(
+            select(KnowledgeSource.name, KnowledgeSource.last_synced_at, failed)
+            .where(KnowledgeSource.workspace_id == workspace_id)
+            .order_by(KnowledgeSource.name)
+        ).all()
+        never_synced = [(name, failed) for name, at, failed in sources if at is None]
         if task is not None and resolve_task_bases(session, workspace_id, task):
             session.commit()  # the base every later step of the run uses (#681)
         targets = task.repo_targets if task is not None else []
@@ -746,18 +756,19 @@ def _read_preconditions(
         "repo_target_set": connected,
         "policy_loaded": policy_held is None,
         "skill_profile_set": not profiles or skill_profile in profiles,
-        "knowledge_synced": all(at is not None for at in synced_at),
+        "knowledge_synced": all(failed for _, failed in never_synced),
     }
     not_in_use = [
         name
         for name, configured in (
             ("skill_profile_set", profiles),
-            ("knowledge_synced", synced_at),
+            ("knowledge_synced", sources),
         )
         if not configured
     ]
     return preconditions, {
         NOT_IN_USE_KEY: not_in_use,
+        KNOWLEDGE_FAILED_KEY: [name for name, failed in never_synced if failed],
         POLICY_HELD_KEY: policy_held,
         PRECONDITIONS_UNMET_KEY: [name for name, met in preconditions.items() if not met],
     }
@@ -808,9 +819,10 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
     (the check the API makes before a run), and so is a policy that loads and declares
     a check command (#272); an unconnected target is not fetched, and the workflow waits
     at the guard. A skill profile and a knowledge sync are required only once the
-    workspace has configured one. The run records which of the two were not in use,
-    which preconditions are unmet and why the policy does not load, so that whoever
-    waits on it is told (#793). Every phase keeps the plan gate. ``admission``, the
+    workspace has configured one; a source whose syncs fail does not count (#830). The
+    run records which of the two were not in use, which sources failed, which
+    preconditions are unmet and why the policy does not load, so that whoever waits on
+    it is told (#793). Every phase keeps the plan gate. ``admission``, the
     run's first step, reads what its repository lacks (#609).
     """
 
