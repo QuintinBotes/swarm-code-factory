@@ -1251,13 +1251,16 @@ def _explain_stop(objective: AgentObjective, result: AgentRunResult) -> None:
 
 
 def _mark_started(run_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
-    """Stamp ``started_at`` when a worker picks the run up (best effort)."""
+    """Mark the run running, and stamp when, as a worker picks it up (best effort)."""
     try:
         with create_session_factory()() as session:
-            row = session.get(AgentRun, run_id)
-            if row is not None and row.workspace_id == workspace_id and row.started_at is None:
-                row.started_at = datetime.now(UTC)
-                session.commit()
+            row = session.get(AgentRun, run_id, with_for_update=True)
+            if row is None or row.workspace_id != workspace_id:
+                return
+            if row.status is DbRunStatus.PENDING:  # never reopens a run that ended
+                row.status = DbRunStatus.RUNNING
+            row.started_at = row.started_at or datetime.now(UTC)
+            session.commit()
     except Exception:
         logger.exception("could not mark agent run %s started", run_id)
 
@@ -1322,7 +1325,8 @@ def _write_run_outcome(
             # The bundle's refs travel with the recorded outcome (spec J §2.5).
             result.artifacts["context_refs"] = list(row.context_refs)
         row.status = DbRunStatus(result.status.value)
-        row.steps = [step.model_dump(mode="json") for step in result.steps]
+        if result.steps:  # a result made without the loop's keeps the steps already saved (#636)
+            row.steps = [step.model_dump(mode="json") for step in result.steps]
         # Preserve the write-back and executor claims: replacing output wholesale
         # would erase their at-most-once guards on a redelivery.
         previous = row.output or {}

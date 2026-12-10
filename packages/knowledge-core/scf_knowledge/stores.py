@@ -720,6 +720,34 @@ class PgVectorStore:
             out.update(self._embed_rows([row], errors))
         return out
 
+    def refresh_counts(self, source_id: str) -> None:
+        """Store this source's chunk and file counts on its row (#675).
+
+        ``GET /knowledge/sources`` reads them there, so the aggregate runs once
+        per sync instead of once per page load.
+        """
+        source_uuid = uuid.UUID(str(source_id))
+        with self._session_factory() as session:
+            chunks, embedded, files, newest = session.execute(
+                select(
+                    func.count(RetrievalChunk.id),
+                    func.count(RetrievalChunk.embedding),
+                    func.count(RetrievalChunk.path.distinct()),
+                    func.max(RetrievalChunk.created_at),
+                ).where(RetrievalChunk.knowledge_source_id == source_uuid)
+            ).one()
+            session.execute(
+                update(KnowledgeSource)
+                .where(KnowledgeSource.id == source_uuid)
+                .values(
+                    chunk_count=chunks,
+                    embedded_chunk_count=embedded,
+                    file_count=files,
+                    newest_chunk_at=newest,
+                )
+            )
+            session.commit()
+
     # -- introspection / deletion (foundation for sync, Task 1.4) -------- #
 
     def source_paths(self, source_id: str) -> set[str]:

@@ -215,6 +215,13 @@ class Step(_Model):
     duration_ms: int | None = None
     timestamp: datetime | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    #: ``tool_call.tool``, flat, so a client can count a run's tools (#636).
+    tool: str | None = None
+
+    @model_validator(mode="after")
+    def _flat_tool(self) -> Step:
+        self.tool = self.tool_call.tool if self.tool_call is not None else None
+        return self
 
 
 class AcceptanceCriterion(_Model):
@@ -499,7 +506,7 @@ class MergeGroupOutcome(_Model):
 
 
 # --------------------------------------------------------------------------- #
-# Policy (.forge/policy.yaml)                                                  #
+# Policy (.scf/policy.yaml)                                                  #
 # --------------------------------------------------------------------------- #
 
 
@@ -539,7 +546,7 @@ class SubagentRules(_Model):
 
 
 class PolicySandboxBlock(_Model):
-    """The ``sandbox:`` block of ``.forge/policy.yaml`` (F19).
+    """The ``sandbox:`` block of ``.scf/policy.yaml`` (F19).
 
     A repo may *strengthen* isolation above the workspace minimum but never
     weaken it (enforced by ``scf_agent.sandbox.selection.resolve_sandbox_kind``).
@@ -719,7 +726,7 @@ class E2ECheck(_Model):
 
 
 class Policy(_Model):
-    """Parsed ``.forge/policy.yaml`` (spec: policy.yaml Schema).
+    """Parsed ``.scf/policy.yaml`` (spec: policy.yaml Schema).
 
     F29 adds the optional, schema-versioned ``rules`` block of conditional rules.
     A ``schema_version: 1`` policy (no ``rules``) evaluates byte-for-byte like F04.

@@ -189,6 +189,9 @@ services:
     environment:
       <<: *persistence-env
       SCF_ENVIRONMENT: production
+      # Prometheus scrapes /metrics here: no credentials, so never publish or proxy it (#661).
+      SCF_METRICS_PORT: "9100"
+      OBS_ENABLED: ${OBS_ENABLED:-false}
       SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
       SCF_REDIS_URL: redis://redis:6379/0
       # HARD-11 reliability primitives (defaults shown; tune per deployment).
@@ -426,7 +429,7 @@ services:
       SCF_SANDBOX_ALLOWED_IMAGES: ${SCF_SANDBOX_ALLOWED_IMAGES:-${FORGE_SANDBOX_ALLOWED_IMAGES:-}}
       SCF_SANDBOX_NETWORK: ${SCF_SANDBOX_NETWORK:-${FORGE_SANDBOX_NETWORK:-none}}
       # kept: persistent name, renaming would orphan existing data
-      SCF_SANDBOX_EGRESS_NETWORK: forge_sandbox_egress
+      SCF_SANDBOX_EGRESS_NETWORK: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-forge_sandbox_egress}}
       SCF_SANDBOX_EGRESS_ALLOWLIST: ${SCF_SANDBOX_EGRESS_ALLOWLIST:-${FORGE_SANDBOX_EGRESS_ALLOWLIST:-pypi.org,files.pythonhosted.org,registry.npmjs.org,index.crates.io,static.crates.io}}
       SCF_SANDBOX_REAP_INTERVAL_SECONDS: ${SCF_SANDBOX_REAP_INTERVAL_SECONDS:-${FORGE_SANDBOX_REAP_INTERVAL_SECONDS:-300}}
       SCF_SANDBOX_MAX_TTL_SECONDS: ${SCF_SANDBOX_MAX_TTL_SECONDS:-${FORGE_SANDBOX_MAX_TTL_SECONDS:-21600}}
@@ -495,6 +498,9 @@ services:
     environment:
       <<: *persistence-env
       SCF_ENVIRONMENT: production
+      # Prometheus scrapes /metrics here: no credentials, so never publish or proxy it (#661).
+      SCF_METRICS_PORT: "9100"
+      OBS_ENABLED: ${OBS_ENABLED:-false}
       SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
       # HARD-13: fail-closed master KEK (same key as api/worker).
       SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
@@ -1165,8 +1171,10 @@ networks:
   sandbox_ctl:
     driver: bridge
     internal: true
-  # Sandbox containers <-> sandbox-proxy only; the proxy bridges out.
+  # Sandbox containers <-> sandbox-proxy only; the proxy bridges out. Named
+  # explicitly: the worker passes this name to the daemon, which knows no project prefix.
   sandbox_egress:
+    name: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-forge_sandbox_egress}}
     driver: bridge
     internal: true
   # HARD-10 observability stack — no route to the internet; the collector and

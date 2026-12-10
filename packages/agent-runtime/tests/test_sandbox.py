@@ -112,7 +112,7 @@ def test_worktree_created_and_cleaned(tmp_path: Path) -> None:
     _init_repo(repo)
 
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    worktree = sandbox.create("forge/test-1")
+    worktree = sandbox.create("scf/test-1")
     assert worktree.exists()
     assert (worktree / "AGENTS.md").exists()
     assert load_agents_md(worktree) is not None
@@ -138,10 +138,10 @@ def test_create_twice_raises_already_created(tmp_path: Path) -> None:
     _init_repo(repo)
 
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    sandbox.create("forge/once")
+    sandbox.create("scf/once")
     try:
         with pytest.raises(SandboxError, match="already created"):
-            sandbox.create("forge/twice")
+            sandbox.create("scf/twice")
     finally:
         sandbox.cleanup()
 
@@ -152,7 +152,7 @@ def test_cleanup_is_idempotent(tmp_path: Path) -> None:
     _init_repo(repo)
 
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    worktree = sandbox.create("forge/clean")
+    worktree = sandbox.create("scf/clean")
     sandbox.cleanup()
     # A second cleanup on an already-removed sandbox is a no-op (no raise).
     sandbox.cleanup()
@@ -168,7 +168,7 @@ def test_a_failed_create_removes_its_holder(tmp_path: Path) -> None:
 
     sandbox = WorktreeSandbox(repo, base_branch="no-such-branch", root=root)
     with pytest.raises(SandboxError, match="failed"):
-        sandbox.create("forge/refused")
+        sandbox.create("scf/refused")
     assert list(root.iterdir()) == []
 
 
@@ -200,7 +200,7 @@ def test_verify_forbidden_shortcuts_passes_on_clean_change(tmp_path: Path) -> No
     repo.mkdir()
     _init_repo(repo)
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    worktree = sandbox.create("forge/clean")
+    worktree = sandbox.create("scf/clean")
     (worktree / "feature.py").write_text("def f() -> int:\n    return 1\n")
     try:
         result = sandbox.verify_forbidden_shortcuts(_FORBIDDEN)
@@ -214,7 +214,7 @@ def test_verify_forbidden_shortcuts_fails_on_banned_shortcut(tmp_path: Path) -> 
     repo.mkdir()
     _init_repo(repo)
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    worktree = sandbox.create("forge/dirty")
+    worktree = sandbox.create("scf/dirty")
     (worktree / "feature.py").write_text("x = 1  # type: ignore\n")
     try:
         result = sandbox.verify_forbidden_shortcuts(_FORBIDDEN)
@@ -235,7 +235,7 @@ def test_verify_forbidden_shortcuts_only_scans_change_set(tmp_path: Path) -> Non
         ["git", "-C", str(repo), "commit", "-m", "legacy"], check=True, capture_output=True
     )
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    worktree = sandbox.create("forge/scoped")
+    worktree = sandbox.create("scf/scoped")
     (worktree / "feature.py").write_text("ok = True\n")
     try:
         assert sandbox.verify_forbidden_shortcuts(_FORBIDDEN).passed is True

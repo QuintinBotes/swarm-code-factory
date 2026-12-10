@@ -24,7 +24,7 @@ const dashboard: SpecDashboardData = {
       id: "s1",
       name: "Passwordless auth",
       status: "clarifying",
-      repos: ["forge/api"],
+      repos: ["scf/api"],
       execution_mode: "single_agent",
       skill_profile: "backend",
       open_questions: [{ id: "Q1", text: "Require MFA?" }],
@@ -128,7 +128,7 @@ describe("SpecDashboard", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: /manifest/i }));
     expect(await screen.findByTestId("manifest-panel")).toBeInTheDocument();
-    expect(screen.getByText("forge/api")).toBeInTheDocument();
+    expect(screen.getByText("scf/api")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: /constitution/i }));
     expect(await screen.findByTestId("constitution-panel")).toBeInTheDocument();

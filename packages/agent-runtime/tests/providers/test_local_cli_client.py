@@ -6,9 +6,12 @@ import os
 import subprocess
 import tempfile
 
+import pytest
+
+from scf_agent import AgentRunner
 from scf_agent.providers.local_cli.client import LocalCliModelClient
 from scf_agent.providers.local_cli.detect import CliName
-from scf_contracts import ModelMessage, ModelRequest, TokenUsage
+from scf_contracts import AgentObjective, ModelMessage, ModelRequest, RunStatus, TokenUsage
 
 ENVELOPE = '{"content": "ok", "tool_calls": [], "stop_reason": "end_turn"}'
 
@@ -448,6 +451,34 @@ def test_model_id_is_namespaced_on_every_failure_path():
         assert response.model == "local-cli:claude", (
             f"{expected_reason} must still be metered as a local-CLI run"
         )
+
+
+@pytest.mark.parametrize("name", list(CliName))
+def test_every_cli_runs_in_a_fresh_directory_that_is_removed_afterwards(name):
+    """No project file is there for the CLI to load: only the prompt file, if it takes one."""
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append((kwargs["cwd"], os.listdir(kwargs["cwd"])))
+        return subprocess.CompletedProcess(argv, 0, stdout=ENVELOPE, stderr="")
+
+    client = LocalCliModelClient(cli_name=name, runner=run)
+    client.complete(_request())
+    client.complete(_request())
+    dirs = {path for path, _ in seen}
+    assert len(dirs) == len(seen) >= 2
+    assert all(set(files) <= {"prompt.txt"} for _, files in seen)
+    assert not any(os.path.exists(path) for path in dirs)
+
+
+def test_a_cli_too_old_for_a_flag_says_so_in_the_run_error():
+    refusal = "error: unknown option '--safe-mode'"
+    client = LocalCliModelClient(
+        cli_name=CliName.claude, runner=_runner("", returncode=1, stderr=refusal)
+    )
+    result = AgentRunner(client).run(AgentObjective(objective="say ok"))
+    assert result.status is RunStatus.FAILED
+    assert refusal in (result.error or "")
 
 
 def test_muse_reads_a_private_prompt_file_that_is_removed_afterwards():

@@ -18,6 +18,13 @@ IMPLEMENTABLE_STATUSES: frozenset[SpecStatus] = frozenset(
 )
 
 
+#: What ``spec_clarify`` used to resolve its own template question with; specs on disk hold it.
+TEMPLATE_RESOLUTION = "None blocking identified; constraints captured in the manifest."
+
+#: How every field of the ADR that ``spec_plan`` writes begins.
+TEMPLATE_TODO = "TODO:"
+
+
 #: Statuses from which a reviewer may still record a reject / request-changes
 #: decision. Once a spec is past the human gate (``approved`` and beyond) the
 #: review window is closed and the decision endpoints refuse the transition.
@@ -59,11 +66,12 @@ def check_review_gate(manifest: SpecManifest) -> SpecManifest:
 
 
 def check_approval_gate(manifest: SpecManifest) -> SpecManifest:
-    """Return ``manifest`` if it names what a run needs; else raise ``SpecGateError``.
+    """Return ``manifest`` if it is ready to run; else raise ``SpecGateError`` naming why not.
 
     A spec with no repositories yields tasks with ``repo_targets: []`` that no
     run can act on, and one with no acceptance criteria has nothing to verify
-    against, so the human gate refuses both and names what is missing.
+    against. Nor may template text stand in for a person's answer (#645): an ADR
+    still holding ``TODO:``, or a question nobody but the template has answered.
     """
     missing = [
         label
@@ -73,10 +81,23 @@ def check_approval_gate(manifest: SpecManifest) -> SpecManifest:
         )
         if not present
     ]
-    if missing:
-        raise SpecGateError(
-            f"spec {manifest.id!r} cannot be approved: it has no {' and no '.join(missing)}"
-        )
+    reasons = [f"it has no {' and no '.join(missing)}"] if missing else []
+    todo = [
+        adr.id
+        for adr in manifest.decisions
+        if any(TEMPLATE_TODO in (t or "") for t in (adr.context, adr.decision, adr.consequences))
+    ]
+    if todo:
+        reasons.append(f"a decision still holds TODO text ({', '.join(todo)})")
+    unanswered = [
+        q.id
+        for q in manifest.open_questions
+        if (q.resolution or "").strip() in ("", TEMPLATE_RESOLUTION)
+    ]
+    if unanswered:
+        reasons.append(f"a person has not answered a question ({', '.join(unanswered)})")
+    if reasons:
+        raise SpecGateError(f"spec {manifest.id!r} cannot be approved: {'; '.join(reasons)}")
     return manifest
 
 

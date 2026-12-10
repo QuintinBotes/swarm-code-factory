@@ -22,6 +22,7 @@ from typing import Any, Protocol
 from scf_agent.sandbox.worktree import checkout_git, stage_all
 from scf_contracts import CommandOutput
 from scf_contracts.attestation import AssistanceIdentity
+from scf_contracts.legacy_names import AGENT_AUTHOR, LEGACY_RUN_TRAILER, RUN_TRAILER
 
 __all__ = [
     "FINISH_TOOL",
@@ -360,7 +361,9 @@ _SEARCH_SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", "
 _OUTPUT_TAIL_LINES = 400
 #: Lines SCF writes itself, dropped from an agent's message (#214). Only a person
 #: certifies the DCO, so an agent commit never carries ``Signed-off-by``.
-_OWNED_LINE = re.compile(r"\s*(signed-off-by|assisted-by|Forge-Run)\s*:", re.IGNORECASE)
+_OWNED_LINE = re.compile(
+    rf"\s*(signed-off-by|assisted-by|{RUN_TRAILER}|{LEGACY_RUN_TRAILER})\s*:", re.IGNORECASE
+)
 #: Where ``git interpret-trailers`` and ``git am`` end a commit message: a line after it
 #: would hide the trailers SCF appends.
 _DIVIDER = re.compile(r"---(\s|$)")
@@ -406,11 +409,11 @@ def agent_tool_belt(
     """The tools a code-changing agent gets on the main paths (spec G §3.2).
 
     Everything acts inside ``root`` (the run's worktree). Command tools exist
-    only for commands the repository declares in ``.forge/policy.yaml`` and only
+    only for commands the repository declares in ``.scf/policy.yaml`` and only
     when a sandbox ``run_command`` is supplied. ``git_commit`` commits locally
     with hooks disabled; pushing and opening PRs happen in the run finalizer,
     never from a tool (ADR-0014). Each commit carries ``Assisted-by:`` (the agent
-    and ``model``, the agent alone when the model is unknown) and ``Forge-Run:``
+    and ``model``, the agent alone when the model is unknown) and ``Scf-Run:``
     trailers, and never ``Signed-off-by`` (#214). Optional CI reads use a host-side
     integration client bound to one repository; no client or credentials enter the
     sandbox. ``git_commit`` names ``git_dir``, the checkout's repository recorded when
@@ -511,8 +514,8 @@ def agent_tool_belt(
             return ToolResult(ok=False, error=f"{base} is not a git checkout")
         git = [
             *checkout_git(base, repository),
-            "-c", "user.name=forge-agent",
-            "-c", "user.email=agent@forge.local",
+            "-c", f"user.name={AGENT_AUTHOR}",
+            "-c", "user.email=agent@scf.local",
         ]  # fmt: skip
         stage_all(base, repository)
         # Index against HEAD only: a new submodule commit counts, and no submodule is examined.
@@ -521,7 +524,7 @@ def agent_tool_belt(
         )
         if staged.returncode == 0:
             return ToolResult(ok=False, error="nothing to commit")
-        trailers = f"Assisted-by: {assistance}\nForge-Run: {run_id}"
+        trailers = f"Assisted-by: {assistance}\n{RUN_TRAILER}: {run_id}"
         subprocess.run(
             [*git, "commit", "--no-verify", "-m", f"{message}\n\n{trailers}"],
             check=True,
@@ -534,7 +537,8 @@ def agent_tool_belt(
         if removed:
             output = (
                 f"removed {len(removed)} line{'s' if len(removed) > 1 else ''} SCF writes "
-                f"itself (Signed-off-by, Assisted-by, Forge-Run): {'; '.join(removed)}\n{output}"
+                f"itself (Signed-off-by, Assisted-by, {RUN_TRAILER}): "
+                f"{'; '.join(removed)}\n{output}"
             )
         return ToolResult(ok=True, output=output, data={"sha": sha, "removed_lines": removed})
 

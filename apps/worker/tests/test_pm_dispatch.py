@@ -3,7 +3,7 @@
 Covers acceptance criteria 2, 4 and 6 at the worker seam
 (``forge.pm.process_webhook`` + ``scf_worker.tasks.pm_dispatch``):
 
-* an ``issues.labeled`` delivery with ``forge:run`` on a connected repository
+* an ``issues.labeled`` delivery with ``scf:run`` on a connected repository
   from an allowed sender enqueues exactly one run whose objective is built
   from the *re-fetched* issue (never the webhook payload); a replayed
   delivery and a re-queued dispatch each enqueue none;
@@ -151,9 +151,9 @@ def fake_adapter(monkeypatch: pytest.MonkeyPatch) -> FakeGitHubAdapter:
         description_md=BODY,
         status_name="open",
         status_category=StatusCategory.unstarted,
-        labels=["forge:run", "bug"],
+        labels=["scf:run", "bug"],
         external_updated_at=datetime(2026, 11, 7, 10, 0, 0, tzinfo=UTC),
-        routing=RoutingFacts(labels=["forge:run", "bug"], repository="acme/widgets"),
+        routing=RoutingFacts(labels=["scf:run", "bug"], repository="acme/widgets"),
     )
 
     def _fake_build_adapter(
@@ -179,7 +179,7 @@ def connections(factory: sessionmaker[Session]) -> PMConnectionService:
 def _dispatch_config(**overrides: Any) -> dict:
     config: dict[str, Any] = {
         "enabled": True,
-        "label": "forge:run",
+        "label": "scf:run",
         "allowed_senders": ["octocat"],
         "max_active_runs": 2,
         "status_on_pr_opened": "started",
@@ -275,7 +275,7 @@ def _payload(**overrides: Any) -> dict:
     payload: dict[str, Any] = {
         "action": "labeled",
         "event": "issues",
-        "label": "forge:run",
+        "label": "scf:run",
         "sender_login": "octocat",
         "repository_full_name": "acme/widgets",
         "is_pull_request": False,
@@ -359,6 +359,36 @@ def test_labeled_webhook_dispatches_exactly_one_run_from_refetched_issue(
     assert replay["action"] == "already_processed"
     assert len(enqueued) == 1
     assert len(_runs(factory)) == 1
+
+
+@pytest.mark.parametrize("stored_label", ["scf:run", "forge:run"])
+def test_the_old_run_label_still_starts_a_run(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    stored_label: str,
+) -> None:
+    """A repository labelled before the rename keeps working until 0.2.0, whether the
+    connection stored the old default label or takes the new one."""
+    assert fake_adapter.external is not None
+    fake_adapter.external.labels = ["forge:run", "bug"]
+    connection_id = _seed_connection(
+        factory, project_id, dispatch=_dispatch_config(label=stored_label)
+    )
+    row_id = _seed_delivery(factory, connection_id)
+    enqueued: list[AgentObjective] = []
+
+    result = process_webhook(
+        factory,
+        row_id,
+        connections=connections,
+        payload=_payload(label="forge:run"),
+        enqueue_run=enqueued.append,
+    )
+
+    assert result["dispatch_action"] == "dispatched"
+    assert len(enqueued) == 1
 
 
 def test_requeued_dispatch_cannot_enqueue_twice(
@@ -712,7 +742,7 @@ def test_finished_run_posts_one_comment_with_pr_link_and_marker(
     assert external_id == "42"
     assert "succeeded" in body
     assert "https://github.com/acme/widgets/pull/7" in body
-    assert f"<!-- forge:run:{run_id} -->" in body
+    assert f"<!-- scf:run:{run_id} -->" in body
     # PR opened -> the mapped transition is applied exactly once.
     assert fake_adapter.transitions == [("42", StatusCategory.started)]
 
@@ -1427,7 +1457,7 @@ def test_a_governed_run_reports_each_terminal_state_once_with_its_pull_request(
     assert external_id == "42"
     assert "awaiting_review" in body
     assert PR_URL in body
-    assert f"<!-- forge:run:{run_id} -->" in body
+    assert f"<!-- scf:run:{run_id} -->" in body
     # The pull request opened: the connection's mapped transition, once.
     assert fake_adapter.transitions == [("42", StatusCategory.started)]
 
@@ -1640,7 +1670,7 @@ def _tracker_event(provider: DbPMProvider) -> WebhookEvent:
                 "changelog": {
                     "items": [
                         {"field": "status", "fromString": "To Do", "toString": "In Progress"},
-                        {"field": "labels", "fromString": "bug", "toString": "bug forge:run"},
+                        {"field": "labels", "fromString": "bug", "toString": "bug scf:run"},
                     ]
                 },
             },
@@ -1658,7 +1688,7 @@ def _tracker_event(provider: DbPMProvider) -> WebhookEvent:
                     "identifier": "ENG-1",
                     "title": "PAYLOAD TITLE",
                     "labelIds": ["l-run"],
-                    "labels": [{"id": "l-run", "name": "forge:run"}],
+                    "labels": [{"id": "l-run", "name": "scf:run"}],
                 },
                 "updatedFrom": {"labelIds": []},
             },
@@ -1670,7 +1700,7 @@ def _tracker_event(provider: DbPMProvider) -> WebhookEvent:
             "object_kind": "issue",
             "user": {"id": 4242, "username": "mia", "name": "Mia Krystof"},
             "object_attributes": {"iid": 1, "action": "update", "title": "PAYLOAD TITLE"},
-            "changes": {"labels": {"previous": [], "current": [{"title": "forge:run"}]}},
+            "changes": {"labels": {"previous": [], "current": [{"title": "scf:run"}]}},
         },
         delivery_id="gitlab-1",
         signature_valid=True,
