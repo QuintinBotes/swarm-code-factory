@@ -21,14 +21,14 @@ COPY apps ./apps
 RUN uv sync --frozen --no-dev --no-editable
 
 # Run as a non-root user (uid/gid 1000 matches the compose `user:` directive).
-RUN groupadd -g 1000 forge && useradd -u 1000 -g forge -m forge \
-    && chown -R forge:forge /app
-# Spec-engine store. Created here, owned by `forge`, so that when compose mounts
+RUN groupadd -g 1000 scf && useradd -u 1000 -g scf -m scf \
+    && chown -R scf:scf /app
+# Spec-engine store. Created here, owned by `scf`, so that when compose mounts
 # a named volume over it Docker seeds the volume from this directory and the
 # non-root process can write. A volume mounted onto a path absent from the image
 # is created root-owned, and the engine then fails to write any spec.
-RUN mkdir -p /srv/forge/specs && chown -R forge:forge /srv/forge
-USER forge
+RUN mkdir -p /srv/forge/specs && chown -R scf:scf /srv/forge
+USER scf
 
 EXPOSE 8000
 CMD ["uvicorn", "scf_api.main:app", "--host", "0.0.0.0", "--port", "8000"]

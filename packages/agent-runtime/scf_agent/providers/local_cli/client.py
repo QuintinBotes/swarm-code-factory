@@ -102,7 +102,7 @@ def _write_schema_file() -> str:
       os.fdopen(...)`` already closes the fd itself on this path via
       its own ``__exit__``; closing an already-closed fd is suppressed.)
     """
-    handle, path = tempfile.mkstemp(suffix=".json", prefix="forge-cli-")
+    handle, path = tempfile.mkstemp(suffix=".json", prefix="scf-cli-")
     try:
         with os.fdopen(handle, "w") as fh:
             json.dump(translate.local_cli_output_schema(), fh)
@@ -184,7 +184,7 @@ class LocalCliModelClient:
                 schema_path = _write_schema_file()
             prompt_path: str | None = None
             if self._backend.needs_prompt_file:
-                prompt_dir = tempfile.mkdtemp(prefix="forge-cli-")
+                prompt_dir = tempfile.mkdtemp(prefix="scf-cli-")
                 prompt_path = _write_prompt_file(
                     prompt_dir, self._backend.prompt_file_text(system=system, user=user)
                 )

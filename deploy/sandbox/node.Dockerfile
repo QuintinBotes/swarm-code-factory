@@ -26,7 +26,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 
 USER 10001:10001
 # Caches and the pnpm store go to the /tmp tmpfs: the root is read-only and
-# /home/forge is a 64 MiB tmpfs.
+# /home/scf is a 64 MiB tmpfs.
 ENV npm_config_cache=/tmp/npm-cache \
     npm_config_store_dir=/tmp/pnpm-store \
     XDG_CACHE_HOME=/tmp/cache \

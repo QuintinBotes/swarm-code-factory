@@ -18,8 +18,8 @@ RUN apt-get update \
 
 # Fixed, non-root identity shared with the host worker (uid/gid 10001) so files
 # written in-container (e.g. coverage.xml) are readable back on the host.
-RUN groupadd --gid 10001 forge \
- && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/forge --shell /usr/sbin/nologin forge
+RUN groupadd --gid 10001 scf \
+ && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/scf --shell /usr/sbin/nologin scf
 
 WORKDIR /workspace
 USER 10001:10001

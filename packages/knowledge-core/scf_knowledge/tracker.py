@@ -23,7 +23,7 @@ from typing import Any
 
 from scf_contracts.dtos import Chunk
 from scf_contracts.enums import ChunkType
-from scf_knowledge.chunking import DEFAULT_MAX_CHARS, _pack, weight_for
+from scf_knowledge.chunking import DEFAULT_MAX_CHARS, _fit_header, _pack, weight_for
 from scf_knowledge.redaction import redact_secrets
 
 __all__ = ["CommitRecord", "at_cutoff", "commit_chunks", "issue_chunks", "pull_chunks"]
@@ -96,9 +96,9 @@ def _chunks(path: str, header: str, entries: Sequence[str], max_chars: int) -> l
         start = len(lines)
         lines.extend(entry.splitlines() or [""])
         units.append((start, len(lines) - 1))
-    budget = max(max_chars - len(header) - 1, max_chars // 2)
+    header, budget = _fit_header(header, max_chars)
     out: list[Chunk] = []
-    for body, start, end in _pack(lines, units, budget, max_chars) or [("", 0, 0)]:
+    for body, start, end in _pack(lines, units, budget) or [("", 0, 0)]:
         content = f"{header}\n{body}".rstrip()
         out.append(
             Chunk(

@@ -38,7 +38,7 @@ from scf_agent.sandbox import (
     build_sandbox_provider,
     resolve_sandbox_settings,
 )
-from scf_agent.sandbox.settings import SandboxSettings
+from scf_agent.sandbox.settings import SandboxSettings, sandbox_toolchain
 from scf_agent.tools import ToolRegistry, agent_tool_belt
 from scf_contracts import (
     CONTAINER_BACKED_KINDS,
@@ -52,6 +52,7 @@ from scf_contracts import (
     SandboxSpec,
 )
 from scf_policy.loader import load_policy
+from scf_worker.review_rules import policy_at, policy_ref
 
 
 @dataclass(frozen=True)
@@ -87,42 +88,63 @@ class ToolchainMissing(RuntimeError):
 
 
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+#: What ends one command of a list, pipeline or subshell: the next word starts another.
+_SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")"}
+
+
+def command_programs(command: str) -> list[str]:
+    """The programs ``command`` starts: the first word of each command in a list or
+    pipeline (``cargo test && pnpm test``), after any ``NAME=value`` prefixes (#598)."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return []
+    programs: list[str] = []
+    expecting = True
+    for word in words:
+        if word in _SEPARATORS:
+            expecting = True
+        elif expecting and not _ASSIGNMENT.fullmatch(word) and not set(word) <= set("()<>|&;"):
+            programs.append(word)
+            expecting = False
+    return programs
 
 
 def command_program(command: str) -> str | None:
     """The program ``command`` starts: its first word after any ``NAME=value`` prefixes."""
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        return None
-    return next((w for w in words if not _ASSIGNMENT.fullmatch(w)), None)
+    return next(iter(command_programs(command)), None)
 
 
 def check_toolchains(policy: Policy | None, run_command: Callable[[str], CommandOutput]) -> None:
-    """Raise :class:`ToolchainMissing` for the first declared command whose program the
-    sandbox cannot find, ``tests_command`` included (#562)."""
+    """Raise :class:`ToolchainMissing` for the first program of a declared command that
+    the sandbox cannot find, ``tests_command`` included (#562)."""
     commands = [*policy.commands.values(), policy.tests_command] if policy else []
     for command in filter(None, commands):
-        program = command_program(command)
-        if program and run_command(f"command -v {shlex.quote(program)}").exit_code != 0:
-            raise ToolchainMissing(program)
+        for program in command_programs(command):
+            if run_command(f"command -v {shlex.quote(program)}").exit_code != 0:
+                raise ToolchainMissing(program)
 
 
-#: Repository marker files and the sandbox language they select, first match wins.
+#: Repository marker files and the sandbox language they select.
 _LANGUAGE_MARKERS = (
     ("package.json", "node"),
     ("go.mod", "go"),
+    ("Cargo.toml", "rust"),
     ("*.sln", "dotnet"),
     ("*.csproj", "dotnet"),
 )
 
 
 def detect_language(worktree: Path) -> str:
-    """The sandbox language a repository's root files suggest; ``python`` otherwise."""
-    for pattern, language in _LANGUAGE_MARKERS:
-        if next(worktree.glob(pattern), None) is not None:
-            return language
-    return "python"
+    """The sandbox language a repository's root files suggest: ``polyglot`` for markers
+    of more than one toolchain (#598), ``python`` for none."""
+    return sandbox_toolchain(
+        language
+        for pattern, language in _LANGUAGE_MARKERS
+        if next(worktree.glob(pattern), None) is not None
+    )
 
 
 def branch_safe_key(key: str | None) -> str:
@@ -174,7 +196,8 @@ def remove_run_worktrees(
             if fields.get("branch", "").endswith(suffixes):
                 path = Path(fields["worktree"])
                 git(repo, "worktree", "remove", "--force", str(path))
-                if path.parent.name.startswith("forge-wt-"):  # WorktreeSandbox's temp holder
+                # WorktreeSandbox's temp holder; forge-wt- is its name before the rename.
+                if path.parent.name.startswith(("scf-wt-", "forge-wt-")):
                     shutil.rmtree(path.parent, ignore_errors=True)
                 removed.append(path)
         git(repo, "worktree", "prune")
@@ -244,7 +267,9 @@ def prepared_workspace(
     assert git_dir is not None  # set by create()
     try:
         base_commit = _git(worktree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
-        policy = _repo_policy(worktree)
+        # From the base branch at the pinned commit, as every later reader (#681): never the
+        # worktree, which for a revision is the agent's own branch.
+        policy = policy_at(Path(str(repo_path)), policy_ref(objective))
         with _sandbox_commands(
             worktree, policy, run_id=run_id, workspace_id=workspace_id, settings=settings
         ) as (sandbox_kind, run_command):
@@ -304,7 +329,9 @@ def resolve_sandbox(
         resolved_settings,
         policy.sandbox if policy else None,
         language=(
-            policy.languages[0] if policy and policy.languages else detect_language(worktree)
+            sandbox_toolchain(policy.languages)
+            if policy and policy.languages
+            else detect_language(worktree)
         ),
         agent_run_id=run_id,
         workspace_id=workspace_id,
@@ -590,6 +617,7 @@ __all__ = [
     "ToolchainMissing",
     "check_toolchains",
     "command_program",
+    "command_programs",
     "detached_worktree",
     "detect_language",
     "e2e_not_run_reason",

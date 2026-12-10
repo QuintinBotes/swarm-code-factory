@@ -21,7 +21,7 @@ groups:
           runbook: "docs/self-hosting/observability.md#otlp-exporter-down"
 
       - alert: ForgeApiScrapeDown
-        expr: up{job="forge-api"} == 0
+        expr: up{job="scf-api"} == 0
         for: 5m
         labels:
           severity: warning

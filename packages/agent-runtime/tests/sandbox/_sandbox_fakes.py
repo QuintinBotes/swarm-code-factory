@@ -75,7 +75,12 @@ class _ContainersShim:
 
     def list(self, *, all: bool = False, filters: dict | None = None) -> list[FakeContainer]:
         self._client.list_calls.append({"all": all, "filters": filters})
-        return list(self._client.existing)
+        key, _, value = (filters or {}).get("label", "").partition("=")
+        return [
+            c
+            for c in self._client.existing
+            if not key or (c.attrs.get("Config", {}).get("Labels") or {}).get(key) == value
+        ]
 
 
 class _Network:

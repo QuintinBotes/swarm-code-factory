@@ -148,7 +148,9 @@ def _enqueue(factory: sessionmaker[Session], number: int, head: str, kicks: list
 
 
 def _step(factory: sessionmaker[Session], host: FakeHost) -> Step:
-    return process_queue_step(factory, WS, REPO, "main", host=host, rules=lambda ws, repo: RULES)
+    return process_queue_step(
+        factory, WS, REPO, "main", host=host, rules=lambda ws, repo, branch: RULES
+    )
 
 
 def _drain(factory: sessionmaker[Session], host: FakeHost, limit: int = 20) -> None:

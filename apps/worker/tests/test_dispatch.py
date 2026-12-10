@@ -335,3 +335,58 @@ def test_fetch_leaves_run_branches_of_any_prefix_and_checked_out_branches(
     assert _git(path, "rev-parse", run) == kept  # only ever pushed from here
     assert _git(path, "rev-parse", "feature") == kept  # checked out: git refuses that fetch
     assert _git(path, "rev-parse", "main") == _git(upstream, "rev-parse", "main") != kept
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs"),
+    [
+        ("p/run-0123456789ab", "p"),  # a remote branch named like a run branch's prefix
+        ("p/run-0123456789ab", "p/run-0123456789ab/more"),  # one nested under a run branch
+    ],
+)
+def test_a_remote_branch_that_clashes_with_a_run_branch_is_skipped(
+    ours: str, theirs: str, upstream: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#700: git can't hold ``p`` and ``p/...`` together; the fetch skips theirs and says so."""
+    root = tmp_path / "mirrors"
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(upstream), str(remote))
+    path = ensure_mirror("acme/widgets", root=root, remote_url=str(remote))
+    _git(path, "branch", ours, "main")
+    run_tip = _git(path, "rev-parse", ours)
+    _git(upstream, "commit", "-q", "--allow-empty", "-m", "moved")
+    _git(upstream, "push", "-q", str(remote), f"main:refs/heads/{theirs}", "main")
+
+    with caplog.at_level("WARNING", logger="scf_worker.dispatch"):
+        ensure_mirror("acme/widgets", root=root, remote_url=str(remote))
+
+    assert _git(path, "rev-parse", ours) == run_tip  # the run branch is intact
+    assert _git(path, "rev-parse", "main") == _git(upstream, "rev-parse", "main")  # rest fetched
+    assert f"refs/heads/{theirs}" in caplog.text
+    assert f"refs/heads/{ours}" in caplog.text
+
+
+def test_a_ref_lock_error_keeps_both_ref_names_but_not_the_token() -> None:
+    """#700: ref names explain a clash and aren't secrets; tokens and userinfo still go."""
+    token = "ghs_" + "Q" * 36
+    ours = "refs/heads/scf-337-theme-import/run-9e1149241b53"
+    theirs = "refs/heads/scf-337-theme-import"
+    userinfo = ":".join(("user", "hunter2pass"))  # joined, so secret scanners see no URL login
+    stderr = (
+        f"error: cannot lock ref '{theirs}': '{ours}' exists; cannot create '{theirs}'\n"
+        f"From https://x-access-token:{token}@github.com/acme/widgets\n"
+        f"fatal: https://{userinfo}@github.com/acme/widgets {token}\n"
+    )
+    failed = subprocess.CalledProcessError(1, ["git", "fetch", "--stdin"], stderr=stderr)
+
+    def fail(argv: list[str], **kwargs: Any) -> Any:
+        raise failed
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dispatch_module.subprocess, "run", fail)
+        with pytest.raises(MirrorFetchFailed) as caught:
+            dispatch_module._mirror_git(["git", "fetch", "--stdin"], token)
+
+    message = str(caught.value)
+    assert f"'{ours}' exists" in message and f"cannot create '{theirs}'" in message
+    assert token not in message and "hunter2pass" not in message and "x-access-token" not in message
