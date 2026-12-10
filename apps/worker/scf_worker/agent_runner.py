@@ -80,6 +80,7 @@ from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import SandboxKind as DbSandboxKind
 from scf_db.session import create_session_factory
+from scf_db.task_board import agent_run_ended, agent_run_started
 from scf_obs.genai import agent_span
 from scf_worker.celery_app import RELIABILITY, celery_app
 from scf_worker.criterion_proof import NO_TESTS_COMMAND, PROVEN, proof_summary, prove_criteria
@@ -1201,6 +1202,7 @@ def _mark_started(run_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
             row = session.get(AgentRun, run_id)
             if row is not None and row.workspace_id == workspace_id and row.started_at is None:
                 row.started_at = datetime.now(UTC)
+                agent_run_started(session, row)
                 session.commit()
     except Exception:
         logger.exception("could not mark agent run %s started", run_id)
@@ -1278,6 +1280,8 @@ def _write_run_outcome(
         sandbox_kind = result.artifacts.get("sandbox_kind")
         if isinstance(sandbox_kind, str) and sandbox_kind in DbSandboxKind.__members__.values():
             row.sandbox_kind = DbSandboxKind(sandbox_kind)
+        if row.completed_at is None:
+            agent_run_ended(session, row)
         row.completed_at = datetime.now(UTC)
         session.commit()
 

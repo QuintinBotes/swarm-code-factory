@@ -62,6 +62,14 @@ export interface EpicDTO {
   updated_at?: string | null;
 }
 
+/** The newest agent run of a task (`scf_contracts.TaskRun`). */
+export interface TaskRun {
+  run_id: string;
+  workflow_run_id?: string | null;
+  status: string;
+  branch?: string | null;
+}
+
 export interface TaskDTO {
   id?: string | null;
   key?: string | null;
@@ -82,6 +90,7 @@ export interface TaskDTO {
   sprint_id?: string | null;
   milestone_id?: string | null;
   depends_on?: string[];
+  last_run?: TaskRun | null;
   created_at?: string | null;
   updated_at?: string | null;
 }

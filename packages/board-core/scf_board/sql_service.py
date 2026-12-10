@@ -65,12 +65,14 @@ from scf_contracts import (
     SprintDTO,
     SubAgentPolicy,
     TaskDTO,
+    TaskRun,
     TaskStatus,
 )
 from scf_contracts import enums as ce
 from scf_db.base import WorkspaceScopedModel, in_workspace
 from scf_db.default_branch import stored_target, with_default_branch
 from scf_db.models import (
+    AgentRun,
     Epic,
     Incident,
     Milestone,
@@ -358,7 +360,41 @@ class SqlAlchemyBoardService:
         row.acceptance_criteria = [m.model_dump(mode="json") for m in data.acceptance_criteria]
         row.labels = list(data.labels)
 
-    def _task_to_dto(self, session: Session, row: Task) -> TaskDTO:
+    def _last_runs(
+        self, session: Session, task_id: uuid.UUID | None = None
+    ) -> dict[uuid.UUID, TaskRun]:
+        """The newest agent run of ``task_id``, or of every task, by task (#652)."""
+        query = (
+            select(
+                AgentRun.task_id,
+                AgentRun.id,
+                AgentRun.workflow_run_id,
+                AgentRun.status,
+                AgentRun.output[("artifacts", "branch")].as_string(),
+            )
+            # The primary agent's: a reviewer or verifier run is about another run.
+            .where(AgentRun.workspace_id == self._ws, AgentRun.role == "primary")
+            .where(AgentRun.task_id == task_id if task_id else AgentRun.task_id.is_not(None))
+            .order_by(AgentRun.created_at)
+        )
+        return {
+            task: TaskRun(
+                run_id=run_id,
+                workflow_run_id=workflow_run_id,
+                status=ce.RunStatus(_ev(status)),
+                branch=branch,
+            )
+            for task, run_id, workflow_run_id, status, branch in session.execute(query)
+        }
+
+    def _task_to_dto(
+        self,
+        session: Session,
+        row: Task,
+        last_runs: dict[uuid.UUID, TaskRun] | None = None,
+    ) -> TaskDTO:
+        if last_runs is None:
+            last_runs = self._last_runs(session, row.id)
         return TaskDTO(
             id=row.id,
             key=row.key,
@@ -398,6 +434,7 @@ class SqlAlchemyBoardService:
             sprint_id=row.sprint_id,
             milestone_id=row.milestone_id,
             depends_on=self._depends_on(session, row.id),
+            last_run=last_runs.get(row.id),
             created_at=row.created_at,
             updated_at=row.updated_at,
         )
@@ -478,7 +515,8 @@ class SqlAlchemyBoardService:
                 .scalars()
                 .all()
             )
-            dtos = [self._task_to_dto(session, r) for r in rows]
+            last_runs = self._last_runs(session)
+            dtos = [self._task_to_dto(session, r, last_runs) for r in rows]
             return _paginate([t for t in dtos if _task_matches(t, filter)], filter)
 
     def delete_task(self, task_id: uuid.UUID) -> None:
