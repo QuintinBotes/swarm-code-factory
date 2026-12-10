@@ -382,7 +382,11 @@ export type InboxKind =
   | "run_parked"
   | "run_failed"
   | "run_needs_input"
-  | "changes_requested";
+  | "changes_requested"
+  | "deploy_gate"
+  | "spec_question"
+  | "incident"
+  | "budget_over_cap";
 
 export type InboxItemState = "done" | "dismissed";
 
@@ -393,6 +397,8 @@ export interface InboxItem {
   kind: InboxKind;
   title: string;
   reason: string;
+  /** `blocking` when work waits on it. */
+  urgency: "blocking" | "normal";
   waiting_since: string;
   /** Where to act: a path in this app. */
   link: string;
