@@ -241,8 +241,8 @@ def _logic(kinds: list[ClassOut], relations: list[RelationOut]) -> list[LogicRul
     """The rules the vocabulary's own settings stand for, in words."""
     rules: list[tuple[str, str]] = []
     for kind in kinds:
-        if kind.parent_key:
-            rules.append(("subkind", f"Every {kind.key} is a {kind.parent_key}."))
+        for parent in kind.parent_keys:
+            rules.append(("subkind", f"Every {kind.key} is a {parent}."))
         for other in kind.disjoint_with:
             rules.append(("disjoint", f"Nothing is both a {kind.key} and a {other}."))
     for relation in relations:

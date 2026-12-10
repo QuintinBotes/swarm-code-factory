@@ -102,8 +102,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
     monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(POLICY)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(POLICY)
     (work / "README.md").write_text("app\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
@@ -379,7 +379,7 @@ def test_a_secret_the_default_branch_allows_is_recorded_as_allowed(
 ) -> None:
     work, mirror = repo
     allowing = POLICY + "diff_gates:\n  secret_allowed_files: [tests/fixture.py]\n"
-    _commit(work, mirror, "main", {".forge/policy.yaml": allowing})
+    _commit(work, mirror, "main", {".scf/policy.yaml": allowing})
     run_id = _seed(
         factory, _agent_commits(work, mirror, {"tests/fixture.py": f'K = "{FAKE_KEY}"\n'})
     )
@@ -396,7 +396,7 @@ def test_a_change_cannot_allow_its_own_secret(
 ) -> None:
     work, mirror = repo
     allowing = POLICY + "diff_gates:\n  secret_allowed_files: [tests/fixture.py]\n"
-    files = {".forge/policy.yaml": allowing, "tests/fixture.py": f'K = "{FAKE_KEY}"\n'}
+    files = {".scf/policy.yaml": allowing, "tests/fixture.py": f'K = "{FAKE_KEY}"\n'}
     run_id = _seed(factory, _agent_commits(work, mirror, files))
 
     result = _checks(factory, run_id, Reviewer())

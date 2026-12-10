@@ -138,8 +138,11 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 The `root` is checked as a sync's is (see [Directory layout](#directory-layout)):
 outside the workspace's directory it is refused with `403`, and when it is
 missing or not a directory with `422`. The source keeps the root relative to
-that directory as its `uri`, and every sync resolves it again. One source per
-root; a second is refused with `409`.
+that directory as its `uri`, and every sync resolves it again.
+
+Two sources never cover the same files. A `root` that is the workspace's whole
+directory (`.`), or that is, contains or lies inside another source's root, is
+refused with `409`.
 
 Any role that may write can create a source this way through the API, as it
 can a source on a repository connection. The web app's knowledge page
@@ -269,6 +272,25 @@ Other errors that may name a server path are reported by their type only. A
 run that ends `succeeded` with `resources_seen: 0` read nothing: check the
 worker's mount (see above).
 
+### 4. `DELETE /knowledge/sources/{id}`: remove the source
+
+```bash
+curl -fsS -X DELETE "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1" \
+  -H "Authorization: Bearer $KEY"
+```
+
+This deletes the source, its chunks and its sync history. Any role that may
+create a source may delete one, and the audit log records who did. The files
+in the checkout are left alone.
+
+It returns `202`: the worker deletes the chunks, and the source stays listed
+until it is done. The call in step 3 shows the deletion's run, then `404` once
+the source is gone. A deletion is refused with `409` while a sync is open, and
+no sync starts while a deletion is. When the run ends `failed`, delete the
+source again.
+
+The knowledge page offers it to admins as **Delete** on the source's row.
+
 ## Time limit
 
 A sync stops after `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` seconds, 3600 by default. The
@@ -315,7 +337,7 @@ special file such as a FIFO. Each one it meets is counted in `files_skipped`,
 under `link` or `special`.
 
 A repository can narrow the sync with a `knowledge_rules` block in
-`.forge/policy.yaml` at the sync root. A policy file that does not parse fails
+`.scf/policy.yaml` at the sync root. A policy file that does not parse fails
 the run with `policy file is not valid`.
 
 ```yaml

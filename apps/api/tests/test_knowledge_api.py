@@ -784,8 +784,8 @@ def test_a_policy_linked_outside_the_root_fails_the_run_without_its_content(
     outside = tmp_path / "outside.txt"
     outside.write_text(f"{planted}: 1\n", encoding="utf-8")
     repo = sync_dir / "repo"
-    (repo / ".forge").mkdir(parents=True)
-    (repo / ".forge" / "policy.yaml").symlink_to(outside)
+    (repo / ".scf").mkdir(parents=True)
+    (repo / ".scf" / "policy.yaml").symlink_to(outside)
     (repo / "app.py").write_text("app = 1\n", encoding="utf-8")
 
     resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": "repo"})

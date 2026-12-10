@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from scf_contracts.legacy_names import LEGACY_RUN_LABEL, RUN_LABEL, warn_once
 from scf_contracts.pm import StatusCategory
 from scf_db.models.enums import (
     PMAuthType,
@@ -82,7 +84,7 @@ class PMDispatchConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
-    label: str = Field(default="forge:run", min_length=1, max_length=100)
+    label: str = Field(default=RUN_LABEL, min_length=1, max_length=100)
     allowed_senders: list[str] = Field(
         default_factory=list,
         description=(
@@ -116,6 +118,26 @@ class PMDispatchConfig(BaseModel):
                 "add a route with POST /integration/routes"
             )
         return data
+
+    @property
+    def labels(self) -> frozenset[str]:
+        """The labels that start a run: ``label``, and while it is the default (old or
+        new spelling), both ``scf:run`` and the old ``forge:run`` until 0.2.0."""
+        if self.label in (RUN_LABEL, LEGACY_RUN_LABEL):
+            return frozenset({RUN_LABEL, LEGACY_RUN_LABEL})
+        return frozenset({self.label})
+
+    def label_in(self, labels: Iterable[str]) -> bool:
+        """Whether ``labels`` carries a run label (case-insensitive)."""
+        given = {label.lower() for label in labels}
+        if RUN_LABEL in given & self.labels:
+            return True
+        if self.label.lower() in given and self.label != LEGACY_RUN_LABEL:
+            return True
+        if LEGACY_RUN_LABEL in given & self.labels:
+            warn_once(LEGACY_RUN_LABEL, RUN_LABEL)
+            return True
+        return False
 
     def sender_allowed(self, sender_login: str | None, *, empty_allows: bool = False) -> bool:
         """Case-insensitive allow-list check; an empty list allows nobody unless

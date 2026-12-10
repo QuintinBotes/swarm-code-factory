@@ -14,8 +14,8 @@ The headline behaviours proved here:
 - ``git_changed_files`` parses a *real* ``git diff --name-status`` against a
   throwaway repository (added / modified / deleted / renamed), with no network.
 
-Hermetic: in-memory SQLite, a local throwaway git repo in ``tmp_path``. No
-network, no live services.
+In-memory SQLite and a local throwaway git repo in ``tmp_path``, no network. The
+tests marked ``on_both_databases`` also run on Postgres, and skip without one.
 """
 
 from __future__ import annotations
@@ -28,12 +28,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_contracts.enums import ChunkType, SyncMode
-from scf_db.base import Base
 from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace
 from scf_db.session import create_session_factory
 from scf_knowledge import sync as sync_module
@@ -70,11 +69,16 @@ CORPUS: dict[str, str] = {
 # --------------------------------------------------------------------------- #
 
 
+SQLITE = "sqlite_database"
+#: The test runs once on SQLite and once on Postgres.
+on_both_databases = pytest.mark.parametrize(
+    "session_factory", [SQLITE, "pg_database"], indirect=True, ids=["sqlite", "postgres"]
+)
+
+
 @pytest.fixture
-def session_factory() -> sessionmaker[Session]:
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
-    return create_session_factory(engine)
+def session_factory(request: pytest.FixtureRequest) -> sessionmaker[Session]:
+    return create_session_factory(request.getfixturevalue(getattr(request, "param", SQLITE)))
 
 
 @pytest.fixture
@@ -103,7 +107,7 @@ def source_id(session_factory: sessionmaker[Session], workspace_id: uuid.UUID) -
 
 @pytest.fixture
 def store(session_factory: sessionmaker[Session]) -> PgVectorStore:
-    return PgVectorStore(session_factory, DeterministicEmbeddingClient(dimension=128))
+    return PgVectorStore(session_factory, DeterministicEmbeddingClient())
 
 
 def _rows_by_path(
@@ -158,6 +162,7 @@ def test_full_sync_indexes_all_files(
     assert set(_rows_by_path(session_factory, source_id)) == set(CORPUS)
 
 
+@on_both_databases
 def test_full_sync_is_idempotent(store: PgVectorStore, source_id: uuid.UUID) -> None:
     first = full_sync(store, str(source_id), CORPUS)
     second = full_sync(store, str(source_id), CORPUS)
@@ -274,6 +279,7 @@ class _WatchedStore(PgVectorStore):
         return super().delete_source_paths(source_id, paths)
 
 
+@on_both_databases
 def test_resync_after_chunker_change_replaces_old_chunks_without_a_gap(
     session_factory: sessionmaker[Session], source_id: uuid.UUID
 ) -> None:
@@ -299,6 +305,7 @@ def test_resync_after_chunker_change_replaces_old_chunks_without_a_gap(
     assert (again.indexed, again.deleted) == (0, 0)
 
 
+@on_both_databases
 def test_full_sync_replaces_a_changed_files_stale_chunks(
     store: PgVectorStore, source_id: uuid.UUID, session_factory: sessionmaker[Session]
 ) -> None:
@@ -320,6 +327,7 @@ def test_full_sync_replaces_a_changed_files_stale_chunks(
 # --------------------------------------------------------------------------- #
 
 
+@on_both_databases
 def test_incremental_sync_touches_only_modified_file(
     store: PgVectorStore,
     source_id: uuid.UUID,
@@ -401,6 +409,7 @@ def test_incremental_sync_handles_rename(
     assert result.indexed >= 1
 
 
+@on_both_databases
 def test_incremental_sync_no_changes_is_noop(store: PgVectorStore, source_id: uuid.UUID) -> None:
     full_sync(store, str(source_id), CORPUS)
     result = incremental_sync(store, str(source_id), CORPUS, ChangeSet())
@@ -869,6 +878,7 @@ def test_git_log_reads_commits_with_their_paths(git_repo: Path) -> None:
         list(git_log(git_repo, "--output=/tmp/x"))
 
 
+@on_both_databases
 def test_repo_sync_indexes_commit_history_idempotently(
     store: PgVectorStore,
     source_id: uuid.UUID,
@@ -1240,6 +1250,7 @@ def tracker_source(
     return source
 
 
+@on_both_databases
 def test_tracker_sync_indexes_issues_and_pulls_and_is_idempotent(
     store: PgVectorStore,
     session_factory: sessionmaker[Session],
@@ -1735,7 +1746,7 @@ def test_a_policy_without_repo_id_still_scopes_the_sync(
     tmp_path: Path,
 ) -> None:
     _tree(tmp_path)
-    policy = tmp_path / ".forge" / "policy.yaml"
+    policy = tmp_path / ".scf" / "policy.yaml"
     policy.parent.mkdir()
     policy.write_text("knowledge_rules: {exclude_paths: ['src/legacy/*']}\n", encoding="utf-8")
 
@@ -1767,8 +1778,8 @@ def test_a_linked_policy_refuses_the_sync_without_reading_it(
     _tree(repo)
     target = (repo if inside else tmp_path) / "target.txt"
     target.write_text(f"{_PLANTED}\n", encoding="utf-8")
-    (repo / ".forge").mkdir()
-    (repo / ".forge" / "policy.yaml").symlink_to(target)
+    (repo / ".scf").mkdir()
+    (repo / ".scf" / "policy.yaml").symlink_to(target)
 
     with pytest.raises(ValueError, match=r"^policy file is not a regular file") as info:
         sync_source(store, str(source_id), repo, mode=SyncMode.FULL)

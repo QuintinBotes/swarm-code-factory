@@ -18,7 +18,7 @@ from types import ModuleType
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from conftest import T0
+from conftest import T0, FakeClock
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
@@ -29,8 +29,11 @@ from scf_db.models import Workspace
 from scf_world import (
     InvalidatedReason,
     Layer,
+    RelationKind,
     SourceKind,
     Statement,
+    StatementInput,
+    WorldModelService,
     WorldRepository,
 )
 
@@ -228,6 +231,75 @@ def test_partial_unique_index_under_concurrent_sessions(
             {"ws": workspace_id},
         ).scalar_one()
     assert count == 1
+
+
+def test_a_closed_and_a_reopened_fact_keep_their_quotes(pg_factory: sessionmaker[Session]) -> None:
+    workspace_id = _workspace(pg_factory)
+    clock = FakeClock()
+    with pg_factory() as session:
+        repo = WorldRepository(session)
+        service = WorldModelService(repo, clock=clock)
+        service.create_relation(
+            workspace_id, key="led_by", label="led by", kind=RelationKind.STATE, functional=True
+        )
+
+        def led_by(value: str, since: str) -> uuid.UUID:
+            return service.assert_input(
+                workspace_id,
+                StatementInput(
+                    phrase="led by",
+                    predicate_key="led_by",
+                    subject_name="Orion",
+                    value=value,
+                    valid_from_text=since,
+                ),
+                source_kind=SourceKind.DOCUMENT,
+                actor="reader",
+            ).fact.id
+
+        def quotes(fact_id: uuid.UUID) -> list[tuple[str, int, str, int, int, datetime | None]]:
+            return sorted(
+                (e.source_ref, e.chunk_index, e.quote, e.start_offset, e.end_offset, e.doc_time)
+                for e in service.evidence_for(workspace_id, [fact_id]).get(fact_id, [])
+            )
+
+        def live_ada() -> uuid.UUID:
+            held = repo.group_facts(workspace_id, as_of=clock.now, predicate_key="led_by")
+            return next(fact.id for fact in held if fact.value == "Ada")
+
+        first = led_by("Ada", "2024")
+        for index, quote in enumerate(("Ada leads Orion", "led by Ada")):
+            repo.insert_evidence(
+                workspace_id,
+                fact_id=first,
+                source_ref=f"doc-{index}.md",
+                chunk_index=index,
+                quote=quote,
+                start_offset=3,
+                end_offset=3 + len(quote),
+                doc_time=T0,
+                now=clock.now,
+            )
+        before = quotes(first)
+        session.commit()
+
+        clock.tick(days=1)
+        second = led_by("Ben", "2025")
+        session.commit()
+        closed = live_ada()
+        assert closed != first
+        assert service.get_fact(workspace_id, closed).valid_to == datetime(2025, 1, 1, tzinfo=UTC)
+        assert quotes(closed) == before
+        assert quotes(first) == before  # the ended row keeps its own copy
+        assert quotes(second) == []
+
+        # Retracting the newer fact reopens the older one, quotes included.
+        clock.tick(days=1)
+        service.retract(workspace_id, second, actor="u1")
+        session.commit()
+        reopened = live_ada()
+        assert reopened not in (first, closed)
+        assert quotes(reopened) == before
 
 
 def _load_migration() -> ModuleType:

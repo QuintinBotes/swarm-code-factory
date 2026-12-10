@@ -8,7 +8,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from scf_world import FeedbackOutcome, Layer, Mood, RelationKind, StatementInput
+from scf_world import (
+    ClassDef,
+    FeedbackOutcome,
+    Layer,
+    Mood,
+    RelationDef,
+    RelationKind,
+    StatementInput,
+)
 from scf_world.service import MAX_INGEST_CHARS
 
 
@@ -305,18 +313,35 @@ class ConflictsOut(BaseModel):
     items: list[ConflictOut]
 
 
-class ClassIn(BaseModel):
-    key: str
-    label: str
+class ClassEditIn(BaseModel):
+    label: str = Field(min_length=1, max_length=255)
+    parent_keys: list[str] = Field(default_factory=list)
+    #: One parent, as it was before there could be several.
     parent_key: str | None = None
     disjoint_with: list[str] = Field(default_factory=list)
-    iri: str | None = None
+    iri: str | None = Field(default=None, max_length=512)
+
+    def to_definition(self, key: str) -> ClassDef:
+        parents = [*self.parent_keys, *([self.parent_key] if self.parent_key else [])]
+        return ClassDef(
+            key=key,
+            label=self.label,
+            parent_keys=tuple(dict.fromkeys(parents)),
+            disjoint_with=tuple(dict.fromkeys(self.disjoint_with)),
+            iri=self.iri,
+        )
+
+
+class ClassIn(ClassEditIn):
+    key: str
 
 
 class ClassOut(BaseModel):
     id: uuid.UUID | None = None
     key: str
     label: str
+    parent_keys: list[str]
+    #: The first of ``parent_keys``.
     parent_key: str | None
     disjoint_with: list[str]
     iri: str | None
@@ -326,9 +351,8 @@ class ClassesOut(BaseModel):
     items: list[ClassOut]
 
 
-class RelationIn(BaseModel):
-    key: str
-    label: str
+class RelationEditIn(BaseModel):
+    label: str = Field(min_length=1, max_length=255)
     kind: RelationKind
     domain_class: str | None = None
     range_class: str | None = None
@@ -338,7 +362,16 @@ class RelationIn(BaseModel):
     symmetric: bool = False
     inverse_of: str | None = None
     sub_property_of: str | None = None
-    iri: str | None = None
+    iri: str | None = Field(default=None, max_length=512)
+
+    def to_definition(self, key: str) -> RelationDef:
+        return RelationDef(
+            key=key, **{name: getattr(self, name) for name in RelationEditIn.model_fields}
+        )
+
+
+class RelationIn(RelationEditIn):
+    key: str
 
 
 class RelationOut(BaseModel):
@@ -370,6 +403,19 @@ class RulesOut(BaseModel):
     kinds: list[ClassOut]
     relations: list[RelationOut]
     logic: list[LogicRuleOut]
+
+
+class VocabularyProblemOut(BaseModel):
+    #: ``loop``, ``missing``, ``inverse``, ``contradiction`` or ``unused``.
+    problem: str
+    #: ``class`` or ``relation``.
+    entry: str
+    key: str
+    detail: str
+
+
+class VocabularyCheckOut(BaseModel):
+    items: list[VocabularyProblemOut]
 
 
 class DecisionIn(BaseModel):
@@ -422,6 +468,7 @@ __all__ = [
     "RUN_LESSONS_SETTING",
     "ChangeOut",
     "ChangesOut",
+    "ClassEditIn",
     "ClassIn",
     "ClassOut",
     "ClassesOut",
@@ -448,6 +495,7 @@ __all__ = [
     "ProposalIn",
     "ProposalListOut",
     "ProposalOut",
+    "RelationEditIn",
     "RelationIn",
     "RelationOut",
     "RelationsOut",
@@ -455,4 +503,6 @@ __all__ = [
     "RunLessonsSettings",
     "StatementIn",
     "ViolationOut",
+    "VocabularyCheckOut",
+    "VocabularyProblemOut",
 ]

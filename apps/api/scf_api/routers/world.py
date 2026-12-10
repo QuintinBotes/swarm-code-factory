@@ -18,6 +18,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -30,6 +31,7 @@ from scf_api.schemas.world import (
     RUN_LESSONS_SETTING,
     ChangeOut,
     ChangesOut,
+    ClassEditIn,
     ClassesOut,
     ClassIn,
     ClassOut,
@@ -59,6 +61,7 @@ from scf_api.schemas.world import (
     ProposalIn,
     ProposalListOut,
     ProposalOut,
+    RelationEditIn,
     RelationIn,
     RelationOut,
     RelationsOut,
@@ -66,6 +69,8 @@ from scf_api.schemas.world import (
     RunLessonsSettings,
     StatementIn,
     ViolationOut,
+    VocabularyCheckOut,
+    VocabularyProblemOut,
 )
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.world_service import (
@@ -92,6 +97,7 @@ from scf_world import (
     ProposalStatus,
     RelationDef,
     SourceKind,
+    VocabularyRemoval,
     WorldModelService,
     WorldValidationError,
 )
@@ -319,7 +325,8 @@ def _class_out(definition: ClassDef) -> ClassOut:
         id=definition.id,
         key=definition.key,
         label=definition.label,
-        parent_key=definition.parent_key,
+        parent_keys=list(definition.parent_keys),
+        parent_key=definition.parent_keys[0] if definition.parent_keys else None,
         disjoint_with=list(definition.disjoint_with),
         iri=definition.iri,
     )
@@ -341,6 +348,24 @@ def _relation_out(definition: RelationDef) -> RelationOut:
         sub_property_of=definition.sub_property_of,
         iri=definition.iri,
     )
+
+
+def _entry_json(entry: ClassDef | RelationDef) -> dict[str, Any]:
+    out = _class_out(entry) if isinstance(entry, ClassDef) else _relation_out(entry)
+    return out.model_dump(mode="json")
+
+
+def _removal_json(removal: VocabularyRemoval) -> dict[str, Any]:
+    return {
+        "key": removal.old.key,
+        "old": _entry_json(removal.old),
+        "replaced_by": removal.replaced_by,
+        "moved": removal.moved,
+        "also_changed": [
+            {"old": _entry_json(change.old), "new": _entry_json(change.new)}
+            for change in removal.changes
+        ],
+    }
 
 
 def _decision_out(decision: DecisionData) -> DecisionOut:
@@ -889,13 +914,14 @@ def list_classes(principal: ReaderDep, service: ServiceDep) -> ClassesOut:
 @router.post("/ontology/classes", response_model=ClassOut, status_code=status.HTTP_201_CREATED)
 def create_class(principal: WriterDep, service: ServiceDep, body: ClassIn) -> ClassOut:
     with _world_errors():
+        definition = body.to_definition(body.key)
         created = service.create_class(
             principal.workspace_id,
-            key=body.key,
-            label=body.label,
-            parent_key=body.parent_key,
-            disjoint_with=body.disjoint_with,
-            iri=body.iri,
+            key=definition.key,
+            label=definition.label,
+            parent_keys=definition.parent_keys,
+            disjoint_with=definition.disjoint_with,
+            iri=definition.iri,
         )
     _audit(
         service,
@@ -903,10 +929,49 @@ def create_class(principal: WriterDep, service: ServiceDep, body: ClassIn) -> Cl
         "class_created",
         target_type="world_class",
         target_id=created.id,
-        details={"key": created.key},
+        details={"key": created.key, "new": _entry_json(created)},
     )
     service.session.commit()
     return _class_out(created)
+
+
+@router.put("/ontology/classes/{key}", response_model=ClassOut)
+def update_class(
+    principal: WriterDep, service: ServiceDep, key: str, body: ClassEditIn
+) -> ClassOut:
+    with _world_errors():
+        change = service.update_class(principal.workspace_id, body.to_definition(key))
+    _audit(
+        service,
+        principal,
+        "class_updated",
+        target_type="world_class",
+        target_id=change.new.id,
+        details={"key": key, "old": _entry_json(change.old), "new": _entry_json(change.new)},
+    )
+    service.session.commit()
+    return _class_out(change.new)
+
+
+@router.delete("/ontology/classes/{key}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_class(
+    principal: WriterDep,
+    service: ServiceDep,
+    key: str,
+    replace_with: Annotated[str | None, Query()] = None,
+) -> None:
+    """Remove a kind. One in use is a 409, unless another kind replaces it."""
+    with _world_errors():
+        removal = service.delete_class(principal.workspace_id, key, replace_with=replace_with)
+    _audit(
+        service,
+        principal,
+        "class_deleted",
+        target_type="world_class",
+        target_id=removal.old.id,
+        details=_removal_json(removal),
+    )
+    service.session.commit()
 
 
 @router.get("/ontology/relations", response_model=RelationsOut)
@@ -944,10 +1009,60 @@ def create_relation(principal: WriterDep, service: ServiceDep, body: RelationIn)
         "relation_created",
         target_type="world_relation",
         target_id=created.id,
-        details={"key": created.key, "kind": created.kind.value},
+        details={
+            "key": created.key,
+            "kind": created.kind.value,
+            "new": _entry_json(created),
+        },
     )
     service.session.commit()
     return _relation_out(created)
+
+
+@router.put("/ontology/relations/{key}", response_model=RelationOut)
+def update_relation(
+    principal: WriterDep, service: ServiceDep, key: str, body: RelationEditIn
+) -> RelationOut:
+    with _world_errors():
+        change = service.update_relation(principal.workspace_id, body.to_definition(key))
+    _audit(
+        service,
+        principal,
+        "relation_updated",
+        target_type="world_relation",
+        target_id=change.new.id,
+        details={"key": key, "old": _entry_json(change.old), "new": _entry_json(change.new)},
+    )
+    service.session.commit()
+    return _relation_out(change.new)
+
+
+@router.delete("/ontology/relations/{key}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_relation(
+    principal: WriterDep,
+    service: ServiceDep,
+    key: str,
+    replace_with: Annotated[str | None, Query()] = None,
+) -> None:
+    """Remove a relation. One in use is a 409, unless another relation replaces it."""
+    with _world_errors():
+        removal = service.delete_relation(principal.workspace_id, key, replace_with=replace_with)
+    _audit(
+        service,
+        principal,
+        "relation_deleted",
+        target_type="world_relation",
+        target_id=removal.old.id,
+        details=_removal_json(removal),
+    )
+    service.session.commit()
+
+
+@router.get("/ontology/check", response_model=VocabularyCheckOut)
+def check_vocabulary(principal: ReaderDep, service: ServiceDep) -> VocabularyCheckOut:
+    """What is wrong with the vocabulary: loops, gaps, contradictions, entries nothing uses."""
+    problems = service.check_vocabulary(principal.workspace_id)
+    return VocabularyCheckOut(items=[VocabularyProblemOut(**asdict(item)) for item in problems])
 
 
 @router.post("/decisions", response_model=DecisionOut, status_code=status.HTTP_201_CREATED)

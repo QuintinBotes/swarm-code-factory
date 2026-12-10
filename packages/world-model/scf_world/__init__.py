@@ -71,6 +71,7 @@ from scf_world.service import (
     IngestResult,
     ProposalDecisionOutcome,
     StatementInput,
+    VocabularyRemoval,
     WorldModelService,
 )
 from scf_world.temporal import Closure, compute_ends
@@ -135,6 +136,7 @@ __all__ = [
     "StatementInput",
     "VerifiedStatement",
     "Violation",
+    "VocabularyRemoval",
     "WorldBound",
     "WorldModelError",
     "WorldModelService",

@@ -27,7 +27,7 @@ def test_maker_checker_happy_path(
     assert result.needs_human is False
     assert result.artifacts["pattern"] == "maker_checker"
     rcs = result.repo_change_sets[0]
-    assert rcs.branch_name == "forge/TASK-123"
+    assert rcs.branch_name == "scf/TASK-123"
     assert rcs.diff_stat["files"] >= 1
     assert "app/feature.py" in rcs.changed_files
 

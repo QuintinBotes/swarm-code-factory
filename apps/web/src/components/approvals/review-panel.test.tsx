@@ -136,6 +136,30 @@ describe("ReviewPanel — nine must-show items", () => {
     expect(within(diff).getByText("+100")).toBeInTheDocument();
   });
 
+  it("shows what was asked for under its headings, as text", () => {
+    renderPanel({
+      ...fullContext,
+      requirements: [
+        { section: "What was asked for", text: "<b>Show</b> the version" },
+        { section: "Acceptance criteria", text: "It shows on every page", id: "AC-1" },
+      ],
+    });
+    expect(
+      screen.getByRole("heading", { level: 4, name: "Acceptance criteria" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("It shows on every page")).toBeInTheDocument();
+    expect(screen.getByText("AC-1")).toBeInTheDocument();
+    // Task text is untrusted: its markup is shown, never rendered.
+    expect(screen.getByText("<b>Show</b> the version")).toBeInTheDocument();
+  });
+
+  it("says so when the gate's details are missing", () => {
+    renderPanel({ ...fullContext, details_missing: "SCF kept no plan for this run." });
+    expect(screen.getByTestId("details-missing")).toHaveTextContent(
+      "Not enough here to decide on. SCF kept no plan for this run.",
+    );
+  });
+
   it("renders verification checks with pass/fail detail", () => {
     renderPanel(fullContext);
     const grid = screen.getByTestId("verification-grid");

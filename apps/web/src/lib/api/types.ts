@@ -325,6 +325,8 @@ export interface ApprovalContext {
   run_trace_ref?: Record<string, unknown> | null; // 8 — {workflow_run_id, agent_run_id}
   available_actions?: ApprovalAction[]; // 9
   gate_payload?: Record<string, unknown>;
+  /** Why the gate's details are not here, when they are not (#723). */
+  details_missing?: string | null;
   /** A held action's earlier decisions of the same type, newest first (#191). */
   precedents?: ApprovalPrecedent[] | null;
 }
@@ -382,7 +384,11 @@ export type InboxKind =
   | "run_parked"
   | "run_failed"
   | "run_needs_input"
-  | "changes_requested";
+  | "changes_requested"
+  | "deploy_gate"
+  | "spec_question"
+  | "incident"
+  | "budget_over_cap";
 
 /** The member's mark on an item: `open` takes one back. */
 export type InboxItemState = "open" | "done" | "dismissed";
@@ -394,6 +400,8 @@ export interface InboxItem {
   kind: InboxKind;
   title: string;
   reason: string;
+  /** `blocking` when work waits on it. */
+  urgency: "blocking" | "normal";
   waiting_since: string;
   /** Where to act: a path in this app. */
   link: string;
@@ -2390,6 +2398,8 @@ export interface WorkflowGraph {
   modes: Record<string, unknown>;
   retry_policy: WorkflowRetryPolicy;
   escalation_policy: WorkflowEscalationPolicy;
+  /** The policy that may approve low-risk work's gates (ADR-0021); absent: only people do. */
+  autonomy_policy?: { id: string };
   nodes: WorkflowStateNode[];
   edges: WorkflowTransitionEdge[];
   /** DSL v2 line header; absent on a v1 graph. */
@@ -2909,6 +2919,60 @@ export interface WorldEntityQuery extends WorldTimeQuery {
 export interface WorldChangeQuery {
   since?: string;
   until?: string;
+}
+
+/** What a kind of thing says (body for PUT /world/ontology/classes/{key}). */
+export interface WorldClassEditIn {
+  label: string;
+  parent_keys: string[];
+  disjoint_with: string[];
+  iri: string | null;
+}
+
+/** Body for POST /world/ontology/classes. */
+export interface WorldClassIn extends WorldClassEditIn {
+  key: string;
+}
+
+/** One kind of thing in the vocabulary. */
+export interface WorldClassOut extends WorldClassIn {
+  id: string | null;
+  /** The first of `parent_keys`. */
+  parent_key: string | null;
+}
+
+/** What a relation says (body for PUT /world/ontology/relations/{key}). */
+export interface WorldRelationEditIn {
+  label: string;
+  kind: "state" | "event" | "eternal";
+  domain_class: string | null;
+  /** A kind's key, or `value` when the relation leads to a plain value. */
+  range_class: string | null;
+  functional: boolean;
+  inverse_functional: boolean;
+  transitive: boolean;
+  symmetric: boolean;
+  inverse_of: string | null;
+  sub_property_of: string | null;
+  iri: string | null;
+}
+
+/** Body for POST /world/ontology/relations. */
+export interface WorldRelationIn extends WorldRelationEditIn {
+  key: string;
+}
+
+/** One relation in the vocabulary. */
+export interface WorldRelationOut extends WorldRelationIn {
+  id: string | null;
+}
+
+/** One thing wrong with one entry (GET /world/ontology/check). */
+export interface WorldVocabularyProblemOut {
+  problem: "loop" | "missing" | "inverse" | "contradiction" | "unused";
+  entry: "class" | "relation";
+  key: string;
+  detail: string;
 }
 
 /** Query parameters accepted by GET /world/proposals (all optional). */

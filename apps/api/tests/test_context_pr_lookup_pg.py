@@ -63,14 +63,14 @@ def test_branch_prefix_resolves_through_a_uuid_range_on_postgres(factory) -> Non
     run_id = _run(factory, number=None)
     with factory() as session:
         found = resolve_run_for_pull_request(
-            session, repo_full_name="org/api", number=5, head_ref=f"forge/run-{run_id.hex[:12]}"
+            session, repo_full_name="org/api", number=5, head_ref=f"scf/run-{run_id.hex[:12]}"
         )
         assert found is not None and found.id == run_id
         # A delivery without a repository, or from another repository, never matches.
         for repo in (None, "evil/other"):
             assert (
                 resolve_run_for_pull_request(
-                    session, repo_full_name=repo, number=5, head_ref=f"forge/run-{run_id.hex[:12]}"
+                    session, repo_full_name=repo, number=5, head_ref=f"scf/run-{run_id.hex[:12]}"
                 )
                 is None
             )

@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import StaticPool, create_engine, select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.db import get_db
@@ -19,12 +19,12 @@ from scf_api.main import create_app
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.routers.mcp_server import get_mcp_server_audit_log
 from scf_contracts import UserRole
-from scf_db.base import Base
-from scf_db.models import Workspace, WorldFact, WorldProposal
+from scf_db.models import User, Workspace, WorldFact, WorldProposal
 from scf_mcp.transports.http import HttpMcpTransport
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000cc01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000cc02")
+CALLER = uuid.UUID("00000000-0000-0000-0000-00000000cc11")
 SENTINEL = "zz-sentinel-argument-zz"
 WORLD_TOOLS = {
     "world_search",
@@ -40,19 +40,16 @@ WORLD_TOOLS = {
 
 
 @pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    sf: sessionmaker[Session] = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+def factory(db_engine: Engine) -> sessionmaker[Session]:
+    sf: sessionmaker[Session] = sessionmaker(bind=db_engine, expire_on_commit=False, class_=Session)
     with sf() as session:
         session.add_all(
             [Workspace(id=WS, name="Acme", slug="acme"), Workspace(id=WS2, name="Other", slug="o")]
         )
+        session.flush()
+        session.add(User(id=CALLER, workspace_id=WS, email="caller@test.local"))
         session.commit()
-    yield sf
-    engine.dispose()
+    return sf
 
 
 @pytest.fixture
@@ -70,7 +67,7 @@ def _client(
             yield session
 
     principal = Principal(
-        user_id=uuid.uuid4(), workspace_id=ws, role=role, auth_method="test", scopes=["*"]
+        user_id=CALLER, workspace_id=ws, role=role, auth_method="test", scopes=["*"]
     )
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[get_current_principal] = lambda: principal

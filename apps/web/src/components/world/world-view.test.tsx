@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -10,6 +16,8 @@ import type {
   EntityProfileOut,
   FactOut,
   ProposalOut,
+  WorldClassOut,
+  WorldRelationOut,
 } from "@/lib/api/types";
 
 import { WorldView } from "./world-view";
@@ -271,6 +279,37 @@ describe("WorldView", () => {
     );
   });
 
+  it("says in words that a fact is a plan or a requirement", async () => {
+    const client = makeClient({
+      getWorldEntity: vi.fn(() =>
+        Promise.resolve({
+          ...profileFor("e1"),
+          facts: [fact({ mood: "plan" })],
+          object_of: [
+            fact({
+              id: "f3",
+              subject_id: "e3",
+              object_id: "e1",
+              phrase: "collaborated with",
+              mood: "requirement",
+            }),
+          ],
+        }),
+      ),
+    });
+    await selectAda(client);
+
+    expect(
+      screen.getByRole("cell", { name: "plan: worked on" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("cell", { name: "requirement: collaborated with" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Ada Lovelace — plan: worked on →/ }),
+    ).toBeInTheDocument();
+  });
+
   it("clicking a neighbour node refocuses on it and updates the URL", async () => {
     mockReplace.mockClear();
     const client = makeClient();
@@ -477,5 +516,321 @@ describe("WorldView", () => {
     expect(screen.getByText(/world_propose/)).toBeInTheDocument();
     expect(screen.getByText(/Proposals tab/)).toBeInTheDocument();
     expect(screen.getByText(/ingest/)).toBeInTheDocument();
+  });
+});
+
+function kind(key: string, label: string, ...parents: string[]): WorldClassOut {
+  return {
+    id: key,
+    key,
+    label,
+    parent_keys: parents,
+    parent_key: parents[0] ?? null,
+    disjoint_with: [],
+    iri: null,
+  };
+}
+
+function relation(over: Partial<WorldRelationOut>): WorldRelationOut {
+  return {
+    id: null,
+    key: "known_as",
+    label: "known as",
+    kind: "state",
+    domain_class: null,
+    range_class: "value",
+    functional: false,
+    inverse_functional: false,
+    transitive: false,
+    symmetric: false,
+    inverse_of: null,
+    sub_property_of: null,
+    iri: null,
+    ...over,
+  };
+}
+
+const worksFor = relation({
+  id: "r1",
+  key: "works_for",
+  label: "works for",
+  domain_class: "person",
+  range_class: "firm",
+  functional: true,
+  iri: "https://example.test/works-for",
+});
+
+function vocabularyClient(role: string, overrides: MockClient = {}) {
+  return makeClient({
+    me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
+    listWorldClasses: vi.fn(() =>
+      Promise.resolve({
+        items: [
+          kind("firm", "Firm", "organisation", "employer"),
+          kind("employer", "Employer"),
+          kind("organisation", "Organisation"),
+          kind("person", "Person"),
+        ],
+      }),
+    ),
+    listWorldRelations: vi.fn(() =>
+      Promise.resolve({
+        items: [
+          relation({}),
+          worksFor,
+          relation({
+            key: "knows",
+            label: "knows",
+            domain_class: "person",
+            range_class: "person",
+          }),
+          relation({ key: "hired", label: "hired", kind: "event" }),
+        ],
+      }),
+    ),
+    checkWorldVocabulary: vi.fn(() =>
+      Promise.resolve({
+        items: [
+          {
+            problem: "unused",
+            entry: "relation",
+            key: "works_for",
+            detail: "No fact uses it.",
+          },
+        ],
+      }),
+    ),
+    ...overrides,
+  });
+}
+
+async function openVocabulary(client: ScfApiClient) {
+  renderView(client);
+  fireEvent.click(screen.getByRole("tab", { name: "Vocabulary" }));
+  return screen.findByRole("heading", { name: "Kinds of things" });
+}
+
+describe("Vocabulary", () => {
+  it("lists the entries, what is wrong with them, and a map with its list", async () => {
+    await openVocabulary(vocabularyClient("member"));
+
+    const kinds = screen.getByRole("region", { name: "Kinds of things" });
+    expect(
+      within(kinds).getByText("a kind of Organisation and Employer"),
+    ).toBeInTheDocument();
+    const relations = screen.getByRole("region", { name: "Relations" });
+    expect(
+      within(relations).getByText(
+        "from Person to Firm · a state, with a start and an end · One value at a time",
+      ),
+    ).toBeInTheDocument();
+    const check = screen.getByRole("region", { name: "Check" });
+    expect(within(check).getByRole("listitem")).toHaveTextContent(
+      "works for (relation, unused): No fact uses it.",
+    );
+
+    const map = screen.getByRole("img", { name: /as listed below/ });
+    const boxes = [...map.querySelectorAll("title")].map((t) => t.textContent);
+    expect(boxes).toEqual([
+      "Firm",
+      "Employer",
+      "Organisation",
+      "Person",
+      "Anything",
+      "A value",
+    ]);
+    const list = screen.getByRole("list", { name: "The map as a list" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Firm — a kind of → Organisation",
+      "Firm — a kind of → Employer",
+      "Anything — known as → A value",
+      "Person — works for → Firm",
+      "Person — knows → Person",
+      "Anything — hired → A value",
+    ]);
+    // The two dashed arrows, and one solid one for each pair of ends.
+    expect(map.querySelectorAll("path[stroke-dasharray]")).toHaveLength(2);
+    expect(map.querySelectorAll("path[marker-end]")).toHaveLength(5);
+    expect(map.innerHTML).not.toContain("NaN");
+  });
+
+  it("shows no edit controls without write access", async () => {
+    const client = vocabularyClient("viewer");
+    await openVocabulary(client);
+    await waitFor(() => expect(client.me).toHaveBeenCalled());
+
+    expect(screen.getAllByText("Firm").length).toBeGreaterThan(0);
+    expect(
+      screen.queryByRole("button", { name: /^(Add|Change|Remove) / }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("adds a kind, then gives the focus back", async () => {
+    const createWorldClass = vi.fn(() => Promise.resolve());
+    const client = vocabularyClient("member", { createWorldClass });
+    await openVocabulary(client);
+
+    const add = await screen.findByRole("button", { name: "Add a kind" });
+    add.focus();
+    fireEvent.click(add);
+    const dialog = screen.getByRole("dialog", { name: "Add a kind" });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    fireEvent.change(within(dialog).getByLabelText("Key"), {
+      target: { value: "bank" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Name"), {
+      target: { value: "Bank" },
+    });
+    const parents = within(dialog).getByRole("group", {
+      name: "It is a kind of",
+    });
+    for (const label of ["Firm", "Person", "Employer"]) {
+      fireEvent.click(within(parents).getByLabelText(label));
+    }
+    fireEvent.click(within(parents).getByLabelText("Person")); // and off again
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    fireEvent.submit(save.closest("form") as HTMLFormElement);
+
+    await waitFor(() =>
+      expect(createWorldClass).toHaveBeenCalledWith({
+        key: "bank",
+        label: "Bank",
+        parent_keys: ["firm", "employer"],
+        disjoint_with: [],
+        iri: null,
+      }),
+    );
+    await waitFor(() => expect(add).toHaveFocus());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(client.listWorldClasses).toHaveBeenCalledTimes(2),
+    );
+  });
+
+  it("changes a relation, keeping what was not changed", async () => {
+    const updateWorldRelation = vi.fn(() =>
+      Promise.reject(
+        new ApiError(422, "PUT failed with 422", {
+          detail: "unknown relation 'x'",
+        }),
+      ),
+    );
+    await openVocabulary(vocabularyClient("admin", { updateWorldRelation }));
+
+    expect(
+      screen.queryByRole("button", { name: "Change known as" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change works for" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Change works for" });
+    fireEvent.change(within(dialog).getByLabelText("To"), {
+      target: { value: "organisation" },
+    });
+    fireEvent.click(within(dialog).getByLabelText("One value at a time"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "unknown relation 'x'",
+    );
+    expect(updateWorldRelation).toHaveBeenCalledWith("works_for", {
+      label: "works for",
+      kind: "state",
+      domain_class: "person",
+      range_class: "organisation",
+      functional: false,
+      inverse_functional: false,
+      transitive: false,
+      symmetric: false,
+      inverse_of: null,
+      sub_property_of: null,
+      iri: "https://example.test/works-for",
+    });
+  });
+
+  it("removes an entry in use once another takes its place", async () => {
+    const deleteWorldRelation = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(409, "DELETE failed with 409", {
+          detail: "'works_for' is used by 3 facts",
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+    await openVocabulary(vocabularyClient("member", { deleteWorldRelation }));
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Remove works for" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Remove works for" });
+    const remove = within(dialog).getByRole("button", { name: "Remove" });
+    fireEvent.click(remove);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "'works_for' is used by 3 facts",
+    );
+    expect(deleteWorldRelation).toHaveBeenLastCalledWith(
+      "works_for",
+      undefined,
+    );
+
+    const place = within(dialog).getByLabelText("Put in its place");
+    // Only a relation of the same sort can take its place.
+    expect(
+      within(place)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["nothing", "knows"]);
+    fireEvent.change(place, { target: { value: "knows" } });
+    fireEvent.click(remove);
+    await waitFor(() =>
+      expect(deleteWorldRelation).toHaveBeenLastCalledWith(
+        "works_for",
+        "knows",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Check" })).toHaveFocus(),
+    );
+  });
+
+  it("changes and removes a kind", async () => {
+    const updateWorldClass = vi.fn(() => Promise.resolve());
+    const deleteWorldClass = vi.fn(() => Promise.resolve());
+    await openVocabulary(
+      vocabularyClient("member", { updateWorldClass, deleteWorldClass }),
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change Person" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Change Person" });
+    const never = within(dialog).getByRole("group", {
+      name: "It is never also",
+    });
+    expect(within(never).queryByLabelText("Person")).not.toBeInTheDocument();
+    fireEvent.click(within(never).getByLabelText("Firm"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(updateWorldClass).toHaveBeenCalledWith("person", {
+        label: "Person",
+        parent_keys: [],
+        disjoint_with: ["firm"],
+        iri: null,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Person" }));
+    const removal = screen.getByRole("dialog", { name: "Remove Person" });
+    fireEvent.click(within(removal).getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(deleteWorldClass).toHaveBeenCalledWith("person", undefined),
+    );
   });
 });

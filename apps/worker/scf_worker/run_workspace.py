@@ -3,7 +3,7 @@
 For an objective whose ``context["repo_path"]`` names a local clone the worker
 can reach, this creates a dedicated git worktree on a run branch, resolves the
 sandbox from workspace settings strengthened by the repo's
-``.forge/policy.yaml`` (never weakened), opens one sandbox session for the whole
+``.scf/policy.yaml`` (never weakened), opens one sandbox session for the whole
 run, and builds the main-path tool belt over it. Declared ``policy.commands``
 run inside that session; the model only chooses which one.
 
@@ -51,6 +51,7 @@ from scf_contracts import (
     SandboxSession,
     SandboxSpec,
 )
+from scf_contracts.legacy_names import BRANCH_PREFIX, LEGACY_BRANCH_PREFIX, warn_once
 from scf_policy.loader import load_policy
 from scf_worker.review_rules import policy_at, policy_ref
 
@@ -167,6 +168,25 @@ def run_branch(prefix: str, run_id: uuid.UUID, key: str | None = None) -> str:
     return f"{prefix}/{safe + '/' if safe else ''}run-{run_id.hex[:12]}"
 
 
+def existing_run_branch(repo: Path, run_id: uuid.UUID) -> str:
+    """``run_id``'s branch in ``repo``: ``scf/run-<id>``, or ``forge/run-<id>`` when only
+    that exists (a run started before the rename; read until 0.2.0)."""
+    new, legacy = run_branch(BRANCH_PREFIX, run_id), run_branch(LEGACY_BRANCH_PREFIX, run_id)
+
+    def exists(branch: str) -> bool:
+        ref = f"refs/heads/{branch}"
+        args = ["git", "-C", str(repo), "show-ref", "--verify", "--quiet", ref]
+        found = subprocess.run(  # nosec B603  # git with an argv list; no shell
+            args, capture_output=True, timeout=_GIT_TIMEOUT
+        )
+        return found.returncode == 0
+
+    if not exists(new) and exists(legacy):
+        warn_once(f"{LEGACY_BRANCH_PREFIX}/run-<id>", f"{BRANCH_PREFIX}/run-<id>")
+        return legacy
+    return new
+
+
 def remove_run_worktrees(
     repos: Iterable[Path], run_ids: Iterable[uuid.UUID], *, deadline: float | None = None
 ) -> list[Path]:
@@ -247,7 +267,7 @@ def prepared_workspace(
         return
     target = objective.primary_repo_target
     base_branch = target.base_branch if target else "main"
-    prefix = (target.branch_prefix if target else None) or "forge"
+    prefix = (target.branch_prefix if target else None) or BRANCH_PREFIX
     # Only a run from a tracker issue carries the server-set ``source`` (ADR-0014).
     fresh = run_branch(prefix, run_id, objective.key if objective.context.get("source") else None)
     branch = fresh
@@ -621,6 +641,7 @@ __all__ = [
     "detached_worktree",
     "detect_language",
     "e2e_not_run_reason",
+    "existing_run_branch",
     "file_at",
     "prepared_workspace",
     "remove_run_worktrees",

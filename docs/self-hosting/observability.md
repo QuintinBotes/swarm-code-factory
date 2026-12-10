@@ -22,6 +22,11 @@ ledger is Postgres, not the metrics stack.
   workspace-isolated (cross-workspace ids → 404).
 - **Metrics exposition**: `GET /observability/metrics` renders the in-process
   registry in the Prometheus text format (authenticated; empty when disabled).
+  With `SCF_METRICS_PORT` set, the API and the MCP gateway also serve it at
+  `/metrics` on that port, without credentials: the Compose stack sets `9100`,
+  which Prometheus scrapes over the `backend` network. Do not publish or proxy
+  that port. The worker's metrics are not scraped: they live in its pool's child
+  processes.
 - **Worker**: `cost.reprice` task + the `obs.refresh_freshness_gauges` beat
   entry (samples `forge_mcp_freshness_lag_seconds` per MCP connection, 60s).
 - **CLI**: `scf cost compute | price-set | reprice | summary`.
@@ -105,6 +110,7 @@ supervised multi-agent run checks them before each role's model calls.
 | Variable | Default | Meaning |
 |---|---|---|
 | `OBS_ENABLED` | `false` | Master switch; off = no-op providers, no export attempted |
+| `SCF_METRICS_PORT` | unset (`9100` in Compose) | Port the API and the MCP gateway serve `/metrics` on, for Prometheus |
 | `OTEL_SERVICE_NAME` | per app | Service resource attribute |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | OTLP collector endpoint (reserved; see below) |
 | `OTEL_TRACES_SAMPLER_ARG` | `0.1` | Trace sampling ratio (reserved) |
