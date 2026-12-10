@@ -22,6 +22,7 @@ import type {
   InboxPage,
   BoardMap,
   BoardRouteOut,
+  RepositoryAutonomy,
   RepositoryConnection,
   RepositoryCreate,
   ResolveOut,
@@ -38,7 +39,10 @@ import type {
   AuditListResponse,
   AuditQuery,
   AuditVocabulary,
+  AutonomyLevel,
+  BudgetStatus,
   BulkUpdate,
+  ChangeList,
   CapacityReport,
   CFDSeries,
   ChainVerifyResult,
@@ -56,10 +60,12 @@ import type {
   CostTimeseries,
   CostTimeseriesQuery,
   EpicDTO,
+  FactoryMetricsReport,
   FactoryPauseScope,
   FactoryStatus,
   GoalAlignment,
   HealthResponse,
+  HeldOutScenario,
   IncidentDeclareRequest,
   IncidentDetailView,
   IncidentDTO,
@@ -641,6 +647,23 @@ export class ScfApiClient {
     return this.request<ApprovalContext>(`/approvals/${approvalId}/context`);
   }
 
+  /** A task's held-out scenarios, for people with write access. */
+  listHeldOutScenarios(taskId: string): Promise<HeldOutScenario[]> {
+    return this.request<HeldOutScenario[]>(`/tasks/${taskId}/held-out-scenarios`);
+  }
+
+  /** Approve or reject a drafted held-out scenario. */
+  decideHeldOutScenario(
+    taskId: string,
+    scenarioId: string,
+    decision: "approve" | "reject",
+  ): Promise<HeldOutScenario> {
+    return this.request<HeldOutScenario>(
+      `/tasks/${taskId}/held-out-scenarios/${scenarioId}/${decision}`,
+      { method: "POST" },
+    );
+  }
+
   /** The immutable per-approver decision trail. */
   listApprovalDecisions(approvalId: string): Promise<ApprovalDecisionRecord[]> {
     return this.request<ApprovalDecisionRecord[]>(
@@ -710,7 +733,31 @@ export class ScfApiClient {
     }
   }
 
+  // --- Autonomy per repository (#624) -------------------------------------- //
+
+  getRepositoryAutonomy(repositoryId: string): Promise<RepositoryAutonomy> {
+    return this.request<RepositoryAutonomy>(
+      `/repositories/${encodeURIComponent(repositoryId)}/autonomy`,
+    );
+  }
+
+  /** Lower the level, or confirm the raise the factory proposes (admin). */
+  setRepositoryAutonomy(
+    repositoryId: string,
+    level: AutonomyLevel,
+  ): Promise<RepositoryAutonomy> {
+    return this.request<RepositoryAutonomy>(
+      `/repositories/${encodeURIComponent(repositoryId)}/autonomy`,
+      { method: "PUT", body: { level } },
+    );
+  }
+
   // --- Spec engine / SDD lifecycle (F02 /spec + F23 dashboard) ------------ //
+
+  /** One page of the workspace's specs. */
+  listSpecs(query?: RequestOptions["query"]): Promise<SpecManifest[]> {
+    return this.request<SpecManifest[]>("/spec/specs", { query });
+  }
 
   /**
    * The spec-validation dashboard projection for a project: the constitution
@@ -1077,6 +1124,21 @@ export class ScfApiClient {
    */
   getMetricsExposition(): Promise<string> {
     return this.request<string>("/observability/metrics");
+  }
+
+  /** The factory metrics, over the last 30 days unless the query says otherwise (#196). */
+  getFactoryMetrics(): Promise<FactoryMetricsReport> {
+    return this.request<FactoryMetricsReport>("/observability/analytics/factory");
+  }
+
+  /** The workspace's budgets and what is spent of each. */
+  listBudgets(): Promise<BudgetStatus[]> {
+    return this.request<BudgetStatus[]>("/observability/analytics/budgets");
+  }
+
+  /** The landed and closed changes of the last 30 days, newest first (#618). */
+  listChanges(query?: RequestOptions["query"]): Promise<ChangeList> {
+    return this.request<ChangeList>("/changes", { query });
   }
 
   // --- Marketplace (F32 integration marketplace) -------------------------- //

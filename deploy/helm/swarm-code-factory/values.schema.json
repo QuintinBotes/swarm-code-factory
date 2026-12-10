@@ -142,7 +142,12 @@
         "data": {"type": "object"}
       }
     },
-    "config": {"type": "object"},
+    "config": {
+      "type": "object",
+      "properties": {
+        "outboundAllowlist": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "postgresql": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
     "externalDatabase": {
       "type": "object",

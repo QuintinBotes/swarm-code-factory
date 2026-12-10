@@ -65,3 +65,11 @@ def test_command_maps_exit_code() -> None:
     )
     assert ok.status == HealthStatus.PASSING
     assert bad.status == HealthStatus.FAILING
+
+
+def test_the_checkers_wait_between_attempts_only() -> None:
+    spec = HealthCheckSpec(kind="http", url="http://x", command="true", retries=3, interval_s=7)
+    for checker in (HttpHealthChecker, CommandHealthChecker):
+        waits: list[float] = []
+        checker(lambda _: 1, wait=waits.append).check(spec, deployment_id=uuid.uuid4())
+        assert waits == [7, 7]
