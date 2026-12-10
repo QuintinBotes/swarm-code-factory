@@ -24,7 +24,7 @@ from scf_api.db import get_db
 from scf_api.main import create_app
 from scf_api.routers.spec import get_spec_engine
 from scf_db.base import Base
-from scf_db.models import Workspace
+from scf_db.models import RepositoryConnection, Workspace
 from scf_spec import FileSpecEngine, spec_id_for_key
 
 #: Mirrors ``conftest.py``'s deterministic test workspace.
@@ -44,6 +44,12 @@ def client(tmp_path: Path, authenticate_app: Callable[..., FastAPI]) -> Iterator
     db_factory = sessionmaker(bind=db_engine, expire_on_commit=False, class_=Session)
     with db_factory() as session:
         session.add(Workspace(id=_TEST_WORKSPACE_ID, name="Acme", slug="acme"))
+        session.flush()
+        session.add(
+            RepositoryConnection(
+                workspace_id=_TEST_WORKSPACE_ID, repo_id="acme/api", name="acme/api"
+            )
+        )  # the spec's repository (#682)
         session.commit()
 
     def _override_db() -> Iterator[Session]:
