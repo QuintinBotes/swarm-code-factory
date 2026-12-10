@@ -225,7 +225,7 @@ def test_issue_webhooks_and_label_hint(action, github_issues_adapter):
     assert event.payload == {
         "action": action,
         "event": "issues",
-        "label": "forge:run",
+        "label": "scf:run",
         "sender_login": "octocat",
         "sender_type": None,  # the fixture's sender carries no type
         "repository_full_name": "acme/widgets",
@@ -233,7 +233,7 @@ def test_issue_webhooks_and_label_hint(action, github_issues_adapter):
         "forge_run_marker": None,
         # #378: only a label added is a trigger hint.
         "trigger": (
-            {"labels_added": ["forge:run"], "sender_id": "octocat", "external_id": "42"}
+            {"labels_added": ["scf:run"], "sender_id": "octocat", "external_id": "42"}
             if action == "labeled"
             else None
         ),
@@ -244,7 +244,7 @@ def test_scf_marker_comment_surfaces_run_id_without_body(github_issues_adapter):
     """Spec M M2: the echo of SCF's own run-state comment is recognisable."""
     payload = load_json("github_issues/issue_comment.json")
     run_id = "12345678-1234-1234-1234-1234567890ab"
-    payload["comment"]["body"] = f"SCF run finished.\n\n<!-- forge:run:{run_id} -->"
+    payload["comment"]["body"] = f"SCF run finished.\n\n<!-- scf:run:{run_id} -->"
     raw = json.dumps(payload).encode()
     event = github_issues_adapter.parse_webhook(raw, {"x-github-event": "issue_comment"})
     assert event.payload["forge_run_marker"] == run_id

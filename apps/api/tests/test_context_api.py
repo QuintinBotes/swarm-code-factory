@@ -491,7 +491,7 @@ def _record_pr(
 
 
 def _pr_webhook(
-    client: TestClient, *, number: int, merged: bool, head_ref: str = "forge/run-000000000000"
+    client: TestClient, *, number: int, merged: bool, head_ref: str = "scf/run-000000000000"
 ) -> int:
     body = json.dumps(
         {
@@ -604,7 +604,7 @@ def test_branch_fallback_and_unknown_pr_ignored(factory, clock, knowledge, engin
         assert run is not None
         run.inputs = {"context": {"repo_full_name": "org/api"}}
         session.commit()
-    _pr_webhook(member, number=404, merged=True, head_ref=f"forge/run-{run_id.hex[:12]}")
+    _pr_webhook(member, number=404, merged=True, head_ref=f"scf/run-{run_id.hex[:12]}")
     rows = _feedback_rows(factory)
     assert [(str(row.fact_id), row.outcome) for row in rows] == [(fact["id"], "reinforced")]
 

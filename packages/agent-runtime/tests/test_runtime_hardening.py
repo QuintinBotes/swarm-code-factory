@@ -271,8 +271,8 @@ def test_branch_name_falls_back_to_key() -> None:
         key="TASK-7",
         repo_targets=[RepoTarget(repo="r", worktree=True)],
     )
-    assert _branch_name(objective).startswith("forge/TASK-7-")
+    assert _branch_name(objective).startswith("scf/TASK-7-")
 
 
 def test_branch_name_falls_back_to_task_without_key() -> None:
-    assert _branch_name(AgentObjective(objective="x")).startswith("forge/task-")
+    assert _branch_name(AgentObjective(objective="x")).startswith("scf/task-")

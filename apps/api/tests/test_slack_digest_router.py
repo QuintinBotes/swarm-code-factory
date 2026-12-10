@@ -54,7 +54,7 @@ def client_for(
                 user_id=user.id,
                 workspace_id=workspace_id,
                 role=role,
-                email="test@forge.local",
+                email="test@scf.local",
                 auth_method="test",
                 scopes=["*"],
             ),
