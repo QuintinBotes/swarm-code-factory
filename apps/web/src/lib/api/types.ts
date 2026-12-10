@@ -351,6 +351,17 @@ export interface ApprovalPrecedent {
   reason?: string | null;
 }
 
+/** One held-out acceptance scenario (GET /tasks/{id}/held-out-scenarios). */
+export interface HeldOutScenario {
+  id: string;
+  task_id: string;
+  title: string;
+  files: { path: string; content: string }[];
+  command: string;
+  /** `draft` until a person approves or rejects it. */
+  state: string;
+}
+
 /** One immutable per-approver decision row (GET /approvals/{id}/decisions). */
 export interface ApprovalDecisionRecord {
   approval_request_id: string;
