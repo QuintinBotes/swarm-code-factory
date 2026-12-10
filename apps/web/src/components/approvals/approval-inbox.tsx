@@ -61,6 +61,8 @@ function decisionErrorMessage(error: unknown): string {
 
 export interface ApprovalInboxProps {
   client?: ScfApiClient;
+  /** The gate to open first (`/approvals?id=`); without one, the top of the queue. */
+  linkedId?: string;
 }
 
 /**
@@ -70,9 +72,12 @@ export interface ApprovalInboxProps {
  * the focused gate (spec: keyboard-first, no mouse required). Decisions are
  * optimistic (the gate leaves the queue instantly, rolling back on error).
  */
-export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
+export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxProps) {
   const [mine, setMine] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(linkedId ?? null);
+  // True until the reviewer picks or decides a gate: while it is, a linked gate that
+  // has left the queue is reported, never swapped for another one.
+  const [followLink, setFollowLink] = useState(linkedId !== undefined);
   const [noteAction, setNoteAction] = useState<ComposedAction | null>(null);
   const [note, setNote] = useState("");
   const [decisionError, setDecisionError] = useState<string | null>(null);
@@ -96,8 +101,9 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
   const explicitIndex = selectedId
     ? items.findIndex((item) => item.id === selectedId)
     : -1;
+  const linkGone = followLink && approvalsQuery.isSuccess && explicitIndex < 0;
   const effectiveIndex =
-    explicitIndex >= 0 ? explicitIndex : items.length > 0 ? 0 : -1;
+    explicitIndex >= 0 ? explicitIndex : items.length > 0 && !followLink ? 0 : -1;
   const selected = effectiveIndex >= 0 ? items[effectiveIndex] : null;
   const effectiveSelectedId = selected?.id ?? null;
 
@@ -118,6 +124,7 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
   const selectGate = useCallback(
     (id: string) => {
       setSelectedId(id);
+      setFollowLink(false);
       resetComposer();
     },
     [resetComposer],
@@ -134,6 +141,7 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
     (action: ApprovalAction, reason?: string) => {
       if (!selected) return;
       setDecisionError(null);
+      setFollowLink(false);
       decide.mutate(
         { approvalId: selected.id, body: { decision: action, note: reason ?? null } },
         {
@@ -342,7 +350,7 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
               />
             </>
           ) : (
-            <NoSelection empty={isEmpty} />
+            <NoSelection empty={isEmpty} linkGone={linkGone} />
           )}
         </div>
       </div>
@@ -427,7 +435,18 @@ function EmptyQueue({ mine }: { mine: boolean }) {
   );
 }
 
-function NoSelection({ empty }: { empty: boolean }) {
+function NoSelection({ empty, linkGone }: { empty: boolean; linkGone: boolean }) {
+  if (linkGone) {
+    return (
+      <EmptyState
+        data-testid="link-gone"
+        icon={<Inbox />}
+        title="That approval is not in this queue"
+        description="It was probably decided or expired since the link was made."
+        className="h-full border-none bg-transparent"
+      />
+    );
+  }
   return (
     <EmptyState
       icon={<Inbox />}

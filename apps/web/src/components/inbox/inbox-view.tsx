@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Skeleton } from "@/components/ui/skeleton";
+import { toast } from "@/components/ui/toast";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useInbox, useSetInboxItemState } from "@/lib/api/inbox";
 import type { InboxItem, InboxKind } from "@/lib/api/types";
@@ -27,8 +28,9 @@ export interface InboxViewProps {
 
 /**
  * The inbox (#389): everything in the workspace waiting on the member, grouped
- * by kind, each with how long it has waited, a link to act and a way to mark it
- * done or dismissed for the member alone.
+ * by kind, each with how long it has waited and a link to act. Hiding a row
+ * decides nothing (#726): the item keeps waiting, and one that waits on a person
+ * stays counted and reachable below the rest.
  */
 export function InboxView({ client = apiClient }: InboxViewProps) {
   const query = useInbox(client);
@@ -45,8 +47,27 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
       />
     );
   }
-  const items = query.data.items;
-  if (items.length === 0) {
+  const unhide = (item: InboxItem) =>
+    mark
+      .mutateAsync({ itemId: item.id, state: "open" })
+      .catch(() => toast.error(`Could not put “${item.title}” back.`));
+  const hide = (item: InboxItem) =>
+    mark.mutateAsync({ itemId: item.id, state: "dismissed" }).then(
+      () =>
+        toast(
+          waitsOnPerson(item)
+            ? `Hidden, not decided: “${item.title}” is still waiting.`
+            : `Hidden: “${item.title}”.`,
+          "info",
+          10_000,
+          { label: "Undo", onClick: () => unhide(item) },
+        ),
+      () => toast.error(`Could not hide “${item.title}”.`),
+    );
+
+  const items = query.data.filter((item) => item.state === "open");
+  const hidden = query.data.filter((item) => item.state !== "open" && waitsOnPerson(item));
+  if (items.length === 0 && hidden.length === 0) {
     return (
       <EmptyState
         data-testid="inbox-empty"
@@ -58,6 +79,13 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
   }
   return (
     <div data-testid="inbox" className="flex flex-col gap-6">
+      {items.length === 0 ? (
+        <EmptyState
+          icon={<Inbox aria-hidden />}
+          title="Everything still waiting on you is hidden"
+          description="Hiding an item decides nothing. What you hid is listed below."
+        />
+      ) : null}
       {INBOX_KINDS.map(({ kind, label }) => {
         const group = items.filter((item) => item.kind === kind);
         if (group.length === 0) {
@@ -73,23 +101,49 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
                 <InboxRow
                   key={item.id}
                   item={item}
-                  onMark={(state) => mark.mutate({ itemId: item.id, state })}
+                  toggle="Hide"
+                  onToggle={() => void hide(item)}
                 />
               ))}
             </ul>
           </section>
         );
       })}
+      {hidden.length > 0 ? (
+        <details data-testid="inbox-hidden" open={items.length === 0}>
+          <summary className="cursor-pointer text-sm font-semibold text-muted-foreground">
+            {hidden.length} hidden, still waiting
+          </summary>
+          <ul className="mt-2 flex flex-col gap-1">
+            {hidden.map((item) => (
+              <InboxRow
+                key={item.id}
+                item={item}
+                toggle="Show again"
+                onToggle={() => void unhide(item)}
+              />
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </div>
   );
 }
 
+/** A failed run has ended; anything else here goes on waiting until someone acts. */
+function waitsOnPerson(item: InboxItem): boolean {
+  return item.kind !== "run_failed";
+}
+
 function InboxRow({
   item,
-  onMark,
+  toggle,
+  onToggle,
 }: {
   item: InboxItem;
-  onMark: (state: "done" | "dismissed") => void;
+  /** What the row's button does to it, in the member's own inbox only. */
+  toggle: "Hide" | "Show again";
+  onToggle: () => void;
 }) {
   return (
     <li
@@ -104,11 +158,20 @@ function InboxRow({
           {item.reason} · waiting since {relativeTime(item.waiting_since)}
         </span>
       </span>
-      <Button size="sm" variant="outline" onClick={() => onMark("done")}>
-        Done
-      </Button>
-      <Button size="sm" variant="ghost" onClick={() => onMark("dismissed")}>
-        Dismiss
+      {item.kind === "approval" ? (
+        <Button asChild size="sm">
+          <Link href={item.link} aria-label={`Review and decide: ${item.title}`}>
+            Review and decide
+          </Link>
+        </Button>
+      ) : null}
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-label={`${toggle}: ${item.title}`}
+        onClick={onToggle}
+      >
+        {toggle}
       </Button>
     </li>
   );
