@@ -45,8 +45,8 @@ TASK_PREFIX = "scf."
 LEGACY_TASK_PREFIX = "forge."
 
 #: Header that carries the shared secret of Jira and monday.com webhook deliveries.
-PM_SECRET_HEADER = "x-scf-pm-secret"
-LEGACY_PM_SECRET_HEADER = "x-forge-pm-secret"
+PM_SECRET_HEADER = "x-scf-pm-secret"  # nosec B105  # a header name, not a secret
+LEGACY_PM_SECRET_HEADER = "x-forge-pm-secret"  # nosec B105  # a header name
 
 
 def warn_once(old: str, new: str) -> None:
