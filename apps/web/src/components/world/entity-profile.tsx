@@ -176,7 +176,7 @@ function FactsTable({
                               “{evidence.quote}”
                             </blockquote>
                             <p className="font-mono text-xs text-muted-foreground">
-                              {evidence.source_ref}
+                              {evidence.source_ref.replace(/^knowledge:[^/]*\//, "")}
                             </p>
                           </li>
                         ))}

@@ -30,7 +30,8 @@ from scf_api.services.world_service import (
     resolve_world_model_client,
 )
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent, UserRole
-from scf_db.models import AuditLog, User, Workspace
+from scf_db.models import AuditLog, KnowledgeSource, User, Workspace
+from scf_db.models.world import WorldDocument
 from scf_world import WorldModelService
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
@@ -810,3 +811,43 @@ def test_list_offset_zero_still_answers(factory, clock, path: str) -> None:
     resp = client.get(path, params={"offset": 0, "limit": 50})
     assert resp.status_code == 200
     assert resp.json()["items"]
+
+
+def test_documents_are_listed_by_source_and_status_for_their_own_workspace(
+    factory: sessionmaker[Session], clock: FakeClock
+) -> None:
+    with factory() as session:
+        sources = [
+            KnowledgeSource(workspace_id=WS, kind="repo", name=name, uri=name) for name in "ab"
+        ]
+        session.add_all(sources)
+        session.flush()
+        for workspace, source, path, status in (
+            (WS, sources[0].id, "done.md", "done"),
+            (WS, sources[0].id, "failed.md", "failed"),
+            (WS, sources[1].id, "b.md", "failed"),
+            (WS2, sources[0].id, "theirs.md", "failed"),
+        ):
+            session.add(
+                WorldDocument(
+                    workspace_id=workspace,
+                    knowledge_source_id=source,
+                    source_ref=path,
+                    path=path,
+                    version=1,
+                    content_hash="a",
+                    text="never listed",
+                    status=status,
+                    error="why",
+                )
+            )
+        session.commit()
+        source_id = str(sources[0].id)
+    client = _client(factory, clock, _principal(UserRole.VIEWER))
+
+    everything = client.get("/world/documents")
+    failed = client.get("/world/documents", params={"source": source_id, "status": "failed"})
+
+    assert {d["path"] for d in everything.json()["items"]} == {"done.md", "failed.md", "b.md"}
+    assert [(d["path"], d["error"]) for d in failed.json()["items"]] == [("failed.md", "why")]
+    assert "never listed" not in everything.text

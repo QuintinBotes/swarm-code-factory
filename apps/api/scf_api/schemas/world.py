@@ -177,6 +177,34 @@ class IngestOut(BaseModel):
     fact_ids: list[uuid.UUID]
 
 
+class DocumentOut(BaseModel):
+    """One version of a document read for facts (#760); never its text."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    knowledge_source_id: uuid.UUID | None
+    source_ref: str
+    path: str | None
+    version: int
+    status: str
+    error: str | None
+    attempts: int
+    next_attempt_at: datetime | None
+    pages: int
+    facts: int
+    drops: int
+    model: str | None
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    created_at: datetime
+
+
+class DocumentListOut(BaseModel):
+    items: list[DocumentOut]
+
+
 class ProposalIn(StatementIn):
     """A proposed fact plus its rationale and (optional) gate inputs."""
 
