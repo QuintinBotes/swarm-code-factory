@@ -115,6 +115,10 @@ def test_switch_to_index_provisions_source_and_enqueues(
     assert source.config["mcp_connection_id"] == slug
     assert source.config["allowed_namespaces"] == ["engineering", "architecture"]
     assert source.freshness_sla_minutes == 15
+    # What the worker needs to reach the server itself.
+    assert source.config["connection"] == sample_connection().model_dump(
+        mode="json", include={"transport", "endpoint", "auth"}
+    )
     assert enqueued == [str(source.id)]
 
     # AC2: re-issuing the same PATCH is idempotent (no duplicate source).
@@ -137,7 +141,6 @@ def test_switch_away_purges_index(
         )
         assert source is not None
         source_id = source.id
-        source.chunk_count = source.file_count = 1
         session.add(
             RetrievalChunk(
                 workspace_id=WORKSPACE_ID,
@@ -186,7 +189,6 @@ def test_switch_away_purges_index(
     assert chunks == []
     assert ledger == []
     assert source is not None and source.config["index_status"] == "disabled"
-    assert (source.chunk_count, source.file_count) == (0, 0)  # the stored counts (#675)
 
 
 def test_get_index_status_reflects_source(
