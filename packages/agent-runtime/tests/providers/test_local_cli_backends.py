@@ -42,6 +42,14 @@ def test_claude_argv_is_pinned_and_never_uses_plan_mode():
         "--print",
         "--output-format",
         "json",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--safe-mode",
+        "--no-session-persistence",
         "--allowedTools",
         "",
         "--disallowedTools",
@@ -68,13 +76,13 @@ def test_claude_system_prompt_goes_in_the_prompt_file_not_argv():
         backend.argv(system="S", user="U", schema_path=None)
 
 
-#: claude's --allowedTools/--disallowedTools are documented as variadic
+#: claude's --tools/--allowedTools/--disallowedTools are documented as variadic
 #: (`<tools...>`): each greedily consumes every following bare argv token as
 #: another tool name, right up to the next `--`-prefixed flag. Verified live
 #: against the real binary: `--disallowedTools "Bash,Edit" "say ok"` with
 #: nothing between the tools value and the trailing prompt caused the CLI to
 #: swallow "say ok" as a tool name and report no prompt was given at all.
-_VARIADIC_TOOL_FLAGS = ("--allowedTools", "--disallowedTools")
+_VARIADIC_TOOL_FLAGS = ("--tools", "--allowedTools", "--disallowedTools")
 
 
 def test_claude_argv_terminates_variadic_flags_before_bare_values():
@@ -142,7 +150,21 @@ def test_codex_argv_never_carries_a_prompt_positional():
     """
     argv = backend_for(CliName.codex).argv(system="S", user=_DANGEROUS_PROMPT, schema_path=None)
     assert _DANGEROUS_PROMPT not in argv
-    assert argv == ["codex", "exec", "--json", "--sandbox", "read-only"]
+    assert argv[-1] == "agents.enabled=false", "the last token is a flag's value, not a prompt"
+
+
+def test_codex_argv_loads_no_user_configuration_and_turns_features_off():
+    argv = backend_for(CliName.codex).argv(system="S", user="U", schema_path=None)
+    assert {
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--ephemeral",
+        "--skip-git-repo-check",  # it runs in an empty directory, not in a repository
+    } <= set(argv)
+    off = {argv[i + 1] for i, token in enumerate(argv) if token == "--disable"}
+    assert {"shell_tool", "unified_exec", "apps", "plugins", "hooks"} <= off
+    settings = {argv[i + 1] for i, token in enumerate(argv) if token == "-c"}
+    assert settings == {'web_search="disabled"', "agents.enabled=false"}
 
 
 def test_codex_stdin_payload_combines_system_and_user():
@@ -272,6 +294,7 @@ def test_muse_prompt_is_a_file_never_an_argv_token():
     assert argv[-2:] == ["--prompt-file", "/tmp/d/prompt.txt"]
     assert argv[argv.index("--workspace") + 1] == "/tmp/d"
     assert argv[argv.index("--preset") + 1] == "empty"
+    assert "--no-foreign-personal-context" in argv
     assert argv[argv.index("--model") + 1] == "muse-wonder-full-1.0"
     assert argv[argv.index("--output-schema") + 1] == "/tmp/s.json"
     assert backend_for(CliName.muse).stdin_payload(system="S", user="U") is None

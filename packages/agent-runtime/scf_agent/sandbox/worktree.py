@@ -23,6 +23,7 @@ from pathlib import Path
 from types import TracebackType
 
 from scf_agent.sandbox.base import SandboxError
+from scf_contracts.legacy_names import BRANCH_PREFIX
 from scf_policy.static_gate import StaticGateResult
 from scf_policy.verification import run_static_gate
 
@@ -254,7 +255,7 @@ class WorktreeSandbox:
         repo_root: str | Path,
         *,
         base_branch: str = "main",
-        branch_prefix: str = "forge",
+        branch_prefix: str = BRANCH_PREFIX,
         root: str | Path | None = None,
     ) -> None:
         self.repo_root = Path(repo_root)

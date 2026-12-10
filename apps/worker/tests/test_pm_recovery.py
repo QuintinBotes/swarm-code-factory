@@ -374,11 +374,11 @@ def test_poll_records_trigger_labels_nothing_answered_and_starts_no_run(
         connections,
         dispatch={
             "enabled": True,
-            "label": "forge:run",
+            "label": "scf:run",
             "allowed_senders": ["0b5c7e3a-1f2d-4c6b-9a8e-123456789abc"],
         },
     )
-    _delivery(factory, conn_id, external_id="delivered", hint={"label": "forge:run"})
+    _delivery(factory, conn_id, external_id="delivered", hint={"label": "scf:run"})
     with factory() as session:
         session.add(
             AgentRun(
@@ -391,9 +391,9 @@ def test_poll_records_trigger_labels_nothing_answered_and_starts_no_run(
         session.commit()
     boards(conn_id).pages = [
         [
-            _item("missed", minute=1, labels=["forge:run"]),
-            _item("delivered", minute=2, labels=["forge:run"]),
-            _item("ran", minute=3, labels=["forge:run"]),
+            _item("missed", minute=1, labels=["scf:run"]),
+            _item("delivered", minute=2, labels=["scf:run"]),
+            _item("ran", minute=3, labels=["scf:run"]),
             _item("plain", minute=4, labels=["backend"]),
         ]
     ]
@@ -403,7 +403,7 @@ def test_poll_records_trigger_labels_nothing_answered_and_starts_no_run(
 
     missed = _conn_row(factory, conn_id).missed_triggers or []
     assert [m["external_id"] for m in missed] == ["missed"]  # once, not per poll
-    assert missed[0]["label"] == "forge:run"
+    assert missed[0]["label"] == "scf:run"
     with factory() as session:
         assert len(session.scalars(select(AgentRun)).all()) == 1  # only the seeded one
 
@@ -412,7 +412,7 @@ def test_no_missed_triggers_while_dispatch_is_off(
     factory: sessionmaker[Session], connections: PMConnectionService, boards: Boards
 ) -> None:
     conn_id = _connection(factory, connections)
-    boards(conn_id).pages = [[_item("x", minute=1, labels=["forge:run"])]]
+    boards(conn_id).pages = [[_item("x", minute=1, labels=["scf:run"])]]
 
     poll_connections(factory, connections=connections, now=NOW)
 

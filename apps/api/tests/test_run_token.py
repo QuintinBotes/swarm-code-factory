@@ -158,6 +158,7 @@ def _calls(run: uuid.UUID) -> list[tuple[str, str, Any]]:
     return [
         ("GET", f"{base}/inputs", None),
         ("POST", f"{base}/events", EVENT),
+        ("POST", f"{base}/steps", {"index": 0, "thought": "plan"}),
         ("POST", f"{base}/handoff", HANDOFF),
         ("GET", f"{base}/spend-cap", None),
     ]
@@ -166,6 +167,7 @@ def _calls(run: uuid.UUID) -> list[tuple[str, str, Any]]:
 def _nothing_stored(db: Any, run: uuid.UUID) -> None:
     assert _events(db, run) == []
     assert HANDOFF_KEY not in (_row(db, run).output or {})
+    assert _row(db, run).steps == []
 
 
 # --------------------------------------------------------------------------- #
@@ -608,6 +610,26 @@ def test_a_repeated_idempotency_key_stores_one_event(auth: AuthService, db: Any)
     assert len(_events(db, RUN_B)) == 1
 
 
+def test_a_repeated_step_is_stored_once_with_its_events(auth: AuthService, db: Any) -> None:
+    """#636: redacted on the run as in its events, and a retry adds neither again."""
+    call = {"tool": "read_file", "arguments": {"path": SECRET}}
+    steps = [
+        {"index": 0, "kind": "plan", "thought": "plan"},
+        {"index": 1, "kind": "tool_call", "tool_call": call, "output": "y" * (MAX_TEXT + 500)},
+    ]
+    # Request replay off, so the run record alone has to keep a retry from storing twice.
+    with _client(db, idempotency_enabled=False) as client:
+        post, token = f"{RECORD.format(run=RUN_A)}/steps", issue(db)
+        for number in (0, 1, 1):
+            headers = {**bearer(token), "Idempotency-Key": f"k{number}"}
+            assert client.post(post, headers=headers, json=steps[number]).status_code == 204
+
+    saved = _row(db, RUN_A).steps
+    assert [(s["index"], s["tool"]) for s in saved] == [(0, None), (1, "read_file")]
+    assert len(saved[1]["output"]) == MAX_TEXT and SECRET not in json.dumps(saved)
+    assert [e.type for e in _events(db, RUN_A)] == ["agent.message", "tool.completed"]
+
+
 def test_a_handoff_is_recorded_once_and_the_first_is_kept(client: TestClient, db: Any) -> None:
     token = issue(db)
     post = f"{RECORD.format(run=RUN_A)}/handoff"
@@ -695,12 +717,11 @@ def test_the_token_is_never_in_a_log_audit_entry_event_or_error(
 # Criterion 10: the port                                                       #
 # --------------------------------------------------------------------------- #
 
-#: The route each method of the run-record port uses (``on_step`` appends the events
-#: ``events_for_step`` makes of a step, as the in-process sink does).
+#: The route each method of the run-record port uses.
 PORT_ROUTES = {
     "inputs": "GET /agent/runs/{run_id}/record/inputs",
     "emit": "POST /agent/runs/{run_id}/record/events",
-    "on_step": "POST /agent/runs/{run_id}/record/events",
+    "on_step": "POST /agent/runs/{run_id}/record/steps",
     "record_handoff": "POST /agent/runs/{run_id}/record/handoff",
     "record_usage": "POST /agent/runs/{run_id}/record/usage",
     "spend_cap": "GET /agent/runs/{run_id}/record/spend-cap",

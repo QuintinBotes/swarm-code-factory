@@ -1,4 +1,4 @@
-# Example .forge/policy.yaml — Infrastructure-as-Code (Terraform) repo.
+# Example .scf/policy.yaml — Infrastructure-as-Code (Terraform) repo.
 #
 # The most restrictive profile: agents may PLAN and write module/test code, but
 # production state, secrets, and apply/destroy are hard-blocked. Agent deploys

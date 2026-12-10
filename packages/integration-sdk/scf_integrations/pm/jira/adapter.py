@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from scf_contracts.enums import Direction
+from scf_contracts.legacy_names import RUN_LABEL
 from scf_contracts.pm import (
     AdapterContext,
     ExternalTask,
@@ -156,7 +157,7 @@ class JiraAdapter(BaseAdapter):
 
     def render_run_comment(self, body: str, run_id: object) -> str:
         """Jira keeps comments as document text: the marker is a visible last line."""
-        return "\n\n".join((body, f"forge:run:{run_id}"))
+        return "\n\n".join((body, f"{RUN_LABEL}:{run_id}"))
 
     async def comment_external(self, external_id: str, body: str) -> str:
         created = await self.client.add_comment(external_id, mapping.markdown_to_adf(body))
