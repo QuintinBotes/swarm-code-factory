@@ -211,6 +211,25 @@ export interface KnowledgeSourceSummary {
   newest_chunk_at: string | null;
 }
 
+/** `GET /knowledge/sources/{id}/reading`: reading its documents for facts. 0 pages a day is off. */
+export interface KnowledgeReading {
+  pages_per_day: number;
+  /** Today in UTC. */
+  pages_today: number;
+  cost_usd: number;
+  /** Documents by status: pending, running, done, failed, cancelled, waiting. */
+  documents: Record<string, number>;
+  model_configured: boolean;
+}
+
+/** One `GET /world/documents` row, as far as a screen shows it. */
+export interface WorldDocumentOut {
+  id: string;
+  path: string | null;
+  status: string;
+  error: string | null;
+}
+
 // --- Service / stub envelopes (apps/api) ----------------------------------- //
 
 export interface ServiceInfo {

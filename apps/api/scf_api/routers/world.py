@@ -41,6 +41,8 @@ from scf_api.schemas.world import (
     DecisionIn,
     DecisionOut,
     DeriveOut,
+    DocumentListOut,
+    DocumentOut,
     DriftItemOut,
     DriftOut,
     EntityListOut,
@@ -102,6 +104,7 @@ from scf_world import (
     WorldModelService,
     WorldValidationError,
 )
+from scf_world.documents import documents_of
 
 router = APIRouter(
     prefix="/world",
@@ -716,6 +719,27 @@ def ingest(
         drops_by_reason=result.drops_by_reason,
         fact_ids=list(result.fact_ids),
     )
+
+
+@router.get("/documents", response_model=DocumentListOut)
+def list_documents(
+    principal: ReaderDep,
+    session: DbSession,
+    source: uuid.UUID | None = None,
+    status_filter: Annotated[str | None, Query(alias="status", max_length=16)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
+) -> DocumentListOut:
+    """The documents read for facts, newest first, by knowledge source and status."""
+    rows = documents_of(
+        session,
+        principal.workspace_id,
+        source_id=source,
+        status=status_filter,
+        limit=limit,
+        offset=offset,
+    )
+    return DocumentListOut(items=[DocumentOut.model_validate(row) for row in rows])
 
 
 # --------------------------------------------------------------------------- #

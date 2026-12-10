@@ -73,6 +73,7 @@ import type {
   KnowledgeDocumentResponse,
   KnowledgeSearchRequest,
   KnowledgeSearchResponse,
+  KnowledgeReading,
   KnowledgeSourceSummary,
   Listing,
   ListingDetail,
@@ -148,6 +149,7 @@ import type {
   WorldClassEditIn,
   WorldClassIn,
   WorldClassOut,
+  WorldDocumentOut,
   WorldEntityQuery,
   WorldProposalQuery,
   WorldRelationEditIn,
@@ -494,6 +496,29 @@ export class ScfApiClient {
     return this.request<unknown>(`/knowledge/sources/${encodeURIComponent(sourceId)}`, {
       method: "DELETE",
     });
+  }
+
+  /** Whether a source's documents are read for facts, with today's use and the cost. */
+  getSourceReading(sourceId: string): Promise<KnowledgeReading> {
+    return this.request<KnowledgeReading>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}/reading`,
+    );
+  }
+
+  /** Set how many pages of a source are read a day; 0 switches it off (admin). */
+  setSourceReading(sourceId: string, pagesPerDay: number): Promise<KnowledgeReading> {
+    return this.request<KnowledgeReading>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}/reading`,
+      { method: "PUT", body: { pages_per_day: pagesPerDay } },
+    );
+  }
+
+  /** The documents read for facts, newest first. */
+  listWorldDocuments(query: {
+    source?: string;
+    status?: string;
+  }): Promise<{ items: WorldDocumentOut[] }> {
+    return this.request("/world/documents", { query });
   }
 
   /** One document's chunks in order (`source` is a source id, uri or `kind:uri`). */
