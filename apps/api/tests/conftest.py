@@ -13,8 +13,10 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Callable, Iterator
+from functools import cache
 from typing import Any
 
+import fastapi.routing
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import StaticPool, create_engine
@@ -31,6 +33,18 @@ from scf_api.deps import Principal, get_current_principal
 from scf_contracts import UserRole
 from scf_db.base import Base
 from scf_db.models import Project, Task, Workspace
+
+# FastAPI works out the dependencies of all 240 routes again for each app, about a
+# second every time. They depend only on the route, so the tests' apps share them.
+_build_dependant = fastapi.routing._build_dependant_with_parameterless_dependencies
+_shared_dependant = cache(
+    lambda path, call, dependencies: _build_dependant(
+        path=path, call=call, dependencies=dependencies
+    )
+)
+fastapi.routing._build_dependant_with_parameterless_dependencies = (
+    lambda *, path, call, dependencies: _shared_dependant(path, call, tuple(dependencies))
+)
 
 #: Deterministic identities used by tests (the knowledge tests seed a workspace
 #: with this id so the principal-scoped search returns the seeded source).
