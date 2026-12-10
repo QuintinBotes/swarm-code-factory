@@ -12,6 +12,7 @@ import { resolveApiBaseUrl, toAbsoluteApiBase } from "./api-url";
 import { deriveOnboardingProgress } from "./onboarding-progress";
 import type {
   AgentRole,
+  AgentRunResult,
   AgentRunSummary,
   AoSettingsOut,
   AoSettingsUpdateRequest,
@@ -902,6 +903,10 @@ export class ScfApiClient {
   // --- Agent runs ---------------------------------------------------------- //
 
   /** The workspace's runs, newest first. */
+  getAgentRun(runId: string): Promise<AgentRunResult> {
+    return this.request<AgentRunResult>(`/agent/runs/${encodeURIComponent(runId)}`);
+  }
+
   listAgentRuns(query?: { limit?: number; offset?: number }): Promise<AgentRunSummary[]> {
     return this.request<AgentRunSummary[]>("/agent/runs", { query });
   }

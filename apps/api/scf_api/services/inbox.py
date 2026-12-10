@@ -5,7 +5,8 @@ Items are read from where each waiting state is already recorded, never copied:
 * ``approval``: the approval requests the caller can decide, exactly
   ``GET /approvals?mine=true&status=pending``;
 * ``run_parked``: a workflow run whose station parked (``context["parked"]``);
-* ``run_needs_input``: a workflow run at ``needs_human_input``;
+* ``run_needs_input``: a workflow run at ``needs_human_input``, or held before its
+  first agent run because no agent can run (#793);
 * ``run_failed``: a failed workflow run its task has not started again since, and a
   failed agent run outside any workflow;
 * ``changes_requested``: a review that requested changes on a run's pull request,
@@ -27,11 +28,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from scf_api.schemas.inbox import InboxItem, InboxKind
+from scf_api.services.run_hold import held_because
 from scf_approval.models import ApprovalSummary
 from scf_db.models import AgentRun, ChangeOutcome, RunIntervention, Task, WorkflowRun
 from scf_db.models.enums import RunStatus, WorkflowState
 from scf_db.models.inbox import InboxItemState
 from scf_obs.analytics.factory import FOREIGN_COMMIT, REVIEW_CHANGES_REQUESTED
+from scf_workflow.temporal.ids import agent_run_id
 
 __all__ = ["inbox_items", "set_item_state"]
 
@@ -70,7 +73,7 @@ def _run_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
     ).all()
     # Where to act on a workflow run: its latest attempt's trace.
     traces: dict[uuid.UUID | None, uuid.UUID] = {}
-    for workflow_run_id, agent_run_id in session.execute(
+    for workflow_run_id, trace_id in session.execute(
         select(AgentRun.workflow_run_id, AgentRun.id)
         .where(
             AgentRun.workflow_run_id.in_([run.id for run, _ in rows]),
@@ -78,7 +81,7 @@ def _run_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
         )
         .order_by(AgentRun.created_at)
     ):
-        traces[workflow_run_id] = agent_run_id
+        traces[workflow_run_id] = trace_id
     items: list[InboxItem] = []
     for run, title in rows:
         kind: InboxKind
@@ -96,6 +99,11 @@ def _run_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
             reason = str(parked.get("reason") or parked.get("state"))
         elif run.current_state == WorkflowState.NEEDS_HUMAN_INPUT.value:
             kind, item_id, reason = "run_needs_input", f"run:{run.id}:{step}", _run_reason(run)
+        elif run.current_state == WorkflowState.TASK_READY.value and (
+            held := held_because(run.context)
+        ):
+            kind, item_id, reason = "run_needs_input", f"run:{run.id}:{step}", held
+            link = f"/runs/{traces.get(run.id, agent_run_id(run.id))}"
         else:
             continue
         since = run.completed_at if kind == "run_failed" else run.updated_at

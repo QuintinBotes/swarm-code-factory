@@ -348,3 +348,43 @@ def test_a_supervised_task_is_refused_before_its_gates(
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"] == "governed_run_unsupported: execution_mode"
     assert _runs(agent_session) == [] and fake_temporal.started == []
+
+
+def test_a_run_whose_agent_has_not_started_says_where_it_is_and_why(
+    client: TestClient,
+    agent_session: Session,
+    fake_temporal: Any,
+) -> None:
+    """#793: the id the start answered with is never "not found", and a hold is said."""
+    run_id = client.post("/agent/runs", json=_body(_task(agent_session))).json()["run_id"]
+    [run] = _runs(agent_session)
+
+    waiting = client.get(f"/agent/runs/{run_id}")
+    assert waiting.status_code == 200, waiting.text
+    assert waiting.json()["status"] == "pending" and not waiting.json()["needs_human"]
+    assert waiting.json()["summary"].startswith("No agent has started on this run: it is at ")
+
+    run.current_state = "task_ready"
+    run.context = {**run.context, "policy_not_loaded": "no_checks_declared"}
+    agent_session.commit()
+    held = client.get(f"/agent/runs/{run_id}").json()
+    assert held["needs_human"] and held["status"] == "pending"
+    assert "it is at task ready. The base branch declares no checks" in held["summary"]
+
+
+def test_another_workspaces_run_that_has_not_started_is_not_found(
+    client: TestClient,
+    agent_session: Session,
+) -> None:
+    other = uuid.uuid4()
+    agent_session.add(Workspace(id=other, name="Other", slug="other"))
+    agent_session.commit()
+    run = WorkflowRun(
+        workspace_id=other,
+        task_id=_task(agent_session, workspace_id=other).id,
+        engine_backend="temporal",
+    )
+    agent_session.add(run)
+    agent_session.commit()
+
+    assert client.get(f"/agent/runs/{agent_run_id(run.id)}").status_code == 404
