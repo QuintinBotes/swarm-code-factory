@@ -13,6 +13,7 @@ import {
 import { useRegisterCommands } from "@/components/command-palette";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
+import { errorDetail } from "@/components/world/world-format";
 import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
 import {
   useApprovalContext,
@@ -65,7 +66,7 @@ export function decisionErrorMessage(error: unknown): string {
       return "You don't have permission to decide this gate.";
     if (undecidedScenarios(error))
       return "Its held-out scenarios need a decision first, on the Approvals page.";
-    if (error.status === 409) return "This gate was already resolved.";
+    if (error.status === 409) return `Couldn't record the decision: ${errorDetail(error)}.`;
   }
   return "Couldn't record the decision. Please try again.";
 }
