@@ -5,12 +5,12 @@ compose ``seed`` one-shot service. Re-running is safe: it creates the demo
 workspace + admin user only when they are absent, so it can run on every
 ``docker compose up`` without duplicating rows.
 
-The database URL is resolved from ``FORGE_DATABASE_URL`` (shared with the rest
+The database URL is resolved from ``SCF_DATABASE_URL`` (shared with the rest
 of the workspace via ``scf_db.session``).
 
 **Signing in.** The first administrator signs in to the web app with the
 single-use link ``scf-cli admin sign-in-link`` prints, so the seed mints no
-credential by default and says so. With ``FORGE_SEED_ADMIN_KEY`` enabled it
+credential by default and says so. With ``SCF_SEED_ADMIN_KEY`` enabled it
 also mints an admin API key for the demo workspace and prints it once, for
 ``curl`` and scripts. That is **opt-in and dev-only**: the token is written to
 stdout, which on a compose stack means the container log, so a production seed
@@ -50,14 +50,14 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
 def _mint_admin_key_enabled() -> bool:
-    """True when ``FORGE_SEED_ADMIN_KEY`` opts this run into minting a key."""
-    return getenv("FORGE_SEED_ADMIN_KEY", "").strip().lower() in _TRUTHY
+    """True when ``SCF_SEED_ADMIN_KEY`` opts this run into minting a key."""
+    return getenv("SCF_SEED_ADMIN_KEY", "").strip().lower() in _TRUTHY
 
 
 def warn_if_key_is_ephemeral() -> str | None:
     """Return a warning when the minted key will not survive a restart.
 
-    ``FORGE_APIKEY_BACKEND`` defaults to ``memory``, which keeps minted keys in
+    ``SCF_APIKEY_BACKEND`` defaults to ``memory``, which keeps minted keys in
     the API process. A key minted by *this* process under that setting is worse
     than useless: it never reaches the database, so the API never sees it and
     every request with it 401s. The compose files set ``db``; a hand-run seed
@@ -69,9 +69,9 @@ def warn_if_key_is_ephemeral() -> str | None:
     if get_settings().apikey_backend == "db":
         return None
     return (
-        "FORGE_APIKEY_BACKEND is not 'db', so API keys live in a single process's "
+        "SCF_APIKEY_BACKEND is not 'db', so API keys live in a single process's "
         "memory. A key minted here will NOT be visible to the API and will not "
-        "survive a restart. Set FORGE_APIKEY_BACKEND=db (the compose files do)."
+        "survive a restart. Set SCF_APIKEY_BACKEND=db (the compose files do)."
     )
 
 

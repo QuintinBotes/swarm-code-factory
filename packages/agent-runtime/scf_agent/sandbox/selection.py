@@ -1,6 +1,6 @@
 """Sandbox kind/settings precedence — strengthen-only, never downgrade (F19/F34).
 
-Workspace ``FORGE_SANDBOX_KIND`` is the *minimum* isolation. A repo policy may
+Workspace ``SCF_SANDBOX_KIND`` is the *minimum* isolation. A repo policy may
 request **stronger** isolation but never weaker: a compromised/careless repo
 policy cannot opt out of containment the operator mandated. F34 extends the
 lattice to four levels: ``worktree < container < gvisor < microvm``.

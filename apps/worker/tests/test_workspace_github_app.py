@@ -174,11 +174,11 @@ def two_workspaces(
 @pytest.fixture
 def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     def _set(name: str) -> None:
-        monkeypatch.setenv("FORGE_ENVIRONMENT", name)
+        monkeypatch.setenv("SCF_ENVIRONMENT", name)
         if name == "production":  # production refuses in-memory stores at load (#366)
             for store in DURABLE_STORE_BACKENDS:
-                monkeypatch.setenv(f"FORGE_{store.upper()}", "db")
-            monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
+                monkeypatch.setenv(f"SCF_{store.upper()}", "db")
+            monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
         monkeypatch.setenv("WORKFLOW_ENGINE_BACKEND", "postgres_fsm")
         get_settings.cache_clear()
 
@@ -188,18 +188,18 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
 
 @pytest.fixture
 def env_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, keys: dict[str, str]) -> None:
-    """The process-wide FORGE_GITHUB_* variables name a third installation, 999."""
+    """The process-wide SCF_GITHUB_* variables name a third installation, 999."""
     key = tmp_path / "app.pem"
     key.write_text(keys["env"])
-    monkeypatch.setenv("FORGE_GITHUB_APP_ID", "99")
-    monkeypatch.setenv("FORGE_GITHUB_INSTALLATION_ID", "999")
-    monkeypatch.setenv("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", str(key))
+    monkeypatch.setenv("SCF_GITHUB_APP_ID", "99")
+    monkeypatch.setenv("SCF_GITHUB_INSTALLATION_ID", "999")
+    monkeypatch.setenv("SCF_GITHUB_APP_PRIVATE_KEY_PATH", str(key))
 
 
 @pytest.fixture
 def mirrors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, str]]:
     """``ensure_mirror`` records the remote and token instead of fetching."""
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
     fetched: list[tuple[str, str]] = []
 
     def ensure(full_name: str, *, root: Path, remote_url: str, token: str | None, **_: Any) -> Path:
@@ -397,7 +397,7 @@ def test_in_development_without_vault_or_env_delivery_is_not_configured(
     monkeypatch: pytest.MonkeyPatch, github: FakeGitHub, repo: Path, environment: Any
 ) -> None:
     environment("development")
-    for name in ("FORGE_GITHUB_APP_ID", "FORGE_GITHUB_INSTALLATION_ID"):
+    for name in ("SCF_GITHUB_APP_ID", "SCF_GITHUB_INSTALLATION_ID"):
         monkeypatch.delenv(name, raising=False)
 
     result = _deliver(WS_A, uuid.uuid4(), repo)

@@ -27,7 +27,7 @@ HEADER = """\
 > by `scripts/security/gen_matrix_evidence.py` — do not edit by hand.
 > Every row is asserted on the wired request path by
 > `tests/security/test_enforcement_matrix.py` (`uv run pytest -m security -q`).
-> `offline` rows run hermetically; `live-db` rows need `FORGE_TEST_DATABASE_URL`
+> `offline` rows run hermetically; `live-db` rows need `SCF_TEST_DATABASE_URL`
 > (pgvector) and skip cleanly without it.
 
 | Control | Title | Mode | Spec source | Verified by |

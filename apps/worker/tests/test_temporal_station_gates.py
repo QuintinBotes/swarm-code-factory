@@ -517,7 +517,7 @@ async def test_an_approved_pr_station_gate_counts_only_once_its_attestation_is_r
 ) -> None:
     # The pr attestation hook opens its own session from the API's factory.
     monkeypatch.setattr(scf_api.db, "get_session_factory", lambda: factory)
-    monkeypatch.delenv("FORGE_ATTEST_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("SCF_ATTEST_SIGNING_KEY", raising=False)
     seed = _seed(factory)
     if attestable:  # without an agent run to attest (no line has one yet), attesting raises
         with factory() as s:
@@ -622,8 +622,8 @@ async def test_a_pr_station_on_a_repository_with_no_mirror_fails_naming_it(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """No mirror and no GitHub App credentials to fetch one: refused, not retried forever."""
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
-    for name in ("FORGE_GITHUB_APP_ID", "FORGE_GITHUB_INSTALLATION_ID"):
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    for name in ("SCF_GITHUB_APP_ID", "SCF_GITHUB_INSTALLATION_ID"):
         monkeypatch.delenv(name, raising=False)
     seed = _seed(factory, repo_targets=[{"repo": "acme/app", "base_branch": "main"}])
     _connect(factory, "acme/app")

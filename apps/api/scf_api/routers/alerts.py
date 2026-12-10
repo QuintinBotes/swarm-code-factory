@@ -5,7 +5,7 @@ authenticated** (untrusted intake): the provider signs the exact raw bytes, so
 the handler reads the raw body and verifies it with the alert secret of the
 workspace named in ``workspace_id`` (#321), stored in that workspace's vault
 through ``PUT /integrations/alerts/{provider}/webhook-secret``. The
-process-wide ``FORGE_<PROVIDER>_WEBHOOK_SECRET`` is a fallback only in
+process-wide ``SCF_<PROVIDER>_WEBHOOK_SECRET`` is a fallback only in
 development. A delivery that no secret of that workspace signed, including one
 replayed with another workspace's id, is refused (401) with no state change.
 Duplicate deliveries are skipped idempotently.

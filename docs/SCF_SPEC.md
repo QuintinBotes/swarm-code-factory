@@ -867,7 +867,7 @@ sudo usermod -aG docker $USER && newgrp docker
 git clone https://github.com/QuintinBotes/swarm-code-factory
 cd swarm-code-factory
 cp .env.production.example .env.production
-# Fill in: SECRET_KEY, DB_PASSWORD, GITHUB_APP_*, FORGE_MODEL_PROVIDER + FORGE_MODEL_API_KEY (optional), DOMAIN
+# Fill in: SECRET_KEY, DB_PASSWORD, GITHUB_APP_*, SCF_MODEL_PROVIDER + SCF_MODEL_API_KEY (optional), DOMAIN
 
 docker compose -f docker-compose.yml --env-file .env.production up -d
 docker compose exec api scf-cli db migrate

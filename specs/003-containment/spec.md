@@ -253,7 +253,7 @@ earlier decision with its reason.
 
 ## Assumptions
 
-- "Development environment" means the environment names SCF already treats as development (`FORGE_ENVIRONMENT` unset or one of the names in `apps/api/scf_api/auth/service.py`).
+- "Development environment" means the environment names SCF already treats as development (`SCF_ENVIRONMENT` unset or one of the names in `apps/api/scf_api/auth/service.py`).
 - The container tier's existing hardening (dropped capabilities, no network by default, non-root user, read-only root, resource limits) is the baseline. This feature tests it and makes it the default; it does not redesign it.
 - Tests that need a real container, gVisor or Firecracker runtime stay in the existing opt-in lanes. The default test lane proves the hermetic part and reports the rest as skipped.
 - A human penetration test is out of scope. R18 closes the items as far as automated regression evidence can.

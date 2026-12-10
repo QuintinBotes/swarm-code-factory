@@ -318,7 +318,7 @@ class ApprovalActionHolder:
         if decided is not None:
             return decided
         # Announced on /ws like every gate the worker opens; undecided, it expires
-        # under the SLA sweep after FORGE_HELD_ACTION_TTL_HOURS and never runs.
+        # under the SLA sweep after SCF_HELD_ACTION_TTL_HOURS and never runs.
         request = await create_published(
             self._approvals,
             redis_url=relay_url(),

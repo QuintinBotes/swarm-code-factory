@@ -16,7 +16,7 @@ F34 additions: kernel-boundary isolation behind the same seam — gVisor
 (:class:`SandboxRuntimeUnavailable`, never a silent downgrade), and the
 VM-artifact sweep.
 
-#233 adds a backend setting: with ``FORGE_SANDBOX_BACKEND=kubernetes`` the
+#233 adds a backend setting: with ``SCF_SANDBOX_BACKEND=kubernetes`` the
 container-backed kinds run as pods (:class:`KubernetesSandboxProvider`).
 
 ``subprocess`` is re-exported so the legacy worktree test can monkeypatch

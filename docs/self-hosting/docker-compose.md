@@ -79,20 +79,20 @@ The production file follows the spec's "Production Docker Compose Requirements":
 
 ## Pull the released images
 
-The stack pulls `ghcr.io/quintinbotes/swarm-code-factory/<image>:${FORGE_VERSION}`
+The stack pulls `ghcr.io/quintinbotes/swarm-code-factory/<image>:${SCF_VERSION}`
 for the API, worker, web, MCP gateway and sandbox images (`linux/amd64` and
 `linux/arm64`). Set the version in `.env`, then pull instead of building:
 
 ```bash
 # in .env
-FORGE_VERSION=0.2.0
+SCF_VERSION=0.2.0
 
 docker compose -f deploy/docker-compose.yml pull
 docker compose -f deploy/docker-compose.yml up -d --remove-orphans
 ```
 
 `docker compose build` still builds from source under the same names. To use a
-mirror, set `FORGE_IMAGE_REGISTRY` (for example `registry.internal/swarm-code-factory`)
+mirror, set `SCF_IMAGE_REGISTRY` (for example `registry.internal/swarm-code-factory`)
 and copy the images listed in the release's `images.txt`; verify signatures with
 `cosign verify` as shown in [kubernetes.md](kubernetes.md#verify-signatures).
 
@@ -126,22 +126,22 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 
 | Job | Default cadence | Interval variable |
 |---|---|---|
-| Expire pending approvals past their `expires_at` SLA | 60s | `FORGE_APPROVAL_EXPIRE_INTERVAL_SECONDS` |
-| Reconcile runs launched to a non-inline executor | 60s | `FORGE_RUN_RECONCILE_INTERVAL_SECONDS` |
+| Expire pending approvals past their `expires_at` SLA | 60s | `SCF_APPROVAL_EXPIRE_INTERVAL_SECONDS` |
+| Reconcile runs launched to a non-inline executor | 60s | `SCF_RUN_RECONCILE_INTERVAL_SECONDS` |
 | Dispatch due scheduled (cron) automation rules | every minute | none |
-| Reap orphaned sandbox containers | 300s | `FORGE_SANDBOX_REAP_INTERVAL_SECONDS` |
+| Reap orphaned sandbox containers | 300s | `SCF_SANDBOX_REAP_INTERVAL_SECONDS` |
 | Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
-| Fail knowledge sync runs that reported no progress for `FORGE_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
-| Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `FORGE_SLACK_DIGEST_INTERVAL_SECONDS` |
-| Purge expired role grants | 300s | `FORGE_AUTHZ_PURGE_INTERVAL_SECONDS` |
-| Re-enqueue tracker deliveries left unprocessed (older than `FORGE_PM_REPROCESS_AFTER_SECONDS`, default 300; at most `FORGE_PM_REPROCESS_BATCH`, default 100) | 300s | `FORGE_PM_REPROCESS_INTERVAL_SECONDS` |
-| Poll tracker boards for items changed since the last poll | 900s | `FORGE_PM_POLL_INTERVAL_SECONDS` |
-| Revoke expired platform API keys | 900s | `FORGE_AUTH_PURGE_KEYS_INTERVAL_SECONDS` |
-| Evict expired SAML replay ids | 900s | `FORGE_SSO_REPLAY_CLEANUP_SECONDS` |
-| Sample the MCP freshness-lag gauge | 60s | `FORGE_OBS_FRESHNESS_INTERVAL_SECONDS` |
+| Fail knowledge sync runs that reported no progress for `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
+| Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `SCF_SLACK_DIGEST_INTERVAL_SECONDS` |
+| Purge expired role grants | 300s | `SCF_AUTHZ_PURGE_INTERVAL_SECONDS` |
+| Re-enqueue tracker deliveries left unprocessed (older than `SCF_PM_REPROCESS_AFTER_SECONDS`, default 300; at most `SCF_PM_REPROCESS_BATCH`, default 100) | 300s | `SCF_PM_REPROCESS_INTERVAL_SECONDS` |
+| Poll tracker boards for items changed since the last poll | 900s | `SCF_PM_POLL_INTERVAL_SECONDS` |
+| Revoke expired platform API keys | 900s | `SCF_AUTH_PURGE_KEYS_INTERVAL_SECONDS` |
+| Evict expired SAML replay ids | 900s | `SCF_SSO_REPLAY_CLEANUP_SECONDS` |
+| Sample the MCP freshness-lag gauge | 60s | `SCF_OBS_FRESHNESS_INTERVAL_SECONDS` |
 | Sync marketplace registries, then refresh update flags | 60 min | `MARKETPLACE_SYNC_INTERVAL_MINUTES` |
-| Refresh SAML IdP metadata | 6h | `FORGE_SSO_METADATA_REFRESH_SECONDS` |
-| Re-verify every workspace's audit hash chain | 24h | `FORGE_AUDIT_VERIFY_INTERVAL_SECONDS` |
+| Refresh SAML IdP metadata | 6h | `SCF_SSO_METADATA_REFRESH_SECONDS` |
+| Re-verify every workspace's audit hash chain | 24h | `SCF_AUDIT_VERIFY_INTERVAL_SECONDS` |
 | Snapshot every active sprint's burndown | daily, 23:55 UTC | none |
 
 **Run exactly one scheduler.** With none, these jobs never run: approvals never
@@ -160,7 +160,7 @@ directory, so a `.env` in the repository root is not used by
 [../../.env.example](../../.env.example) for the full list and
 [security.md](security.md) for which values must be treated as secrets.
 
-`FORGE_PUBLIC_URL` is required: Compose refuses every command on this file
+`SCF_PUBLIC_URL` is required: Compose refuses every command on this file
 without it (`up`, `build`, `config`, `exec`). It is the address at which a
 browser reaches the API, including the path prefix the edge proxy serves the API
 under. The API builds the SSO callback, the SAML and SCIM
@@ -168,7 +168,7 @@ addresses and the CLI sign-in link from it. It also uses it for the same-origin
 check on cookie writes and to decide whether the session cookie is `Secure`.
 
 - **Behind the bundled Caddy** (or the bundled nginx alternative), the API is
-  served under `/api`, so set `FORGE_PUBLIC_URL=https://<DOMAIN>/api`, with the
+  served under `/api`, so set `SCF_PUBLIC_URL=https://<DOMAIN>/api`, with the
   same host as `DOMAIN`.
 - **Behind another proxy**, set it to the external `https://` origin browsers
   use plus the path prefix under which that proxy forwards to the API. The
@@ -178,8 +178,8 @@ check on cookie writes and to decide whether the session cookie is `Secure`.
 ## Run checkouts and repository mirrors
 
 The `worker` mounts the `forge_repos` volume at `/srv/forge/worktrees`. Each run's
-checkout is a directory of its own under `FORGE_SANDBOX_WORKTREE_ROOT`
-(`/srv/forge/worktrees`), and repository mirrors are under `FORGE_REPO_MIRRORS_DIR`
+checkout is a directory of its own under `SCF_SANDBOX_WORKTREE_ROOT`
+(`/srv/forge/worktrees`), and repository mirrors are under `SCF_REPO_MIRRORS_DIR`
 (`/srv/forge/worktrees/mirrors`). A container sandbox mounts only its run's
 directory of that volume, which needs Docker Engine 26.1 or newer (volume
 subpath mounts); an older engine fails at preflight. Git metadata is not

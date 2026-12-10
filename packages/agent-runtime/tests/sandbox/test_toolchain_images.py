@@ -5,7 +5,7 @@ real container provider, so as uid 10001 with a read-only root and no network, a
 its tools must answer there. The polyglot image also builds and tests a tiny
 repository holding a Rust crate and a pnpm workspace, offline.
 
-Opt in with ``FORGE_SANDBOX_DOCKER_TESTS=1`` and the ``FORGE_SANDBOX_IMAGE_<TOOLCHAIN>``
+Opt in with ``SCF_SANDBOX_DOCKER_TESTS=1`` and the ``SCF_SANDBOX_IMAGE_<TOOLCHAIN>``
 of each image to test; one left unset is skipped.
 """
 
@@ -61,9 +61,9 @@ IMAGES = {
 
 
 def _image(toolchain: str) -> str:
-    image = getenv(f"FORGE_SANDBOX_IMAGE_{toolchain}", "")
-    if getenv("FORGE_SANDBOX_DOCKER_TESTS") != "1" or not image:
-        pytest.skip(f"needs FORGE_SANDBOX_DOCKER_TESTS=1 and FORGE_SANDBOX_IMAGE_{toolchain}")
+    image = getenv(f"SCF_SANDBOX_IMAGE_{toolchain}", "")
+    if getenv("SCF_SANDBOX_DOCKER_TESTS") != "1" or not image:
+        pytest.skip(f"needs SCF_SANDBOX_DOCKER_TESTS=1 and SCF_SANDBOX_IMAGE_{toolchain}")
     return image
 
 

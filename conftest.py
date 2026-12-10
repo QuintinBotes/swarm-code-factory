@@ -5,14 +5,14 @@ Unit tests stay hermetic (no live services). Tests that genuinely need Postgres
 request the :func:`postgres_url` / :func:`pg_engine` fixtures, which resolve a
 database in this order:
 
-1. ``FORGE_TEST_DATABASE_URL`` if set (CI uses a Postgres service container);
+1. ``SCF_TEST_DATABASE_URL`` if set (CI uses a Postgres service container);
 2. a ``testcontainers`` pgvector container if the extra is installed; otherwise
 3. the test is **skipped** with a clear PARKED reason — never faked.
 
 This keeps the unit suite green in a no-network sandbox while letting Phase 2
 run the same tests against real Postgres (docker compose / CI service).
 
-Tests that need Redis request :func:`redis_url`, which yields ``FORGE_REDIS_URL``
+Tests that need Redis request :func:`redis_url`, which yields ``SCF_REDIS_URL``
 (or the worker's default) when it answers a ping and skips otherwise.
 ``make test-services-up`` starts both services locally (``scripts/test-services.sh``).
 """
@@ -20,12 +20,14 @@ Tests that need Redis request :func:`redis_url`, which yields ``FORGE_REDIS_URL`
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from scf_contracts.env import getenv
+from scf_contracts.env import NEW_PREFIX, OLD_PREFIX, getenv
 
 # Tests create throwaway git repositories and commit in them. A developer's
 # global ``core.hooksPath`` (secret scanners, commit-message checks) would run
@@ -38,18 +40,27 @@ os.environ["GIT_CONFIG_PARAMETERS"] = " ".join(
     filter(None, [os.environ.get("GIT_CONFIG_PARAMETERS"), _hooks_off])
 )
 
+# Compose-text tests import scripts/rename_env_prefix.py's without_fallbacks (#595).
+sys.path.append(str(Path(__file__).resolve().parent / "scripts"))
+
+# A runner that still exports the deprecated names (the CI workflows, an old
+# shell profile) would otherwise clash with tests that set the new name: move
+# each one to its new name before any test reads it (#595).
+for _old in [name for name in os.environ if name.startswith(OLD_PREFIX)]:
+    os.environ.setdefault(NEW_PREFIX + _old.removeprefix(OLD_PREFIX), os.environ.pop(_old))
+
 # HARD-13: the auth service fails closed without a master key (no silent
 # ephemeral fallback in any environment). Provide a stable, obviously-fake test
 # key process-wide so the default ``AuthService()`` constructs deterministically
 # across the whole suite; tests that exercise the missing-key / dev-insecure /
 # rotation paths override this per-test via ``monkeypatch``.
-os.environ.setdefault("FORGE_SECRET_KEY", "test-forge-master-secret-0123456789")
+os.environ.setdefault("SCF_SECRET_KEY", "test-forge-master-secret-0123456789")
 
 if TYPE_CHECKING:
     from sqlalchemy import Connection, Engine
 
 PG_SKIP_REASON = (
-    "PARKED: no Postgres available — set FORGE_TEST_DATABASE_URL to a "
+    "PARKED: no Postgres available — set SCF_TEST_DATABASE_URL to a "
     "pgvector-enabled Postgres, or install the 'testcontainers' extra. "
     "DB/integration tests run in Phase 2 against docker compose / CI services."
 )
@@ -57,7 +68,7 @@ PG_SKIP_REASON = (
 
 def resolve_test_database_url() -> str | None:
     """Return an explicitly configured test database URL, or ``None``."""
-    return getenv("FORGE_TEST_DATABASE_URL") or None
+    return getenv("SCF_TEST_DATABASE_URL") or None
 
 
 def _maybe_start_testcontainer() -> Any | None:
@@ -90,14 +101,14 @@ def postgres_url() -> Iterator[str]:
 
 
 REDIS_SKIP_REASON = (
-    "PARKED: no Redis answered — set FORGE_REDIS_URL to a reachable Redis, or start "
+    "PARKED: no Redis answered — set SCF_REDIS_URL to a reachable Redis, or start "
     "the local test services with `make test-services-up`."
 )
 
 
 def resolve_test_redis_url() -> str:
-    """The Redis URL the worker would use: ``FORGE_REDIS_URL`` or its default."""
-    return getenv("FORGE_REDIS_URL") or "redis://localhost:6379/0"
+    """The Redis URL the worker would use: ``SCF_REDIS_URL`` or its default."""
+    return getenv("SCF_REDIS_URL") or "redis://localhost:6379/0"
 
 
 def redis_url_or_skip() -> str:

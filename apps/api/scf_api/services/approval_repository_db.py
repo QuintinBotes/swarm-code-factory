@@ -4,7 +4,7 @@
 :class:`~scf_approval.repository.InMemoryApprovalRepository` that satisfies the
 **same** async ``ApprovalRepository`` protocol (``add`` / ``get`` /
 ``find_pending`` / ``list`` / ``update`` / ``add_decision`` / ``decisions_for``)
-— so the F36 composition root swaps it in behind ``FORGE_APPROVAL_BACKEND=db``
+— so the F36 composition root swaps it in behind ``SCF_APPROVAL_BACKEND=db``
 with no behavioural change. The default stays ``memory`` and the in-memory store
 remains the unit-test default.
 

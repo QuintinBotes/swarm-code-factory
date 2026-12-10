@@ -295,7 +295,7 @@ def workspace_github_client(
 
     The installation is the one the workspace's active connection of ``repo``
     names, else the stored one. Only development falls back to the process-wide
-    ``FORGE_GITHUB_*`` App, as the worker's ``workspace_credentials`` does.
+    ``SCF_GITHUB_*`` App, as the worker's ``workspace_credentials`` does.
     """
     settings = get_settings()
     vault = get_auth_service().vault

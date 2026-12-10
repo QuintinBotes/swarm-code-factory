@@ -62,7 +62,7 @@ def _validate_subpath(spec: SandboxSpec) -> str:
         # Without a subpath the sandbox would see every run's checkout on the volume.
         raise SandboxStartupError(
             "refusing to mount the whole worktree volume: the sandbox needs the run's "
-            "checkout under FORGE_SANDBOX_WORKTREE_ROOT"
+            "checkout under SCF_SANDBOX_WORKTREE_ROOT"
         )
     subpath = spec.worktree_subpath
     if {"", ".", ".."} & set(subpath.split("/")):  # absolute, the volume root, or out of it

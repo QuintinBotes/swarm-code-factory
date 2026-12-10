@@ -11,7 +11,7 @@ fingerprint/agent-run mismatch denials, workspace derivation from the bound
 the same seam the in-memory store implements.
 
 Skips cleanly (parked) when no Postgres is reachable; runs under
-``FORGE_TEST_DATABASE_URL`` (pgvector :5433) in the gate. Each behaviour mirrors
+``SCF_TEST_DATABASE_URL`` (pgvector :5433) in the gate. Each behaviour mirrors
 the in-memory contract, so both backends are proven to satisfy the same seam
 identically.
 """

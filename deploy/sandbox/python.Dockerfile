@@ -1,10 +1,11 @@
 # SCF sandbox image — Python (F19). cpython + uv on top of the locked-down base.
 # Built FROM the curated base so the hardening (non-root 10001, tini, timeout) is
-# inherited. Pinned in env as FORGE_SANDBOX_IMAGE_PYTHON and on the workspace
-# FORGE_SANDBOX_ALLOWED_IMAGES allowlist.
+# inherited. Pinned in env as SCF_SANDBOX_IMAGE_PYTHON and on the workspace
+# SCF_SANDBOX_ALLOWED_IMAGES allowlist.
 ARG FORGE_SANDBOX_BASE=swarm-code-factory/sandbox-base:latest
+ARG SCF_SANDBOX_BASE=${FORGE_SANDBOX_BASE}
 FROM ghcr.io/astral-sh/uv:latest@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
-FROM ${FORGE_SANDBOX_BASE}
+FROM ${SCF_SANDBOX_BASE}
 
 USER root
 # python-is-python3: `python -m ...` tests_command values resolve here too (#663).

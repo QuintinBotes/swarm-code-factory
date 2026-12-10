@@ -153,7 +153,7 @@ env:
 {{/*
 The external datastores' passwords (#405), by secretKeyRef so the operator's
 secret manager fills them and no URL carries them: PGPASSWORD (libpq reads it)
-and FORGE_REDIS_PASSWORD (SCF escapes it into the Redis URL). Optional, so an
+and SCF_REDIS_PASSWORD (SCF escapes it into the Redis URL). Optional, so an
 operator Secret that still carries full URLs, which win, keeps working.
 */}}
 {{- define "swarm-code-factory.datastoreEnv" -}}
@@ -166,7 +166,7 @@ operator Secret that still carries full URLs, which win, keeps working.
       optional: true
 {{- end }}
 {{- if not .Values.redis.enabled }}
-- name: FORGE_REDIS_PASSWORD
+- name: SCF_REDIS_PASSWORD
   valueFrom:
     secretKeyRef:
       name: {{ .Values.externalRedis.existingSecret | default (include "swarm-code-factory.secretName" .) }}
@@ -254,15 +254,22 @@ envFrom block shared by every workload + hook: non-secret ConfigMap then Secret.
 
 {{/*
 secrets.data with the deprecated SECRET_KEY input (accepted for one release)
-written under its canonical name FORGE_SECRET_KEY, as YAML. An explicit
-SECRET_KEY wins over the FORGE_SECRET_KEY placeholder default: only an operator
-sets it.
+written under its canonical name SCF_SECRET_KEY, as YAML. An explicit
+SECRET_KEY wins over the SCF_SECRET_KEY placeholder default: only an operator
+sets it. Likewise a key under the deprecated "FORGE_" prefix (#595, removed in
+0.2.0) is written under its SCF_ name and wins over that name's default.
 */}}
 {{- define "swarm-code-factory.secretData" -}}
 {{- $in := .Values.secrets.data | default dict -}}
 {{- $out := omit $in "SECRET_KEY" -}}
 {{- with get $in "SECRET_KEY" -}}
-{{- $_ := set $out "FORGE_SECRET_KEY" . -}}
+{{- $_ := set $out "SCF_SECRET_KEY" . -}}
+{{- end -}}
+{{- range $key, $val := $in -}}
+{{- if hasPrefix "FORGE_" $key -}}
+{{- $out = omit $out $key -}}
+{{- $_ := set $out (printf "SCF_%s" (trimPrefix "FORGE_" $key)) $val -}}
+{{- end -}}
 {{- end -}}
 {{- toYaml $out -}}
 {{- end -}}
@@ -275,10 +282,10 @@ its name is required (and the same keys are the operator's responsibility).
 {{- define "swarm-code-factory.validateSecrets" -}}
 {{- if .Values.secrets.create -}}
 {{- $data := include "swarm-code-factory.secretData" . | fromYaml -}}
-{{- /* The BYOK model key (FORGE_MODEL_API_KEY) is intentionally NOT here: the
+{{- /* The BYOK model key (SCF_MODEL_API_KEY) is intentionally NOT here: the
        worker/api boot fine without it (offline scripted fallback), so it is
        optional, not fail-closed. */ -}}
-{{- range $key := (list "FORGE_SECRET_KEY" "AUTH_SECRET" "FORGE_VAULT_KEYS" "API_KEY_PEPPER" "INTERNAL_SERVICE_TOKEN") -}}
+{{- range $key := (list "SCF_SECRET_KEY" "AUTH_SECRET" "SCF_VAULT_KEYS" "API_KEY_PEPPER" "INTERNAL_SERVICE_TOKEN") -}}
 {{- if not (get $data $key) -}}
 {{- fail (printf "secrets.data.%s is required (api/worker fail closed without it — F37). Generate one (e.g. openssl rand -hex 32) and pass it via --set or a values file." $key) -}}
 {{- end -}}

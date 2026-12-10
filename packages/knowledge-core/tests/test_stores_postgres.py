@@ -7,7 +7,7 @@ with exact Okapi BM25 — spec J §2.5, ADR-0017), including the proof that
 SQLite and Postgres rank the same corpus identically and that migration
 ``0042_retrieval_bm25_stats`` backfills statistics for pre-existing chunks.
 They use the shared ``pg_engine`` fixture (root ``conftest.py``), which yields
-a pgvector-enabled Postgres from ``FORGE_TEST_DATABASE_URL`` or a
+a pgvector-enabled Postgres from ``SCF_TEST_DATABASE_URL`` or a
 ``testcontainers`` container, and otherwise **skips** with a parked reason —
 never faked. This is the Phase-2 / CI verification of the live retrieval path.
 """
@@ -565,7 +565,7 @@ def test_migration_backfills_bm25_stats_for_existing_chunks(
         admin.dispose()
 
     scratch_url = base_url.set(database=scratch_name).render_as_string(hide_password=False)
-    monkeypatch.setenv("FORGE_DATABASE_URL", scratch_url)
+    monkeypatch.setenv("SCF_DATABASE_URL", scratch_url)
     cfg = build_alembic_config(scratch_url)
 
     workspace_id = uuid.uuid4()

@@ -8,14 +8,14 @@ which exit **non-zero on any verification failure** so they can gate a release:
 - ``--attestation <file|->`` — offline DSSE verification of a
   :class:`~scf_contracts.attestation.DsseEnvelope` JSON (from a file or
   stdin). Re-derives the PAE and checks the Ed25519 signature against the
-  supplied ``--public-key`` (or the public half of ``FORGE_ATTEST_SIGNING_KEY``,
+  supplied ``--public-key`` (or the public half of ``SCF_ATTEST_SIGNING_KEY``,
   mirroring ``scf_obs.attest.signing``). No database or network.
 - ``--run <id>`` — DB-backed: load every stored :class:`Attestation` of a
   workflow/agent run (or only ``--attestation-id``), re-derive each
   ``payload_hash`` from the envelope's PAE and confirm it matches the recorded
   column, then verify the signature. It reports a head commit attested when its
   pull request opened but not yet once CI was read (#394); that alone is no
-  failure. Needs a database (``--database-url`` / ``FORGE_DATABASE_URL``).
+  failure. Needs a database (``--database-url`` / ``SCF_DATABASE_URL``).
 - ``--audit-export <ndjson>`` — offline re-walk of an F39 audit-chain export
   (``AuditService.export_ndjson`` output). Recomputes each row's
   ``payload_hash``/``entry_hash`` via the shared pure helpers
@@ -84,10 +84,10 @@ def resolve_verification_key(explicit: str | None = None, *, session: Session | 
     """The base64 Ed25519 public key to verify against.
 
     An explicit key (``--public-key`` on the CLI) wins. With a database session,
-    it is the public half of the deployment's signing key: ``FORGE_ATTEST_SIGNING_KEY``
+    it is the public half of the deployment's signing key: ``SCF_ATTEST_SIGNING_KEY``
     when set, else the stored key (#175), so an attestation verifies after a restart
     and in another process; only the public key is read, so no master key is needed.
-    Without a session it is the public half of ``FORGE_ATTEST_SIGNING_KEY``. Raises
+    Without a session it is the public half of ``SCF_ATTEST_SIGNING_KEY``. Raises
     ``KeyMaterialError`` when there is no key to verify against.
     """
     if explicit:
@@ -187,10 +187,10 @@ def _session_factory(database_url: str | None) -> sessionmaker[Session] | None:
 
     from scf_db.session import create_db_engine, create_session_factory
 
-    url = database_url or getenv("FORGE_DATABASE_URL")
+    url = database_url or getenv("SCF_DATABASE_URL")
     if not url:
         print(
-            "no database configured: pass --database-url or set FORGE_DATABASE_URL",
+            "no database configured: pass --database-url or set SCF_DATABASE_URL",
             file=sys.stderr,
         )
         return None
@@ -424,12 +424,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--public-key",
         dest="public_key",
-        help="base64 Ed25519 public key (default: public half of FORGE_ATTEST_SIGNING_KEY)",
+        help="base64 Ed25519 public key (default: public half of SCF_ATTEST_SIGNING_KEY)",
     )
     parser.add_argument(
         "--database-url",
         dest="database_url",
-        help="database URL for --run (else FORGE_DATABASE_URL)",
+        help="database URL for --run (else SCF_DATABASE_URL)",
     )
     parser.add_argument(
         "--workspace",

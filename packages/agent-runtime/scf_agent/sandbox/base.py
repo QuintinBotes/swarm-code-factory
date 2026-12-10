@@ -47,7 +47,7 @@ class SandboxTierNotAllowed(SandboxError):
 
 
 class SandboxImageNotAllowed(SandboxError):
-    """The requested image is not on ``FORGE_SANDBOX_ALLOWED_IMAGES``."""
+    """The requested image is not on ``SCF_SANDBOX_ALLOWED_IMAGES``."""
 
 
 class SandboxExecError(SandboxError):

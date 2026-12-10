@@ -8,7 +8,7 @@ or a live model provider:
   :class:`~scf_agent.AgentRunner` and return its :class:`AgentRunResult`.
 * :func:`build_agent_runner` — build the default runner (offline-safe scripted
   model; a real BYOK ``ModelClient`` is configured per workspace). Behind
-  ``FORGE_RECORD_RUNS=1`` (default OFF) it additionally wires the two
+  ``SCF_RECORD_RUNS=1`` (default OFF) it additionally wires the two
   nondeterministic boundaries through the Time-Travel Runs recording wrappers
   (``scf_agent.replay``) and exposes the resulting cassette as
   ``runner.cassette``.
@@ -128,7 +128,7 @@ OUTCOME_RETRY_DELAY_S = 1.0
 _ERROR_TEXT_CAP = 500
 
 #: Cap (bytes) beyond which a recorded tool-call output is truncated inline and
-#: offloaded to the ``ArtifactStore`` (mirrors ``FORGE_SANDBOX_OUTPUT_CAP_BYTES``).
+#: offloaded to the ``ArtifactStore`` (mirrors ``SCF_SANDBOX_OUTPUT_CAP_BYTES``).
 _RECORDING_OUTPUT_CAP_BYTES = 262144
 
 
@@ -181,13 +181,13 @@ class _RecordableAgentRunner(AgentRunner):
 
 
 def _recording_enabled() -> bool:
-    """``FORGE_RECORD_RUNS=1`` opt-in (default OFF) — the Time-Travel Runs recorder."""
-    return getenv("FORGE_RECORD_RUNS") == "1"
+    """``SCF_RECORD_RUNS=1`` opt-in (default OFF) — the Time-Travel Runs recorder."""
+    return getenv("SCF_RECORD_RUNS") == "1"
 
 
 def _run_token_budget() -> int:
-    """``FORGE_AGENT_RUN_TOKEN_BUDGET`` — the hard per-run token cap (ADR-0008)."""
-    raw = getenv("FORGE_AGENT_RUN_TOKEN_BUDGET", "").strip()
+    """``SCF_AGENT_RUN_TOKEN_BUDGET`` — the hard per-run token cap (ADR-0008)."""
+    raw = getenv("SCF_AGENT_RUN_TOKEN_BUDGET", "").strip()
     return int(raw) if raw else DEFAULT_RUN_TOKEN_BUDGET
 
 
@@ -293,8 +293,8 @@ def assisted_model(client: ModelClient, pinned: str | None) -> str | None:
 
 
 def _scripted_agent_allowed() -> bool:
-    """``FORGE_ALLOW_SCRIPTED_AGENT`` — the same opt-in the API's agent router honours."""
-    return getenv("FORGE_ALLOW_SCRIPTED_AGENT", "").strip().lower() in {
+    """``SCF_ALLOW_SCRIPTED_AGENT`` — the same opt-in the API's agent router honours."""
+    return getenv("SCF_ALLOW_SCRIPTED_AGENT", "").strip().lower() in {
         "1",
         "true",
         "yes",
@@ -313,7 +313,7 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
         except ModelClientError:
             # Provider SDK/extra absent (``ModelClientUnavailable``), or the
             # provider is configured but unusable — e.g. a local-CLI bridge
-            # URL with a blank ``FORGE_CLI_BRIDGE_TOKEN``, which is the
+            # URL with a blank ``SCF_CLI_BRIDGE_TOKEN``, which is the
             # operator guide's three-variable setup with one line forgotten
             # and which ``LocalCliBridgeClient.__init__`` rejects with the
             # parent ``ModelClientError``. Catching the parent covers both;
@@ -326,16 +326,16 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
         # ADR-0007: a run that cannot reach a model must fail, not report canned
         # success. The API's agent router refuses the same way (503).
         raise ModelClientUnavailable(
-            "no usable model provider for this agent run. Set FORGE_MODEL_PROVIDER and a "
-            "BYOK key, or FORGE_ALLOW_SCRIPTED_AGENT=1 for canned development output."
+            "no usable model provider for this agent run. Set SCF_MODEL_PROVIDER and a "
+            "BYOK key, or SCF_ALLOW_SCRIPTED_AGENT=1 for canned development output."
         )
     # Reached once per run when canned output was explicitly allowed: keep it loud
     # so nobody mistakes scripted output for a real run.
     logger.warning(
         "No live model provider resolved; falling back to the offline "
         "ScriptedModelClient (canned, deterministic output — not a real agent "
-        "run). Set FORGE_MODEL_PROVIDER (anthropic|openai) and a BYOK key "
-        "(ANTHROPIC_API_KEY / OPENAI_API_KEY, or FORGE_MODEL_API_KEY) to run a "
+        "run). Set SCF_MODEL_PROVIDER (anthropic|openai) and a BYOK key "
+        "(ANTHROPIC_API_KEY / OPENAI_API_KEY, or SCF_MODEL_API_KEY) to run a "
         "real provider."
     )
     return _scripted_client()
@@ -384,7 +384,7 @@ def build_agent_runner(
     Resolution order:
 
     1. an explicitly injected ``model_client`` (tests / DI);
-    2. a real provider client when ``FORGE_MODEL_PROVIDER`` + a BYOK key are in
+    2. a real provider client when ``SCF_MODEL_PROVIDER`` + a BYOK key are in
        the environment (the integration lane) and the provider SDK is installed;
     3. otherwise the offline deterministic :class:`ScriptedModelClient`, so the
        worker still runs end-to-end (degraded, network-free).
@@ -393,7 +393,7 @@ def build_agent_runner(
     ``scf_api.auth.service.resolve_model_client``); the env path above is the
     integration-lane default and takes precedence when configured.
 
-    When ``FORGE_RECORD_RUNS=1`` (default OFF), the resolved model client and a
+    When ``SCF_RECORD_RUNS=1`` (default OFF), the resolved model client and a
     fresh (empty) tool registry are wrapped with the Time-Travel Runs recording
     wrappers (``scf_agent.replay.RecordingModelClient`` /
     ``RecordingToolRegistry``) bound to a new ``RunCassette`` seeded with a
@@ -533,7 +533,7 @@ def _maybe_persist_recording(runner: AgentRunner, objective: dict[str, Any]) -> 
     context = objective.get("context") or {}
     raw_workspace_id = context.get("workspace_id")
     if not raw_workspace_id:
-        logger.debug("FORGE_RECORD_RUNS=1 but no context.workspace_id — skipping persist")
+        logger.debug("SCF_RECORD_RUNS=1 but no context.workspace_id — skipping persist")
         return
     try:
         workspace_id = uuid.UUID(str(raw_workspace_id))
@@ -581,7 +581,7 @@ def run_agent_task(
     if objective.get("execution_mode") == ExecutionMode.SUPERVISED_MULTI_AGENT.value:
         # Task 17 (F27): a supervised-mode objective is driven by the
         # deterministic multi-agent Supervisor, never a single AgentRunner.
-        # FORGE_RECORD_RUNS is a documented no-op on this branch (see the
+        # SCF_RECORD_RUNS is a documented no-op on this branch (see the
         # scf_worker.multi_agent module docstring).
         from scf_worker.multi_agent import run_supervised_objective
 

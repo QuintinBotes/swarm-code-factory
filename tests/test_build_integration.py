@@ -8,12 +8,12 @@ per-image CycloneDX SBOM generation.
 
 Gating (PARK-don't-fake): every test is `@pytest.mark.integration` and skips
 with a clear reason when a Docker daemon is unavailable, and — mirroring the
-F19 `FORGE_SANDBOX_DOCKER_TESTS` precedent — unless the operator opts in via
-``FORGE_BUILD_INTEGRATION_TESTS=1`` (a compose build + full-stack bring-up is
+F19 `SCF_SANDBOX_DOCKER_TESTS` precedent — unless the operator opts in via
+``SCF_BUILD_INTEGRATION_TESTS=1`` (a compose build + full-stack bring-up is
 far too heavy for the default hermetic suite). CI's networked build job and
 the HARD-07 verification run set the env var explicitly:
 
-    FORGE_BUILD_INTEGRATION_TESTS=1 uv run pytest -m integration tests/test_build_integration.py
+    SCF_BUILD_INTEGRATION_TESTS=1 uv run pytest -m integration tests/test_build_integration.py
 """
 
 from __future__ import annotations
@@ -30,8 +30,8 @@ from scf_contracts.env import getenv
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COMPOSE = REPO_ROOT / "deploy" / "docker-compose.yml"
 SBOM_DIR = REPO_ROOT / "deploy" / "sbom"
-FORGE_VERSION = getenv("FORGE_VERSION", "0.1.0")
-IMAGE_REGISTRY = getenv("FORGE_IMAGE_REGISTRY", "ghcr.io/quintinbotes/swarm-code-factory")
+SCF_VERSION = getenv("SCF_VERSION", "0.1.0")
+IMAGE_REGISTRY = getenv("SCF_IMAGE_REGISTRY", "ghcr.io/quintinbotes/swarm-code-factory")
 PROJECT = "forge-prod-smoke"
 BUILT_SERVICES = ("api", "worker", "mcp-gateway", "web")
 
@@ -42,8 +42,8 @@ pytestmark = [
         reason="requires a Docker daemon + build network — not available in this environment",
     ),
     pytest.mark.skipif(
-        getenv("FORGE_BUILD_INTEGRATION_TESTS") != "1",
-        reason="opt-in via FORGE_BUILD_INTEGRATION_TESTS=1 (compose build + full-stack smoke)",
+        getenv("SCF_BUILD_INTEGRATION_TESTS") != "1",
+        reason="opt-in via SCF_BUILD_INTEGRATION_TESTS=1 (compose build + full-stack smoke)",
     ),
 ]
 
@@ -66,7 +66,7 @@ def test_compose_build_all_images() -> None:
     result = _run(["docker", "compose", "-f", str(COMPOSE), "build"])
     assert result.returncode == 0, f"docker compose build failed:\n{result.stderr[-4000:]}"
     for svc in BUILT_SERVICES:
-        image = f"{IMAGE_REGISTRY}/{svc}:{FORGE_VERSION}"
+        image = f"{IMAGE_REGISTRY}/{svc}:{SCF_VERSION}"
         inspect = _run(["docker", "image", "inspect", image], timeout=60)
         assert inspect.returncode == 0, f"built image missing after build: {image}"
 
@@ -107,7 +107,7 @@ def test_runtime_containers_nonroot_healthcheck_limits() -> None:
 
         # The web IMAGE itself must still default to the non-root `node` user
         # (defense in depth if the compose `user:` line is ever dropped).
-        web_image = f"{IMAGE_REGISTRY}/web:{FORGE_VERSION}"
+        web_image = f"{IMAGE_REGISTRY}/web:{SCF_VERSION}"
         image_user = _run(
             ["docker", "image", "inspect", "--format", "{{.Config.User}}", web_image],
             timeout=60,

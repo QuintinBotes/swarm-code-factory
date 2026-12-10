@@ -780,7 +780,7 @@ class PgVectorStore:
         if self._embedding is None:
             raise VectorLegUnconfiguredError(
                 "vector search requires a configured embedder "
-                "(set FORGE_EMBEDDING_PROVIDER); the BM25 leg remains available"
+                "(set SCF_EMBEDDING_PROVIDER); the BM25 leg remains available"
             )
         query_vector = self._embedding.embed_query(query)
         with self._session_factory() as session:

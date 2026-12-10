@@ -10,7 +10,7 @@
 # The underlying one command is:
 #   docker compose -f deploy/docker-compose.dev.yml up -d --build --wait
 set -euo pipefail
-# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# SCF_* names, with the deprecated old-prefix names as fallbacks (#595).
 # shellcheck source=scripts/lib/scf-env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/scf-env.sh"
 scf_env_compat
@@ -74,31 +74,31 @@ EOF
   # hint that agent runs cannot work. Say so here rather than letting the first
   # run fail with a 503 the reader has to go looking for. Mirrors the API's
   # order: a configured local CLI bridge wins over the scripted fallback.
-  if [ -z "${FORGE_MODEL_PROVIDER:-}" ] && is_true "${FORGE_LOCAL_CLI_ENABLED:-}" \
-    && [ -n "${FORGE_CLI_BRIDGE_URL:-}" ] && [ -n "${FORGE_CLI_BRIDGE_TOKEN:-}" ]; then
+  if [ -z "${SCF_MODEL_PROVIDER:-}" ] && is_true "${SCF_LOCAL_CLI_ENABLED:-}" \
+    && [ -n "${SCF_CLI_BRIDGE_URL:-}" ] && [ -n "${SCF_CLI_BRIDGE_TOKEN:-}" ]; then
     cat <<EOF
 
-Agent runs use the local CLI bridge at ${FORGE_CLI_BRIDGE_URL}.
+Agent runs use the local CLI bridge at ${SCF_CLI_BRIDGE_URL}.
 EOF
-  elif [ -z "${FORGE_MODEL_PROVIDER:-}" ] && is_true "${FORGE_ALLOW_SCRIPTED_AGENT:-}"; then
+  elif [ -z "${SCF_MODEL_PROVIDER:-}" ] && is_true "${SCF_ALLOW_SCRIPTED_AGENT:-}"; then
     cat <<EOF
 
-Agent runs use the offline scripted model (FORGE_ALLOW_SCRIPTED_AGENT): canned
+Agent runs use the offline scripted model (SCF_ALLOW_SCRIPTED_AGENT): canned
 output, NO real work.
 EOF
-  elif [ -z "${FORGE_MODEL_PROVIDER:-}" ]; then
+  elif [ -z "${SCF_MODEL_PROVIDER:-}" ]; then
     if command -v claude >/dev/null 2>&1 || command -v codex >/dev/null 2>&1; then
       cat <<EOF
 
 Local agent CLI detected. To use it instead of an API key:
 
-  export FORGE_CLI_BRIDGE_TOKEN=\$(openssl rand -hex 16)
+  export SCF_CLI_BRIDGE_TOKEN=\$(openssl rand -hex 16)
   make cli-bridge                       # in another terminal, on the host
 
   Then add to deploy/.env.dev and re-run 'make dev-up':
-    FORGE_LOCAL_CLI_ENABLED=1
-    FORGE_CLI_BRIDGE_URL=http://host.docker.internal:8099
-    FORGE_CLI_BRIDGE_TOKEN=<the same token>
+    SCF_LOCAL_CLI_ENABLED=1
+    SCF_CLI_BRIDGE_URL=http://host.docker.internal:8099
+    SCF_CLI_BRIDGE_TOKEN=<the same token>
 
   Dev/self-host convenience only — see docs/self-hosting/local-cli-provider.md.
 EOF
@@ -108,9 +108,9 @@ EOF
 No model provider configured — agent runs will be REFUSED (HTTP 503).
 Everything else (board, specs, approvals) works.
 
-  Set FORGE_MODEL_PROVIDER (anthropic|openai) and a key in deploy/.env.dev or
+  Set SCF_MODEL_PROVIDER (anthropic|openai) and a key in deploy/.env.dev or
   your shell, then re-run. This stack does NOT read the repo-root .env.
-  For offline canned output instead: FORGE_ALLOW_SCRIPTED_AGENT=1
+  For offline canned output instead: SCF_ALLOW_SCRIPTED_AGENT=1
 EOF
   fi
 

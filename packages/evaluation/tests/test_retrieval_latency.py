@@ -96,19 +96,19 @@ def test_write_report_roundtrip(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Budgeted run — gated (runner + FORGE_RUN_PERF=1)                             #
+# Budgeted run — gated (runner + SCF_RUN_PERF=1)                             #
 # --------------------------------------------------------------------------- #
 
 
 @pytest.mark.perf
 def test_retrieval_latency_within_budget() -> None:
-    if not getenv("FORGE_RUN_PERF"):
+    if not getenv("SCF_RUN_PERF"):
         pytest.skip(
-            "PARKED: set FORGE_RUN_PERF=1 on a resourced runner (ideally with a "
+            "PARKED: set SCF_RUN_PERF=1 on a resourced runner (ideally with a "
             "learned embedder + live pgvector) to run the budgeted latency bench; "
             "see docs/self-hosting/performance.md."
         )
-    corpus_size = int(getenv("FORGE_PERF_CORPUS_SIZE", "200"))
+    corpus_size = int(getenv("SCF_PERF_CORPUS_SIZE", "200"))
     service, scope = build_indexed_service()
     queries = ["server", "config", "database", "auth", "handler"] * 10
     report = measure_retrieval_latency(

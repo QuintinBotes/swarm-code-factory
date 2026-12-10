@@ -37,38 +37,38 @@ name: forge-dev
 # process and loses all of it on restart. The compose files are the composition
 # root, so they select the durable Postgres-backed backend explicitly here.
 #
-# Each var is still overridable (``FORGE_BOARD_BACKEND=memory docker compose up``)
+# Each var is still overridable (``SCF_BOARD_BACKEND=memory docker compose up``)
 # for a deliberately ephemeral stack.
 x-persistence-env: &persistence-env
-  FORGE_APIKEY_BACKEND: ${FORGE_APIKEY_BACKEND:-db}
-  FORGE_APPROVAL_BACKEND: ${FORGE_APPROVAL_BACKEND:-db}
-  FORGE_AUDIT_BACKEND: ${FORGE_AUDIT_BACKEND:-db}
-  FORGE_BOARD_BACKEND: ${FORGE_BOARD_BACKEND:-db}
-  FORGE_OVERRIDE_GRANT_BACKEND: ${FORGE_OVERRIDE_GRANT_BACKEND:-db}
-  FORGE_PM_LINK_BACKEND: ${FORGE_PM_LINK_BACKEND:-db}
-  FORGE_POLICY_AUDIT_BACKEND: ${FORGE_POLICY_AUDIT_BACKEND:-db}
-  FORGE_PROJECTION_BACKEND: ${FORGE_PROJECTION_BACKEND:-db}
-  FORGE_SECRET_BACKEND: ${FORGE_SECRET_BACKEND:-db}
+  SCF_APIKEY_BACKEND: ${SCF_APIKEY_BACKEND:-${FORGE_APIKEY_BACKEND:-db}}
+  SCF_APPROVAL_BACKEND: ${SCF_APPROVAL_BACKEND:-${FORGE_APPROVAL_BACKEND:-db}}
+  SCF_AUDIT_BACKEND: ${SCF_AUDIT_BACKEND:-${FORGE_AUDIT_BACKEND:-db}}
+  SCF_BOARD_BACKEND: ${SCF_BOARD_BACKEND:-${FORGE_BOARD_BACKEND:-db}}
+  SCF_OVERRIDE_GRANT_BACKEND: ${SCF_OVERRIDE_GRANT_BACKEND:-${FORGE_OVERRIDE_GRANT_BACKEND:-db}}
+  SCF_PM_LINK_BACKEND: ${SCF_PM_LINK_BACKEND:-${FORGE_PM_LINK_BACKEND:-db}}
+  SCF_POLICY_AUDIT_BACKEND: ${SCF_POLICY_AUDIT_BACKEND:-${FORGE_POLICY_AUDIT_BACKEND:-db}}
+  SCF_PROJECTION_BACKEND: ${SCF_PROJECTION_BACKEND:-${FORGE_PROJECTION_BACKEND:-db}}
+  SCF_SECRET_BACKEND: ${SCF_SECRET_BACKEND:-${FORGE_SECRET_BACKEND:-db}}
   # /ws fan-out through Redis: worker, Temporal and SLA-sweep approval events
   # reach live clients, and every API worker's sockets (spec L §6a).
-  FORGE_REALTIME_BACKEND: ${FORGE_REALTIME_BACKEND:-redis}
+  SCF_REALTIME_BACKEND: ${SCF_REALTIME_BACKEND:-${FORGE_REALTIME_BACKEND:-redis}}
 
 # Shared env for the Python services (api / worker / mcp-gateway / migrate / seed).
 x-python-env: &python-env
   <<: *persistence-env
-  FORGE_ENV: development
-  FORGE_ENVIRONMENT: development
-  FORGE_DEBUG: "true"
+  SCF_ENV: development
+  SCF_ENVIRONMENT: development
+  SCF_DEBUG: "true"
   # This stack has no Docker socket proxy, so agent commands run as worker
   # subprocesses: the worktree tier, set explicitly and allowed only in development (#184).
-  FORGE_SANDBOX_KIND: worktree
-  FORGE_SECRET_KEY: ${FORGE_SECRET_KEY:-dev-only-insecure-secret-change-me-0123456789abcdef}
-  FORGE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
-  FORGE_REDIS_URL: redis://redis:6379/0
+  SCF_SANDBOX_KIND: worktree
+  SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:-dev-only-insecure-secret-change-me-0123456789abcdef}}
+  SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+  SCF_REDIS_URL: redis://redis:6379/0
   # The address the browser uses: the Caddy edge, where /api/* reaches the API. The
   # session cookie is honoured only from this origin, and the SSO callback and SCIM
   # addresses are built from it.
-  FORGE_PUBLIC_URL: ${FORGE_PUBLIC_URL:-http://localhost:${CADDY_PORT:-8080}/api}
+  SCF_PUBLIC_URL: ${SCF_PUBLIC_URL:-${FORGE_PUBLIC_URL:-http://localhost:${CADDY_PORT:-8080}/api}}
   MCP_GATEWAY_URL: http://mcp-gateway:8001
   MINIO_ENDPOINT: http://minio:9000
   # The workflow engine (#638). Off by default: a repository run here has no
@@ -87,41 +87,41 @@ x-python-env: &python-env
   # every spec is destroyed by a rebuild, the key allocator restarts at 1 and
   # reissues a key that is already in use, and the worker cannot see a spec the
   # API wrote because each container has its own copy.
-  FORGE_SPEC_ROOT: /srv/forge/specs
+  SCF_SPEC_ROOT: /srv/forge/specs
   # HARD-02 BYOK model provider, passed through so a key set in your shell or in
   # deploy/.env.dev actually reaches the container — this shared env map has no
   # env_file, so a value only arrives via an explicit ${VAR} reference, and this
-  # stack does NOT read the repo-root .env. FORGE_MODEL_PROVIDER
+  # stack does NOT read the repo-root .env. SCF_MODEL_PROVIDER
   # (anthropic|openai) is the master switch; provider-native ANTHROPIC/OPENAI
-  # keys win, then the provider-agnostic FORGE_MODEL_API_KEY. Unset, the API
+  # keys win, then the provider-agnostic SCF_MODEL_API_KEY. Unset, the API
   # REFUSES agent runs rather than returning canned output
-  # (FORGE_ALLOW_SCRIPTED_AGENT=1 opts into the offline stub).
-  FORGE_MODEL_PROVIDER: ${FORGE_MODEL_PROVIDER:-}
-  FORGE_MODEL_NAME: ${FORGE_MODEL_NAME:-}
-  FORGE_MODEL_API_KEY: ${FORGE_MODEL_API_KEY:-}
+  # (SCF_ALLOW_SCRIPTED_AGENT=1 opts into the offline stub).
+  SCF_MODEL_PROVIDER: ${SCF_MODEL_PROVIDER:-${FORGE_MODEL_PROVIDER:-}}
+  SCF_MODEL_NAME: ${SCF_MODEL_NAME:-${FORGE_MODEL_NAME:-}}
+  SCF_MODEL_API_KEY: ${SCF_MODEL_API_KEY:-${FORGE_MODEL_API_KEY:-}}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   # Spec J production embedder (ADR-0018), in the shared anchor so api and
   # worker always agree (mismatched models = stored and query vectors from
   # different models). Empty/unset -> honest BM25-only search; an empty
   # DIMENSION parses to None, which openai-compatible refuses at startup.
-  FORGE_EMBEDDING_PROVIDER: ${FORGE_EMBEDDING_PROVIDER:-}
-  FORGE_EMBEDDING_MODEL: ${FORGE_EMBEDDING_MODEL:-}
-  FORGE_EMBEDDING_BASE_URL: ${FORGE_EMBEDDING_BASE_URL:-}
-  FORGE_EMBEDDING_DIMENSION: ${FORGE_EMBEDDING_DIMENSION:-}
-  FORGE_EMBEDDING_API_KEY: ${FORGE_EMBEDDING_API_KEY:-}
-  FORGE_ALLOW_SCRIPTED_AGENT: ${FORGE_ALLOW_SCRIPTED_AGENT:-false}
+  SCF_EMBEDDING_PROVIDER: ${SCF_EMBEDDING_PROVIDER:-${FORGE_EMBEDDING_PROVIDER:-}}
+  SCF_EMBEDDING_MODEL: ${SCF_EMBEDDING_MODEL:-${FORGE_EMBEDDING_MODEL:-}}
+  SCF_EMBEDDING_BASE_URL: ${SCF_EMBEDDING_BASE_URL:-${FORGE_EMBEDDING_BASE_URL:-}}
+  SCF_EMBEDDING_DIMENSION: ${SCF_EMBEDDING_DIMENSION:-${FORGE_EMBEDDING_DIMENSION:-}}
+  SCF_EMBEDDING_API_KEY: ${SCF_EMBEDDING_API_KEY:-${FORGE_EMBEDDING_API_KEY:-}}
+  SCF_ALLOW_SCRIPTED_AGENT: ${SCF_ALLOW_SCRIPTED_AGENT:-${FORGE_ALLOW_SCRIPTED_AGENT:-false}}
   # Local agent CLI provider (dev/self-host convenience; see
   # docs/self-hosting/local-cli-provider.md). Auto-detection
-  # (FORGE_LOCAL_CLI_ENABLED) only applies when FORGE_MODEL_PROVIDER above is
+  # (SCF_LOCAL_CLI_ENABLED) only applies when SCF_MODEL_PROVIDER above is
   # unset. The worker container cannot exec host CLI binaries directly, so this
-  # always goes through the host-side bridge at FORGE_CLI_BRIDGE_URL
+  # always goes through the host-side bridge at SCF_CLI_BRIDGE_URL
   # (host.docker.internal reaches the Docker host from inside a container).
-  FORGE_LOCAL_CLI_ENABLED: ${FORGE_LOCAL_CLI_ENABLED:-}
-  FORGE_LOCAL_CLI_PREFERENCE: ${FORGE_LOCAL_CLI_PREFERENCE:-}
-  FORGE_CLI_BRIDGE_URL: ${FORGE_CLI_BRIDGE_URL:-}
-  FORGE_CLI_BRIDGE_TOKEN: ${FORGE_CLI_BRIDGE_TOKEN:-}
-  FORGE_LOCAL_CLI_TIMEOUT_S: ${FORGE_LOCAL_CLI_TIMEOUT_S:-}
+  SCF_LOCAL_CLI_ENABLED: ${SCF_LOCAL_CLI_ENABLED:-${FORGE_LOCAL_CLI_ENABLED:-}}
+  SCF_LOCAL_CLI_PREFERENCE: ${SCF_LOCAL_CLI_PREFERENCE:-${FORGE_LOCAL_CLI_PREFERENCE:-}}
+  SCF_CLI_BRIDGE_URL: ${SCF_CLI_BRIDGE_URL:-${FORGE_CLI_BRIDGE_URL:-}}
+  SCF_CLI_BRIDGE_TOKEN: ${SCF_CLI_BRIDGE_TOKEN:-${FORGE_CLI_BRIDGE_TOKEN:-}}
+  SCF_LOCAL_CLI_TIMEOUT_S: ${SCF_LOCAL_CLI_TIMEOUT_S:-${FORGE_LOCAL_CLI_TIMEOUT_S:-}}
 
 services:
   # --------------------------------------------------------------------- #
@@ -193,7 +193,7 @@ services:
       # Mint + print an admin API key. A fresh install has no other way in: the
       # UI has no password login and /auth/login needs an IdP nobody has
       # configured yet. Dev-only — the token lands in this container's log.
-      FORGE_SEED_ADMIN_KEY: ${FORGE_SEED_ADMIN_KEY:-true}
+      SCF_SEED_ADMIN_KEY: ${SCF_SEED_ADMIN_KEY:-${FORGE_SEED_ADMIN_KEY:-true}}
     restart: "no"
     depends_on:
       migrate:
@@ -210,9 +210,9 @@ services:
     command: ["uvicorn", "scf_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       <<: *python-env
-      FORGE_CORS_ORIGINS: '["http://localhost:3000","http://localhost:8080"]'
+      SCF_CORS_ORIGINS: '["http://localhost:3000","http://localhost:8080"]'
       # Knowledge sync from host checkouts (docs/self-hosting/knowledge-sync.md).
-      # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - forge-specs:/srv/forge/specs
       # Same path in the worker: the api resolves it, the worker reads it.
@@ -242,15 +242,15 @@ services:
     image: swarm-code-factory/worker:dev
     # `-B` (#346): the one worker also runs the stack's one beat scheduler. Do not scale it.
     # Prefork processes: Celery defaults to one per host CPU, which on a large host
-    # holds gigabytes at idle; raise FORGE_WORKER_CONCURRENCY to run more tasks at once (#533).
-    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${FORGE_WORKER_CONCURRENCY:-2}"]
+    # holds gigabytes at idle; raise SCF_WORKER_CONCURRENCY to run more tasks at once (#533).
+    command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${SCF_WORKER_CONCURRENCY:-${FORGE_WORKER_CONCURRENCY:-2}}"]
     environment:
       <<: *python-env
       # Run checkouts and repository mirrors, on a volume the image makes writable.
-      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
       # Knowledge sync: the same value as the api's; the worker checks the root again.
-      # FORGE_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - forge-specs:/srv/forge/specs
       - dev-worktrees:/srv/forge/worktrees
@@ -333,8 +333,8 @@ services:
       <<: *python-env
       WORKFLOW_ENGINE_BACKEND: temporal
       # The worker's mirrors and run checkouts: a governed run's branch is made here.
-      FORGE_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      FORGE_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
     volumes:
       - forge-specs:/srv/forge/specs
       - dev-worktrees:/srv/forge/worktrees

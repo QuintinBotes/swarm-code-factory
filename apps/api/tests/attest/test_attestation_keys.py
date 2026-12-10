@@ -1,7 +1,7 @@
 """The deployment's attestation signing key (#175).
 
-With no ``FORGE_ATTEST_SIGNING_KEY``, the first process stores a key in
-``attestation_signing_key`` (encrypted under ``FORGE_SECRET_KEY``) and every later
+With no ``SCF_ATTEST_SIGNING_KEY``, the first process stores a key in
+``attestation_signing_key`` (encrypted under ``SCF_SECRET_KEY``) and every later
 process signs and verifies with it. Two engines over one SQLite file stand for a
 restart, and for the API and the worker.
 """
@@ -127,11 +127,11 @@ def test_a_malformed_configured_key_fails_closed(url: str) -> None:
 def test_a_stored_key_under_another_master_key_fails_closed(
     url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A key stored under one FORGE_SECRET_KEY is not silently replaced under another."""
+    """A key stored under one SCF_SECRET_KEY is not silently replaced under another."""
     _key_in_a_new_process(url)
-    monkeypatch.setenv("FORGE_SECRET_KEY", "another-master-secret-0123456789abcdef")
+    monkeypatch.setenv("SCF_SECRET_KEY", "another-master-secret-0123456789abcdef")
 
-    with pytest.raises(KeyMaterialError, match="FORGE_SECRET_KEY"):
+    with pytest.raises(KeyMaterialError, match="SCF_SECRET_KEY"):
         _key_in_a_new_process(url)
 
 
@@ -186,13 +186,13 @@ def _attest(url: str, key, run_id: uuid.UUID, *, created_at=None) -> uuid.UUID: 
 def test_verifying_reads_the_public_key_and_needs_no_master_key(
     url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An auditor's shell has no FORGE_SECRET_KEY: verification reads only the public
+    """An auditor's shell has no SCF_SECRET_KEY: verification reads only the public
     half, writes nothing, and says when there is no key to read."""
     engine = create_engine(url)
     with Session(engine) as session:
         assert verification_key(session, environ={}) is None
     stored = _key_in_a_new_process(url)
-    monkeypatch.delenv("FORGE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("SCF_SECRET_KEY", raising=False)
     monkeypatch.delenv("SECRET_KEY", raising=False)
     with Session(engine) as session:
         assert verification_key(session, environ={}) == stored.public_key_b64
@@ -231,30 +231,30 @@ def test_scf_verify_checks_the_attestation_a_pull_request_names(
 def test_a_key_stored_before_a_master_key_rotation_still_signs(
     url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The KEK rotation drill keeps the old key as FORGE_SECRET_KEY_V1; the stored key is
+    """The KEK rotation drill keeps the old key as SCF_SECRET_KEY_V1; the stored key is
     read with it and re-encrypted under the new one."""
     old = "old-master-secret-0123456789abcdefghij"
-    monkeypatch.setenv("FORGE_SECRET_KEY", old)
+    monkeypatch.setenv("SCF_SECRET_KEY", old)
     stored = _key_in_a_new_process(url)
 
-    monkeypatch.setenv("FORGE_SECRET_KEY", "new-master-secret-0123456789abcdefghij")
-    monkeypatch.setenv("FORGE_SECRET_KEY_V1", old)
-    monkeypatch.setenv("FORGE_SECRET_KEY_VERSION", "2")
+    monkeypatch.setenv("SCF_SECRET_KEY", "new-master-secret-0123456789abcdefghij")
+    monkeypatch.setenv("SCF_SECRET_KEY_V1", old)
+    monkeypatch.setenv("SCF_SECRET_KEY_VERSION", "2")
     assert _key_in_a_new_process(url).keyid == stored.keyid
 
-    monkeypatch.delenv("FORGE_SECRET_KEY_V1")  # the old key is retired
+    monkeypatch.delenv("SCF_SECRET_KEY_V1")  # the old key is retired
     assert _key_in_a_new_process(url).keyid == stored.keyid
 
 
 def test_the_development_key_lasts_the_process(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Under FORGE_DEV_INSECURE with no master key, one key for the whole process and
+    """Under SCF_DEV_INSECURE with no master key, one key for the whole process and
     nothing stored (its master key would be random on every call)."""
-    monkeypatch.delenv("FORGE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("SCF_SECRET_KEY", raising=False)
     monkeypatch.delenv("SECRET_KEY", raising=False)
     monkeypatch.setattr(attestation_keys, "_dev_key", None)
-    dev = {"FORGE_DEV_INSECURE": "1"}
+    dev = {"SCF_DEV_INSECURE": "1"}
 
-    with pytest.warns(UserWarning, match="FORGE_DEV_INSECURE"):
+    with pytest.warns(UserWarning, match="SCF_DEV_INSECURE"):
         first = _key_in_a_new_process(url, dev)
     second = _key_in_a_new_process(url, dev)
 

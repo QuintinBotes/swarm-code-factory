@@ -39,10 +39,10 @@ migration/DDL that owns it (see the allowlist below).
 
 Runs only against a real pgvector Postgres (the baseline's ``CREATE EXTENSION
 vector`` + ``VECTOR(1536)`` / ``tsvector`` columns cannot be represented on
-SQLite) and skips cleanly when no ``FORGE_TEST_DATABASE_URL`` (or a
+SQLite) and skips cleanly when no ``SCF_TEST_DATABASE_URL`` (or a
 ``testcontainers`` pgvector) is available — mirroring the ``@pytest.mark.postgres``
 tests in ``test_migration.py``. CI's ``python`` job provisions the database and
-sets ``FORGE_TEST_DATABASE_URL``, so the gate is live there.
+sets ``SCF_TEST_DATABASE_URL``, so the gate is live there.
 """
 
 from __future__ import annotations
@@ -315,7 +315,7 @@ def scratch_pg_config(postgres_url: str, monkeypatch: pytest.MonkeyPatch) -> Ite
     same server the ``postgres_url`` fixture resolves, so ``alembic upgrade``
     runs against a clean slate and the baseline's ``CREATE EXTENSION vector`` +
     every table is provisioned end-to-end without touching any other test's data.
-    The database is dropped on teardown. ``FORGE_DATABASE_URL`` is pointed at the
+    The database is dropped on teardown. ``SCF_DATABASE_URL`` is pointed at the
     scratch DB for the duration so Alembic's ``env.py`` targets it.
 
     (Copied from ``test_migration.py``'s live-Postgres tests so the drift gate
@@ -333,9 +333,9 @@ def scratch_pg_config(postgres_url: str, monkeypatch: pytest.MonkeyPatch) -> Ite
 
     scratch_url = base_url.set(database=scratch_name)
     url_str = scratch_url.render_as_string(hide_password=False)
-    # env.py reads FORGE_DATABASE_URL first, then the config's sqlalchemy.url;
+    # env.py reads SCF_DATABASE_URL first, then the config's sqlalchemy.url;
     # set both to the scratch DB so nothing external can redirect the migration.
-    monkeypatch.setenv("FORGE_DATABASE_URL", url_str)
+    monkeypatch.setenv("SCF_DATABASE_URL", url_str)
     cfg = build_alembic_config(url_str)
     try:
         yield cfg

@@ -7,7 +7,7 @@ verify again. Skips, naming the missing release, until a ``v*`` tag exists.
 
 Opt in (it builds two versions' images and runs three stacks):
 
-    FORGE_UPGRADE_E2E=1 uv run pytest deploy/tests/e2e -q -m upgrade_e2e
+    SCF_UPGRADE_E2E=1 uv run pytest deploy/tests/e2e -q -m upgrade_e2e
 
 ``UPGRADE_FROM=<git ref>`` tests from a commit instead of the previous tag.
 """
@@ -28,8 +28,8 @@ pytestmark = [
     pytest.mark.upgrade_e2e,
     pytest.mark.skipif(shutil.which("docker") is None, reason="requires a Docker daemon"),
     pytest.mark.skipif(
-        getenv("FORGE_UPGRADE_E2E") != "1",
-        reason="opt-in via FORGE_UPGRADE_E2E=1 (builds two releases and runs three stacks)",
+        getenv("SCF_UPGRADE_E2E") != "1",
+        reason="opt-in via SCF_UPGRADE_E2E=1 (builds two releases and runs three stacks)",
     ),
 ]
 

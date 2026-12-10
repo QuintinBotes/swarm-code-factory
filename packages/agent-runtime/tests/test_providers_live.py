@@ -10,7 +10,7 @@ Run them (once real creds exist):
     uv sync --extra providers
     cp .env.integration.example .env.integration   # then fill ANTHROPIC_API_KEY/OPENAI_API_KEY
     set -a && source .env.integration && set +a
-    export FORGE_MODEL_PROVIDER=anthropic FORGE_MODEL_MAX_TOKENS=1024
+    export SCF_MODEL_PROVIDER=anthropic SCF_MODEL_MAX_TOKENS=1024
     uv run pytest -m live_model packages/agent-runtime -q
 
 See docs/runbooks/live-model.md.
@@ -37,8 +37,8 @@ _REDACT_MATCHING = ("sk-", "Bearer ", "ghp_", "AKIA")
 def _config_for(provider: ProviderName) -> ModelClientConfig | None:
     """Build a config for ``provider`` from env, or ``None`` if unavailable."""
     env = dict(os.environ)
-    env["FORGE_MODEL_PROVIDER"] = provider.value
-    env.setdefault("FORGE_MODEL_MAX_TOKENS", "1024")
+    env["SCF_MODEL_PROVIDER"] = provider.value
+    env.setdefault("SCF_MODEL_MAX_TOKENS", "1024")
     config = ModelClientConfig.from_env(env)
     if config is None:
         return None
@@ -53,7 +53,7 @@ def _config_for(provider: ProviderName) -> ModelClientConfig | None:
 
 
 def _configured_provider() -> ProviderName | None:
-    raw = (getenv("FORGE_MODEL_PROVIDER") or "").strip().lower()
+    raw = (getenv("SCF_MODEL_PROVIDER") or "").strip().lower()
     try:
         return ProviderName(raw)
     except ValueError:
@@ -70,7 +70,7 @@ def _minimal_objective() -> AgentObjective:
 def _skip_unless(provider: ProviderName | None) -> ModelClientConfig:
     if provider is None:
         pytest.skip(
-            "FORGE_MODEL_PROVIDER not set (anthropic|openai) — see docs/runbooks/live-model.md"
+            "SCF_MODEL_PROVIDER not set (anthropic|openai) — see docs/runbooks/live-model.md"
         )
     config = _config_for(provider)
     if config is None:

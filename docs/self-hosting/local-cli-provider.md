@@ -8,7 +8,7 @@
 
 ## What it is
 
-Swarm Code Factory's model client is provider-agnostic BYOK (`FORGE_MODEL_PROVIDER=anthropic|openai`
+Swarm Code Factory's model client is provider-agnostic BYOK (`SCF_MODEL_PROVIDER=anthropic|openai`
 plus an API key). This provider is a third option for local development and
 self-hosting: instead of an API key, SCF drives a locally installed `claude`
 or `codex` CLI as a **text oracle** — it sends a prompt, parses a structured
@@ -64,7 +64,7 @@ credentials.
 2. **Start the bridge on the host**, in its own terminal:
 
    ```bash
-   export FORGE_CLI_BRIDGE_TOKEN=$(openssl rand -hex 16)
+   export SCF_CLI_BRIDGE_TOKEN=$(openssl rand -hex 16)
    make cli-bridge
    ```
 
@@ -87,8 +87,8 @@ credentials.
    nothing in this codebase checking that for you.
 
    By default this binds `127.0.0.1:8099`. Override with
-   `FORGE_CLI_BRIDGE_HOST` / `FORGE_CLI_BRIDGE_PORT` (non-loopback requires
-   the explicit `FORGE_CLI_BRIDGE_ALLOW_NON_LOOPBACK=1` opt-out — see
+   `SCF_CLI_BRIDGE_HOST` / `SCF_CLI_BRIDGE_PORT` (non-loopback requires
+   the explicit `SCF_CLI_BRIDGE_ALLOW_NON_LOOPBACK=1` opt-out — see
    "Security posture" below; you should not need this for a normal
    self-hosted single-machine setup).
 
@@ -107,16 +107,16 @@ credentials.
    worker and API containers pick them up:
 
    ```bash
-   FORGE_LOCAL_CLI_ENABLED=1
-   FORGE_CLI_BRIDGE_URL=http://host.docker.internal:8099
-   FORGE_CLI_BRIDGE_TOKEN=<the same token you exported above>
+   SCF_LOCAL_CLI_ENABLED=1
+   SCF_CLI_BRIDGE_URL=http://host.docker.internal:8099
+   SCF_CLI_BRIDGE_TOKEN=<the same token you exported above>
    ```
 
-   Leave `FORGE_MODEL_PROVIDER` unset — `FORGE_LOCAL_CLI_ENABLED` is the
+   Leave `SCF_MODEL_PROVIDER` unset — `SCF_LOCAL_CLI_ENABLED` is the
    auto-detect opt-in that only takes effect when no other provider is
    explicitly configured (see "Resolution order" below). `scripts/dev.sh`
    prints these same three lines automatically whenever it detects `claude`
-   or `codex` on your `PATH` and no `FORGE_MODEL_PROVIDER` is set.
+   or `codex` on your `PATH` and no `SCF_MODEL_PROVIDER` is set.
 
 5. **Run an agent objective.** A run that previously returned `503 no model
    provider is configured` now proceeds through the bridge instead.
@@ -124,7 +124,7 @@ credentials.
 ## Verification status
 
 `claude` and `codex` are **not equally proven**, and the difference matters
-when you pick `FORGE_LOCAL_CLI_PREFERENCE`. Both backends are implemented and
+when you pick `SCF_LOCAL_CLI_PREFERENCE`. Both backends are implemented and
 covered by the hermetic unit suite (argv construction, envelope parsing,
 error mapping); the difference below is specifically about live, real-binary
 verification.
@@ -150,11 +150,11 @@ flags returned `subtype: success`, `num_turns: 1`, `permission_denials: []`.
 that proposes a write tool call and produces a non-empty diff. Record that
 run here when it is done (manual until #383).
 
-Pick the CLI's model with `FORGE_LOCAL_CLI_MODEL` (for example
+Pick the CLI's model with `SCF_LOCAL_CLI_MODEL` (for example
 `muse-wonder-full-1.0` or `muse-spark-1.3`); it becomes that CLI's `--model`
 flag (`-m` for codex). With the bridge, set it in the bridge's environment.
 
-**If you set `FORGE_LOCAL_CLI_PREFERENCE=codex` (or let `codex` win auto-detect
+**If you set `SCF_LOCAL_CLI_PREFERENCE=codex` (or let `codex` win auto-detect
 because `claude` isn't installed), your own first run is the first real test
 of that code path against a live `codex` binary — not just in your
 environment, but at all.** Watch its first response carefully. This is not a
@@ -171,35 +171,35 @@ covers both backends' tool-suppression enforcement gap.
 `ModelClientConfig.from_env()` (`packages/agent-runtime/scf_agent/providers/config.py`)
 resolves, in order:
 
-1. `FORGE_MODEL_PROVIDER` explicitly set to `anthropic` or `openai` with a key
+1. `SCF_MODEL_PROVIDER` explicitly set to `anthropic` or `openai` with a key
    present — that provider wins, local-CLI is not considered.
-2. `FORGE_MODEL_PROVIDER=local_cli` — explicit opt-in; `FORGE_LOCAL_CLI_ENABLED`
+2. `SCF_MODEL_PROVIDER=local_cli` — explicit opt-in; `SCF_LOCAL_CLI_ENABLED`
    is not required (naming the provider outright is the opt-in).
-3. `FORGE_MODEL_PROVIDER` unset **and** `FORGE_LOCAL_CLI_ENABLED=1` — auto-detect:
-   uses `FORGE_CLI_BRIDGE_URL` if set (bridge transport), otherwise looks for
+3. `SCF_MODEL_PROVIDER` unset **and** `SCF_LOCAL_CLI_ENABLED=1` — auto-detect:
+   uses `SCF_CLI_BRIDGE_URL` if set (bridge transport), otherwise looks for
    `claude`/`codex` directly on the *current process's* `PATH` (only useful
    when that process is not containerized — i.e. not the dev/prod worker or
    API container, which cannot execute host binaries at all; **inside a
    container you always need the bridge**).
 4. Nothing configured — the worker/API refuse the run (`503`) unless
-   `FORGE_ALLOW_SCRIPTED_AGENT=1` is set for the offline canned-output stub.
+   `SCF_ALLOW_SCRIPTED_AGENT=1` is set for the offline canned-output stub.
 
-`FORGE_LOCAL_CLI_PREFERENCE` (comma-separated, e.g. `claude,codex`) controls
+`SCF_LOCAL_CLI_PREFERENCE` (comma-separated, e.g. `claude,codex`) controls
 which CLI is preferred when more than one is detected; it defaults to
 `claude,codex`.
 
 > **Set it where the bridge runs — not only in `deploy/.env.dev`.** On the
 > bridge transport (the normal containerised setup), the *bridge* process is
 > the one that spawns a CLI, so it is the only process whose
-> `FORGE_LOCAL_CLI_PREFERENCE` decides which binary actually runs. The
+> `SCF_LOCAL_CLI_PREFERENCE` decides which binary actually runs. The
 > worker/API copy of the variable only labels the run (it becomes the
 > `local-cli:<cli>` model string in cost accounting); the worker cannot
 > execute a host binary, so it cannot act on the choice. Export it in the
 > same shell you start the bridge from:
 >
 > ```bash
-> export FORGE_CLI_BRIDGE_TOKEN=$(openssl rand -hex 16)
-> export FORGE_LOCAL_CLI_PREFERENCE=codex   # optional; defaults to claude,codex
+> export SCF_CLI_BRIDGE_TOKEN=$(openssl rand -hex 16)
+> export SCF_LOCAL_CLI_PREFERENCE=codex   # optional; defaults to claude,codex
 > make cli-bridge
 > ```
 >
@@ -215,14 +215,14 @@ which CLI is preferred when more than one is detected; it defaults to
 
 | Control | Behavior |
 | --- | --- |
-| Bind address | `127.0.0.1` only, unless `FORGE_CLI_BRIDGE_ALLOW_NON_LOOPBACK=1` is explicitly set. Enforced both in `BridgeSettings.__post_init__` (construction time) and again as an `if: raise` guard in `main.py` right before the socket bind (not a bare `assert`, so it survives `python -O`). |
-| Authentication | `/v1/complete` refuses to start the process at all without `FORGE_CLI_BRIDGE_TOKEN` set (`BridgeSettings.__post_init__` raises). Every call must carry `Authorization: Bearer <token>`, compared in constant time (`hmac.compare_digest`); a missing/wrong token is `401`. |
+| Bind address | `127.0.0.1` only, unless `SCF_CLI_BRIDGE_ALLOW_NON_LOOPBACK=1` is explicitly set. Enforced both in `BridgeSettings.__post_init__` (construction time) and again as an `if: raise` guard in `main.py` right before the socket bind (not a bare `assert`, so it survives `python -O`). |
+| Authentication | `/v1/complete` refuses to start the process at all without `SCF_CLI_BRIDGE_TOKEN` set (`BridgeSettings.__post_init__` raises). Every call must carry `Authorization: Bearer <token>`, compared in constant time (`hmac.compare_digest`); a missing/wrong token is `401`. |
 | CLI credentials | Never read or forwarded by the bridge. They stay in the host's keychain/CLI config and are used directly by the `claude`/`codex` subprocess the bridge spawns; the bridge itself only ever sees the request/response envelope text. |
 | Startup banner | An unconditional warning-level log line restates "DEVELOPMENT / SELF-HOST CONVENIENCE ONLY" every time the process starts, not only when the non-loopback override is set. |
-| Concurrency bound | At most `FORGE_CLI_BRIDGE_MAX_CONCURRENCY` (default 4) `/v1/complete` calls may spawn a CLI subprocess at once — each can run for up to `FORGE_LOCAL_CLI_TIMEOUT_S` (default 600s) and spends real subscription quota, so an unbounded burst is a plausible accident, not only an attack. |
+| Concurrency bound | At most `SCF_CLI_BRIDGE_MAX_CONCURRENCY` (default 4) `/v1/complete` calls may spawn a CLI subprocess at once — each can run for up to `SCF_LOCAL_CLI_TIMEOUT_S` (default 600s) and spends real subscription quota, so an unbounded burst is a plausible accident, not only an attack. |
 | CLI tool use | **Configured** off on every invocation (empty `--allowedTools` plus an explicit `--disallowedTools` deny-list, `--permission-mode dontAsk`, `--permission-prompts none` for `claude`; `--sandbox read-only` for `codex`) — the CLI is meant to be a text oracle only. Configuration has been verified to be *accepted* by the real `claude` CLI (it doesn't error on it); the `codex` flags have never been sent to the live binary at all (see "Verification status" above), so for `codex` even acceptance is unverified. **Enforcement has not yet been exercised end to end**: no test sends a prompt engineered to provoke a tool call and asserts none occurs (see the `TODO(local_cli behavioural verification)` in `packages/agent-runtime/scf_agent/providers/local_cli/backends.py`). Treat suppression as the intended, configured design, not as independently proven. |
 | Stderr redaction | Raw CLI stderr is passed through the shared `scf_api` secret redactor before it ever reaches the host log, when that package is installed; otherwise the bridge logs a loud warning that redaction is unavailable rather than silently skipping it. |
-| `/health` semantics | Reports detected CLIs and whether *this process's own* `FORGE_CLI_BRIDGE_ALLOW_NON_LOOPBACK` was set — it is not, and cannot be, a report of the actual bound socket (that depends on how the process was launched; see "Setup" above). Confirm real exposure with `lsof -i :8099` if you need to. |
+| `/health` semantics | Reports detected CLIs and whether *this process's own* `SCF_CLI_BRIDGE_ALLOW_NON_LOOPBACK` was set — it is not, and cannot be, a report of the actual bound socket (that depends on how the process was launched; see "Setup" above). Confirm real exposure with `lsof -i :8099` if you need to. |
 
 Full detail: [`apps/cli-bridge/README.md`](../../apps/cli-bridge/README.md) and
 the module docstrings in `apps/cli-bridge/scf_cli_bridge/{main,app,settings}.py`.
@@ -241,7 +241,7 @@ never silently reported as free.
 
 - **Worker/API still return `503`** — confirm the three variables landed in
   the *running* container (`docker compose -f deploy/docker-compose.dev.yml
-  exec worker env | grep FORGE_LOCAL_CLI`), and that you re-ran `make dev-up`
+  exec worker env | grep SCF_LOCAL_CLI`), and that you re-ran `make dev-up`
   / `scripts/dev.sh up` after editing `deploy/.env.dev` (the compose services
   pick up env changes only on recreate, not on a bare restart).
 - **`stop_reason: provider_unavailable`** — the bridge did not detect the CLI

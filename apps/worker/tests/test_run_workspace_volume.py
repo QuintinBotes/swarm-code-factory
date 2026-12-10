@@ -147,7 +147,7 @@ def test_a_container_sandbox_without_a_root_fails_naming_the_setting(
     repo: Path, daemon: _Daemon
 ) -> None:
     with (
-        pytest.raises(SandboxStartupError, match="FORGE_SANDBOX_WORKTREE_ROOT"),
+        pytest.raises(SandboxStartupError, match="SCF_SANDBOX_WORKTREE_ROOT"),
         _prepare(repo, _container(None)),
     ):
         pass
@@ -158,7 +158,7 @@ def test_a_checkout_outside_the_root_fails_naming_the_setting(tmp_path: Path, vo
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     for checkout in (outside, volume):  # the root itself would mount every run
-        with pytest.raises(SandboxStartupError, match="FORGE_SANDBOX_WORKTREE_ROOT"):
+        with pytest.raises(SandboxStartupError, match="SCF_SANDBOX_WORKTREE_ROOT"):
             resolve_sandbox(
                 checkout,
                 None,
