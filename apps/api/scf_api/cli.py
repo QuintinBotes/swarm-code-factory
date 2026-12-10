@@ -19,7 +19,7 @@ import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from scf_api import cli_ctxbench, cli_migrate_env, cli_remote
+from scf_api import cli_ctxbench, cli_factory, cli_migrate_env, cli_remote
 from scf_workflow.temporal.config import TemporalSettings
 
 if TYPE_CHECKING:
@@ -346,6 +346,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sign.add_argument("--manifest", required=True, help="forge-package manifest (YAML or JSON)")
 
+    cli_factory.add_parser(sub)
+
     admin = sub.add_parser(ADMIN_GROUP, help="Workspace administrator commands")
     asub = admin.add_subparsers(dest="command", required=True)
     link = asub.add_parser(
@@ -396,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
         return cli_remote.login(args)
     if args.group in cli_remote.REMOTE_GROUPS:
         return cli_remote.run(args)
+    if args.group == cli_factory.GROUP:
+        return cli_factory.run(args)
     if args.group == cli_ctxbench.GROUP:
         return cli_ctxbench.run(args)
     return 2  # pragma: no cover

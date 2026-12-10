@@ -57,6 +57,8 @@ x-persistence-env: &persistence-env
 # Shared env for the Python services (api / worker / mcp-gateway / migrate / seed).
 x-python-env: &python-env
   <<: *persistence-env
+  # Set it to force supervised mode everywhere, whatever the database says (#610).
+  SCF_AUTONOMY_DISABLED: ${SCF_AUTONOMY_DISABLED:-}
   SCF_ENV: development
   SCF_ENVIRONMENT: development
   SCF_DEBUG: "true"

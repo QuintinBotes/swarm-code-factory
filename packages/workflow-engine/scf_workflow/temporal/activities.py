@@ -33,7 +33,7 @@ from datetime import UTC, datetime
 from typing import Any, NoReturn
 
 from temporalio import activity
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 
 from scf_contracts import RunStatus, WorkflowRun, WorkflowState
 from scf_contracts.lines import SERVICE_CATALOG
@@ -54,6 +54,7 @@ from scf_workflow.temporal.payloads import (
     CleanupInput,
     DraftScenariosInput,
     DraftScenariosResult,
+    FactoryGateInput,
     GuardInputs,
     GuardInputsRequest,
     NotifyInput,
@@ -101,6 +102,8 @@ _STATUS_BY_STATE = {
 
 # Injected service callables (sync or async). Defaults keep the spine runnable.
 GuardInputsFn = Callable[[GuardInputsRequest], GuardInputs]
+#: True while the factory is paused for the run's repository or workspace (#610).
+FactoryPausedFn = Callable[[FactoryGateInput], bool]
 RunAgentFn = Callable[[RunAgentInput], AgentRunResultDTO]
 ResumeAgentFn = Callable[[ResumeAgentInput], AgentRunResultDTO]
 RunChecksFn = Callable[[RunChecksInput], ChecksResult]
@@ -120,6 +123,10 @@ StationGateFn = Callable[[StationGateInput], StationGateResult | Awaitable[Stati
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _default_factory_paused(_: FactoryGateInput) -> bool:
+    return False
 
 
 def _default_guard_inputs(_: GuardInputsRequest) -> GuardInputs:
@@ -219,6 +226,7 @@ class WorkflowActivities:
         *,
         store: WorkflowStore | None = None,
         guard_inputs_fn: GuardInputsFn | None = None,
+        factory_paused_fn: FactoryPausedFn | None = None,
         run_agent_fn: RunAgentFn | None = None,
         resume_agent_fn: ResumeAgentFn | None = None,
         run_checks_fn: RunChecksFn | None = None,
@@ -243,6 +251,9 @@ class WorkflowActivities:
         self._store: WorkflowStore = store or InMemoryWorkflowStore()
         self._guard_inputs_fn = pick(
             guard_inputs_fn, _default_guard_inputs, "forge.load_guard_inputs"
+        )
+        self._factory_paused_fn = pick(
+            factory_paused_fn, _default_factory_paused, "scf.factory_gate"
         )
         self._run_agent_fn = pick(run_agent_fn, _default_run_agent, "forge.run_agent")
         self._resume_agent_fn = pick(resume_agent_fn, _default_resume_agent, "forge.resume_agent")
@@ -273,6 +284,7 @@ class WorkflowActivities:
             self.persist_transition,
             self.persist_station,
             self.load_guard_inputs,
+            self.factory_gate,
             self.run_agent,
             self.resume_agent,
             self.run_checks,
@@ -379,6 +391,20 @@ class WorkflowActivities:
     @activity.defn(name="forge.load_guard_inputs")
     async def load_guard_inputs(self, req: GuardInputsRequest) -> GuardInputs:
         return await _heartbeating(self._guard_inputs_fn, req, {"phase": "guard_inputs"})
+
+    @activity.defn(name="scf.factory_gate")
+    async def factory_gate(self, inp: FactoryGateInput) -> None:
+        """Return once the run may enter its next station; raise while it may not (#610).
+
+        The workflow retries without limit, so a paused run waits in this activity and
+        its history does not grow.
+        """
+        if await _heartbeating(self._factory_paused_fn, inp, {"phase": "factory_gate"}):
+            raise ApplicationError(
+                "the factory is paused; the run waits here until a person resumes it",
+                type="FactoryPaused",
+                category=ApplicationErrorCategory.BENIGN,  # expected: no error log per try
+            )
 
     # -- agent (F06 LangGraph), heartbeating ------------------------------ #
 

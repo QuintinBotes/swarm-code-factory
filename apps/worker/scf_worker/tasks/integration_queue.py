@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -35,12 +35,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.services.attestation_service import attestation_for
 from scf_api.services.automation_actions import standing_authorisation
+from scf_api.services.factory_pause import FACTORY_PAUSED
 from scf_board.automation import ActionContext, MergeCheck
 from scf_contracts import AgentObjective, GatedChange, Policy, RiskClass, RiskRules
 from scf_contracts.audit import AuditEvent
 from scf_contracts.run_context import PULL_REQUEST_KEY, REVIEWS_KEY
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.base import in_workspace
+from scf_db.factory_pause import autonomy_disabled, pauses_in_force
 from scf_db.models import (
     AgentRun,
     IntegrationQueueEntry,
@@ -496,6 +498,10 @@ def process_queue_step(
     ``next`` when the entry left the queue (the next one may go now), ``wait`` when it
     waits on the host, ``idle`` when the key has no active entry. Re-running it after a
     restart integrates nothing twice: an entry the host already integrated is done.
+
+    While the factory is paused nothing is integrated (#610): entries wait, or leave when
+    the pause cancels work in flight. ``SCF_AUTONOMY_DISABLED`` takes out every entry no
+    person approved.
     """
     e = IntegrationQueueEntry
     with session_factory() as session:
@@ -515,7 +521,14 @@ def process_queue_step(
             return "idle"
         client = host(workspace_id, repository, INTEGRATION_TOKEN_PERMISSIONS)
         try:
-            if entries[0].queue == NATIVE_QUEUE:
+            pauses = pauses_in_force(session, workspace_id, [repository])
+            policy_only = [x for x in entries if x.authorisation_id is not None]
+            if pauses:
+                leave = FACTORY_PAUSED if any(p.cancel_in_flight for p in pauses) else None
+                step: Step = _hold(session, entries, client, leave)
+            elif autonomy_disabled() and policy_only:
+                step = _hold(session, policy_only, client, "autonomy_disabled")
+            elif entries[0].queue == NATIVE_QUEUE:
                 # The host integrates in its own order: every native entry is followed.
                 native = cast(NativeHost, client)
                 steps = [
@@ -523,13 +536,37 @@ def process_queue_step(
                     for entry in entries
                     if entry.queue == NATIVE_QUEUE
                 ]
-                step: Step = "wait" if "wait" in steps else "next"
+                step = "wait" if "wait" in steps else "next"
             else:
                 step = _advance(session, entries[0], client, rules)
         finally:
             client.close()
         session.commit()
         return step
+
+
+def _hold(
+    session: Session, entries: Sequence[IntegrationQueueEntry], host: Host, leave: str | None
+) -> Step:
+    """Integrate none of ``entries``: they wait, or leave the queue with reason ``leave``.
+
+    One in the host's own queue is taken out of it first, since the host would go on
+    integrating it; one it integrated already is done.
+    """
+    for entry in entries:
+        if entry.queue == NATIVE_QUEUE:
+            native = cast(NativeHost, host)
+            pr = native.merge_queue_state(entry.repository, entry.pr_number)
+            if pr["state"] == "integrated":
+                _done(session, entry, "integrated", "integrated", pr["commit"])
+                continue
+            if pr["state"] == "queued":
+                native.dequeue_pr(pr["id"], repo=entry.repository)
+                _audit(session, entry, "auto_integration.dequeued", leave or FACTORY_PAUSED)
+            entry.state = "queued"
+        if leave is not None:
+            _done(session, entry, "left", leave)
+    return "next" if all(entry.state not in ACTIVE_STATES for entry in entries) else "wait"
 
 
 def _advance(

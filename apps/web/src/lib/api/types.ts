@@ -382,7 +382,9 @@ export type InboxKind =
   | "run_parked"
   | "run_failed"
   | "run_needs_input"
-  | "changes_requested";
+  | "changes_requested"
+  | "factory_paused"
+  | "factory_resumed";
 
 export type InboxItemState = "done" | "dismissed";
 

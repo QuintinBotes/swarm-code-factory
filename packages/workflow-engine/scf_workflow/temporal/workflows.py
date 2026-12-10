@@ -51,6 +51,7 @@ with workflow.unsafe.imports_passed_through():
         CleanupInput,
         DraftScenariosInput,
         DraftScenariosResult,
+        FactoryGateInput,
         GuardInputs,
         GuardInputsRequest,
         NotifyInput,
@@ -90,10 +91,16 @@ RECORD_FAILURE_PATCH = "record-failure-278"
 EVENT_ACTIVITY_FAILED = "activity_failed"
 #: #387: a reviewer's requested changes send the run back to work on its branch.
 CHANGES_REQUESTED_PATCH = "changes-requested-387"
+#: #610: a run waits at the factory gate before each station; earlier histories had none.
+FACTORY_GATE_PATCH = "factory-gate-610"
 _DEFAULT_AGENT_TIMEOUT = timedelta(seconds=7200)
 _AGENT_HEARTBEAT = timedelta(seconds=120)
 
 _PERSIST_RETRY = ActivityRetryPolicy(maximum_attempts=0)  # 0 == unlimited
+#: How a paused run waits: the gate is asked again this often, without limit (#610).
+_FACTORY_GATE_RETRY = ActivityRetryPolicy(
+    initial_interval=timedelta(seconds=30), backoff_coefficient=1.0, maximum_attempts=0
+)
 _THRICE = ActivityRetryPolicy(maximum_attempts=3)
 _FIVE = ActivityRetryPolicy(maximum_attempts=5)
 _ONCE = ActivityRetryPolicy(maximum_attempts=1)
@@ -623,10 +630,31 @@ class FeatureWorkflow:
             result_type=GuardInputs,
         )
 
+    async def _factory_gate(self) -> None:
+        """Wait here, between stations, while the factory is paused (#610)."""
+        if not workflow.patched(FACTORY_GATE_PATCH):
+            return
+        assert self._params is not None
+        gate = workflow.start_activity(
+            "scf.factory_gate",
+            arg=FactoryGateInput(
+                workflow_run_id=self._params.workflow_run_id,
+                workspace_id=self._params.workspace_id,
+            ),
+            start_to_close_timeout=_GUARD_TIMEOUT,
+            retry_policy=_FACTORY_GATE_RETRY,
+        )
+        await workflow.wait_condition(lambda: gate.done() or self._cancel_requested)
+        if not gate.done():
+            gate.cancel()
+            raise _Cancelled()
+        gate.result()
+
     async def _run_agent(
         self, attempt: int, review: dict[str, Any] | None = None
     ) -> AgentRunResultDTO:
         assert self._params is not None
+        await self._factory_gate()
         return await workflow.execute_activity(
             "forge.run_agent",
             arg=RunAgentInput(
@@ -645,6 +673,7 @@ class FeatureWorkflow:
 
     async def _resume_agent(self, attempt: int) -> AgentRunResultDTO:
         assert self._params is not None
+        await self._factory_gate()
         from scf_workflow.temporal.payloads import ResumeAgentInput
 
         return await workflow.execute_activity(
@@ -665,6 +694,7 @@ class FeatureWorkflow:
 
     async def _run_checks(self, attempt: int) -> ChecksResult:
         assert self._params is not None
+        await self._factory_gate()
         return await workflow.execute_activity(
             "forge.run_checks",
             arg=RunChecksInput(
@@ -685,6 +715,7 @@ class FeatureWorkflow:
         self, branch_name: str | None, attempt: int, review: dict[str, Any] | None = None
     ) -> None:
         assert self._params is not None
+        await self._factory_gate()
         await workflow.execute_activity(
             "forge.open_pr_with_spec_traceability",
             arg=OpenPrInput(
@@ -716,6 +747,7 @@ class FeatureWorkflow:
 
     async def _draft_held_out_scenarios(self, round_: int = 0) -> DraftScenariosResult:
         assert self._params is not None
+        await self._factory_gate()
         return await workflow.execute_activity(
             "forge.draft_held_out_scenarios",
             arg=DraftScenariosInput(
@@ -732,6 +764,7 @@ class FeatureWorkflow:
 
     async def _run_red_team_scan(self, phase: str = "spec") -> RedTeamResult:
         assert self._params is not None
+        await self._factory_gate()
         return await workflow.execute_activity(
             "forge.run_red_team_scan",
             arg=RedTeamInput(

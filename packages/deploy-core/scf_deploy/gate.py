@@ -25,6 +25,7 @@ from scf_contracts import (
     tighten_deploy,
 )
 from scf_contracts.dtos import DeployRules
+from scf_db.factory_pause import autonomy_stopped
 from scf_db.models.deployment import Environment
 from scf_deploy.errors import GateBlockedError
 from scf_deploy.freeze import Clock, SystemClock, is_frozen
@@ -150,6 +151,14 @@ def resolve_commit(
     return ref
 
 
+#: Deployments no person asked for.
+_POLICY_TRIGGERS = (
+    DeploymentTrigger.AUTO_PROMOTE,
+    DeploymentTrigger.AGENT,
+    DeploymentTrigger.AUTOMATION,
+)
+
+
 class DeploymentGateEvaluator:
     def __init__(
         self,
@@ -193,7 +202,14 @@ class DeploymentGateEvaluator:
         )
 
         agent_blocked = dep.trigger == DeploymentTrigger.AGENT and not rules.allow_agent_deploy
-        requires_human_approval = bool(env.is_restricted or env.requires_approval or agent_blocked)
+        # #610: what no person asked for waits for one while the factory is stopped; a
+        # rollback never does.
+        policy_released = dep.trigger in _POLICY_TRIGGERS and autonomy_stopped(
+            self.repo.session, dep.workspace_id, [dep.repo_id]
+        )
+        requires_human_approval = bool(
+            env.is_restricted or env.requires_approval or agent_blocked or policy_released
+        )
         change = GatedChange(
             workspace_id=dep.workspace_id,
             commit_sha=dep.commit_sha,

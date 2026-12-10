@@ -9,7 +9,9 @@ Items are read from where each waiting state is already recorded, never copied:
 * ``run_failed``: a failed workflow run its task has not started again since, and a
   failed agent run outside any workflow;
 * ``changes_requested``: a review that requested changes on a run's pull request,
-  until a new commit is pushed, a new attempt starts or the pull request closes.
+  until a new commit is pushed, a new attempt starts or the pull request closes;
+* ``factory_paused``: a pause in force over the workspace, and for a day after it ends
+  ``factory_resumed`` (#610).
 
 An item leaves on its own when its source resolves. A member's ``done`` or
 ``dismissed`` mark hides an item from that member only; a mark whose item is gone
@@ -20,13 +22,14 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from scf_api.schemas.inbox import InboxItem, InboxKind
+from scf_api.services.factory_pause import recent
 from scf_approval.models import ApprovalSummary
 from scf_db.models import AgentRun, ChangeOutcome, RunIntervention, Task, WorkflowRun
 from scf_db.models.enums import RunStatus, WorkflowState
@@ -37,6 +40,8 @@ __all__ = ["inbox_items", "set_item_state"]
 
 _EPOCH = datetime.min.replace(tzinfo=UTC)
 _NOT_BUILDERS = ("reviewer", "verifier")
+#: How long a lifted factory pause stays in the inbox as news.
+RESUMED_SHOWN_FOR = timedelta(days=1)
 
 
 def _utc(value: datetime | None) -> datetime:
@@ -184,6 +189,25 @@ def _review_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
     return items
 
 
+def _factory_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
+    items: list[InboxItem] = []
+    for row, covers in recent(session, workspace_id, since=datetime.now(UTC) - RESUMED_SHOWN_FOR):
+        resumed = row.resumed_at is not None
+        items.append(
+            InboxItem(
+                id=f"factory:{row.id}:{'resumed' if resumed else 'paused'}",
+                kind="factory_resumed" if resumed else "factory_paused",
+                title=f"The factory is {'running again' if resumed else 'paused'} for {covers}",
+                reason=(row.resume_reason or f"resumed by {row.resumed_by}")
+                if resumed
+                else row.reason,
+                waiting_since=_utc(row.resumed_at or row.paused_at),
+                link="/runs",
+            )
+        )
+    return items
+
+
 def inbox_items(
     session: Session,
     *,
@@ -205,6 +229,7 @@ def inbox_items(
     ]
     items += _run_items(session, workspace_id)
     items += _review_items(session, workspace_id)
+    items += _factory_items(session, workspace_id)
     states: dict[str, Any] = dict(
         session.execute(
             select(InboxItemState.item_id, InboxItemState.state).where(

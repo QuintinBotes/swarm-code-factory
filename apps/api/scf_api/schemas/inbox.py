@@ -9,7 +9,15 @@ from pydantic import BaseModel
 
 __all__ = ["InboxCount", "InboxItem", "InboxItemStateIn", "InboxKind", "InboxPage"]
 
-InboxKind = Literal["approval", "run_parked", "run_failed", "run_needs_input", "changes_requested"]
+InboxKind = Literal[
+    "approval",
+    "run_parked",
+    "run_failed",
+    "run_needs_input",
+    "changes_requested",
+    "factory_paused",
+    "factory_resumed",
+]
 
 
 class InboxItem(BaseModel):

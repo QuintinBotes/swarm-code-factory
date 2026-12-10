@@ -64,6 +64,7 @@ from scf_contracts.run_context import (
 )
 from scf_contracts.run_events import RunEventDraft, RunEventType
 from scf_db.default_branch import resolve_task_bases
+from scf_db.factory_pause import pauses_in_force, target_repos
 from scf_db.models import (
     AgentRun,
     AgentRunEvent,
@@ -136,6 +137,7 @@ from scf_workflow.red_team_gate import (
 )
 from scf_workflow.temporal.activities import (
     ApprovalFn,
+    FactoryPausedFn,
     GuardInputsFn,
     NotifyFn,
     OpenPrFn,
@@ -149,6 +151,7 @@ from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ApprovalInput,
     ChecksResult,
+    FactoryGateInput,
     GuardInputs,
     GuardInputsRequest,
     NotifyInput,
@@ -906,6 +909,19 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
         return _workflow_result(agent_run_id, result)
 
     return run
+
+
+def factory_gate_service(factory: sessionmaker[Session]) -> FactoryPausedFn:
+    """``scf.factory_gate``: whether a run must wait where it is (#610)."""
+
+    def paused(inp: FactoryGateInput) -> bool:
+        with factory() as session:
+            run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            task = session.get(Task, run.task_id)
+            repos = target_repos(task.repo_targets) if task is not None else []
+            return bool(pauses_in_force(session, inp.workspace_id, repos))
+
+    return paused
 
 
 def notify_service(factory: sessionmaker[Session]) -> NotifyFn:

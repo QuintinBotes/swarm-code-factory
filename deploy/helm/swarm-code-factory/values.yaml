@@ -295,6 +295,8 @@ config:
   # Where the GitHub App PEM is mounted from the Secret (file, not env value).
   githubAppPrivateKeyPath: /etc/forge/secrets/github-app-private-key.pem
   rerankEnabled: "false"
+  # "true" forces supervised mode in every workspace (docs/self-hosting/factory-pause.md).
+  autonomyDisabled: ""
 
 # --------------------------------------------------------------------------- #
 # Spec store (#366). The spec engine keeps its documents on a filesystem, so   #
