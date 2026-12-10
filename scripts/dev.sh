@@ -29,7 +29,7 @@ PROJECT="forge-dev"
 # The local CLI bridge's token, from the file `make cli-bridge` reads too, so the
 # stack and the bridge always agree (#603). An exported SCF_CLI_BRIDGE_TOKEN wins.
 scf_bridge_token
-if [ -f "${ENV_FILE}" ] && grep -qE '^(SCF|FORGE)_CLI_BRIDGE_TOKEN=' "${ENV_FILE}"; then
+if [ -f "${ENV_FILE}" ] && grep -qE '^[A-Z]+_CLI_BRIDGE_TOKEN=' "${ENV_FILE}"; then
   echo "note: ${ENV_FILE} sets the CLI bridge token, which is not used: the stack gets" \
     "the one in ${scf_bridge_token_file} (or an exported SCF_CLI_BRIDGE_TOKEN). Remove the line." >&2
 fi
