@@ -128,18 +128,18 @@ class SandboxSettings(BaseModel):
     image_dotnet: str = DEFAULT_IMAGE_DOTNET
     image_polyglot: str = DEFAULT_IMAGE_POLYGLOT
     allowed_images: tuple[str, ...] = ()
-    # kept: persistent name, renaming would orphan existing data
-    worktree_volume: str = "forge_repos"
+    worktree_volume: str = "scf_repos"
     #: Where the worker mounts ``worktree_volume``; run checkouts are made under it so a
     #: container sandbox can mount one run's directory. Empty: the system temp directory.
     worktree_root: str = ""
+    #: Mount the run's checkout read-only: set by a report run, never from env (#649).
+    read_only_workspace: bool = False
     cpus: float = 2.0
     memory_mb: int = 4096
     pids_limit: int = 512
     tmpfs_mb: int = 1024
     network: SandboxNetwork = SandboxNetwork.NONE
-    # kept: persistent name, renaming would orphan existing data
-    egress_network: str = "forge_sandbox_egress"
+    egress_network: str = "scf_sandbox_egress"
     #: The allow-listing forward proxy on ``egress_network`` (compose: ``sandbox-proxy``).
     egress_proxy: str = "http://sandbox-proxy:3128"
     egress_allowlist: tuple[str, ...] = DEFAULT_EGRESS_ALLOWLIST

@@ -25,7 +25,7 @@ from scf_db.models import (
     WorkflowRun,
     Workspace,
 )
-from scf_worker import readiness
+from scf_worker import readiness, review
 from scf_worker.readiness import readiness_gaps
 from scf_worker.review import ReviewerRefused
 from scf_worker.temporal_main import build_activities
@@ -271,3 +271,27 @@ def test_the_task_answers_the_route_with_the_same_list(
     assert [g["code"] for g in readiness.readiness_task(str(WS), REPO, "main")] == [
         "repository_unavailable"
     ]
+
+
+def test_the_codex_cli_reviews_a_builder_on_the_claude_cli(
+    factory: sessionmaker[Session],
+    mirrors: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#840: ready while the bridge has Codex and runs Claude; each lack is a gap."""
+    _mirror(mirrors, tmp_path, READY_POLICY)
+    _roles(factory, reviewer="local-cli:codex", adversary="local-cli:codex")
+    health: dict[str, object] = {"clis": ["claude", "codex"], "cli_by_name": True}
+    monkeypatch.setattr(review, "bridge_health", lambda _url: health)
+    monkeypatch.setattr(readiness, "reviewer_client", review.reviewer_client)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER")
+    monkeypatch.setenv("SCF_LOCAL_CLI_ENABLED", "1")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_URL", "http://bridge.test")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
+    assert _codes(factory) == []
+
+    health["clis"] = ["claude"]
+    assert _codes(factory) == ["reviewer_not_configured", "red_team_not_configured"]
+    health["clis"] = ["codex", "claude"]  # the bridge's builder would be Codex too
+    assert _codes(factory) == ["reviewer_same_family", "red_team_same_family"]

@@ -94,6 +94,7 @@ import type {
   PortfolioVelocity,
   Principal,
   ProjectAccess,
+  ProjectSummary,
   ProjectTeamAccess,
   ProjectTeamAccessInput,
   ProjectVisibilityInput,
@@ -116,6 +117,8 @@ import type {
   RoutingPreviewRequest,
   RoutingPreviewResponse,
   RunTrace,
+  RunEvidence,
+  StationVisit,
   StartRunResult,
   SelfEvalRunAccepted,
   SelfEvalStatusOut,
@@ -173,6 +176,7 @@ import type {
   WorkflowDefinitionSummary,
   WorkflowRevisionDetail,
   WorkflowRevisionSummary,
+  WorkflowRunPage,
   WorkflowValidationIssue,
 } from "./types";
 
@@ -540,6 +544,27 @@ export class ScfApiClient {
     return this.request<void>(
       `/inbox/items/${encodeURIComponent(itemId)}/state`,
       { method: "PUT", body: { state } },
+    );
+  }
+
+  // --- Governed runs (#616, #619) ------------------------------------------ //
+
+  /** The workspace's governed runs, newest first. */
+  listWorkflowRuns(query?: RequestOptions["query"]): Promise<WorkflowRunPage> {
+    return this.request<WorkflowRunPage>("/workflow/runs", { query });
+  }
+
+  /** The trust marks of one governed run's change. */
+  getRunEvidence(workflowRunId: string): Promise<RunEvidence> {
+    return this.request<RunEvidence>(
+      `/workflow/runs/${encodeURIComponent(workflowRunId)}/evidence`,
+    );
+  }
+
+  /** The stations a line run visited, in order; none for any other run. */
+  listRunStations(workflowRunId: string): Promise<StationVisit[]> {
+    return this.request<StationVisit[]>(
+      `/workflow/runs/${encodeURIComponent(workflowRunId)}/stations`,
     );
   }
 
@@ -1594,6 +1619,11 @@ export class ScfApiClient {
       `/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
       { method: "DELETE" },
     );
+  }
+
+  /** The projects the caller can see, oldest first. */
+  listProjects(): Promise<ProjectSummary[]> {
+    return this.request<ProjectSummary[]>("/projects");
   }
 
   /** A project's visibility + per-team access (404 when invisible/foreign). */

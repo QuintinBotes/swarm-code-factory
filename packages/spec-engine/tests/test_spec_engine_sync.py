@@ -15,8 +15,10 @@ already-tested parser/serializer:
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -29,7 +31,9 @@ from scf_contracts import (
 )
 from scf_spec import (
     FileSpecEngine,
+    SpecKeyError,
     SpecReconcileWarning,
+    SpecUnreadableError,
     dump_manifest,
     load_manifest,
     parse_spec_md,
@@ -296,3 +300,59 @@ def test_in_sync_files_do_not_warn(engine) -> None:
         _warnings.simplefilter("error")
         # A normal read of an in-sync spec must never trigger a reconcile warning.
         FileSpecEngine(engine.root).read_manifest(spec_id)
+
+
+# --------------------------------------------------------------------------- #
+# #829: a malformed spec affects only itself; a read never sees half a save    #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["name: [unclosed", "- not\n- a mapping\n", "name: no id\n", b"\xff\xfe"],
+    ids=["yaml", "list", "fields", "encoding"],
+)
+def test_a_malformed_spec_affects_only_itself(
+    engine: FileSpecEngine, caplog: pytest.LogCaptureFixture, text: str | bytes
+) -> None:
+    for key in ("SPEC-1", "SPEC-2", "SPEC-3"):
+        engine.write_manifest(_manifest(key))
+    bad = engine.spec_path(spec_id_for_key("SPEC-2"))
+    (bad / manifest_io.MANIFEST_FILENAME).write_bytes(
+        text if isinstance(text, bytes) else text.encode()
+    )
+
+    assert engine.read_manifest(spec_id_for_key("SPEC-3")).id == "SPEC-3"
+    with caplog.at_level(logging.WARNING):
+        assert [m.id for m in engine.list_specs()] == ["SPEC-1", "SPEC-3"]
+    assert bad.name in caplog.text
+    with pytest.raises(SpecUnreadableError, match=bad.name):
+        engine.read_manifest(spec_id_for_key("SPEC-2"))
+    # Its key stays taken, so no new spec is written over it.
+    assert engine.spec_create(uuid.uuid4(), "Another").id == "SPEC-4"
+    with pytest.raises((SpecUnreadableError, SpecKeyError)):
+        engine.spec_create(uuid.uuid4(), "Another", key="SPEC-2")
+
+
+def test_a_read_during_a_save_sees_the_spec_before_it(
+    engine: FileSpecEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = engine.write_manifest(_manifest())
+    spec_id = spec_id_for_key("SPEC-1")
+    real, seen = Path.write_text, []
+
+    def half(path: Path, text: str, **kwargs: str) -> int:
+        real(path, text[: len(text) // 2], **kwargs)
+        seen.append(FileSpecEngine(engine.root).read_manifest(spec_id))
+        return real(path, text, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", half)
+    after = engine.write_manifest(before.model_copy(update={"name": "Renamed"}))
+
+    # spec.md is written second, once manifest.yaml already holds the save.
+    assert seen == [before, after]
+    assert engine.read_manifest(spec_id) == after
+    assert sorted(p.name for p in engine.spec_path(spec_id).iterdir()) == [
+        "manifest.yaml",
+        "spec.md",
+    ]

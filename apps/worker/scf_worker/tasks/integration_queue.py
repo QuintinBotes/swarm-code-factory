@@ -34,7 +34,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.services.attestation_service import attestation_for
+from scf_api.services.auto_approver import pre_build_estimate
 from scf_api.services.automation_actions import standing_authorisation
+from scf_api.services.change_outcomes import integration_on_host
+from scf_api.services.workflow_engine import select_workflow_engine
 from scf_board.automation import ActionContext, MergeCheck
 from scf_contracts import AgentObjective, GatedChange, Policy, RiskClass, RiskRules
 from scf_contracts.audit import AuditEvent
@@ -59,6 +62,8 @@ from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
 from scf_worker.finalizer import mint_token, workspace_credentials
 from scf_worker.review_rules import policy_at
+from scf_workflow.temporal.engine import TemporalWorkflowEngine
+from scf_workflow.temporal.payloads import ChangeIntegrated
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +118,8 @@ class NativeHost(Host, Protocol):
 HostFactory = Callable[[uuid.UUID, str, dict[str, str]], Host]
 #: ``(workspace, repository)`` -> the repository policy's ``risk_rules``.
 RulesLoader = Callable[[uuid.UUID, str, str], RiskRules | None]
+#: ``(session, workspace, run, change)``: tells a governed run its change is integrated.
+RunTeller = Callable[[Session, uuid.UUID, uuid.UUID, ChangeIntegrated], object]
 
 
 def github_host(
@@ -182,6 +189,48 @@ def eligibility_gaps(
     if not attested:
         missing.append("attestation_for_head")
     return missing
+
+
+def change_gaps(
+    session: Session,
+    workspace_id: uuid.UUID,
+    run: WorkflowRun | None,
+    *,
+    repo: str,
+    head: str,
+    rules: RiskRules | None,
+    checks_green: bool,
+) -> tuple[RiskClassification | None, list[str]]:
+    """The classification of ``head``, and what an automatic integration of it lacks.
+
+    ``run`` is the governed run that built, reviewed and attested it, if one did. A
+    change riskier than that run's estimate from before the build waits for a person (#615).
+    """
+    context = run.context if run is not None else {}
+    reviews = [r for r in context.get(REVIEWS_KEY) or [] if r.get("verdict")]
+    latest = max(reviews, key=lambda r: r.get("attempt", 0)) if reviews else {}
+    classification = RiskRepository(session).latest_for(
+        GatedChange(workspace_id=workspace_id, commit_sha=head)
+    )
+    attested = run is not None and (
+        attestation_for(session, workspace_id, run.id, repository=repo, head_commit=head)
+        is not None
+    )
+    missing = eligibility_gaps(
+        rules=rules,
+        classification=classification,
+        checks_green=checks_green,
+        review_passed=latest.get("verdict") == "approve",
+        attested=attested,
+    )
+    estimate = pre_build_estimate(session, workspace_id, run.id) if run is not None else None
+    if (
+        classification is not None
+        and estimate is not None
+        and RiskClass(classification.final_class) > estimate
+    ):
+        missing.append("risk_class_within_estimate")
+    return classification, missing
 
 
 # --------------------------------------------------------------------------- #
@@ -427,25 +476,17 @@ class AutoIntegrationDispatcher:
             green, _, _ = check_runs_verdict(host.check_runs_for_ref(repo, head))
         finally:
             host.close()
-        context = run.context if run is not None else {}
-        reviews = [r for r in context.get(REVIEWS_KEY) or [] if r.get("verdict")]
-        latest = max(reviews, key=lambda r: r.get("attempt", 0)) if reviews else {}
         with self._sf() as session:
-            classification = RiskRepository(session).latest_for(
-                GatedChange(workspace_id=workspace_id, commit_sha=head)
-            )
-            attested = run is not None and (
-                attestation_for(session, workspace_id, run.id, repository=repo, head_commit=head)
-                is not None
+            classification, missing = change_gaps(
+                session,
+                workspace_id,
+                run,
+                repo=repo,
+                head=head,
+                rules=self._rules,
+                checks_green=green,
             )
             authorisation = standing_authorisation(session, workspace_id, repo)
-        missing = eligibility_gaps(
-            rules=self._rules,
-            classification=classification,
-            checks_green=green,
-            review_passed=latest.get("verdict") == "approve",
-            attested=attested,
-        )
         change = {
             "repository": repo,
             "pull_request": number,
@@ -490,12 +531,16 @@ def process_queue_step(
     *,
     host: HostFactory,
     rules: RulesLoader,
+    tell_run: RunTeller | None = None,
 ) -> Step:
     """Advance the oldest active entry of one repository and target branch by one step.
 
     ``next`` when the entry left the queue (the next one may go now), ``wait`` when it
     waits on the host, ``idle`` when the key has no active entry. Re-running it after a
     restart integrates nothing twice: an entry the host already integrated is done.
+
+    The governed run of an integrated entry hears it through ``tell_run`` before the
+    entry is committed, so a run that could not be told is told by a later step (#614).
     """
     e = IntegrationQueueEntry
     with session_factory() as session:
@@ -526,10 +571,32 @@ def process_queue_step(
                 step: Step = "wait" if "wait" in steps else "next"
             else:
                 step = _advance(session, entries[0], client, rules)
+            for entry in entries:
+                if tell_run and entry.state == "integrated" and entry.workflow_run_id:
+                    change = _integration(entry, client)
+                    tell_run(session, workspace_id, entry.workflow_run_id, change)
         finally:
             client.close()
         session.commit()
         return step
+
+
+def _integration(entry: IntegrationQueueEntry, host: Host) -> ChangeIntegrated:
+    """How ``entry`` was integrated; the host says who, when this queue did not (#614)."""
+    if entry.reason == "integrated":
+        details = {"pull_request": entry.pr_number, "commit": entry.commit_sha}
+        return ChangeIntegrated("integrated_by_policy", details=details)
+    return integration_on_host(
+        host.get_pull_request(entry.repository, entry.pr_number), queued=True
+    )
+
+
+def tell_run_integrated(
+    session: Session, workspace_id: uuid.UUID, run_id: uuid.UUID, change: ChangeIntegrated
+) -> bool:
+    """Tell a run's workflow; only a run on the durable engine waits for anything."""
+    engine = select_workflow_engine(session=session, workspace_id=workspace_id)
+    return isinstance(engine, TemporalWorkflowEngine) and engine.change_integrated(run_id, change)
 
 
 def _advance(
@@ -713,6 +780,7 @@ def process_queue_task(
         target_branch,
         host=partial(github_host, session_factory=factory),
         rules=repository_rules,
+        tell_run=tell_run_integrated,
     )
     if step != "idle":
         _kick(ws, repository, target_branch, countdown=0 if step == "next" else RETRY_SECONDS)
@@ -754,6 +822,7 @@ __all__ = [
     "NativeIntegrationQueue",
     "QueuedChange",
     "ScfIntegrationQueue",
+    "change_gaps",
     "eligibility_gaps",
     "github_host",
     "process_queue_step",

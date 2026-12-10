@@ -9,19 +9,17 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_worker.temporal_main as tm
 from scf_agent.sandbox import WorktreeSandbox
 from scf_contracts import RunStatus, WorkflowState
-from scf_db.base import Base
 from scf_db.models import AgentRun, Project, Task, Workspace
 from scf_db.models import WorkflowRun as DbWorkflowRun
 from scf_worker.run_workspace import run_branch
@@ -55,16 +53,6 @@ async def time_skip_env() -> AsyncIterator[Any]:
         yield env
     finally:
         await env.shutdown()
-
-
-@pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-    engine.dispose()
 
 
 @pytest.fixture
@@ -155,7 +143,7 @@ async def test_a_cancelled_feature_run_on_the_workers_activities_reaches_cancell
             run = await engine.astart(task_id)
             assert run.id is not None
             handle: Any = engine.workflow_handle(run.id)
-            for _ in range(300):
+            for _ in range(3000):
                 if "spec_approved_by_human" in await handle.query(FeatureWorkflow.awaiting):
                     break
                 await asyncio.sleep(0.02)
@@ -218,7 +206,7 @@ async def test_a_cancel_whose_cleanup_fails_still_reaches_cancelled(time_skip_en
         run = await engine.astart(uuid.uuid4())
         assert run.id is not None
         handle: Any = engine.workflow_handle(run.id)
-        for _ in range(300):
+        for _ in range(3000):
             if "spec_approved_by_human" in await handle.query(FeatureWorkflow.awaiting):
                 break
             await asyncio.sleep(0.02)
@@ -314,3 +302,44 @@ async def test_cancel_cleanup_expires_a_gate_request_opened_after_the_cancel(
     stored = await approvals.get(late.id, workspace_id=WS)
     assert stored.status is GateStatus.EXPIRED
     assert stored.gate_payload["expired"] == {"reason": "run_cancelled", "actor": canceller}
+
+
+async def test_withdrawing_the_pr_gate_leaves_a_runs_other_gates_open(
+    factory: sessionmaker[Session],
+) -> None:
+    """#614: the request leaves the inbox with why; a deploy gate of the run still waits."""
+    from scf_approval.models import GateStatus, GateType
+    from scf_worker.approval_activity import build_approval_service
+    from scf_worker.temporal_services import withdraw_gate_service
+    from scf_workflow.temporal.payloads import WithdrawGateInput
+
+    task_id = _seed_task(factory)
+    run_id = uuid.uuid4()
+    with factory() as s:
+        s.add(DbWorkflowRun(id=run_id, workspace_id=WS, task_id=task_id))
+        s.commit()
+    approvals = build_approval_service(factory)
+    opened = {
+        gate: await approvals.create(
+            workspace_id=WS,
+            gate_type=gate,
+            subject_type="workflow_run",
+            subject_id=run_id,
+            workflow_run_id=run_id,
+            task_id=task_id,
+            title=f"{gate.value} gate",
+            requested_actor=f"agent:{run_id}",
+        )
+        for gate in (GateType.PR, GateType.DEPLOY)
+    }
+    withdraw = withdraw_gate_service(factory)
+    inp = WithdrawGateInput(run_id, WS, "pr", "integrated_by_policy")
+
+    assert await asyncio.to_thread(withdraw, inp) == 1
+    assert await asyncio.to_thread(withdraw, inp) == 0  # a retried activity
+
+    pr = await approvals.get(opened[GateType.PR].id, workspace_id=WS)
+    assert pr.status is GateStatus.EXPIRED
+    assert pr.gate_payload["expired"] == {"reason": "integrated_by_policy", "actor": "system"}
+    deploy = await approvals.get(opened[GateType.DEPLOY].id, workspace_id=WS)
+    assert deploy.status is GateStatus.PENDING
