@@ -23,6 +23,7 @@ from typing import Any, Literal
 from sqlalchemy.orm import Session
 
 from scf_contracts import PROVIDER_FAILURE_STOP_REASONS, ModelClient
+from scf_contracts.redaction import redact_secrets
 from scf_knowledge.chunking import chunk_paragraphs
 from scf_world.conflicts import Conflict, functional_conflicts
 from scf_world.decisions import DriftReport, drift
@@ -1992,6 +1993,8 @@ class WorldModelService:
                 "configure a workspace model provider to ingest documents"
             )
         client = self._model_client
+        # Masked whole, before any cut, so quotes are verbatim in the text as it is kept.
+        text = redact_secrets(text)
         now = self._now()
         doc_time_utc = ensure_utc(doc_time) if doc_time is not None else None
         chunks = _batch_paragraphs(
@@ -2047,7 +2050,7 @@ class WorldModelService:
         readings: list[tuple[int, VerifiedStatement]] = []
         for index, chunk in enumerate(chunks):
             request = build_request(
-                title=title,
+                title=redact_secrets(title),
                 doc_head=doc_head,
                 known_names=known_names,
                 chunk_text=chunk,
