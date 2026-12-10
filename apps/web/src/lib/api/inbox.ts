@@ -3,7 +3,7 @@
 /**
  * TanStack Query hooks for the inbox (#389): everything in the workspace waiting
  * on the signed-in member, its open count for the navigation badge, and the
- * member's done / dismissed mark on an item.
+ * member's mark that hides an item or takes it back.
  */
 
 import {
@@ -15,7 +15,7 @@ import {
 } from "@tanstack/react-query";
 
 import { apiClient, type ScfApiClient } from "./client";
-import type { InboxCount, InboxItemState, InboxPage } from "./types";
+import type { InboxCount, InboxItem, InboxItemState, InboxPage } from "./types";
 
 export const inboxKeys = {
   all: () => ["inbox"] as const,
@@ -23,14 +23,27 @@ export const inboxKeys = {
   count: () => ["inbox", "count"] as const,
 } as const;
 
-/** The member's open inbox items, oldest first. */
+/** The member's inbox items, hidden ones too, oldest first. */
 export function useInbox(
   client: ScfApiClient = apiClient,
-): UseQueryResult<InboxPage> {
+): UseQueryResult<InboxItem[]> {
   return useQuery({
     queryKey: inboxKeys.list(),
-    // shortcut: the first 200 items only; follow next_cursor once inboxes outgrow that.
-    queryFn: () => client.listInbox({ limit: 200 }),
+    queryFn: async () => {
+      // Every page: hidden items must not push open ones off the first.
+      const items: InboxItem[] = [];
+      let cursor: string | undefined;
+      do {
+        const page: InboxPage = await client.listInbox({
+          include: "dismissed",
+          limit: 200,
+          cursor,
+        });
+        items.push(...page.items);
+        cursor = page.next_cursor ?? undefined;
+      } while (cursor);
+      return items;
+    },
   });
 }
 
@@ -45,7 +58,7 @@ export function useInboxCount(
   });
 }
 
-/** Mark an item done or dismissed for the member, then refresh list and count. */
+/** Mark an item for the member, then refresh list and count. */
 export function useSetInboxItemState(
   client: ScfApiClient = apiClient,
 ): UseMutationResult<void, Error, { itemId: string; state: InboxItemState }> {

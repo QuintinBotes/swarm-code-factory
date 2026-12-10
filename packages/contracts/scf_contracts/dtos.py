@@ -129,7 +129,7 @@ class IndexResult(_Model):
     skipped: int = 0
     errors: list[str] = Field(default_factory=list)
     #: Files a filesystem sync left out, counted by reason (``too_large``,
-    #: ``not_text``, ``encoding``, ``nul``).
+    #: ``not_text``, ``encoding``, ``nul``, ``excluded_dir``, ``link``, ``special``).
     files_skipped: dict[str, int] = Field(default_factory=dict)
     #: A bounded sample of those files, as ``"<path> (<reason>)"``.
     files_skipped_sample: list[str] = Field(default_factory=list)

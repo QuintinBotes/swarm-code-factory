@@ -366,7 +366,18 @@ def test_lifecycle_clarify_plan_approve_tasks(client: TestClient) -> None:
     spec_uuid = spec_id_for_key(manifest["id"])
 
     assert client.post(f"/spec/specs/{spec_uuid}/clarify").status_code == 200
-    assert client.post(f"/spec/specs/{spec_uuid}/plan").status_code == 200
+    planned = client.post(f"/spec/specs/{spec_uuid}/plan")
+    assert planned.status_code == 200
+
+    # The templates clarify and plan wrote are not answers (#645).
+    refused = client.post(f"/spec/specs/{spec_uuid}/approve")
+    assert refused.status_code == 409
+    assert "ADR-1" in refused.json()["detail"]
+    assert "Q1" in refused.json()["detail"]
+    answered = planned.json()
+    answered["open_questions"][0]["resolution"] = "p95 under 200 ms"
+    answered["decisions"] = [{"id": "ADR-1", "title": "Search", "decision": "Use the index."}]
+    assert client.put(f"/spec/specs/{spec_uuid}", json=answered).status_code == 200
 
     approved = client.post(f"/spec/specs/{spec_uuid}/approve")
     assert approved.status_code == 200

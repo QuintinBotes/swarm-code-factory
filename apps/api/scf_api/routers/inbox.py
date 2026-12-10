@@ -3,7 +3,8 @@
 * ``GET /inbox``                       — open items, oldest first (``include=dismissed``
   adds the ones the caller marked done or dismissed), paged by ``limit`` and ``cursor``
 * ``GET /inbox/count``                 — the caller's open count, for the navigation badge
-* ``PUT /inbox/items/{item_id}/state`` — mark an item ``done`` or ``dismissed`` for the caller
+* ``PUT /inbox/items/{item_id}/state`` — mark an item ``done`` or ``dismissed`` for
+  the caller, or ``open`` to take the mark back
 """
 
 from __future__ import annotations

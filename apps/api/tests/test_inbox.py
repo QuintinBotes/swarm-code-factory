@@ -210,6 +210,7 @@ def test_the_inbox_gathers_every_kind_oldest_first_in_the_callers_workspace(
     assert by_kind["run_needs_input"]["reason"] == "verifier_not_configured"
     assert by_kind["changes_requested"]["id"] == f"review:{review}"
     assert by_kind["approval"]["id"] == f"approval:{approval_id}"
+    assert by_kind["approval"]["link"] == f"/approvals?id={approval_id}"
     for item in body["items"]:
         assert set(item) == {"id", "kind", "title", "reason", "waiting_since", "link", "state"}
         assert item["state"] == "open" and item["link"].startswith("/")
@@ -323,10 +324,15 @@ def test_a_mark_hides_an_item_for_the_caller_only(
     assert mine.put(f"/inbox/items/{other}/state", json={"state": "done"}).status_code == 204
     assert mine.get("/inbox/count").json() == {"count": 0}
 
+    for hidden in (item, other):  # the mark taken back
+        assert mine.put(f"/inbox/items/{hidden}/state", json={"state": "open"}).status_code == 204
+    assert _ids(mine) == [item, other]
+    assert mine.get("/inbox/count").json() == {"count": 2}
+
     _update(workflow_db, first, status=RunStatus.SUCCEEDED)
     assert item not in _ids(mine, include="dismissed")
     assert mine.put(f"/inbox/items/{item}/state", json={"state": "done"}).status_code == 404
-    assert mine.put("/inbox/items/run:nope/state", json={"state": "open"}).status_code == 422
+    assert mine.put("/inbox/items/run:nope/state", json={"state": "hidden"}).status_code == 422
 
 
 def test_a_run_no_agent_can_run_on_is_in_the_inbox_until_it_is_released(

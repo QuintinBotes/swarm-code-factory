@@ -29,5 +29,5 @@ class InboxItemState(WorkspaceScopedModel):
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     #: The item's id, e.g. ``approval:<id>`` or ``review:<id>``.
     item_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    #: ``done`` | ``dismissed``.
+    #: ``done`` | ``dismissed`` | ``open`` (a mark taken back).
     state: Mapped[str] = mapped_column(String(16), nullable=False)

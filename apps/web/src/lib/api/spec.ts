@@ -328,7 +328,7 @@ function invalidateSpecCaches(queryClient: ReturnType<typeof useQueryClient>, sp
 }
 
 /**
- * **Describe** step: run the clarification pass (`POST /spec/{id}/clarify`).
+ * **Describe** step: add a question template (`POST /spec/{id}/clarify`).
  * Optimistic — flips the spec to `clarifying` immediately, like `useApproveSpec`.
  */
 export function useClarifySpec(
@@ -347,7 +347,7 @@ export function useClarifySpec(
 }
 
 /**
- * **Refine** step: generate the technical plan + ADRs (`POST /spec/{id}/plan`).
+ * **Refine** step: write a plan template (`POST /spec/{id}/plan`).
  * Not optimistic — `plan_ref`/`decisions` are new manifest content, not a status
  * flip, so the UI waits for the engine's response.
  */

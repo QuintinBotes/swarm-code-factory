@@ -207,7 +207,7 @@ def inbox_items(
             title=a.title,
             reason=f"{a.gate_type.value} approval",
             waiting_since=_utc(a.requested_at),
-            link="/approvals",
+            link=f"/approvals?id={a.id}",
         )
         for a in approvals
     ]
@@ -229,7 +229,7 @@ def inbox_items(
 def set_item_state(
     session: Session, *, workspace_id: uuid.UUID, user_id: uuid.UUID, item_id: str, state: str
 ) -> None:
-    """Mark ``item_id`` ``done`` or ``dismissed`` for ``user_id`` only; commits."""
+    """Mark ``item_id`` for ``user_id`` only; ``open`` takes a mark back. Commits."""
     row = session.scalar(
         select(InboxItemState).where(
             InboxItemState.workspace_id == workspace_id,

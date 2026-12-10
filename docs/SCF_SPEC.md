@@ -306,8 +306,8 @@ WorkflowRun
 |---|---|---|---|---|
 | Constitution | `scf constitution init` | `POST /spec/constitution` | Engineering principles, arch guardrails | Human review |
 | Specify | `scf spec create` | `POST /spec/specs` | Requirements, user journeys, acceptance criteria | Human approval |
-| Clarify | `scf spec clarify` | `POST /spec/specs/{id}/clarify` | Resolved open questions | Human sign-off |
-| Plan | `scf spec plan` | `POST /spec/specs/{id}/plan` | Architecture, data model, interfaces, ADRs | Human approval |
+| Clarify | `scf spec clarify` | `POST /spec/specs/{id}/clarify` | Question template, for a person to answer | Human sign-off |
+| Plan | `scf spec plan` | `POST /spec/specs/{id}/plan` | Plan and ADR template, for a person to fill in | Human approval |
 | Tasks | `scf spec tasks` | `POST /spec/specs/{id}/tasks` | Phased implementation units | Auto-generated; human editable |
 | Implement | `scf run <task-id>` | `POST /agent/runs` | Code, tests, PRs | Spec-gated |
 | Validate | `scf validate <task-id>` | `POST /spec/tasks/{id}/validate` | Requirement-to-test traceability | Required before merge |

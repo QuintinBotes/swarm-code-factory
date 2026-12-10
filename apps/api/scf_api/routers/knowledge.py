@@ -118,6 +118,9 @@ ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
 #: Largest ``max_tokens`` one ``GET /knowledge/document`` may ask for.
 MAX_DOCUMENT_TOKENS = 64_000
 
+#: Most passages one search (``POST /knowledge/search``, MCP ``knowledge_search``) returns.
+MAX_SEARCH_K = 50
+
 #: The worker's ``scf_worker.syncer.sync_source_task`` — by name, because
 #: ``forge-api`` cannot import ``forge-worker`` (mirrors ``FULL_SYNC_TASK``).
 SYNC_SOURCE_TASK = "forge.knowledge.sync_source"
@@ -273,7 +276,7 @@ class SearchRequest(BaseModel):
 
     query: str
     scope: KnowledgeScope = Field(default_factory=KnowledgeScope)
-    k: int = 10
+    k: int = Field(default=10, ge=1, le=MAX_SEARCH_K)
     # Strict vector requirement (ADR-0018): when true, a search with no
     # configured embedder refuses with 503 instead of answering BM25-only.
     require_vector: bool = False
