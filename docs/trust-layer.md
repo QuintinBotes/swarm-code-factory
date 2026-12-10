@@ -277,15 +277,17 @@ binds every activity except `scf.resume_agent`:
   repository: it starts a governed run for the objective's `task_id`, and the
   agent works from the objective's text after the gates. An objective that names
   no repository is still run directly. The 202 names the run (`workflow_run_id`)
-  and the agent run its first agent step will create (`run_id`); that agent run
-  reads as not found until a person approves the spec and the agent starts. The
-  request is refused with 409 when it:
+  and the agent run its first agent step will create (`run_id`). Until a person
+  approves the spec and the agent starts, `GET /agent/runs/{run_id}` answers
+  `pending`, with the run's state and `workflow_run_id` under `artifacts`. The
+  request is refused with a 409 that names every problem it has, when it:
   - has no `task_id` (`governed_run_requires_task`);
   - names a task already on another repository (`task_repository_mismatch`);
   - names a task with an active run (`governed_run_active`);
   - sets anything the governed agent would not apply, such as instructions, a
     model, a skill profile, actions or a second repository
-    (`governed_run_unsupported: <fields>`). The task sets those.
+    (`governed_run_unsupported: <fields>`, each with where it goes instead).
+    Instructions go in the task's description, and the task sets the others.
 - **An ungoverned run** is an agent run with no workflow run: one on the direct
   path, or a supervised multi-agent run (ADR-0007). Owner decision, 2026-11-15
   (spec FR-005): when the durable engine is unavailable, a production deployment
