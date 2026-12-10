@@ -261,10 +261,10 @@ def test_assert_unknown_relation_and_retract_conflict(factory, clock) -> None:
 
     _declare_based_in(client)
     fact = _assert_based(client, "Berlin")
-    resp = client.post(f"/world/facts/{fact['id']}/retract")
+    resp = client.post(f"/world/facts/{fact['id']}/retract", json={"reason": "not_true"})
     assert resp.status_code == 200, resp.text
     assert resp.json()["invalidated_reason"] == "retracted"
-    resp = client.post(f"/world/facts/{fact['id']}/retract")
+    resp = client.post(f"/world/facts/{fact['id']}/retract", json={"reason": "not_true"})
     assert resp.status_code == 409  # already invalidated
 
 
@@ -275,7 +275,10 @@ def test_cross_workspace_ids_are_404(factory, clock) -> None:
 
     foreign = _client(factory, clock, _principal(workspace_id=WS2))
     assert foreign.get(f"/world/entities/{fact['subject_id']}").status_code == 404
-    assert foreign.post(f"/world/facts/{fact['id']}/retract").status_code == 404
+    assert (
+        foreign.post(f"/world/facts/{fact['id']}/retract", json={"reason": "not_true"}).status_code
+        == 404
+    )
     assert foreign.get("/world/facts").json()["items"] == []
 
 
@@ -517,6 +520,22 @@ def test_no_key_and_no_agent_decides(factory, clock, auth, kind: str) -> None:
     assert [item["status"] for item in listed] == ["proposed"]
 
 
+@pytest.mark.parametrize("kind", ["unbound", "person-bound", "start-runs", "agent"])
+def test_no_key_and_no_agent_puts_the_model_right(factory, clock, auth, kind: str) -> None:
+    _add_member(factory)
+    client = _client(factory, clock, None)
+    some = uuid.uuid4()
+    for method, path, body in (
+        ("PATCH", f"/world/entities/{some}", {"label": "x"}),
+        ("POST", f"/world/facts/{some}/supersede", {"phrase": "x"}),
+        ("POST", f"/world/facts/{some}/retract", {"reason": "other"}),
+        ("POST", "/world/merges", {"survivor_id": str(some), "merged_id": str(some)}),
+        ("POST", f"/world/merges/{some}/revert", {}),
+    ):
+        resp = client.request(method, path, json=body, headers=_bearer(_key(auth, kind)))
+        assert resp.status_code == 403, f"{method} {path}: {resp.text}"
+
+
 def test_a_runs_own_token_decides_nothing(factory, clock, auth) -> None:
     client = _client(factory, clock, None)
     proposal = _suggest(client, _jwt(MEMBER2))
@@ -666,6 +685,86 @@ def test_merges_via_api(factory, clock) -> None:
     profile = client.get(f"/world/entities/{b['subject_id']}").json()
     assert profile["resolved_id"] == b["subject_id"]
 
+    clock.tick(days=1)
+    other = _client(factory, clock, _principal(user_id=MEMBER2))
+    resp = other.post(
+        "/world/merges",
+        json={"survivor_id": b["subject_id"], "merged_id": a["subject_id"], "reason": "again"},
+    )
+    assert resp.status_code == 201, resp.text
+    first = client.get("/world/merges", params={"limit": 1}).json()
+    [live] = first["items"]
+    assert (live["survivor_label"], live["merged_label"]) == ("Acme Subsidiary", "Acme Inc")
+    assert (live["actor_name"], live["reason"]) == (f"{MEMBER2}@test.local", "again")
+    assert live["reverted_at"] is None
+    rest = client.get("/world/merges", params={"offset": first["next_cursor"]}).json()
+    [undone] = rest["items"]
+    assert (undone["id"], undone["reason"]) == (merge_id, "same company")
+    assert undone["actor_name"] == undone["reverted_by_name"] == f"{MEMBER}@test.local"
+    assert (undone["revert_reason"], rest["next_cursor"]) == ("oops", None)
+
+    foreign = _client(factory, clock, _principal(workspace_id=WS2))
+    assert foreign.get("/world/merges").json() == {"items": [], "next_cursor": None}
+
+
+def test_a_person_renames_a_thing_and_changes_its_kind(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    for key in ("firm", "person"):
+        client.post("/world/ontology/classes", json={"key": key, "label": key.title()})
+    thing = client.post(
+        "/world/facts",
+        json={"subject": "Acme", "subject_type": "firm", "phrase": "sells", "value": "w"},
+    ).json()["subject_id"]
+    before = clock().isoformat()
+    clock.tick(days=1)
+
+    resp = client.patch(
+        f"/world/entities/{thing}", json={"label": " Globex ", "type_key": "person"}
+    )
+    assert resp.status_code == 200, resp.text
+    changed = resp.json()
+    assert (changed["label"], changed["type_key"], changed["type_source"]) == (
+        "Globex",
+        "person",
+        "person",
+    )
+
+    for name in ("acme", "globex"):
+        [found] = client.get("/world/entities", params={"q": name}).json()["items"]
+        assert (found["id"], found["label"]) == (thing, "Globex")
+    then = client.get(f"/world/entities/{thing}", params={"as_of": before}).json()["entity"]
+    assert (then["label"], then["type_key"]) == ("Acme", "firm")
+    with factory() as session:
+        [entry] = session.scalars(
+            select(AuditLog).where(AuditLog.action == "world.entity_changed")
+        ).all()
+    assert (entry.actor_id, entry.target_id) == (MEMBER, uuid.UUID(thing))
+    assert entry.details == {
+        "old": {"label": "Acme", "type_key": "firm"},
+        "new": {"label": "Globex", "type_key": "person"},
+    }
+
+    for body, status_code in (({"label": " "}, 422), ({"type_key": "nothing"}, 422), ({}, 200)):
+        assert client.patch(f"/world/entities/{thing}", json=body).status_code == status_code
+    foreign = _client(factory, clock, _principal(workspace_id=WS2))
+    assert foreign.patch(f"/world/entities/{thing}", json={"label": "x"}).status_code == 404
+
+
+def test_why_a_fact_was_withdrawn_is_in_the_audit_record(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    fact = client.post(
+        "/world/facts", json={"subject": "Acme", "phrase": "sells", "value": "w"}
+    ).json()
+    path = f"/world/facts/{fact['id']}/retract"
+    assert client.post(path).status_code == 422
+    assert client.post(path, json={"reason": "because it is"}).status_code == 422
+    assert client.post(path, json={"reason": "repeated"}).status_code == 200
+    with factory() as session:
+        [entry] = session.scalars(
+            select(AuditLog).where(AuditLog.action == "world.fact_retracted")
+        ).all()
+    assert entry.details["reason"] == "repeated"
+
 
 def test_derive_and_conflicts_endpoints(factory, clock) -> None:
     client = _client(factory, clock, _principal())
@@ -793,7 +892,7 @@ def test_entity_search_and_changes(factory, clock) -> None:
     entity_id = found[0]["id"]
 
     clock.tick(days=1)
-    resp = client.post(f"/world/facts/{fact['id']}/retract")
+    resp = client.post(f"/world/facts/{fact['id']}/retract", json={"reason": "not_true"})
     assert resp.status_code == 200
 
     changes = client.get(f"/world/entities/{entity_id}/changes").json()["items"]

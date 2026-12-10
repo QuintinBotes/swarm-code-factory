@@ -36,7 +36,8 @@ export interface ProposalsPanelProps {
   decidingId?: string | null;
   /** The decision failure to show on its card (the API's `detail`). */
   decisionError?: { proposalId: string; error: unknown } | null;
-  onDecide: (proposalId: string, accept: boolean, reason?: string) => void;
+  /** Absent for someone who may not decide. */
+  onDecide?: (proposalId: string, accept: boolean, reason?: string) => void;
 }
 
 export function ProposalsPanel({
@@ -49,6 +50,8 @@ export function ProposalsPanel({
   onDecide,
 }: ProposalsPanelProps) {
   const [reasons, setReasons] = useState<Record<string, string>>({});
+  // The proposal that was to be rejected without saying why.
+  const [unexplainedId, setUnexplainedId] = useState<string | null>(null);
 
   if (isLoading) {
     return (
@@ -90,6 +93,8 @@ export function ProposalsPanel({
         const entries = proposalPayloadEntries(proposal.payload);
         const gate = gateSummary(proposal.gate);
         const isDeciding = decidingId === proposal.id;
+        const reason = reasonFor(proposal.id);
+        const isUnexplained = unexplainedId === proposal.id && !reason;
         const cardError =
           decisionError?.proposalId === proposal.id
             ? errorDetail(decisionError.error)
@@ -125,56 +130,80 @@ export function ProposalsPanel({
               {gate ? <p>Gate: {gate}</p> : null}
             </div>
 
-            <div className="flex flex-col gap-2">
-              <label
-                htmlFor={`proposal-reason-${proposal.id}`}
-                className="text-sm font-medium text-foreground"
-              >
-                Reason (optional)
-              </label>
-              <input
-                id={`proposal-reason-${proposal.id}`}
-                type="text"
-                value={reasons[proposal.id] ?? ""}
-                onChange={(event) =>
-                  setReasons((previous) => ({
-                    ...previous,
-                    [proposal.id]: event.target.value,
-                  }))
-                }
-                className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
-            </div>
+            {onDecide ? (
+              <>
+                <div className="flex flex-col gap-2">
+                  <label
+                    htmlFor={`proposal-reason-${proposal.id}`}
+                    className="text-sm font-medium text-foreground"
+                  >
+                    Reason (required to reject)
+                  </label>
+                  <input
+                    id={`proposal-reason-${proposal.id}`}
+                    aria-invalid={isUnexplained}
+                    aria-describedby={
+                      isUnexplained
+                        ? `proposal-unexplained-${proposal.id}`
+                        : undefined
+                    }
+                    type="text"
+                    value={reasons[proposal.id] ?? ""}
+                    onChange={(event) =>
+                      setReasons((previous) => ({
+                        ...previous,
+                        [proposal.id]: event.target.value,
+                      }))
+                    }
+                    className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                  {isUnexplained ? (
+                    <p
+                      id={`proposal-unexplained-${proposal.id}`}
+                      role="alert"
+                      className="text-sm text-destructive"
+                    >
+                      Say why you reject it.
+                    </p>
+                  ) : null}
+                </div>
 
-            {cardError ? (
-              <p role="alert" className="text-sm text-destructive">
-                {cardError}
-              </p>
+                {cardError ? (
+                  <p role="alert" className="text-sm text-destructive">
+                    {cardError}
+                  </p>
+                ) : null}
+
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isDeciding}
+                    onClick={() => onDecide(proposal.id, true, reason)}
+                  >
+                    Accept
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isDeciding}
+                    onClick={() => {
+                      if (reason) {
+                        onDecide(proposal.id, false, reason);
+                      } else {
+                        setUnexplainedId(proposal.id);
+                        document
+                          .getElementById(`proposal-reason-${proposal.id}`)
+                          ?.focus();
+                      }
+                    }}
+                  >
+                    Reject
+                  </Button>
+                </div>
+              </>
             ) : null}
-
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                disabled={isDeciding}
-                onClick={() =>
-                  onDecide(proposal.id, true, reasonFor(proposal.id))
-                }
-              >
-                Accept
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isDeciding}
-                onClick={() =>
-                  onDecide(proposal.id, false, reasonFor(proposal.id))
-                }
-              >
-                Reject
-              </Button>
-            </div>
           </li>
         );
       })}

@@ -17,6 +17,7 @@ import type {
   FactOut,
   ProposalOut,
   WorldClassOut,
+  WorldMergeOut,
   WorldRelationOut,
 } from "@/lib/api/types";
 
@@ -199,6 +200,9 @@ type MockClient = Record<string, ReturnType<typeof vi.fn>>;
 
 function makeClient(overrides: MockClient = {}): ScfApiClient {
   return {
+    me: vi.fn(() =>
+      Promise.resolve({ user_id: "u", workspace_id: "w", role: "member" }),
+    ),
     listWorldEntities: vi.fn(() =>
       Promise.resolve({ items: [ada, engine, babbage], limit: 50, offset: 0 }),
     ),
@@ -211,12 +215,18 @@ function makeClient(overrides: MockClient = {}): ScfApiClient {
             fact_id: "f1",
             occurred_at: "2026-01-02T00:00:00Z",
             reason: null,
+            old_value: null,
+            new_value: "Analytical Engine",
+            fact: fact(),
           },
           {
             kind: "invalidated",
             fact_id: "f9",
             occurred_at: "2026-01-04T00:00:00Z",
             reason: "superseded by a corrected fact",
+            old_value: "Bath",
+            new_value: "London",
+            fact: fact({ id: "f9", phrase: "born in" }),
           },
         ],
       }),
@@ -288,6 +298,7 @@ describe("WorldView", () => {
     expect(
       await screen.findByText("superseded by a corrected fact"),
     ).toBeInTheDocument();
+    expect(screen.getByText("born in: Bath → London")).toBeInTheDocument();
 
     expect(client.getWorldEntity).toHaveBeenCalledWith(
       "e1",
@@ -656,11 +667,34 @@ describe("WorldView", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/Gate: accept/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
 
     await waitFor(() =>
       expect(client.decideWorldProposal).toHaveBeenCalledWith("p1", {
         accept: true,
+      }),
+    );
+  });
+
+  it("asks why before it rejects a suggestion", async () => {
+    const client = makeClient();
+    renderView(client);
+    fireEvent.click(screen.getByRole("tab", { name: "Proposals" }));
+
+    const reject = await screen.findByRole("button", { name: "Reject" });
+    fireEvent.click(reject);
+    const reason = screen.getByLabelText("Reason (required to reject)");
+    expect(reason).toHaveFocus();
+    expect(reason).toHaveAccessibleDescription("Say why you reject it.");
+    expect(client.decideWorldProposal).not.toHaveBeenCalled();
+
+    fireEvent.change(reason, { target: { value: "Not in the memoir" } });
+    expect(screen.queryByText("Say why you reject it.")).toBeNull();
+    fireEvent.click(reject);
+    await waitFor(() =>
+      expect(client.decideWorldProposal).toHaveBeenCalledWith("p1", {
+        accept: false,
+        reason: "Not in the memoir",
       }),
     );
   });
@@ -731,6 +765,307 @@ describe("WorldView", () => {
     expect(screen.getByText(/world_propose/)).toBeInTheDocument();
     expect(screen.getByText(/Proposals tab/)).toBeInTheDocument();
     expect(screen.getByText(/ingest/)).toBeInTheDocument();
+  });
+});
+
+const merge: WorldMergeOut = {
+  id: "m1",
+  survivor_id: "e1",
+  survivor_label: "Ada Lovelace",
+  merged_id: "e9",
+  merged_label: "A. King",
+  actor: "u1",
+  actor_name: "Grace Hopper",
+  reason: "the same person",
+  created_at: "2026-01-05T00:00:00Z",
+  reverted_at: null,
+  reverted_by: null,
+  reverted_by_name: null,
+  revert_reason: null,
+};
+
+/** The dialog a button opens. */
+async function open(button: string) {
+  fireEvent.click(await screen.findByRole("button", { name: button }));
+  return within(screen.getByRole("dialog"));
+}
+
+describe("Putting the world model right", () => {
+  it("corrects a fact, then closes and gives the focus to the page", async () => {
+    const correctWorldFact = vi.fn(() => Promise.resolve());
+    const client = makeClient({
+      correctWorldFact,
+      getWorldEntity: vi.fn((id: string) => {
+        const profile = profileFor(id);
+        return Promise.resolve({
+          ...profile,
+          facts: profile.facts.map((one) =>
+            one.id === "f2"
+              ? {
+                  ...one,
+                  qualifiers: { city: true },
+                  // Said as "until 1852": stored as the moment after it.
+                  valid_to: "1853-01-01T00:00:00Z",
+                  valid_to_precision: "year",
+                  end_after_period: true,
+                }
+              : one,
+          ),
+        });
+      }),
+    });
+    await selectAda(client);
+
+    const dialog = await open("Correct born in London");
+    expect(dialog.queryByLabelText("Relation")).toBeNull();
+    expect(dialog.getByLabelText(/^From/)).toHaveValue("1815-12-10");
+    expect(dialog.getByLabelText(/^Until/)).toHaveValue("1852");
+    fireEvent.change(dialog.getByLabelText("Value"), {
+      target: { value: "Marylebone" },
+    });
+    fireEvent.change(dialog.getByLabelText(/^Until/), {
+      target: { value: "" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(correctWorldFact).toHaveBeenCalledWith("f2", {
+        subject_id: "e1",
+        phrase: "born in",
+        predicate_key: "born_in",
+        layer: "asserted",
+        mood: null,
+        qualifiers: { city: true },
+        valid_from: "1815-12-10",
+        valid_to: null,
+        value: "Marylebone",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Ada Lovelace" }),
+      ).toHaveFocus(),
+    );
+    // What the screen shows is read again.
+    await waitFor(() =>
+      expect(client.getWorldEntityChanges).toHaveBeenCalledTimes(2),
+    );
+  });
+
+  it("corrects which thing a fact points at, by name", async () => {
+    const correctWorldFact = vi.fn(() =>
+      Promise.reject(
+        new ApiError(409, "failed", { detail: "it is already invalidated" }),
+      ),
+    );
+    await selectAda(makeClient({ correctWorldFact }));
+
+    const dialog = await open("Correct worked on Analytical Engine");
+    const save = dialog.getByRole("button", { name: "Save" });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(correctWorldFact).toHaveBeenLastCalledWith(
+        "f1",
+        expect.objectContaining({ object_id: "e2" }),
+      ),
+    );
+    expect(await dialog.findByRole("alert")).toHaveTextContent(
+      "it is already invalidated",
+    );
+
+    fireEvent.change(dialog.getByLabelText("Value"), {
+      target: { value: "Difference Engine" },
+    });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(correctWorldFact).toHaveBeenLastCalledWith(
+        "f1",
+        expect.objectContaining({ object: "Difference Engine" }),
+      ),
+    );
+  });
+
+  it("withdraws a fact, with a reason", async () => {
+    const withdrawWorldFact = vi.fn(() => Promise.resolve());
+    await selectAda(makeClient({ withdrawWorldFact }));
+
+    const dialog = await open("Withdraw born in London");
+    const withdraw = dialog.getByRole("button", { name: "Withdraw" });
+    fireEvent.click(withdraw);
+    expect(withdrawWorldFact).not.toHaveBeenCalled();
+
+    fireEvent.change(dialog.getByLabelText("Why"), {
+      target: { value: "not_in_source" },
+    });
+    fireEvent.click(withdraw);
+    await waitFor(() =>
+      expect(withdrawWorldFact).toHaveBeenCalledWith("f2", {
+        reason: "not_in_source",
+      }),
+    );
+  });
+
+  it("renames a thing and changes its kind", async () => {
+    const changeWorldEntity = vi.fn(() => Promise.resolve());
+    await selectAda(vocabularyClient("member", { changeWorldEntity }));
+
+    const dialog = await open("Rename or change kind");
+    fireEvent.change(dialog.getByLabelText("Name"), {
+      target: { value: "Countess of Lovelace" },
+    });
+    const kinds = dialog.getByLabelText("Kind");
+    expect(kinds).toHaveValue("person");
+    await within(kinds).findByRole("option", { name: "Firm" });
+    fireEvent.change(kinds, { target: { value: "firm" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(changeWorldEntity).toHaveBeenCalledWith("e1", {
+        label: "Countess of Lovelace",
+        type_key: "firm",
+      }),
+    );
+  });
+
+  it("shows what a merge would change, then merges", async () => {
+    const mergeWorldEntities = vi.fn(() => Promise.resolve());
+    await selectAda(makeClient({ mergeWorldEntities }));
+
+    const dialog = await open("Merge");
+    const other = dialog.getByLabelText("The other thing");
+    await within(other).findByRole("option", {
+      name: "Charles Babbage (person)",
+    });
+    expect(
+      within(other).queryByRole("option", { name: /Ada Lovelace/ }),
+    ).toBeNull();
+    fireEvent.change(other, { target: { value: "e3" } });
+
+    const preview = await dialog.findByRole("status");
+    await within(preview).findByText(/Charles Babbage becomes part of Ada/);
+    expect(
+      within(preview)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Ada Lovelace collaborated with Ada Lovelace"]);
+
+    // The other way round.
+    fireEvent.change(dialog.getByLabelText("Which one stays"), {
+      target: { value: "e3" },
+    });
+    expect(
+      await dialog.findByText(
+        /Ada Lovelace becomes part of Charles Babbage, which keeps its name and kind. It's also found as Ada Lovelace, Augusta Ada King./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      dialog.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual([
+      "Charles Babbage worked on Analytical Engine",
+      "Charles Babbage born in London",
+      "Charles Babbage collaborated with Charles Babbage",
+    ]);
+
+    fireEvent.change(dialog.getByLabelText("Why they are the same"), {
+      target: { value: "one person" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Merge" }));
+    await waitFor(() =>
+      expect(mergeWorldEntities).toHaveBeenCalledWith({
+        survivor_id: "e3",
+        merged_id: "e1",
+        reason: "one person",
+      }),
+    );
+  });
+
+  it("lists the merges and undoes one", async () => {
+    const undoWorldMerge = vi.fn(() => Promise.resolve());
+    renderView(
+      makeClient({
+        undoWorldMerge,
+        listWorldMerges: vi.fn(() =>
+          Promise.resolve({
+            items: [
+              merge,
+              {
+                ...merge,
+                id: "m0",
+                merged_label: "C. B.",
+                reverted_at: "2026-01-06T00:00:00Z",
+                reverted_by: "u2",
+                reverted_by_name: "Alan Turing",
+                revert_reason: "two people",
+              },
+            ],
+            next_cursor: null,
+          }),
+        ),
+      }),
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Merges" }));
+
+    const [live, undone] = await screen.findAllByRole("listitem");
+    expect(live).toHaveTextContent("A. King became part of Ada Lovelace");
+    expect(live).toHaveTextContent(/Grace Hopper · .* · the same person/);
+    expect(undone).toHaveTextContent(/Undone by Alan Turing · .* · two people/);
+    expect(within(undone).queryByRole("button")).toBeNull();
+
+    const dialog = await open("Undo: A. King became part of Ada Lovelace");
+    fireEvent.change(dialog.getByLabelText("Why (optional)"), {
+      target: { value: "a mistake" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(undoWorldMerge).toHaveBeenCalledWith("m1", {
+        reason: "a mistake",
+      }),
+    );
+  });
+
+  it.each([
+    ["without write access", "viewer", false],
+    ["in what SCF knew earlier", "member", true],
+  ])("shows no controls on a thing's page %s", async (_, role, earlier) => {
+    const client = vocabularyClient(role);
+    const { container } = await selectAda(client);
+    await waitFor(() => expect(client.me).toHaveBeenCalled());
+    if (earlier) {
+      await screen.findByRole("button", { name: "Merge" });
+      fireEvent.change(screen.getByLabelText("Known as of (as_of)"), {
+        target: { value: "2026-02-02T03:04" },
+      });
+      await screen.findByRole("heading", { name: "Ada Lovelace" });
+    }
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", {
+          name: /^(Rename|Merge|Correct|Withdraw)/,
+        }),
+      ).toBeNull(),
+    );
+    expect(container).not.toHaveTextContent("Put right");
+  });
+
+  it("shows nothing to decide or undo without write access", async () => {
+    const client = vocabularyClient("viewer", {
+      listWorldMerges: vi.fn(() =>
+        Promise.resolve({ items: [merge], next_cursor: null }),
+      ),
+    });
+    renderView(client);
+    await waitFor(() => expect(client.me).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Proposals" }));
+    await screen.findByText(/Found in the memoir translation/);
+    expect(screen.queryByLabelText(/^Reason/)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^(Accept|Reject)/ }),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Merges" }));
+    await screen.findByText("A. King became part of Ada Lovelace");
+    expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
   });
 });
 
