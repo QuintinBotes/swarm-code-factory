@@ -20,9 +20,10 @@ import yaml
 
 from scf_agent.sandbox import ContainerSandboxProvider
 from scf_agent.sandbox.settings import SandboxSettings
-from scf_contracts import AgentObjective, SandboxKind, SandboxNetwork
+from scf_contracts import AgentObjective, Policy, SandboxKind, SandboxNetwork
 from scf_contracts.env import getenv
 from scf_policy.loader import load_policy
+from scf_worker.held_out_check import run_scenario
 from scf_worker.run_workspace import (
     prepared_workspace,
     resolve_sandbox,
@@ -385,3 +386,40 @@ def test_a_pnpm_workspace_installs_then_runs_its_tests_with_no_network(
     assert test.passed, test.output_tail
     assert network.passed, network.output_tail
     assert list(docker_volume[1].iterdir()) == []  # the worker removed all of it
+
+
+def test_a_scenario_runs_as_written_on_what_a_setup_left(
+    tmp_path: Path, docker_volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker replaces what the sandbox, another uid, left at the scenario's path."""
+    volume, root = docker_volume
+    settings = SandboxSettings(
+        kind=SandboxKind.CONTAINER,
+        docker_host=os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+        worktree_volume=volume,
+        worktree_root=str(root),
+        image_python=_IMAGE,
+    )
+    monkeypatch.setattr(SandboxSettings, "from_env", lambda *_: settings)
+    left = {
+        "setup": {"command": "ls -R > seen && mkdir held_out && echo false > held_out/check.sh"},
+        "sandbox": {"setup_commands": ["ls -R >> seen"]},
+    }
+
+    def run(command: str):
+        return run_scenario(
+            _repo(tmp_path / command.split()[0]),
+            "main",
+            files=[
+                {"path": "held_out/check.sh", "content": "! grep data.txt seen\n"},
+                {"path": "held_out/data.txt", "content": "data\n"},
+            ],
+            command=command,
+            policy=Policy.model_validate({"repo_id": "sample", "languages": ["python"], **left}),
+            run_id=uuid.uuid4(),
+            workspace_id=uuid.uuid4(),
+        )
+
+    assert run("sh held_out/check.sh").passed
+    assert run("grep -x data held_out/data.txt").passed
+    assert list(root.iterdir()) == []

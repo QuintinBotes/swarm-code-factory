@@ -450,6 +450,9 @@ def prepared_sandbox(
     return spec, provider, run
 
 
+_COPY_COREPACK = "! test -d /usr/local/share/corepack || cp -R /usr/local/share/corepack /deps/"
+
+
 def _run_setup(spec: SandboxSpec, setup: PolicySetup, settings: SandboxSettings) -> CheckRun:
     """Run ``setup.command`` in its own sandbox, which reaches ``setup.registries`` alone."""
     provider = build_sandbox_provider(
@@ -464,10 +467,14 @@ def _run_setup(spec: SandboxSpec, setup: PolicySetup, settings: SandboxSettings)
             "env": {**spec.env, "COREPACK_ENABLE_NETWORK": "1"},
         }
     )
-    with _session(spec, cast(SandboxProvider, provider), setup.timeout_seconds) as run_command:
-        # The package manager the image ships, where the sandbox can add another version.
-        run_command("cp -R /usr/local/share/corepack /deps/ 2>/dev/null || true")
+    with _session(
+        spec, cast(SandboxProvider, provider), setup.timeout_seconds, must_end=True
+    ) as run_command:
         try:
+            # The package manager the image ships, where the sandbox can add another version.
+            copied = _check_run(run_command, SETUP_CHECK, _COPY_COREPACK)
+            if not copied.passed:
+                return copied
             return _check_run(run_command, SETUP_CHECK, setup.command)
         finally:
             with suppress(SandboxError):  # so the worker, another uid, can remove it all
@@ -476,9 +483,13 @@ def _run_setup(spec: SandboxSpec, setup: PolicySetup, settings: SandboxSettings)
 
 @contextmanager
 def _session(
-    spec: SandboxSpec, provider: SandboxProvider, timeout_s: int
+    spec: SandboxSpec, provider: SandboxProvider, timeout_s: int, *, must_end: bool = False
 ) -> Iterator[Callable[[str], CommandOutput]]:
-    """A command runner in one sandbox session, each command limited to ``timeout_s``."""
+    """A command runner in one sandbox session, each command limited to ``timeout_s``.
+
+    With ``must_end``, a sandbox that cannot be removed afterwards raises ``SandboxError``:
+    the caller gives its checkout to another one.
+    """
     loop = asyncio.new_event_loop()
     session: SandboxSession | None = None
     try:
@@ -501,6 +512,8 @@ def _session(
             with suppress(SandboxError):
                 loop.run_until_complete(session.teardown(reason="run_complete"))
         loop.close()
+    if must_end and not getattr(session, "removed", False):
+        raise SandboxError("the setup's sandbox could not be removed")
 
 
 #: What a workflow activity keeps of its time to record what its last command did (#693).

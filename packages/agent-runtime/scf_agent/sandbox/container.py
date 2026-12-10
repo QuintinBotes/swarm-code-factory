@@ -172,6 +172,8 @@ class ContainerSandboxSession:
         self.sandbox_id = str(getattr(container, "id", "") or "")
         self.workspace_dir = "/workspace"
         self.host_worktree_path = spec.host_worktree_path
+        #: Whether the daemon confirmed, at teardown, that the container is gone.
+        self.removed = False
         # F34 runtime/VM provenance (populated by the kernel-boundary providers).
         self.runtime: str | None = spec.runtime
         self.guest_kernel_version: str | None = None
@@ -188,8 +190,11 @@ class ContainerSandboxSession:
     async def teardown(self, *, reason: str = "completed") -> None:
         def _remove() -> None:
             # Best-effort; the reaper backstops any container that survives.
-            with contextlib.suppress(Exception):
+            try:
                 self._container.remove(force=True)
+                self.removed = True
+            except Exception as exc:
+                self.removed = getattr(exc, "status_code", None) == 404  # gone already
 
         await asyncio.to_thread(_remove)
 

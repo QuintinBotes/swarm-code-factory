@@ -570,6 +570,12 @@ proof_timeout_seconds: 3600    # the criterion proof, setups included; default 9
 - **Where it comes from.** The policy at the commit the run pinned on its base
   branch, like the checks, never the agent's branch. It installs what the checkout it
   runs on locks: the agent's own lockfile, once the agent has changed it.
+- **Whose code it runs.** A package manager runs install scripts: those of the
+  packages, and those of the branch being checked, so also the agent's. They have the
+  checkout and the public registries the policy names, so a script could send a file of
+  the checkout there. For a private repository, consider a command that runs none, such
+  as `pnpm install --frozen-lockfile --ignore-scripts` or `npm ci --ignore-scripts`.
+  Held-out scenarios and the proof's tests join the checkout after the setup.
 - **What is recorded.** On the agent's run, `artifacts.setup`: exit status, duration
   and the redacted end of its output. Among a run's checks, `dependency_setup`. A setup
   that exits non-zero fails the run with `setup_failed`, and one that runs out of time

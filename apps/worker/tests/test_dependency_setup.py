@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import uuid
 from collections.abc import Callable
@@ -14,7 +15,7 @@ import pytest
 import yaml
 from celery.exceptions import SoftTimeLimitExceeded
 
-from scf_agent.sandbox import SandboxStartupError
+from scf_agent.sandbox import SandboxError, SandboxStartupError
 from scf_agent.sandbox.settings import SandboxSettings
 from scf_contracts import (
     AgentObjective,
@@ -28,6 +29,7 @@ from scf_contracts import (
 )
 from scf_worker import agent_runner, criterion_proof, run_workspace
 from scf_worker.agent_runner import PreparedRun, close_out_run, failure_result
+from scf_worker.held_out_check import COULD_NOT_START, run_scenario
 from scf_worker.run_workspace import (
     REVISION_BRANCH_KEY,
     SetupFailed,
@@ -59,6 +61,12 @@ class _Sandboxes:
         self.live: list[SandboxSpec] = []
         self.ran: list[tuple[SandboxSpec, str, int]] = []
         self.answer: Callable[[str], CommandOutput] = lambda command: CommandOutput(exit_code=0)
+        self.removable = True
+
+    @property
+    def checkout(self) -> Path:
+        [spec] = self.live
+        return Path(spec.host_worktree_path)
 
     async def preflight(self) -> None:
         pass
@@ -75,7 +83,11 @@ class _Sandboxes:
         async def teardown(*, reason: str) -> None:
             self.live.remove(spec)
 
-        return SimpleNamespace(run=run, teardown=teardown, workspace_dir="/workspace")
+        for command in spec.setup_commands:
+            await run(command, cwd="/workspace", timeout_s=1)
+        return SimpleNamespace(
+            run=run, teardown=teardown, workspace_dir="/workspace", removed=self.removable
+        )
 
     def limit_of(self, command: str) -> int:
         [limit] = [limit for _, ran, limit in self.ran if ran == command]
@@ -321,3 +333,142 @@ def test_checks_that_outlast_the_run_are_recorded(
     [result] = recorded
     assert result.status is RunStatus.ESCALATED
     assert "soft_time_limit_exceeded" in str(result.error)
+
+
+def test_a_sandbox_that_stays_after_the_setup_gets_no_successor(
+    repo: Path, settings: SandboxSettings, sandboxes: _Sandboxes
+) -> None:
+    sandboxes.removable = False
+    with pytest.raises(SandboxError, match="could not be removed"):
+        _checks(repo, settings)
+    assert len(sandboxes.specs) == 1
+
+
+# --------------------------------------------------------------------------- #
+# What joins the checkout after it is set up                                    #
+# --------------------------------------------------------------------------- #
+
+SCENARIO = [
+    {"path": "held_out/check.sh", "content": "grep -q ok app.py\n"},
+    {"path": "held_out/new/data.txt", "content": "data\n"},
+]
+
+
+@pytest.fixture
+def scenario(
+    repo: Path, settings: SandboxSettings, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[], Any]:
+    """Run :data:`SCENARIO` on a repository with ``app.py`` and both kinds of set-up."""
+    monkeypatch.setattr(SandboxSettings, "from_env", lambda *_: settings)
+    (repo / "app.py").write_text("ok\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "app"], check=True)
+    policy = Policy.model_validate(
+        {**yaml.safe_load(POLICY), "sandbox": {"setup_commands": ["prepare"]}}
+    )
+    return lambda: run_scenario(
+        repo,
+        "main",
+        files=SCENARIO,
+        command="sh held_out/check.sh",
+        policy=policy,
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+    )
+
+
+SET_UP = ("pnpm install --frozen-lockfile", "prepare")
+
+
+@pytest.mark.parametrize("left_by", SET_UP)
+def test_a_scenario_joins_the_checkout_once_it_is_set_up_and_runs_as_written(
+    scenario: Callable[[], Any], sandboxes: _Sandboxes, left_by: str
+) -> None:
+    seen: dict[str, list[str]] = {}
+
+    def answer(command: str) -> CommandOutput:
+        tree = sandboxes.checkout
+        seen[command] = [str(p.relative_to(tree)) for p in tree.rglob("*") if p.is_file()]
+        if command == left_by:  # a link to the code under test, and one with its inode
+            (tree / "held_out" / "new").mkdir(parents=True)
+            (tree / "held_out" / "check.sh").symlink_to("../app.py")
+            (tree / "held_out" / "new" / "data.txt").hardlink_to(tree / "app.py")
+        if command == "sh held_out/check.sh":
+            for file in SCENARIO:
+                assert not (tree / file["path"]).is_symlink()
+                assert (tree / file["path"]).read_text() == file["content"]
+            assert (tree / "app.py").read_text() == "ok\n"
+        return CommandOutput(exit_code=0)
+
+    sandboxes.answer = answer
+    assert scenario().passed
+    for command in SET_UP:
+        assert "app.py" in seen[command]
+        # Nothing of the scenario: ``prepare`` may see what the setup left there.
+        assert command != left_by or not [p for p in seen[command] if "held_out" in p]
+
+
+@pytest.mark.parametrize("left", ["linked parent", "file as parent", "directory", "pipe parent"])
+@pytest.mark.parametrize("left_by", SET_UP)
+def test_a_scenario_whose_place_is_taken_does_not_run(
+    scenario: Callable[[], Any],
+    sandboxes: _Sandboxes,
+    tmp_path: Path,
+    left: str,
+    left_by: str,
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    def answer(command: str) -> CommandOutput:
+        folder = sandboxes.checkout / "held_out"
+        if command == left_by:
+            if left == "linked parent":
+                folder.symlink_to(outside)
+            elif left == "file as parent":
+                folder.write_text("x")
+            elif left == "pipe parent":
+                os.mkfifo(folder)
+            else:
+                (folder / "check.sh").mkdir(parents=True)
+        return CommandOutput(exit_code=0)
+
+    sandboxes.answer = answer
+    assert scenario().reason == COULD_NOT_START
+    assert "sh held_out/check.sh" not in [command for _, command, _ in sandboxes.ran]
+    assert list(outside.iterdir()) == []
+
+
+def test_the_heads_tests_join_the_base_once_it_is_set_up(
+    repo: Path, settings: SandboxSettings, sandboxes: _Sandboxes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SandboxSettings, "from_env", lambda *_: settings)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
+    subprocess.run([*git, "checkout", "-q", "-b", "agent"], check=True)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "new.sh").write_text("true\n")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "agent change"], check=True)
+    seen: list[tuple[str, bool]] = []
+
+    def answer(command: str) -> CommandOutput:
+        if command in ("pnpm install --frozen-lockfile", "sh tests/new.sh"):
+            seen.append((command, (sandboxes.checkout / "tests" / "new.sh").is_file()))
+        return CommandOutput(exit_code=0)
+
+    sandboxes.answer = answer
+    criterion_proof.prove_criteria(
+        repo,
+        base="main",
+        head="agent",
+        criteria=["AC-1"],
+        proof_map={"AC-1": {"tests": ["tests/new.sh"]}},
+        policy=_policy(tests_command="sh"),
+        passed_checks=[],
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+    )
+    on_base, on_head = seen[:2], seen[2:]
+    assert on_base == [("pnpm install --frozen-lockfile", False), ("sh tests/new.sh", True)]
+    assert on_head == [("pnpm install --frozen-lockfile", True), ("sh tests/new.sh", True)]

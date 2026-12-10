@@ -164,8 +164,31 @@ async def test_teardown_removes_container(
 ) -> None:
     """AC11 (unit) — teardown removes the container."""
     session = await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+    assert session.removed is False
     await session.teardown(reason="completed")
     assert fake_docker_client.created[0].removed is True
+    assert session.removed is True
+
+
+@pytest.mark.parametrize(("status", "gone"), [(404, True), (500, False), (None, False)])
+async def test_teardown_says_whether_the_container_is_gone(
+    fake_docker_client: FakeDockerClient,
+    container_spec,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int | None,
+    gone: bool,
+) -> None:
+    session = await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+
+    class Refused(Exception):
+        status_code = status
+
+    def remove(*, force: bool = False) -> None:
+        raise Refused
+
+    monkeypatch.setattr(fake_docker_client.created[0], "remove", remove)
+    await session.teardown()
+    assert session.removed is gone
 
 
 async def test_env_carries_no_secrets(fake_docker_client: FakeDockerClient) -> None:
