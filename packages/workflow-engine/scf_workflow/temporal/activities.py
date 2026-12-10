@@ -326,6 +326,8 @@ class WorkflowActivities:
                 "skill": rec.skill,
                 "payload": dict(rec.payload),
                 "idempotency_key": rec.idempotency_key,
+                # When a run paused for a person and was resumed (#611).
+                "at": _now().isoformat(),
             }
         )
         run.context["transitions"] = transitions

@@ -218,6 +218,7 @@ Whether that branch leaves the stack as a pull request depends on the stack:
 | Production compose (`deploy/docker-compose.yml`), and Helm with `temporal.enabled` | Governed: a workflow run with its spec, plan, diff and scope gates | A pull request, then the `pr` approval gate |
 | Dev stack (`make dev`), default | Ungoverned (`governance: "none"`): no workflow engine runs | A pull request, labelled ungoverned, if the run succeeded and the stack or the workspace holds GitHub App credentials |
 | Dev stack with `COMPOSE_PROFILES=temporal` and `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` | Governed, as in production | A pull request, then the `pr` approval gate |
+| [Single-user profile](./self-hosting/single-user.md) | Refused: it runs no workflow engine and is not a development stack | None |
 
 A pull request needs a GitHub App, installed on the repository. [The live GitHub
 runbook](./runbooks/live-github.md) creates one. To give it to the dev stack:

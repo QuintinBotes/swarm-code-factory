@@ -104,9 +104,11 @@ from scf_worker.dispatch import (
     split_repo_name,
     workspace_mirrors,
 )
+from scf_worker.dispatch import run_mirror as _mirror
 from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
+from scf_worker.readiness import Gap, readiness_gaps
 from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
     REVIEWER_ROLE,
@@ -489,22 +491,6 @@ def read_station_gate_service(factory: sessionmaker[Session]) -> StationGateFn:
     return read
 
 
-def _mirror(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> Path:
-    """The workspace's mirror of ``repo``, fetched first when code host credentials exist.
-
-    Raises :class:`RepositoryUnavailable` with no credentials and no mirror.
-    """
-    objective = AgentObjective(
-        objective="mirror",
-        context={
-            "repo_full_name": repo,
-            "workspace_id": str(workspace_id),
-            "workflow_run_id": str(run_id),
-        },
-    )
-    return Path(str(resolve_run_repository(objective).context["repo_path"]))
-
-
 def _policy_held(workspace_id: uuid.UUID, repo: str, base: str, run_id: uuid.UUID) -> str | None:
     """Why the base branch's policy does not count as loaded; ``None`` when it does.
 
@@ -790,6 +776,31 @@ def _record_on_run(
             session.commit()
 
 
+def _admission_gaps(factory: sessionmaker[Session], req: GuardInputsRequest) -> list[Gap]:
+    """What the run's repository lacks; none when no connected target can be read."""
+    with factory() as session:
+        run = _owned_run(session, req.workflow_run_id, req.workspace_id)
+        task = session.get(Task, run.task_id)
+        if task is None:
+            return []
+        if resolve_task_bases(session, req.workspace_id, task):
+            session.commit()  # the base every later step of the run uses (#681)
+        target = AgentObjective(
+            objective="guard inputs", repo_targets=task.repo_targets
+        ).primary_repo_target
+        if target is None or not repo_connected(session, req.workspace_id, target.repo):
+            return []  # the execute guard waits for one
+        project_id = task.project_id
+    return readiness_gaps(
+        factory,
+        workspace_id=req.workspace_id,
+        repo=target.repo,
+        base=target.base_branch,
+        project_id=project_id,
+        run_id=req.workflow_run_id,
+    )
+
+
 def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
     """The execute preconditions, read from stored data (#250, owner decisions 2026-11-15).
 
@@ -799,12 +810,15 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
     at the guard. A skill profile and a knowledge sync are required only once the
     workspace has configured one. The run records which of the two were not in use,
     which preconditions are unmet and why the policy does not load, so that whoever
-    waits on it is told (#793). Every phase keeps the plan gate.
+    waits on it is told (#793). Every phase keeps the plan gate. ``admission``, the
+    run's first step, reads what its repository lacks (#609).
     """
 
     def load(req: GuardInputsRequest) -> GuardInputs:
         if req.phase == "merge":
             return _merge_guard(factory, req)
+        if req.phase == "admission":
+            return GuardInputs(gaps=_admission_gaps(factory, req))
         if req.phase != "execute":
             with factory() as session:
                 _owned_run(session, req.workflow_run_id, req.workspace_id)

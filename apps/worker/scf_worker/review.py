@@ -85,7 +85,9 @@ class HomogeneousReviewerError(ReviewerRefused):
 _MODEL_PREFIXES = tuple(sorted(scf_env.aliases(["SCF_MODEL_"])))
 
 
-def reviewer_model(session: Session, *, workspace_id: uuid.UUID, project_id: uuid.UUID) -> str:
+def reviewer_model(
+    session: Session, *, workspace_id: uuid.UUID, project_id: uuid.UUID | None
+) -> str:
     """The reviewer's model id from the per-role configuration.
 
     The built-in default is a tier, not a model a person chose, so it counts as not

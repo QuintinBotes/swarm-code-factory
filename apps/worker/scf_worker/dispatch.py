@@ -121,6 +121,22 @@ def resolve_run_repository(
     return objective.model_copy(update={"context": {**context, "repo_path": str(path)}})
 
 
+def run_mirror(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> Path:
+    """The workspace's mirror of ``repo``, fetched first when code host credentials exist.
+
+    Raises :class:`RepositoryUnavailable` with no credentials and no mirror.
+    """
+    objective = AgentObjective(
+        objective="mirror",
+        context={
+            "repo_full_name": repo,
+            "workspace_id": str(workspace_id),
+            "workflow_run_id": str(run_id),
+        },
+    )
+    return Path(str(resolve_run_repository(objective).context["repo_path"]))
+
+
 def _git_env(token: str | None, git_env: Callable[[str], dict[str, str]]) -> dict[str, str]:
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(git_env(token) if token else {})}
 
@@ -313,6 +329,7 @@ __all__ = [
     "mirrors_dir",
     "objective_for_task",
     "resolve_run_repository",
+    "run_mirror",
     "split_repo_name",
     "workspace_mirrors",
 ]

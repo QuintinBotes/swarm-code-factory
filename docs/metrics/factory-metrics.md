@@ -1,6 +1,6 @@
 # Factory metrics
 
-Swarm Code Factory reports five numbers for a workspace and a time window: autonomous merge rate, cost per merged change, revert rate, human intervention rate and cycle time. This document is their definition (spec `specs/005-proof/spec.md`, FR-001 to FR-011). The formulas below are normative: the code in `packages/observability/scf_obs/analytics/factory.py` implements them, and anyone can recompute a reported value from the evidence rows listed at the end.
+Swarm Code Factory reports seven numbers for a workspace and a time window: autonomous merge rate, cost per merged change, revert rate, human intervention rate, cycle time, human touch rate and person wait time. This document is their definition (the first five from spec `specs/005-proof/spec.md`, FR-001 to FR-011). The formulas below are normative: the code in `packages/observability/scf_obs/analytics/factory.py` implements them, and anyone can recompute a reported value from the evidence rows listed at the end.
 
 Read the metrics with:
 
@@ -39,11 +39,26 @@ Approving a gate is governance, not an intervention. A gate that is escalated to
 
 `interventions(a)` is the number of interventions of attempt `a`, of any kind.
 
+**Touch.** One act by a person on an attempt's landed change or on the run that made it, whether or not it altered the work. Every approval counts, so this is not the same as an intervention:
+
+| Kind | What counts | Recorded from |
+| --- | --- | --- |
+| `gate_decision` | each vote on an approval gate of the run: an approval, a rejection, a request for changes or an escalation | `approval_decision`, or one for an `approval_request` that has a decider and no vote recorded |
+| `resume` | a person resumes the run after it paused or parked | the workflow run's `context.transitions`: event `resume` by a `user:` actor |
+| `review_changes_requested` | a review on the change that requests changes | as for interventions |
+| `review_comment` | any other review on the change by a person, a comment or an approval | GitHub `pull_request_review` `submitted` delivery, one per review id, whose reviewer is neither a bot nor the account that opened the pull request |
+| `foreign_commit` | a commit pushed by an identity other than SCF | as for interventions |
+| `deploy_decision` | an approval or a rejection of a deployment of the change | `deployment_approval`, and `deployment_transition` event `reject` by a `user:` actor |
+
+The run is the attempt, its sub-agent runs and, for a governed run, its workflow run with every agent run in it, so an act on an earlier attempt at the same change counts. A deployment is the change's when it names one of those runs or the commit its merge made. Decisions on standing authorisations will count once SCF has them.
+
+`touches(a)` is the number of touches of attempt `a`, of any kind.
+
 **Cost.** `cost(a)` is the sum of `cost_event.cost_usd` over the events whose `agent_run_id` is the attempt or one of its sub-agent runs, at any time. An event whose `price_id` is empty had no price when it was recorded: it is counted and reported as unpriced, and its cost (zero) is in the sum. The report never drops it and never estimates it.
 
 **Revert.** `reverted(a)` holds when a later landed pull request reverted the attempt's change within 30 days of the change landing. A pull request reverts change `N` when it lands and its body carries GitHub's revert reference, the line `Reverts owner/repo#N`, for the same repository. A revert is recorded against the original change and is never cleared: when the revert is itself reverted, the original stays reverted. The revert counts in the window in which the original change landed, because that is the window in which the attempt settled.
 
-## The five metrics
+## The metrics
 
 Every metric is returned with `value`, `numerator`, `denominator`, `sample_size`, `available` and, when it is not available, `reason`. A metric whose denominator is zero is reported as not available with its reason, never as zero.
 
@@ -53,6 +68,7 @@ Every metric is returned with `value`, `numerator`, `denominator`, `sample_size`
 autonomous merge rate = |{a in L : interventions(a) = 0}| / |S|
 ```
 
+- **It ignores approvals.** A change that three people approved at three gates still counts as an autonomous merge. Read human touch rate for how often a person had to act.
 - Population: `S`. Numerator: landed attempts with no intervention. Denominator and sample size: `|S|`.
 - Exclusions: sub-agent runs; attempts not settled in the window.
 - Not available when `|S| = 0`: "no settled attempt in the window".
@@ -101,6 +117,34 @@ reported: median and 90th percentile
 - A percentile is not a ratio: `numerator` is empty; `denominator` and `sample_size` are `|L|`.
 - Not available when `|L| = 0`: "no landed change in the window".
 
+### 6. Human touch rate
+
+```
+human touch rate = sum(touches(a) for a in L) / |L|
+```
+
+- Population: `L`. Numerator: touches of landed attempts. Denominator and sample size: the landed attempts whose touches were read, which is all of them.
+- Also reported: `zero_touch_changes`, the landed attempts with no touch, `zero_touch_share`, that number over the denominator, and `by_kind`, the touches of each kind.
+- Exclusions: merging the pull request on GitHub, and comments outside a review. SCF does not record them. Reviews other than a request for changes are recorded only from the release that added this metric.
+- Not available when `|L| = 0`: "no landed change in the window".
+
+### 7. Person wait time
+
+```
+person wait time(a) = time in [started_at(a), landed_at(a)] covered by the run's waits
+wait share(a) = person wait time(a) / (landed_at(a) - started_at(a)), for a in L
+reported: median and 90th percentile of both
+```
+
+- Population: `L`. `started_at` is the workflow run's creation for a governed run, so that its spec and plan gates are inside the interval, and the agent run's creation for any other. `landed_at` is the time the pull request was merged.
+- A wait is an approval gate of the run, from its request to its decision, or a pause, from the transition before a person's resume to that resume. Time that two waits cover counts once.
+- `value` and `median_share` are the median share, `p90_share` its 90th percentile, and `median_seconds` and `p90_seconds` the same of the time itself, with the percentile rule of cycle time. `numerator` is empty.
+- Not known, so left out and counted in `unknown`: a landed attempt whose run paused before SCF recorded when. `denominator` and `sample_size` are the rest.
+- Exclusions: a pull request's time open on GitHub outside an SCF gate, which nothing marks as waiting; deployment approvals, which follow landing.
+- Not available when no landed attempt's wait is known, with the reason.
+
+Both are also reported per repository: `by_repository` lists each repository with a landed change in the window. A breakdown by autonomy level follows when repositories have one.
+
 ## Worked example
 
 Ten attempts settle in a window that ended more than 30 days ago:
@@ -126,9 +170,12 @@ Ten attempts settle in a window that ended more than 30 days ago:
 4. **Human intervention rate.** A5, A6, A7 and A9 had an intervention. `4 / 10 = 0.40`.
 5. **Cycle time.** Sorted: 1, 2, 3, 4, 5, 10 hours. Median at `p = 0.5 × 5 = 2.5`: `3 + 0.5 × (4 − 3) = 3.5` hours. 90th percentile at `p = 0.9 × 5 = 4.5`: `5 + 0.5 × (10 − 5) = 7.5` hours.
 
-With no landed change (only A7 to A10), cost per merged change, revert rate and cycle time are not available, with the reason "no landed change in the window". Cost per merged change still reports its numerator, `2.50`. Autonomous merge rate is `0 / 4 = 0` and human intervention rate is `2 / 4 = 0.5`.
+6. **Human touch rate.** Two gate approvals on A2; a gate approval, a resume and a deployment approval on A4; a request for changes and a gate approval on A5; a foreign commit on A6. `8 / 6 = 1.33` touches per change. A1 and A3 had none: `zero_touch_share = 2 / 6 = 0.33`. A2 and A4 are autonomous merges all the same.
+7. **Person wait time.** A2 waited 1 h of its 2 h on a person, A4 1 h of 4 h, A5 2 h of 5 h, A6 1 h of 10 h, A1 and A3 none. Shares sorted: 0, 0, 0.1, 0.25, 0.4, 0.5. Median at `p = 2.5`: `0.175`. 90th percentile at `p = 4.5`: `0.45`. Times sorted: 0, 0, 1, 1, 1, 2 hours, so median 1 h and 90th percentile 1.5 h.
 
-This example is the fixture of `packages/observability/tests/test_analytics_factory.py`.
+With no landed change (only A7 to A10), cost per merged change, revert rate, cycle time, human touch rate and person wait time are not available, with the reason "no landed change in the window". Cost per merged change still reports its numerator, `2.50`. Autonomous merge rate is `0 / 4 = 0` and human intervention rate is `2 / 4 = 0.5`.
+
+This example is the fixture of `packages/observability/tests/test_analytics_factory.py`, with the touches and waits in `test_analytics_human.py` beside it.
 
 ## Filters
 
@@ -144,11 +191,13 @@ Every value can be recomputed from these rows of one workspace:
 | Table | What it holds |
 | --- | --- |
 | `agent_run` | attempts: `id`, `role`, `status`, `created_at`, `completed_at`, `workflow_run_id`, `inputs.context.repo_full_name`, `inputs.context.source`, `output.artifacts.pull_request.number` |
-| `workflow_run` | a governed attempt's `status`, `completed_at` and `context.pull_request.number` |
+| `workflow_run` | a governed attempt's `status`, `created_at`, `completed_at`, `context.pull_request.number` and `context.transitions` (each with `event`, `actor` and the time `at`) |
 | `sub_agent_run` | `agent_run_id` (the sub-agent run) and `parent_agent_run_id` |
 | `change_outcome` | one row per attempt whose pull request closed: `outcome` (`landed` or `closed`), `outcome_at`, `repo_full_name`, `pr_number`, `reverted_at`, `reverted_by_pr_number` |
-| `run_intervention` | interventions from GitHub deliveries: `agent_run_id`, `kind`, `source_key` (the review id or pushed head), `occurred_at` |
-| `approval_request` | gate outcomes: `agent_run_id`, `workflow_run_id`, `status` |
+| `run_intervention` | interventions, and `review_comment` touches, from GitHub deliveries: `agent_run_id`, `kind`, `source_key` (the review id or pushed head), `occurred_at` |
+| `approval_request` | gate outcomes: `agent_run_id`, `workflow_run_id`, `status`, `created_at`, `decided_at`, `decided_by_id` |
+| `approval_decision` | votes on a gate: `approval_request_id` |
+| `deployment_approval`, `deployment_transition` | deployment decisions; their `deployment` names the change by `agent_run_id`, `workflow_run_id` or `commit_sha` |
 | `cost_event` | `agent_run_id`, `cost_usd`, `price_id` (empty when unpriced) |
 
 `change_outcome` and `run_intervention` are written by the GitHub webhook (`POST /integration/github/webhooks`) after its signature check. A redelivery writes nothing new. Neither a pull request from a fork nor one from the `revert-…` branch GitHub's Revert button makes resolves to a run through its branch name.
@@ -157,5 +206,5 @@ Every value can be recomputed from these rows of one workspace:
 
 - The cost of a governed workflow's verifier and reviewer runs.
 - Lead time to production and production outcomes per change (roadmap R46).
-- Infrastructure cost and human time.
+- Infrastructure cost, and the time people spend (person wait time is how long a run waited, not how long anyone worked).
 - Trackers and code hosts other than GitHub.
