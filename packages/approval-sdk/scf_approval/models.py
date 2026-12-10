@@ -158,6 +158,8 @@ class ApprovalContext(BaseModel):
     #: Why the gate's details are not here, when they are not (#723): the goal is then
     #: only a title, which is no basis for approving anything.
     details_missing: str | None = None
+    #: Why no agent could run even once this is approved, and what would change that (#793).
+    run_held: str | None = None
     #: A held action's earlier decisions of the same type, newest first (#191).
     precedents: list[ApprovalPrecedent] | None = None
 

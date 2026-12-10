@@ -18,6 +18,7 @@ from scf_contracts.exception_reasons import (
     SECURITY_CHECKS,
     ExceptionReason,
     agent_run_reason,
+    held_reason,
     reason_for,
     run_reasons,
 )
@@ -199,6 +200,13 @@ def test_every_code_a_run_can_stop_with_maps_to_a_typed_reason() -> None:
 
     codes = stops | (outcomes - {SUCCEEDED, APPROVED}) | edges | events
     assert codes - set(REASON_BY_CODE) == set()
+
+
+def test_every_hold_before_the_first_agent_run_maps_to_a_typed_reason() -> None:
+    from scf_api.services.run_hold import _POLICY_REASONS, _PRECONDITION_REASONS
+
+    assert {*_POLICY_REASONS, *_PRECONDITION_REASONS} - set(REASON_BY_CODE) == set()
+    assert held_reason({"preconditions_unmet": ["policy_loaded"]}) == "not_ready"
 
 
 def test_the_approval_gates_are_all_reasons() -> None:

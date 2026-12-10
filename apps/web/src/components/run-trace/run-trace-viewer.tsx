@@ -12,6 +12,7 @@ import {
   Play,
   RotateCcw,
   Search,
+  TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -31,7 +32,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
-import { useRunTrace } from "@/lib/api/observability";
+import { useAgentRun, useRunTrace } from "@/lib/api/observability";
 import type { RunTrace, StepKind } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
@@ -281,13 +282,15 @@ export function RunTraceViewer({
 
   if (query.isError) {
     const notFound = query.error instanceof ApiError && query.error.status === 404;
-    return (
-      <TraceErrorState
-        runId={runId}
-        notFound={notFound}
-        onRetry={() => query.refetch()}
-        onOpenRun={openRun}
-      />
+    const state = {
+      runId,
+      onRetry: () => query.refetch(),
+      onOpenRun: openRun,
+    };
+    return notFound ? (
+      <NoTraceState {...state} client={client} />
+    ) : (
+      <TraceErrorState {...state} notFound={false} />
     );
   }
 
@@ -628,6 +631,57 @@ function EmptyTimeline() {
       description="This run finished without emitting any trace steps."
       className="flex-1"
     />
+  );
+}
+
+/** A run with no trace: one whose agent has not started yet, and why, or no run at all. */
+function NoTraceState({
+  runId,
+  client,
+  onRetry,
+  onOpenRun,
+}: {
+  runId: string;
+  client: ScfApiClient;
+  onRetry: () => void;
+  onOpenRun: (id: string) => void;
+}) {
+  const run = useAgentRun(runId, client);
+  if (run.isPending) return <TraceSkeleton />;
+  if (run.data?.status !== "pending" || !run.data.summary) {
+    return (
+      <TraceErrorState
+        runId={runId}
+        notFound
+        onRetry={onRetry}
+        onOpenRun={onOpenRun}
+      />
+    );
+  }
+  const held = run.data.needs_human;
+  return (
+    <div className="flex h-full flex-col items-center justify-center p-6">
+      <EmptyState
+        data-testid="run-not-started"
+        className="w-full max-w-md"
+        icon={held ? <TriangleAlert aria-hidden /> : <Clock aria-hidden />}
+        title={held ? "This run is on hold" : "No agent has started yet"}
+        description={run.data.summary}
+        action={
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              void run.refetch();
+              onRetry();
+            }}
+          >
+            <RotateCcw aria-hidden className="h-4 w-4" />
+            Check again
+          </Button>
+        }
+      />
+    </div>
   );
 }
 

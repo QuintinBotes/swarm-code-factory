@@ -43,7 +43,9 @@ Releases publish signed images to GHCR. Check the signature of the version you
 are moving to before you pull it (see
 [kubernetes.md](kubernetes.md#verify-signatures)); an air-gapped install mirrors the
 images listed in the release's `images.txt` first. A Helm install upgrades with
-`helm upgrade forge oci://ghcr.io/quintinbotes/charts/swarm-code-factory --version <x>`.
+`helm upgrade scf oci://ghcr.io/quintinbotes/charts/swarm-code-factory --version <x>`. A
+release installed before the rename to scf also takes `-f values-pre-rename.yaml`
+([the rename](rename-to-swarm-code-factory.md#helm)).
 
 ## Upgrade procedure
 

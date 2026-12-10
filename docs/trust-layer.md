@@ -248,22 +248,20 @@ binds every activity except `scf.resume_agent`:
   green, and so is CI that cannot be read. The GitHub App needs the **Checks:
   Read-only** permission for this read. `spec_validated` comes from the gate's
   own criterion proof (#384, #392):
-  - **A task with a spec:** each time a run records its proof, the worker
-    rebuilds the spec's traceability rows (`traceability_criterion_link`,
-    `traceability_spec_rollup`), recording the spec version the proof was made
-    against. A criterion is `validated` only by a passing proof at the current
-    spec version, `failed` when its latest proof failed, `stale` when the spec
-    version changed after the proof, and `claimed` when only a test reference
-    links it. `spec_validated` is true only when every criterion of the spec is
-    `validated` by a proof on the run's head commit (reason `spec_rollup`); the
-    reason names the others (`not validated`, `stale`, `proven on another
-    commit`, `waiting for a person`).
+  - **A task with a spec:** the spec is read from the workspace's spec engine
+    (#820), and each run records the spec version its proof was made against.
+    `spec_validated` is true only when the spec is approved and every one of its
+    criteria has a passing proof, at the spec's current version, on the run's head
+    commit (reason `spec_rollup`); the reason names the others (`not approved`,
+    `not validated`, `stale`, `proven on another commit`, `waiting for a person`).
+    A spec that cannot be read also fails the run's checks, as `spec_readable`.
   - **A task with no spec but with acceptance criteria:** the run's own proof on
     its head commit decides (reason `task_criteria`). Only a task with neither is
     true with `no_spec`.
   - **A `person` criterion** counts once a person has approved the run's `pr`
     gate through the approvals service; until then the reason names it.
-  - **A store error** leaves `spec_validated` false (`spec_unreadable: <error>`).
+  - **A spec or store that cannot be read** leaves `spec_validated` false
+    (`spec_unreadable: <error>`).
 
   A caller's `ci_status_green` or `spec_validated` is ignored. The run's
   `merge_guard` context records the head commit, the reason (`ci_green`,

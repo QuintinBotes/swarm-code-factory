@@ -16,6 +16,7 @@ from typing import Any, ClassVar
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from scf_api.services.run_hold import held_because
 from scf_api.services.spec_version_service import list_versions
 from scf_approval.models import (
     ApprovalAction,
@@ -135,6 +136,8 @@ class _RunGateProvider:
                 "SCF found no run or task behind this gate: all it has is a title."
             )
             return context
+        if run is not None and request.gate_type is not GateType.PR:
+            context.run_held = held_because(run.context)
         kept = _kept_objective(run)
         spec = _spec(session, task)
         context.goal = kept.get("objective") or task.title
