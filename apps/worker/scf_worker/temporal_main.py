@@ -54,6 +54,7 @@ from scf_worker.tasks.pm_dispatch import post_workflow_writeback
 from scf_worker.temporal_services import (
     agent_run_service,
     approval_service,
+    factory_gate_service,
     guard_inputs_service,
     notify_service,
     open_pr_service,
@@ -217,6 +218,7 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
     return WorkflowActivities(
         store=SessionPerCallStore(factory),
         guard_inputs_fn=guard_inputs_service(factory),
+        factory_paused_fn=factory_gate_service(factory),
         run_agent_fn=agent_run_service(factory),
         notify_fn=notify_service(factory),
         run_checks_fn=run_checks_service(factory, risk=DbRiskReader(factory)),

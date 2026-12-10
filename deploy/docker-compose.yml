@@ -44,6 +44,8 @@ x-persistence-env: &persistence-env
   # path `specs` on each container's own writable layer: specs do not survive
   # a redeploy, and the API and worker cannot see each other's.
   SCF_SPEC_ROOT: /srv/scf/specs
+  # Set it to force supervised mode everywhere, whatever the database says (#610).
+  SCF_AUTONOMY_DISABLED: ${SCF_AUTONOMY_DISABLED:-}
 
 services:
   # --------------------------------------------------------------------- #

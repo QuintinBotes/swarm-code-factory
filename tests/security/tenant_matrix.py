@@ -378,6 +378,17 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("AgentRoleConfig", "PUT /ao/role-config/coder", {}),
+    (
+        "FactoryPause",
+        "FactoryPause",
+        {
+            "repository_connection_id": "{RepositoryConnection}",
+            "reason": "a",
+            "paused_by": "a",
+            "paused_at": NOW,
+            "cancel_in_flight": False,
+        },
+    ),
 ]
 
 #: Every route that takes a resource's identifier in its path, and the resource types
@@ -772,6 +783,8 @@ NAMED: dict[str, str] = {
     "POST /approvals subject_id": "Task",
     "POST /incidents commander_id": "User",
     "POST /incidents repo_id": "RepositoryConnection",
+    "POST /factory/pause repository_id": "RepositoryConnection",
+    "POST /factory/resume repository_id": "RepositoryConnection",
     "POST /incidents deployment_id": "Deployment",
     "PUT /incidents/{incident_id}/deployment deployment_id": "Deployment",
     "POST /integrations/alerts/manual deployment_id": "Deployment",
@@ -1071,6 +1084,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "PMDispatchQueueEntry": ("GET /integrations/pm/connections/{connection_id}/queue",),
     # The caller's own workspace's pause, no identifier taken.
     "PMDispatchPause": ("GET /integrations/pm/dispatch", "POST /integrations/pm/dispatch/resume"),
+    "FactoryPause": ("GET /factory/status", "POST /factory/pause", "POST /factory/resume"),
     "ProjectTeamAccess": ("GET /projects/{project_id}/team-access",),
     "RedTeamRecord": ("GET /workflow/runs/{run_id}/red-team",),
     "SkillProfile": ("GET /marketplace/installations",),
@@ -1514,6 +1528,7 @@ def tenants() -> Iterator[Tenants]:
     from scf_api.deps import get_current_principal
     from scf_api.main import create_app
     from scf_api.routers.agent import get_agent_enqueue
+    from scf_api.routers.factory import get_wake_worker
     from scf_api.routers.integration import (
         ApprovalStore,
         get_approval_store,
@@ -1584,6 +1599,7 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
+                    app.dependency_overrides[get_wake_worker] = lambda: lambda _resumed: None
                     app.dependency_overrides[get_readiness_check] = lambda: lambda *_: []
                     # The Slack approval routes resolve ids in this store.
                     world.stores = {"approvals": ApprovalStore()}

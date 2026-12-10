@@ -394,6 +394,8 @@ export type InboxKind =
   | "run_failed"
   | "run_needs_input"
   | "changes_requested"
+  | "factory_paused"
+  | "factory_resumed"
   | "deploy_gate"
   | "spec_question"
   | "incident"

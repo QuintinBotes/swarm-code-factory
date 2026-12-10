@@ -47,6 +47,7 @@ from scf_api.services.agent_dispatch import (
     SERVER_OWNED_CONTEXT,  # noqa: F401  (re-export: historical import path)
     AgentEnqueueFailed,
     DurableEngineUnavailable,
+    FactoryPaused,
     GovernedRunRefused,
     RepoNotConnected,
     SpendCapRefused,
@@ -564,6 +565,8 @@ def run(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task not found") from exc
     except GovernedRunRefused as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.reason) from exc
+    except FactoryPaused as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except SpendCapRefused as exc:
         # 402, not 429 or 503: the refusal holds until the cap's period rolls over or
         # an owner raises it; retrying sooner cannot succeed.
