@@ -20,5 +20,14 @@ spec:
         listName: {{ .Values.worker.keda.listName | quote }}
         listLength: {{ .Values.worker.keda.lagThreshold | quote }}
         enableTLS: {{ and (not .Values.redis.enabled) .Values.externalRedis.tls.enabled | quote }}
+    {{- with .Values.worker.keda.legacyListName }}
+    {{- /* The pre-rename queue, drained until 0.2.0. */}}
+    - type: redis
+      metadata:
+        address: {{ printf "%s:%s" (include "swarm-code-factory.redisHost" $) ($.Values.redis.enabled | ternary "6379" ($.Values.externalRedis.port | toString)) | quote }}
+        listName: {{ . | quote }}
+        listLength: {{ $.Values.worker.keda.lagThreshold | quote }}
+        enableTLS: {{ and (not $.Values.redis.enabled) $.Values.externalRedis.tls.enabled | quote }}
+    {{- end }}
 {{- end }}
 

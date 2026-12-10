@@ -64,6 +64,8 @@ class FakeTemporalClient:
     Like Temporal under ``REJECT_DUPLICATE``, it refuses a workflow id it started.
     """
 
+    namespace = "scf"
+
     def __init__(self) -> None:
         self.started: list[Any] = []
         self._ids: set[str] = set()

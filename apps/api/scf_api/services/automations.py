@@ -65,7 +65,7 @@ _WORKFLOW_TRIGGERS = frozenset({"workflow_state_changed"})
 #: duplicated (not imported) because ``forge-api`` cannot depend on
 #: ``forge-worker`` (the dependency runs the other way); mirrors the existing
 #: ``FULL_SYNC_TASK`` pattern in ``mcp_index_service.py``.
-_EVALUATE_TRIGGER_TASK = "forge.automations.evaluate_trigger"
+_EVALUATE_TRIGGER_TASK = "scf.automations.evaluate_trigger"
 
 
 _celery_app = celery_app  # the seam tests monkeypatch
