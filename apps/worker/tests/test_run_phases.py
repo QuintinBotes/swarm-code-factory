@@ -542,7 +542,8 @@ def test_off_the_main_thread_the_process_refuses_to_start() -> None:
 def test_the_wall_clock_limit_hands_off_an_escalated_run(
     factory, mirror, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def runaway(*_a: Any) -> Any:
+    def runaway(runner: Any, *_a: Any) -> Any:
+        runner._on_step(Step(thought="read the repository first"))
         try:
             time.sleep(30)
         except Exception:  # the loop's own handlers must not swallow the limit
@@ -556,7 +557,11 @@ def test_the_wall_clock_limit_hands_off_an_escalated_run(
 
     assert time.monotonic() - started < 10
     handoff = _handoff(factory, run_id)
-    assert (handoff.status, handoff.error) == (RunStatus.ESCALATED, "soft_time_limit_exceeded")
+    assert handoff.status is RunStatus.ESCALATED
+    assert handoff.error == (
+        "soft_time_limit_exceeded: the run had 0.3 s; raise SCF_RUN_TIME_LIMIT to give it longer"
+    )
+    assert [step.thought for step in handoff.steps] == ["read the repository first"]  # #635
     row = _row(factory, run_id)
     assert row.status is DbRunStatus.PENDING and row.completed_at is None
 

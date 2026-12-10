@@ -272,7 +272,7 @@ worker's mount (see above).
 ## Time limit
 
 A sync stops after `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` seconds, 3600 by default. The
-300 s limit of other worker tasks (`SCF_TASK_SOFT_TIME_LIMIT`, see
+300 s limit most worker tasks have (`SCF_TASK_SOFT_TIME_LIMIT`, see
 [reliability.md](reliability.md)) does not apply to it. Its run ends `failed`
 with `time limit exceeded after N files`.
 
