@@ -56,6 +56,7 @@ from scf_agent.providers import (
 )
 from scf_agent.replay import RecordingModelClient, RecordingToolRegistry, RunCassette
 from scf_agent.replay.cassette import canonical_json
+from scf_agent.runtime import DEFAULT_MAX_ITERATIONS, MAX_ITERATIONS_SETTING
 from scf_agent.sandbox import _git
 from scf_agent.sandbox.base import ArtifactStore
 from scf_agent.sandbox.output import cap_output
@@ -113,6 +114,7 @@ __all__ = [
     "persist_run_recording",
     "prepare_run",
     "run_agent_task",
+    "run_max_iterations",
     "run_objective",
     "spend_cap_guard",
     "with_tests_command",
@@ -175,8 +177,11 @@ class _RecordableAgentRunner(AgentRunner):
         cassette: RunCassette | None = None,
         repo_root: Path | None = None,
         on_step: Callable[[Step], None] | None = None,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
     ) -> None:
-        super().__init__(model, tools=tools, repo_root=repo_root, on_step=on_step)
+        super().__init__(
+            model, tools=tools, repo_root=repo_root, on_step=on_step, max_iterations=max_iterations
+        )
         self.cassette = cassette
 
 
@@ -189,6 +194,27 @@ def _run_token_budget() -> int:
     """``SCF_AGENT_RUN_TOKEN_BUDGET`` — the hard per-run token cap (ADR-0008)."""
     raw = getenv("SCF_AGENT_RUN_TOKEN_BUDGET", "").strip()
     return int(raw) if raw else DEFAULT_RUN_TOKEN_BUDGET
+
+
+def run_max_iterations(objective: AgentObjective) -> int:
+    """The run's tool-turn cap (#637): the repository policy's, else the setting's.
+
+    ``max_iterations`` in the default branch's ``.forge/policy.yaml`` wins, so a
+    large repository can allow more; else ``SCF_AGENT_MAX_ITERATIONS``, else
+    :data:`DEFAULT_MAX_ITERATIONS`. A policy that cannot be read keeps the setting:
+    the token budget and the time limit still bound the run.
+    """
+    repo_path = objective.context.get("repo_path")
+    if repo_path:
+        try:
+            policy = default_branch_policy(Path(str(repo_path)))
+        except (ValueError, yaml.YAMLError, OSError, subprocess.SubprocessError):
+            logger.warning("repository policy unreadable; max_iterations from the setting")
+            policy = None
+        if policy is not None and policy.max_iterations is not None:
+            return policy.max_iterations
+    raw = getenv(MAX_ITERATIONS_SETTING, "").strip()
+    return int(raw) if raw else DEFAULT_MAX_ITERATIONS
 
 
 #: The objective context key that gives a run its own USD spend cap (#230).
@@ -378,6 +404,7 @@ def build_agent_runner(
     cost_cap_usd: float | None = None,
     spend_cap: Callable[[], str | None] | None = None,
     cost_scope: RunCostScope | None = None,
+    max_iterations: int = DEFAULT_MAX_ITERATIONS,
 ) -> AgentRunner:
     """Build the agent runner, resolving a real BYOK ``ModelClient`` when possible.
 
@@ -432,7 +459,12 @@ def build_agent_runner(
         client = traced_model_client(client, resolved)
         registry = cast(ToolRegistry, TracedToolRegistry(registry))
     return _RecordableAgentRunner(
-        client, tools=registry, cassette=cassette, repo_root=repo_root, on_step=on_step
+        client,
+        tools=registry,
+        cassette=cassette,
+        repo_root=repo_root,
+        on_step=on_step,
+        max_iterations=max_iterations,
     )
 
 
@@ -764,6 +796,7 @@ def execute_run(
             cost_cap_usd=_run_cost_cap(parsed),
             spend_cap=spend_cap,
             cost_scope=cost_scope,
+            max_iterations=run_max_iterations(parsed),
         )
         with agent_span(run_id=run.run_id, workspace_id=run.workspace_id):
             try:

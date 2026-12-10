@@ -22,7 +22,7 @@ from scf_agent.replay import (
     ReplayToolRegistry,
     RunCassette,
 )
-from scf_agent.runtime import AgentRunner
+from scf_agent.runtime import DEFAULT_MAX_ITERATIONS, AgentRunner
 from scf_agent.tools import ToolRegistry
 from scf_contracts import AgentObjective, AgentRunResult
 
@@ -74,7 +74,7 @@ def replay_recording(
     objective: AgentObjective,
     *,
     tools: ToolRegistry | None = None,
-    max_iterations: int = 12,
+    max_iterations: int = DEFAULT_MAX_ITERATIONS,
 ) -> ReplayOutcome:
     """Re-run ``objective`` through a substitution-replayed ``AgentRunner``.
 
