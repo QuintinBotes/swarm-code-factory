@@ -1169,6 +1169,10 @@ NOT_NAMED: dict[str, str] = {
         [
             "POST /board/tasks id",
             "PATCH /board/tasks/{task_id} id",
+            "POST /board/tasks last_run.run_id",
+            "POST /board/tasks last_run.workflow_run_id",
+            "PATCH /board/tasks/{task_id} last_run.run_id",
+            "PATCH /board/tasks/{task_id} last_run.workflow_run_id",
             "POST /board/epics id",
             "PATCH /board/epics/{epic_id} id",
             "POST /board/sprints id",
