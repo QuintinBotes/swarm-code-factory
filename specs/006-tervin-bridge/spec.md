@@ -173,7 +173,7 @@ A tester runs SCF's single-user profile and a build of tervin's v3 line on one m
 
 **Local profile and auth (R31)**
 
-- **FR-019**: A single-user profile MUST start the API, the worker and the database, with no object store, no reverse proxy and no workflow server, and MUST be startable with one command.
+- **FR-019**: A single-user profile MUST start the API, the worker and the database, with no object store, no reverse proxy and no workflow server, and MUST be startable with one command. Amended 2026-12-10 (#655): the web app and the proxy it needs are opt-in and never start by default.
 - **FR-020**: A person MUST be able to create a personal access token whose permissions are a stated subset: read the board, specs, approvals and runs; start runs; decide approvals. A scoped token MUST be refused on every route outside its scope and MUST never exceed its creator's role.
 - **FR-021**: Existing API keys MUST keep their current behaviour.
 - **FR-022**: SCF MUST offer a device-code flow: a client requests a code, the person confirms it in a signed-in browser session, and the client receives a scoped token once. Codes MUST be single-use, short-lived and rate-limited.

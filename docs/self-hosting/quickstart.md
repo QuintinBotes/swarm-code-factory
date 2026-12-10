@@ -150,8 +150,9 @@ to `down` to delete the data as well.
 Other ways to run SCF:
 
 - [single-user.md](single-user.md): the single-user profile runs the API, the
-  worker and their data stores only, for one person and a desktop client. It
-  has no web app, so it has no board.
+  worker and their data stores only, for one person and a desktop client. Its
+  web app is optional, and it refuses runs that change a repository, so this
+  page uses the full stack.
 - [CONTRIBUTING.md](../../CONTRIBUTING.md#running-the-local-stack): the
   development stack (`make dev`) for working on the code.
 

@@ -2,7 +2,8 @@
 
 ``deploy/docker-compose.single-user.yml`` runs the API, the worker, Postgres, the
 Redis broker the Celery worker needs, a one-shot migration and the Docker socket
-proxy the worker's container sandbox tier needs (#184), and nothing else.
+proxy the worker's container sandbox tier needs (#184), and nothing else. The web
+app and its edge start only with ``--profile web`` (#655).
 These tests parse the file; the last one also renders it with ``docker compose
 config`` when the docker CLI is available.
 """
@@ -27,6 +28,8 @@ DEPLOY = Path(__file__).resolve().parent.parent
 COMPOSE = DEPLOY / "docker-compose.single-user.yml"
 
 PROFILE_SERVICES = {"db", "redis", "migrate", "api", "worker", "docker-proxy"}
+#: Started only with ``--profile web`` (#655).
+WEB_SERVICES = {"web", "caddy"}
 ONE_SHOT = {"migrate"}
 PYTHON_SERVICES = ("migrate", "api", "worker")
 #: Images and Dockerfiles of what the profile leaves out: object store, reverse
@@ -46,7 +49,10 @@ DEV_ONLY = {
     "SCF_ENV",
 }
 SECRET_NAME = re.compile(r"(^|_)(SECRET|PASSWORD|TOKEN|KEY)$")
-API_PORT = re.compile(r"^127\.0\.0\.1:\$\{SCF_API_PORT:-\d+\}:8000$")
+PORTS = {
+    "api": re.compile(r"^127\.0\.0\.1:\$\{SCF_API_PORT:-\d+\}:8000$"),
+    "caddy": re.compile(r"^127\.0\.0\.1:\$\{SCF_WEB_PORT:-\d+\}:80$"),
+}
 
 
 def _compose() -> dict:
@@ -71,13 +77,16 @@ def test_the_profile_runs_exactly_api_worker_database_migration_and_broker() -> 
     # Nothing that would make the resolved set differ from the parsed one.
     assert "include" not in compose
     for name, svc in compose["services"].items():
-        assert "profiles" not in svc, f"{name} is profile-gated"
+        # Compose starts a service with a profile only when that profile is asked for.
+        assert svc.get("profiles") == (["web"] if name in WEB_SERVICES else None), name
         assert "extends" not in svc, f"{name} extends another file"
-    assert set(compose["services"]) == PROFILE_SERVICES
+    assert set(compose["services"]) == PROFILE_SERVICES | WEB_SERVICES
 
 
 def test_the_profile_has_no_object_store_proxy_web_workflow_or_observability() -> None:
     for name, svc in _services().items():
+        if name in WEB_SERVICES:
+            continue
         image = svc.get("image", "")
         dockerfile = (svc.get("build") or {}).get("dockerfile", "")
         assert not EXCLUDED.search(f"{image} {dockerfile}"), f"{name}: {image} {dockerfile}"
@@ -159,11 +168,12 @@ def test_the_profile_has_its_own_project_name() -> None:
     assert name not in others
 
 
-def test_only_the_api_port_is_published_on_loopback() -> None:
+def test_only_the_api_and_the_web_edge_are_published_on_loopback() -> None:
     published = {name: svc["ports"] for name, svc in _services().items() if svc.get("ports")}
-    assert list(published) == ["api"], published
-    assert len(published["api"]) == 1
-    assert API_PORT.match(published["api"][0]), published["api"]
+    assert set(published) == set(PORTS), published
+    for name, ports in published.items():
+        assert len(ports) == 1
+        assert PORTS[name].match(ports[0]), ports
     for name, svc in _services().items():
         assert svc.get("network_mode") != "host", f"{name} uses the host network"
 
@@ -211,14 +221,14 @@ def test_the_documented_secrets_file_is_never_committed() -> None:
 # --- the rendered file (docker compose config) ------------------------------ #
 
 
-def _render(**env: str) -> subprocess.CompletedProcess[str]:
+def _render(*options: str, **env: str) -> subprocess.CompletedProcess[str]:
     clean = {
         k: v
         for k, v in os.environ.items()
         if k not in aliases(["SCF_SECRET_KEY", "POSTGRES_PASSWORD"])
     }
     # An empty env file: a local deploy/.env must not supply the secrets.
-    command = ["docker", "compose", "-f", str(COMPOSE), "--env-file", os.devnull]
+    command = ["docker", "compose", "-f", str(COMPOSE), "--env-file", os.devnull, *options]
     return subprocess.run(
         [*command, "config", "--format", "json"],
         capture_output=True,
@@ -232,15 +242,25 @@ def test_docker_compose_renders_the_single_user_profile() -> None:
     if shutil.which("docker") is None:
         pytest.skip("PARKED: docker CLI unavailable in this sandbox")
     assert _render().returncode != 0, "the profile renders without its secrets"
-    result = _render(
-        SCF_SECRET_KEY="compose-config-validation-key-000",
-        POSTGRES_PASSWORD="compose-config-validation-password",
-        SCF_API_PORT="9123",
-    )
+    env = {
+        "SCF_SECRET_KEY": "compose-config-validation-key-000",
+        "POSTGRES_PASSWORD": "compose-config-validation-password",
+        "SCF_API_PORT": "9123",
+        "SCF_WEB_PORT": "9124",
+    }
+    result = _render(**env)
     assert result.returncode == 0, result.stderr
     rendered = json.loads(result.stdout)
     assert set(rendered["services"]) == PROFILE_SERVICES
     ports = rendered["services"]["api"]["ports"]
     assert [(p["host_ip"], p["published"], p["target"]) for p in ports] == [
         ("127.0.0.1", "9123", 8000)
+    ]
+    with_web = _render("--profile", "web", **env)
+    assert with_web.returncode == 0, with_web.stderr
+    services = json.loads(with_web.stdout)["services"]
+    assert set(services) == PROFILE_SERVICES | WEB_SERVICES
+    edge = services["caddy"]["ports"]
+    assert [(p["host_ip"], p["published"], p["target"]) for p in edge] == [
+        ("127.0.0.1", "9124", 80)
     ]

@@ -214,9 +214,10 @@ commands exactly as written and time them.
   variable, make target or script that does not exist.
 - **FR-020**: The quickstart MUST record the measured time of its last clean-machine run, with the
   date, the commit and the machine class.
-- **FR-021**: The quickstart MUST use the container sandbox tier and the single-user profile and
-  scoped tokens delivered by R14 and R31, and MUST NOT instruct the reader to paste an admin key
-  into the browser.
+- **FR-021**: The quickstart MUST use the container sandbox tier and scoped tokens delivered by
+  R14 and R31, and MUST NOT instruct the reader to paste an admin key into the browser. Amended
+  2026-12-10 (#655): it uses the full stack, not the single-user profile, because that profile
+  refuses every run that changes a repository (spec 001, FR-005).
 
 ### Key Entities
 
