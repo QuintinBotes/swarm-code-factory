@@ -29,8 +29,8 @@ spec:
     spec:
       serviceAccountName: {{ include "swarm-code-factory.serviceAccountName" . }}
       {{- include "swarm-code-factory.imagePullSecrets" . | nindent 6 }}
-      # Generous grace + warm preStop so in-flight agent runs can finish before
-      # SIGTERM (best effort; durable survival across evictions is F25/Temporal).
+      # Celery finishes the run it has after SIGTERM: a generous grace lets it (best
+      # effort; durable survival across evictions is F25/Temporal).
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
@@ -66,18 +66,14 @@ spec:
             {{- include "swarm-code-factory.envFrom" . | nindent 12 }}
           {{- include "swarm-code-factory.podEnv" (dict "ctx" . "engine" true) | nindent 10 }}
           # No HTTP port -> broker-ping liveness (mirrors F14). No readiness probe
-          # (the worker is not behind a Service).
+          # (the worker is not behind a Service). Named, or any worker's answer passes (#872).
           livenessProbe:
             exec:
-              command: ["sh", "-c", "celery -A scf_worker inspect ping"]
+              command: ["sh", "-c", "celery -A scf_worker inspect ping -d celery@$HOSTNAME"]
             initialDelaySeconds: 30
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 5
-          lifecycle:
-            preStop:
-              exec:
-                command: ["sh", "-c", "celery -A scf_worker control shutdown || true"]
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
           volumeMounts:
@@ -93,7 +89,7 @@ spec:
             - name: worktrees
               mountPath: /srv/scf/worktrees
             - name: github-app-key
-              mountPath: /etc/forge/secrets
+              mountPath: /etc/scf/secrets
               readOnly: true
       volumes:
         - name: tmp

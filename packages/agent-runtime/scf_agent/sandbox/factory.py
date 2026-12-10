@@ -30,7 +30,7 @@ from scf_agent.sandbox.gvisor import GvisorSandboxProvider
 from scf_agent.sandbox.kubernetes import KubernetesSandboxProvider
 from scf_agent.sandbox.local import LocalSandboxProvider
 from scf_agent.sandbox.microvm import MicroVMSandboxProvider
-from scf_agent.sandbox.settings import SandboxSettings, check_tier_allowed
+from scf_agent.sandbox.settings import LEGACY_K8S_NAMES, SandboxSettings, check_tier_allowed
 from scf_contracts import CONTAINER_BACKED_KINDS, SandboxKind
 
 #: Kinds whose provider preflight runs at worker boot (fail fast, never mid-run).
@@ -54,12 +54,19 @@ def build_sandbox_provider(
     ``kubernetes_clients`` injects ``core_api``/``node_api``/``pod_exec`` (tests).
     """
     if settings.backend == "kubernetes" and settings.kind in CONTAINER_BACKED_KINDS:
+        runtime_classes = {
+            SandboxKind.GVISOR: settings.k8s_gvisor_runtime_class,
+            SandboxKind.MICROVM: settings.k8s_microvm_runtime_class,
+        }
         pods = KubernetesSandboxProvider(
             kind=settings.kind,
             namespace=settings.k8s_namespace,
-            runtime_classes={
-                SandboxKind.GVISOR: settings.k8s_gvisor_runtime_class,
-                SandboxKind.MICROVM: settings.k8s_microvm_runtime_class,
+            runtime_classes=runtime_classes,
+            legacy_namespace=LEGACY_K8S_NAMES.get(settings.k8s_namespace),
+            legacy_runtime_classes={
+                kind: LEGACY_K8S_NAMES[name]
+                for kind, name in runtime_classes.items()
+                if name in LEGACY_K8S_NAMES
             },
             artifact_store=artifact_store,
             output_cap_bytes=settings.output_cap_bytes,
