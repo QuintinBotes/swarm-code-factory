@@ -297,6 +297,10 @@ config:
   # Where the GitHub App PEM is mounted from the Secret (file, not env value).
   githubAppPrivateKeyPath: /etc/forge/secrets/github-app-private-key.pem
   rerankEnabled: "false"
+  # Private hosts SCF may call, by exact name: a code host or an embedder on your
+  # network. ssrfAllowPrivate allows every private address instead.
+  outboundAllowlist: []
+  ssrfAllowPrivate: false
 
 # --------------------------------------------------------------------------- #
 # Spec store (#366). The spec engine keeps its documents on a filesystem, so   #

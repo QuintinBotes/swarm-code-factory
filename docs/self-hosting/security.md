@@ -312,7 +312,7 @@ These operator knobs default to the safe value; tune only with intent.
 | `SCF_RATELIMIT_RPM` | `120` | requests/minute per principal (or client IP) |
 | `SCF_RATELIMIT_BURST` | `60` | token-bucket burst allowance |
 | `SCF_MAX_BODY_BYTES` | `1048576` | max request body (1 MiB) before 413 |
-| `SCF_SSRF_ALLOW_PRIVATE` | `false` | allow private/RFC1918 outbound targets (self-hosted embedder/reranker on an internal network) — loopback, unspecified (`0.0.0.0`, `::`) and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`) stay blocked even when `true` |
+| `SCF_SSRF_ALLOW_PRIVATE` | `false` | allow private/RFC1918 outbound targets (a self-hosted code host, embedder or reranker on an internal network) — loopback, unspecified (`0.0.0.0`, `::`) and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`) stay blocked even when `true` |
 | `SCF_OUTBOUND_ALLOWLIST` | `[]` | JSON list of exact hostnames always permitted outbound |
 | `SCF_DOCS_ENABLED` | `true` | OpenAPI docs; forced **off** when `SCF_ENVIRONMENT=production` unless explicitly set |
 
@@ -323,9 +323,10 @@ Notes:
   coarse per-instance guard and put a shared limiter / WAF at the edge for hard
   global limits. `/health` is always exempt so liveness probes are unaffected.
 - The **SSRF guard** is defense-in-depth, **not** a replacement for the `data`/
-  `mcp` network segmentation below. If your embedder/reranker/MCP endpoints live
+  `mcp` network segmentation below. If your code host or embedder/reranker/MCP endpoints live
   on a private network, add their hostnames to `SCF_OUTBOUND_ALLOWLIST` (narrow)
-  or set `SCF_SSRF_ALLOW_PRIVATE=true` (broad) — do not disable the guard.
+  or set `SCF_SSRF_ALLOW_PRIVATE=true` (broad) — do not disable the guard. In the
+  Helm chart these are `config.outboundAllowlist` and `config.ssrfAllowPrivate`.
 - The guard **pins the address it approved**: the embedder and the release of a
   held automation webhook connect to the address the guard checked, not to a
   second DNS answer (DNS rebinding). The `Host` header and TLS (SNI and

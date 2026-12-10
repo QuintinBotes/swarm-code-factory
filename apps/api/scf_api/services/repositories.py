@@ -60,8 +60,11 @@ def _github_api(host: str) -> str:
     if host == "github.com":
         return "https://api.github.com"
     base = f"https://{host}/api/v3"
+    settings = get_settings()
     try:
-        assert_safe_url(base)
+        assert_safe_url(
+            base, allow_private=settings.ssrf_allow_private, allowlist=settings.outbound_allowlist
+        )
     except SsrfBlockedError:
         raise RepositoryRefused(f"host {host} is not a public address") from None
     return base
