@@ -60,7 +60,7 @@ from scf_workflow import allowed_incident_events, drive_incident
 from scf_workflow.incident.fsm import PAUSED_FROM_KEY
 
 #: States an incident no longer takes duplicate alerts in (the model's open-dedup index).
-_CLOSED_STATES = ("resolved", "postmortem_created", "closed", "cancelled", "failed")
+CLOSED_STATES = ("resolved", "postmortem_created", "closed", "cancelled", "failed")
 _FORWARD_STATES = frozenset(s.value for s in IncidentState)
 _MAX_RETRIES = 2
 _TITLE_CHARS = 512
@@ -241,7 +241,7 @@ class IncidentService:
             .where(
                 Incident.workspace_id == self._ws,
                 Incident.dedup_key == dedup_key,
-                Incident.lifecycle_state.not_in(_CLOSED_STATES),
+                Incident.lifecycle_state.not_in(CLOSED_STATES),
             )
             .with_for_update()
             .execution_options(populate_existing=True)

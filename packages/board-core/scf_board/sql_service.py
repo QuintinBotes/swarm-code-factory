@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, select
 
-from scf_board.exceptions import EntityNotFoundError, NoProjectError
+from scf_board.exceptions import EntityNotFoundError, IncidentHasHistoryError, NoProjectError
 from scf_board.graph import has_cycle, would_create_cycle
 from scf_board.service import (
     _epic_matches,
@@ -720,7 +720,10 @@ class SqlAlchemyBoardService:
 
     def delete_incident(self, incident_id: uuid.UUID) -> None:
         with self._sf() as session:
-            session.delete(self._get(session, Incident, incident_id, "incident"))
+            row = self._get(session, Incident, incident_id, "incident")
+            if row.lifecycle_state is not None:
+                raise IncidentHasHistoryError(row.key)
+            session.delete(row)
             session.commit()
 
     # ------------------------------------------------------------------ #
