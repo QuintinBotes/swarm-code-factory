@@ -50,7 +50,7 @@ def build_sandbox_provider(
     For ``gvisor``/``microvm`` the provider preflight runs immediately (unless
     ``run_preflight=False``), raising ``SandboxRuntimeUnavailable`` when the OCI
     runtime is unregistered or (microvm) ``/dev/kvm`` is absent. ``worktree``
-    raises ``SandboxTierNotAllowed`` outside a development ``FORGE_ENVIRONMENT``.
+    raises ``SandboxTierNotAllowed`` outside a development ``SCF_ENVIRONMENT``.
     ``kubernetes_clients`` injects ``core_api``/``node_api``/``pod_exec`` (tests).
     """
     if settings.backend == "kubernetes" and settings.kind in CONTAINER_BACKED_KINDS:

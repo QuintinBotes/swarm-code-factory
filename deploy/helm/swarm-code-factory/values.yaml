@@ -6,7 +6,7 @@
 # (bundled OFF, managed Postgres/Redis/S3, HA replica counts, digest-pinned
 # images). See docs/self-hosting/kubernetes.md.
 #
-# SECURITY: the dev secret values below (FORGE_SECRET_KEY, AUTH_SECRET, ...) are
+# SECURITY: the dev secret values below (SCF_SECRET_KEY, AUTH_SECRET, ...) are
 # PLACEHOLDERS. Generate real ones with `openssl rand -hex 32` and pass them via
 # --set / a private values file, or (recommended) use secrets.existingSecret with
 # an operator-managed Secret (External Secrets Operator / sealed-secrets / Vault).
@@ -33,8 +33,8 @@ forge:
   publicUrl: ""
   logLevel: info
   # BYOK model provider. `modelProvider` (anthropic|openai) is the master switch,
-  # rendered as FORGE_MODEL_PROVIDER. The key itself is a Secret
-  # (secrets.data.FORGE_MODEL_API_KEY); with that key BLANK the worker runs the
+  # rendered as SCF_MODEL_PROVIDER. The key itself is a Secret
+  # (secrets.data.SCF_MODEL_API_KEY); with that key BLANK the worker runs the
   # offline deterministic ScriptedModelClient (canned output, no network) and logs
   # a WARNING each run — set the key to drive a real provider. `modelName` is
   # optional for anthropic (a reference default is applied) and REQUIRED for openai.
@@ -42,8 +42,8 @@ forge:
   # UPGRADE NOTE (pre-1.0): earlier charts shipped the DEAD keys `MODEL_PROVIDER`
   # (ConfigMap) and `secrets.data.MODEL_PROVIDER_KEY` — nothing read them, so a
   # deploy silently fell back to the scripted client. They are replaced by
-  # FORGE_MODEL_PROVIDER / FORGE_MODEL_NAME (env) and secrets.data.FORGE_MODEL_API_KEY.
-  # Rename any --set secrets.data.MODEL_PROVIDER_KEY=... to FORGE_MODEL_API_KEY.
+  # SCF_MODEL_PROVIDER / SCF_MODEL_NAME (env) and secrets.data.SCF_MODEL_API_KEY.
+  # Rename any --set secrets.data.MODEL_PROVIDER_KEY=... to SCF_MODEL_API_KEY.
   modelProvider: anthropic
   modelName: ""
   # F27 multi-agent coordinator (supervised runs). Rendered as MULTI_AGENT_ENABLED
@@ -257,20 +257,20 @@ secrets:
     # Boot-critical (api/worker fail closed without these — F37). The dev
     # placeholders below MUST be replaced for any real deployment.
     # The instance master key. SECRET_KEY is still accepted as input for one
-    # release and is written to the Secret as FORGE_SECRET_KEY.
-    FORGE_SECRET_KEY: "dev-change-me-FORGE_SECRET_KEY"
+    # release and is written to the Secret as SCF_SECRET_KEY.
+    SCF_SECRET_KEY: "dev-change-me-SCF_SECRET_KEY"
     AUTH_SECRET: "dev-change-me-AUTH_SECRET"
     # Versioned KEK map "1:<b64-32B>[,2:<b64-32B>]" (BYOK vault master key).
-    FORGE_VAULT_KEYS: "1:ZGV2LWNoYW5nZS1tZS0zMi1ieXRlLXZhdWx0LWtleS0xMjM="
+    SCF_VAULT_KEYS: "1:ZGV2LWNoYW5nZS1tZS0zMi1ieXRlLXZhdWx0LWtleS0xMjM="
     API_KEY_PEPPER: "dev-change-me-API_KEY_PEPPER"
     INTERNAL_SERVICE_TOKEN: "dev-change-me-INTERNAL_SERVICE_TOKEN"
     # BYOK model key (OPTIONAL — not boot-critical). Blank -> the worker runs the
     # offline scripted model (see forge.modelProvider). Provider-agnostic fallback:
     # ANTHROPIC_API_KEY / OPENAI_API_KEY take precedence if you set them instead.
-    FORGE_MODEL_API_KEY: ""
+    SCF_MODEL_API_KEY: ""
     # Temporal payload codec key. Required when temporal.enabled=true.
     TEMPORAL_CODEC_KEY: ""
-    # Bundled datastore credentials (used to build FORGE_DATABASE_URL / _REDIS_URL).
+    # Bundled datastore credentials (used to build SCF_DATABASE_URL / _REDIS_URL).
     POSTGRES_PASSWORD: "forge"
     REDIS_PASSWORD: ""
     MINIO_ROOT_USER: "forge"
@@ -284,7 +284,7 @@ secrets:
 
 # Non-secret configuration surfaced through the ConfigMap (never the Secret).
 config:
-  # FORGE_VAULT_ACTIVE_KEY_VERSION is NON-secret (the key material is in the Secret).
+  # SCF_VAULT_ACTIVE_KEY_VERSION is NON-secret (the key material is in the Secret).
   vaultActiveKeyVersion: "1"
   githubAppId: ""
   githubAppSlug: ""
@@ -296,7 +296,7 @@ config:
 # --------------------------------------------------------------------------- #
 # Spec store (#366). The spec engine keeps its documents on a filesystem, so   #
 # the api, Celery worker, Temporal worker and MCP gateway share one volume,    #
-# mounted at /srv/forge/specs (FORGE_SPEC_ROOT). Pods on different nodes need  #
+# mounted at /srv/forge/specs (SCF_SPEC_ROOT). Pods on different nodes need  #
 # ReadWriteMany: EFS (EKS), Filestore (GKE), Azure Files (AKS) or an NFS        #
 # provisioner. ReadWriteOnce renders only when every workload that mounts it   #
 # runs a single replica (e.g. kind). The claim is kept on `helm uninstall`.    #
@@ -324,7 +324,7 @@ postgresql:
   auth:
     username: forge
     database: forge
-    # Reuse the chart Secret so the bundled DB password matches FORGE_DATABASE_URL.
+    # Reuse the chart Secret so the bundled DB password matches SCF_DATABASE_URL.
     existingSecret: ""
     secretKeys:
       adminPasswordKey: POSTGRES_PASSWORD
@@ -333,10 +333,10 @@ postgresql:
     persistence:
       enabled: true
       size: 8Gi
-# A managed or self-run Postgres (#405). The chart puts FORGE_DATABASE_URL without
+# A managed or self-run Postgres (#405). The chart puts SCF_DATABASE_URL without
 # a password in the ConfigMap; every pod that talks to Postgres reads the password
 # as PGPASSWORD from existingSecret (empty: the chart's own Secret) under
-# passwordKey. A FORGE_DATABASE_URL in the operator Secret still wins.
+# passwordKey. A SCF_DATABASE_URL in the operator Secret still wins.
 externalDatabase:
   host: ""
   port: 5432
@@ -362,10 +362,10 @@ redis:
     persistence:
       enabled: true
       size: 8Gi
-# A managed or self-run Redis (#405). FORGE_REDIS_URL (no password) goes in the
-# ConfigMap; the password is read as FORGE_REDIS_PASSWORD from existingSecret
+# A managed or self-run Redis (#405). SCF_REDIS_URL (no password) goes in the
+# ConfigMap; the password is read as SCF_REDIS_PASSWORD from existingSecret
 # (empty: the chart's own Secret) under passwordKey, and SCF inserts it into the
-# URL escaped. A FORGE_REDIS_URL in the operator Secret still wins.
+# URL escaped. A SCF_REDIS_URL in the operator Secret still wins.
 externalRedis:
   host: ""
   port: 6379
@@ -515,7 +515,7 @@ metrics:
 # --------------------------------------------------------------------------- #
 # Durable workflow engine (Temporal, F25 / #277).                              #
 # --------------------------------------------------------------------------- #
-# OFF by default. This chart always sets FORGE_ENVIRONMENT=production, and in production
+# OFF by default. This chart always sets SCF_ENVIRONMENT=production, and in production
 # a repository-changing agent run is REFUSED while the durable engine is off
 # (`ungoverned_run_refused: the durable engine is not selected`, spec FR-005).
 # Runs that change no repository, the board, specs, approvals and knowledge still
@@ -584,7 +584,7 @@ temporal:
 # weaken it (worktree < container < gvisor < microvm), and a missing runtime   #
 # fails loudly — never a silent downgrade. RuntimeClasses are the K8s analogue #
 # of daemon.json `runtimes`: enable them on clusters with runtime-capable node #
-# pools (runsc installed / kata-fc + /dev/kvm). The worker's FORGE_SANDBOX_*   #
+# pools (runsc installed / kata-fc + /dev/kvm). The worker's SCF_SANDBOX_*   #
 # env is derived from this block.                                              #
 # --------------------------------------------------------------------------- #
 sandbox:

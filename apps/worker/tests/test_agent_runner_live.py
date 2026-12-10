@@ -1,6 +1,6 @@
 """HARD-02 AC9 (worker lane): the agent task runs against a real BYOK provider.
 
-Creds-gated + SDK-gated. Skips cleanly when ``FORGE_MODEL_PROVIDER`` / the BYOK
+Creds-gated + SDK-gated. Skips cleanly when ``SCF_MODEL_PROVIDER`` / the BYOK
 key / the ``providers`` extra are absent, so the default ``uv run pytest -q`` lane
 stays hermetic and network-free. See docs/runbooks/live-model.md.
 """
@@ -23,13 +23,13 @@ _SDK_FOR = {"anthropic": "anthropic", "openai": "openai"}
 
 
 def _skip_unless_configured() -> None:
-    provider = (getenv("FORGE_MODEL_PROVIDER") or "").strip().lower()
+    provider = (getenv("SCF_MODEL_PROVIDER") or "").strip().lower()
     if provider not in _SDK_FOR:
         pytest.skip(
-            "FORGE_MODEL_PROVIDER not set (anthropic|openai); see docs/runbooks/live-model.md"
+            "SCF_MODEL_PROVIDER not set (anthropic|openai); see docs/runbooks/live-model.md"
         )
     key = os.environ.get("ANTHROPIC_API_KEY" if provider == "anthropic" else "OPENAI_API_KEY")
-    if not (key or getenv("FORGE_MODEL_API_KEY")):
+    if not (key or getenv("SCF_MODEL_API_KEY")):
         pytest.skip(f"BYOK key absent for provider={provider!r}; see docs/runbooks/live-model.md")
     if importlib.util.find_spec(_SDK_FOR[provider]) is None:
         pytest.skip("providers extra not installed (uv sync --extra providers)")

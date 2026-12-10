@@ -605,7 +605,7 @@ def test_entity_search_and_changes(factory, clock) -> None:
 
 
 def test_ingest_503_without_model(factory, clock, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
     client = _client(factory, clock, _principal())  # real resolver, no provider
     resp = client.post(
         "/world/ingest",

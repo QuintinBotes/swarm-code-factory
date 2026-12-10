@@ -52,7 +52,7 @@ async def test_an_empty_subpath_is_refused_before_any_container(
 ) -> None:
     """#237 — never mount the whole worktree volume (every run's checkout)."""
     provider = ContainerSandboxProvider(client=fake_docker_client)
-    with pytest.raises(SandboxStartupError, match="FORGE_SANDBOX_WORKTREE_ROOT"):
+    with pytest.raises(SandboxStartupError, match="SCF_SANDBOX_WORKTREE_ROOT"):
         await provider.create(container_spec.model_copy(update={"worktree_subpath": ""}))
     assert fake_docker_client.created == []
 
@@ -222,13 +222,13 @@ async def test_the_container_tiers_never_hand_a_command_the_github_app_variables
     request: pytest.FixtureRequest,
     tier: str,
 ) -> None:
-    """#186: the worker's FORGE_GITHUB_* variables reach neither the container nor an exec."""
+    """#186: the worker's SCF_GITHUB_* variables reach neither the container nor an exec."""
     from scf_agent.sandbox import GvisorSandboxProvider, MicroVMSandboxProvider
     from scf_agent.sandbox import microvm as microvm_module
 
     monkeypatch.setattr(microvm_module, "kvm_present", lambda device: True)
-    monkeypatch.setenv("FORGE_GITHUB_APP_ID", "99")
-    monkeypatch.setenv("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", "/run/secrets/github-app.pem")
+    monkeypatch.setenv("SCF_GITHUB_APP_ID", "99")
+    monkeypatch.setenv("SCF_GITHUB_APP_PRIVATE_KEY_PATH", "/run/secrets/github-app.pem")
     fake_docker_client.registered_runtimes = ("runc", "runsc", "kata-fc")
     provider, spec = {
         "container": (ContainerSandboxProvider, "container_spec"),
@@ -244,4 +244,4 @@ async def test_the_container_tiers_never_hand_a_command_the_github_app_variables
         *(call["kwargs"].get("environment") or {} for call in fake_docker_client.exec_create_calls),
     ]
     assert fake_docker_client.exec_create_calls, "the command ran"
-    assert not [name for env in environments for name in env if name.startswith("FORGE_GITHUB_")]
+    assert not [name for env in environments for name in env if name.startswith("SCF_GITHUB_")]

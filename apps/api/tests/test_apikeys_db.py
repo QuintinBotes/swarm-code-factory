@@ -10,7 +10,7 @@ through the backend (mint → verify last-used stamp, revoke, revoke-for-user,
 list) proving byte-for-byte parity with the in-memory store.
 
 Skips cleanly (parked) when no Postgres is reachable; runs under
-``FORGE_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
+``SCF_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
 """
 
 from __future__ import annotations

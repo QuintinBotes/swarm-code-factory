@@ -49,7 +49,7 @@ def test_run_objective_completes_offline() -> None:
 
 
 def test_build_agent_runner_is_offline_safe(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
     runner = build_agent_runner()
     result = run_objective(runner, AgentObjective(objective="Do the thing"))
     # Default scripted model finishes cleanly without any live provider call.
@@ -58,7 +58,7 @@ def test_build_agent_runner_is_offline_safe(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_build_agent_runner_no_creds_uses_scripted(monkeypatch: pytest.MonkeyPatch) -> None:
     """HARD-02 AC8: no provider creds -> the offline scripted client."""
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
     runner = build_agent_runner()
     assert isinstance(runner._model, ScriptedModelClient)
 
@@ -68,11 +68,11 @@ def test_build_agent_runner_warns_on_scripted_fallback(
 ) -> None:
     """No provider configured -> a single loud WARNING that output is canned.
 
-    A self-hoster who never set ``FORGE_MODEL_PROVIDER`` gets ``ScriptedModelClient``
+    A self-hoster who never set ``SCF_MODEL_PROVIDER`` gets ``ScriptedModelClient``
     (offline, deterministic) instead of a real agent run; the fallback must not be
     silent. The warning fires once per resolve (once per run), not per-call spam.
     """
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
     with caplog.at_level(logging.WARNING, logger="forge.agent_runner"):
         build_agent_runner()
     fallback_warnings = [
@@ -81,12 +81,12 @@ def test_build_agent_runner_warns_on_scripted_fallback(
     assert len(fallback_warnings) == 1, "expected exactly one scripted-fallback WARNING"
     message = fallback_warnings[0].getMessage()
     assert "ScriptedModelClient" in message
-    assert "FORGE_MODEL_PROVIDER" in message
+    assert "SCF_MODEL_PROVIDER" in message
 
 
 def test_build_agent_runner_uses_injected_client(monkeypatch: pytest.MonkeyPatch) -> None:
     """HARD-02 AC8: an injected real ``ModelClient`` is used verbatim."""
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
     injected = ScriptedModelClient(responses=[finish_response("injected", confidence=0.9)])
     runner = build_agent_runner(model_client=injected)
     assert runner._model is injected
@@ -100,7 +100,7 @@ def test_build_agent_runner_falls_back_when_sdk_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """HARD-02: creds present but the provider SDK absent -> scripted, never crash."""
-    monkeypatch.setenv("FORGE_MODEL_PROVIDER", "anthropic")
+    monkeypatch.setenv("SCF_MODEL_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     runner = build_agent_runner()
     assert isinstance(runner._model, ScriptedModelClient)
@@ -109,7 +109,7 @@ def test_build_agent_runner_falls_back_when_sdk_missing(
 def test_build_agent_runner_degrades_on_a_blank_bridge_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Final review, I1: a blank ``FORGE_CLI_BRIDGE_TOKEN`` must degrade, not crash.
+    """Final review, I1: a blank ``SCF_CLI_BRIDGE_TOKEN`` must degrade, not crash.
 
     This is the self-hosting guide's three-variable setup with one line
     forgotten. ``LocalCliBridgeClient.__init__`` rejects it with
@@ -118,11 +118,11 @@ def test_build_agent_runner_degrades_on_a_blank_bridge_token(
     ``build_agent_runner`` and took the task with it instead of falling back
     to the offline client (and, in the API, the documented 503).
     """
-    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FORGE_MODEL_API_KEY"):
+    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SCF_MODEL_API_KEY"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("FORGE_MODEL_PROVIDER", "local_cli")
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_URL", "http://host.docker.internal:8099")
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "   ")
+    monkeypatch.setenv("SCF_MODEL_PROVIDER", "local_cli")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_URL", "http://host.docker.internal:8099")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "   ")
 
     runner = build_agent_runner()
 
@@ -148,9 +148,9 @@ def test_build_agent_runner_blank_bridge_token_really_raises_from_the_factory(
 
     config = ModelClientConfig.from_env(
         {
-            "FORGE_MODEL_PROVIDER": "local_cli",
-            "FORGE_CLI_BRIDGE_URL": "http://host.docker.internal:8099",
-            "FORGE_CLI_BRIDGE_TOKEN": "   ",
+            "SCF_MODEL_PROVIDER": "local_cli",
+            "SCF_CLI_BRIDGE_URL": "http://host.docker.internal:8099",
+            "SCF_CLI_BRIDGE_TOKEN": "   ",
         }
     )
     assert config is not None
@@ -182,7 +182,7 @@ def test_run_agent_task_executes_and_serializes() -> None:
 # Supervised multi-agent dispatch (Task 17 — F27 wiring)                       #
 # --------------------------------------------------------------------------- #
 # These payloads carry a task_id, so run_agent_task's dedup guard writes to the
-# real Redis (FORGE_REDIS_URL); ``redis_url`` skips them when none answers.
+# real Redis (SCF_REDIS_URL); ``redis_url`` skips them when none answers.
 
 
 @pytest.fixture
@@ -244,8 +244,8 @@ def test_supervised_mode_dispatches_coordinator_and_persists_rows(
     the supervisor's own ``agent_run`` row), and model-client construction reused
     ``_resolve_model_client`` (the Task-1 scripted-fallback WARNING fires).
     """
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
-    monkeypatch.delenv("FORGE_RECORD_RUNS", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_RECORD_RUNS", raising=False)
     monkeypatch.setenv("MULTI_AGENT_ENABLED", "1")
     _use_sqlite(monkeypatch, sqlite_engine)
 
@@ -302,7 +302,7 @@ def test_default_mode_builds_exactly_one_agent_runner(
     monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]
 ) -> None:
     """Regression: non-supervised modes still build exactly one AgentRunner."""
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
     calls: list[int] = []
     real_build = agent_runner_module.build_agent_runner
 
@@ -326,7 +326,7 @@ def test_supervised_mode_single_runner_never_built(
     monkeypatch: pytest.MonkeyPatch, sqlite_engine: Engine, redis_url: str
 ) -> None:
     """The supervised branch never builds the single-agent runner."""
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
     monkeypatch.setenv("MULTI_AGENT_ENABLED", "1")
     _use_sqlite(monkeypatch, sqlite_engine)
 
@@ -347,7 +347,7 @@ def test_supervised_mode_disabled_gate_escalates_without_db(
     Also covers the DB-unavailable degrade: with no reachable database the
     adapter falls back to the in-memory sink instead of failing the run.
     """
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
     monkeypatch.delenv("MULTI_AGENT_ENABLED", raising=False)
 
     def _no_db() -> Any:
@@ -367,9 +367,9 @@ def test_supervised_mode_recording_is_honest_noop(
     caplog: pytest.LogCaptureFixture,
     redis_url: str,
 ) -> None:
-    """FORGE_RECORD_RUNS=1 on the supervised path: loud no-op, no RunRecording rows."""
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
-    monkeypatch.setenv("FORGE_RECORD_RUNS", "1")
+    """SCF_RECORD_RUNS=1 on the supervised path: loud no-op, no RunRecording rows."""
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
+    monkeypatch.setenv("SCF_RECORD_RUNS", "1")
     monkeypatch.setenv("MULTI_AGENT_ENABLED", "1")
     _use_sqlite(monkeypatch, sqlite_engine)
 
@@ -381,7 +381,7 @@ def test_supervised_mode_recording_is_honest_noop(
     with Session(sqlite_engine) as session:
         assert session.execute(select(RunRecording)).scalars().all() == []
     assert any(
-        "FORGE_RECORD_RUNS" in r.getMessage() and r.levelno == logging.WARNING
+        "SCF_RECORD_RUNS" in r.getMessage() and r.levelno == logging.WARNING
         for r in caplog.records
         if r.name == "forge.multi_agent"
     )
@@ -462,7 +462,7 @@ def _closed_out_in_repo(
     """Close out a run whose repository declares one check exiting ``check_exit``."""
     import subprocess
 
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     repo = tmp_path / "repo"
     (repo / ".forge").mkdir(parents=True)
     (repo / ".forge" / "policy.yaml").write_text(

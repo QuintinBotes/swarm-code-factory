@@ -4,7 +4,7 @@
 :class:`~scf_integrations.pm.sync_engine.InMemoryLinkRepository` that satisfies
 the **same** ``LinkRepository`` protocol (``get`` / ``get_by_scf_task`` /
 ``get_by_external`` / ``upsert`` / ``delete`` / ``list_by_state``) — so the F18
-composition root swaps it in behind ``FORGE_PM_LINK_BACKEND=db`` with no
+composition root swaps it in behind ``SCF_PM_LINK_BACKEND=db`` with no
 behavioural change. The default stays ``memory`` and the in-memory store remains
 the unit-test default (``PMSyncEngine`` is unit-tested against the in-memory
 seam), so every existing sync-engine test stays green untouched.

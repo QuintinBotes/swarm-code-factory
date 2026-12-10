@@ -11,7 +11,7 @@ The ``persist_transition`` Activity writes the Postgres ``workflow_run`` project
 through a session-per-call store, keeping it byte-faithful for the board timeline,
 run-trace viewer, and audit log. The approval and red-team Activities are bound
 to real services (``temporal_services``); every other Activity refuses until its
-service is bound (ADR-0007, issue #170). ``FORGE_ALLOW_FAKE_ACTIVITIES=1`` opts a
+service is bound (ADR-0007, issue #170). ``SCF_ALLOW_FAKE_ACTIVITIES=1`` opts a
 dev worker into the stand-ins in :class:`WorkflowActivities` for the unbound ones.
 """
 
@@ -220,7 +220,7 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
         cleanup_fn=make_cleanup_fn(factory),
         open_station_gate_fn=open_station_gate_service(factory),
         read_station_gate_fn=read_station_gate_service(factory),
-        allow_fakes=getenv("FORGE_ALLOW_FAKE_ACTIVITIES") == "1",
+        allow_fakes=getenv("SCF_ALLOW_FAKE_ACTIVITIES") == "1",
     )
 
 

@@ -6,7 +6,7 @@ Two tiers:
   red-flag guard, secret exclusion + redaction on a seeded corpus, and tenant
   isolation — all proven with the deterministic embedder, since redaction and the
   SQL scope filter are embedder-independent.
-* **``realeval``** (opt-in via ``FORGE_RUN_REALEVAL=1`` + the ``eval`` extra;
+* **``realeval``** (opt-in via ``SCF_RUN_REALEVAL=1`` + the ``eval`` extra;
   ``pytest.importorskip('sentence_transformers')``): the four honest metrics, the
   not-perfect guard on the *measured* run, the ablation, the regression gate, the
   no-call-time-network assertion, and the learned-embedder isolation/redaction
@@ -54,10 +54,10 @@ _FAKE_PEM = (
     "-----END RSA PRIVATE KEY-----"
 )
 
-RUN_REALEVAL = getenv("FORGE_RUN_REALEVAL") == "1"
+RUN_REALEVAL = getenv("SCF_RUN_REALEVAL") == "1"
 requires_realeval = pytest.mark.skipif(
     not RUN_REALEVAL,
-    reason="set FORGE_RUN_REALEVAL=1 (and install the 'eval' extra) to run the "
+    reason="set SCF_RUN_REALEVAL=1 (and install the 'eval' extra) to run the "
     "learned-model real-corpus eval",
 )
 

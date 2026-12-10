@@ -2,7 +2,7 @@
 
 On a local bare mirror, the worktree sandbox and the offline scripted model. The
 entry point always gets an explicit environment mapping: the root conftest sets
-``FORGE_SECRET_KEY`` for the whole test process.
+``SCF_SECRET_KEY`` for the whole test process.
 """
 
 from __future__ import annotations
@@ -106,13 +106,13 @@ def _git(cwd: Path, *args: str) -> str:
 @pytest.fixture
 def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     for name in (
-        "FORGE_MODEL_PROVIDER",
-        "FORGE_RECORD_RUNS",
-        "FORGE_GITHUB_APP_ID",
-        "FORGE_GITHUB_INSTALLATION_ID",
+        "SCF_MODEL_PROVIDER",
+        "SCF_RECORD_RUNS",
+        "SCF_GITHUB_APP_ID",
+        "SCF_GITHUB_INSTALLATION_ID",
     ):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
@@ -482,12 +482,12 @@ def test_inline_and_through_the_entry_point_leave_the_same_run(factory, mirror, 
 def test_the_allowed_and_denied_names_never_overlap() -> None:
     assert not RUN_PROCESS_ALLOWED_ENV & RUN_PROCESS_DENIED_ENV
     assert {
-        "FORGE_GITHUB_APP_ID",
-        "FORGE_GITHUB_INSTALLATION_ID",
-        "FORGE_GITHUB_APP_PRIVATE_KEY_PATH",
-        "FORGE_SECRET_KEY",
-        "FORGE_GITHUB_WEBHOOK_SECRET",
-        "FORGE_DATABASE_URL",
+        "SCF_GITHUB_APP_ID",
+        "SCF_GITHUB_INSTALLATION_ID",
+        "SCF_GITHUB_APP_PRIVATE_KEY_PATH",
+        "SCF_SECRET_KEY",
+        "SCF_GITHUB_WEBHOOK_SECRET",
+        "SCF_DATABASE_URL",
     } <= RUN_PROCESS_DENIED_ENV
     assert RUN_TIME_LIMIT_ENV in RUN_PROCESS_ALLOWED_ENV
 
@@ -512,7 +512,7 @@ def test_a_denied_name_stops_the_process_naming_it_not_its_value(
 @pytest.mark.parametrize(
     "name",
     # The chart's names for the same secrets, and a retained versioned master key.
-    ["GITHUB_APP_PRIVATE_KEY", "FORGE_VAULT_KEYS", "TEMPORAL_CODEC_KEY", "FORGE_SECRET_KEY_V2"],
+    ["GITHUB_APP_PRIVATE_KEY", "SCF_VAULT_KEYS", "TEMPORAL_CODEC_KEY", "SCF_SECRET_KEY_V2"],
 )
 def test_the_charts_secret_names_and_versioned_keys_stop_the_process(
     name: str, capsys: pytest.CaptureFixture[str]
@@ -597,7 +597,7 @@ def _outcome(result: AgentRunResult) -> dict[str, Any]:
 def test_a_supervised_objective_hands_off_what_the_celery_task_returns(
     factory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
     monkeypatch.setenv("MULTI_AGENT_ENABLED", "1")
     monkeypatch.setattr(multi_agent, "create_session_factory", lambda: factory)
     set_dedup_backend(InMemoryDedupBackend())
@@ -991,7 +991,7 @@ class _Provider:
 @pytest.fixture
 def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Provider]:
     """Every run's resolved client is one provider's (the scripted objective's turns)."""
-    monkeypatch.setenv("FORGE_MODEL_PROVIDER", "anthropic")
+    monkeypatch.setenv("SCF_MODEL_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
     client = _Provider(agent_runner_module._scripted_client())
     monkeypatch.setattr(agent_runner_module, "_resolve_model_client", lambda c: c or client)
@@ -1206,3 +1206,62 @@ def test_a_supervised_run_over_its_cap_calls_no_model_inline_or_in_its_own_unit(
     assert _handoff(factory, process_id).status is not RunStatus.SUCCEEDED
     assert "GET spend-cap" in wire.calls()
     assert [r.agent_run_id for r in _costs(factory)] == [None]  # only the seeded spend
+
+
+def _wip(mirror: Path, run_id: uuid.UUID) -> tuple[str, str]:
+    """The run branch's last commit message and its ``health.py``."""
+    branch = run_branch("scf", run_id)
+    return _git(mirror, "log", "-1", "--format=%B", branch), _git(
+        mirror, "show", f"{branch}:health.py"
+    )
+
+
+def test_an_escalated_run_keeps_what_it_never_committed(
+    factory, mirror, scripted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#648: an unfinished run's uncommitted work is committed to its branch, marked WIP."""
+    real = agent_runner_module.run_objective
+
+    def escalated(runner: Any, objective: AgentObjective) -> AgentRunResult:
+        result = real(runner, objective)
+        result.status = RunStatus.ESCALATED  # as a spent budget or a low confidence leaves it
+        return result
+
+    monkeypatch.setattr(agent_runner_module, "run_objective", escalated)
+    run_id, inputs = _seed(factory)
+    run, _ = prepare_run(AgentObjective.model_validate(inputs))
+
+    result = execute_run(run)
+
+    message, content = _wip(mirror, run_id)
+    assert message.startswith("WIP: work left uncommitted when the run ended escalated")
+    assert f"Forge-Run: {run_id}" in message
+    assert content == "ok = True"
+    head = _git(mirror, "rev-parse", run_branch("scf", run_id))
+    assert result.artifacts["wip_commit"] == result.artifacts["head_commit"] == head
+    [change] = result.repo_change_sets
+    assert change.changed_files == ["health.py"]
+
+
+def test_a_run_stopped_by_its_time_limit_keeps_what_it_never_committed(
+    factory, mirror, scripted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#648: the work is kept before the worktree goes, when the loop is interrupted too."""
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    real = agent_runner_module.run_objective
+
+    def stopped(runner: Any, objective: AgentObjective) -> AgentRunResult:
+        real(runner, objective)
+        raise SoftTimeLimitExceeded()
+
+    monkeypatch.setattr(agent_runner_module, "run_objective", stopped)
+    run_id, inputs = _seed(factory)
+    run, _ = prepare_run(AgentObjective.model_validate(inputs))
+
+    with pytest.raises(SoftTimeLimitExceeded):
+        execute_run(run)
+
+    message, content = _wip(mirror, run_id)
+    assert message.startswith("WIP: work left uncommitted when the run ended interrupted")
+    assert content == "ok = True"

@@ -1,7 +1,7 @@
 """Allow-lists, deny-lists and env filters name both prefixes (#595).
 
 A secret set under the new ``SCF_`` name must be kept from a run process or a
-sandbox command exactly as the old ``FORGE_`` name is, and a setting a run process
+sandbox command exactly as its old-prefix name is, and a setting a run process
 needs must reach it under either name.
 """
 

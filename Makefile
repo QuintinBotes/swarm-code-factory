@@ -45,7 +45,7 @@ dev-seed: ## Re-run the idempotent demo-workspace seed against the dev stack
 
 cli-bridge: ## Run the host-side local-CLI bridge (dev/self-host only; see docs/self-hosting/local-cli-provider.md)
 	. scripts/lib/scf-env.sh && scf_env_compat && \
-	FORGE_CLI_BRIDGE_TOKEN=$${FORGE_CLI_BRIDGE_TOKEN:?set FORGE_CLI_BRIDGE_TOKEN} \
+	SCF_CLI_BRIDGE_TOKEN=$${SCF_CLI_BRIDGE_TOKEN:?set SCF_CLI_BRIDGE_TOKEN} \
 	uv run python -m scf_cli_bridge.main
 
 test: ## Run the python test suite
@@ -100,13 +100,13 @@ security: ## HARD-09 security audit roll-up (SAST + deps + secrets + SBOM + matr
 
 load-smoke: ## HARD-11 non-blocking k6 API load smoke (needs k6 + a running API)
 	@command -v k6 >/dev/null 2>&1 || { echo "k6 not installed — see docs/self-hosting/performance.md"; exit 0; }
-	k6 run -e SMOKE=1 -e BASE_URL=$${FORGE_LOAD_BASE_URL:-http://localhost:8000} deploy/load/k6/api_hotpaths.js
+	. scripts/lib/scf-env.sh && scf_env_compat && k6 run -e SMOKE=1 -e BASE_URL=$${SCF_LOAD_BASE_URL:-http://localhost:8000} deploy/load/k6/api_hotpaths.js
 
 perf: ## HARD-11 retrieval-latency bench (resourced runner; writes deploy/load/reports)
-	FORGE_RUN_PERF=1 uv run pytest -m perf packages/evaluation -q
+	SCF_RUN_PERF=1 uv run pytest -m perf packages/evaluation -q
 
 soak: ## HARD-11 bounded multi-tenant soak (resourced runner)
-	FORGE_RUN_SOAK=1 uv run pytest -m soak packages/evaluation -q
+	SCF_RUN_SOAK=1 uv run pytest -m soak packages/evaluation -q
 
 clean: ## Remove python caches and build artifacts
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +

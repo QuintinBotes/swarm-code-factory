@@ -39,15 +39,15 @@ cp .env.example .env
 
 Edit `.env` and set, at minimum:
 
-- `FORGE_SECRET_KEY` and `AUTH_SECRET` — long random strings
+- `SCF_SECRET_KEY` and `AUTH_SECRET` — long random strings
   (`openssl rand -hex 32`).
 - `POSTGRES_PASSWORD` and `MINIO_ROOT_PASSWORD` — strong unique secrets.
 - `DOMAIN` — `localhost` for a local run.
 
 To run agent work, also set your model provider:
 
-- `FORGE_MODEL_PROVIDER=anthropic` and a BYOK key (`ANTHROPIC_API_KEY` /
-  `OPENAI_API_KEY`, or `FORGE_MODEL_API_KEY`) — or configure it later through the
+- `SCF_MODEL_PROVIDER=anthropic` and a BYOK key (`ANTHROPIC_API_KEY` /
+  `OPENAI_API_KEY`, or `SCF_MODEL_API_KEY`) — or configure it later through the
   encrypted vault (see [BYOK](./integrations/byok-and-boards.md)). Left unset, the
   worker runs an offline scripted model and logs a warning.
 
@@ -167,7 +167,11 @@ The statuses are set by **explicit transitions**, not inferred from the
 document's contents: `POST /spec/specs/{id}/clarify` moves a spec to
 `clarifying`, and `POST /spec/specs/{id}/approve` to `approved`. Unresolved
 `open_questions` do **not** move a spec to `clarifying` on their own — a spec
-with open questions sits at `draft`, which the gate blocks just the same. The
+with open questions sits at `draft`, which the gate blocks just the same. A
+save never sets the status: the `status` in a saved document is ignored, and
+saving a changed `approved` spec sends it back to `draft` for re-approval. Only
+a person (a session, or an API key bound to a person) can approve, reject or
+request changes. The
 **[Specs dashboard](http://localhost:8080/specs)** shows each spec's validation
 state.
 
@@ -187,7 +191,8 @@ curl -fsS -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: text/plain" \
 ```
 
 A manifest that fails validation comes back as a 422 naming the field, not a
-500. `{"content": "<yaml>"}` still works if your client prefers JSON, and
+500, and so does one whose `id` names a spec other than the one in the URL.
+`{"content": "<yaml>"}` still works if your client prefers JSON, and
 `{spec_id}` accepts either the key (`SPEC-1`) or its uuid.
 
 See [`examples/specs/`](../examples/specs) for complete, schema-validated
@@ -198,7 +203,30 @@ manifests you can copy.
 Once a spec is `approved`, start a run against it. The **agent runtime** — a
 LangGraph plan → execute → verify loop — picks up the work inside a sandbox
 (a per-task Docker container by default; git-worktree host processes in development only), grounds itself in your codebase through
-the hybrid knowledge pipeline, and opens a pull request for the change.
+the hybrid knowledge pipeline, and commits the change to a run branch,
+`<prefix>/run-<id>` (the prefix is `forge` unless the repository target sets
+`branch_prefix`). The run's result names the branch (`artifacts.branch`) and its
+commit (`artifacts.head_commit`).
+
+Whether that branch leaves the stack as a pull request depends on the stack:
+
+| Stack | Repository runs | Delivery |
+|---|---|---|
+| Production compose (`deploy/docker-compose.yml`), and Helm with `temporal.enabled` | Governed: a workflow run with its spec, plan, diff and scope gates | A pull request, then the `pr` approval gate |
+| Dev stack (`make dev`), default | Ungoverned (`governance: "none"`): no workflow engine runs | A pull request, labelled ungoverned, if the run succeeded and the workspace holds GitHub App credentials |
+| Dev stack with `COMPOSE_PROFILES=temporal` and `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` | Governed, as in production | A pull request, then the `pr` approval gate |
+
+A pull request needs the workspace's GitHub App, installed on the repository (see
+[the live GitHub runbook](./runbooks/live-github.md)). A run that cannot open one
+says why in `artifacts.pull_request.status`: `not_configured` (no credentials),
+`no_changes`, or `ungoverned_refused` (a run outside a workflow run on a stack
+that runs the engine). A run that ended `escalated` is not delivered.
+
+To push the branch without opening a pull request, set `"delivery": "branch"` on
+the run's repository target (`repo_targets`). The run then pushes
+`<prefix>/run-<id>` with the workspace's GitHub App and records
+`artifacts.delivery` with the branch, the commit and `pushed`. This applies to
+ungoverned runs; a governed run always opens its pull request.
 
 Follow it live in the **[run-trace viewer](http://localhost:8080/runs)**: every
 step, tool call, and decision is recorded, so you can see exactly what the agent

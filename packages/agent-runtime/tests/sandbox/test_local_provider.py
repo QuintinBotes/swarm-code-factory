@@ -43,7 +43,7 @@ async def test_run_nonzero_exit(tmp_worktree: str) -> None:
 
 async def test_run_env_passthrough(tmp_worktree: str) -> None:
     session = await LocalSandboxProvider().create(_spec(tmp_worktree))
-    out = await session.run("echo $FORGE_X", cwd=tmp_worktree, timeout_s=10, env={"FORGE_X": "42"})
+    out = await session.run("echo $SCF_X", cwd=tmp_worktree, timeout_s=10, env={"SCF_X": "42"})
     assert out.stdout.strip() == "42"
 
 
@@ -84,18 +84,18 @@ def test_factory_returns_local_for_worktree() -> None:
 async def test_the_worktree_tier_never_hands_a_command_the_github_app_variables(
     tmp_worktree: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#186: the worker's FORGE_GITHUB_* variables stay out of every command it runs."""
-    monkeypatch.setenv("FORGE_GITHUB_APP_ID", "99")
-    monkeypatch.setenv("FORGE_GITHUB_INSTALLATION_ID", "999")
-    monkeypatch.setenv("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", "/run/secrets/github-app.pem")
+    """#186: the worker's SCF_GITHUB_* variables stay out of every command it runs."""
+    monkeypatch.setenv("SCF_GITHUB_APP_ID", "99")
+    monkeypatch.setenv("SCF_GITHUB_INSTALLATION_ID", "999")
+    monkeypatch.setenv("SCF_GITHUB_APP_PRIVATE_KEY_PATH", "/run/secrets/github-app.pem")
     monkeypatch.setenv("SCF_UNRELATED", "kept")
     session = await LocalSandboxProvider().create(_spec(tmp_worktree))
 
     inherited = await session.run("env", cwd=tmp_worktree, timeout_s=10)
     explicit = await session.run(
-        "env", cwd=tmp_worktree, timeout_s=10, env={"FORGE_GITHUB_APP_ID": "99", "X": "1"}
+        "env", cwd=tmp_worktree, timeout_s=10, env={"SCF_GITHUB_APP_ID": "99", "X": "1"}
     )
 
-    assert "FORGE_GITHUB_" not in inherited.stdout + explicit.stdout
+    assert "SCF_GITHUB_" not in inherited.stdout + explicit.stdout
     assert "SCF_UNRELATED=kept" in inherited.stdout
     assert "X=1" in explicit.stdout

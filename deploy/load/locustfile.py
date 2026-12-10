@@ -8,7 +8,7 @@ Usage (headless, manual/nightly)::
     locust -f deploy/load/locustfile.py --headless -u 20 -r 5 -t 3m \\
         --host http://localhost:8000
 
-Set ``FORGE_LOAD_API_KEY`` to a workspace API key to exercise the authenticated
+Set ``SCF_LOAD_API_KEY`` to a workspace API key to exercise the authenticated
 routes; without it only ``/health`` is driven (no external creds needed).
 """
 

@@ -126,14 +126,14 @@ def test_resolve_settings_container_downgrade_request_stays_gvisor() -> None:
 
 def test_settings_from_env_kernel_fields(monkeypatch) -> None:
     env = {
-        "FORGE_SANDBOX_KIND": "microvm",
-        "FORGE_SANDBOX_GVISOR_RUNTIME": "my-runsc",
-        "FORGE_SANDBOX_GVISOR_PLATFORM": "kvm",
-        "FORGE_SANDBOX_MICROVM_RUNTIME": "kata-fc2",
-        "FORGE_SANDBOX_MICROVM_VCPUS": "4",
-        "FORGE_SANDBOX_MICROVM_MEMORY_MB": "8192",
-        "FORGE_SANDBOX_REQUIRE_KVM": "false",
-        "FORGE_SANDBOX_JAILER_ROOT": "/srv/jailer",
+        "SCF_SANDBOX_KIND": "microvm",
+        "SCF_SANDBOX_GVISOR_RUNTIME": "my-runsc",
+        "SCF_SANDBOX_GVISOR_PLATFORM": "kvm",
+        "SCF_SANDBOX_MICROVM_RUNTIME": "kata-fc2",
+        "SCF_SANDBOX_MICROVM_VCPUS": "4",
+        "SCF_SANDBOX_MICROVM_MEMORY_MB": "8192",
+        "SCF_SANDBOX_REQUIRE_KVM": "false",
+        "SCF_SANDBOX_JAILER_ROOT": "/srv/jailer",
     }
     settings = SandboxSettings.from_env(env)
     assert settings.kind is SandboxKind.MICROVM

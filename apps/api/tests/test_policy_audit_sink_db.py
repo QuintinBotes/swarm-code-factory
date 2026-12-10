@@ -10,7 +10,7 @@ null-run path), durability across sink instances, and structural + behavioural
 parity with the in-memory sink both backends implement.
 
 Skips cleanly (parked) when no Postgres is reachable; runs under
-``FORGE_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
+``SCF_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
 """
 
 from __future__ import annotations

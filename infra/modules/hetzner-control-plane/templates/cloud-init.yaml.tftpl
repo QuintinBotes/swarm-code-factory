@@ -20,10 +20,10 @@ write_files:
   - path: /etc/forge/bootstrap.env
     permissions: "0644"
     content: |
-      FORGE_REPO_URL=${repo_url}
-      FORGE_REPO_REF=${repo_ref}
-      FORGE_COMPOSE_FILE=${compose_file}
-      FORGE_BOOTSTRAP_AT=cloud-init
+      SCF_REPO_URL=${repo_url}
+      SCF_REPO_REF=${repo_ref}
+      SCF_COMPOSE_FILE=${compose_file}
+      SCF_BOOTSTRAP_AT=cloud-init
 
 runcmd:
   # --- Docker Engine (official convenience repo) ---------------------- #

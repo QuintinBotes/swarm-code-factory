@@ -88,7 +88,7 @@ rules:
     languages: [python]
     severity: ERROR
     message: >
-      Ciphers must be keyed from FORGE_SECRET_KEY-derived material, never a
+      Ciphers must be keyed from SCF_SECRET_KEY-derived material, never a
       hardcoded literal (spec: creds-handling; HARD-10 owns the key seam).
     pattern-either:
       - pattern: FernetCipher(b"...")

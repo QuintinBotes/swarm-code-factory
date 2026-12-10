@@ -264,7 +264,7 @@ async def test_a_run_on_the_workers_activities_reaches_its_spec_gate(
     """The production wiring end to end: ``build_activities`` over the
     database (fakes only for the agent/red-team stand-ins), the run created
     in the API's workspace-scoped store."""
-    monkeypatch.setenv("FORGE_ALLOW_FAKE_ACTIVITIES", "1")
+    monkeypatch.setenv("SCF_ALLOW_FAKE_ACTIVITIES", "1")
     task_id = _seed_task(factory)
     activities = tm.build_activities(factory)
 

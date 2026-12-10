@@ -150,10 +150,10 @@ def _chart_env(port: int, ca: Path) -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("PG", "FORGE_DATABASE", "FORGE_TEST_DATABASE"))
+        if not k.startswith(("PG", "SCF_DATABASE", "SCF_TEST_DATABASE"))
     }
     env.update(
-        FORGE_DATABASE_URL=f"postgresql+psycopg://forge@localhost:{port}/forge",
+        SCF_DATABASE_URL=f"postgresql+psycopg://forge@localhost:{port}/forge",
         PGPASSWORD=PASSWORD,
         PGSSLMODE="verify-full",
         PGSSLROOTCERT=str(ca),

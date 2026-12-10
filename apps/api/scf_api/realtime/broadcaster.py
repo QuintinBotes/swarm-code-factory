@@ -196,7 +196,7 @@ def get_broadcaster(
 
 
 def realtime_redis_enabled(settings: Settings) -> bool:
-    """Whether the Redis fan-out backend is selected (``FORGE_REALTIME_BACKEND=redis``)."""
+    """Whether the Redis fan-out backend is selected (``SCF_REALTIME_BACKEND=redis``)."""
     return settings.realtime_backend == "redis"
 
 

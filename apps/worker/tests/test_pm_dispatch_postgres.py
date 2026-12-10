@@ -4,7 +4,7 @@ Two concurrent ``maybe_dispatch`` evaluations must not both start a run: the
 dispatch session takes a ``SELECT ... FOR UPDATE`` row lock on the
 ``PMConnection`` and re-runs the guard under it, so a second evaluation for
 the same issue, the same delivery, or past the ``max_active_runs`` cap is
-skipped. Skips cleanly (parked) without ``FORGE_TEST_DATABASE_URL`` — see the
+skipped. Skips cleanly (parked) without ``SCF_TEST_DATABASE_URL`` — see the
 root ``conftest.py`` ``pg_engine`` fixture.
 """
 

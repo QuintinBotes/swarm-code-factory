@@ -119,7 +119,7 @@ class HybridRetriever:
         if self._semantic_store is None:
             raise VectorLegUnconfiguredError(
                 "vector search requires a configured embedder "
-                "(set FORGE_EMBEDDING_PROVIDER); the BM25 leg remains available"
+                "(set SCF_EMBEDDING_PROVIDER); the BM25 leg remains available"
             )
         return _to_ranked(self._semantic_store.search(query, scope, k))
 
