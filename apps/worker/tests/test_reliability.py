@@ -292,16 +292,14 @@ def test_scftask_does_not_retry_deterministic_error() -> None:
 
 
 def test_is_duplicate_first_then_replay() -> None:
-    task = ScfTask()
-    task.name = "forge.test.dedup"
+    task = run_agent_task  # bound, so it has a request
     assert task.is_duplicate("key-1") is False  # first sight claims the slot
     assert task.is_duplicate("key-1") is True  # replay is a duplicate
     assert task.is_duplicate("key-2") is False  # different key is independent
 
 
 def test_is_duplicate_ignores_empty_key() -> None:
-    task = ScfTask()
-    task.name = "forge.test.dedup"
+    task = run_agent_task  # bound, so it has a request
     assert task.is_duplicate(None) is False
     assert task.is_duplicate("") is False
     # Repeated None never collapses (idempotency is opt-in).
@@ -325,9 +323,16 @@ def test_redis_dedup_backend_setnx_semantics() -> None:
             self.store[key] = value
             return True
 
+        def delete(self, key: str) -> None:
+            del self.store[key]
+
     backend = RedisDedupBackend(FakeRedis())
     assert backend.seen("k", ttl_s=60) is False
     assert backend.seen("k", ttl_s=60) is True
+    backend.hold("k", ttl_s=60)
+    assert backend.seen("k", ttl_s=60) is True
+    backend.release("k")
+    assert backend.seen("k", ttl_s=60) is False
 
 
 def test_in_memory_dedup_ttl_eviction() -> None:
