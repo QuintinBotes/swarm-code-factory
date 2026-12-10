@@ -400,6 +400,7 @@ DECLARED: dict[str, Permission] = {
             "GET /integration/routes/map",
             "POST /integration/routes/resolve",
             "GET /integration/repositories/{connection_id}",
+            "GET /repositories/{connection_id}/readiness",
             "GET /approvals",
             "GET /approvals/count",
             "GET /approvals/{approval_id}",
