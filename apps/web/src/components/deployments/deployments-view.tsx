@@ -40,9 +40,6 @@ import { GatePanel } from "./gate-panel";
 import { PipelineStages } from "./pipeline-stages";
 import { PromoteDialog, type PromoteTarget } from "./promote-dialog";
 
-/** Placeholder project until project routing lands (mirrors the sprints screen). */
-export const DEFAULT_PROJECT_ID = "default";
-
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -82,7 +79,7 @@ function actionErrorMessage(error: unknown, verb: string): string {
 }
 
 export interface DeploymentsViewProps {
-  projectId?: string;
+  projectId: string;
   client?: ScfApiClient;
 }
 
@@ -96,7 +93,7 @@ export interface DeploymentsViewProps {
  * decision so the pipeline's live markers advance the moment a gate clears.
  */
 export function DeploymentsView({
-  projectId = DEFAULT_PROJECT_ID,
+  projectId,
   client = apiClient,
 }: DeploymentsViewProps) {
   const [picked, setPicked] = useState<string | null>(null);

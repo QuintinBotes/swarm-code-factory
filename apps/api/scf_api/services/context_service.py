@@ -44,7 +44,13 @@ from scf_db.models import (
 )
 from scf_knowledge import KnowledgeService
 from scf_knowledge.text import is_instruction_path, strip_uri_credentials
-from scf_spec import FileSpecEngine, SpecNotFoundError, is_spec_key, spec_id_for_key
+from scf_spec import (
+    FileSpecEngine,
+    SpecNotFoundError,
+    SpecUnreadableError,
+    is_spec_key,
+    spec_id_for_key,
+)
 from scf_world import (
     KNOWN_AS_KEY,
     EntityData,
@@ -486,13 +492,21 @@ def _spec_candidates(
             continue
         try:
             manifest = engine.read_manifest(resolved)
-        except SpecNotFoundError:
+        except (SpecNotFoundError, SpecUnreadableError) as exc:
             # A key-shaped token in prose is not necessarily a spec; only a
             # caller-supplied id earns a dropped entry.
             if raw in caller_set:
                 dropped.append(
                     DroppedItemOut(
-                        kind="spec", id=raw, source=f"spec:{raw}", reason="spec_not_found", tokens=0
+                        kind="spec",
+                        id=raw,
+                        source=f"spec:{raw}",
+                        reason=(
+                            "spec_not_found"
+                            if isinstance(exc, SpecNotFoundError)
+                            else "spec_unreadable"
+                        ),
+                        tokens=0,
                     )
                 )
             continue

@@ -15,6 +15,7 @@ Lifecycle: ``constitution_init`` -> ``spec_create`` (draft) -> ``spec_clarify``
 
 from __future__ import annotations
 
+import logging
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -40,6 +41,7 @@ from scf_spec.errors import (
     SpecKeyError,
     SpecNotFoundError,
     SpecReconcileWarning,
+    SpecUnreadableError,
 )
 from scf_spec.gates import (
     IMPLEMENTABLE_STATUSES,
@@ -71,6 +73,8 @@ from scf_spec.templates import (
     render_validation_md,
 )
 from scf_spec.traceability import build_validation_report
+
+logger = logging.getLogger(__name__)
 
 #: Constitution principles seeded when none are supplied (SCF_SPEC principles).
 DEFAULT_PRINCIPLES: tuple[str, ...] = (
@@ -377,8 +381,11 @@ class FileSpecEngine:
         )
 
     def list_specs(self) -> list[SpecManifest]:
-        """Every spec under this root, in spec-directory order."""
-        return [self._load_dir_manifest(spec_dir) for spec_dir in self._iter_spec_dirs()]
+        """Every spec under this root, in spec-directory order.
+
+        One that can't be read is left out, and logged by name (#829).
+        """
+        return [spec for _, spec in self._iter_specs() if isinstance(spec, SpecManifest)]
 
     def read_manifest(self, spec_id: uuid.UUID) -> SpecManifest:
         """Read a spec manifest by its (deterministic) uuid."""
@@ -529,6 +536,17 @@ class FileSpecEngine:
             ).exists():
                 yield entry
 
+    def _iter_specs(self) -> Iterator[tuple[Path, SpecManifest | SpecUnreadableError]]:
+        """Every spec's folder with its manifest, or with why that can't be read (#829)."""
+        for spec_dir in self._iter_spec_dirs():
+            spec: SpecManifest | SpecUnreadableError
+            try:
+                spec = self._load_dir_manifest(spec_dir)
+            except (ValueError, yaml.YAMLError, OSError) as exc:
+                spec = SpecUnreadableError(f"the spec in {spec_dir.name} can't be read: {exc}")
+                logger.warning("%s", spec)
+            yield spec_dir, spec
+
     def _load_dir_manifest(self, spec_dir: Path) -> SpecManifest:
         """Load a spec's canonical manifest, reconciling the two serializations.
 
@@ -579,10 +597,15 @@ class FileSpecEngine:
         return result
 
     def _resolve_optional(self, spec_id: uuid.UUID) -> tuple[Path, SpecManifest] | None:
-        for spec_dir in self._iter_spec_dirs():
-            manifest = self._load_dir_manifest(spec_dir)
-            if spec_id_for_key(manifest.id) == spec_id:
-                return spec_dir, manifest
+        unreadable: SpecUnreadableError | None = None
+        for spec_dir, spec in self._iter_specs():
+            if isinstance(spec, SpecManifest):
+                if spec_id_for_key(spec.id) == spec_id:
+                    return spec_dir, spec
+            elif spec_id == spec_id_for_key(_dir_key(spec_dir)):
+                unreadable = spec
+        if unreadable is not None:
+            raise unreadable
         return None
 
     def _resolve_dir_optional(self, spec_id: uuid.UUID) -> Path | None:
@@ -590,8 +613,9 @@ class FileSpecEngine:
         return resolved[0] if resolved else None
 
     def _locate_task(self, task_id: uuid.UUID) -> tuple[Path, SpecManifest, TaskDTO, list[TaskDTO]]:
-        for spec_dir in self._iter_spec_dirs():
-            manifest = self._load_dir_manifest(spec_dir)
+        for spec_dir, manifest in self._iter_specs():
+            if not isinstance(manifest, SpecManifest):
+                continue
             tasks = generate_tasks(manifest, self._task_ids(spec_dir))
             for task in tasks:
                 # A task on a board since before #452 keeps its key-derived id.
@@ -643,8 +667,8 @@ class FileSpecEngine:
         ``SPEC-894``.
         """
         highest = 0
-        for spec_dir in self._iter_spec_dirs():
-            existing = self._load_dir_manifest(spec_dir).id
+        for spec_dir, spec in self._iter_specs():
+            existing = spec.id if isinstance(spec, SpecManifest) else _dir_key(spec_dir)
             if spec_prefix(existing) != prefix:
                 continue
             number = spec_number(existing)
@@ -660,7 +684,18 @@ class FileSpecEngine:
     @staticmethod
     def _write(path: Path, text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        # Renamed into place, so a read sees the file before the save or after it (#829).
+        part = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
+        try:
+            part.write_text(text, encoding="utf-8")
+            part.replace(path)
+        finally:
+            part.unlink(missing_ok=True)
+
+
+def _dir_key(spec_dir: Path) -> str:
+    """The spec key a folder's name starts with: ``SPEC-1`` of ``SPEC-1-search``."""
+    return "-".join(spec_dir.name.split("-")[:2])
 
 
 __all__ = ["DEFAULT_GUARDRAILS", "DEFAULT_PRINCIPLES", "FileSpecEngine"]

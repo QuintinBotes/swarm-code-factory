@@ -54,11 +54,12 @@ of needing its own copy of the CLI.
 | `SCF_LOCAL_CLI_TIMEOUT_S` | `600` | Per-request CLI subprocess timeout, in seconds. |
 | `SCF_CLI_BRIDGE_MAX_CONCURRENCY` | `4` | Max concurrent `/v1/complete` CLI subprocess spawns. |
 | `SCF_LOCAL_CLI_PREFERENCE` | `claude,codex,muse` | Comma-separated order of CLIs to try. Read from **this** process's environment: the bridge is what spawns the binary, so this is the copy that decides which one runs (the worker's copy only labels the run). Also the candidate set — naming only an uninstalled CLI yields `provider_unavailable`. |
-| `SCF_LOCAL_CLI_MODEL` | unset | The CLI's own model (`--model`, or `-m` for codex), e.g. `muse-wonder-full-1.0`. Unset keeps the CLI's default; a value that looks like a flag is ignored. |
+| `SCF_LOCAL_CLI_MODEL` | unset | The CLI's own model (`--model`, or `-m` for codex), e.g. `muse-wonder-full-1.0`. Applies to the preferred CLI only. Unset keeps the CLI's default; a value that looks like a flag is ignored. |
 
 ## Endpoints
 
-* `GET /health` — returns detected CLIs and `non_loopback_override_set`: whether
+* `GET /health` — returns detected CLIs, `cli_by_name` (this bridge has
+  `/v1/complete/{cli}`) and `non_loopback_override_set`: whether
   `SCF_CLI_BRIDGE_ALLOW_NON_LOOPBACK` was set on THIS process's config. This
   is not a report of the actual bound socket — the process cannot see that
   when launched via `uvicorn scf_cli_bridge.main:app --host ...` (see
@@ -66,6 +67,8 @@ of needing its own copy of the CLI.
   if you need to confirm actual exposure. No authentication required.
 * `POST /v1/complete` — accepts a `ModelRequest` body, returns a `ModelResponse`.
   Requires `Authorization: Bearer <SCF_CLI_BRIDGE_TOKEN>`.
+* `POST /v1/complete/{cli}` — the same, run by that CLI (`claude`, `codex` or `muse`)
+  or by none: `provider_unavailable` when it is not among the detected ones.
 
 ## Running it
 

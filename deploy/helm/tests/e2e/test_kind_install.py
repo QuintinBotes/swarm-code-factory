@@ -248,7 +248,7 @@ def test_state_survives_api_restart(cluster: str, tmp_path: Path) -> None:
     worker = f"deploy/{RELEASE}-worker"
     _kubectl(ctx, "rollout", "status", worker, "--timeout=180s")
     for _ in range(12):
-        found = _kubectl(ctx, "exec", worker, "--", "grep", "-rlF", spec_name, "/srv/forge/specs")
+        found = _kubectl(ctx, "exec", worker, "--", "grep", "-rlF", spec_name, "/srv/scf/specs")
         if found.returncode == 0 or "container not found" not in found.stderr:
             break
         time.sleep(5)

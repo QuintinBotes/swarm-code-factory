@@ -35,6 +35,7 @@ from scf_contracts.enums import (
     RepoProvider,
     RuleEffect,
     RunStatus,
+    RunStopReason,
     SpecStatus,
     StepKind,
     SyncMode,
@@ -354,6 +355,9 @@ class AgentObjective(_Model):
     description: str | None = None
     instructions: str | None = None
     execution_mode: ExecutionMode = ExecutionMode.SINGLE_AGENT
+    #: ``report`` reads and measures a repository and writes a report; it changes
+    #: nothing, so it has no branch, commit or pull request (#649).
+    run_kind: Literal["change", "report"] = "change"
     skill_profile: SkillProfile | None = None
     repo_targets: list[RepoTarget] = Field(default_factory=list)
     knowledge_scope: KnowledgeScope | None = None
@@ -367,6 +371,20 @@ class AgentObjective(_Model):
     max_retries: int = DEFAULT_MAX_RETRIES
     model: str | None = None
     context: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _valid_report_run(self) -> AgentObjective:
+        if self.run_kind == "change":
+            return self
+        if len(self.repo_targets) != 1:
+            raise ValueError("a report run reads exactly one repository: name it in repo_targets")
+        if self.execution_mode != ExecutionMode.SINGLE_AGENT:
+            raise ValueError("a report run is a single_agent run")
+        if self.task_id is not None or self.acceptance_criteria:
+            raise ValueError(
+                "a report run changes nothing, so it takes no task_id or acceptance_criteria"
+            )
+        return self
 
     @property
     def primary_repo_target(self) -> RepoTarget | None:
@@ -405,6 +423,14 @@ class RepoChangeSet(_Model):
     has_changes: bool = False
 
 
+class UnmetCriterion(_Model):
+    """An acceptance criterion a run ended without meeting, and why (#639)."""
+
+    id: str
+    text: str
+    reason: str
+
+
 class AgentRunResult(_Model):
     """Structured output of ``AgentRuntime.run`` (spec: AgentRun ``steps``/output)."""
 
@@ -419,6 +445,11 @@ class AgentRunResult(_Model):
     acceptance_criteria_satisfied: list[str] = Field(default_factory=list)
     artifacts: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
+    #: Why the run stopped before it finished its instructions; ``None`` when it did not (#639).
+    stop_reason: RunStopReason | None = None
+    #: The same in a sentence, naming the setting that raises a limit.
+    stop_detail: str | None = None
+    unmet_criteria: list[UnmetCriterion] = Field(default_factory=list)
     # F22: one change set per repo target (empty on the V1 single-repo path).
     repo_change_sets: list[RepoChangeSet] = Field(default_factory=list)
 

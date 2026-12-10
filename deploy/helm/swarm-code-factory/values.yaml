@@ -279,7 +279,7 @@ secrets:
     REDIS_PASSWORD: ""
     # kept: persistent name, renaming would orphan existing data
     MINIO_ROOT_USER: "forge"
-    MINIO_ROOT_PASSWORD: "forge-change-me"
+    MINIO_ROOT_PASSWORD: "scf-change-me"
     # Integration credentials (optional; blank = feature disabled).
     GITHUB_APP_PRIVATE_KEY: ""
     GITHUB_APP_WEBHOOK_SECRET: ""
@@ -301,7 +301,7 @@ config:
 # --------------------------------------------------------------------------- #
 # Spec store (#366). The spec engine keeps its documents on a filesystem, so   #
 # the api, Celery worker, Temporal worker and MCP gateway share one volume,    #
-# mounted at /srv/forge/specs (SCF_SPEC_ROOT). Pods on different nodes need  #
+# mounted at /srv/scf/specs (SCF_SPEC_ROOT). Pods on different nodes need  #
 # ReadWriteMany: EFS (EKS), Filestore (GKE), Azure Files (AKS) or an NFS        #
 # provisioner. ReadWriteOnce renders only when every workload that mounts it   #
 # runs a single replica (e.g. kind). The claim is kept on `helm uninstall`.    #

@@ -68,6 +68,7 @@ SKIP = (
     "tests/rename_allowlist.toml",
     "tests/test_rename_allowlist.py",
     "docs/self-hosting/rename-to-swarm-code-factory.md",
+    "deploy/scripts/migrate-names.sh",  # moves data from the old names: it must name them
 )
 # Existing migrations: only a first-party import line may change.
 MIGRATIONS = "packages/db/migrations/versions/"
