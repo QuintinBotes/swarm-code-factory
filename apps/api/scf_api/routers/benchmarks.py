@@ -7,7 +7,7 @@ scoped by the authenticated principal's workspace — a cross-workspace id
 surfaces as 404, never a leak.
 
 Internal agent-driven runs now exist for the F41 Self-Eval Gate: the
-``forge.self_eval.run`` worker task (``scf_worker.tasks.self_eval_run``) drives
+``scf.self_eval.run`` worker task (``scf_worker.tasks.self_eval_run``) drives
 the live ``ProductionEvalRunner`` over a workspace's PRIVATE per-repo suite and
 records the baseline the gate blocks regressions against. They run in the worker,
 not this request path — a private-suite run is minutes-long and agent-driven — so

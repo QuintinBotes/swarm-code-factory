@@ -52,7 +52,7 @@ export interface WorldGraphProps {
 const FOCAL_RADIUS = 30;
 const NEIGHBOUR_RADIUS = 26;
 
-function truncate(label: string, max: number): string {
+export function truncate(label: string, max: number): string {
   return label.length > max ? `${label.slice(0, max - 1)}…` : label;
 }
 

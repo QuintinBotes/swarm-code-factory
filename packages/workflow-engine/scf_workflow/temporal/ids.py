@@ -38,7 +38,7 @@ def activity_idempotency_key(workflow_run_id: uuid.UUID | str, effect: str, atte
 
 
 def agent_run_id(workflow_run_id: uuid.UUID, attempt: int = 0) -> uuid.UUID:
-    """The id ``forge.run_agent`` gives the agent run of a run's ``attempt`` (#276).
+    """The id ``scf.run_agent`` gives the agent run of a run's ``attempt`` (#276).
 
     Known before the agent runs, so whoever starts the run can name it.
     """

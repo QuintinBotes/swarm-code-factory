@@ -447,11 +447,7 @@ def update_connection(
 
     if request.index_strategy is MCPIndexStrategy.SYNC_AND_INDEX:
         source_id = mcp_index_service.ensure_indexed_source(
-            factory,
-            slug=updated.id,
-            workspace_id=principal.workspace_id,
-            allowed_namespaces=updated.allowed_namespaces,
-            freshness_sla_minutes=updated.freshness_sla_minutes,
+            factory, updated, workspace_id=principal.workspace_id
         )
         mcp_index_service.enqueue_full_sync(source_id)
     elif request.index_strategy is MCPIndexStrategy.QUERY_THROUGH:
@@ -480,11 +476,7 @@ def reindex_connection(
             detail="connection is not in sync_and_index mode",
         )
     source_id = mcp_index_service.ensure_indexed_source(
-        factory,
-        slug=connection.id,
-        workspace_id=principal.workspace_id,
-        allowed_namespaces=connection.allowed_namespaces,
-        freshness_sla_minutes=connection.freshness_sla_minutes,
+        factory, connection, workspace_id=principal.workspace_id
     )
     mcp_index_service.enqueue_full_sync(source_id)
     return {"status": "enqueued", "source_id": str(source_id)}
