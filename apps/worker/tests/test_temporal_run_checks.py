@@ -39,7 +39,7 @@ from scf_db.models import (
 )
 from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
-from scf_worker import temporal_main
+from scf_worker import temporal_main, temporal_services
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import _failing_checks, _sandbox_facts, run_checks_service
 from scf_workflow.temporal.payloads import ChecksResult, NotifyInput, RunChecksInput
@@ -641,9 +641,10 @@ async def test_the_builder_is_told_which_failed_check_was_flaky(
 
 
 async def test_reruns_stop_when_the_activity_has_no_time_left(
-    factory: sessionmaker[Session], repo: tuple[Path, Path]
+    factory: sessionmaker[Session], repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The bare environment's attempt timed out long ago: no rerun, the check fails."""
+    """The attempt's time is up once the check has run: no rerun, the check fails."""
+    monkeypatch.setattr(temporal_services, "activity_deadline", lambda: datetime.now(UTC))
     work, mirror = repo
     _set_policy(work, mirror, _flaky_policy("flaky_reruns: 3\n"))
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
