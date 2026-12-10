@@ -50,7 +50,7 @@ def _build_incident_client(registry: IncidentServiceRegistry) -> TestClient:
         user_id=uuid.uuid4(),
         workspace_id=WS_ID,
         role=UserRole.MEMBER,
-        email="obs-analytics@forge.local",
+        email="obs-analytics@scf.local",
         auth_method="test",
         scopes=["*"],
     )
@@ -218,7 +218,7 @@ def analytics_client(
             user_id=uuid.uuid4(),
             workspace_id=workspace_id,
             role=UserRole.MEMBER,
-            email="obs-analytics@forge.local",
+            email="obs-analytics@scf.local",
             auth_method="test",
             scopes=["*"],
         )

@@ -59,7 +59,7 @@ def _member_principal() -> Principal:
         user_id=uuid.UUID("00000000-0000-0000-0000-0000000000b2"),
         workspace_id=uuid.UUID("00000000-0000-0000-0000-0000000000a1"),
         role=UserRole.MEMBER,
-        email="member@forge.local",
+        email="member@scf.local",
         auth_method="test",
         scopes=["*"],
     )

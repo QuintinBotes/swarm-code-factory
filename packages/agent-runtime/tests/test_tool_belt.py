@@ -115,7 +115,7 @@ def test_git_commit_commits_locally_with_trailer_and_skips_repo_hooks(repo: Path
     result = belt.dispatch("git_commit", {"message": "Implement handler"})
     assert result.ok, result.error
     assert result.data["sha"] == _git(repo, "rev-parse", "HEAD")
-    assert _git(repo, "log", "-1", "--format=%B").endswith("Forge-Run: run-42")
+    assert _git(repo, "log", "-1", "--format=%B").endswith("Scf-Run: run-42")
     assert not (repo / "HOOK_RAN").exists(), "repository hooks must never run on the host"
 
 
@@ -139,15 +139,22 @@ def _change(belt_repo: Path) -> None:
 
 
 def test_every_commit_names_the_agent_and_model_once(repo: Path) -> None:
-    """#214 criterion 6: one ``Assisted-by:`` trailer, and ``Forge-Run:`` is kept."""
+    """#214 criterion 6: one ``Assisted-by:`` trailer, and ``Scf-Run:`` is kept."""
     belt = agent_tool_belt(repo, run_id="run-42", model="claude-sonnet-5")
     _change(repo)
     # An agent cannot add a second identity, or claim another model.
-    message = "Implement handler\n\nAssisted-by: someone-else:gpt-1\nForge-Run: not-this-run"
+    message = (
+        "Implement handler\n\nAssisted-by: someone-else:gpt-1\nScf-Run: not-this-run\n"
+        "Forge-Run: nor-this-one"
+    )
     assert belt.dispatch("git_commit", {"message": message}).ok
 
     assert _trailers(repo, "Assisted-by") == ["scf-agent:claude-sonnet-5"]
-    assert _trailers(repo, "Forge-Run") == ["run-42"]
+    assert _trailers(repo, "Scf-Run") == ["run-42"]
+    # The pre-rename trailer is still SCF's own: an agent cannot write it either.
+    assert _trailers(repo, "Forge-Run") == []
+    author = _git(repo, "log", "-1", "--format=%an <%ae>")
+    assert author.strip() == "scf-agent <agent@scf.local>"
 
 
 def test_a_commit_without_a_known_model_names_the_agent_alone(repo: Path) -> None:
@@ -213,7 +220,7 @@ def test_a_divider_line_is_refused_so_git_still_finds_the_trailers(
     # A dash rule that is not a divider still commits, and git parses the trailers.
     assert belt.dispatch("git_commit", {"message": "Implement handler\n\n----\nmore"}).ok
     assert _trailers(repo, "Assisted-by") == ["scf-agent:claude-sonnet-5"]
-    assert _trailers(repo, "Forge-Run") == ["run-42"]
+    assert _trailers(repo, "Scf-Run") == ["run-42"]
 
 
 def test_a_message_that_is_only_a_sign_off_is_refused(repo: Path) -> None:

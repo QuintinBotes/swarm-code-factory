@@ -96,7 +96,7 @@ print a single-use sign-in link on the server and open it:
 
 ```bash
 docker compose -f deploy/docker-compose.dev.yml exec \
-  api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+  api scf-cli admin sign-in-link --workspace demo --email admin@scf.local
 ```
 
 The link sets a session cookie; the browser stores no key. See
@@ -267,7 +267,7 @@ curl -fsS -D headers.txt -o run.bundle \
 grep -i '^x-scf-' headers.txt        # X-SCF-Branch and X-SCF-Commit name what you got
 
 # In your clone of the repository, with the run's base commit fetched:
-git fetch run.bundle "forge/run-<id>:forge/run-<id>"
+git fetch run.bundle "scf/run-<id>:scf/run-<id>"
 ```
 
 The bundle holds the run's commits only, so `git fetch` needs the commit the run
