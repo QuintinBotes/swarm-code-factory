@@ -28,7 +28,14 @@ from scf_contracts import (
 from scf_db.models.factory_metrics import ChangeOutcome
 from scf_db.models.risk import RiskClassification, RiskGateObservation
 
-__all__ = ["DbRiskReader", "RiskRepository"]
+__all__ = ["DbRiskReader", "RiskRepository", "ships_as"]
+
+
+def ships_as(row: RiskClassification) -> RiskClass:
+    """The class the gates treat a classified change as."""
+    named = bool((row.override_approver or "").strip() and (row.override_reason or "").strip())
+    # Only a named override ships a change below its derived class (spec A §3.1).
+    return RiskClass(row.final_class if named else max(row.derived_class, row.final_class))
 
 
 class RiskRepository:
@@ -204,10 +211,7 @@ class DbRiskReader:
             row = RiskRepository(session).latest_for(change)
         if row is None:
             return None
-        named = bool((row.override_approver or "").strip() and (row.override_reason or "").strip())
-        # Only a named override ships a change below its derived class (spec A §3.1).
-        ships_as = row.final_class if named else max(row.derived_class, row.final_class)
-        raw = (row.class_requirements or {}).get(RiskClass(ships_as).value)
+        raw = (row.class_requirements or {}).get(ships_as(row).value)
         if raw is None:
             return None  # recorded before the requirements were: nothing to tighten with
         return ClassifiedChange(

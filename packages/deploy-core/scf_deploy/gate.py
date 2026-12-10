@@ -15,7 +15,10 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections.abc import Callable
 from typing import Protocol, runtime_checkable
+
+from sqlalchemy.orm import Session
 
 from scf_contracts import (
     ClassifiedChange,
@@ -28,7 +31,7 @@ from scf_contracts import (
 )
 from scf_contracts.dtos import DeployRules
 from scf_db.factory_pause import autonomy_stopped
-from scf_db.models.deployment import Environment
+from scf_db.models.deployment import Deployment, Environment
 from scf_deploy.errors import GateBlockedError
 from scf_deploy.freeze import Clock, SystemClock, is_frozen
 from scf_deploy.repository import DeploymentRepository
@@ -81,6 +84,10 @@ class ValidationReader(Protocol):
 @runtime_checkable
 class SecurityReader(Protocol):
     def critical_findings(self, repo_id: str, commit_sha: str) -> int | None: ...
+
+
+#: What releases a deployment without an approval of its own (#623), or ``None``.
+ReleaseReader = Callable[[Session, Deployment, Environment], dict[str, str] | None]
 
 
 class _SeenRisk:
@@ -154,8 +161,10 @@ class DeploymentGateEvaluator:
         security: SecurityReader | None = None,
         clock: Clock | None = None,
         risk: RiskReader | None = None,
+        release: ReleaseReader | None = None,
     ) -> None:
         self.repo = repo
+        self.release = release
         self.risk = risk
         self.policy = policy
         self.ci = ci
@@ -192,9 +201,15 @@ class DeploymentGateEvaluator:
         policy_released = dep.trigger in _POLICY_TRIGGERS and autonomy_stopped(
             self.repo.session, dep.workspace_id, [dep.repo_id]
         )
+        # A standing authorisation stands in for the pipeline's own approval, no other.
+        release = (
+            self.release(self.repo.session, dep, env)
+            if self.release is not None and env.requires_approval
+            else None
+        )
         requires_human_approval = bool(
             env.is_restricted
-            or env.requires_approval
+            or (env.requires_approval and release is None)
             or restricted
             or agent_blocked
             or policy_released
@@ -214,6 +229,8 @@ class DeploymentGateEvaluator:
             lambda own, req: tighten_deploy(own, req.deploy_mode),
         )
         requires_human_approval = mode == "gated"
+        if requires_human_approval:
+            release = None
         found = risk.found if risk is not None else None
         # An enforced class that requires a gated rollout deploys as a canary (#226).
         canary = (
@@ -241,7 +258,8 @@ class DeploymentGateEvaluator:
             requires_human_approval=requires_human_approval,
             checks=checks,
             blocking_reasons=blocking,
-            rollout_strategy="canary" if canary else "direct",
+            rollout_strategy="canary" if canary or release else "direct",
+            release=release,
         )
 
     # ----------------------------------------------------------- check impls
@@ -402,6 +420,7 @@ __all__ = [
     "CIReader",
     "DeploymentGateEvaluator",
     "PolicyReader",
+    "ReleaseReader",
     "SecurityReader",
     "ValidationReader",
 ]

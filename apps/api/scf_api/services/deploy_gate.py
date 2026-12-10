@@ -16,25 +16,119 @@ import yaml
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from scf_api.services.audit import SqlAuditWriter
+from scf_api.services.automation_actions import standing_authorisation
 from scf_api.services.pull_request_status import workspace_github_client
 from scf_api.settings import get_settings
-from scf_contracts import Policy, RiskRules
+from scf_contracts import GatedChange, Policy, RiskClass, RiskRules
+from scf_contracts.audit import AuditEvent
 from scf_contracts.dtos import DeployRules
 from scf_contracts.run_context import MERGE_GUARD_KEY
-from scf_db.models import AgentRun, ChangeOutcome, WorkflowRun
+from scf_db.factory_pause import autonomy_stopped
+from scf_db.models import (
+    AgentRun,
+    ApprovalRequest,
+    ChangeOutcome,
+    RunIntervention,
+    WorkflowRun,
+)
+from scf_db.models.deployment import Deployment, Environment
+from scf_db.risk_repository import RiskRepository, ships_as
 from scf_deploy.errors import GateBlockedError
 from scf_deploy.gate import (
     CIReader,
     CommitResolver,
     PolicyReader,
+    ReleaseReader,
     SecurityReader,
     ValidationReader,
 )
+from scf_deploy.schemas import GateConfig, HealthCheckSpec
 from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_integrations.github import GitHubClient
+from scf_obs.analytics.factory import FOREIGN_COMMIT
 from scf_policy.loader import LEGACY_POLICY_RELATIVE_PATH, POLICY_RELATIVE_PATH
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+#: Who asks for a merged change's deployments (#623); any other one names its person.
+AUTO_PROMOTE_ACTOR = "system:auto_promote"
+#: The approval requests that authorise them, per repository, environment and risk class.
+AUTO_DEPLOY_SUBJECT = "auto_deploy"
+
+
+def standing_release(session: Session, dep: Deployment, env: Environment) -> dict[str, str] | None:
+    """What deploys a merged change without an approval of its own (#623).
+
+    A person's standing authorisation for its repository, environment and class, with that
+    class. ``None`` when a person has to approve this deployment itself.
+    """
+    config = GateConfig.model_validate(env.gate_config or {})
+    health = HealthCheckSpec.model_validate(env.health_check or {})
+    # One person gave the authorisation, and only a health check can judge the canary.
+    if dep.initiated_by != AUTO_PROMOTE_ACTOR or config.min_approvals > 1 or health.kind == "none":
+        return None
+    risks = RiskRepository(session)
+    risk = risks.latest_for(GatedChange(workspace_id=dep.workspace_id, commit_sha=dep.commit_sha))
+    if risk is not None and risk.workflow_run_id is not None:  # its last attempt is what merged
+        [risk] = risks.list_classifications(
+            dep.workspace_id, workflow_run_id=risk.workflow_run_id, limit=1
+        )
+    if risk is None or risk.fallback_applied or ships_as(risk) > RiskClass.LOW:
+        return None
+    merged = select(ChangeOutcome.agent_run_id).where(
+        ChangeOutcome.workspace_id == dep.workspace_id,
+        ChangeOutcome.merge_commit_sha == dep.commit_sha,
+    )
+    unclassified = select(RunIntervention.id).where(
+        RunIntervention.agent_run_id.in_(merged), RunIntervention.kind == FOREIGN_COMMIT
+    )
+    if session.scalar(unclassified.limit(1)) is not None:
+        return None
+    repository = GitHubClient.owner_repo(dep.repo_id)
+    if autonomy_stopped(session, dep.workspace_id, [repository]):
+        return None
+    authorisation = standing_authorisation(
+        session,
+        dep.workspace_id,
+        repository,
+        subject=AUTO_DEPLOY_SUBJECT,
+        environment=env.name,
+        risk_class=ships_as(risk).value,
+    )
+    given = session.get(ApprovalRequest, authorisation) if authorisation else None
+    if given is None:
+        return None
+    named = config.approver_user_ids or config.approver_team_ids
+    if named and given.decided_by_id not in config.approver_user_ids:
+        return None
+    return {
+        "authorisation_id": str(given.id),
+        "classification_id": str(risk.id),
+        "risk_class": ships_as(risk).value,
+    }
+
+
+def audit_release(session: Session, action: str, dep: Deployment, metadata: dict[str, Any]) -> None:
+    """Keep a step of a deployment released so in the workspace's audit log (#623)."""
+    if "authorisation_id" not in metadata:
+        return
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=dep.workspace_id,
+            action=action,
+            actor_type="system",
+            target_type="deployment",
+            target_id=dep.id,
+            details={
+                **metadata,
+                "repository": dep.repo_id,
+                "environment": dep.environment_name,
+                "commit": dep.commit_sha,
+            },
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -43,6 +137,7 @@ class GateReaders:
     ci: CIReader
     validation: ValidationReader
     commits: CommitResolver
+    release: ReleaseReader = standing_release
     #: Nothing counts a commit's security findings yet, so ``security_clean`` is refused.
     security: SecurityReader | None = None
 
@@ -146,4 +241,11 @@ class _RepositoryReader:
         return client
 
 
-__all__ = ["GateReaders", "gate_readers"]
+__all__ = [
+    "AUTO_DEPLOY_SUBJECT",
+    "AUTO_PROMOTE_ACTOR",
+    "GateReaders",
+    "audit_release",
+    "gate_readers",
+    "standing_release",
+]
