@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import RiskClass, RiskEvaluation, RiskRule, RiskRules
 from scf_db.base import Base
-from scf_db.models import AuditLog, IntegrationQueueEntry, Workspace
+from scf_db.models import AuditLog, IntegrationQueueEntry, Project, Task, WorkflowRun, Workspace
 from scf_db.risk_repository import RiskRepository
 from scf_integrations.errors import GitHubRefusedError
 from scf_worker.tasks.integration_queue import (
@@ -25,6 +25,7 @@ from scf_worker.tasks.integration_queue import (
     Step,
     process_queue_step,
 )
+from scf_workflow.temporal.payloads import ChangeIntegrated
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000000196")
 REPO = "acme/app"
@@ -308,3 +309,103 @@ def test_every_integration_is_audited_with_what_it_relied_on(
     assert row.details["classification_id"] == str(entry.classification_id)
     assert row.details["authorisation_id"] == str(AUTHORISATION)
     assert row.details["commit"] == "merge-7"
+
+
+# --------------------------------------------------------------------------- #
+# The governed run of an integrated change hears it (#614)                     #
+# --------------------------------------------------------------------------- #
+
+
+class Runs:
+    """Records what runs are told; ``down`` while the workflow server does not answer."""
+
+    def __init__(self) -> None:
+        self.told: list[tuple[uuid.UUID, uuid.UUID, ChangeIntegrated]] = []
+        self.down = False
+
+    def __call__(
+        self, session: Session, workspace: uuid.UUID, run: uuid.UUID, change: ChangeIntegrated
+    ) -> None:
+        if self.down:
+            raise ConnectionError("no workflow server")
+        self.told.append((workspace, run, change))
+
+
+def _governed(factory: sessionmaker[Session], number: int) -> uuid.UUID:
+    """Give the queued change the governed run that made it."""
+    with factory() as s:
+        project = Project(workspace_id=WS, name="Core", key="CORE")
+        s.add(project)
+        s.flush()
+        task = Task(workspace_id=WS, project_id=project.id, key="CORE-1", title="t")
+        s.add(task)
+        s.flush()
+        run = WorkflowRun(workspace_id=WS, task_id=task.id)
+        s.add(run)
+        s.flush()
+        s.scalars(
+            select(IntegrationQueueEntry).where(IntegrationQueueEntry.pr_number == number)
+        ).one().workflow_run_id = run.id
+        s.commit()
+        return run.id
+
+
+def _step_telling(factory: sessionmaker[Session], host: FakeHost, runs: Runs) -> Step:
+    return process_queue_step(
+        factory, WS, REPO, "main", host=host, rules=lambda ws, repo, branch: RULES, tell_run=runs
+    )
+
+
+def test_the_run_of_a_change_the_queue_integrated_is_told_it_was_by_policy(
+    factory: sessionmaker[Session], host: FakeHost
+) -> None:
+    head = host.open(7)
+    _enqueue(factory, 7, head, [])
+    run_id, runs = _governed(factory, 7), Runs()
+
+    assert _step_telling(factory, host, runs) == "next"
+
+    [(workspace, run, change)] = runs.told
+    assert (workspace, run) == (WS, run_id)
+    assert (change.reason, change.actor) == ("integrated_by_policy", "system")
+    assert change.details == {"pull_request": 7, "commit": "merge-7"}
+
+
+def test_the_run_of_a_queued_change_a_person_merged_is_told_who(
+    factory: sessionmaker[Session], host: FakeHost
+) -> None:
+    head = host.open(7)
+    _enqueue(factory, 7, head, [])
+    _governed(factory, 7)
+    runs = Runs()
+    host.prs[7].update(
+        state="closed",
+        merged=True,
+        merge_commit_sha="by-hand",
+        merged_by={"login": "dev", "type": "User"},
+    )
+
+    _step_telling(factory, host, runs)
+
+    [(_, _, change)] = runs.told
+    assert (change.reason, change.actor) == ("integrated_by_person", "github:dev")
+
+
+def test_a_run_that_could_not_be_told_is_told_by_the_next_step(
+    factory: sessionmaker[Session], host: FakeHost
+) -> None:
+    head = host.open(7)
+    _enqueue(factory, 7, head, [])
+    _governed(factory, 7)
+    runs = Runs()
+    runs.down = True
+    with pytest.raises(ConnectionError):
+        _step_telling(factory, host, runs)
+    assert _entries(factory)[7].state == "queued"
+
+    runs.down = False
+    host.prs[7]["merged_by"] = {"login": "scf[bot]", "type": "Bot"}  # SCF's own app did it
+    assert _step_telling(factory, host, runs) == "next"
+
+    assert [n for n, _ in host.merges] == [7]  # integrated once
+    assert [c.reason for _, _, c in runs.told] == ["integrated_by_policy"]
