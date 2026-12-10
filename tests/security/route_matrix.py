@@ -356,6 +356,7 @@ DECLARED: dict[str, Permission] = {
             "GET /workflow/runs/{run_id}",
             "GET /workflow/runs/{run_id}/red-team",
             "GET /workflow/runs/{run_id}/stations",
+            "GET /workflow/runs/{run_id}/evidence",
             "GET /workflow/claims",
             "GET /workflow/editor/catalog",
             "GET /workflow/editor/definitions",

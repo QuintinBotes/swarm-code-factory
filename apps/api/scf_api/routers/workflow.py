@@ -8,6 +8,7 @@ Serves the FSM workflow surface over HTTP:
 * ``GET  /workflow/runs/{run_id}/red-team``  — Red-Team Gate verdict + evidence.
 * ``POST /workflow/runs/{run_id}/red-team``  — trigger a Red-Team scan for a run.
 * ``GET  /workflow/runs/{run_id}/stations``  — a line run's station visits.
+* ``GET  /workflow/runs/{run_id}/evidence``  — a run's trust marks.
 * ``GET  /workflow/claims[?repo=owner/name]`` — the active file claims of line runs.
 
 Handlers delegate to a process-wide :class:`~scf_workflow.WorkflowEngineImpl`
@@ -58,6 +59,7 @@ from scf_api.routers._rbac import require_permission
 from scf_api.schemas.red_team import RedTeamGateOut, RedTeamRecordOut, RedTeamTriggerOut
 from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.approval_service import get_approval_service, to_approval_principal
+from scf_api.services.run_evidence import RunEvidence, run_evidence
 from scf_api.services.workflow_gate_hook import (
     EVENT_CANCEL,
     GATE_BY_STATE,
@@ -778,6 +780,21 @@ def list_run_stations(
         .order_by(WorkflowStationVisit.started_at, WorkflowStationVisit.visit)
     )
     return [StationVisitOut.model_validate(row) for row in session.scalars(stmt)]
+
+
+@router.get("/runs/{run_id}/evidence", response_model=RunEvidence)
+def get_run_evidence(session: SessionDep, principal: ReaderDep, run_id: uuid.UUID) -> RunEvidence:
+    """What proves a run's change: criteria, checks, review, red team, risk, attestation (#619).
+
+    A source with nothing recorded reads ``unknown``. Unknown or foreign runs read as
+    ``404`` (no existence leak).
+    """
+    found = run_evidence(session, workspace_id=principal.workspace_id, run_id=run_id)
+    if found is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"workflow run {run_id} not found"
+        )
+    return found
 
 
 @router.get("/claims", response_model=list[PathClaimOut])
