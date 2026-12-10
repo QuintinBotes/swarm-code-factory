@@ -22,13 +22,18 @@ global:
   security:
     allowInsecureImages: true
 
-# Renders the same object names and selector labels as before the chart was
-# renamed from `forge` to `swarm-code-factory` (selector labels are immutable).
-nameOverride: forge
+# Base of every object name and of the app.kubernetes.io/name selector label.
+# A release installed before the rename keeps `forge` (selector labels are
+# immutable, and the specs claim and datastore Services are named after it):
+# upgrade it with -f values-pre-rename.yaml. The chart refuses an upgrade that
+# would rename such a release.
+nameOverride: scf
 
-forge:
+# Until 0.2.0 a `forge:` block (this block's name before the rename) is still
+# read, and its keys win over these defaults.
+scf:
   # Public DNS name the platform is served on (Ingress host).
-  domain: forge.example.com
+  domain: scf.example.com
   # Public base URL; defaults to https://{domain} when empty.
   publicUrl: ""
   logLevel: info
@@ -269,16 +274,15 @@ secrets:
     API_KEY_PEPPER: "dev-change-me-API_KEY_PEPPER"
     INTERNAL_SERVICE_TOKEN: "dev-change-me-INTERNAL_SERVICE_TOKEN"
     # BYOK model key (OPTIONAL — not boot-critical). Blank -> the worker runs the
-    # offline scripted model (see forge.modelProvider). Provider-agnostic fallback:
+    # offline scripted model (see scf.modelProvider). Provider-agnostic fallback:
     # ANTHROPIC_API_KEY / OPENAI_API_KEY take precedence if you set them instead.
     SCF_MODEL_API_KEY: ""
     # Temporal payload codec key. Required when temporal.enabled=true.
     TEMPORAL_CODEC_KEY: ""
     # Bundled datastore credentials (used to build SCF_DATABASE_URL / _REDIS_URL).
-    POSTGRES_PASSWORD: "forge"
+    POSTGRES_PASSWORD: "scf"
     REDIS_PASSWORD: ""
-    # kept: persistent name, renaming would orphan existing data
-    MINIO_ROOT_USER: "forge"
+    MINIO_ROOT_USER: "scf"
     MINIO_ROOT_PASSWORD: "scf-change-me"
     # Integration credentials (optional; blank = feature disabled).
     GITHUB_APP_PRIVATE_KEY: ""
@@ -295,7 +299,7 @@ config:
   githubAppSlug: ""
   githubAppClientId: ""
   # Where the GitHub App PEM is mounted from the Secret (file, not env value).
-  githubAppPrivateKeyPath: /etc/forge/secrets/github-app-private-key.pem
+  githubAppPrivateKeyPath: /etc/scf/secrets/github-app-private-key.pem
   rerankEnabled: "false"
 
 # --------------------------------------------------------------------------- #
@@ -327,9 +331,8 @@ postgresql:
     repository: pgvector/pgvector
     tag: pg16
   auth:
-    # kept: persistent name, renaming would orphan existing data
-    username: forge
-    database: forge
+    username: scf
+    database: scf
     # Reuse the chart Secret so the bundled DB password matches SCF_DATABASE_URL.
     existingSecret: ""
     secretKeys:
@@ -346,9 +349,8 @@ postgresql:
 externalDatabase:
   host: ""
   port: 5432
-  # kept: persistent name, renaming would orphan existing data
-  user: forge
-  database: forge
+  user: scf
+  database: scf
   existingSecret: ""
   passwordKey: POSTGRES_PASSWORD
   # libpq sslmode, set as PGSSLMODE: prefer, require, verify-ca or verify-full.
@@ -390,15 +392,13 @@ minio:
     existingSecret: ""
     rootUserSecretKey: MINIO_ROOT_USER
     rootPasswordSecretKey: MINIO_ROOT_PASSWORD
-  # kept: persistent name, renaming would orphan existing data
-  defaultBuckets: forge
+  defaultBuckets: scf
   persistence:
     enabled: true
     size: 16Gi
 externalObjectStore:
   endpoint: ""
-  # kept: persistent name, renaming would orphan existing data
-  bucket: forge
+  bucket: scf
   region: us-east-1
   existingSecret: ""
 
@@ -616,27 +616,37 @@ sandbox:
   runtimeClasses:
     gvisor:
       enabled: false
-      # kept: persistent name, renaming would orphan existing data
-      name: forge-gvisor
+      name: scf-gvisor
       handler: runsc
       scheduling:
         nodeSelector:
-          forge.dev/sandbox-runtime: gvisor
+          scf.dev/sandbox-runtime: gvisor
+        # The old key's toleration stays until 0.2.0, so nodes still tainted with
+        # it keep taking sandbox pods once labelled with the new key.
         tolerations:
+          - key: scf.dev/sandbox-runtime
+            operator: Equal
+            value: gvisor
+            effect: NoSchedule
           - key: forge.dev/sandbox-runtime
             operator: Equal
             value: gvisor
             effect: NoSchedule
     kataFc:
       enabled: false
-      # kept: persistent name, renaming would orphan existing data
-      name: forge-kata-fc
+      name: scf-kata-fc
       handler: kata-fc
       # microvm nodes must expose /dev/kvm (bare metal or nested virt).
       scheduling:
         nodeSelector:
-          forge.dev/sandbox-runtime: kata-fc
+          scf.dev/sandbox-runtime: kata-fc
+        # The old key's toleration stays until 0.2.0, so nodes still tainted with
+        # it keep taking sandbox pods once labelled with the new key.
         tolerations:
+          - key: scf.dev/sandbox-runtime
+            operator: Equal
+            value: kata-fc
+            effect: NoSchedule
           - key: forge.dev/sandbox-runtime
             operator: Equal
             value: kata-fc

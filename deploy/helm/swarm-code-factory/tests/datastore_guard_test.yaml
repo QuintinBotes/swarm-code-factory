@@ -37,4 +37,4 @@ tests:
       - notFailedTemplate: {}
       - equal:
           path: data.POSTGRES_HOST
-          value: forge-postgres.managed.example.com
+          value: scf-postgres.managed.example.com

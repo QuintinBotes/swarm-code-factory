@@ -36,11 +36,11 @@ ENGINE_KEYS = (
 )
 # SCF_SECRET_KEY is the master key the chart's Secret carries.
 SECRET_KEYS = ("TEMPORAL_CODEC_KEY", "SCF_SECRET_KEY")
-ENGINE_WORKLOADS = ("forge-api", "forge-worker", "forge-temporal-worker")
+ENGINE_WORKLOADS = ("scf-api", "scf-worker", "scf-temporal-worker")
 
 
 def _helm(*set_args: str) -> subprocess.CompletedProcess[str]:
-    args = [require_helm(), "template", "forge", str(CHART_DIR)]
+    args = [require_helm(), "template", "scf", str(CHART_DIR)]
     for pair in set_args:
         args += ["--set", pair]
     return subprocess.run(args, capture_output=True, text=True, check=False)
@@ -96,8 +96,8 @@ def _codec_key_ref(secret: str) -> dict:
 
 def test_engine_is_off_by_default_and_renders_no_temporal_worker() -> None:
     docs = render_docs("default")
-    assert "forge-temporal-worker" not in _deployments(docs)
-    for name in ("forge-api", "forge-worker"):
+    assert "scf-temporal-worker" not in _deployments(docs)
+    for name in ("scf-api", "scf-worker"):
         env = _env(docs, _deployments(docs)[name])
         assert env["WORKFLOW_ENGINE_BACKEND"] == ("ConfigMap", "postgres_fsm")
 
@@ -106,7 +106,7 @@ def test_three_workloads_see_the_same_engine_settings_and_master_key() -> None:
     docs = render_docs("engine")
     deployments = _deployments(docs)
     envs = {name: _env(docs, deployments[name]) for name in ENGINE_WORKLOADS}
-    api = envs["forge-api"]
+    api = envs["scf-api"]
     assert api["WORKFLOW_ENGINE_BACKEND"] == ("ConfigMap", "temporal")
     assert api["TEMPORAL_HOST"] == ("ConfigMap", EXTERNAL_HOST)
     assert api["TEMPORAL_NAMESPACE"] == ("ConfigMap", "scf")
@@ -139,13 +139,13 @@ def test_production_profile_runs_the_engine_from_the_operator_secret() -> None:
     deployments = _deployments(docs)
     sources = [_container(deployments[name])["envFrom"] for name in ENGINE_WORKLOADS]
     assert sources[0] == sources[1] == sources[2]
-    assert {"secretRef": {"name": "forge-external"}} in sources[0]
+    assert {"secretRef": {"name": "scf-external"}} in sources[0]
     for name in ENGINE_WORKLOADS:
         # Only refs into that same Secret sit beside envFrom: the required codec key
         # and the datastore passwords (#405).
         env = _container(deployments[name]).get("env")
-        assert _codec_key_ref("forge-external") in env, f"{name} env: {env}"
-        assert {e["valueFrom"]["secretKeyRef"]["name"] for e in env} == {"forge-external"}
+        assert _codec_key_ref("scf-external") in env, f"{name} env: {env}"
+        assert {e["valueFrom"]["secretKeyRef"]["name"] for e in env} == {"scf-external"}
     cm = next(d for d in docs if d.get("kind") == "ConfigMap")["data"]
     assert cm["WORKFLOW_ENGINE_BACKEND"] == "temporal"
     assert cm["TEMPORAL_HOST"]
@@ -155,21 +155,21 @@ def test_engine_workloads_refuse_to_start_without_the_codec_key() -> None:
     """The chart cannot read an existing Secret, so each engine container requires the
     key by secretKeyRef: a Secret without it stops the pod from starting, instead of
     the process running without the codec (unencrypted, unredacted payloads)."""
-    for profile, secret in (("engine", "forge-secret"), ("production", "forge-external")):
+    for profile, secret in (("engine", "scf-secret"), ("production", "scf-external")):
         deployments = _deployments(render_docs(profile))
         for name in ENGINE_WORKLOADS:
             env = _container(deployments[name]).get("env") or []
             assert _codec_key_ref(secret) in env, f"{profile} {name} env: {env}"
     deployments = _deployments(render_docs("default"))
-    for name in ("forge-api", "forge-worker"):
+    for name in ("scf-api", "scf-worker"):
         assert not _container(deployments[name]).get("env"), name
 
 
 def test_temporal_worker_runs_the_temporal_entrypoint_on_the_worker_image() -> None:
     deployments = _deployments(render_docs("engine"))
-    worker = _container(deployments["forge-temporal-worker"])
+    worker = _container(deployments["scf-temporal-worker"])
     assert worker["command"] == ["python", "-m", "scf_worker.temporal_main"]
-    assert worker["image"] == _container(deployments["forge-worker"])["image"]
+    assert worker["image"] == _container(deployments["scf-worker"])["image"]
 
 
 def test_temporal_worker_reaches_the_datastores_gateway_and_api() -> None:
@@ -177,7 +177,7 @@ def test_temporal_worker_reaches_the_datastores_gateway_and_api() -> None:
     policies = {
         d["metadata"]["name"]: d for d in render_docs("engine") if d.get("kind") == "NetworkPolicy"
     }
-    for name in ("forge-datastores", "forge-mcp-gateway", "forge-api"):
+    for name in ("scf-datastores", "scf-mcp-gateway", "scf-api"):
         components = [
             expr["values"]
             for rule in policies[name]["spec"]["ingress"]
@@ -204,7 +204,7 @@ def test_workers_keep_repository_mirrors_on_a_writable_mount() -> None:
     """The root filesystem is read-only, so the mirror root (the app default when
     unset) must sit under a writable volume in every workload that clones."""
     docs = render_docs("engine")
-    for name in ("forge-worker", "forge-temporal-worker"):
+    for name in ("scf-worker", "scf-temporal-worker"):
         deploy = _deployments(docs)[name]
         mirrors = _env(docs, deploy).get("SCF_REPO_MIRRORS_DIR", ("", "/var/lib/scf/mirrors"))
         writable = [
@@ -218,7 +218,7 @@ def test_workers_keep_repository_mirrors_on_a_writable_mount() -> None:
 def test_workers_keep_run_checkouts_and_mirrors_on_the_worktrees_mount() -> None:
     """#237: a container sandbox mounts one run's checkout from the worktree volume."""
     docs = render_docs("engine")
-    for name in ("forge-worker", "forge-temporal-worker"):
+    for name in ("scf-worker", "scf-temporal-worker"):
         deploy = _deployments(docs)[name]
         env = _env(docs, deploy)
         [mount] = [
@@ -231,7 +231,7 @@ def test_workers_keep_run_checkouts_and_mirrors_on_the_worktrees_mount() -> None
 def test_production_runs_one_temporal_worker() -> None:
     """A run's unpushed branch lives in one pod's mirror, and its activities can land on
     any replica, so production runs one until mirrors are shared storage (#237)."""
-    deploy = _deployments(render_docs("production"))["forge-temporal-worker"]
+    deploy = _deployments(render_docs("production"))["scf-temporal-worker"]
     assert deploy["spec"]["replicas"] == 1
 
 
@@ -253,22 +253,22 @@ def test_engine_workloads_roll_together_when_the_config_changes() -> None:
     """envFrom is read at container start, so a changed engine setting must change the
     pod template of all three, or `helm upgrade` leaves them on the old engine."""
     on = _checksums(render_docs("engine"))
-    assert set(on["forge-api"]) == {"checksum/config", "checksum/secret"}
-    assert on["forge-api"] == on["forge-worker"] == on["forge-temporal-worker"]
+    assert set(on["scf-api"]) == {"checksum/config", "checksum/secret"}
+    assert on["scf-api"] == on["scf-worker"] == on["scf-temporal-worker"]
     moved = _checksums(_render(*ENABLED, "temporal.taskQueue=another-queue"))
-    assert moved["forge-api"]["checksum/config"] != on["forge-api"]["checksum/config"]
-    assert moved["forge-api"] == moved["forge-worker"] == moved["forge-temporal-worker"]
+    assert moved["scf-api"]["checksum/config"] != on["scf-api"]["checksum/config"]
+    assert moved["scf-api"] == moved["scf-worker"] == moved["scf-temporal-worker"]
     # An operator-managed Secret is not rendered, so only the config is summed.
     production = _checksums(render_docs("production"))
-    assert set(production["forge-api"]) == {"checksum/config"}
-    assert production["forge-api"] == production["forge-temporal-worker"]
+    assert set(production["scf-api"]) == {"checksum/config"}
+    assert production["scf-api"] == production["scf-temporal-worker"]
 
 
 def test_the_evaluation_profile_runs_the_dev_engine_and_points_every_client_at_it() -> None:
     """#377: values.example.yaml can change repositories with no Temporal of its own."""
     docs = render_docs("example")
     deployments = _deployments(docs)
-    dev = deployments["forge-temporal-dev"]
+    dev = deployments["scf-temporal-dev"]
     assert _container(dev)["args"][:2] == ["server", "start-dev"]
     service = next(
         d

@@ -41,10 +41,11 @@ from scf_contracts import (
     SandboxNetwork,
     SandboxResourceLimits,
     SandboxSpec,
+    legacy_names,
 )
 
-NAMESPACE = "forge-sandbox"
-RUNTIME_CLASSES = {SandboxKind.GVISOR: "forge-gvisor", SandboxKind.MICROVM: "forge-kata-fc"}
+NAMESPACE = "scf-sandbox"
+RUNTIME_CLASSES = {SandboxKind.GVISOR: "scf-gvisor", SandboxKind.MICROVM: "scf-kata-fc"}
 POD_KINDS = [SandboxKind.CONTAINER, SandboxKind.GVISOR, SandboxKind.MICROVM]
 
 
@@ -141,6 +142,8 @@ class FakeKubernetes:
     start_waiting_reason: str | None = None
     exec_results: list[FakeExec] = field(default_factory=list)
     pods: dict[str, SimpleNamespace] = field(default_factory=dict)
+    #: The namespace of each pod that is not in NAMESPACE.
+    pod_namespaces: dict[str, str] = field(default_factory=dict)
     created: list[dict[str, Any]] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     exec_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -166,6 +169,7 @@ class FakeKubernetes:
         assert namespace == body["metadata"]["namespace"]
         self.created.append(body)
         name = body["metadata"]["name"]
+        self.pod_namespaces[name] = namespace
         self.pods[name] = _pod(
             name,
             labels=body["metadata"]["labels"],
@@ -182,12 +186,19 @@ class FakeKubernetes:
 
     def delete_namespaced_pod(self, name: str, namespace: str, **kwargs: Any) -> None:
         self._api()
+        assert self.pod_namespaces.get(name, NAMESPACE) == namespace
         self.deleted.append(name)
         self.pods.pop(name, None)
 
     def list_namespaced_pod(self, namespace: str, *, label_selector: str = "") -> Any:
         # Ignores the selector on purpose: the provider must not rely on it alone.
-        return SimpleNamespace(items=list(self.pods.values()))
+        return SimpleNamespace(
+            items=[
+                pod
+                for name, pod in self.pods.items()
+                if self.pod_namespaces.get(name, NAMESPACE) == namespace
+            ]
+        )
 
     def pod_exec(self, name: str, namespace: str, **kwargs: Any) -> FakeWS:
         self.exec_calls.append({"name": name, "namespace": namespace, **kwargs})
@@ -500,7 +511,7 @@ async def test_preflight_fails_when_the_api_is_unreachable() -> None:
 
 
 async def test_preflight_fails_when_the_namespace_is_missing() -> None:
-    with pytest.raises(SandboxStartupError, match=r"forge-sandbox.*does not exist"):
+    with pytest.raises(SandboxStartupError, match=r"scf-sandbox.*does not exist"):
         await _provider(FakeKubernetes(namespaces=set())).preflight()
 
 
@@ -581,3 +592,67 @@ def test_the_lattice_gives_the_same_answers_on_both_backends(
     assert answers[0] == answers[1]
     assert SANDBOX_KIND_RANK[answers[0][0]] >= SANDBOX_KIND_RANK[workspace_min]
     assert answers[0][1] is SandboxNetwork.NONE
+
+
+# -- 7. a cluster set up before the rename ---------------------------------------- #
+
+OLD_NAMES = {"forge-sandbox", "forge-gvisor", "forge-kata-fc"}
+
+
+@pytest.mark.parametrize("kind", POD_KINDS)
+async def test_a_cluster_from_before_the_rename_keeps_its_namespace_and_runtime_classes(
+    kind: SandboxKind, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(legacy_names, "_warned", set())
+    kube = FakeKubernetes(namespaces={"forge-sandbox"}, runtime_classes=OLD_NAMES)
+    settings = SandboxSettings(kind=kind, backend="kubernetes")
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+
+    await provider.create(_spec(kind))
+
+    body = kube.created[0]
+    assert body["metadata"]["namespace"] == "forge-sandbox"
+    expected = {SandboxKind.GVISOR: "forge-gvisor", SandboxKind.MICROVM: "forge-kata-fc"}
+    assert body["spec"].get("runtimeClassName") == expected.get(kind)
+    assert "use 'scf-sandbox'" in caplog.text
+
+
+async def test_the_new_names_win_once_they_exist() -> None:
+    kube = FakeKubernetes(
+        namespaces={NAMESPACE, "forge-sandbox"},
+        runtime_classes=set(RUNTIME_CLASSES.values()) | OLD_NAMES,
+    )
+    settings = SandboxSettings(kind=SandboxKind.GVISOR, backend="kubernetes")
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+
+    await provider.create(_spec(SandboxKind.GVISOR))
+
+    assert kube.created[0]["metadata"]["namespace"] == NAMESPACE
+    assert kube.created[0]["spec"]["runtimeClassName"] == "scf-gvisor"
+
+
+async def test_a_configured_namespace_never_falls_back_to_the_old_one() -> None:
+    kube = FakeKubernetes(namespaces={"forge-sandbox"})
+    settings = SandboxSettings(
+        kind=SandboxKind.CONTAINER, backend="kubernetes", k8s_namespace="mine"
+    )
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+    with pytest.raises(SandboxStartupError, match=r"'mine' does not exist"):
+        await provider.preflight()
+
+
+async def test_the_reaper_also_sweeps_the_namespace_from_before_the_rename() -> None:
+    kube = FakeKubernetes(namespaces={NAMESPACE, "forge-sandbox"})
+    old = {"forge.sandbox": "true", "forge.agent_run_id": "run-done"}
+    kube.pods = {
+        "old-ns": _pod("old-ns", labels=old),
+        "new-ns": _pod("new-ns", labels={"scf.sandbox": "true"}),
+    }
+    kube.pod_namespaces = {"old-ns": "forge-sandbox"}
+    settings = SandboxSettings(kind=SandboxKind.CONTAINER, backend="kubernetes")
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+
+    removed = await reap_orphans(provider, terminal_run_ids=["run-done"])
+
+    assert removed == 2
+    assert sorted(kube.deleted) == ["new-ns", "old-ns"]
