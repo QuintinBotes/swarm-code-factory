@@ -278,6 +278,16 @@ class WorldRepository:
 
     # --- entities ------------------------------------------------------ #
 
+    def lock_names(self, workspace_id: uuid.UUID) -> None:
+        """Until this transaction ends, nobody else looks up or adds a name here.
+
+        So two writers naming the same new thing go one after the other, and the second
+        finds the first's. SQLite has no such lock and serialises its writers itself.
+        """
+        if self._session.get_bind().dialect.name == "postgresql":
+            key = func.hashtextextended(f"world_names:{workspace_id}", 0)
+            self._session.execute(select(func.pg_advisory_xact_lock(key)))
+
     def insert_entity(
         self,
         workspace_id: uuid.UUID,
