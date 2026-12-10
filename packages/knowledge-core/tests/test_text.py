@@ -99,3 +99,24 @@ def test_chunk_tokens_include_the_file_name() -> None:
         *["listactive", "list", "active", "py"],
     ]
     assert chunk_tokens("x", "src\\win\\Name.cs") == ["x", "name", "cs"]
+
+
+def test_cap_query_terms_keeps_the_rarest_in_query_order() -> None:
+    from scf_knowledge.text import MAX_QUERY_TERMS, cap_query_terms
+
+    terms = [f"t{i}" for i in range(MAX_QUERY_TERMS + 4)]
+    # Earlier terms are more common; t0 and t1 match nothing indexed.
+    df = {term: 1000 - i for i, term in enumerate(terms) if i >= 2}
+    kept = cap_query_terms(terms, df)
+    assert kept == terms[4:]  # the 16 rarest counted terms, in query order
+    assert len(kept) == MAX_QUERY_TERMS
+
+
+def test_cap_query_terms_keeps_the_first_without_counts_and_short_queries_whole() -> None:
+    from scf_knowledge.text import MAX_QUERY_TERMS, cap_query_terms
+
+    terms = [f"t{i}" for i in range(40)]
+    assert cap_query_terms(terms, None) == terms[:MAX_QUERY_TERMS]
+    assert cap_query_terms(terms, {}) == terms[:MAX_QUERY_TERMS]
+    assert cap_query_terms(terms[:3], {"t0": 5}) == terms[:3]
+    assert len(query_terms(" ".join(terms))) == 40  # the choice is made from all of them
