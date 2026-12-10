@@ -138,6 +138,9 @@ class FakeKubernetes:
     namespaces: set[str] = field(default_factory=lambda: {NAMESPACE})
     runtime_classes: set[str] = field(default_factory=lambda: set(RUNTIME_CLASSES.values()))
     reachable: bool = True
+    #: What a name outside ``namespaces`` and ``runtime_classes`` answers (403: the
+    #: worker's role names only its own objects).
+    missing_status: int = 404
     start_phase: str = "Running"
     start_waiting_reason: str | None = None
     exec_results: list[FakeExec] = field(default_factory=list)
@@ -155,13 +158,13 @@ class FakeKubernetes:
     def read_namespace(self, name: str) -> Any:
         self._api()
         if name not in self.namespaces:
-            raise FakeApiError(404)
+            raise FakeApiError(self.missing_status)
         return SimpleNamespace(metadata=SimpleNamespace(name=name))
 
     def read_runtime_class(self, name: str) -> Any:
         self._api()
         if name not in self.runtime_classes:
-            raise FakeApiError(404)
+            raise FakeApiError(self.missing_status)
         return SimpleNamespace(handler=name)
 
     def create_namespaced_pod(self, namespace: str, body: dict[str, Any]) -> Any:
@@ -191,6 +194,8 @@ class FakeKubernetes:
         self.pods.pop(name, None)
 
     def list_namespaced_pod(self, namespace: str, *, label_selector: str = "") -> Any:
+        if namespace not in self.namespaces and self.missing_status == 403:
+            raise FakeApiError(403)  # a missing namespace lists empty, a forbidden one fails
         # Ignores the selector on purpose: the provider must not rely on it alone.
         return SimpleNamespace(
             items=[
@@ -615,12 +620,18 @@ def test_the_lattice_gives_the_same_answers_on_both_backends(
 OLD_NAMES = {"forge-sandbox", "forge-gvisor", "forge-kata-fc"}
 
 
+@pytest.mark.parametrize("missing_status", [404, 403])
 @pytest.mark.parametrize("kind", POD_KINDS)
 async def test_a_cluster_from_before_the_rename_keeps_its_namespace_and_runtime_classes(
-    kind: SandboxKind, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    kind: SandboxKind,
+    missing_status: int,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(legacy_names, "_warned", set())
-    kube = FakeKubernetes(namespaces={"forge-sandbox"}, runtime_classes=OLD_NAMES)
+    kube = FakeKubernetes(
+        namespaces={"forge-sandbox"}, runtime_classes=OLD_NAMES, missing_status=missing_status
+    )
     settings = SandboxSettings(kind=kind, backend="kubernetes")
     provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
 
@@ -672,3 +683,14 @@ async def test_the_reaper_also_sweeps_the_namespace_from_before_the_rename() -> 
 
     assert removed == 2
     assert sorted(kube.deleted) == ["new-ns", "old-ns"]
+
+
+async def test_the_reaper_works_when_the_role_covers_only_the_old_namespace() -> None:
+    kube = FakeKubernetes(namespaces={"forge-sandbox"}, missing_status=403)
+    kube.pods = {"old-ns": _pod("old-ns", labels={"forge.sandbox": "true"})}
+    kube.pod_namespaces = {"old-ns": "forge-sandbox"}
+    settings = SandboxSettings(kind=SandboxKind.CONTAINER, backend="kubernetes")
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+
+    assert await reap_orphans(provider) == 1
+    assert kube.deleted == ["old-ns"]
