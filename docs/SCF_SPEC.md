@@ -371,7 +371,9 @@ skill_profile: backend-tdd
 
 Every repo should include:
 - `.scf/policy.yaml` — machine-readable policy
-- `AGENTS.md` — narrative instructions loaded into agent context at run time
+- `AGENTS.md` — narrative instructions loaded into agent context at run time. Without
+  one at the root, the first of `CLAUDE.md`, `.github/copilot-instructions.md`,
+  `CONTRIBUTING.md`, `.github/CONTRIBUTING.md` and `docs/CONTRIBUTING.md` stands in
 
 ### policy.yaml Schema
 
@@ -389,6 +391,9 @@ commands:
   test: pytest -q
   test_coverage: pytest --cov=app --cov-report=term-missing -q
   build: docker build -t api .
+commit_identity:            # author of agent commits; default scf-agent <agent@scf.local>
+  name: api-bot
+  email: api-bot@example.com
 write_rules:
   allow: [app/**, tests/**, docs/**, alembic/versions/**]
   deny: [infra/prod/**, .env*, secrets/**, "*.pem", "*.key"]

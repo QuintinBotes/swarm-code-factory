@@ -79,6 +79,9 @@ _INSTRUCTION_FILES = (
     ".claude/**",
     ".cursor/rules/**",
     ".github/copilot-instructions.md",
+    "contributing.md",
+    ".github/contributing.md",
+    "docs/contributing.md",
 )
 
 _GIT_TIMEOUT = 60.0

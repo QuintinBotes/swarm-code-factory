@@ -755,6 +755,7 @@ def test_the_instruction_files_a_change_touches_are_listed(repo: tuple[Path, Pat
         ".claude/settings.json": "{}\n",
         ".cursor/rules/style.mdc": "d\n",
         ".github/copilot-instructions.md": "e\n",
+        "CONTRIBUTING.md": "h\n",
         "sub/agents.md": None,
         "app/agents.md.bak": "f\n",
         "notes.md": "g\n",
