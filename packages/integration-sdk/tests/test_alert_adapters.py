@@ -59,6 +59,15 @@ def test_verify_good_bad_and_missing_signature(adapter, fixture: str, severity, 
     assert adapter.verify(secret=secret, body=body + b" ", headers={header_name: good}) is False
 
 
+def test_alertmanager_verifies_a_bearer_token() -> None:
+    adapter = get_alert_adapter("alertmanager")
+    for value, accepted in (("Bearer s3cret", True), ("Bearer other", False), ("s3cret", False)):
+        headers = {"authorization": value}
+        assert adapter.verify(secret="s3cret", body=b"{}", headers=headers) is accepted
+    assert adapter.verify(secret="s3cret", body=b"{}", headers={}) is False
+    assert adapter.verify(secret="", body=b"{}", headers={"authorization": "Bearer "}) is False
+
+
 def test_registry_lookup() -> None:
     assert isinstance(get_alert_adapter(AlertProvider.SENTRY), SentryAlertAdapter)
     assert isinstance(get_alert_adapter("datadog"), DatadogAlertAdapter)

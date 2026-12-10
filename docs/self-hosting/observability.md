@@ -120,6 +120,68 @@ supervised multi-agent run checks them before each role's model calls.
 | `OBS_METRIC_WORKSPACE_LABEL` | `false` | Cardinality guard: never label series with workspace ids unless opted in |
 | `SCF_OBS_FRESHNESS_INTERVAL_SECONDS` | `60` | Beat cadence of the MCP freshness gauge |
 
+## Sending alerts to SCF
+
+With the `observability` Compose profile up, Prometheus alerts open incidents in one
+project of one workspace. Until the two files below exist, Alertmanager logs that it
+cannot read them and sends nothing. It reads them on each delivery, so it needs no
+restart. On Linux, make the directory before the first start, or Docker makes it as root.
+
+```bash
+mkdir -p deploy/secrets/alertmanager
+secret=$(openssl rand -hex 32)
+curl -X PUT "$SCF_API/integrations/alerts/alertmanager/webhook-secret" \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  --data "{\"secret\": \"$secret\"}"
+printf '%s' "$secret" > deploy/secrets/alertmanager/webhook-secret
+printf '%s' "http://api:8000/integrations/alerts/alertmanager/webhook?workspace_id=$WORKSPACE_ID&project_id=$PROJECT_ID" \
+  > deploy/secrets/alertmanager/webhook-url
+chmod -R a+rX deploy/secrets/alertmanager   # Alertmanager runs as nobody
+```
+
+An alert that repeats while its incident is open adds no second one. SCF is not told
+when an alert resolves: a person closes the incident.
+
+## Alert runbooks
+
+Each alert in `deploy/observability/prometheus/rules/` links to its heading here.
+
+### OTLP exporter down
+
+Prometheus cannot scrape the OpenTelemetry collector. Check
+`docker compose ps otel-collector` and its logs, and restart it.
+
+### App scrape down
+
+Prometheus cannot scrape the API's metrics. Check that `api` is up and that
+`OBS_ENABLED=true` is set.
+
+### Cost emit failures
+
+Model calls ran whose cost was not written to the ledger, so spend and budgets read too
+low. Search the `api` and `worker` logs for the ledger's error, usually the database.
+
+### Unpriced model
+
+A model ran that has no price, so its calls count as free and no currency budget stops
+them. Add the price with `scf cost price-set`, then run `scf cost reprice`.
+
+### Agent failure rate
+
+More than a quarter of agent runs fail. Open the failed runs and read their errors: one
+cause shared by all is usually the model provider (its key, quota or an outage), the
+sandbox, or a repository SCF can no longer read.
+
+### Retrieval latency
+
+A knowledge search takes over two seconds. Check the load on `db` and, when they are
+configured, how fast the embedder and the reranker answer.
+
+### MCP freshness
+
+A knowledge source has not synced for a day. Open it in the app for its last sync error,
+correct that, and sync it.
+
 ## Parked (documented deviation)
 
 The full self-hosted pipeline — the `observability` Compose profile

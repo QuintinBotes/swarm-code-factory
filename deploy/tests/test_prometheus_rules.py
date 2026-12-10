@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from scf_api.main import create_app
 from scf_obs.metrics import INSTRUMENT_CATALOG
 
 yaml = pytest.importorskip("yaml")
@@ -29,6 +30,7 @@ ALERTS_FILE = RULES_DIR / "scf.alerts.yml"
 LEGACY_FILE = RULES_DIR / "legacy-names.rules.yml"
 ALERTMANAGER_FILE = DEPLOY / "observability" / "alertmanager" / "alertmanager.yml"
 PROMETHEUS_FILE = DEPLOY / "observability" / "prometheus" / "prometheus.yml"
+GUIDE = DEPLOY.parent / "docs" / "self-hosting" / "observability.md"
 
 #: PromQL aggregation operators + keywords that are not metric selectors.
 _PROMQL_KEYWORDS = frozenset(
@@ -181,6 +183,20 @@ def test_every_alert_has_runbook_and_severity() -> None:
             assert rule.get("annotations", {}).get("summary"), f"{name} missing summary"
 
 
+def test_every_runbook_link_is_a_heading_of_the_guide() -> None:
+    """#790"""
+    headings = {
+        line.lstrip("# ").strip().lower().replace(" ", "-")
+        for line in GUIDE.read_text(encoding="utf-8").splitlines()
+        if line.startswith("#")
+    }
+    for group in _load(ALERTS_FILE)["groups"]:
+        for rule in group["rules"]:
+            page, _, anchor = rule["annotations"]["runbook"].partition("#")
+            assert page == "docs/self-hosting/observability.md"
+            assert anchor in headings, rule["alert"]
+
+
 def test_expected_alerts_present() -> None:
     names = {
         rule["alert"]
@@ -202,6 +218,25 @@ def test_alertmanager_config_valid() -> None:
         assert sub["receiver"] in receivers, f"sub-route receiver {sub['receiver']} undefined"
     for r in doc["receivers"]:
         assert r.get("webhook_configs"), f"receiver {r['name']} has no delivery config"
+
+
+def test_the_webhook_is_one_the_api_serves_and_alertmanager_reaches() -> None:
+    """#790: the address is the operator's, written as the guide says."""
+    [(host, path)] = re.findall(
+        r"http://(\w+):8000(/[^?\s]+)\?workspace_id=", GUIDE.read_text(encoding="utf-8")
+    )
+    served = create_app().openapi()["paths"]
+    assert "post" in served[path.replace("/alertmanager/", "/{provider}/")]
+
+    services = _load(DEPLOY / "docker-compose.yml")["services"]
+    alertmanager = services["alertmanager"]
+    assert set(alertmanager["networks"]) & set(services[host]["networks"])
+    mounts = [v.split(":")[1] for v in alertmanager["volumes"]]
+    for receiver in _load(ALERTMANAGER_FILE)["receivers"]:
+        [webhook] = receiver["webhook_configs"]
+        secret = webhook["http_config"]["authorization"]["credentials_file"]
+        for file in (webhook["url_file"], secret):
+            assert str(Path(file).parent) in mounts, file
 
 
 @pytest.mark.docker
