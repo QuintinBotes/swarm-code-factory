@@ -24,6 +24,11 @@ It closes the GitHub half of release blocker #1 (BETA gate **G-GH**).
 
 ## 1. Create + install the GitHub App
 
+For your own repository, `scf-cli github create-app` does steps 1 to 5 in the browser and
+stores the App in the workspace (see
+[GitHub App credentials per workspace](../self-hosting/security.md#github-app-credentials-per-workspace)).
+By hand:
+
 1. Create a GitHub App (org → Settings → Developer settings → GitHub Apps → New),
    or use SCF's published App.
 2. Permissions (least privilege): **Contents: Read & write**, **Pull requests:

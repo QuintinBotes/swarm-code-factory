@@ -400,7 +400,9 @@ class RecordingMetrics:
 def _fmt_labels(label_set: LabelSet) -> str:
     if not label_set:
         return ""
-    inner = ",".join(f'{k}="{v}"' for k, v in label_set)
+    # One unescaped value would fail the whole scrape.
+    escapes = str.maketrans({"\\": r"\\", '"': r"\"", "\n": r"\n"})
+    inner = ",".join(f'{k}="{v.translate(escapes)}"' for k, v in label_set)
     return "{" + inner + "}"
 
 
