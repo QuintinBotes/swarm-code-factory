@@ -73,10 +73,41 @@ redactor. Spans always land in the worker's in-memory span store (the newest
 log line written inside a span carries that exported span's `trace_id` and
 `span_id`. A telemetry failure is logged and never fails the run.
 
+## Spend budgets
+
+A workspace admin sets budgets (#626), and each change to one is in the audit log:
+
+```bash
+curl -X POST https://<host>/api/observability/analytics/budgets \
+  -H "Authorization: Bearer <admin key>" -H "Content-Type: application/json" \
+  -d '{"name": "Night shift", "amount": "50.00", "period": "weekly",
+       "scope": "repository", "repository": "acme/app",
+       "automatic_only": true, "on_breach": "pause"}'
+```
+
+`PUT /observability/analytics/budgets/{id}` replaces a budget's settings, and
+`DELETE` removes it.
+
+| Field | Values |
+| --- | --- |
+| `scope` | `workspace` (default), `project` (with `project_id`), `repository` (with `repository`, an `owner/name`), or `change`, which caps each board task on its own |
+| `period` | `daily`, `weekly` (from Monday) or `monthly` (default): a calendar period in UTC, after which the spend starts from nothing |
+| `automatic_only` | `true` counts only what runs no person started have spent, and stops only those |
+| `on_breach` | what becomes of a run that would start by itself: with `pause` none starts until the next period, with `ask` it is left for a person to start |
+| `hard_cap` | `true` stops every run, a person's too (below); not with `automatic_only` |
+
+Before a run starts by itself, SCF adds what it is expected to cost, and what is left
+of the runs still going, to the period's spend. The expected cost is the mean of the
+runs that finished in the last 30 days under the same budget. When the sum exceeds a
+budget that covers the run, it does not start. Such a budget, or one that is spent,
+is in the admins' inbox. A budget that cannot be read or compared holds the run too.
+Today the only run that starts by itself is one whose label a GitHub App added; a run
+a person labelled or started is never held this way.
+
 ## Spend caps
 
-A budget marked `hard_cap` stops spending under its workspace or project. When
-its spend for the current period reaches its amount, `POST /agent/runs` refuses
+A budget marked `hard_cap` stops spending under its workspace, project,
+repository or change. When its spend for the current period reaches its amount, `POST /agent/runs` refuses
 new runs with `402 Payment Required` and a detail naming the budget, a tracker
 label records a skipped dispatch with the same reason, and the refusal is written
 to the audit log with the budget's id, its spend and its limit. A run already

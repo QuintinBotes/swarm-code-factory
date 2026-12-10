@@ -231,8 +231,13 @@ def spend_cap_reason(
             return None
         task = session.get(Task, row.task_id) if row.task_id is not None else None
         project_id = task.project_id if task is not None else None
+        task_id, context = row.task_id, (row.inputs or {}).get("context") or {}
     factory = cast("sessionmaker[Session]", session_factory)
     refusal = build_analytics_service(factory).hard_cap_refusal(
-        workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+        workspace_id=workspace_id,
+        project_id=project_id,
+        repository=context.get("repo_full_name"),
+        task_id=task_id,
+        refuse_unreadable_store=False,
     )
     return refusal.reason if refusal is not None else None
