@@ -1120,7 +1120,8 @@ def test_an_admin_removes_a_fact_for_good(factory, clock, recorded) -> None:
     assert past["invalidated_reason"] == "removed"
     assert (past["phrase"], past["value"]) == ("[removed]", "[removed]")
     profile = client.get(f"/world/entities/{fact['subject_id']}", params={"as_of": T0.isoformat()})
-    assert profile.json()["facts"][0]["removed_reason"] == "personal_data"
+    reasons = {item["id"]: item["removed_reason"] for item in profile.json()["facts"]}
+    assert reasons[fact["id"]] == "personal_data"
 
     # A person who states it again is told, and nothing is stored.
     again = client.post(

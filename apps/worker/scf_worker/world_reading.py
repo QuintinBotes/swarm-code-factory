@@ -195,6 +195,9 @@ def _read(
         strict=True,
     )
     with factory() as session:
+        world = make_world_service(session, clock=clock)
+        # Before the document's row, as everything that changes both does: no deadlock.
+        world.repository.lock_names(claim.workspace_id)
         # First, so that a reading started again in the meantime stores nothing.
         if not update_claimed(
             session,
@@ -205,7 +208,7 @@ def _read(
             drops=len(reading.drops),
         ):
             raise _NoLongerHeldError
-        result = make_world_service(session, clock=clock).store_reading(
+        result = world.store_reading(
             claim.workspace_id,
             reading,
             source_ref=claim.source_ref,
