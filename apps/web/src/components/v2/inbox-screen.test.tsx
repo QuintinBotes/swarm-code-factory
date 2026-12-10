@@ -233,6 +233,19 @@ describe("InboxScreen", () => {
     );
   });
 
+  it("says why the server refused a decision (#870)", async () => {
+    const client = makeClient();
+    client.decideApproval.mockRejectedValueOnce(
+      new ApiError(409, "conflict", { detail: "this approver has already voted on this gate" }),
+    );
+    await renderScreen(client);
+    press("a");
+    await settle(UNDO_MS);
+    expect(screen.getByTestId("toast")).toHaveTextContent(
+      "“Merge auth”: Couldn't record the decision: this approver has already voted on this gate.",
+    );
+  });
+
   it("decides nothing on a held-down key, before the details load, or off an approval", async () => {
     const client = makeClient(ITEMS, () => new Promise(() => {}));
     await renderScreen(client);

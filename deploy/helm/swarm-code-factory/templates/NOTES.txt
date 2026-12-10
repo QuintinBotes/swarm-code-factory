@@ -37,7 +37,7 @@ secrets.existingSecret instead. Never commit populated secret values to git.
 WARNING: no model provider key configured — agent runs will use the
 offline scripted model (canned output, no network). Set the key via
 secrets.data.SCF_MODEL_API_KEY, or point secrets.existingSecret at a
-Secret that carries it, to drive the real "{{ .Values.forge.modelProvider }}" provider.
+Secret that carries it, to drive the real "{{ (include "swarm-code-factory.setting" (list . "modelProvider")) }}" provider.
 {{- end }}
 {{- end }}
 
@@ -60,3 +60,8 @@ Datastores:
 
 See docs/self-hosting/kubernetes.md for the full values reference, external
 datastore setup, upgrade/rollback and the security model.
+{{- if .Values.forge }}
+
+WARNING: the `forge:` values block is deprecated; rename it to `scf:`. It is
+read until 0.2.0 (docs/self-hosting/rename-to-swarm-code-factory.md#helm).
+{{- end }}

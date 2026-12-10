@@ -2,7 +2,7 @@ import axe from "axe-core";
 
 /**
  * The ids of the serious and critical axe violations on the rendered page. jsdom has
- * no layout or styles, so contrast in each theme is checked by `e2e/v2.spec.ts`.
+ * no layout or styles, so contrast in each theme is checked by `e2e/axe.ts`.
  */
 export async function seriousAxeViolations(): Promise<string[]> {
   const { violations } = await axe.run(document.body, {
