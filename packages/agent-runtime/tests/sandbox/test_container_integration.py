@@ -9,12 +9,13 @@ default offline gate skips them — parked, never faked).
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 
 import pytest
 
 from scf_agent.sandbox import ContainerSandboxProvider, SandboxStartupError
-from scf_contracts import SandboxKind, SandboxSpec
+from scf_contracts import SandboxKind, SandboxNetwork, SandboxSpec
 from scf_contracts.env import getenv
 
 pytestmark = pytest.mark.docker
@@ -135,6 +136,34 @@ async def test_network_none_keeps_loopback_and_nothing_else(real_docker, run_vol
     assert local.exit_code == 0, local.stderr
     assert outside.exit_code != 0
     await session.teardown(reason="completed")
+
+
+@skip_unless_docker
+async def test_egress_joins_only_the_internal_network_with_the_proxy_env(
+    real_docker, run_volume
+) -> None:
+    """AC6 — an egress sandbox is on the egress network alone, never ``bridge``."""
+    client, _ = real_docker
+    network = client.networks.create(f"scf-test-egress-{uuid.uuid4().hex[:8]}", internal=True)
+    spec = _spec(run_volume, "run").model_copy(update={"network": SandboxNetwork.EGRESS})
+    try:
+        provider = ContainerSandboxProvider(
+            client=client, egress_network=network.name, egress_proxy="http://sandbox-proxy:3128"
+        )
+        session = await provider.create(spec)
+        info = client.containers.get(session.sandbox_id).attrs
+        assert info["HostConfig"]["NetworkMode"] == network.name
+        assert set(info["NetworkSettings"]["Networks"]) == {network.name}
+        outside = await session.run(_REACH_OUTSIDE, cwd="/workspace", timeout_s=20)
+        assert outside.exit_code != 0
+        env = await session.run("env", cwd="/workspace", timeout_s=20)
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            assert f"{name}=http://sandbox-proxy:3128" in env.stdout.splitlines()
+        assert "NO_PROXY=localhost,127.0.0.1" in env.stdout.splitlines()
+    finally:
+        with contextlib.suppress(Exception):  # the network cannot go while a container is on it
+            client.containers.get(f"scf-sbx-{spec.agent_run_id}").remove(force=True)
+        network.remove()
 
 
 def test_unreachable_daemon_is_loud() -> None:

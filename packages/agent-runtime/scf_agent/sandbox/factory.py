@@ -74,6 +74,7 @@ def build_sandbox_provider(
         "docker_host": settings.docker_host,
         "client": docker_client,
         "egress_network": settings.egress_network,
+        "egress_proxy": settings.egress_proxy,
         "artifact_store": artifact_store,
         "output_cap_bytes": settings.output_cap_bytes,
         "max_ttl_seconds": settings.max_ttl_seconds,

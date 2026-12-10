@@ -163,7 +163,10 @@ def test_populated_project_embeds_latest_validation_report(
     assert client.put(f"/spec/specs/{spec_uuid}", json=manifest).status_code == 200
 
     assert client.post(f"/spec/specs/{spec_uuid}/clarify").status_code == 200
-    assert client.post(f"/spec/specs/{spec_uuid}/plan").status_code == 200
+    planned = client.post(f"/spec/specs/{spec_uuid}/plan").json()
+    planned["open_questions"][0]["resolution"] = "None."
+    planned["decisions"] = [{"id": "ADR-1", "title": "Billing", "decision": "Use the gateway."}]
+    assert client.put(f"/spec/specs/{spec_uuid}", json=planned).status_code == 200
     assert client.post(f"/spec/specs/{spec_uuid}/approve").status_code == 200
     tasks = client.post(f"/spec/specs/{spec_uuid}/tasks").json()
     task_id = tasks[0]["id"]

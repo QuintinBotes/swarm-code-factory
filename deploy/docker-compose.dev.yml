@@ -131,6 +131,15 @@ x-python-env: &python-env
   SCF_CLI_BRIDGE_TOKEN: ${SCF_CLI_BRIDGE_TOKEN:-${FORGE_CLI_BRIDGE_TOKEN:-}}
   SCF_LOCAL_CLI_TIMEOUT_S: ${SCF_LOCAL_CLI_TIMEOUT_S:-${FORGE_LOCAL_CLI_TIMEOUT_S:-}}
 
+# The GitHub App a development run falls back to when its workspace has none (#601):
+# the ids from your shell, the key from deploy/secrets/github-app.pem, mounted below.
+x-github-env: &github-env
+  SCF_GITHUB_APP_ID: ${SCF_GITHUB_APP_ID:-${FORGE_GITHUB_APP_ID:-}}
+  SCF_GITHUB_INSTALLATION_ID: ${SCF_GITHUB_INSTALLATION_ID:-${FORGE_GITHUB_INSTALLATION_ID:-}}
+  SCF_GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github-app.pem
+  SCF_GITHUB_WEBHOOK_SECRET: ${SCF_GITHUB_WEBHOOK_SECRET:-${FORGE_GITHUB_WEBHOOK_SECRET:-}}
+  SCF_GITHUB_API_URL: ${SCF_GITHUB_API_URL:-${FORGE_GITHUB_API_URL:-https://api.github.com}}
+
 services:
   # --------------------------------------------------------------------- #
   # Data tier — internal only (no published host ports)                   #
@@ -219,12 +228,13 @@ services:
     image: swarm-code-factory/api:dev
     command: ["uvicorn", "scf_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
-      <<: *python-env
+      <<: [*python-env, *github-env]
       SCF_CORS_ORIGINS: '["http://localhost:3000","http://localhost:8080"]'
       # Knowledge sync from host checkouts (docs/self-hosting/knowledge-sync.md).
       # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - forge-specs:/srv/forge/specs
+      - ./secrets:/run/secrets:ro
       # Same path in the worker: the api resolves it, the worker reads it.
       # - /srv/scf/knowledge:/srv/forge/knowledge:ro
     ports:
@@ -255,7 +265,7 @@ services:
     # holds gigabytes at idle; raise SCF_WORKER_CONCURRENCY to run more tasks at once (#533).
     command: ["celery", "-A", "scf_worker", "worker", "-B", "-s", "/tmp/celerybeat-schedule", "--loglevel=info", "--concurrency=${SCF_WORKER_CONCURRENCY:-${FORGE_WORKER_CONCURRENCY:-2}}"]
     environment:
-      <<: *python-env
+      <<: [*python-env, *github-env]
       # Run checkouts and repository mirrors, on a volume the image makes writable.
       SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
       SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
@@ -270,10 +280,18 @@ services:
       SCF_SANDBOX_IMAGE_RUST: ${SCF_SANDBOX_IMAGE_RUST:-${FORGE_SANDBOX_IMAGE_RUST:-swarm-code-factory/sandbox-rust:dev}}
       SCF_SANDBOX_IMAGE_DOTNET: ${SCF_SANDBOX_IMAGE_DOTNET:-${FORGE_SANDBOX_IMAGE_DOTNET:-swarm-code-factory/sandbox-dotnet:dev}}
       SCF_SANDBOX_IMAGE_POLYGLOT: ${SCF_SANDBOX_IMAGE_POLYGLOT:-${FORGE_SANDBOX_IMAGE_POLYGLOT:-swarm-code-factory/sandbox-polyglot:dev}}
+      # Time limits (docs/self-hosting/reliability.md). Empty keeps the code's
+      # default: 300/360 s for every task; an agent run gets 3000 s with the
+      # local-CLI provider (#635).
+      SCF_TASK_SOFT_TIME_LIMIT: ${SCF_TASK_SOFT_TIME_LIMIT:-${FORGE_TASK_SOFT_TIME_LIMIT:-}}
+      SCF_TASK_TIME_LIMIT: ${SCF_TASK_TIME_LIMIT:-${FORGE_TASK_TIME_LIMIT:-}}
+      SCF_AGENT_RUN_SOFT_TIME_LIMIT: ${SCF_AGENT_RUN_SOFT_TIME_LIMIT:-${FORGE_AGENT_RUN_SOFT_TIME_LIMIT:-}}
+      SCF_AGENT_RUN_TIME_LIMIT: ${SCF_AGENT_RUN_TIME_LIMIT:-${FORGE_AGENT_RUN_TIME_LIMIT:-}}
       # Knowledge sync: the same value as the api's; the worker checks the root again.
       # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - forge-specs:/srv/forge/specs
+      - ./secrets:/run/secrets:ro
       - dev-worktrees:/srv/forge/worktrees
       # Knowledge sync checkouts, at the same path as in the api service.
       # - /srv/scf/knowledge:/srv/forge/knowledge:ro
@@ -380,13 +398,14 @@ services:
     profiles: [temporal]
     command: ["python", "-m", "scf_worker.temporal_main"]
     environment:
-      <<: *python-env
+      <<: [*python-env, *github-env]
       WORKFLOW_ENGINE_BACKEND: temporal
       # The worker's mirrors and run checkouts: a governed run's branch is made here.
       SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
       SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
     volumes:
       - forge-specs:/srv/forge/specs
+      - ./secrets:/run/secrets:ro
       - dev-worktrees:/srv/forge/worktrees
     depends_on:
       temporal:

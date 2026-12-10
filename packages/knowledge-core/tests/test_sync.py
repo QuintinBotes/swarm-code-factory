@@ -194,6 +194,65 @@ def test_full_sync_without_prune_keeps_orphans(
     assert "auth/jwt.py" in _rows_by_path(session_factory, source_id)
 
 
+def _stored_counts(
+    session_factory: sessionmaker[Session], source_id: uuid.UUID
+) -> tuple[int, int, int]:
+    with session_factory() as session:
+        source = session.get(KnowledgeSource, source_id)
+        assert source is not None
+        assert (source.newest_chunk_at is None) == (source.chunk_count == 0)
+        return source.chunk_count, source.embedded_chunk_count, source.file_count
+
+
+def test_a_sync_stores_the_source_counts_when_it_ends(
+    store: PgVectorStore, source_id: uuid.UUID, session_factory: sessionmaker[Session]
+) -> None:
+    """#675: after a full, a pruning and an incremental sync, and one that failed midway."""
+
+    def rows() -> tuple[int, int, int]:
+        with session_factory() as session:
+            found = list(session.scalars(select(RetrievalChunk)))
+        return (
+            len(found),
+            sum(row.embedding is not None for row in found),
+            len({row.path for row in found}),
+        )
+
+    assert _stored_counts(session_factory, source_id) == (0, 0, 0)
+    full_sync(store, str(source_id), CORPUS)
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] == len(CORPUS)
+
+    full_sync(store, str(source_id), {"README.md": CORPUS["README.md"]})
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] == 1
+
+    incremental_sync(store, str(source_id), CORPUS, ChangeSet(added=["auth/jwt.py"]))
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] == 2
+
+    class _Unreadable(dict[str, str]):
+        def items(self) -> Any:
+            yield from ((f"f{n}.py", f"f{n} = {n}\n") for n in range(sync_module.SYNC_BATCH_FILES))
+            raise RuntimeError("the disk went away")
+
+    with pytest.raises(RuntimeError, match="the disk went away"):
+        full_sync(store, str(source_id), _Unreadable())
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] > 2
+
+
+def test_a_failed_count_refresh_never_fails_the_sync(
+    store: PgVectorStore, source_id: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(source_id: str) -> None:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(store, "refresh_counts", refuse)
+    result = full_sync(store, str(source_id), CORPUS)
+    assert result.indexed > 0 and result.errors == []
+
+
 class _WatchedStore(PgVectorStore):
     """Records the source's chunk contents at the moment of every deletion."""
 
@@ -410,6 +469,29 @@ def test_iter_source_files_never_follows_a_link_out_of_the_root(tmp_path: Path) 
     (repo / "linked").symlink_to(outside / "dir", target_is_directory=True)
 
     assert dict(iter_source_files(repo)) == {"a.py": "a = 1\n"}
+
+
+def test_links_and_special_files_are_counted_as_skipped(
+    store: PgVectorStore, source_id: uuid.UUID, tmp_path: Path
+) -> None:
+    """#672: a link (to a file or a directory) or a FIFO is skipped and recorded."""
+    outside = tmp_path / "outside"
+    (outside / "dir").mkdir(parents=True)
+    (outside / "f.py").write_text("f = 1\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (repo / "pkg" / "f.py").symlink_to(outside / "f.py")
+    (repo / "linked").symlink_to(outside / "dir", target_is_directory=True)
+    os.mkfifo(repo / "pipe")
+
+    skipped: dict[str, list[str]] = {}
+    assert dict(iter_source_files(repo, skipped=skipped)) == {"a.py": "a = 1\n"}
+    assert skipped == {"link": ["linked", "pkg/f.py"], "special": ["pipe"]}
+
+    result = sync_source(store, str(source_id), repo, mode=SyncMode.FULL)
+    assert result.files_skipped == {"link": 2, "special": 1}
+    assert "pkg/f.py (link)" in result.files_skipped_sample
 
 
 def _swap_on_read(monkeypatch: pytest.MonkeyPatch, trigger: bytes, swap: Any) -> None:
