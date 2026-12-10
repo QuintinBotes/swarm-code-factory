@@ -2398,6 +2398,8 @@ export interface WorkflowGraph {
   modes: Record<string, unknown>;
   retry_policy: WorkflowRetryPolicy;
   escalation_policy: WorkflowEscalationPolicy;
+  /** The policy that may approve low-risk work's gates (ADR-0021); absent: only people do. */
+  autonomy_policy?: { id: string };
   nodes: WorkflowStateNode[];
   edges: WorkflowTransitionEdge[];
   /** DSL v2 line header; absent on a v1 graph. */
