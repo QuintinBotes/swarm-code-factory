@@ -445,6 +445,9 @@ class Settings(BaseSettings):
     rerank_timeout_ms: int = 800
     # Max documents sent to the reranker per call (DoS bound).
     rerank_candidates: int = 50
+    # Postgres statement timeout (ms) for each knowledge search query; past it
+    # ``/knowledge/search`` answers 503. 0 turns the limit off.
+    knowledge_search_timeout_ms: int = Field(default=5_000, ge=0)
     # Required to point a self-hosted reranker at a non-private (public) host.
     rerank_allow_insecure_url: bool = False
 

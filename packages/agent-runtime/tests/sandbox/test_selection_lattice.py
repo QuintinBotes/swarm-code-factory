@@ -154,4 +154,4 @@ def test_settings_from_env_defaults() -> None:
     assert settings.microvm_vcpus is None
     assert settings.microvm_memory_mb is None
     assert settings.require_kvm is True
-    assert settings.jailer_root == "/var/lib/forge/jailer"
+    assert settings.jailer_root == "/var/lib/scf/jailer"

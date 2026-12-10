@@ -1,15 +1,19 @@
-"""PR gates carry the repository's review rules (spec K §4.11).
+"""Where a run's policy is read, and the review rules PR gates carry (spec K §4.11).
 
-The rules come from ``.forge/policy.yaml`` at the default branch's HEAD of the
-workspace's repository mirror, never the run's branch, so an agent cannot
-loosen its own gate. They are stamped in the shape the approval authorizer
-reads (``gate_payload["review_rules"]``), which can only add requirements: the
-quorum is ``max(1, min_approvals)`` and ``ApprovalService.create`` keeps the
-larger of that and the default.
+A run reads ``.forge/policy.yaml`` from one place (#681): its base branch in the
+workspace's repository mirror, at the commit :func:`pin_policy_commit` resolves
+before the run starts (:data:`POLICY_COMMIT_KEY`), never the run's branch, so an
+agent cannot loosen its own gates. The preflight, ``tests_command``, the criterion
+proof, the declared checks, the diff gates and the risk rules all read that commit.
+
+The review rules come from the task's base branch. They are stamped in the
+shape the approval authorizer reads (``gate_payload["review_rules"]``), which
+can only add requirements: the quorum is ``max(1, min_approvals)`` and
+``ApprovalService.create`` keeps the larger of that and the default.
 
 Fail closed (ADR-0007): only an absent or invalid policy stamps
-``{"review_rules_source": "default"}`` (the task names no repository, HEAD has
-no policy file, or the file does not parse or validate). Anything else (a
+``{"review_rules_source": "default"}`` (the task names no repository, the base
+branch has no policy file, or the file does not parse or validate). Anything else (a
 database error, a git failure or timeout, a repository whose mirror is missing
 on this worker) raises, so ``forge.create_approval`` retries.
 """
@@ -26,7 +30,7 @@ from typing import Any
 import yaml
 from sqlalchemy.orm import Session, sessionmaker
 
-from scf_contracts import AgentObjective, Policy
+from scf_contracts import AgentObjective, Policy, RepoTarget
 from scf_db.models import Task
 from scf_policy.loader import POLICY_RELATIVE_PATH, load_policy
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
@@ -35,11 +39,44 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_RULES_STAMP: dict[str, Any] = {"review_rules_source": "default"}
 
+#: The objective context key, and agent run artifact, naming the commit a run's policy is read at.
+POLICY_COMMIT_KEY = "policy_commit"
+
+
+def base_branch(target: RepoTarget | None) -> str:
+    """The branch a run on ``target`` starts from, as the run workspace picks it."""
+    return target.base_branch if target else "main"
+
+
+def policy_ref(objective: AgentObjective, artifacts: dict[str, Any] | None = None) -> str:
+    """The commit (or, before one is pinned, the base branch) the run's policy is read at.
+
+    After the loop, the commit the run recorded in ``artifacts`` wins: a run process
+    pins its own when the objective it was handed carries none.
+    """
+    pinned = (artifacts or {}).get(POLICY_COMMIT_KEY) or objective.context.get(POLICY_COMMIT_KEY)
+    return str(pinned) if pinned else base_branch(objective.primary_repo_target)
+
+
+def pin_policy_commit(objective: AgentObjective) -> AgentObjective:
+    """``objective`` with its base branch's current commit pinned as its policy commit.
+
+    Resolved once, before the run, so every reader of the run's policy reads the same
+    commit even if the base branch moves. Unchanged without a resolved repository.
+    """
+    repo_path = objective.context.get("repo_path")
+    if not repo_path or objective.context.get(POLICY_COMMIT_KEY):
+        return objective
+    ref = base_branch(objective.primary_repo_target)
+    commit = _git(Path(str(repo_path)), "rev-parse", "--verify", f"{ref}^{{commit}}")
+    context = {**objective.context, POLICY_COMMIT_KEY: commit.decode().strip()}
+    return objective.model_copy(update={"context": context})
+
 
 def _mirror_for(
     factory: sessionmaker[Session], workspace_id: uuid.UUID, task_id: uuid.UUID
-) -> Path | None:
-    """The mirror of the task's primary repository; ``None`` when it names none."""
+) -> tuple[Path, str] | None:
+    """The mirror and base branch of the task's primary repository; ``None`` when it names none."""
     with factory() as session:
         task = session.get(Task, task_id)
         if task is None or task.workspace_id != workspace_id:
@@ -52,7 +89,7 @@ def _mirror_for(
     mirror = workspace_mirrors(workspace_id) / owner / name
     if not mirror.is_dir():
         raise FileNotFoundError(f"no mirror of {target.repo} on this worker at {mirror}")
-    return mirror
+    return mirror, target.base_branch
 
 
 def _git(mirror: Path, *args: str) -> bytes:
@@ -61,22 +98,21 @@ def _git(mirror: Path, *args: str) -> bytes:
     ).stdout
 
 
-def _default_branch_policy(mirror: Path) -> bytes | None:
-    """The policy file at the default branch's HEAD, undecoded; ``None`` when HEAD has none."""
-    # A bare mirror's HEAD is the remote's default branch; run branches never move it.
+def _policy_bytes(mirror: Path, ref: str) -> bytes | None:
+    """The policy file at ``ref``, undecoded; ``None`` when ``ref`` has none."""
     path = POLICY_RELATIVE_PATH.as_posix()
-    if not _git(mirror, "ls-tree", "--name-only", "HEAD", "--", path).strip():
+    if not _git(mirror, "ls-tree", "--name-only", ref, "--", path).strip():
         return None
-    return _git(mirror, "show", f"HEAD:{path}")
+    return _git(mirror, "show", f"{ref}:{path}")
 
 
-def default_branch_policy(mirror: Path) -> Policy | None:
-    """The policy at the default branch's HEAD; ``None`` when HEAD has none.
+def policy_at(mirror: Path, ref: str) -> Policy | None:
+    """The policy committed at ``ref`` (a commit or a branch); ``None`` when it has none.
 
     Raises ``ValueError`` or ``yaml.YAMLError`` when the file does not parse or
     validate (pydantic's ``ValidationError`` and ``UnicodeDecodeError`` are ``ValueError``s).
     """
-    raw = _default_branch_policy(mirror)
+    raw = _policy_bytes(mirror, ref)
     if raw is None:
         return None
     with tempfile.TemporaryDirectory() as tmp:
@@ -89,9 +125,9 @@ def review_rules_stamp(
     factory: sessionmaker[Session], *, workspace_id: uuid.UUID, task_id: uuid.UUID
 ) -> dict[str, Any]:
     """The ``gate_payload`` keys a ``pr`` gate for ``task_id`` carries."""
-    mirror = _mirror_for(factory, workspace_id, task_id)
+    found = _mirror_for(factory, workspace_id, task_id)
     try:
-        policy = default_branch_policy(mirror) if mirror is not None else None
+        policy = policy_at(*found) if found is not None else None
     except (ValueError, yaml.YAMLError):
         logger.warning(
             "invalid repo policy for task %s; the pr gate keeps the default rules",
@@ -108,4 +144,12 @@ def review_rules_stamp(
     }
 
 
-__all__ = ["DEFAULT_RULES_STAMP", "default_branch_policy", "review_rules_stamp"]
+__all__ = [
+    "DEFAULT_RULES_STAMP",
+    "POLICY_COMMIT_KEY",
+    "base_branch",
+    "pin_policy_commit",
+    "policy_at",
+    "policy_ref",
+    "review_rules_stamp",
+]

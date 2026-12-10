@@ -34,7 +34,14 @@ from urllib.parse import parse_qs
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+)
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -62,6 +69,7 @@ from scf_api.services.context_service import (
 )
 from scf_api.services.pull_request_status import workspace_github_client
 from scf_api.services.repositories import (
+    NO_APP,
     RepositoryExists,
     RepositoryNotFound,
     RepositoryRefused,
@@ -69,6 +77,7 @@ from scf_api.services.repositories import (
     find_repository,
     list_repositories,
     update_repository,
+    workspace_app,
 )
 from scf_api.services.slack_digest import DigestSettingIn, DigestSettingOut
 from scf_api.services.workflow_gate_hook import EngineFactory, _default_engine_factory
@@ -418,7 +427,6 @@ def get_review_engine_factory() -> EngineFactory:
 GitHubDep = Annotated[GitHubClient, Depends(get_github_client)]
 ReviewClientDep = Annotated[ClientFactory, Depends(get_review_client_factory)]
 ReviewEngineDep = Annotated[EngineFactory, Depends(get_review_engine_factory)]
-GitHubOptionalDep = Annotated[GitHubClient | None, Depends(get_github_client_optional)]
 SlackDep = Annotated[SlackNotifier, Depends(get_slack_notifier)]
 WebhookSecretDep = Annotated[str | None, Depends(get_github_webhook_secret)]
 FeedbackFactoryDep = Annotated[sessionmaker[Session], Depends(get_feedback_session_factory)]
@@ -577,13 +585,17 @@ def open_pr(client: GitHubDep, request: PullRequestRequest) -> PullRequest:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+#: GitHub returns both ids as JSON numbers; a whole number is taken as its digits (#600).
+_GitHubId = Annotated[str, BeforeValidator(lambda v: str(v) if type(v) is int else v)]
+
+
 class GitHubAppCredentialsIn(BaseModel):
     """A workspace's GitHub App: the ids are URL path segments, the key never echoes."""
 
     model_config = ConfigDict(extra="forbid")
 
-    app_id: str = Field(pattern=r"^[A-Za-z0-9.]{1,64}$")
-    installation_id: str | None = Field(default=None, pattern=r"^[0-9]{1,20}$")
+    app_id: _GitHubId = Field(pattern=r"^[A-Za-z0-9.]{1,64}$")
+    installation_id: _GitHubId | None = Field(default=None, pattern=r"^[0-9]{1,20}$")
     private_key: SecretStr
 
 
@@ -602,7 +614,8 @@ async def _github_app_body(request: Request) -> GitHubAppCredentialsIn:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"invalid GitHub App credentials {fields}: expected app_id, an optional "
-            "numeric installation_id and private_key, and nothing else",
+            "installation_id of digits (either id a JSON number or a string) and "
+            "private_key, and nothing else",
         ) from None
 
 
@@ -673,26 +686,63 @@ def clear_github_app_credentials(principal: KeyManagerDep, service: AuthServiceD
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get(
-    "/github/health",
-    response_model=HealthResult,
-    dependencies=[ReadGate],
-)
-def github_health(client: GitHubOptionalDep) -> HealthResult:
-    """Live GitHub reachability probe (HARD-01 J2).
+#: Where the App a health check probed came from, as its message names it (#599).
+_APP_SOURCES = {
+    "workspace": "the workspace's GitHub App (PUT /integration/github/app-credentials)",
+    "environment": "the SCF_GITHUB_* GitHub App (development only: the workspace has none)",
+}
 
-    With App creds configured this mints an installation token and hits
-    ``/rate_limit``, turning the previously-mocked check into a real probe. When
-    GitHub is not configured it reports ``healthy:false`` with a redacted reason
-    (never the key). ``READ`` permission is required.
+
+@router.get("/github/health", response_model=HealthResult)
+def github_health(
+    principal: ReaderDep, service: AuthServiceDep, transport: HostTransportDep
+) -> HealthResult:
+    """Whether the GitHub App this workspace's runs use answers GitHub (HARD-01 J2, #599).
+
+    That is the App the runs and repository registration use: the workspace's own,
+    else, only in development, the ``SCF_GITHUB_*`` one. ``message`` says which it
+    probed, or why there is none. The probe signs an App JWT and reads ``GET /app``,
+    so a wrong id or key is unhealthy; the key is never echoed. ``READ`` permission.
     """
-    if client is None:
+    try:
+        app = workspace_app(service.vault, principal.workspace_id)
+    except (SecretNotFoundError, KeyError, TypeError, ValueError, GitHubError):
+        return HealthResult(
+            healthy=False, status="error", message="the GitHub App credentials are unusable"
+        )
+    if app is None:
+        settings = get_settings()
+        unused = " (SCF_GITHUB_APP_ID is set, but only development uses it)"
         return HealthResult(
             healthy=False,
             status="not_configured",
-            message="GitHub integration is not configured",
+            message=NO_APP + (unused if settings.github_app_id else ""),
         )
-    return client.health()
+    source, app_id, key = app
+    where = _APP_SOURCES[source]
+    started = datetime.now(UTC)
+    try:
+        jwt = build_app_jwt(app_id, key)
+        with httpx.Client(
+            base_url=get_settings().github_api_url, transport=transport, timeout=10.0
+        ) as client:
+            resp = client.get(
+                "/app",
+                headers={
+                    "Authorization": f"Bearer {jwt}",
+                    "Accept": "application/vnd.github+json",
+                },
+            )
+    except Exception:  # a malformed key or no route to GitHub: unhealthy, never echoed
+        return HealthResult(healthy=False, status="error", message=f"{where} could not be checked")
+    healthy = resp.status_code < 400
+    return HealthResult(
+        healthy=healthy,
+        status="ok" if healthy else "error",
+        latency_ms=int((datetime.now(UTC) - started).total_seconds() * 1000),
+        message=where if healthy else f"{where}: GitHub answered {resp.status_code}",
+        checked_at=datetime.now(UTC),
+    )
 
 
 #: The ``(event, action)`` deliveries that say something about a run's change.

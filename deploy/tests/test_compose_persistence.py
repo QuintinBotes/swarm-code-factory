@@ -187,6 +187,6 @@ def test_the_image_seeds_the_spec_dir_owned_by_the_runtime_user(dockerfile: str)
     """
     text = (DEPLOY / "docker" / f"{dockerfile}.Dockerfile").read_text(encoding="utf-8")
     assert "mkdir -p /srv/forge/specs" in text
-    assert "chown -R forge:forge /srv/forge" in text
-    # The chown must precede `USER forge`, or it cannot chown at all.
-    assert text.index("chown -R forge:forge /srv/forge") < text.index("USER forge")
+    assert "chown -R scf:scf /srv/forge" in text
+    # The chown must precede `USER scf`, or it cannot chown at all.
+    assert text.index("chown -R scf:scf /srv/forge") < text.index("USER scf")
