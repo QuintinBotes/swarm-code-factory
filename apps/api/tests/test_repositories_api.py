@@ -180,6 +180,44 @@ def test_a_repository_the_app_cannot_see_is_refused_and_not_stored(
     assert session.query(RepositoryConnection).count() == 0
 
 
+@pytest.mark.parametrize(
+    ("account", "fix"),
+    [
+        (
+            {"login": "Acme", "type": "Organization"},
+            "Add hidden under Repository access at "
+            "https://github.com/organizations/acme/settings/installations/4242",
+        ),
+        (
+            {"login": "acme", "type": "User"},
+            "at https://github.com/settings/installations/4242",
+        ),
+        ({"login": "someone-else", "type": "User"}, "it is not installed on acme"),
+    ],
+    ids=["organization", "user", "other_account"],
+)
+def test_a_repository_the_app_cannot_see_names_the_fix(
+    app: FastAPI, client: TestClient, account: dict[str, str], fix: str
+) -> None:
+    """#682: the refusal says where a person adds the repository to the installation."""
+
+    class Installed(GitHub):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/app/installations":
+                return httpx.Response(200, json=[{"id": 4242, "account": account}])
+            return super().__call__(request)
+
+    app.dependency_overrides[get_repository_host_transport] = lambda: httpx.MockTransport(
+        Installed()
+    )
+
+    resp = client.post(ROUTE, json={"path": "acme/hidden"})
+
+    assert resp.status_code == 422
+    assert "cannot see acme/hidden" in resp.json()["detail"]
+    assert fix in resp.json()["detail"]
+
+
 @pytest.fixture
 def env_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pem: str) -> Iterator[EnvApp]:
     """Set the process-wide ``SCF_GITHUB_*`` App, as a deployment of ``environment``."""
