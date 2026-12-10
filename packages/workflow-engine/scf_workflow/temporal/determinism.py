@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from scf_contracts import WorkflowDefinition, WorkflowState, WorkflowTransition
+from scf_contracts.autonomy import POLICY_SIGNAL, policy_may_approve
+from scf_contracts.risk import RiskClass
 from scf_workflow.exceptions import (
     GuardFailedError,
     InvalidTransitionError,
@@ -62,6 +64,8 @@ class PureGuardContext:
     #: Times a reviewer's requested changes sent the run back to work, and the cap (#387).
     revision_count: int = 0
     max_revisions: int = 2
+    #: The change's risk class; ``None`` (not known) never takes a policy edge (#608).
+    risk_class: RiskClass | None = None
 
     def __post_init__(self) -> None:
         for key in self.station_flags or {}:
@@ -210,6 +214,13 @@ class TransitionEvaluator:
     ) -> tuple[dict[str, bool], list[str]]:
         results: dict[str, bool] = {}
         unmet: list[str] = []
+
+        if POLICY_SIGNAL in _triggers(t) and not policy_may_approve(
+            t.from_state, self._definition.autonomy_policy, ctx.risk_class
+        ):
+            # high and critical work waits for a person, whatever the definition says.
+            results[POLICY_SIGNAL] = False
+            return results, [POLICY_SIGNAL]
 
         if t.condition:
             value = self._guard_value(t.condition, ctx, flags)

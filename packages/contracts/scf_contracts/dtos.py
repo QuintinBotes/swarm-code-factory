@@ -15,6 +15,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from scf_contracts.autonomy import AutonomyPolicy
 from scf_contracts.conditions import ConditionGroup
 from scf_contracts.constants import DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_MAX_RETRIES
 from scf_contracts.enums import (
@@ -1118,6 +1119,8 @@ class WorkflowDefinition(_Model):
     transitions: list[WorkflowTransition] = Field(default_factory=list)
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
     escalation_policy: EscalationPolicy = Field(default_factory=EscalationPolicy)
+    #: Lets policy approve the gates of low-risk work (ADR-0021); absent, only people do.
+    autonomy_policy: AutonomyPolicy | None = None
 
 
 class WorkflowRun(_Model):

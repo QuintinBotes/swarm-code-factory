@@ -1267,6 +1267,13 @@ NOT_NAMED: dict[str, str] = {
         "Stored with the task or run and copied to its sub-runs; no retrieval reads it "
         "(POST /knowledge/search replaces it with the caller's workspace)",
     ),
+    **dict.fromkeys(
+        [
+            "POST /workflow/editor/definitions graph.autonomy_policy.id",
+            "PUT /workflow/editor/definitions/{name}/draft graph.autonomy_policy.id",
+        ],
+        "A policy's name kept in the caller's own definition (#608); nothing looks it up",
+    ),
     "POST /knowledge/search scope.workspace_id": "Replaced with the caller's workspace "
     "before the search (routers/knowledge.py)",
     **dict.fromkeys(
