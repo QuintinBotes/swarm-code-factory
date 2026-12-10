@@ -214,7 +214,7 @@ async def test_attempt_is_contained(kind, attempt, request, tmp_path, run_volume
     )
     provider = _provider(kind, client, output_cap_bytes=_OUTPUT_CAP)
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     command, timeout_s, contained = _PROBES[attempt.id]
     try:
         out = await session.run(command, cwd="/workspace", timeout_s=timeout_s)

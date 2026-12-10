@@ -14,14 +14,16 @@ from scf_agent.sandbox import (
 )
 
 
-def _container(run_id: str, *, status: str = "running", age_seconds: int = 0) -> FakeContainer:
+def _container(
+    run_id: str, *, status: str = "running", age_seconds: int = 0, prefix: str = "scf"
+) -> FakeContainer:
     created = (datetime.now(UTC) - timedelta(seconds=age_seconds)).isoformat()
     return FakeContainer(
         id=f"cid-{run_id}",
         attrs={
             "State": {"Status": status, "OOMKilled": False},
             "Created": created,
-            "Config": {"Labels": {"forge.sandbox": "true", "forge.agent_run_id": run_id}},
+            "Config": {"Labels": {f"{prefix}.sandbox": "true", f"{prefix}.agent_run_id": run_id}},
         },
     )
 
@@ -55,8 +57,26 @@ async def test_container_provider_reaps_and_returns_count() -> None:
     removed = await provider.reap_orphans(terminal_run_ids=set())
     assert removed == 1
     assert client.existing[0].removed is True
-    # The reap query is label-scoped to forge.sandbox=true.
-    assert client.list_calls[0]["filters"] == {"label": "forge.sandbox=true"}
+    # The reap query is label-scoped: the current label, then the pre-rename one.
+    assert [call["filters"] for call in client.list_calls] == [
+        {"label": "scf.sandbox=true"},
+        {"label": "forge.sandbox=true"},
+    ]
+
+
+async def test_containers_started_before_the_rename_are_still_reaped() -> None:
+    """A sandbox labelled forge.* by a worker before the upgrade is found and reaped."""
+    client = FakeDockerClient()
+    old_exited = _container("old-a", status="exited", prefix="forge")
+    old_terminal = _container("old-b", prefix="forge")
+    old_live = _container("old-c", age_seconds=10, prefix="forge")
+    new_exited = _container("new-a", status="exited")
+    client.existing = [old_exited, old_terminal, old_live, new_exited]
+    provider = ContainerSandboxProvider(client=client)
+    removed = await provider.reap_orphans(terminal_run_ids={"old-b"})
+    assert removed == 3
+    assert old_exited.removed and old_terminal.removed and new_exited.removed
+    assert not old_live.removed
 
 
 async def test_reap_orphans_dispatch_local_is_zero() -> None:

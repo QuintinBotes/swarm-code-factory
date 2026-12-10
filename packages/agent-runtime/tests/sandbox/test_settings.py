@@ -29,7 +29,14 @@ def test_defaults() -> None:
     assert s.network is SandboxNetwork.NONE
     assert s.output_cap_bytes == 262144
     assert s.run_uid == 10001
-    assert s.resolved_allowed_images() == (s.image_python, s.image_node, s.image_go)
+    assert s.resolved_allowed_images() == (
+        s.image_python,
+        s.image_node,
+        s.image_go,
+        s.image_rust,
+        s.image_dotnet,
+        s.image_polyglot,
+    )
 
 
 def test_from_env_overrides() -> None:
@@ -129,4 +136,41 @@ def test_image_for_language() -> None:
     s = SandboxSettings()
     assert s.image_for("typescript") == s.image_node
     assert s.image_for("golang") == s.image_go
+    assert s.image_for("Rust") == s.image_rust
+    assert s.image_for("csharp") == s.image_dotnet
+    assert s.image_for("polyglot") == s.image_polyglot
     assert s.image_for(None) == s.image_python
+
+
+def test_the_toolchain_images_come_from_env() -> None:
+    s = SandboxSettings.from_env(
+        {
+            "SCF_SANDBOX_IMAGE_RUST": "r:1",
+            "SCF_SANDBOX_IMAGE_DOTNET": "d:1",
+            "SCF_SANDBOX_IMAGE_POLYGLOT": "p:1",
+        }
+    )
+    assert (s.image_rust, s.image_dotnet, s.image_polyglot) == ("r:1", "d:1", "p:1")
+
+
+@pytest.mark.parametrize(
+    ("languages", "toolchain"),
+    [
+        ([], "python"),
+        (["yaml", "markdown"], "python"),
+        (["typescript"], "node"),
+        (["typescript", "javascript"], "node"),
+        (["rust"], "rust"),
+        (["F#"], "dotnet"),
+        (["rust", "typescript"], "polyglot"),
+        (["python", "go", "yaml"], "polyglot"),
+        (["csharp", "typescript"], "polyglot"),
+    ],
+)
+def test_a_repositorys_languages_select_one_toolchain_image(
+    languages: list[str], toolchain: str
+) -> None:
+    """#598: one toolchain gets its image; more than one gets the polyglot image."""
+    from scf_agent.sandbox.settings import sandbox_toolchain
+
+    assert sandbox_toolchain(languages) == toolchain

@@ -33,6 +33,7 @@ import ast
 import hashlib
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 
 from scf_contracts.constants import CHUNK_TYPE_WEIGHTS
@@ -83,7 +84,7 @@ _MAX_STATUS_CHARS = 120
 
 #: Bumped whenever chunk output changes, so syncs that skip unchanged
 #: resources (the MCP ledger) re-chunk each of them once.
-CHUNKER_VERSION = 4
+CHUNKER_VERSION = 5
 
 # File extensions treated as source code for path classification.
 _CODE_EXTENSIONS: frozenset[str] = frozenset(
@@ -111,10 +112,13 @@ _CODE_EXTENSIONS: frozenset[str] = frozenset(
         ".sh",
         ".bash",
         ".sql",
+        ".scss",
+        ".ps1",
+        ".psm1",
     }
 )
 
-#: Code with no tree-sitter grammar installed, chunked by blank-line blocks (#571, #586).
+#: Code with no tree-sitter grammar installed, chunked by blank-line blocks (#571, #586, #676).
 _BLOCK_LANGUAGES: dict[str, str] = {
     ".rs": "rust",
     ".java": "java",
@@ -132,6 +136,9 @@ _BLOCK_LANGUAGES: dict[str, str] = {
     ".sh": "shell",
     ".bash": "shell",
     ".sql": "sql",
+    ".scss": "scss",
+    ".ps1": "powershell",
+    ".psm1": "powershell",
 }
 #: A C# type declaration: at a line start or after ``{ } ; ]``, then modifiers.
 _CSHARP_TYPE_RE = re.compile(
@@ -282,7 +289,7 @@ def _chunk_blocks(path: str, src: str, language: str, max_chars: int) -> list[Ch
     lines = src.splitlines()
     budget = max_chars or len(src) + 1
     chunks = []
-    for text, start, end in _pack(lines, _split_markdown_blocks(lines), budget, budget):
+    for text, start, end in _pack(lines, _split_markdown_blocks(lines), budget):
         if text.strip():
             match = _CSHARP_TYPE_RE.search(text) if language == "csharp" else None
             symbol = match.group(1) if match else None
@@ -620,21 +627,31 @@ def _not_prose(line: str) -> bool:
     )
 
 
+def _fit_header(header: str, max_chars: int) -> tuple[str, int]:
+    """``header``, shortened past half of ``max_chars``, and the body room left after it.
+
+    The header line counts against ``max_chars`` (#670); ``max_chars`` 0 means no cap.
+    """
+    if not max_chars:
+        return header, sys.maxsize
+    if len(header) > max_chars // 2:
+        header = header[: max(max_chars // 2 - 1, 0)] + "\u2026"
+    return header, max(max_chars - len(header) - 1, 1)
+
+
 def _pack(
     lines: list[str],
     units: list[tuple[int, int]],
     budget: int,
-    limit: int,
     *,
     heading_first: bool = False,
 ) -> list[tuple[str, int, int]]:
     """Group whole units into pieces of at most ``budget`` chars (``(text, start, end)``).
 
-    A unit (a list, fence or paragraph) over the budget stays one piece up to
-    ``limit`` chars; only a unit longer than that is cut, on line boundaries,
-    and a line over the budget by characters (#586).
+    A unit (a list, fence or paragraph) over the budget is cut on line
+    boundaries, and a line over the budget by characters (#586).
     With ``heading_first``, ``units[0]`` is a heading that joins the unit
-    after it rather than standing alone.
+    after it rather than standing alone; it counts against the budget (#670).
     """
     pieces: list[tuple[str, int, int]] = []
     current: tuple[int, int] | None = None
@@ -654,12 +671,10 @@ def _pack(
         current = None
         if len(text(start, end)) <= budget:
             current = (start, end)
-        elif len(text(unit_start, end)) <= limit:
-            pieces.append((text(start, end), start, end))
-        else:
-            cut = _split_long_block(lines[unit_start : end + 1], unit_start, budget)
-            first, _, first_end = cut[0]  # a carried heading leads the first piece
-            cut[0] = ("\n".join([*lines[start:unit_start], first]), start, first_end)
+        else:  # cut on lines; a carried heading leads the first piece when it fits there
+            cut = _split_long_block(lines[start : end + 1], start, budget)
+            if cut[0][2] < unit_start:  # the heading alone: the breadcrumb already names it
+                cut = cut[1:]
             pieces.extend(cut)
     if current is not None:
         pieces.append((text(*current), *current))
@@ -678,7 +693,9 @@ def chunk_markdown(
     or a higher level; it is one chunk when it fits ``max_chars``, otherwise
     its own body is packed at paragraph boundaries and each subsection is
     chunked the same way. A list (a requirement block) is never split unless
-    it alone exceeds ``max_chars``. Every chunk's content starts with the
+    it alone exceeds the room left after the breadcrumb line. Every chunk,
+    breadcrumb included, is at most ``max_chars`` (#670); a breadcrumb longer
+    than half of it is shortened. Every chunk's content starts with the
     breadcrumb line ``"{path} \u203a {heading path} (status: …, amended …)"`` —
     status from front matter or the first ``Status:`` line, plus the newest
     amendment-heading date; the parenthesis is omitted when there is
@@ -728,8 +745,7 @@ def chunk_markdown(
         Returns the start of a lone heading still waiting for a body (an empty
         section with more of the document after it) for the next section.
         """
-        header = _CRUMB_SEP.join([path, *crumbs]) + suffix
-        budget = max(max_chars - len(header) - 1, max_chars // 2) if max_chars else len(src) + 1
+        header, budget = _fit_header(_CRUMB_SEP.join([path, *crumbs]) + suffix, max_chars)
         metadata: dict[str, object] = {}
         if crumbs:
             metadata = {
@@ -757,9 +773,7 @@ def chunk_markdown(
             carry = units[0][0]  # a heading with only subsections opens the first one
         else:
             carry = None
-            pieces = _pack(
-                lines, units, budget, max_chars or budget, heading_first=section.level > 0
-            )
+            pieces = _pack(lines, units, budget, heading_first=section.level > 0)
         for body, start, end in pieces:
             content = f"{header}\n{body}"
             chunks.append(

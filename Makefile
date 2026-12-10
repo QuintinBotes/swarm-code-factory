@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup install dev dev-up dev-down dev-logs dev-seed test test-services-up test-services-down test-full lint fmt typecheck migrate seed build clean \
+.PHONY: help setup install dev dev-up dev-down dev-logs dev-seed dev-sandbox-images test test-services-up test-services-down test-full lint fmt typecheck migrate seed build clean \
 	compose-build build-images pin-digests sbom smoke security load-smoke perf soak \
 	infra-validate cli-bridge \
 	bump changelog hooks release-readiness source-sbom
@@ -42,6 +42,18 @@ dev-logs: ## Follow logs for the dev stack (make dev-logs svc=api -> one service
 
 dev-seed: ## Re-run the idempotent demo-workspace seed against the dev stack
 	scripts/dev.sh seed
+
+# The toolchain sandbox images the dev stack's container tier runs (#598); one or more
+# of: python node rust go dotnet polyglot.
+SANDBOX_IMAGES ?= python node rust go dotnet polyglot
+
+dev-sandbox-images: ## Build the dev stack's sandbox images (SANDBOX_IMAGES="rust node" -> some)
+	docker build -t swarm-code-factory/sandbox-base:dev -f deploy/sandbox/base.Dockerfile deploy/sandbox
+	for img in $(SANDBOX_IMAGES); do \
+		docker build -t swarm-code-factory/sandbox-$$img:dev \
+			--build-arg SCF_SANDBOX_BASE=swarm-code-factory/sandbox-base:dev \
+			-f deploy/sandbox/$$img.Dockerfile deploy/sandbox || exit 1; \
+	done
 
 cli-bridge: ## Run the host-side local-CLI bridge (dev/self-host only; see docs/self-hosting/local-cli-provider.md)
 	. scripts/lib/scf-env.sh && scf_env_compat && \

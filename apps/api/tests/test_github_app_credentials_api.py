@@ -93,6 +93,19 @@ def test_an_admin_sets_the_credentials_and_never_gets_the_key_back(
     assert _key_body(pem) not in event.model_dump_json()
 
 
+def test_ids_sent_as_json_numbers_are_stored_as_their_digits(
+    client: TestClient, service: AuthService, pem: str
+) -> None:
+    """GitHub returns both ids as numbers, so the body can carry them that way (#600)."""
+    resp = client.put(
+        ROUTE, json={"app_id": 6130547, "installation_id": 190790532, "private_key": pem}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"app_id": "6130547", "installation_id": "190790532"}
+    assert _stored(service)[0]["installation_id"] == "190790532"
+
+
 def test_setting_again_replaces_and_clearing_removes(
     client: TestClient, service: AuthService, pem: str
 ) -> None:
@@ -138,8 +151,9 @@ def test_ids_that_could_leave_their_url_segment_are_refused_without_echoing_the_
     "body",
     [
         {"installation_id": "1"},  # missing app_id
-        {"app_id": 11},  # wrong type
-        {"app_id": "11", "installation_id": 5},  # wrong type
+        {"app_id": True},  # wrong type
+        {"app_id": "11", "installation_id": 5.5},  # not a whole number
+        {"app_id": "11", "installation_id": -5},  # not digits
         {"app_id": "11", "unexpected": "field"},  # extra field
     ],
 )
