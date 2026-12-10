@@ -184,6 +184,14 @@ def test_world_propose_creates_a_proposal_marked_mcp_and_no_fact(factory, audit)
         assert "Paris" not in values
 
 
+def test_an_agents_proposal_over_mcp_is_recorded_as_an_agents(factory, audit) -> None:
+    with _mcp(_client(factory, audit, UserRole.AGENT_RUNNER)) as mcp:
+        result = mcp.call_tool(
+            "world_propose", {"subject": "Acme", "phrase": "based in", "value": "Paris"}
+        )
+    assert _structured(result)["proposer_kind"] == "agent"
+
+
 def test_every_call_is_audited_once_without_its_arguments(factory, audit) -> None:
     client = _client(factory, audit, UserRole.MEMBER)
     with _mcp(client) as mcp:

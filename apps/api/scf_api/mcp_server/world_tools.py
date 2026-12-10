@@ -3,8 +3,8 @@
 Every read tool calls the same handler the REST router serves, so the MCP and REST
 answers cannot drift; a domain error the handler raises as HTTP comes back as an
 in-band tool error. ``world_propose`` is the only write tool, and it only ever
-creates a proposal a person must accept (ADR-0005). Its provenance is ``mcp``: a
-member's token used by an IDE agent is a machine acting for that member.
+creates a proposal a person must accept (ADR-0005). Its provenance is ``agent`` for an
+agent's credential and ``mcp`` for a person's own key, whose proposal stays that person's.
 """
 
 from __future__ import annotations
@@ -156,7 +156,7 @@ def _propose(ctx: ToolContext, args: ProposalIn) -> ProposalOut:
             return service.create_proposal(
                 ctx.principal.workspace_id,
                 args.to_input(),
-                proposer_kind=SourceKind.MCP,
+                proposer_kind=world_router._proposer_kind(ctx.principal, person=SourceKind.MCP),
                 proposer=world_router._actor(ctx.principal),
                 rationale=args.rationale,
                 verdict=args.verdict,
@@ -179,7 +179,7 @@ def _propose(ctx: ToolContext, args: ProposalIn) -> ProposalOut:
         },
     )
     service.session.commit()
-    return world_router._proposal_out(proposal)
+    return world_router._proposals_out(service, ctx.principal.workspace_id, [proposal])[0]
 
 
 WORLD_TOOLS: tuple[McpTool, ...] = (

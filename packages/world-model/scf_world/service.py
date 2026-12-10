@@ -1720,13 +1720,14 @@ class WorldModelService:
     ) -> ProposalDecisionOutcome:
         """Accept (asserting the fact) or reject a proposal, once.
 
-        The decider must not be the proposer; rejection needs a reason.
+        The decider must not be the proposer, except that a person decides what
+        their agent proposed; rejection needs a reason.
         Nothing here ever auto-applies the shadow gate's verdict.
         """
         proposal = self.get_proposal(workspace_id, proposal_id)
         if proposal.status is not ProposalStatus.PROPOSED:
             raise ConflictError(f"proposal {proposal_id} was already decided")
-        if decider == proposal.proposer:
+        if decider == proposal.proposer and proposal.proposer_kind is not SourceKind.AGENT:
             raise ForbiddenError("the proposer cannot decide their own proposal")
         now = self._now()
         fact: FactData | None = None

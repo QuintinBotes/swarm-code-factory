@@ -1478,7 +1478,7 @@ class Tenants:
             workspace_id=self.workspace,
             role=UserRole.ADMIN,
             email="tenant@example.com",
-            auth_method="test",
+            auth_method="session_jwt",
             scopes=["*"],
             decides=True,
         )
