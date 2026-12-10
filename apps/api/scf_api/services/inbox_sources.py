@@ -17,14 +17,14 @@ from datetime import UTC, datetime
 from typing import Literal
 
 import yaml
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission, can
 from scf_api.deps import Principal
 from scf_api.schemas.inbox import InboxItem
 from scf_api.services.deployment_service import authorize_approver
-from scf_api.services.incident_service import IncidentService
+from scf_api.services.incident_service import CLOSED_STATES, lifecycle
 from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
 from scf_contracts import SpecStatus
 from scf_db.models import CostEvent, SpecVersion
@@ -133,34 +133,28 @@ def _spec_questions(
     ]
 
 
-def _incidents(session: Session, principal: Principal, service: IncidentService) -> list[InboxItem]:
-    found = [
-        (r.id, r.key, r.title, r.severity.value, r.lifecycle_state, r.detected_at or r.created_at)
-        for r in service.list()
-        if r.is_open
-    ]
-    # The board's own incidents; a row with a lifecycle state copies one of the service's.
-    found += [
-        (r.id, r.key, r.title, r.severity.value, r.state.value, r.detected_at or r.created_at)
-        for r in session.scalars(
-            select(Incident).where(
-                Incident.workspace_id == principal.workspace_id,
-                Incident.lifecycle_state.is_(None),
-                Incident.state.not_in(_CLOSED),
-            )
+def _incidents(session: Session, principal: Principal) -> list[InboxItem]:
+    rows = session.scalars(
+        select(Incident).where(
+            Incident.workspace_id == principal.workspace_id,
+            or_(
+                Incident.lifecycle_state.not_in(CLOSED_STATES),
+                # One made on the board has only its forward state.
+                and_(Incident.lifecycle_state.is_(None), Incident.state.not_in(_CLOSED)),
+            ),
         )
-    ]
+    )
     return [
         InboxItem(
-            id=f"incident:{incident_id}:{state}",
+            id=f"incident:{row.id}:{lifecycle(row)}",
             kind="incident",
-            title=f"{key}: {title}",
-            reason=f"{severity} incident, {state}",
-            urgency=_urgency(state in _INCIDENT_WAITS),
-            waiting_since=_utc(at),
+            title=f"{row.key}: {row.title}",
+            reason=f"{row.severity.value} incident, {lifecycle(row)}",
+            urgency=_urgency(lifecycle(row) in _INCIDENT_WAITS),
+            waiting_since=_utc(row.detected_at or row.created_at),
             link="/incidents",
         )
-        for incident_id, key, title, severity, state, at in found
+        for row in rows
     ]
 
 
@@ -196,7 +190,6 @@ def source_items(
     *,
     principal: Principal,
     specs: FileSpecEngine,
-    incidents: IncidentService,
     analytics: ObservabilityAnalyticsService,
 ) -> list[InboxItem]:
     """The items of these kinds the caller may act on, in no order."""
@@ -204,7 +197,7 @@ def source_items(
     if can(principal.role, Permission.WRITE):
         items += _deploy_gates(session, principal)
         items += _spec_questions(session, principal, specs)
-        items += _incidents(session, principal, incidents)
+        items += _incidents(session, principal)
     if can(principal.role, Permission.ADMIN):
         items += _budgets(session, principal, analytics)
     return items

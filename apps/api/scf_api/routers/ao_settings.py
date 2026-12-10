@@ -14,7 +14,7 @@
 * ``GET  /ao/self-eval/status``     — the Self-Eval Gate facts: enforcement
   flag, the workspace's private suite, and the recorded baseline.
 * ``POST /ao/self-eval/runs``       — enqueue the worker-owned
-  ``forge.self_eval.run`` task for this workspace (admin, 202).
+  ``scf.self_eval.run`` task for this workspace (admin, 202).
 
 Reads are ``Permission.READ``-gated (a viewer may inspect its own workspace's
 AO configuration); every mutation is ``Permission.ADMIN``-gated, matching the
@@ -421,7 +421,7 @@ def self_eval_status(principal: ReaderDep, session: DbSession) -> SelfEvalStatus
     summary="Enqueue the worker-owned self-eval run for this workspace (admin).",
 )
 def request_self_eval_run(principal: AdminDep, session: DbSession) -> SelfEvalRunAccepted:
-    """Queue ``forge.self_eval.run`` over the workspace's private suite.
+    """Queue ``scf.self_eval.run`` over the workspace's private suite.
 
     The run itself stays in the worker (minutes-long, agent-driven, A4) — this
     endpoint only enqueues it with the workspace's current effective AO config
@@ -437,7 +437,7 @@ def request_self_eval_run(principal: AdminDep, session: DbSession) -> SelfEvalRu
                 "message": (
                     "No published private Self-Eval suite exists for this "
                     "workspace; one is minted from merged PRs by the "
-                    "forge.self_eval.mint worker task."
+                    "scf.self_eval.mint worker task."
                 ),
             },
         )

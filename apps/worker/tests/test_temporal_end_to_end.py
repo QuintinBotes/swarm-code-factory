@@ -375,7 +375,7 @@ def _merge_phase_ci(factory: sessionmaker[Session], run_id: uuid.UUID) -> list[s
 def test_every_activity_but_resume_agent_is_bound(
     factory: sessionmaker[Session], remotes: Path
 ) -> None:
-    """Criterion 1: with fakes off, only ``forge.resume_agent`` still refuses."""
+    """Criterion 1: with fakes off, only ``scf.resume_agent`` still refuses."""
     activities = tm.build_activities(factory)
     services = {
         "load_guard_inputs": activities._guard_inputs_fn,
@@ -977,6 +977,10 @@ async def test_an_issue_delivery_reaches_the_pr_gate_and_the_issue_hears_of_it(
             await approvals.resolve(spec.id, approve, approver, workspace_id=WS)
             await _wait_awaiting(handle, "plan_approved_by_human")
             [plan] = await _pending(factory, GateType.PLAN)
+            # #727: an issue's task has no spec, so the gate says no plan was written.
+            with factory() as fresh:
+                shown = await approvals.get_context(plan.id, workspace_id=WS, session=fresh)
+            assert "No plan was written" in (shown.details_missing or "")
             await approvals.resolve(plan.id, approve, approver, workspace_id=WS)
 
             await _wait_awaiting(handle, "review_approved_by_human")
