@@ -1,8 +1,8 @@
-"""``forge.run_checks`` runs the declared checks on the agent's commit (#251).
+"""``scf.run_checks`` runs the declared checks on the agent's commit (#251).
 
 Through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset, on a local
 bare mirror and the worktree sandbox (tests only). The agent run is seeded as
-``forge.run_agent`` records it, pointing at a commit on the run branch.
+``scf.run_agent`` records it, pointing at a commit on the run branch.
 """
 
 from __future__ import annotations

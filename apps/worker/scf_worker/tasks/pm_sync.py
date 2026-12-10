@@ -1,4 +1,4 @@
-"""PM webhook board-write task (F18): ``forge.pm.process_webhook``.
+"""PM webhook board-write task (F18): ``scf.pm.process_webhook``.
 
 Completes the inbound half of the F18 sync loop that ``pm_service`` parked
 before the F01 Postgres board substrate existed. The API side verifies,
@@ -26,9 +26,9 @@ resolution) is bound to the connection's ``workspace_id`` — a delivery can
 never write outside its own tenant.
 
 Recovery (#380): each run claims its row with a compare-and-set on status, so
-a delivery is never processed twice; ``forge.pm.reprocess_stuck_deliveries``
+a delivery is never processed twice; ``scf.pm.reprocess_stuck_deliveries``
 re-enqueues rows left ``received`` (the enqueue failed); and
-``forge.pm.poll_connections`` syncs items changed since each board's cursor,
+``scf.pm.poll_connections`` syncs items changed since each board's cursor,
 recording trigger labels nothing answered as missed triggers. Polling never
 starts a run.
 
@@ -76,7 +76,7 @@ from scf_worker.celery_app import celery_app
 from scf_worker.reliability import ScfTask as ScfReliableTask
 from scf_worker.reliability import TransientError
 
-# Importing pm_dispatch registers ``forge.pm.dispatch_issue`` (this module is
+# Importing pm_dispatch registers ``scf.pm.dispatch_issue`` (this module is
 # in the Celery ``include`` list; pm_dispatch rides the import).
 from scf_worker.tasks.pm_dispatch import (
     DispatchOutcome,
@@ -95,11 +95,11 @@ logger = logging.getLogger(__name__)
 
 #: Enqueued by name from ``scf_api.services.pm_service`` (the API cannot
 #: import ``scf_worker``; the dependency runs the other way).
-PM_SYNC_TASK = "forge.pm.process_webhook"
+PM_SYNC_TASK = "scf.pm.process_webhook"
 #: Periodic (beat): re-enqueue deliveries left ``received`` (#380).
-PM_REPROCESS_TASK = "forge.pm.reprocess_stuck_deliveries"
+PM_REPROCESS_TASK = "scf.pm.reprocess_stuck_deliveries"
 #: Periodic (beat): poll boards for items changed since their cursor (#380).
-PM_POLL_TASK = "forge.pm.poll_connections"
+PM_POLL_TASK = "scf.pm.poll_connections"
 
 # StatusCategory <-> board TaskStatus: the sync grain is the *category*; the
 # reverse map collapses the richer board states onto their category.

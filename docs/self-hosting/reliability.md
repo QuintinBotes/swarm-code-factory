@@ -87,6 +87,11 @@ re-delivered Celery message returns a `{"deduplicated": true}` marker instead of
 re-running. This is what makes `task_acks_late` safe: an interrupted task can be
 re-queued and re-run without a double effect.
 
+A running task renews its claim, so the claim lapses a minute after its worker
+dies and the re-delivered message is no longer a duplicate. A re-delivered agent
+run that had already started is failed with `worker_lost` rather than run again.
+A retry after a transient error runs.
+
 | Env var | Default | Purpose |
 |---|---|---|
 | `SCF_WORKER_PREFETCH_MULTIPLIER` | `1` | bounded in-flight work (fair dispatch) |
@@ -164,7 +169,7 @@ is combined with the `worktree` sandbox tier, when the executor and
 `SCF_RUN_TIME_LIMIT` or `SCF_RUN_RECONCILE_GRACE_SECONDS` is not a usable
 number of seconds.
 
-With a non-inline executor, `forge.agent.run` prepares the run in the worker,
+With a non-inline executor, `scf.agent.run` prepares the run in the worker,
 launches one unit for it, records the executor and unit under the run's
 `output.executor`, and returns without waiting. A redelivered message launches
 nothing. The unit is given only the environment a run process may hold, never

@@ -83,8 +83,11 @@ x-python-env: &python-env
   # deploy/.env.dev: the profile starts a dev Temporal and the Temporal worker.
   WORKFLOW_ENGINE_BACKEND: ${WORKFLOW_ENGINE_BACKEND:-postgres_fsm}
   TEMPORAL_HOST: ${TEMPORAL_HOST:-temporal:7233}
-  TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-forge}
-  TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-forge-feature}
+  TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-scf}
+  TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-scf-feature}
+  # Drained until 0.2.0: workflows started before the rename; empty stops it.
+  TEMPORAL_LEGACY_NAMESPACE: ${TEMPORAL_LEGACY_NAMESPACE-forge}
+  TEMPORAL_LEGACY_TASK_QUEUE: ${TEMPORAL_LEGACY_TASK_QUEUE-forge-feature}
   # F27 multi-agent coordinator (supervised runs); read by CoordinatorSettings.
   MULTI_AGENT_ENABLED: ${MULTI_AGENT_ENABLED:-false}
   # The spec engine's on-disk store. Absent this, `spec_root` defaults to the
@@ -398,7 +401,7 @@ services:
       - --ip=0.0.0.0
       - --headless
       - --db-filename=/home/temporal/temporal.db
-      - --namespace=${TEMPORAL_NAMESPACE:-forge}
+      - --namespace=${TEMPORAL_NAMESPACE:-scf}
     volumes:
       # The image's user owns its home, and an empty volume takes that ownership.
       - dev-temporal-data:/home/temporal

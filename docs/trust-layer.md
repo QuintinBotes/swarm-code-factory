@@ -27,7 +27,7 @@ the mental model, see [Concepts](./concepts.md).
 A feature run on the Temporal engine (`FeatureWorkflow`) now runs on real
 activities from start to the `pr` gate (#170, split into #250 to #253). The
 worker (`apps/worker/scf_worker/temporal_main.py` and `temporal_services.py`)
-binds every activity except `forge.resume_agent`:
+binds every activity except `scf.resume_agent`:
 
 - **Guard inputs** read the execute preconditions from stored data. A connected
   repository target is always required, and so is a policy that parses, or none.
@@ -189,7 +189,7 @@ binds every activity except `forge.resume_agent`:
   - **Each verdict**, its findings and both model ids are on the run's context
     under `reviews`.
 - **The red-team adversary** (#283) attacks a change the reviewer approved,
-  before its pull request, inside the same `forge.run_checks` activity
+  before its pull request, inside the same `scf.run_checks` activity
   (`apps/worker/scf_worker/red_team.py`). It is given the diff against the base
   branch and the acceptance criteria only as untrusted data, in the same fenced
   block as the reviewer, cut at the same 60,000 characters (the record's
@@ -351,7 +351,7 @@ binds every activity except `forge.resume_agent`:
   `reviewer_family_unknown` once their checks pass. A `local-cli:claude`
   builder is of Anthropic's family.
 - **The review shares the check stage's time limit.** It runs in
-  `forge.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
+  `scf.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
   an attempt that runs out of time runs the checks again.
 - **The checks have network on the worktree tier (#184).** Only the container
   tiers enforce the no-network sandbox; the development-only `worktree` tier runs the
@@ -409,7 +409,7 @@ the builder's objective.
   workflow run, never the files or the command.
 - **Who drafts them (#258):** per the owner decision of 2026-11-15 (spec FR-022),
   a verifier agent drafts scenarios from the spec before the first `spec`
-  approval opens (`forge.draft_held_out_scenarios`, behind the patch marker
+  approval opens (`scf.draft_held_out_scenarios`, behind the patch marker
   `held-out-drafting-258`, so recorded histories replay unchanged).
   - **Its model:** the reviewer role's configured model, which must be of
     another family than the builder's. A same-family model is refused before any
@@ -469,7 +469,7 @@ the builder's objective.
     request, which any reader of the workspace can see, so a title should name
     the check, not spell it out. The builder learns nothing else about the
     scenarios beyond how many failed (#286).
-- **Running them (#286):** in `forge.run_checks`, once the declared checks, the
+- **Running them (#286):** in `scf.run_checks`, once the declared checks, the
   independent review and the red-team scan pass, the run's approved scenarios
   run on the change. The result is one more check, `held_out_scenarios`, so a
   failure takes the existing `checks_failed` route: no pull request, and the
@@ -528,7 +528,7 @@ the builder's objective.
 ### Criterion proof (#384)
 
 A task's acceptance criteria are proven by the gate itself, not claimed by the
-builder. In `forge.run_checks`, once the declared checks and the diff gates pass
+builder. In `scf.run_checks`, once the declared checks and the diff gates pass
 and before the independent review, each criterion is proven on the change. The
 result is one more check, `criterion_proof`, so a failure takes the existing
 `checks_failed` route.
@@ -873,12 +873,12 @@ batch-Merkle anchoring scheme, unused today).
 
 Attestations are minted at two points, and no HTTP route mints one:
 
-- **When a governed run opens its pull request.** `forge.open_pr_with_spec_traceability`
+- **When a governed run opens its pull request.** `scf.open_pr_with_spec_traceability`
   signs one for the run's head commit before the pull request exists, once per
   run and head commit (a retry finds it). The pull request description names its
   id, payload digest and key id, and the command that verifies that attestation:
   `scf-verify --run <run> --attestation-id <id>`.
-- **When the merge guard has read CI (#394).** `forge.load_guard_inputs` at the
+- **When the merge guard has read CI (#394).** `scf.load_guard_inputs` at the
   `merge` phase signs a second attestation for the same head commit, with
   `phase: merge`, each check run's name and conclusion as a `ci` entry, the CI
   verdict and `spec_validated`. A repeated read with the same verdict finds it; a
@@ -1076,13 +1076,13 @@ through the shared `scf_workflow.red_team_gate` helper:
   spec is drafted and clarified but **before** the human spec-approval gate, the
   workflow runs a red-team scan. A `blocked` verdict routes the change back for
   changes (→ clarification → spec review) so a human must address the finding;
-  any other verdict proceeds unchanged. The `forge.run_red_team_scan` activity
+  any other verdict proceeds unchanged. The `scf.run_red_team_scan` activity
   (`packages/workflow-engine/scf_workflow/temporal/activities.py`) returns
   exactly `self._red_team_fn(inp)` and persists nothing itself; the worker's
   bound `red_team_fn` (`apps/worker/scf_worker/temporal_services.py`) records
   the `RedTeamRecord` and, on a survive, the `redteam.survived` audit event
   through `ensure_red_team_verdict`, once per run and phase. At the `pr` phase,
-  after the checks and the independent review pass, `forge.run_checks` runs the
+  after the checks and the independent review pass, `scf.run_checks` runs the
   real adversary and records its verdict once per head commit (#283), as
   described under [The governed pipeline on Temporal](#the-governed-pipeline-on-temporal).
 - **V1 (Postgres FSM)** — the FSM is a plain transition graph with no gate
@@ -1123,7 +1123,7 @@ foreign runs (no existence leak).
   before #174 as `survived`/`parked` show the same way.
 - **It is persisted on both spines.** The V1 router transition handler calls
   `ensure_red_team_verdict` when a run reaches `spec_review`. The Temporal
-  worker binds the same function to `forge.run_red_team_scan`
+  worker binds the same function to `scf.run_red_team_scan`
   (`apps/worker/scf_worker/temporal_services.py`), so a Temporal run also has
   one `not_run` row at the `spec` phase, and one row per head commit at the
   `pr` phase. A retried scan records no second row. A `WorkflowActivities`
@@ -1200,7 +1200,7 @@ Two thin endpoints back the web panel (same router):
   baseline (`baseline_rate`, `resolved`/`total`, `recorded_at`). `null`s on
   cold start.
 - `POST /ao/self-eval/runs` (ADMIN, `202`) — enqueues the worker-owned
-  `forge.self_eval.run` Celery task with the workspace's current effective AO
+  `scf.self_eval.run` Celery task with the workspace's current effective AO
   config snapshot (redacted) via the api->worker `send_task` seam
   (`enqueue_self_eval_run` in
   `apps/api/scf_api/services/self_eval_service.py`, mirroring
@@ -1212,10 +1212,10 @@ Two thin endpoints back the web panel (same router):
 Two worker tasks own the offline, agent-driven halves (they run in the worker,
 never a request path, because a real run is minutes-long):
 
-- `forge.self_eval.mint` (`apps/worker/scf_worker/tasks/self_eval_mint.py`) —
+- `scf.self_eval.mint` (`apps/worker/scf_worker/tasks/self_eval_mint.py`) —
   mints a hidden regression case from each merged PR and appends it to the
   private suite, re-freezing the manifest with a fresh `content_hash`.
-- `forge.self_eval.run` (`apps/worker/scf_worker/tasks/self_eval_run.py`) —
+- `scf.self_eval.run` (`apps/worker/scf_worker/tasks/self_eval_run.py`) —
   drives the `ProductionEvalRunner` over the private suite and records the
   baseline the gate blocks against. It is an honest **no-op** until an operator
   provisions the prerequisites (a published private suite, `SCF_BENCHMARK_DIR`,
@@ -1237,7 +1237,7 @@ never a request path, because a real run is minutes-long):
   inline.
 - **Enforcement is off by default** (`self_eval_enforce`).
 - **Baseline establishment/refresh is worker-executed.** The run is the
-  `forge.self_eval.run` Celery task; `POST /ao/self-eval/runs` is only a thin
+  `scf.self_eval.run` Celery task; `POST /ao/self-eval/runs` is only a thin
   admin trigger that enqueues it (there is still no inline run in any request
   path — `benchmarks.py`'s "no inline `POST /runs`" note stands for the
   community-suite router).

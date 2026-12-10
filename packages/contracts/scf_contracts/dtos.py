@@ -980,6 +980,15 @@ class EpicDTO(_Model):
     updated_at: datetime | None = None
 
 
+class TaskRun(_Model):
+    """An agent run of a task, as the board links it (#652)."""
+
+    run_id: uuid.UUID
+    workflow_run_id: uuid.UUID | None = None
+    status: RunStatus
+    branch: str | None = None
+
+
 class TaskDTO(_Model):
     """A board task (spec: Task Schema)."""
 
@@ -1013,6 +1022,8 @@ class TaskDTO(_Model):
     sprint_id: uuid.UUID | None = None
     milestone_id: uuid.UUID | None = None
     depends_on: list[uuid.UUID] = Field(default_factory=list)
+    #: The task's newest agent run: read-only, and set only by the database board (#652).
+    last_run: TaskRun | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

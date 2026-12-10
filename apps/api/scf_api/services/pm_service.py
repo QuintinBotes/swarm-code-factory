@@ -7,7 +7,7 @@ dedupes inbound webhooks, and writes an immutable audit entry per accepted
 webhook / health probe.
 
 Board-write execution now runs: each accepted (non-skipped) delivery enqueues
-the worker task ``forge.pm.process_webhook``
+the worker task ``scf.pm.process_webhook``
 (``scf_worker.tasks.pm_sync``), which re-fetches the changed issue through
 the provider adapter and upserts the board via the F01 Postgres board
 substrate (``SqlAlchemyBoardService`` + ``DbLinkRepository``), workspace-
@@ -87,9 +87,9 @@ logger = logging.getLogger(__name__)
 #: duplicated (not imported) because ``forge-api`` cannot depend on
 #: ``forge-worker`` (the dependency runs the other way); mirrors the
 #: ``FULL_SYNC_TASK`` pattern in ``mcp_index_service.py``.
-PROCESS_WEBHOOK_TASK = "forge.pm.process_webhook"
+PROCESS_WEBHOOK_TASK = "scf.pm.process_webhook"
 #: The worker task that starts a workspace's queued issues after a resume (#393).
-RESUME_DISPATCH_TASK = "forge.pm.resume_dispatch"
+RESUME_DISPATCH_TASK = "scf.pm.resume_dispatch"
 
 #: A connection with no webhook for this long is degraded unless its config
 #: sets ``webhook_window_minutes`` (#380).
@@ -459,7 +459,7 @@ class PMConnectionService:
     ) -> tuple[int, WebhookEvent | None]:
         """Verify -> dedupe -> persist -> enqueue. Returns ``(status_code, event)``.
 
-        The payload is a *hint*; the worker task (``forge.pm.process_webhook``)
+        The payload is a *hint*; the worker task (``scf.pm.process_webhook``)
         re-fetches authoritative state before the board write. 401 on bad
         signature. Enqueue failures never fail the response (fail-open + warn);
         skipped deliveries (disabled / outbound-only) are never enqueued.

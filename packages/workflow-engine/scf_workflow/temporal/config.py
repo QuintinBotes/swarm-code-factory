@@ -16,9 +16,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 EngineBackendName = Literal["postgres_fsm", "temporal"]
 
 #: Default Temporal task queue for the feature workflow + its activities.
-DEFAULT_TASK_QUEUE = "forge-feature"
+DEFAULT_TASK_QUEUE = "scf-feature"
 #: Default per-deployment Temporal namespace.
-DEFAULT_NAMESPACE = "forge"
+DEFAULT_NAMESPACE = "scf"
+#: The namespace and queue before the rename. Until 0.2.0 the worker also polls them,
+#: so workflows started there run to completion (they drain; none start there).
+LEGACY_NAMESPACE = "forge"
+LEGACY_TASK_QUEUE = "forge-feature"
 
 
 class TemporalSettings(BaseSettings):
@@ -39,6 +43,9 @@ class TemporalSettings(BaseSettings):
     temporal_host: str = "temporal:7233"
     temporal_namespace: str = DEFAULT_NAMESPACE
     temporal_task_queue: str = DEFAULT_TASK_QUEUE
+    #: Where workflows started before the rename live; empty disables polling them.
+    temporal_legacy_namespace: str = LEGACY_NAMESPACE
+    temporal_legacy_task_queue: str = LEGACY_TASK_QUEUE
 
     # mTLS to the frontend; empty = plaintext on the internal network only.
     temporal_tls_cert: str | None = None
@@ -61,10 +68,27 @@ class TemporalSettings(BaseSettings):
         """True when this deployment selects the Temporal engine."""
         return self.workflow_engine_backend == "temporal"
 
+    @property
+    def legacy(self) -> TemporalSettings | None:
+        """These settings for the pre-rename namespace and queue, while they differ from
+        the current ones; ``None`` once disabled (or when an install kept the old names)."""
+        namespace = self.temporal_legacy_namespace or self.temporal_namespace
+        queue = self.temporal_legacy_task_queue or self.temporal_task_queue
+        if not self.temporal_legacy_namespace or (namespace, queue) == (
+            self.temporal_namespace,
+            self.temporal_task_queue,
+        ):
+            return None
+        return self.model_copy(
+            update={"temporal_namespace": namespace, "temporal_task_queue": queue}
+        )
+
 
 __all__ = [
     "DEFAULT_NAMESPACE",
     "DEFAULT_TASK_QUEUE",
+    "LEGACY_NAMESPACE",
+    "LEGACY_TASK_QUEUE",
     "EngineBackendName",
     "TemporalSettings",
 ]

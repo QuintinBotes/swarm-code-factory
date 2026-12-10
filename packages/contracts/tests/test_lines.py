@@ -43,7 +43,7 @@ AGENT: dict[str, Any] = {
     "context_template": "implementation",
     "objective": "Do {{task.title}}",
 }
-CHECKS: dict[str, Any] = {"kind": "service", "service": "forge.run_checks"}
+CHECKS: dict[str, Any] = {"kind": "service", "service": "scf.run_checks"}
 GATE: dict[str, Any] = {"kind": "human", "gate": "pr", "sla_seconds": 3600}
 
 
@@ -115,7 +115,7 @@ def test_station_kinds_have_their_outcomes() -> None:
         _doc(
             stations={
                 "work": {**AGENT, "decisions": ["ship", "skip"]},
-                "ci": {"kind": "service", "service": "forge.await_ci"},
+                "ci": {"kind": "service", "service": "scf.await_ci"},
                 "gate": GATE,
             }
         )
@@ -186,7 +186,7 @@ def test_unrouted_success(
         ({"work": AGENT, "checks": GATE}, _t("checks", "done", "rejected")),
         ({"work": AGENT, "checks": GATE}, _t("checks", "done", "expired")),
         (
-            {"work": AGENT, "checks": {"kind": "service", "service": "forge.await_ci"}},
+            {"work": AGENT, "checks": {"kind": "service", "service": "scf.await_ci"}},
             _t("checks", "done", "no_checks"),
         ),
         # Any edge on not_configured or budget_exhausted, wherever it leads.
@@ -225,10 +225,10 @@ def test_failure_routed_elsewhere_is_not_fail_open() -> None:
 # The §4.5 line's edges: 6 confirm_red -> define_done on not_red, 10 local_checks ->
 # implement on checks_failed, 13 await_ci -> implement on checks_failed, 14 mark_ready ->
 # ready_for_review. Appended edges start at 15.
-RELAY: dict[str, Any] = {"kind": "service", "service": "forge.prepare_worktree"}
+RELAY: dict[str, Any] = {"kind": "service", "service": "scf.prepare_worktree"}
 NOTIFY: dict[str, Any] = {
     "kind": "service",
-    "service": "forge.tracker_comment",
+    "service": "scf.tracker_comment",
     "inputs": {"ticket": "trigger.external_ref"},
 }
 
@@ -352,14 +352,14 @@ def test_unknown_service() -> None:
 @pytest.mark.parametrize(
     "checks",
     [
-        {"kind": "service", "service": "forge.run_checks", "params": {"command": "rm -rf /"}},
-        {"kind": "service", "service": "forge.open_pr", "params": {"draft": "maybe"}},
-        {"kind": "service", "service": "forge.run_checks", "inputs": {"repo": "task.repo"}},
-        {"kind": "service", "service": "forge.run_checks", "timeout_seconds": 7201},
+        {"kind": "service", "service": "scf.run_checks", "params": {"command": "rm -rf /"}},
+        {"kind": "service", "service": "scf.open_pr", "params": {"draft": "maybe"}},
+        {"kind": "service", "service": "scf.run_checks", "inputs": {"repo": "task.repo"}},
+        {"kind": "service", "service": "scf.run_checks", "timeout_seconds": 7201},
         # Not idempotent: retry is forced to one attempt.
-        {"kind": "service", "service": "forge.open_pr", "retry": {"max_attempts": 2}},
+        {"kind": "service", "service": "scf.open_pr", "retry": {"max_attempts": 2}},
         # Idempotent: capped by the catalog.
-        {"kind": "service", "service": "forge.push_branch", "retry": {"max_attempts": 4}},
+        {"kind": "service", "service": "scf.push_branch", "retry": {"max_attempts": 4}},
     ],
     ids=["unknown-param", "bad-param-type", "unknown-input", "timeout", "retry-not-idem", "retry"],
 )
@@ -393,7 +393,7 @@ def test_unknown_outcome(transitions: list[dict[str, Any]]) -> None:
                 "work": AGENT,
                 "checks": {
                     "kind": "service",
-                    "service": "forge.push_branch",
+                    "service": "scf.push_branch",
                     "inputs": {"pr": "outputs.work.summary_ref | upper"},
                 },
             }
@@ -576,7 +576,7 @@ def test_trusted_inputs() -> None:
             "work": AGENT,
             "checks": {
                 "kind": "service",
-                "service": "forge.open_pr",
+                "service": "scf.open_pr",
                 "inputs": {"task": "outputs.work.branch"},
             },
         }
@@ -590,7 +590,7 @@ def test_agent_output_may_feed_trust_any_input() -> None:
             "work": AGENT,
             "checks": {
                 "kind": "service",
-                "service": "forge.tracker_comment",
+                "service": "scf.tracker_comment",
                 "inputs": {"ticket": "trigger.external_ref", "body": "outputs.work.summary_ref"},
             },
         }
@@ -777,27 +777,27 @@ def test_human_station_defaults() -> None:
 
 def test_catalog_has_the_phase_one_entries() -> None:
     assert {name: (e.effect, e.outcomes) for name, e in SERVICE_CATALOG.items()} == {
-        "forge.prepare_worktree": ("read", frozenset()),
-        "forge.confirm_red": ("read", frozenset({"not_red"})),
-        "forge.run_checks": ("read", frozenset({"checks_failed"})),
-        "forge.open_pr": ("write_external", frozenset()),
-        "forge.push_branch": ("write_external", frozenset()),
-        "forge.await_ci": ("read", frozenset({"checks_failed", "no_checks"})),
-        "forge.mark_pr_ready": ("write_external", frozenset()),
-        "forge.tracker_comment": ("write_external", frozenset()),
-        "forge.claim_paths": ("read", frozenset({"claim_conflict"})),
-        "forge.update_branch": ("read", frozenset({"conflict", "checks_failed"})),
+        "scf.prepare_worktree": ("read", frozenset()),
+        "scf.confirm_red": ("read", frozenset({"not_red"})),
+        "scf.run_checks": ("read", frozenset({"checks_failed"})),
+        "scf.open_pr": ("write_external", frozenset()),
+        "scf.push_branch": ("write_external", frozenset()),
+        "scf.await_ci": ("read", frozenset({"checks_failed", "no_checks"})),
+        "scf.mark_pr_ready": ("write_external", frozenset()),
+        "scf.tracker_comment": ("write_external", frozenset()),
+        "scf.claim_paths": ("read", frozenset({"claim_conflict"})),
+        "scf.update_branch": ("read", frozenset({"conflict", "checks_failed"})),
     }
     assert not any(e.merges for e in SERVICE_CATALOG.values())
-    assert SERVICE_CATALOG["forge.run_checks"].outputs == {"failure_summary": (str, "any")}
-    assert SERVICE_CATALOG["forge.await_ci"].outputs == {"failure_summary": (str, "any")}
-    assert SERVICE_CATALOG["forge.open_pr"].outputs == {"pr_ref": (str, "task")}
+    assert SERVICE_CATALOG["scf.run_checks"].outputs == {"failure_summary": (str, "any")}
+    assert SERVICE_CATALOG["scf.await_ci"].outputs == {"failure_summary": (str, "any")}
+    assert SERVICE_CATALOG["scf.open_pr"].outputs == {"pr_ref": (str, "task")}
     assert {n: e.failure_outcomes for n, e in SERVICE_CATALOG.items() if e.failure_outcomes} == {
-        "forge.confirm_red": frozenset({"not_red"}),
-        "forge.run_checks": frozenset({"checks_failed"}),
-        "forge.await_ci": frozenset({"checks_failed"}),
-        "forge.claim_paths": frozenset({"claim_conflict"}),
-        "forge.update_branch": frozenset({"conflict", "checks_failed"}),
+        "scf.confirm_red": frozenset({"not_red"}),
+        "scf.run_checks": frozenset({"checks_failed"}),
+        "scf.await_ci": frozenset({"checks_failed"}),
+        "scf.claim_paths": frozenset({"claim_conflict"}),
+        "scf.update_branch": frozenset({"conflict", "checks_failed"}),
     }
     assert all(e.failure_outcomes <= e.outcomes for e in SERVICE_CATALOG.values())
 
