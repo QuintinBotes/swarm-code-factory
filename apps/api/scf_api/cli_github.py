@@ -48,9 +48,9 @@ GROUP = "github"
 CREATE_APP = "create-app"
 #: shortcut: github.com only, take the hosts as arguments when GitHub Enterprise is asked for.
 GITHUB = "https://github.com"
-SECRETS_DIR = Path("deploy/secrets")
+OUT_DIR = Path("deploy/secrets")
 KEY_FILE = "github-app.pem"
-HOOK_SECRET_FILE = "github-webhook-secret"  # nosec B105  # a file name
+HOOK_FILE = "github-webhook-secret"
 #: How long the person has for each of the two steps in the browser.
 WAIT_S = 900.0
 _POLL_S = 3.0
@@ -160,11 +160,12 @@ def _send(client: httpx.Client, method: str, url: str, **kwargs: Any) -> httpx.R
     try:
         return client.request(method, url, **kwargs)
     except httpx.HTTPError as exc:
-        host = urlsplit(url).netloc
-        raise RemoteError(f"cannot reach {host}: {type(exc).__name__}", EXIT_HTTP) from exc
+        # Only the kind of error and the host: an httpx message can quote a header or a URL.
+        host = urlsplit(url).hostname
+        raise RemoteError(f"cannot reach {host}: {type(exc).__name__}", EXIT_HTTP) from None
 
 
-def _write_secret(path: Path, value: str) -> None:
+def _write_private(path: Path, value: str) -> None:
     """Create ``path`` with mode 600; a file already there is never replaced."""
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -194,8 +195,12 @@ def _wait_for_installation(
 ) -> str:
     """The id of the App's installation on ``repo``, once GitHub reports one."""
     for _ in range(int(WAIT_S / _POLL_S)):
+        try:
+            app_jwt = build_app_jwt(app_id, key)
+        except Exception:  # a key that does not parse: never quoted
+            raise RemoteError("GitHub's key for the App is not usable", EXIT_HTTP) from None
         headers = {
-            "Authorization": f"Bearer {build_app_jwt(app_id, key)}",
+            "Authorization": f"Bearer {app_jwt}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": API_VERSION,
         }
@@ -227,9 +232,9 @@ def _create(
     if not token:
         raise RemoteError(f"no token: set the {args.token_env} environment variable", EXIT_CONFIG)
     auth = {"Authorization": f"Bearer {token}"}
-    if not SECRETS_DIR.is_dir():
-        raise RemoteError(f"no {SECRETS_DIR} here: run this from the checkout", EXIT_CONFIG)
-    key_file, hook_file = SECRETS_DIR / KEY_FILE, SECRETS_DIR / HOOK_SECRET_FILE
+    if not OUT_DIR.is_dir():
+        raise RemoteError(f"no {OUT_DIR} here: run this from the checkout", EXIT_CONFIG)
+    key_file, hook_file = OUT_DIR / KEY_FILE, OUT_DIR / HOOK_FILE
     for path in (key_file, hook_file):
         if path.exists():
             raise RemoteError(f"{path} exists: move it away first", EXIT_CONFIG)
@@ -252,9 +257,9 @@ def _create(
     app = resp.json()
     app_id, slug, key = str(app["id"]), str(app["slug"]), str(app["pem"])
     try:
-        _write_secret(key_file, key)
+        _write_private(key_file, key)
         if app.get("webhook_secret"):
-            _write_secret(hook_file, app["webhook_secret"])
+            _write_private(hook_file, app["webhook_secret"])
         install = f"{GITHUB}/apps/{slug}/installations/new"
         err.write(f"Install it on {args.repo}. If the page did not open: {install}\n")
         browse(install)

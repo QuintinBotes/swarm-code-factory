@@ -44,6 +44,7 @@ class Fake:
         self.pem = pem
         self.secrets: list[dict[str, Any]] = []
         self.put_status = 200
+        self.break_at = ""
         self.conversion_status = 201
         self.installed_after = 1  # polls answered 404 first
         self.code = CODE
@@ -64,8 +65,10 @@ class Fake:
             if request.method == "GET":
                 return httpx.Response(200, json=self.secrets)
             assert url.path == "/api/integration/github/app-credentials"
+            if self.break_at == "server unreachable":
+                raise httpx.ConnectError(f"refused, sent {request.content!r}")
             self.stored = GitHubAppCredentialsIn.model_validate_json(request.content)
-            return httpx.Response(self.put_status, json={})
+            return httpx.Response(self.put_status, content=request.content)
         assert url.host == "api.github.com"
         # The SCF token never goes to GitHub.
         assert TOKEN not in request.headers.get("Authorization", "")
@@ -74,6 +77,8 @@ class Fake:
             app = {"id": 42, "slug": "scf-me-1", "pem": self.pem, "webhook_secret": HOOK_SECRET}
             return httpx.Response(self.conversion_status, json=app)
         assert url.path == "/repos/me/thing/installation"
+        if self.break_at == "github unreachable":
+            raise httpx.ConnectError(f"refused, sent {dict(request.headers)}")
         public = serialization.load_pem_private_key(self.pem.encode(), None).public_key()
         bearer = request.headers["Authorization"].removeprefix("Bearer ")
         assert jwt.decode(bearer, public, algorithms=["RS256"])["iss"] == "42"
@@ -105,6 +110,9 @@ class Fake:
             self.refused[name] = httpx.get(back, params=params, headers=headers).status_code
         # The page itself, with its state, is not served to another host name either.
         self.refused["page"] = httpx.get(url, headers={"Host": "evil.test"}).status_code
+        blocked = {"key file": KEY, "webhook secret file": HOOK}.get(self.break_at)
+        if blocked:  # the file appears while the person is in the browser
+            blocked.write_text("mine")
         assert httpx.get(back, params={"code": self.code, "state": self.state}).status_code == 200
 
 
@@ -256,6 +264,36 @@ def test_a_failure_after_the_app_exists_says_where_its_key_is(fake: Fake, pem: s
     assert "scf-me-1 (id 42) exists" in err and str(KEY) in err
     assert KEY.read_text() == pem  # kept, so it can be stored by hand
     assert pem.splitlines()[1] not in err
+
+
+UNPARSABLE = "-----BEGIN RSA PRIVATE KEY-----\nbm90IGEga2V5\n-----END RSA PRIVATE KEY-----\n"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "key file",
+        "webhook secret file",
+        "unparsable key",
+        "github unreachable",
+        "server unreachable",
+        "server refuses",
+    ],
+)
+def test_no_failure_prints_the_key_or_the_webhook_secret(
+    fake: Fake, pem: str, broken: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    fake.break_at = broken
+    if broken == "unparsable key":
+        fake.pem = UNPARSABLE
+    if broken == "server refuses":
+        fake.put_status = 422  # its body echoes the request, key included
+    code, out, err = _run(fake)
+    assert code != 0 and "scf-me-1 (id 42) exists" in err
+    captured = capfd.readouterr()
+    everything = out + err + captured.out + captured.err
+    for secret in (*pem.split("\n")[1:3], "bm90IGEga2V5", HOOK_SECRET, TOKEN, CODE, fake.state):
+        assert secret not in everything
 
 
 def test_an_app_nobody_installs_times_out(fake: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
