@@ -41,7 +41,7 @@ def test_the_temporal_worker_runs_activities_on_the_workers_mirrors() -> None:
     assert governed["environment"]["WORKFLOW_ENGINE_BACKEND"] == "temporal"
     for key in ("SCF_SANDBOX_WORKTREE_ROOT", "SCF_REPO_MIRRORS_DIR"):
         assert governed["environment"][key] == worker["environment"][key]
-    assert "dev-worktrees:/srv/forge/worktrees" in governed["volumes"]
+    assert "dev-worktrees:/srv/scf/worktrees" in governed["volumes"]
     assert governed["depends_on"]["temporal"]["condition"] == "service_healthy"
 
 

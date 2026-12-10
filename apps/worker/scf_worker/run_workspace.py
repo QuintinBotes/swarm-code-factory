@@ -57,8 +57,7 @@ from scf_contracts import (
     SandboxSpec,
 )
 from scf_contracts.legacy_names import BRANCH_PREFIX, LEGACY_BRANCH_PREFIX, warn_once
-from scf_policy.loader import load_policy
-from scf_worker.review_rules import policy_at, policy_ref
+from scf_worker.review_rules import policy_at, policy_ref, run_policy
 
 
 @dataclass(frozen=True)
@@ -258,7 +257,7 @@ def instructions_at(repo: Path, ref: str) -> str:
 
 def _repo_policy(worktree: Path) -> Policy | None:
     try:
-        return load_policy(worktree)
+        return run_policy(worktree)
     except FileNotFoundError:
         return None
 
@@ -494,6 +493,7 @@ def _run_setup(spec: SandboxSpec, setup: PolicySetup, settings: SandboxSettings)
             "network": SandboxNetwork.EGRESS if setup.registries else SandboxNetwork.NONE,
             "registries": list(dict.fromkeys(setup.registries)),
             "setup_commands": [],
+            "read_only_workspace": False,  # it installs into the checkout, also a report's
             # For the package manager version the repository pins; off in the images.
             "env": {**spec.env, "COREPACK_ENABLE_NETWORK": "1"},
         }

@@ -829,12 +829,18 @@ def execute_run(
     parsed, events = pin_policy_commit(run.objective), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
-    with prepared_workspace(
-        parsed,
-        run_id=run.run_id,
-        workspace_id=run.workspace_id,
-        model=assisted_model(client, parsed.model),
-    ) as workspace:
+    if parsed.run_kind == "report":
+        from scf_worker.report_run import finish_report, report_workspace
+
+        workspaces = report_workspace(parsed, run_id=run.run_id, workspace_id=run.workspace_id)
+    else:
+        workspaces = prepared_workspace(
+            parsed,
+            run_id=run.run_id,
+            workspace_id=run.workspace_id,
+            model=assisted_model(client, parsed.model),
+        )
+    with workspaces as workspace:
         if events is not None:
             events.emit(
                 RunEventDraft(
@@ -842,7 +848,7 @@ def execute_run(
                     summary=parsed.objective[:120],
                     payload={
                         "repo": parsed.context.get("repo_full_name"),
-                        "branch": workspace.branch if workspace else None,
+                        "branch": (workspace.branch or None) if workspace else None,
                     },
                 )
             )
@@ -864,7 +870,9 @@ def execute_run(
             except Exception:  # a time limit too: the worktree goes with the run
                 keep_unfinished_work(workspace, "interrupted")
                 raise
-        if workspace is not None:
+        if parsed.run_kind == "report":
+            finish_report(result, workspace)
+        elif workspace is not None:
             if result.status is not RunStatus.SUCCEEDED:
                 wip = keep_unfinished_work(workspace, result.status.value)
                 if wip:

@@ -137,13 +137,13 @@ def test_docker_proxy_hardened() -> None:
 def test_worktree_volume_declared_and_mounted() -> None:
     """The worktree named volume exists and the worker mounts it."""
     compose = _compose()
-    assert "forge_repos" in compose["volumes"]
-    assert any("forge_repos" in m for m in _volume_mounts(_service("worker")))
+    assert "scf_repos" in compose["volumes"]
+    assert any("scf_repos" in m for m in _volume_mounts(_service("worker")))
 
 
 def test_worktree_volume_has_the_name_the_workers_pass_to_the_daemon() -> None:
     """A sandbox mounts the volume by name; Compose would otherwise prefix the project."""
-    name = _compose()["volumes"]["forge_repos"]["name"]
+    name = _compose()["volumes"]["scf_repos"]["name"]
     for service in ("worker", "temporal-worker"):
         assert _service(service)["environment"]["SCF_SANDBOX_WORKTREE_VOLUME"] == name, service
 
@@ -152,7 +152,7 @@ def test_run_checkouts_and_mirrors_live_on_the_worktree_volume() -> None:
     """#237: a container sandbox can mount a run's checkout only from that volume."""
     for name in ("worker", "temporal-worker"):
         service = _service(name)
-        [mount] = [v for v in service["volumes"] if v.startswith("forge_repos:")]
+        [mount] = [v for v in service["volumes"] if v.startswith("scf_repos:")]
         target = mount.split(":")[1]
         env = service["environment"]
         assert env["SCF_SANDBOX_WORKTREE_ROOT"] == target

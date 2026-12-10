@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
 
 from scf_knowledge.text import (
@@ -10,6 +12,7 @@ from scf_knowledge.text import (
     query_terms,
     strip_uri_credentials,
     tokenize,
+    tsvector_literal,
 )
 
 
@@ -91,6 +94,20 @@ def test_plain_words_get_a_light_plural_stem() -> None:
     ]
     # Stopwords are never stemmed, so the query filter still drops them.
     assert query_terms("this is the widgets") == ["widgets", "widget"]
+
+
+def test_words_keep_their_accented_letters() -> None:
+    words = ["café", "über", "naïve", "größe", "日本語"]
+    assert tokenize("Café ÜBER naïve Größe 日本語") == words
+    # An accent may also be a character of its own after its letter.
+    assert tokenize(unicodedata.normalize("NFD", "Café ÜBER naïve Größe 日本語")) == words
+    assert query_terms("café") == ["café"]
+    assert identifier_terms(unicodedata.normalize("NFD", "getCafé")) == {"getcafé"}
+
+
+def test_a_stored_vector_stays_under_the_size_postgres_takes() -> None:
+    tokens = [f"{'é' * 190}{n}" for n in range(6_000)]
+    assert len(tsvector_literal(tokens).encode()) < 1_000_000
 
 
 def test_chunk_tokens_include_the_file_name() -> None:

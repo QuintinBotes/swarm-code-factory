@@ -20,10 +20,11 @@ import yaml
 
 from scf_agent.sandbox import ContainerSandboxProvider
 from scf_agent.sandbox.settings import SandboxSettings
-from scf_contracts import AgentObjective, Policy, SandboxKind, SandboxNetwork
+from scf_contracts import AgentObjective, Policy, RepoTarget, SandboxKind, SandboxNetwork
 from scf_contracts.env import getenv
 from scf_policy.loader import load_policy
 from scf_worker.held_out_check import run_scenario
+from scf_worker.report_run import report_workspace
 from scf_worker.run_workspace import (
     prepared_workspace,
     resolve_sandbox,
@@ -426,4 +427,39 @@ def test_a_scenario_runs_as_written_on_what_a_setup_left(
 
     assert run("sh held_out/check.sh").passed
     assert run("grep -x data held_out/data.txt").passed
+    assert list(root.iterdir()) == []
+
+
+def test_a_report_runs_command_cannot_write_to_its_checkout(tmp_path: Path, docker_volume) -> None:
+    """#649: the checkout is mounted read-only; reading it still works."""
+    volume, root = docker_volume
+    settings = SandboxSettings(
+        kind=SandboxKind.WORKTREE,  # a report run takes a container whatever the stack's tier
+        docker_host=os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+        worktree_volume=volume,
+        worktree_root=str(root),
+        image_python=_IMAGE,
+    )
+    repo = _repo(tmp_path)
+    policy = repo / ".scf" / "policy.yaml"
+    policy.write_text(policy.read_text() + "setup:\n  command: touch installed\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "commit", "-qam", "setup"], cwd=repo, check=True, capture_output=True)
+    with report_workspace(
+        AgentObjective(
+            objective="x",
+            run_kind="report",
+            repo_targets=[RepoTarget(repo="acme/widgets")],
+            context={"repo_path": str(repo)},
+        ),
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        settings=settings,
+    ) as run:
+        assert run is not None
+        listed = run.tools.dispatch("run_command", {"name": "test"}).output
+        assert "README.md" in listed and "installed" in listed  # the setup could write (#693)
+        wrote = run.tools.dispatch("run_command", {"name": "lint"})
+        assert wrote.data["exit_code"] != 0 and "Read-only file system" in wrote.output
+        assert not (run.path / "out").exists()
     assert list(root.iterdir()) == []
