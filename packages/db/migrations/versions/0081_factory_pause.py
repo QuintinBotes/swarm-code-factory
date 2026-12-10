@@ -6,8 +6,8 @@ Adds ``factory_pause`` (a workspace, or one of its repositories, is paused) and
 Idempotent like 0077: the baseline is metadata-driven, so on a fresh chain the
 tables already exist and ``upgrade`` changes nothing.
 
-Revision ID: 0080_factory_pause
-Revises: 0079_sync_run_files_skipped
+Revision ID: 0081_factory_pause
+Revises: 0080_source_chunk_counts
 Create Date: 2026-12-10
 """
 
@@ -22,8 +22,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0080_factory_pause"
-down_revision: str | None = "0079_sync_run_files_skipped"
+revision: str = "0081_factory_pause"
+down_revision: str | None = "0080_source_chunk_counts"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
