@@ -7,7 +7,7 @@ detection, saved-filter queries (filtering + ordering + pagination), key +
 workspace uniqueness constraints, cross-workspace isolation, durability across
 service instances, and structural conformance to the frozen ``BoardService``
 protocol. Skips cleanly (parked) when no Postgres is reachable; runs under
-``FORGE_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
+``SCF_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
 
 Each behaviour mirrors ``tests/test_board_service.py`` (the in-memory contract),
 so both backends are proven to satisfy the same protocol identically.

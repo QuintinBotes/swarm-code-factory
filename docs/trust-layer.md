@@ -278,7 +278,7 @@ binds every activity except `forge.resume_agent`:
   path, or a supervised multi-agent run (ADR-0007). Owner decision, 2026-11-15
   (spec FR-005): when the durable engine is unavailable, a production deployment
   refuses a repository-changing run; an ungoverned run is allowed only in a
-  development environment (`FORGE_ENVIRONMENT=development`), labelled as such
+  development environment (`SCF_ENVIRONMENT=development`), labelled as such
   (#277). So:
   - Outside development, a repository-changing run that would not get a workflow
     run is refused before it runs: `POST /agent/runs` answers 409
@@ -301,6 +301,17 @@ binds every activity except `forge.resume_agent`:
     server) and `TEMPORAL_CODEC_KEY` in its Secret: it renders a Temporal worker
     and gives the API, the Celery worker and that worker the same settings
     (#293). With the engine off, a Helm install refuses repository changes too.
+    The dev stack (`make dev`) runs no engine by default, so its repository
+    runs are ungoverned; set `COMPOSE_PROFILES=temporal` and
+    `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` to start a dev
+    Temporal and the Temporal worker and take the governed path (#638).
+  - A repository target's `delivery` (#638) says how the direct path delivers:
+    `pull_request` (the default) pushes the run branch and opens a pull
+    request; `branch` pushes the branch with a `contents:write` token and opens
+    none, and records `delivery: {"mode": "branch", "branch", "commit",
+    "status"}` with `pushed`, `not_configured` (no credentials) or `failed`
+    (which fails the run). A governed run always opens its pull request, so
+    the `pr` gate has one to decide on.
 - **A cancel** at a gate expires that gate's open request with the reason
   `run_cancelled`, recorded as whoever cancelled the run. The workflow's own
   cancel path does it again, for a request it opened after the cancel arrived.
@@ -323,7 +334,7 @@ binds every activity except `forge.resume_agent`:
   and fails with `toolchain_missing: <program>` (for example
   `toolchain_missing: dotnet`) when it does not. To run .NET checks, build an
   image with the SDK on `sandbox-base`, list it in
-  `FORGE_SANDBOX_ALLOWED_IMAGES` and name it in the policy's `sandbox.image`.
+  `SCF_SANDBOX_ALLOWED_IMAGES` and name it in the policy's `sandbox.image`.
 - **Some builders cannot be reviewed.** A scripted builder records no model,
   and a local CLI other than Claude's (`local-cli:codex`, for example) names no
   family the reviewer can be shown to differ from, so their runs pause with
@@ -340,7 +351,7 @@ binds every activity except `forge.resume_agent`:
 - **A retried check attempt runs the held-out scenarios again (#286).** Each run
   adds its own `held_out.ran` entries; the results route returns them all.
 - **The held-out scenarios share the check stage's time limit (#286).** Each has
-  its own limit (`FORGE_HELD_OUT_TIMEOUT_SECONDS`, 300 s by default), so a hung
+  its own limit (`SCF_HELD_OUT_TIMEOUT_SECONDS`, 300 s by default), so a hung
   one is recorded as `timed_out`; they run one after another, so many slow ones
   can still run the stage out of time.
 - **The held-out test-hook guard is a deny-list, not a boundary (#286).** A
@@ -475,7 +486,7 @@ the builder's objective.
     commit. Its files are overlaid there, never through a link the change made:
     a link in a file's directory path is refused, and a link at the file's own
     path is replaced. Its command runs in the sandbox the declared checks get,
-    with no network, within `FORGE_HELD_OUT_TIMEOUT_SECONDS` (300 s by default,
+    with no network, within `SCF_HELD_OUT_TIMEOUT_SECONDS` (300 s by default,
     or the sandbox's own limit if lower). The worktree is removed afterwards, so
     the overlay never reaches the run branch.
   - **Pass or fail:** a scenario passes when its command exits `0` in time. One
@@ -538,7 +549,7 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   criterion unproven with its reason: `passed_before`, `failed_before` (a `keep`
   test), `failed_after` or `could_not_run` (a timeout, an exit of `126` or `127`,
   a sandbox or overlay failure, more than 10 tests, or the time budget
-  `FORGE_CRITERION_PROOF_BUDGET_SECONDS`, 900 s by default, ran out).
+  `SCF_CRITERION_PROOF_BUDGET_SECONDS`, 900 s by default, ran out).
 - **Pauses:** a task with criteria on a repository whose default branch declares
   no `tests_command` pauses for a person with `no_tests_command`; the builder is
   not retried. When the map would run a `change` or `keep` test, a change to a
@@ -712,41 +723,41 @@ and signs over the DSSE **PAE** (Pre-Authentication Encoding) of
 signature. Signing and verifying are pure and total — malformed input is "not
 verified", never an exception.
 
-**The signing key (#175).** `FORGE_ATTEST_SIGNING_KEY` (a base64 32-byte Ed25519
+**The signing key (#175).** `SCF_ATTEST_SIGNING_KEY` (a base64 32-byte Ed25519
 seed) wins when it is set, and a set but malformed key fails *closed*. When it is
 unset, the API and the worker use the deployment's **stored key**
 (`apps/api/scf_api/services/attestation_keys.py`):
 
 - **Where it lives:** the one-row table `attestation_signing_key` (migration
   `0048`). The private seed is encrypted under a subkey of the instance master
-  key `FORGE_SECRET_KEY` and is never stored in the clear.
+  key `SCF_SECRET_KEY` and is never stored in the clear.
 - **How it is made:** the first process that signs generates the key and inserts
   it. A process that loses the insert race reads the winner's key, so the API,
   the worker and a restarted process all sign and verify with one key.
 - **Who needs the master key:** every process that signs, so the API and the
-  Temporal worker both need `FORGE_SECRET_KEY` (the compose file passes it to
-  both) unless `FORGE_ATTEST_SIGNING_KEY` is set. Verifying reads only the public
+  Temporal worker both need `SCF_SECRET_KEY` (the compose file passes it to
+  both) unless `SCF_ATTEST_SIGNING_KEY` is set. Verifying reads only the public
   key, which is stored in the clear: `scf-verify` needs no master key.
 - **If it cannot be read:** a stored key that cannot be decrypted with the
-  current `FORGE_SECRET_KEY` or a retained `FORGE_SECRET_KEY_V<n>` fails closed
+  current `SCF_SECRET_KEY` or a retained `SCF_SECRET_KEY_V<n>` fails closed
   instead of being replaced.
 - **Development:** with no master key, a process-ephemeral key (one per process,
-  nothing stored) is used only under the explicit `FORGE_DEV_INSECURE` opt-in.
+  nothing stored) is used only under the explicit `SCF_DEV_INSECURE` opt-in.
 
 The `keyid` is the sha256 of the raw public key bytes: a content-derived id that
 a verifier looks up, rather than trusting one the signer asserts.
 
-**Rotating the key.** Set `FORGE_ATTEST_SIGNING_KEY` to a new seed on every
+**Rotating the key.** Set `SCF_ATTEST_SIGNING_KEY` to a new seed on every
 process: it takes precedence over the stored key, which is kept. Verification
 uses the current key, so keep the old public key for the attestations it signed
 and verify those with `scf-verify --public-key`.
 
 **Rotating the master key.** The stored key follows the KEK rotation drill
 (`docs/self-hosting/security.md`). While the old master key is kept as
-`FORGE_SECRET_KEY_V<n>`, the stored key is read with it and re-encrypted under the
-new `FORGE_SECRET_KEY`. Retiring the old key afterwards is safe once each process
-has signed once. Replacing `FORGE_SECRET_KEY` without keeping the old version
-makes the stored key unreadable: set `FORGE_ATTEST_SIGNING_KEY` instead.
+`SCF_SECRET_KEY_V<n>`, the stored key is read with it and re-encrypted under the
+new `SCF_SECRET_KEY`. Retiring the old key afterwards is safe once each process
+has signed once. Replacing `SCF_SECRET_KEY` without keeping the old version
+makes the stored key unreadable: set `SCF_ATTEST_SIGNING_KEY` instead.
 
 **The commit (#175, #214).** The statement for a change that made commits has
 two subjects:
@@ -902,7 +913,7 @@ they can gate a release:
 
 | Mode | Does | Needs a DB? |
 |------|------|-------------|
-| `--attestation <file\|->` | Offline DSSE-verify an envelope's Ed25519 signature against `--public-key` (or the public half of `FORGE_ATTEST_SIGNING_KEY`; without either it exits `3`) | No |
+| `--attestation <file\|->` | Offline DSSE-verify an envelope's Ed25519 signature against `--public-key` (or the public half of `SCF_ATTEST_SIGNING_KEY`; without either it exits `3`) | No |
 | `--run <id>` | Load every `Attestation` of the run (or only the one `--attestation-id` names), re-derive each `payload_hash` from the envelope's PAE and confirm it matches the recorded column, then verify the signature against `--public-key` or the public half of the deployment's signing key (configured or stored). It prints `missing:` for a head commit attested when its pull request opened but not yet once CI was read; that alone does not fail it | Yes |
 | `--audit-export <ndjson>` | Re-walk an F39 audit-chain export offline: recompute each row's `payload_hash`/`entry_hash` and re-check the per-workspace `prev_hash` linkage | No |
 
@@ -938,7 +949,7 @@ so a verifier can check that it holds the key that signed.
   public half of this deployment's current signing key. After a rotation, older
   attestations read `verified: false` here and verify with `--public-key`.
 - **The public key is handed out by the operator.** No endpoint publishes it. It
-  is the public half of `FORGE_ATTEST_SIGNING_KEY` when that is set, else the
+  is the public half of `SCF_ATTEST_SIGNING_KEY` when that is set, else the
   `public_key_b64` column of the `attestation_signing_key` row.
 - **CI reads `pending`** in the attestation signed when the pull request opens;
   the CI verdict is in the second, `merge`-phase attestation (#394). The red-team scan reads the latest `pr` scan's verdict: `not_run` when
@@ -960,7 +971,7 @@ substitutes the recorded response/result back in by call-index, so no live model
 or tool is ever touched during a replay. A per-call divergence canary reports
 the first point where a re-run stops matching the tape.
 
-Recording is opt-in behind `FORGE_RECORD_RUNS=1` (default **off**). When
+Recording is opt-in behind `SCF_RECORD_RUNS=1` (default **off**). When
 enabled, `build_agent_runner`
 (`apps/worker/scf_worker/agent_runner.py`) wraps the model and tools with
 `RecordingModelClient` / `RecordingToolRegistry` bound to a fresh cassette;
@@ -998,7 +1009,7 @@ A web surface exists at
 
 ### Current limitations
 
-- **Recording is opt-in and off by default** (`FORGE_RECORD_RUNS=1`). A run not
+- **Recording is opt-in and off by default** (`SCF_RECORD_RUNS=1`). A run not
   recorded has no cassette to replay or fork.
 - Replay is **by call-index substitution**, not model re-seeding — a structural
   change to the run (different tool order) diverges rather than silently
@@ -1195,8 +1206,8 @@ never a request path, because a real run is minutes-long):
 - `forge.self_eval.run` (`apps/worker/scf_worker/tasks/self_eval_run.py`) —
   drives the `ProductionEvalRunner` over the private suite and records the
   baseline the gate blocks against. It is an honest **no-op** until an operator
-  provisions the prerequisites (a published private suite, `FORGE_BENCHMARK_DIR`,
-  a local clone under `FORGE_SELF_EVAL_REPO_ROOT/<repo_id>`, and a BYOK model) —
+  provisions the prerequisites (a published private suite, `SCF_BENCHMARK_DIR`,
+  a local clone under `SCF_SELF_EVAL_REPO_ROOT/<repo_id>`, and a BYOK model) —
   every missing piece resolves to a `scored: false` reason rather than
   fabricating a score.
 

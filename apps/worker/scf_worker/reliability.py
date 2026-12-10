@@ -73,7 +73,7 @@ def _env_bool(name: str, default: bool) -> bool:
 
 @dataclass(frozen=True)
 class WorkerReliabilitySettings:
-    """Env-driven Celery reliability knobs (``FORGE_``-prefixed, safe defaults)."""
+    """Env-driven Celery reliability knobs (``SCF_``-prefixed, safe defaults)."""
 
     prefetch_multiplier: int = 1
     max_tasks_per_child: int = 200
@@ -88,14 +88,14 @@ class WorkerReliabilitySettings:
     def from_env(cls) -> WorkerReliabilitySettings:
         """Resolve the reliability settings from the process environment."""
         return cls(
-            prefetch_multiplier=_env_int("FORGE_WORKER_PREFETCH_MULTIPLIER", 1),
-            max_tasks_per_child=_env_int("FORGE_WORKER_MAX_TASKS_PER_CHILD", 200),
-            task_soft_time_limit=_env_int("FORGE_TASK_SOFT_TIME_LIMIT", 300),
-            task_time_limit=_env_int("FORGE_TASK_TIME_LIMIT", 360),
-            max_retries=_env_int("FORGE_TASK_MAX_RETRIES", 3),
-            retry_backoff=_env_bool("FORGE_TASK_RETRY_BACKOFF", True),
-            acks_late=_env_bool("FORGE_TASK_ACKS_LATE", True),
-            reject_on_worker_lost=_env_bool("FORGE_TASK_REJECT_ON_WORKER_LOST", True),
+            prefetch_multiplier=_env_int("SCF_WORKER_PREFETCH_MULTIPLIER", 1),
+            max_tasks_per_child=_env_int("SCF_WORKER_MAX_TASKS_PER_CHILD", 200),
+            task_soft_time_limit=_env_int("SCF_TASK_SOFT_TIME_LIMIT", 300),
+            task_time_limit=_env_int("SCF_TASK_TIME_LIMIT", 360),
+            max_retries=_env_int("SCF_TASK_MAX_RETRIES", 3),
+            retry_backoff=_env_bool("SCF_TASK_RETRY_BACKOFF", True),
+            acks_late=_env_bool("SCF_TASK_ACKS_LATE", True),
+            reject_on_worker_lost=_env_bool("SCF_TASK_REJECT_ON_WORKER_LOST", True),
         )
 
 
@@ -179,7 +179,7 @@ def set_dedup_backend(backend: DedupBackend | None) -> None:
 
 
 def _build_dedup_backend() -> DedupBackend:
-    backend = getenv("FORGE_TASK_DEDUP_BACKEND", "").strip().lower()
+    backend = getenv("SCF_TASK_DEDUP_BACKEND", "").strip().lower()
     if backend == "memory":
         return InMemoryDedupBackend()
     try:
@@ -195,7 +195,7 @@ def _build_dedup_backend() -> DedupBackend:
         return InMemoryDedupBackend()
 
 
-_DEDUP_TTL_S = _env_int("FORGE_TASK_DEDUP_TTL_SECONDS", 86_400)
+_DEDUP_TTL_S = _env_int("SCF_TASK_DEDUP_TTL_SECONDS", 86_400)
 
 
 class ScfTask(celery.Task):
@@ -211,7 +211,7 @@ class ScfTask(celery.Task):
     retry_jitter = True
     # Celery's autoretry reads ``max_retries`` (via retry_kwargs it builds itself);
     # setting the class attribute is sufficient and avoids a mutable class default.
-    max_retries = _env_int("FORGE_TASK_MAX_RETRIES", 3)
+    max_retries = _env_int("SCF_TASK_MAX_RETRIES", 3)
     acks_late = True
     reject_on_worker_lost = True
 

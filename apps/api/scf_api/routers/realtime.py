@@ -67,11 +67,11 @@ DEFAULT_API_KEY_SOCKET_SECONDS = 1800.0
 def get_api_key_socket_lifetime() -> float:
     """Seconds a socket opened with a token (see :func:`_socket_lifetime`) stays open.
 
-    ``FORGE_WS_API_KEY_LIFETIME_SECONDS`` overrides the 30-minute default (an
+    ``SCF_WS_API_KEY_LIFETIME_SECONDS`` overrides the 30-minute default (an
     unparseable or non-positive value keeps it); tests override this dependency.
     """
     try:
-        seconds = float(getenv("FORGE_WS_API_KEY_LIFETIME_SECONDS", ""))
+        seconds = float(getenv("SCF_WS_API_KEY_LIFETIME_SECONDS", ""))
     except ValueError:
         return DEFAULT_API_KEY_SOCKET_SECONDS
     return seconds if seconds > 0 else DEFAULT_API_KEY_SOCKET_SECONDS

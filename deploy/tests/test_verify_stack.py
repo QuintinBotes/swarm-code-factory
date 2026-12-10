@@ -136,7 +136,7 @@ def test_edge_unreachable_is_caddy() -> None:
 def _fake_compose(monkeypatch, rows: list[dict], config: dict = CONFIG, rc: int = 0) -> None:
     def compose(*args: str) -> subprocess.CompletedProcess[str]:
         if args[:1] == ("config",):
-            return subprocess.CompletedProcess(args, rc, json.dumps(config), "no FORGE_SECRET_KEY")
+            return subprocess.CompletedProcess(args, rc, json.dumps(config), "no SCF_SECRET_KEY")
         if args[:1] == ("ps",):
             return subprocess.CompletedProcess(args, 0, _ndjson(rows), "")
         return subprocess.CompletedProcess(args, 1, "", "")  # exec caddy: no local CA

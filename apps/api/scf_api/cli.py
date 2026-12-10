@@ -357,7 +357,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     migrate = asub.add_parser(
         cli_migrate_env.COMMAND,
-        help="rename an env file's FORGE_* keys to SCF_* in place, keeping a .bak copy",
+        help="rename an env file's old-prefix keys to SCF_* in place, keeping a .bak copy",
     )
     migrate.add_argument("file", help="the env file, for example deploy/.env")
 

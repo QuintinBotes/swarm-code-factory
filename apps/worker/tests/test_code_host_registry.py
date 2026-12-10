@@ -62,7 +62,7 @@ def test_the_registry_returns_github_and_refuses_a_provider_with_none() -> None:
 def test_dispatch_fails_closed_for_a_provider_with_no_code_host(
     factory: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path))
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path))
     objective = AgentObjective(
         objective="x", context={"workspace_id": str(WS), "repo_full_name": REPO}
     )

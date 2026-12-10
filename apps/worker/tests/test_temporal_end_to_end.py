@@ -1,7 +1,7 @@
 """A governed run on the worker's real activities, from start to the pr gate (#253).
 
 ``build_activities`` over a database, a local bare mirror, the worktree sandbox and
-a scripted model that writes and commits one file; ``FORGE_ALLOW_FAKE_ACTIVITIES``
+a scripted model that writes and commits one file; ``SCF_ALLOW_FAKE_ACTIVITIES``
 unset. Only GitHub's HTTP layer is faked, and git really pushes to a local bare
 "remote". Runs on the time-skipping Temporal test server and skips (never fakes)
 when that server cannot start. One run starts from an issue delivery, as a labelled
@@ -153,16 +153,16 @@ def _git(cwd: Path, *args: str) -> str:
 @pytest.fixture
 def remotes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A workspace mirror of ``REPO`` and a local bare "remote" standing in for GitHub."""
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    monkeypatch.setenv("FORGE_ALLOW_SCRIPTED_AGENT", "1")
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_ALLOW_SCRIPTED_AGENT", "1")
     for name in (
-        "FORGE_ALLOW_FAKE_ACTIVITIES",
-        "FORGE_MODEL_PROVIDER",
-        "FORGE_RECORD_RUNS",
-        "FORGE_GITHUB_APP_ID",
-        "FORGE_GITHUB_INSTALLATION_ID",
-        "FORGE_ATTEST_SIGNING_KEY",
+        "SCF_ALLOW_FAKE_ACTIVITIES",
+        "SCF_MODEL_PROVIDER",
+        "SCF_RECORD_RUNS",
+        "SCF_GITHUB_APP_ID",
+        "SCF_GITHUB_INSTALLATION_ID",
+        "SCF_ATTEST_SIGNING_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
@@ -680,7 +680,7 @@ async def test_a_held_out_scenario_stays_hidden_from_the_builder_through_a_gover
     second attempt passes and its pull request opens. With a scripted model and a
     recording tool registry, the scenario's marker is in no model prompt, tool result,
     context bundle, run event, run step or pull request body."""
-    monkeypatch.setenv("FORGE_RECORD_RUNS", "1")  # the recording tool registry
+    monkeypatch.setenv("SCF_RECORD_RUNS", "1")  # the recording tool registry
     prompts: list[str] = []
     complete = ScriptedModelClient.complete
 

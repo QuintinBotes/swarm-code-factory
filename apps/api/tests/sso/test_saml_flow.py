@@ -262,8 +262,8 @@ class TestAuditAndNonRegression:
         self, client_factory, session_factory, idp_keypair, monkeypatch
     ):
         """AC22: the V1 OAuth path is unaffected by an enabled SAML config."""
-        monkeypatch.setenv("FORGE_OAUTH_GITHUB_CLIENT_ID", "cid")
-        monkeypatch.setenv("FORGE_OAUTH_GITHUB_CLIENT_SECRET", "sec")
+        monkeypatch.setenv("SCF_OAUTH_GITHUB_CLIENT_ID", "cid")
+        monkeypatch.setenv("SCF_OAUTH_GITHUB_CLIENT_SECRET", "sec")
         install_config(session_factory, idp_keypair)
         client = client_factory(authenticated=False)
         response = client.post("/auth/login", json={"provider": "github"})

@@ -87,8 +87,8 @@ in the command above. The **durable, immutable Postgres** row needs HARD-01's
 Postgres `AuditStore` + a live pgvector DB:
 
 ```bash
-export FORGE_MCP_AUDIT_BACKEND=db \
-       FORGE_TEST_DATABASE_URL=postgresql+psycopg://forge:forge@localhost:5433/forge
+export SCF_MCP_AUDIT_BACKEND=db \
+       SCF_TEST_DATABASE_URL=postgresql+psycopg://forge:forge@localhost:5433/forge
 MCP_LIVE_TRANSPORT=true uv run pytest -m live_mcp -q
 ```
 
@@ -111,7 +111,7 @@ MCP_LIVE_TRANSPORT=true uv run pytest -m live_mcp -q
 | `MCP_STDIO_COMMAND` | argv for the stdio server | unset -> in-repo reference `--stdio` |
 | `MCP_HTTP_TIMEOUT_S` | per-request timeout (seconds) | `30` |
 | `MCP_PROTOCOL_VERSION` | MCP revision in `MCP-Protocol-Version` | `2025-06-18` |
-| `FORGE_MCP_AUDIT_BACKEND` | `memory` \| `db` | `memory` |
+| `SCF_MCP_AUDIT_BACKEND` | `memory` \| `db` | `memory` |
 
 Copy `.env.integration.example` to `.env.integration` and fill in as needed —
 values are never committed.

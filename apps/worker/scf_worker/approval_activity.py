@@ -56,7 +56,7 @@ def build_approval_service(factory: sessionmaker[Session]) -> ApprovalService:
         GateRegistry(),
         ApprovalAuthorizer(),
         # The request row is always in Postgres, so its audit entry is too,
-        # whatever FORGE_AUDIT_BACKEND selects for the API.
+        # whatever SCF_AUDIT_BACKEND selects for the API.
         audit=AuditLog(DbAuditStore(factory)),
         redactor=redact_mapping,
         risk=DbRiskReader(factory),

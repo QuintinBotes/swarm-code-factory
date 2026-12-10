@@ -179,7 +179,7 @@ class HttpEmbeddingClient:
                 raise RuntimeError(
                     f"embedding model {self._model!r} returned "
                     f"{len(vector)}-dimensional vectors, expected "
-                    f"{self._dimension}; set FORGE_EMBEDDING_DIMENSION to the "
+                    f"{self._dimension}; set SCF_EMBEDDING_DIMENSION to the "
                     "model's output width or choose a matching model"
                 )
         return vectors
@@ -295,7 +295,7 @@ def _refuse_dimension_mismatch(configured: int, expected: int) -> ValueError:
         f"embedding dimension {configured} does not match the "
         f"retrieval_chunk.embedding column dimension {expected} "
         "(scf_db EMBEDDING_DIM); refusing to start with an embedder whose "
-        "vectors would fail on insert — set FORGE_EMBEDDING_DIMENSION to "
+        "vectors would fail on insert — set SCF_EMBEDDING_DIMENSION to "
         f"{expected} or choose a {expected}-dimensional model"
     )
 
@@ -337,13 +337,13 @@ def build_embedding_client(
     if key == "openai-compatible":
         if not model:
             raise ValueError(
-                "FORGE_EMBEDDING_PROVIDER=openai-compatible requires "
-                "FORGE_EMBEDDING_MODEL to name the embedding model"
+                "SCF_EMBEDDING_PROVIDER=openai-compatible requires "
+                "SCF_EMBEDDING_MODEL to name the embedding model"
             )
         if dimension is None:
             raise ValueError(
-                "FORGE_EMBEDDING_PROVIDER=openai-compatible requires "
-                "FORGE_EMBEDDING_DIMENSION to state the model's output "
+                "SCF_EMBEDDING_PROVIDER=openai-compatible requires "
+                "SCF_EMBEDDING_DIMENSION to state the model's output "
                 f"width (the vector column is {expected}-dimensional); "
                 "refusing to guess it and fail on first insert"
             )
@@ -376,7 +376,7 @@ def build_embedding_client_from_settings(
     url_validator: Callable[[str], object] | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> EmbeddingClient | None:
-    """Build an embedder from a ``FORGE_EMBEDDING_*`` settings-like object.
+    """Build an embedder from a ``SCF_EMBEDDING_*`` settings-like object.
 
     Reads (via ``getattr``, so this package stays decoupled from
     ``scf_api``): ``embedding_provider``, ``embedding_model``,

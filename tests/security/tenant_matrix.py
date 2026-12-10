@@ -934,6 +934,11 @@ UPSERTS: dict[str, str] = {
     "traces are kept per workspace",
 }
 
+#: Upserts whose body must name the resource in the path (#680): any other identifier is
+#: refused (422) before a lookup, whatever A holds, so B's answer for an identifier of
+#: nothing cannot be the one for A's; that A's resource is left alone is still checked.
+KEYED_UPSERTS = frozenset({"PUT /spec/specs/{spec_id}", "PUT /spec/specs/{spec_id}/manifest"})
+
 #: OPEN DEFECTS the matrix found and this change did not fix (PT-13, #189), each with the
 #: behaviour required. Every entry must still fail: once fixed, it must be removed here.
 OPEN_DEFECTS: dict[str, str] = {}
@@ -1476,13 +1481,13 @@ def tenants() -> Iterator[Tenants]:
     with tempfile.TemporaryDirectory() as tmp:
         url = f"sqlite:///{tmp}/tenants.db"
         env = {
-            "FORGE_DATABASE_URL": url,
-            "FORGE_SECRET_KEY": "tenant-matrix-master-key-0123456789",
-            "FORGE_SPEC_ROOT": f"{tmp}/specs",
-            "FORGE_RATELIMIT_ENABLED": "false",
-            "FORGE_ALLOW_SCRIPTED_AGENT": "true",
-            "FORGE_DEV_INSECURE": "1",
-            **{f"FORGE_{name}_BACKEND": "db" for name in _BACKENDS},
+            "SCF_DATABASE_URL": url,
+            "SCF_SECRET_KEY": "tenant-matrix-master-key-0123456789",
+            "SCF_SPEC_ROOT": f"{tmp}/specs",
+            "SCF_RATELIMIT_ENABLED": "false",
+            "SCF_ALLOW_SCRIPTED_AGENT": "true",
+            "SCF_DEV_INSECURE": "1",
+            **{f"SCF_{name}_BACKEND": "db" for name in _BACKENDS},
         }
         engine = create_engine(url)
         Base.metadata.create_all(engine)
@@ -1885,6 +1890,8 @@ def _expect_hidden(world: Tenants, wrong: list[str], key: str, values: list[Any]
     """
     answer = _send(world, key, values)
     none = _send(world, key, [_missing(v) for v in values])
+    if key in KEYED_UPSERTS and none[0] == 422:
+        return
     refused = answer[0] in (403, 404) or (_reads(key) and answer[0] == 200)
     if answer != none or not (refused or key in UPSERTS):
         wrong.append(f"{key}: A's -> {answer[0]} {answer[1][:200]}; none -> {none[0]}")

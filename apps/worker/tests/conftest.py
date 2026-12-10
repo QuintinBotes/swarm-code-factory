@@ -11,7 +11,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _allow_scripted_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_ALLOW_SCRIPTED_AGENT", "1")
+    monkeypatch.setenv("SCF_ALLOW_SCRIPTED_AGENT", "1")
 
 
 class _WriterGitHub:

@@ -77,8 +77,8 @@ def _git(cwd: Path, *args: str) -> str:
 @pytest.fixture
 def remotes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The workspace mirror holds the agent's run branch; ``remotes`` stands in for GitHub."""
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
-    for name in ("FORGE_ALLOW_FAKE_ACTIVITIES", "FORGE_GITHUB_APP_ID"):
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    for name in ("SCF_ALLOW_FAKE_ACTIVITIES", "SCF_GITHUB_APP_ID"):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
     work.mkdir()
@@ -323,11 +323,11 @@ async def test_without_github_app_credentials_the_activity_refuses(
 def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
 
-    monkeypatch.setenv("FORGE_ENVIRONMENT", "production")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "production")
     # Production refuses in-memory stores at load (#366); these tests only read the environment.
     for name in DURABLE_STORE_BACKENDS:
-        monkeypatch.setenv(f"FORGE_{name.upper()}", "db")
-    monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
+        monkeypatch.setenv(f"SCF_{name.upper()}", "db")
+    monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -396,12 +396,12 @@ async def test_in_production_a_workspace_without_credentials_refuses_despite_the
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """#186 criterion 3: the FORGE_GITHUB_* variables are not a fallback outside development."""
+    """#186 criterion 3: the SCF_GITHUB_* variables are not a fallback outside development."""
     key = tmp_path / "app.pem"
     key.write_text(pem)
-    monkeypatch.setenv("FORGE_GITHUB_APP_ID", "1")
-    monkeypatch.setenv("FORGE_GITHUB_INSTALLATION_ID", "2")
-    monkeypatch.setenv("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", str(key))
+    monkeypatch.setenv("SCF_GITHUB_APP_ID", "1")
+    monkeypatch.setenv("SCF_GITHUB_INSTALLATION_ID", "2")
+    monkeypatch.setenv("SCF_GITHUB_APP_PRIVATE_KEY_PATH", str(key))
     run_id = _seed(factory)
     github = FakeGitHub()
     service = open_pr_service(factory, transport=httpx.MockTransport(github.handler))

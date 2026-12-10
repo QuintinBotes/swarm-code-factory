@@ -360,6 +360,46 @@ jobs:
       - name: Escape and exhaustion suite (docker marker)
         run: uv run pytest -m docker packages/agent-runtime/tests/sandbox -q
 
+  # #598: every toolchain sandbox image builds, and its tools run as uid 10001 with
+  # a read-only root and no network; the polyglot image tests a Rust crate and a
+  # pnpm workspace offline.
+  sandbox-toolchains:
+    name: sandbox-toolchains (images, real Docker)
+    runs-on: ubuntu-latest
+    env:
+      FORGE_SANDBOX_DOCKER_TESTS: "1"
+      FORGE_SANDBOX_IMAGE_PYTHON: scf-sandbox-python:ci
+      FORGE_SANDBOX_IMAGE_NODE: scf-sandbox-node:ci
+      FORGE_SANDBOX_IMAGE_RUST: scf-sandbox-rust:ci
+      FORGE_SANDBOX_IMAGE_GO: scf-sandbox-go:ci
+      FORGE_SANDBOX_IMAGE_DOTNET: scf-sandbox-dotnet:ci
+      FORGE_SANDBOX_IMAGE_POLYGLOT: scf-sandbox-polyglot:ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the sandbox images
+        run: |
+          docker build -t scf-sandbox-base:ci -f deploy/sandbox/base.Dockerfile deploy/sandbox
+          for img in python node rust go dotnet polyglot; do
+            docker build -t "scf-sandbox-${img}:ci" --build-arg FORGE_SANDBOX_BASE=scf-sandbox-base:ci \
+              -f "deploy/sandbox/${img}.Dockerfile" deploy/sandbox
+          done
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' 'scf-sandbox-*'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      - name: Sync workspace
+        run: uv sync --all-packages
+
+      - name: Toolchain images (docker marker)
+        run: uv run pytest -m docker packages/agent-runtime/tests/sandbox/test_toolchain_images.py -q
+
   # ------------------------------------------------------------------- #
   # Security (HARD-09, G-SEC-AUTOMATED): SAST + deps + secrets + SBOM +   #
   # the wired enforcement-matrix regression suite. Blocking on            #

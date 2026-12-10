@@ -27,11 +27,11 @@
 
 The **Beta** bar is **NOT MET**: 6/10 selected gates are not satisfied.
 
-- `G-DB` — SKIPPED_NO_CREDS: required env not set: FORGE_TEST_DATABASE_URL (command not run)
+- `G-DB` — SKIPPED_NO_CREDS: required env not set: SCF_TEST_DATABASE_URL (command not run)
 - `G-MODEL` — SKIPPED_NO_CREDS: required env not set: ANTHROPIC_API_KEY (command not run)
-- `G-RAG-REAL` — SKIPPED_NO_CREDS: required env not set: FORGE_RUN_REALEVAL (command not run)
+- `G-RAG-REAL` — SKIPPED_NO_CREDS: required env not set: SCF_RUN_REALEVAL (command not run)
 - `G-GH` — SKIPPED_NO_CREDS: required env not set: GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY (command not run)
-- `G-MCP` — SKIPPED_NO_CREDS: required env not set: FORGE_MCP_INTEGRATION_URL (command not run)
+- `G-MCP` — SKIPPED_NO_CREDS: required env not set: SCF_MCP_INTEGRATION_URL (command not run)
 - `G-SLACK` — SKIPPED_NO_CREDS: required env not set: SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (command not run)
 
 ## Honest asterisk (verbatim)

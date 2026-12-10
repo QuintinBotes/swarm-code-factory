@@ -37,7 +37,7 @@ from scf_obs.cost.models import ModelUsage
 
 router = APIRouter(prefix="/agent/runs/{run_id}/record", tags=["run-record"])
 
-#: The handoff route's path, for its own body bound (``FORGE_RUN_HANDOFF_MAX_BODY_BYTES``):
+#: The handoff route's path, for its own body bound (``SCF_RUN_HANDOFF_MAX_BODY_BYTES``):
 #: a handoff carries every step of the run, tool output included.
 HANDOFF_PATH = r"/agent/runs/[^/]+/record/handoff"
 

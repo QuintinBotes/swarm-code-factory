@@ -1,6 +1,6 @@
 """Services bound to the Temporal activities (issue #170, first slice).
 
-Every test goes through ``build_activities`` with ``FORGE_ALLOW_FAKE_ACTIVITIES``
+Every test goes through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES``
 unset, so a passing assertion is about the worker's real wiring.
 """
 
@@ -79,7 +79,7 @@ def _seed(factory: sessionmaker[Session]) -> Seeded:
 def activities(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> WorkflowActivities:
-    monkeypatch.delenv("FORGE_ALLOW_FAKE_ACTIVITIES", raising=False)
+    monkeypatch.delenv("SCF_ALLOW_FAKE_ACTIVITIES", raising=False)
     return build_activities(factory)
 
 

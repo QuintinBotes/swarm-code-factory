@@ -2,7 +2,7 @@
 
 These tests drive the REAL api.github.com using the real SCF GitHub App. They
 are marked ``live_github`` + ``integration`` and **skip cleanly** when the
-``FORGE_GITHUB_*`` credentials are absent, so the default ``uv run pytest -q``
+``SCF_GITHUB_*`` credentials are absent, so the default ``uv run pytest -q``
 run stays hermetic and network-free.
 
 Run them (once real creds exist):
@@ -12,11 +12,11 @@ Run them (once real creds exist):
     uv run pytest -m live_github -q
 
 Required env:
-    FORGE_GITHUB_APP_ID
-    FORGE_GITHUB_INSTALLATION_ID
-    FORGE_GITHUB_APP_PRIVATE_KEY_PATH   (default: deploy/secrets/github-app.pem)
-    FORGE_GITHUB_TEST_REPO              (owner/repo — a disposable test repo)
-    FORGE_GITHUB_WEBHOOK_SECRET         (for the webhook-delivery lane)
+    SCF_GITHUB_APP_ID
+    SCF_GITHUB_INSTALLATION_ID
+    SCF_GITHUB_APP_PRIVATE_KEY_PATH   (default: deploy/secrets/github-app.pem)
+    SCF_GITHUB_TEST_REPO              (owner/repo — a disposable test repo)
+    SCF_GITHUB_WEBHOOK_SECRET         (for the webhook-delivery lane)
 """
 
 from __future__ import annotations
@@ -46,18 +46,18 @@ class _LiveCreds:
 
 
 def _resolve_creds() -> _LiveCreds:
-    app_id = getenv("FORGE_GITHUB_APP_ID")
-    installation_id = getenv("FORGE_GITHUB_INSTALLATION_ID")
-    key_path = getenv("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", "deploy/secrets/github-app.pem")
-    test_repo = getenv("FORGE_GITHUB_TEST_REPO")
-    api_url = getenv("FORGE_GITHUB_API_URL", "https://api.github.com")
+    app_id = getenv("SCF_GITHUB_APP_ID")
+    installation_id = getenv("SCF_GITHUB_INSTALLATION_ID")
+    key_path = getenv("SCF_GITHUB_APP_PRIVATE_KEY_PATH", "deploy/secrets/github-app.pem")
+    test_repo = getenv("SCF_GITHUB_TEST_REPO")
+    api_url = getenv("SCF_GITHUB_API_URL", "https://api.github.com")
 
     missing = [
         name
         for name, val in (
-            ("FORGE_GITHUB_APP_ID", app_id),
-            ("FORGE_GITHUB_INSTALLATION_ID", installation_id),
-            ("FORGE_GITHUB_TEST_REPO", test_repo),
+            ("SCF_GITHUB_APP_ID", app_id),
+            ("SCF_GITHUB_INSTALLATION_ID", installation_id),
+            ("SCF_GITHUB_TEST_REPO", test_repo),
         )
         if not val
     ]
@@ -65,13 +65,13 @@ def _resolve_creds() -> _LiveCreds:
         pytest.skip(
             "live GitHub creds absent — set "
             + ", ".join(missing)
-            + " (and FORGE_GITHUB_APP_PRIVATE_KEY_PATH) to run the live lane; "
+            + " (and SCF_GITHUB_APP_PRIVATE_KEY_PATH) to run the live lane; "
             "see docs/runbooks/live-github.md"
         )
     if not os.path.exists(key_path):
         pytest.skip(
             f"GitHub App private key not found at {key_path!r} "
-            "(set FORGE_GITHUB_APP_PRIVATE_KEY_PATH); see docs/runbooks/live-github.md"
+            "(set SCF_GITHUB_APP_PRIVATE_KEY_PATH); see docs/runbooks/live-github.md"
         )
     return _LiveCreds(
         app_id=app_id,  # type: ignore[arg-type]

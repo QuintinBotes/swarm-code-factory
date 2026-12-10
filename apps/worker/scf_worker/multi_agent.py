@@ -22,7 +22,7 @@ Glue provided here, all injectable for tests:
   adapter degrades to the in-memory sink with a WARNING instead of failing the run
   (mirrors the fail-open recording sink in ``agent_runner``).
 
-Recording limitation (Time-Travel Runs): ``FORGE_RECORD_RUNS=1`` is a documented
+Recording limitation (Time-Travel Runs): ``SCF_RECORD_RUNS=1`` is a documented
 no-op on this path. The single-agent recorder wraps exactly one runner's model and
 tool boundaries into one linear ``RunCassette``; a supervised run spawns N subagent
 runners (concurrently under fan-out) plus git worktree/merge side effects outside
@@ -406,7 +406,7 @@ def run_supervised_objective(
 
     if _recording_enabled():
         logger.warning(
-            "FORGE_RECORD_RUNS=1 is not supported on the supervised multi-agent "
+            "SCF_RECORD_RUNS=1 is not supported on the supervised multi-agent "
             "path; this run will NOT be recorded (single-cassette record/replay "
             "cannot honestly capture N concurrent subagent runners — see the "
             "scf_worker.multi_agent module docstring)"

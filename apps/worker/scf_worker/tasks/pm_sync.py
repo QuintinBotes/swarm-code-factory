@@ -833,8 +833,8 @@ def reprocess_stuck_deliveries_task() -> int:  # pragma: no cover - prod seam
         reprocess_stuck_deliveries(
             _session_factory(),
             enqueue=_enqueue,
-            older_than_s=float(getenv("FORGE_PM_REPROCESS_AFTER_SECONDS", "300")),
-            limit=int(getenv("FORGE_PM_REPROCESS_BATCH", "100")),
+            older_than_s=float(getenv("SCF_PM_REPROCESS_AFTER_SECONDS", "300")),
+            limit=int(getenv("SCF_PM_REPROCESS_BATCH", "100")),
         )
     )
 

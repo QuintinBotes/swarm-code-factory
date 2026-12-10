@@ -1,6 +1,6 @@
 """Engine / session factory and FastAPI-style session dependency.
 
-The default database URL is read from ``FORGE_DATABASE_URL`` (falling back to a
+The default database URL is read from ``SCF_DATABASE_URL`` (falling back to a
 local Postgres DSN). Engines are created lazily so importing this module never
 opens a connection — important for unit tests that use their own SQLite engine.
 """
@@ -22,7 +22,7 @@ DEFAULT_DATABASE_URL = "postgresql+psycopg://forge:forge@localhost:5432/forge"
 
 def get_database_url() -> str:
     """Resolve the active database URL from the environment."""
-    return getenv("FORGE_DATABASE_URL", DEFAULT_DATABASE_URL)
+    return getenv("SCF_DATABASE_URL", DEFAULT_DATABASE_URL)
 
 
 # One engine (and so one pool) per (process id, URL); see create_db_engine.

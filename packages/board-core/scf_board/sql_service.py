@@ -4,7 +4,7 @@ A drop-in, workspace-scoped alternative to :class:`InMemoryBoardService` that
 persists the *same* board DTOs (Epic / Task / Sprint / Milestone / Incident, the
 dependency graph, the status workflow, bulk ops, and saved-filter queries) to
 real Postgres via ``scf_db``. It implements the same frozen ``BoardService``
-protocol, so the API/service factory swaps it in behind ``FORGE_BOARD_BACKEND=db``
+protocol, so the API/service factory swaps it in behind ``SCF_BOARD_BACKEND=db``
 with no behavioural change — the default stays ``memory`` and the in-memory store
 remains the unit-test default.
 

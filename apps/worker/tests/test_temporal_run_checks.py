@@ -1,6 +1,6 @@
 """``forge.run_checks`` runs the declared checks on the agent's commit (#251).
 
-Through ``build_activities`` with ``FORGE_ALLOW_FAKE_ACTIVITIES`` unset, on a local
+Through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset, on a local
 bare mirror and the worktree sandbox (tests only). The agent run is seeded as
 ``forge.run_agent`` records it, pointing at a commit on the run branch.
 """
@@ -85,9 +85,9 @@ def _git(cwd: Path, *args: str) -> str:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     """``(work clone, bare mirror)``: main declares the policy; the run branch adds MARKER."""
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    for name in ("FORGE_ALLOW_FAKE_ACTIVITIES", "FORGE_GITHUB_APP_ID"):
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    for name in ("SCF_ALLOW_FAKE_ACTIVITIES", "SCF_GITHUB_APP_ID"):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
     (work / ".forge").mkdir(parents=True)
@@ -429,14 +429,14 @@ def test_a_container_tier_records_its_image_digest(
 ) -> None:
     """#394 criterion 2: the digest of a digest-pinned image; none for a tag."""
     pinned = "ghcr.io/acme/sandbox-python@sha256:" + "ab" * 32
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "container")
-    monkeypatch.setenv("FORGE_SANDBOX_IMAGE_PYTHON", pinned)
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "container")
+    monkeypatch.setenv("SCF_SANDBOX_IMAGE_PYTHON", pinned)
     policy = Policy(repo_id="app", commands={"tests": "pytest"})
 
     facts = _sandbox_facts(tmp_path, policy, run_id=uuid.uuid4(), workspace_id=WS)
 
     assert facts == {"sandbox_tier": "container", "image_digest": "sha256:" + "ab" * 32}
-    monkeypatch.setenv("FORGE_SANDBOX_IMAGE_PYTHON", "ghcr.io/acme/sandbox-python:1.0")
+    monkeypatch.setenv("SCF_SANDBOX_IMAGE_PYTHON", "ghcr.io/acme/sandbox-python:1.0")
     assert (
         _sandbox_facts(tmp_path, policy, run_id=uuid.uuid4(), workspace_id=WS)["image_digest"]
         is None
@@ -510,7 +510,7 @@ async def test_a_long_output_keeps_the_last_lines_of_each_stream(
 ) -> None:
     """A suite's verdict comes last: neither the sandbox's output cap nor a noisy stderr
     may push it out of the recorded tail."""
-    monkeypatch.setenv("FORGE_SANDBOX_OUTPUT_CAP_BYTES", "2000")
+    monkeypatch.setenv("SCF_SANDBOX_OUTPUT_CAP_BYTES", "2000")
     work, mirror = repo
     _set_policy(
         work,
@@ -1436,9 +1436,9 @@ async def test_the_adversarys_sandbox_is_resolved_like_the_checks_on_a_container
 
     monkeypatch.setattr(ContainerSandboxProvider, "preflight", no_preflight)
     monkeypatch.setattr(ContainerSandboxProvider, "create", create)
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "container")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "container")
     # A container tier mounts one run's checkout from the worktree volume (#237).
-    monkeypatch.setenv("FORGE_SANDBOX_WORKTREE_ROOT", str(tmp_path))
+    monkeypatch.setenv("SCF_SANDBOX_WORKTREE_ROOT", str(tmp_path))
     _, mirror = repo
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
     _configure_review(factory, run_id, adversary_model=ADVERSARY)

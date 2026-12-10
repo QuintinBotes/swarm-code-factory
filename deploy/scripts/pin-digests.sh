@@ -10,7 +10,7 @@
 # Idempotent: re-running deliberately rolls digests forward to whatever the
 # tags currently resolve to (a conscious supply-chain decision, never implicit).
 set -euo pipefail
-# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# SCF_* names, with the deprecated old-prefix names as fallbacks (#595).
 # shellcheck source=scripts/lib/scf-env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/scf-env.sh"
 scf_env_compat
@@ -22,25 +22,26 @@ COMPOSE_FILES=(
   "$REPO_ROOT/deploy/docker-compose.single-user.yml"
 )
 MANIFEST="$REPO_ROOT/deploy/build-manifest.json"
-FORGE_VERSION="${FORGE_VERSION:-0.1.0}"
-FORGE_IMAGE_REGISTRY="${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}"
+SCF_VERSION="${SCF_VERSION:-0.1.0}"
+SCF_IMAGE_REGISTRY="${SCF_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}"
 DIGEST_RE='@sha256:[0-9a-f]{64}$'
 
 dockerfiles() {
-  find "$REPO_ROOT/deploy/docker" -maxdepth 1 -name '*.Dockerfile' | sort
+  find "$REPO_ROOT/deploy/docker" "$REPO_ROOT/deploy/sandbox" -maxdepth 1 -name '*.Dockerfile' | sort
 }
 
 # Every pulled `image:` ref in the compose files. First-party images are excluded:
-# the dev stack's swarm-code-factory/*:dev and the release images tagged by FORGE_VERSION.
+# the dev stack's swarm-code-factory/*:dev and the release images tagged by SCF_VERSION.
 compose_refs() {
   grep -hE '^[[:space:]]+image:[[:space:]]' "${COMPOSE_FILES[@]}" \
-    | awk '{print $2}' | grep -v -e '^swarm-code-factory/' -e 'FORGE_VERSION' | sort -u
+    | awk '{print $2}' | grep -v -e '^swarm-code-factory/' -e 'SCF_VERSION' | sort -u
 }
 
-# Every `FROM <ref>` in the Dockerfiles (multi-stage: ref is the 2nd token).
+# Every `FROM <ref>` in the Dockerfiles (multi-stage: ref is the 2nd token). A
+# `FROM ${ARG}` names a first-party image built first (the sandbox base), not a pull.
 dockerfile_refs() {
   # shellcheck disable=SC2046 # dockerfiles() emits one safe path per line
-  grep -hE '^FROM ' $(dockerfiles) | awk '{print $2}' | sort -u
+  grep -hE '^FROM ' $(dockerfiles) | awk '{print $2}' | grep -v '^\$' | sort -u
 }
 
 check() {
@@ -116,8 +117,8 @@ write_manifest() {
 
   COMPOSE_REFS="$compose_list" \
   DOCKERFILE_REFS="$dockerfile_list" \
-  FORGE_VERSION="$FORGE_VERSION" \
-  FORGE_IMAGE_REGISTRY="$FORGE_IMAGE_REGISTRY" \
+  SCF_VERSION="$SCF_VERSION" \
+  SCF_IMAGE_REGISTRY="$SCF_IMAGE_REGISTRY" \
   MANIFEST_PATH="$MANIFEST" \
   REPO_ROOT="$REPO_ROOT" \
   python3 - <<'PYEOF'
@@ -127,7 +128,7 @@ import subprocess
 from datetime import UTC, datetime
 
 repo_root = os.environ["REPO_ROOT"]
-version = os.environ["FORGE_VERSION"]
+version = os.environ["SCF_VERSION"]
 images: dict[str, dict[str, str]] = {}
 
 
@@ -146,7 +147,7 @@ for ref in os.environ["DOCKERFILE_REFS"].split():
 # Locally built first-party images: record the content-addressed image ID
 # (local builds have no registry digest until pushed) + the SBOM path.
 for svc in ("api", "worker", "mcp-gateway", "web"):
-    tag = f"{os.environ['FORGE_IMAGE_REGISTRY']}/{svc}:{version}"
+    tag = f"{os.environ['SCF_IMAGE_REGISTRY']}/{svc}:{version}"
     proc = subprocess.run(
         ["docker", "image", "inspect", "--format", "{{.Id}}", tag],
         capture_output=True,

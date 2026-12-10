@@ -107,7 +107,7 @@ def client(
 
 @pytest.fixture
 def sync_dir(client: TestClient, tmp_path: Path) -> Path:
-    """The workspace's sync directory, under a configured FORGE_KNOWLEDGE_SYNC_ROOT."""
+    """The workspace's sync directory, under a configured SCF_KNOWLEDGE_SYNC_ROOT."""
     settings = get_settings().model_copy(update={"knowledge_sync_root": str(tmp_path / "sync")})
     client.app.dependency_overrides[get_settings] = lambda: settings
     workspace = tmp_path / "sync" / WORKSPACE_ID

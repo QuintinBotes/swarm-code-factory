@@ -163,7 +163,7 @@ def test_a_viewer_cannot_create_a_source(
 
 @pytest.fixture
 def sync_root(tmp_path: Path) -> Path:
-    """FORGE_KNOWLEDGE_SYNC_ROOT with both workspaces' directories and a checkout in mine."""
+    """SCF_KNOWLEDGE_SYNC_ROOT with both workspaces' directories and a checkout in mine."""
     for workspace in (WORKSPACE_ID, OTHER_ID):
         (tmp_path / "sync" / str(workspace)).mkdir(parents=True)
     checkout = tmp_path / "sync" / str(WORKSPACE_ID) / "example-app"

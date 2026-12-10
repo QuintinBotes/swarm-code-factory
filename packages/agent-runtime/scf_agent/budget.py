@@ -6,10 +6,18 @@ provider failure and fails the run visibly. Providers that report no usage
 (local CLIs) are charged an estimate of four characters per token — unpriced,
 never free.
 
+A call is charged what it adds (#637): the growth of the input it sends over the
+previous call's, plus its output. Every call re-sends the whole conversation, so
+charging the full input each time made the budget grow with the square of the
+number of calls, and a run that read 30 files could not afford to edit. Re-sent
+context stays bounded: the runtime caps the number of model calls
+(``max_iterations``), and the currency caps below price every token a priced
+call reports. Past :data:`WRAP_UP_AT` of the budget each call asks the model to
+wrap up, so a run near its cap finishes with its work instead of failing.
+
 Two currency caps stop a run the same way (#230): the run's own cap on its priced
 spend, and a ``spend_cap`` check of the hard caps over its workspace and project.
-Unpriced usage counts toward neither; the token budget still bounds it, and its
-stop reason says the currency cap could not be applied.
+Unpriced usage counts toward neither; the token budget still bounds it.
 """
 
 from __future__ import annotations
@@ -18,18 +26,14 @@ from collections.abc import Callable, Iterator
 
 from scf_agent.providers.base import ModelClientError
 from scf_agent.providers.pricing import MODEL_PRICING, cost_usd
+from scf_agent.providers.usage import estimate_usage
 from scf_contracts import ModelClient, ModelRequest, ModelResponse, ModelStreamEvent
 
 #: Default per-run cap when the deployment sets none.
 DEFAULT_RUN_TOKEN_BUDGET = 200_000
 
-_CHARS_PER_TOKEN = 4
-
-
-def _estimate(request: ModelRequest, response: ModelResponse) -> int:
-    chars = len(request.system or "") + len(response.content)
-    chars += sum(len(str(message.content)) for message in request.messages)
-    return -(-chars // _CHARS_PER_TOKEN)
+#: The share of the budget past which each call asks the model to wrap up.
+WRAP_UP_AT = 0.8
 
 
 class BudgetedModelClient:
@@ -59,6 +63,8 @@ class BudgetedModelClient:
         self.spent_usd = 0.0
         self.priced_calls = 0
         self.unpriced_calls = 0
+        #: The input the previous call sent; the next call is charged only its growth.
+        self._last_input = 0
 
     @property
     def exhausted(self) -> bool:
@@ -67,11 +73,10 @@ class BudgetedModelClient:
     def stop_reason(self) -> str | None:
         """Why the next call must not reach the provider, or ``None``."""
         if self.exhausted:
-            reason = f"run token budget of {self.max_tokens} exhausted"
-            currency_capped = self.max_cost_usd is not None or self.spend_cap is not None
-            if currency_capped and self.unpriced_calls and not self.priced_calls:
-                reason += "; the spend cap could not be applied: the run's usage is unpriced"
-            return reason
+            return (
+                f"run token budget of {self.max_tokens} exhausted: {self.used_tokens} tokens "
+                "of new input and output counted; raise SCF_AGENT_RUN_TOKEN_BUDGET to allow more"
+            )
         if self.max_cost_usd is not None and self.spent_usd >= self.max_cost_usd:
             return (
                 f"run_cost_cap_reached: the run spent ${self.spent_usd:.4f} "
@@ -83,12 +88,15 @@ class BudgetedModelClient:
         reason = self.stop_reason()
         if reason is not None:
             return ModelResponse(content=reason, stop_reason="budget_exhausted")
+        if self.used_tokens >= self.max_tokens * WRAP_UP_AT:
+            request = request.model_copy(update={"system": self._wrap_up(request.system)})
         response = self._inner.complete(request)
-        if response.usage is not None:
-            self.used_tokens += response.usage.input_tokens + response.usage.output_tokens
-        else:
-            self.used_tokens += _estimate(request, response)
+        usage = response.usage
+        if usage is None:
+            usage = estimate_usage(request, response)
             self.estimated = True
+        self.used_tokens += max(0, usage.input_tokens - self._last_input) + usage.output_tokens
+        self._last_input = usage.input_tokens
         model = response.model or request.model
         if response.usage is not None and model in MODEL_PRICING:
             self.spent_usd += cost_usd(model, response.usage)
@@ -103,5 +111,14 @@ class BudgetedModelClient:
             raise ModelClientError(reason)
         return self._inner.stream(request)
 
+    def _wrap_up(self, system: str | None) -> str:
+        note = (
+            f"This run has used {self.used_tokens} of its {self.max_tokens}-token budget "
+            "and stops when it is spent. Wrap up now: explore no further, complete the "
+            "change you are making if it is small, then call finish with a summary and a "
+            "hand-off of anything left undone."
+        )
+        return f"{system}\n\n{note}" if system else note
 
-__all__ = ["DEFAULT_RUN_TOKEN_BUDGET", "BudgetedModelClient"]
+
+__all__ = ["DEFAULT_RUN_TOKEN_BUDGET", "WRAP_UP_AT", "BudgetedModelClient"]

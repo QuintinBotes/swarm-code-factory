@@ -30,11 +30,11 @@ ablation, the regression baseline, and the Track 1.4 resolution live in
 uv run --with sentence-transformers python -m scf_eval.corpus_eval --write-report
 
 # The opt-in test lane (learned model; skips without the extra / the flag):
-FORGE_RUN_REALEVAL=1 uv run --with sentence-transformers pytest -m realeval -q
+SCF_RUN_REALEVAL=1 uv run --with sentence-transformers pytest -m realeval -q
 
 # Optional hosted-reranker (Jina/Cohere) delta — needs a BYOK key in
 # .env.integration (keys are never logged or written to the report):
-FORGE_EVAL_RERANKER=jina uv run python -m scf_eval.corpus_eval
+SCF_EVAL_RERANKER=jina uv run python -m scf_eval.corpus_eval
 ```
 
 ### 2. Deterministic wiring check (NOT a quality headline) — `scf_eval.retrieval_eval`
@@ -180,12 +180,12 @@ reason.
 The instance needs:
 
 - the durable engine (`WORKFLOW_ENGINE_BACKEND=temporal`, a worker running) and the
-  database board (`FORGE_BOARD_BACKEND=db`), with a default project in the workspace
+  database board (`SCF_BOARD_BACKEND=db`), with a default project in the workspace
   the bench's tasks go to;
 - the bench repository connected to the workspace, with the GitHub App able to push
   to it and open pull requests, and each case's tree on `bench/<case id>`;
 - the builder's model set through the instance's model configuration
-  (`FORGE_MODEL_PROVIDER`, `FORGE_MODEL_NAME`), since a governed run refuses a
+  (`SCF_MODEL_PROVIDER`, `SCF_MODEL_NAME`), since a governed run refuses a
   per-run `model`, and a reviewer model of another family set for the reviewer
   role, or every run pauses before its pull request;
 - a run token (an API key) allowed to run agents and write board tasks;
