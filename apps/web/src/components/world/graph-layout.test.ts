@@ -53,7 +53,7 @@ describe("treeLayout", () => {
     }));
   const focal = { id: "f", parentId: null };
 
-  it.each([0, 1, 24])("is radialLayout for one ring of %i", (count) => {
+  it.each([0, 1, 17])("is radialLayout for one ring of %i", (count) => {
     const { points, width, height } = treeLayout([focal, ...ring(count, "f")]);
     expect([width, height]).toEqual([640, 480]);
     expect(points.get("f")).toEqual(radialCenter());
@@ -81,7 +81,7 @@ describe("treeLayout", () => {
       for (const other of all.slice(index + 1)) {
         expect(
           Math.hypot(point.x - other.x, point.y - other.y),
-        ).toBeGreaterThan(40);
+        ).toBeGreaterThan(52);
       }
     }
   });
