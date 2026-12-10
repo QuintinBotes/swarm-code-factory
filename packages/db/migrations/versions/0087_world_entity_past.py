@@ -1,6 +1,6 @@
 """world_entity_past: what a thing was called, and its kind, before a person changed it (#755)
 
-Idempotent like 0082: a fresh chain's metadata-driven baseline already has the table.
+Idempotent like 0044: creates the table only where it is missing.
 
 Revision ID: 0087_world_entity_past
 Revises: 0082_incident_persistence
