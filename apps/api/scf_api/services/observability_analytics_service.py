@@ -114,6 +114,23 @@ class ObservabilityAnalyticsService:
     def list_budget_statuses(self, *, workspace_id: UUID) -> list[BudgetStatus]:
         return [self._evaluate(b) for b in self._budgets.list(workspace_id=workspace_id)]
 
+    def over_cap(self, *, workspace_id: UUID) -> list[tuple[Budget, str]]:
+        """Each budget whose amount is spent, or cannot be compared with the spend, and why."""
+        found = []
+        for budget in self._budgets.list(workspace_id=workspace_id):
+            status = self._evaluate(budget)
+            reason = hard_cap_reason(budget, status)
+            if reason is None and status.fx_unavailable:
+                reason = f"spend_unknown: no exchange rate for {budget.currency}"
+            elif reason is None and status.over_budget:
+                reason = (
+                    f"over_budget: spent {status.spend_in_budget_currency:.2f} of "
+                    f"{budget.amount:.2f} {budget.currency} this {budget.period} period"
+                )
+            if reason is not None:
+                found.append((budget, reason))
+        return found
+
     def _evaluate(self, budget: Budget) -> BudgetStatus:
         return self._evaluate_with_spend(budget)[0]
 

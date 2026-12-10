@@ -1113,7 +1113,7 @@ NO_API_SURFACE: dict[str, str] = {
 #: Routes taking a path parameter that the matrix does not sweep, each with why.
 NOT_AN_IDENTIFIER: dict[str, str] = {
     "PUT /inbox/items/{item_id}/state": "An inbox item id (``approval:<id>``, "
-    "``run:<id>:<n>``, ``review:<id>``) is looked up only among the caller's own "
+    "``run:<id>:<n>``, ``deploy:<id>``...) is looked up only among the caller's own "
     "workspace's waiting items; any other id is 404 and nothing is stored",
     "WS /ws/spec/{spec_id}": "A WebSocket: the spec room resolves the spec in the caller's own "
     "spec root, as the spec routes swept here do",
