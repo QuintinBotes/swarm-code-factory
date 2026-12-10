@@ -456,7 +456,7 @@ def test_system_relation_key_cannot_be_redeclared(service: WorldModelService) ->
 
 def test_class_listing_itself_as_parent_message(service: WorldModelService) -> None:
     with pytest.raises(WorldValidationError, match="lists itself as parent"):
-        service.create_class(WS, key="org", label="Org", parent_key="org")
+        service.create_class(WS, key="org", label="Org", parent_keys=["org"])
 
 
 def test_entity_type_keys_are_validated(service: WorldModelService, session: Session) -> None:
