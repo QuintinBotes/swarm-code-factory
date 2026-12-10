@@ -22,6 +22,7 @@ from enum import StrEnum
 from pydantic import BaseModel, Field, ValidationError
 
 from scf_contracts import LineErrorCode, validate_line
+from scf_contracts.autonomy import POLICY_GATE_STATES, POLICY_SIGNAL, carries_gate_signal
 from scf_workflow.editor.catalog import Vocabulary
 from scf_workflow.editor.graph import (
     TERMINAL_STATES,
@@ -73,7 +74,8 @@ class ProtectedInvariant(BaseModel):
     """An edge selector + a trigger signal that must be present on every match.
 
     Adapted to the foundation DSL: ``required_signal`` must appear in the matching
-    edge's trigger tokens (``action`` + ``when``).
+    edge's trigger tokens (``action`` + ``when``), or the policy's signal where the
+    definition declares an autonomy policy (ADR-0021).
     """
 
     id: str
@@ -146,7 +148,7 @@ def collect_validation_issues(
 
     # --- per-edge structural + registry checks ---------------------------- #
     seen_exact: set[tuple[str, frozenset[str], str | None]] = set()
-    by_state_trigger: dict[tuple[str, str], list[tuple[str | None, str]]] = {}
+    by_state_trigger: dict[tuple[str, str], list[tuple[tuple[str | None, bool], str]]] = {}
 
     for edge in graph.edges:
         for state in (edge.from_state, edge.to_state):
@@ -197,6 +199,8 @@ def collect_validation_issues(
         # when signals (events or guard signals)
         when_tokens = [edge.when] if isinstance(edge.when, str) else list(edge.when or [])
         known = vocabulary.events | vocabulary.guards
+        if graph.autonomy_policy is not None and edge.from_state in POLICY_GATE_STATES:
+            known = known | {POLICY_SIGNAL}
         for token in when_tokens:
             if token not in known:
                 issues.append(
@@ -246,13 +250,16 @@ def collect_validation_issues(
         else:
             seen_exact.add(key)
             for token in triggers:
+                # A gate's policy edge stands beside the person's and shares its other
+                # signals; which of the two approved tells them apart (#608).
+                by_policy = graph.autonomy_policy is not None and POLICY_SIGNAL in triggers
                 by_state_trigger.setdefault((edge.from_state, token), []).append(
-                    (edge.condition, edge.id)
+                    ((edge.condition, by_policy), edge.id)
                 )
 
     # --- nondeterminism: same (from, trigger) + same condition ------------ #
     for (from_state, token), entries in by_state_trigger.items():
-        seen_conditions: dict[str | None, str] = {}
+        seen_conditions: dict[tuple[str | None, bool], str] = {}
         for condition, edge_id in entries:
             if condition in seen_conditions:
                 issues.append(
@@ -325,7 +332,9 @@ def collect_validation_issues(
             )
             continue
         for edge in matching:
-            if inv.required_signal not in edge_triggers(edge):
+            if not carries_gate_signal(
+                edge_triggers(edge), inv.required_signal, graph.autonomy_policy
+            ):
                 issues.append(
                     ValidationIssue(
                         code=IssueCode.PROTECTED_INVARIANT_VIOLATION,
