@@ -1,6 +1,6 @@
 # Factory metrics
 
-Swarm Code Factory reports seven numbers for a workspace and a time window: autonomous merge rate, cost per merged change, revert rate, human intervention rate, cycle time, human touch rate and person wait time. This document is their definition (the first five from spec `specs/005-proof/spec.md`, FR-001 to FR-011). The formulas below are normative: the code in `packages/observability/scf_obs/analytics/factory.py` implements them, and anyone can recompute a reported value from the evidence rows listed at the end.
+Swarm Code Factory reports eight numbers for a workspace and a time window: autonomous merge rate, cost per merged change, revert rate, human intervention rate, cycle time, human touch rate, person wait time and exceptions per 100 runs. This document is their definition (the first five from spec `specs/005-proof/spec.md`, FR-001 to FR-011). The formulas below are normative: the code in `packages/observability/scf_obs/analytics/factory.py` implements them, and anyone can recompute a reported value from the evidence rows listed at the end.
 
 Read the metrics with:
 
@@ -143,7 +143,19 @@ reported: median and 90th percentile of both
 - Exclusions: a pull request's time open on GitHub outside an SCF gate, which nothing marks as waiting; deployment approvals, which follow landing.
 - Not available when no landed attempt's wait is known, with the reason.
 
-Both are also reported per repository: `by_repository` lists each repository with a landed change in the window. A breakdown by autonomy level follows when repositories have one.
+Human touch rate and person wait time are also reported per repository: `by_repository` lists each repository with a landed change in the window. A breakdown by autonomy level follows when repositories have one.
+
+### 8. Exceptions per 100 runs
+
+```
+exceptions per 100 runs = 100 * sum(stops(r) for r in R) / |R|, for each repository and reason
+```
+
+- Population: `R`, the runs *started* in the window, finished or not: the workflow runs, and the top-level agent runs outside any workflow run.
+- `stops(r)` is how often the run stopped for a person: each step of a workflow run that paused, parked or failed it, or one for an agent run that failed or escalated. The gates every run passes through, such as the approval of its spec, are not exceptions, and neither is a review that requests changes.
+- Each stop has one reason, of `ExceptionReason` in `packages/contracts/scf_contracts/exception_reasons.py`: the reasons the inbox groups by.
+- `exceptions` lists, for each repository with a run, `runs`, the number of `exceptions`, `per_100_runs` and `by_reason`, the same rate for each reason that occurred. A run that names no repository is under an empty `repository`.
+- Known limit: a run of the engine before Temporal keeps only its last step, so at most one of its stops is counted, and an agent step that failed before this metric existed counts as `run_failed` whatever stopped it.
 
 ## Worked example
 

@@ -303,6 +303,8 @@ class AgentRunResultDTO:
     decision: str | None = None
     #: The agent station's ``summary_ref`` output (spec K §4.1); absent from older histories.
     summary_ref: str | None = None
+    #: The ``RunStopReason`` of a run that did not succeed (#625); absent from older histories.
+    stop_reason: str | None = None
 
 
 @dataclass

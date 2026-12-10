@@ -135,6 +135,7 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
 | Fail knowledge sync runs that reported no progress for `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
 | Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `SCF_SLACK_DIGEST_INTERVAL_SECONDS` |
+| Send due pages to Slack ([details](../integrations/slack-digest.md#pages)) | 60s | fixed |
 | Purge expired role grants | 300s | `SCF_AUTHZ_PURGE_INTERVAL_SECONDS` |
 | Re-enqueue tracker deliveries left unprocessed (older than `SCF_PM_REPROCESS_AFTER_SECONDS`, default 300; at most `SCF_PM_REPROCESS_BATCH`, default 100) | 300s | `SCF_PM_REPROCESS_INTERVAL_SECONDS` |
 | Poll tracker boards for items changed since the last poll | 900s | `SCF_PM_POLL_INTERVAL_SECONDS` |

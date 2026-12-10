@@ -410,7 +410,39 @@ export type InboxKind =
   | "deploy_gate"
   | "spec_question"
   | "incident"
-  | "budget_over_cap";
+  | "budget_over_cap"
+  | "page";
+
+/** Why an item needs a person: `ExceptionReason` of the API (#625). */
+export type ExceptionReason =
+  | "kill_switch"
+  | "fuse_tripped"
+  | "canary_restore_failed"
+  | "security_finding"
+  | "approval"
+  | "deploy_approval"
+  | "held_action"
+  | "approval_expired"
+  | "changes_requested"
+  | "spec_question"
+  | "needs_human_input"
+  | "reviewer_unavailable"
+  | "red_team_not_run"
+  | "could_not_verify"
+  | "tests_weakened"
+  | "out_of_scope"
+  | "no_tests_command"
+  | "unproven"
+  | "merge_conflict"
+  | "policy_denied"
+  | "retry_limit"
+  | "revision_limit"
+  | "repair_limit"
+  | "run_limit"
+  | "spend_cap"
+  | "not_ready"
+  | "run_failed"
+  | "incident";
 
 /** The member's mark on an item: `open` takes one back. */
 export type InboxItemState = "open" | "done" | "dismissed";
@@ -420,6 +452,7 @@ export interface InboxItem {
   /** Derived from the source, e.g. `approval:<id>` or `review:<id>`. */
   id: string;
   kind: InboxKind;
+  exception: ExceptionReason;
   title: string;
   reason: string;
   /** `blocking` when work waits on it. */

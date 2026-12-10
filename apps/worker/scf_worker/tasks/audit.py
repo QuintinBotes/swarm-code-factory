@@ -6,7 +6,7 @@
   a terminal failure is logged (never raised into the producing operation).
 - ``audit.verify_chain_all`` — Celery beat (daily by default): re-walks every
   workspace's hash chain; a break records a ``system``/``critical``
-  ``audit.chain_broken`` event (Journey C) and logs at CRITICAL.
+  ``audit.chain_broken`` event (Journey C), logs at CRITICAL and pages (#625).
 
 The worker writes through ``scf_db.audit`` directly (mirroring
 ``tasks/authz.py``: no ``scf_api`` import) with F37's canonical
@@ -26,9 +26,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_auth.redaction import SecretRedactor
 from scf_contracts.audit import AuditEvent, ChainVerifyResult
+from scf_contracts.exception_reasons import ExceptionReason
 from scf_db.audit.chain import verify_chain
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.models import AuditChainHead
+from scf_db.paging import raise_page
 from scf_db.session import create_session_factory
 from scf_worker.celery_app import celery_app
 
@@ -85,6 +87,13 @@ def run_verify_all(session: Session) -> dict[str, ChainVerifyResult]:
                         "entries_checked": result.entries_checked,
                     },
                 )
+            )
+            raise_page(
+                session,
+                UUID(str(ws_id)),
+                ExceptionReason.SECURITY_FINDING,
+                key=f"audit_chain:{result.broken_at_seq}",
+                link="/observability",
             )
             session.commit()
     return results

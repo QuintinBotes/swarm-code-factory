@@ -371,7 +371,9 @@ class FeatureWorkflow:
 
             if agent.status == "failed":
                 await self._advance(
-                    "low_confidence", confidence=0.0, payload={"reason": "agent failed"}
+                    "low_confidence",
+                    confidence=0.0,
+                    payload={"reason": "agent failed", "stop": agent.stop_reason},
                 )
                 await self._notify("pause_and_notify", "agent run failed")
                 self._failure_reason = "agent_failed"

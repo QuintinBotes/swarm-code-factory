@@ -238,6 +238,9 @@ EXPECTED_MODELS = [
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",
+    # #625: the outbox of pages to a person, and where a workspace's go.
+    "Page",
+    "PagingSetting",
 ]
 
 # Tables that are NOT the tenant root and therefore must carry a workspace FK.

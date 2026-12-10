@@ -24,7 +24,9 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from scf_contracts import RiskReader
+from scf_contracts.exception_reasons import ExceptionReason
 from scf_db.models.deployment import Deployment, Environment
+from scf_db.paging import raise_page
 from scf_deploy.engine import DeploymentStateMachine
 from scf_deploy.errors import (
     DeployError,
@@ -380,6 +382,8 @@ class DeploymentOrchestrator:
         )
         if can_restore:
             self._do_rollback(dep)
+        else:
+            self._page_unrestored(dep)
         if self.audit is not None:
             self.audit(
                 "deployment.canary_aborted",
@@ -395,10 +399,7 @@ class DeploymentOrchestrator:
         """Restore the last good version; ``False`` while its deployment is still going."""
         rollback = self.repo.rollback_for(dep.id) or self._start_rollback(dep)
         if rollback is None:
-            dep.failure_reason = "no last-good artifact to roll back to"
-            self.engine.transition(
-                dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_FAILED)
-            )
+            self._fail_rollback(dep, "no last-good artifact to roll back to")
             return True
         final = self.advance(rollback.id)
         if final not in TERMINAL_STATES:
@@ -408,11 +409,24 @@ class DeploymentOrchestrator:
                 dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_SUCCEEDED)
             )
         else:
-            dep.failure_reason = "rollback deployment did not succeed"
-            self.engine.transition(
-                dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_FAILED)
-            )
+            self._fail_rollback(dep, "rollback deployment did not succeed")
         return True
+
+    def _fail_rollback(self, dep: Deployment, reason: str) -> None:
+        dep.failure_reason = reason
+        self.engine.transition(dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_FAILED))
+        if (dep.rollout or {}).get("decision") == "aborted":
+            self._page_unrestored(dep)
+
+    def _page_unrestored(self, dep: Deployment) -> None:
+        """A breached canary is still live: page a person (#625)."""
+        raise_page(
+            self.session,
+            dep.workspace_id,
+            ExceptionReason.CANARY_RESTORE_FAILED,
+            key=f"deployment:{dep.id}",
+            link="/deployments",
+        )
 
     def _start_rollback(self, dep: Deployment) -> Deployment | None:
         target = self.repo.last_good(dep.environment_id, exclude_id=dep.id)

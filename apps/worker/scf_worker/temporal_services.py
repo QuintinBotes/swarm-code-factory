@@ -866,6 +866,7 @@ def _workflow_result(agent_run_id: uuid.UUID, result: AgentRunResult) -> AgentRu
         else (result.error or result.stop_detail or result.status.value),
         branch_name=result.artifacts.get("branch"),
         head_commit_sha=result.artifacts.get("head_commit"),
+        stop_reason=None if succeeded or result.stop_reason is None else result.stop_reason.value,
     )
 
 

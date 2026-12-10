@@ -16,9 +16,11 @@ from conftest import (
     make_deployment,
     seed_pipeline,
 )
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_contracts.testing import RecordingRiskReader
+from scf_db.models import Page
 from scf_db.models.deployment import Deployment
 from scf_deploy.engine import DeploymentStateMachine
 from scf_deploy.freeze import FakeClock
@@ -26,7 +28,7 @@ from scf_deploy.health import ScriptedHealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
 from scf_deploy.providers import NullDeployProvider
 from scf_deploy.repository import DeploymentRepository
-from scf_deploy.schemas import HealthCheckResult, HealthCheckSpec
+from scf_deploy.schemas import DeployStatus, HealthCheckResult, HealthCheckSpec
 from scf_deploy.states import (
     DeploymentEvent,
     DeploymentEventType,
@@ -180,6 +182,7 @@ def test_a_breach_aborts_and_restores_the_previous_version_whatever_auto_rollbac
             {"signal": rollout["breach"], "rollback": "rolled_back", "state": "rolled_back"},
         )
     ]
+    assert session.scalars(select(Page)).all() == []  # restored: nobody is woken (#625)
 
 
 def test_missing_health_data_is_waited_out_then_breaches_after_the_grace_period(
@@ -228,4 +231,29 @@ def test_a_breach_the_provider_cannot_restore_fails_for_a_person_and_is_never_ro
     assert canary.rollbacks() == []
     assert "rolled_back" not in [s for _, s, _ in canary.transitions()]
     assert canary.audit.entries[0][2]["rollback"] == "needs_person"
+    [page] = session.scalars(select(Page))
+    assert (page.reason, page.key) == ("canary_restore_failed", f"deployment:{canary.dep.id}")
     assert canary.repo.currently_deployed(canary.env.id).commit_sha == "old111"
+
+
+@pytest.mark.parametrize(("result", "pages"), [("success", 0), ("failure", 1)])
+def test_a_restore_under_way_pages_nobody_until_it_fails(
+    session: Session, project_id: uuid.UUID, result: str, pages: int
+) -> None:
+    """#625: a provider takes its time to restore (#612)."""
+    canary = Canary(session, project_id, health=ScriptedHealthChecker([False, True]))
+    canary.provider = NullDeployProvider(
+        [
+            DeployStatus(state="success", finished=True),
+            DeployStatus(state="in_progress", finished=False),
+            DeployStatus(state="in_progress", finished=False),
+            DeployStatus(state=result, finished=True),
+        ],
+        native_rollback=True,
+    )
+
+    assert canary.start() is DeploymentState.ROLLING_BACK
+    assert session.scalars(select(Page)).all() == []
+
+    canary.orch.advance(canary.dep.id)
+    assert len(session.scalars(select(Page)).all()) == pages

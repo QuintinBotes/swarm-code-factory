@@ -4,7 +4,8 @@
   ``GET`` / ``PUT /integration/slack/digest`` read and write.
 * :func:`collect_snapshot` — one workspace's last 24 hours, read through the
   existing readers: :class:`SqlFactoryMetricsReader` for spend and the approval
-  repository for pending approvals, plus the change outcomes and runs it names.
+  repository for pending approvals, plus the change outcomes and runs it names,
+  and the inbox's sources for what else waits on a person.
 * :func:`build_digest` — the pure function that turns a snapshot into the message.
   Every title goes through the redactor here, and nothing but titles, links,
   statuses and run error reasons is ever read, so issue and pull request bodies
@@ -19,17 +20,21 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 from sqlalchemy import select
 
 from scf_api.observability.redaction import redact_text
 from scf_api.services.approval_repository_db import SqlAlchemyApprovalRepository
+from scf_api.services.inbox import run_items
+from scf_api.services.inbox_sources import workspace_source_items
+from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_approval.models import GateStatus
 from scf_db.models import AgentRun, ChangeOutcome, Task, WorkflowRun
 from scf_db.models.enums import RunStatus
@@ -47,6 +52,8 @@ __all__ = [
     "DigestSettingIn",
     "DigestSettingOut",
     "DigestSnapshot",
+    "PagingSettingIn",
+    "PagingSettingOut",
     "build_digest",
     "collect_snapshot",
     "due_local_date",
@@ -59,21 +66,23 @@ _REASON_MAX = 200
 _HH_MM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 
+def _one_word(value: str) -> str:
+    value = value.strip()
+    if not value or any(c.isspace() for c in value):
+        raise ValueError("a Slack channel name or id without spaces")
+    return value
+
+
+SlackChannel = Annotated[str, Field(min_length=1, max_length=255), AfterValidator(_one_word)]
+
+
 class DigestSettingIn(BaseModel):
     """What a workspace admin sets: on or off, where, and after what local time."""
 
     enabled: bool
-    channel: str = Field(min_length=1, max_length=255)
+    channel: SlackChannel
     local_time: str = Field(description="HH:MM on a 24-hour clock, in `timezone`.")
     timezone: str = Field(description="An IANA time zone name, such as Europe/Amsterdam.")
-
-    @field_validator("channel")
-    @classmethod
-    def _channel(cls, value: str) -> str:
-        value = value.strip()
-        if not value or any(c.isspace() for c in value):
-            raise ValueError("a Slack channel name or id without spaces")
-        return value
 
     @field_validator("local_time")
     @classmethod
@@ -93,6 +102,17 @@ class DigestSettingIn(BaseModel):
 
 
 class DigestSettingOut(DigestSettingIn):
+    workspace_id: uuid.UUID
+
+
+class PagingSettingIn(BaseModel):
+    """What a workspace admin sets: whether urgent things page, and where (#625)."""
+
+    enabled: bool
+    channel: SlackChannel
+
+
+class PagingSettingOut(PagingSettingIn):
     workspace_id: uuid.UUID
 
 
@@ -138,6 +158,8 @@ class DigestSnapshot:
     opened: list[DigestChange] = field(default_factory=list)
     stopped: list[DigestRun] = field(default_factory=list)
     approvals: list[DigestPendingApproval] = field(default_factory=list)
+    #: What else waits on a person: how many, by reason (#625).
+    waiting: dict[str, int] = field(default_factory=dict)
     spend_usd: Decimal = Decimal(0)
     unpriced_cost_events: int = 0
 
@@ -189,6 +211,13 @@ def build_digest(snapshot: DigestSnapshot) -> str:
             for a in oldest_first
         ]
         sections.append(f"*Approvals waiting ({len(lines)})*\n" + "\n".join(lines))
+    if snapshot.waiting:
+        lines = [
+            f"• {reason.replace('_', ' ')}: {n}"
+            for reason, n in sorted(snapshot.waiting.items(), key=lambda r: (-r[1], r[0]))
+        ]
+        total = sum(snapshot.waiting.values())
+        sections.append(f"*Waiting on a person ({total})*\n" + "\n".join(lines))
     if snapshot.spend_usd or snapshot.unpriced_cost_events:
         spend = f"*Spend:* ${snapshot.spend_usd.quantize(Decimal('0.01'), ROUND_HALF_UP)}"
         if snapshot.unpriced_cost_events:
@@ -228,7 +257,17 @@ def collect_snapshot(
             workspace_id=workspace_id, status=GateStatus.PENDING
         )
     )
+    analytics = build_analytics_service(session_factory)
     with session_factory() as session:
+        waiting = Counter(
+            item.exception.value
+            for item in [
+                *run_items(session, workspace_id),
+                *workspace_source_items(session, workspace_id=workspace_id, analytics=analytics),
+            ]
+            # A run that failed long ago holds nothing up: it is not repeated every day.
+            if item.urgency == "blocking" or item.waiting_since >= since
+        )
         tasks: dict[uuid.UUID, str] = {}
 
         def title(task_id: uuid.UUID | None, fallback: str) -> str:
@@ -343,6 +382,7 @@ def collect_snapshot(
             for a in pending
             if a.requested_at is not None
         ],
+        waiting=dict(waiting),
         spend_usd=Decimal(str(cost.numerator or 0)),
         unpriced_cost_events=cost.unpriced_cost_events,
     )

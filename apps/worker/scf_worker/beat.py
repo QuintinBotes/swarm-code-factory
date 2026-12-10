@@ -48,6 +48,8 @@ RUN_RECONCILE_TASK = "agent.reconcile_launched_runs"
 # #395: post each workspace's daily Slack digest once its local time has passed
 # (default every 5m; the once-a-day key lives in the database, not the beat).
 SLACK_DIGEST_TASK = "slack.post_daily_digests"
+# #625: send the pages that are due (every minute).
+PAGING_TASK = "paging.deliver"
 # #380: re-enqueue stuck tracker deliveries; poll boards whose webhooks go quiet.
 PM_REPROCESS_TASK = "scf.pm.reprocess_stuck_deliveries"
 PM_POLL_TASK = "scf.pm.poll_connections"
@@ -214,6 +216,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": SLACK_DIGEST_TASK,
             "schedule": slack_digest_seconds(),
         },
+        "paging-deliver": {
+            "task": PAGING_TASK,
+            "schedule": 60.0,
+        },
         "pm-reprocess-stuck-deliveries": {
             "task": PM_REPROCESS_TASK,
             "schedule": pm_reprocess_seconds(),
@@ -266,6 +272,7 @@ __all__ = [
     "MCP_REFRESH_TASK",
     "OBS_FRESHNESS_TASK",
     "OUTCOME_SWEEP_TASK",
+    "PAGING_TASK",
     "PM_POLL_TASK",
     "PM_REPROCESS_TASK",
     "RUN_RECONCILE_TASK",
