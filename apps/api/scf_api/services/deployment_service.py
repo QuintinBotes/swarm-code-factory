@@ -17,12 +17,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.deps import Principal
 from scf_api.observability.audit import AuditCategory, AuditLog
-from scf_contracts import RiskRules
+from scf_api.services import deploy_providers
+from scf_api.services.deploy_gate import GateReaders, gate_readers
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
 )
-from scf_contracts.dtos import DeployRules
 from scf_contracts.enums import UserRole
 from scf_db.base import in_workspace
 from scf_db.models import AgentRun, Project, Team, User, WorkflowRun
@@ -49,16 +49,17 @@ from scf_deploy.gate import (
     ValidationReader,
     resolve_commit,
 )
-from scf_deploy.health import HealthChecker, NullHealthChecker
+from scf_deploy.health import HealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
 from scf_deploy.pipeline import resolve_environments
-from scf_deploy.providers import DeployProvider, NullDeployProvider
+from scf_deploy.providers import DeployProvider
 from scf_deploy.repository import DeploymentRepository
 from scf_deploy.schemas import (
     EnvironmentSpec,
     GateConfig,
     GateEvaluation,
     PipelineSpec,
+    masked_provider_config,
 )
 from scf_deploy.states import (
     TERMINAL_STATES,
@@ -74,33 +75,14 @@ class NotInitiatorError(Exception):
     """Caller is neither the deployment initiator nor an admin."""
 
 
-class _DefaultPolicyReader:
-    def deploy_rules(self, repo_id: str) -> DeployRules:
-        return DeployRules()
-
-    def risk_rules(self, repo_id: str) -> RiskRules | None:
-        return None
-
-
-class _DefaultCIReader:
-    def get_combined_status(self, repo_id: str, commit_sha: str) -> str | None:
-        return None
-
-
-def _default_provider_resolver(config: dict) -> DeployProvider:
-    return NullDeployProvider()
-
-
-def _default_health_resolver(config: dict) -> HealthChecker:
-    return NullHealthChecker()
-
-
 def authorize_approver(dep: Deployment, env: Environment | None, principal: Principal) -> None:
     """Raise unless ``principal`` may decide ``dep``."""
     actor = f"user:{principal.user_id}"
     agent_actor = f"agent:{principal.user_id}"
     if dep.initiated_by in {actor, agent_actor}:
         raise SelfApprovalError("the initiator cannot approve their own deployment")
+    if principal.auth_method == "api_key" and not principal.decides:
+        raise UnauthorizedApproverError("only a person decides a deployment")
     if env is not None:
         cfg = GateConfig.model_validate(env.gate_config or {})
         if cfg.approver_user_ids and principal.user_id not in cfg.approver_user_ids:
@@ -124,13 +106,13 @@ class DeploymentService:
     ) -> None:
         self._sf = session_factory
         self._audit = audit or AuditLog()
-        self._policy = policy_reader or _DefaultPolicyReader()
-        self._ci = ci_reader or _DefaultCIReader()
+        self._policy = policy_reader
+        self._ci = ci_reader
         self._validation = validation_reader
         self._security = security_reader
         self._commits = commit_resolver
-        self._provider_resolver = provider_resolver or _default_provider_resolver
-        self._health_resolver = health_resolver or _default_health_resolver
+        self._provider_resolver = provider_resolver
+        self._health_resolver = health_resolver or deploy_providers.health_resolver()
         self._clock = clock or SystemClock()
 
     # ------------------------------------------------------------- helpers
@@ -140,17 +122,29 @@ class DeploymentService:
     def _engine(self, session: Session, ws: uuid.UUID) -> DeploymentStateMachine:
         return DeploymentStateMachine(session, workspace_id=ws)
 
-    def _orchestrator(self, session: Session, ws: uuid.UUID) -> DeploymentOrchestrator:
-        return DeploymentOrchestrator(
-            session,
-            workspace_id=ws,
-            engine=self._engine(session, ws),
-            provider_resolver=self._provider_resolver,
-            health_resolver=self._health_resolver,
+    def _readers(self, ws: uuid.UUID) -> GateReaders:
+        return gate_readers(
+            ws,
+            self._sf,
             policy=self._policy,
             ci=self._ci,
             validation=self._validation,
             security=self._security,
+            commits=self._commits,
+        )
+
+    def _orchestrator(self, session: Session, ws: uuid.UUID) -> DeploymentOrchestrator:
+        readers = self._readers(ws)
+        return DeploymentOrchestrator(
+            session,
+            workspace_id=ws,
+            engine=self._engine(session, ws),
+            provider_resolver=self._provider_resolver or deploy_providers.provider_resolver(ws),
+            health_resolver=self._health_resolver,
+            policy=readers.policy,
+            ci=readers.ci,
+            validation=readers.validation,
+            security=readers.security,
             clock=self._clock,
             risk=DbRiskReader(session),
             audit=lambda action, dep, metadata: self._audit.record(
@@ -196,7 +190,7 @@ class DeploymentService:
         environments: list,
         actor: str,
     ) -> dict:
-        rules = self._policy.deploy_rules(repo_id)
+        rules = self._readers(ws).policy.deploy_rules(repo_id)
         requested_restricted = {
             e.name: e.is_restricted for e in environments if e.is_restricted is not None
         }
@@ -302,7 +296,7 @@ class DeploymentService:
                     "is_restricted": env.is_restricted,
                     "requires_approval": env.requires_approval,
                     "gate_config": env.gate_config,
-                    "provider_config": env.provider_config,
+                    "provider_config": masked_provider_config(env.provider_config),
                     "health_check": env.health_check,
                     "currently_deployed": self._dto(current) if current else None,
                 }
@@ -348,8 +342,12 @@ class DeploymentService:
                     f"an active deployment already exists for {env.name!r}"
                 )
             pred = repo.predecessor(env)
+            readers = self._readers(ws)
             commit_sha = resolve_commit(
-                pipeline.repo_id, request.commit_sha, commits=self._commits, policy=self._policy
+                pipeline.repo_id,
+                request.commit_sha,
+                commits=readers.commits,
+                policy=readers.policy,
             )
             try:
                 dep = repo.create_deployment(
@@ -508,12 +506,13 @@ class DeploymentService:
         with self._sf() as session:
             repo = self._repo(session, ws)
             repo.get_or_404(deployment_id)
+            readers = self._readers(ws)
             evaluator = DeploymentGateEvaluator(
                 repo,
-                policy=self._policy,
-                ci=self._ci,
-                validation=self._validation,
-                security=self._security,
+                policy=readers.policy,
+                ci=readers.ci,
+                validation=readers.validation,
+                security=readers.security,
                 clock=self._clock,
                 # A preview decides nothing, so it shows the risk without recording it.
                 risk=DbRiskReader(session, record=False),

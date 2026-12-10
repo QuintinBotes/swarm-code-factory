@@ -12,6 +12,7 @@ The methods are synchronous to match SCF's sync SQLAlchemy session substrate
 from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
+from urllib.parse import quote
 
 from scf_deploy.errors import ProviderError
 from scf_deploy.schemas import DeployHandle, DeployRequest, DeployState, DeployStatus
@@ -38,8 +39,10 @@ class GitHubDeployClient(Protocol):
     ) -> dict[str, Any]: ...
 
     def dispatch_workflow(
-        self, repo_id: str, *, workflow_file: str, ref: str, inputs: dict[str, Any]
+        self, repo_id: str, *, workflow_file: str, ref: str | None, inputs: dict[str, Any]
     ) -> dict[str, Any]: ...
+
+    def get_workflow_run(self, repo_id: str, external_id: str) -> dict[str, Any]: ...
 
     def get_deployment_status(self, repo_id: str, external_id: str) -> dict[str, Any]: ...
 
@@ -49,6 +52,8 @@ class WebhookClient(Protocol):
     def post(
         self, url: str, *, method: str, headers: dict[str, str], json: dict[str, Any]
     ) -> dict[str, Any]: ...
+
+    def get(self, url: str, *, headers: dict[str, str]) -> dict[str, Any]: ...
 
 
 _GITHUB_STATE_MAP: dict[str, DeployState] = {
@@ -101,7 +106,8 @@ class GitHubActionsProvider:
     def trigger(self, req: DeployRequest) -> DeployHandle:
         cfg = req.config
         workflow_file = cfg.get("workflow_file", "deploy.yml")
-        ref = cfg.get("ref", req.commit_sha)
+        # A dispatch takes a branch or tag, never a commit: without one, the default branch.
+        ref = cfg.get("ref")
         inputs = dict(cfg.get("inputs", {}))
         inputs.setdefault("environment", req.environment)
         inputs.setdefault("commit_sha", req.commit_sha)
@@ -111,15 +117,22 @@ class GitHubActionsProvider:
             )
         except Exception as exc:
             raise ProviderError(f"github_actions dispatch failed: {exc}") from exc
+        if not result.get("id"):
+            raise ProviderError("github_actions: GitHub did not say which run it started")
         return DeployHandle(
             provider=self.name,
-            external_id=str(result.get("id", "")),
+            external_id=str(result["id"]),
             url=result.get("html_url"),
+            repo_id=req.repo_id,
         )
 
     def get_status(self, handle: DeployHandle) -> DeployStatus:
-        raw = self._client.get_deployment_status(handle.external_id, handle.external_id)
-        return _map_github_status(raw)
+        raw = self._client.get_workflow_run(handle.repo_id, handle.external_id)
+        if raw.get("status") != "completed":
+            return DeployStatus(state="in_progress", finished=False)
+        conclusion = str(raw.get("conclusion"))
+        state: DeployState = "success" if conclusion == "success" else "failure"
+        return DeployStatus(state=state, detail=f"workflow run: {conclusion}", finished=True)
 
     def supports_native_rollback(self) -> bool:
         return False
@@ -149,10 +162,11 @@ class GitHubDeploymentsProvider:
             provider=self.name,
             external_id=str(result.get("id", "")),
             url=result.get("url"),
+            repo_id=req.repo_id,
         )
 
     def get_status(self, handle: DeployHandle) -> DeployStatus:
-        raw = self._client.get_deployment_status(handle.external_id, handle.external_id)
+        raw = self._client.get_deployment_status(handle.repo_id, handle.external_id)
         return _map_github_status(raw)
 
     def supports_native_rollback(self) -> bool:
@@ -160,12 +174,25 @@ class GitHubDeploymentsProvider:
 
 
 class WebhookCommandProvider:
-    """Triggers a deploy by POSTing to a configured webhook with a secret header."""
+    """Triggers a deploy by POSTing to a configured webhook with a secret header.
+
+    The webhook may answer with the deploy's ``id``. Its progress is read from
+    ``status_url``, whose ``{id}`` is that id, as a JSON object whose ``state`` is one of
+    :data:`DeployState`. ``can_restore`` says that the webhook deploys the commit it is
+    given, so that it can put an earlier one back.
+    """
 
     name = "webhook"
 
-    def __init__(self, client: WebhookClient) -> None:
+    def __init__(
+        self, client: WebhookClient, *, config: dict[str, Any], secret: str | None = None
+    ) -> None:
         self._client = client
+        self._status_url = str(config.get("status_url") or "")
+        self._can_restore = config.get("can_restore") is True
+        self._secret_headers = (
+            {config.get("secret_header", "X-Forge-Signature"): secret} if secret else {}
+        )
 
     def trigger(self, req: DeployRequest) -> DeployHandle:
         cfg = req.config
@@ -173,10 +200,7 @@ class WebhookCommandProvider:
         if not url:
             raise ProviderError("webhook provider requires a 'url'")
         method = cfg.get("method", "POST")
-        headers = dict(cfg.get("headers", {}))
-        secret = cfg.get("secret")
-        if secret:
-            headers[cfg.get("secret_header", "X-Forge-Signature")] = secret
+        headers = {**cfg.get("headers", {}), **self._secret_headers}
         body = {
             "deployment_id": str(req.deployment_id),
             "repo_id": req.repo_id,
@@ -195,11 +219,11 @@ class WebhookCommandProvider:
         )
 
     def get_status(self, handle: DeployHandle) -> DeployStatus:
-        # Webhook providers report terminal status via the provider callback.
-        return DeployStatus(state="in_progress", finished=False)
+        url = self._status_url.replace("{id}", quote(handle.external_id, safe=""))
+        return _map_github_status(self._client.get(url, headers=self._secret_headers))
 
     def supports_native_rollback(self) -> bool:
-        return False
+        return self._can_restore
 
 
 def _map_github_status(raw: dict[str, Any]) -> DeployStatus:
