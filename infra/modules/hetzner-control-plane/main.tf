@@ -32,8 +32,8 @@ locals {
   # compose stack is single-node, so autostart is only meaningful on the
   # primary — see compose_autostart guidance in variables.tf/README).
   user_data = var.enable_bootstrap ? templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
-    repo_url          = var.forge_repo_url
-    repo_ref          = var.forge_repo_ref
+    repo_url          = var.scf_repo_url
+    repo_ref          = var.scf_repo_ref
     compose_file      = var.compose_file
     compose_autostart = var.compose_autostart
     volume_format     = var.volume_format

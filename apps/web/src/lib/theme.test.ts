@@ -76,3 +76,21 @@ describe("pre-paint script", () => {
     expect(root.style.colorScheme).toBe("light");
   });
 });
+
+describe("the key before the rename", () => {
+  it("is read before first paint and then moves to the new key", () => {
+    prefersDark(false);
+    window.localStorage.setItem("forge-theme", "dark");
+    expect(runInitScript()).toHaveClass("dark");
+    expect(readThemePreference()).toBe("dark");
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+    expect(window.localStorage.getItem("forge-theme")).toBeNull();
+  });
+
+  it("does not bring back a choice cleared to system", () => {
+    window.localStorage.setItem("forge-theme", "dark");
+    expect(readThemePreference()).toBe("dark");
+    storeThemePreference("system");
+    expect(readThemePreference()).toBe("system");
+  });
+});

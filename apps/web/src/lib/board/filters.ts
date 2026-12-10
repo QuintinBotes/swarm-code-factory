@@ -8,6 +8,7 @@
  * text query via {@link filterTasks}.
  */
 
+import { adoptLegacyKey } from "@/lib/legacy-storage";
 import type { Priority, TaskDTO, TaskStatus } from "@/lib/api/types";
 import { statusOf } from "@/lib/board/status";
 
@@ -117,7 +118,7 @@ export function filterTasks(
 
 // --- Saved views (localStorage) ------------------------------------------- //
 
-export const SAVED_VIEWS_KEY = "forge.board.savedViews";
+export const SAVED_VIEWS_KEY = "scf.board.savedViews";
 
 function storage(): Storage | null {
   try {
@@ -134,6 +135,7 @@ export function loadSavedViews(): BoardView[] {
     return [];
   }
   try {
+    adoptLegacyKey(store, SAVED_VIEWS_KEY);
     const raw = store.getItem(SAVED_VIEWS_KEY);
     if (!raw) {
       return [];

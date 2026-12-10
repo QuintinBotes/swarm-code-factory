@@ -2,7 +2,7 @@
 
 The OSS publishing path is offline + git-native: an author runs
 ``scf marketplace package`` to turn a raw F09 ``mcp_connection`` / F11
-``SkillProfile`` YAML into a canonical ``forge-package.yaml`` with a computed
+``SkillProfile`` YAML into a canonical ``scf-package.yaml`` with a computed
 ``content_hash`` that re-verifies on install, then signs it and opens a PR to a
 registry's git repo. The ``package`` command is implemented here (pure, no
 network); the read/query subcommands (``search``/``show``/``list``/``install``/
@@ -51,7 +51,7 @@ def _cmd_package(args: argparse.Namespace) -> int:
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / "forge-package.yaml"
+    out_file = out_dir / "scf-package.yaml"
     out_file.write_text(dump_manifest(manifest), encoding="utf-8")
 
     print(f"wrote {out_file}")
@@ -77,7 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="scf marketplace")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    pkg = sub.add_parser("package", help="build a signed-ready forge-package.yaml")
+    pkg = sub.add_parser("package", help="build a signed-ready scf-package.yaml")
     pkg.add_argument("artifact", help="path to the F09/F11 artifact YAML")
     pkg.add_argument("--kind", required=True, choices=[k.value for k in ArtifactKind])
     pkg.add_argument("--slug", required=True)

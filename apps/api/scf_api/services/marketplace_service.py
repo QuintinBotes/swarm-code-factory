@@ -806,8 +806,7 @@ class MarketplaceService:
                     manifest_hash=compute_manifest_hash(manifest),
                     signature=None,
                     manifest_uri=(
-                        f"{manifest.kind.value}/{manifest.slug}/"
-                        f"{manifest.version}/forge-package.yaml"
+                        f"{manifest.kind.value}/{manifest.slug}/{manifest.version}/scf-package.yaml"
                     ),
                     min_forge_version=manifest.min_forge_version,
                     published_at=now,

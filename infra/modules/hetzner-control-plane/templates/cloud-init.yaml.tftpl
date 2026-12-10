@@ -17,7 +17,7 @@ packages:
 
 write_files:
   # Marker so operators can confirm cloud-init ran and which ref shipped.
-  - path: /etc/forge/bootstrap.env
+  - path: /etc/scf/bootstrap.env
     permissions: "0644"
     content: |
       SCF_REPO_URL=${repo_url}
@@ -38,25 +38,25 @@ runcmd:
   # --- Data volumes: mount by Hetzner-stable /dev/disk/by-id path ----- #
   # Volumes are formatted (${volume_format}) at attach time by Hetzner.
   # by-id names are of the form scsi-0HC_Volume_<id>; we mount whatever
-  # data volumes are present under /mnt/forge-data-*.
-  - mkdir -p /mnt/forge/postgres /mnt/forge/minio
+  # data volumes are present under /mnt/scf-data-*.
+  - mkdir -p /mnt/scf/postgres /mnt/scf/minio
 %{ for name, dev in volume_mounts ~}
   - |
     if [ -e "${dev}" ]; then
-      grep -q "${dev}" /etc/fstab || echo "${dev} /mnt/forge/${name} ${volume_format} discard,nofail,defaults 0 0" >> /etc/fstab
-      mount /mnt/forge/${name} || true
+      grep -q "${dev}" /etc/fstab || echo "${dev} /mnt/scf/${name} ${volume_format} discard,nofail,defaults 0 0" >> /etc/fstab
+      mount /mnt/scf/${name} || true
     fi
 %{ endfor ~}
 
   # --- SCF compose stack ------------------------------------------- #
 %{ if repo_url != "" ~}
-  - git clone --branch ${repo_ref} --depth 1 ${repo_url} /opt/forge || (cd /opt/forge && git fetch --depth 1 origin ${repo_ref} && git checkout ${repo_ref})
+  - git clone --branch ${repo_ref} --depth 1 ${repo_url} /opt/scf || (cd /opt/scf && git fetch --depth 1 origin ${repo_ref} && git checkout ${repo_ref})
 %{ if compose_autostart ~}
-  # NOTE: expects /opt/forge/.env (or deploy secrets) to be present.
-  - cd /opt/forge && docker compose -f ${compose_file} pull && docker compose -f ${compose_file} up -d --remove-orphans
+  # NOTE: expects /opt/scf/.env (or deploy secrets) to be present.
+  - cd /opt/scf && docker compose -f ${compose_file} pull && docker compose -f ${compose_file} up -d --remove-orphans
 %{ else ~}
   # compose_autostart=false: stack cloned but NOT started. Inject secrets,
-  # then: cd /opt/forge && docker compose -f ${compose_file} up -d
+  # then: cd /opt/scf && docker compose -f ${compose_file} up -d
 %{ endif ~}
 %{ endif ~}
 
