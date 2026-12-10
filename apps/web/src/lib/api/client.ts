@@ -56,6 +56,8 @@ import type {
   CostTimeseries,
   CostTimeseriesQuery,
   EpicDTO,
+  FactoryPauseScope,
+  FactoryStatus,
   GoalAlignment,
   HealthResponse,
   IncidentDeclareRequest,
@@ -538,6 +540,23 @@ export class ScfApiClient {
       `/inbox/items/${encodeURIComponent(itemId)}/state`,
       { method: "PUT", body: { state } },
     );
+  }
+
+  // --- Factory pause (#610) ------------------------------------------------ //
+
+  /** Whether the factory runs for the caller's workspace, and what is paused. */
+  factoryStatus(): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/status");
+  }
+
+  /** Pause the workspace: no new runs, and runs in flight park (admin). */
+  pauseFactory(reason: string): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/pause", { method: "POST", body: { reason } });
+  }
+
+  /** Lift the pause at exactly this scope (admin). */
+  resumeFactory(scope: FactoryPauseScope): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/resume", { method: "POST", body: scope });
   }
 
   // --- Repositories and board routes (#427 / #373) ----------------------- //
