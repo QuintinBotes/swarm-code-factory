@@ -26,7 +26,7 @@ SCF_AUTONOMY_DISABLED: {{ .Values.config.autonomyDisabled | quote }}
 # Uncomment with the knowledge-sync mount in the api and worker deployments
 # (docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
 # SCF_KNOWLEDGE_SYNC_ROOT: "/srv/scf/knowledge"
-LOG_LEVEL: {{ .Values.forge.logLevel | quote }}
+LOG_LEVEL: {{ (include "swarm-code-factory.setting" (list . "logLevel")) | quote }}
 SCF_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
 # --- Private hosts SCF may call (docs/self-hosting/security.md) ---
 SCF_OUTBOUND_ALLOWLIST: {{ .Values.config.outboundAllowlist | default list | toJson | quote }}
@@ -34,13 +34,13 @@ SCF_OUTBOUND_ALLOWLIST: {{ .Values.config.outboundAllowlist | default list | toJ
 #     itself is in the Secret (SCF_MODEL_API_KEY). With the key blank the
 #     worker runs the offline scripted model. SCF_MODEL_NAME is optional for
 #     anthropic (a reference default is applied) and required for openai. ---
-SCF_MODEL_PROVIDER: {{ .Values.forge.modelProvider | quote }}
-{{- with .Values.forge.modelName }}
+SCF_MODEL_PROVIDER: {{ (include "swarm-code-factory.setting" (list . "modelProvider")) | quote }}
+{{- with (include "swarm-code-factory.setting" (list . "modelName")) }}
 SCF_MODEL_NAME: {{ . | quote }}
 {{- end }}
 # --- F27 multi-agent coordinator (supervised runs). Read by CoordinatorSettings;
 #     the worker consumes this ConfigMap via envFrom. Default "false". ---
-MULTI_AGENT_ENABLED: {{ .Values.forge.multiAgentEnabled | quote }}
+MULTI_AGENT_ENABLED: {{ (include "swarm-code-factory.setting" (list . "multiAgentEnabled")) | quote }}
 # --- Durable engine (#277). The api, the Celery worker and the Temporal worker
 #     all read it from here; TEMPORAL_CODEC_KEY is in the Secret only. Off, a
 #     repository-changing run is refused in production (see values temporal). ---
@@ -87,7 +87,7 @@ POSTGRES_USER: {{ $db.user | quote }}
 SCF_DATABASE_URL: {{ printf "postgresql+psycopg://%s@%s:%v/%s" $db.user $db.host $db.port $db.database | quote }}
 PGSSLMODE: {{ $db.sslMode | quote }}
 {{- if $db.caSecret }}
-PGSSLROOTCERT: {{ printf "/etc/forge/db-ca/%s" $db.caKey | quote }}
+PGSSLROOTCERT: {{ printf "/etc/scf/db-ca/%s" $db.caKey | quote }}
 {{- end }}
 {{- end }}
 # --- Redis connection components (password is in the Secret) ---

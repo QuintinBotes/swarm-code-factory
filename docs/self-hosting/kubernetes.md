@@ -63,23 +63,23 @@ the `vector` extension, managed Redis, S3) for production.
 
 ```bash
 helm dependency build deploy/helm/swarm-code-factory          # pulls pinned subcharts
-kubectl create namespace forge
-helm install forge deploy/helm/swarm-code-factory -n forge \
-  --set forge.domain=forge.example.com \
+kubectl create namespace scf
+helm install scf deploy/helm/swarm-code-factory -n scf \
+  --set scf.domain=scf.example.com \
   --set ingress.tls.certManager.enabled=true \
   --set-string secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
   --set-string secrets.data.API_KEY_PEPPER="$(openssl rand -hex 32)" \
   --set-string secrets.data.INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" \
   --set-string secrets.data.SCF_MODEL_API_KEY="$MODEL_KEY"   # optional (see below)
-kubectl -n forge rollout status deploy/forge-api
+kubectl -n scf rollout status deploy/scf-api
 ```
 
-The BYOK model key is **optional**: `forge.modelProvider` (default `anthropic`)
+The BYOK model key is **optional**: `scf.modelProvider` (default `anthropic`)
 sets the master switch `SCF_MODEL_PROVIDER`, and with
 `secrets.data.SCF_MODEL_API_KEY` blank the worker runs the offline
 deterministic scripted model (canned output) and logs a warning each run. Set the
-key — and `forge.modelName` (required for `openai`) — to drive a real provider.
+key — and `scf.modelName` (required for `openai`) — to drive a real provider.
 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` take precedence over `SCF_MODEL_API_KEY`
 if you set them instead.
 
@@ -105,8 +105,8 @@ Each release publishes the chart as an OCI artifact and the images for
 be built or cloned. The packaged chart pulls the release's images by digest:
 
 ```bash
-helm install forge oci://ghcr.io/quintinbotes/charts/swarm-code-factory \
-  --version 0.2.0 -n forge --create-namespace -f values-production.yaml
+helm install scf oci://ghcr.io/quintinbotes/charts/swarm-code-factory \
+  --version 0.2.0 -n scf --create-namespace -f values-production.yaml
 ```
 
 The repository's `values-production.yaml` carries placeholder digests
@@ -150,7 +150,7 @@ secret in an operator-managed `Secret` (e.g. via External Secrets Operator /
 sealed-secrets / Vault CSI), then:
 
 ```bash
-helm install forge deploy/helm/swarm-code-factory -n forge -f values-production.yaml
+helm install scf deploy/helm/swarm-code-factory -n scf -f values-production.yaml
 ```
 
 [`../../deploy/helm/swarm-code-factory/values-production.yaml`](../../deploy/helm/swarm-code-factory/values-production.yaml)
@@ -189,26 +189,26 @@ are `optional`, so a Secret without them still starts the pods.
 
 | Value | Default | Effect |
 |---|---|---|
-| `externalDatabase.host` / `port` / `user` / `database` | `""` / `5432` / `forge` / `forge` | Builds `SCF_DATABASE_URL`. |
+| `externalDatabase.host` / `port` / `user` / `database` | `""` / `5432` / `scf` / `scf` | Builds `SCF_DATABASE_URL`. |
 | `externalDatabase.existingSecret` / `passwordKey` | `""` / `POSTGRES_PASSWORD` | Source of `PGPASSWORD`. |
 | `externalDatabase.sslMode` | `prefer` | `PGSSLMODE`. One of `prefer`, `require`, `verify-ca`, `verify-full`; the schema rejects anything else. |
-| `externalDatabase.caSecret` / `caKey` | `""` / `ca.crt` | Mounts the CA bundle at `/etc/forge/db-ca/<caKey>` and sets `PGSSLROOTCERT`. Needed for `verify-ca` and `verify-full`. |
+| `externalDatabase.caSecret` / `caKey` | `""` / `ca.crt` | Mounts the CA bundle at `/etc/scf/db-ca/<caKey>` and sets `PGSSLROOTCERT`. Needed for `verify-ca` and `verify-full`. |
 | `externalRedis.host` / `port` | `""` / `6379` | Builds `SCF_REDIS_URL`. |
 | `externalRedis.existingSecret` / `passwordKey` | `""` / `REDIS_PASSWORD` | Source of `SCF_REDIS_PASSWORD`, which is optional (Redis without AUTH). |
 | `externalRedis.tls.enabled` | `false` | `rediss://` with `ssl_cert_reqs=required`. The server certificate is checked against the image's system CA bundle. |
 
 **Postgres extension and privileges.** The migrations run
 `CREATE EXTENSION IF NOT EXISTS vector`, then create tables, types and indexes in
-`public`. Before the first install, create the extension once in the `forge` database
+`public`. Before the first install, create the extension once in the `scf` database
 as the provider's admin role (`rds_superuser` on RDS and Aurora,
 `cloudsqlsuperuser` on Cloud SQL, the server admin on Azure, where you must first
 add `VECTOR` to the `azure.extensions` server parameter). After that, the
-migration's statement does nothing. The `forge` user should own the database, or at
+migration's statement does nothing. The `scf` user should own the database, or at
 least hold `CREATE` on it and on schema `public`:
 
 ```sql
-CREATE DATABASE forge OWNER forge;
-\c forge
+CREATE DATABASE scf OWNER scf;
+\c scf
 CREATE EXTENSION IF NOT EXISTS vector;
 ```
 
@@ -241,28 +241,28 @@ way):
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
-  name: forge-external
-  namespace: forge
+  name: scf-external
+  namespace: scf
 spec:
   refreshInterval: 1h
   secretStoreRef:
     kind: ClusterSecretStore
     name: aws-secrets-manager
   target:
-    name: forge-external          # = secrets.existingSecret
+    name: scf-external          # = secrets.existingSecret
   data:
     - secretKey: POSTGRES_PASSWORD   # = externalDatabase.passwordKey
-      remoteRef: {key: forge/prod/postgres, property: password}
+      remoteRef: {key: scf/prod/postgres, property: password}
     - secretKey: REDIS_PASSWORD      # = externalRedis.passwordKey
-      remoteRef: {key: forge/prod/redis, property: auth_token}
+      remoteRef: {key: scf/prod/redis, property: auth_token}
   dataFrom:
     # SCF_SECRET_KEY, AUTH_SECRET, SCF_VAULT_KEYS, API_KEY_PEPPER,
     # INTERNAL_SERVICE_TOKEN, TEMPORAL_CODEC_KEY, ...
-    - extract: {key: forge/prod/app}
+    - extract: {key: scf/prod/app}
 ```
 
 Pods read their environment only when they start. After the Secret rotates, run
-`kubectl rollout restart deployment -n forge`.
+`kubectl rollout restart deployment -n scf`.
 
 ## Durable engine (Temporal)
 
@@ -339,7 +339,7 @@ Key blocks:
 
 | Block | Purpose |
 |---|---|
-| `forge.domain` / `forge.publicUrl` | Public DNS name + base URL. |
+| `scf.domain` / `scf.publicUrl` | Public DNS name + base URL. |
 | `image.registry` / per-workload `image.{repository,tag,digest}` | Image refs (digest-pin in production). |
 | `api`/`worker`/`web`/`mcpGateway` | Replicas, resources, probes, `autoscaling`, `pdb`. |
 | `worker.keda` | Redis-list autoscaling for the Celery worker. |
@@ -365,13 +365,13 @@ sandbox:
   kind: gvisor            # workspace MINIMUM: worktree | container | gvisor | microvm
   runtimeClasses:
     gvisor:
-      enabled: true       # renders RuntimeClass forge-gvisor (handler: runsc)
+      enabled: true       # renders RuntimeClass scf-gvisor (handler: runsc)
     kataFc:
-      enabled: true       # renders RuntimeClass forge-kata-fc (handler: kata-fc)
+      enabled: true       # renders RuntimeClass scf-kata-fc (handler: kata-fc)
 ```
 
 - The node pools referenced by the `RuntimeClass` `scheduling` block
-  (`forge.dev/sandbox-runtime: gvisor|kata-fc` by default) must have the runtime
+  (`scf.dev/sandbox-runtime: gvisor|kata-fc` by default) must have the runtime
   installed on their container runtime (runsc; Kata + Firecracker with
   `/dev/kvm` exposed for `kata-fc`). Keep them tainted and separate from
   control-plane workloads.
@@ -449,7 +449,7 @@ which the web client always expected.
 AKS. Layer one on the production profile and replace every placeholder:
 
 ```bash
-helm install forge deploy/helm/swarm-code-factory -n forge \
+helm install scf deploy/helm/swarm-code-factory -n scf \
   -f deploy/helm/swarm-code-factory/values-production.yaml \
   -f deploy/helm/swarm-code-factory/examples/values-<platform>.yaml
 ```
@@ -497,19 +497,23 @@ a KEDA `ScaledObject` on Redis list length (`worker.keda.enabled=true`).
 drains and rolling upgrades (`maxUnavailable: 0`).
 
 ```bash
-kubectl get hpa -n forge
+kubectl get hpa -n scf
 ```
 
 ## Upgrade and rollback
 
 ```bash
-helm upgrade forge deploy/helm/swarm-code-factory -n forge -f values-production.yaml
+helm upgrade scf deploy/helm/swarm-code-factory -n scf -f values-production.yaml
 ```
 
 `helm upgrade` runs the **pre-upgrade** Alembic migration hook first; only
 after it succeeds do the workloads roll. If the hook fails, the release does not
-roll — run `helm rollback forge <rev>`. Verify and bump image digests against the
+roll — run `helm rollback scf <rev>`. Verify and bump image digests against the
 release notes before upgrading; see [upgrade.md](upgrade.md).
+
+A release installed before the rename to scf (objects named `forge-*`) keeps its names:
+upgrade it with `-f values-pre-rename.yaml` before your own values file. The chart refuses
+the upgrade without it; see [the rename](rename-to-swarm-code-factory.md#helm).
 
 > **Canonical names:** the chart sets `SCF_ENVIRONMENT` (not the deprecated
 > `SCF_ENV`) and writes the master key to its Secret as `SCF_SECRET_KEY`.
@@ -519,7 +523,7 @@ release notes before upgrading; see [upgrade.md](upgrade.md).
 > deprecated alias that is due to be removed.
 
 > **Values rename (pre-1.0):** the dead `MODEL_PROVIDER` / `secrets.data.MODEL_PROVIDER_KEY`
-> values were replaced by `forge.modelProvider` (→ `SCF_MODEL_PROVIDER`) and
+> values were replaced by `scf.modelProvider` (→ `SCF_MODEL_PROVIDER`) and
 > `secrets.data.SCF_MODEL_API_KEY`. Rename any `--set secrets.data.MODEL_PROVIDER_KEY=…`
 > to `SCF_MODEL_API_KEY` before upgrading; a blank key falls back to the offline
 > scripted model (see the BYOK note above).
@@ -527,8 +531,8 @@ release notes before upgrading; see [upgrade.md](upgrade.md).
 ## Verification
 
 ```bash
-helm test forge -n forge        # curls forge-api:8000/readyz from in-cluster
-kubectl get pods -n forge
+helm test scf -n scf        # curls scf-api:8000/readyz from in-cluster
+kubectl get pods -n scf
 ```
 
 ## Backup and restore

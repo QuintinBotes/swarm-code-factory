@@ -179,11 +179,39 @@ describe("RunTraceViewer", () => {
       getRunTrace: vi.fn(() =>
         Promise.reject(new ApiError(404, "not found", null)),
       ),
+      getAgentRun: vi.fn(() =>
+        Promise.reject(new ApiError(404, "not found", null)),
+      ),
     });
     renderViewer({ client });
     expect(await screen.findByTestId("trace-error")).toBeInTheDocument();
     expect(screen.getByText(/run not found/i)).toBeInTheDocument();
   });
+
+  it.each([
+    [true, "This run is on hold"],
+    [false, "No agent has started yet"],
+  ])(
+    "says why a run whose agent has not started waits (held: %s)",
+    async (needs_human, title) => {
+      const summary = "No agent has started on this run: it is at task ready.";
+      const getRunTrace = vi.fn(() =>
+        Promise.reject(new ApiError(404, "not found", null)),
+      );
+      const getAgentRun = vi.fn(() =>
+        Promise.resolve({ status: "pending" as const, summary, needs_human }),
+      );
+      renderViewer({ client: makeClient({ getRunTrace, getAgentRun }) });
+
+      expect(await screen.findByTestId("run-not-started")).toHaveTextContent(summary);
+      expect(screen.getByText(title)).toBeInTheDocument();
+      expect(screen.queryByText(/run not found/i)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /check again/i }));
+      await waitFor(() => expect(getRunTrace).toHaveBeenCalledTimes(2));
+      expect(getAgentRun).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("offers a retry on a non-404 error", async () => {
     const getRunTrace = vi.fn(() =>
