@@ -31,7 +31,7 @@ the bundled-vs-external datastore guards.
 helm.sh/chart: {{ include "swarm-code-factory.chart" . }}
 {{ include "swarm-code-factory.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-app.kubernetes.io/part-of: forge
+app.kubernetes.io/part-of: scf
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 

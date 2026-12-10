@@ -54,7 +54,7 @@ def test_every_object_has_recommended_labels() -> None:
     for doc in render_docs("default"):
         labels = (doc.get("metadata") or {}).get("labels") or {}
         # Skip subchart (bundled datastore) objects — they carry their own labels.
-        if labels.get("app.kubernetes.io/part-of") != "forge":
+        if labels.get("app.kubernetes.io/part-of") != "scf":
             continue
         for key in RECOMMENDED_LABELS:
             assert key in labels, f"{doc['kind']}/{doc['metadata']['name']} missing {key}"

@@ -82,6 +82,7 @@ from scf_db.models import (
 from scf_db.models.enums import KnowledgeSourceKind, RunStatus
 from scf_knowledge import (
     KnowledgeService,
+    SearchTimeoutError,
     VectorLegUnconfiguredError,
     build_embedding_client_from_settings,
     build_reranker_from_settings,
@@ -198,6 +199,7 @@ def _knowledge_service_singleton() -> KnowledgeService:
         rerank_candidates=settings.rerank_candidates,
         rerank_enabled=settings.rerank_enabled,
         rerank_budget_ms=settings.rerank_timeout_ms,
+        search_timeout_ms=settings.knowledge_search_timeout_ms,
     )
 
 
@@ -329,7 +331,7 @@ def search(
         )
     try:
         results = svc.search(request.query, scope, k=request.k)
-    except VectorLegUnconfiguredError as exc:
+    except (VectorLegUnconfiguredError, SearchTimeoutError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
         ) from exc
@@ -793,8 +795,9 @@ def document(
 ) -> KnowledgeDocumentResponse:
     """A whole document's chunks in order, capped at ``max_tokens`` (READ).
 
-    Whole chunks only, never a cut one; ``truncated`` says the rest was left
-    out. Symbol summaries are index entries, not document text, so they are
+    Whole chunks only, never a cut one; each passage costs its serialized
+    size, metadata included, and ``truncated`` says the rest was left out.
+    Symbol summaries are index entries, not document text, so they are
     skipped. Workspace-scoped: another workspace's source is not found.
     """
     found = _workspace_source(session, principal.workspace_id, source)
@@ -818,25 +821,25 @@ def document(
     passages: list[KnowledgePassage] = []
     tokens = 0
     for row in rows:
-        cost = count_tokens(row.content)
+        passage = KnowledgePassage(
+            id=str(row.id),
+            content=row.content,
+            chunk_type=ContractChunkType(row.chunk_type.value),
+            path=row.path,
+            start_line=row.start_line,
+            end_line=row.end_line,
+            weight=row.weight,
+            source_id=str(found.id),
+            source_uri=uri,
+            metadata={**(row.chunk_metadata or {}), "source_kind": found.kind.value},
+            source=source_label(found.kind.value, uri, row.path),
+        )
+        # The whole serialized passage counts, metadata and labels too (#671).
+        cost = count_tokens(passage.model_dump_json())
         if tokens + cost > max_tokens:
             break
         tokens += cost
-        passages.append(
-            KnowledgePassage(
-                id=str(row.id),
-                content=row.content,
-                chunk_type=ContractChunkType(row.chunk_type.value),
-                path=row.path,
-                start_line=row.start_line,
-                end_line=row.end_line,
-                weight=row.weight,
-                source_id=str(found.id),
-                source_uri=uri,
-                metadata={**(row.chunk_metadata or {}), "source_kind": found.kind.value},
-                source=source_label(found.kind.value, uri, row.path),
-            )
-        )
+        passages.append(passage)
     return KnowledgeDocumentResponse(
         source_id=str(found.id),
         source=uri,

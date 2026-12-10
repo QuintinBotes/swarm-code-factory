@@ -76,7 +76,8 @@ KNOWLEDGE_TOOLS: tuple[McpTool, ...] = (
     McpTool(
         "knowledge_document",
         "One whole document (a file, issue or PR) from a knowledge source, its chunks in "
-        "order, capped at max_tokens (ceil(chars / 4)); `truncated` says the rest was left out.",
+        "order, capped at max_tokens (ceil(chars / 4) of each passage as serialized, metadata "
+        "included); `truncated` says the rest was left out.",
         KnowledgeDocumentIn,
         _document,
         # Already capped at max_tokens with whole passages; never cut again.

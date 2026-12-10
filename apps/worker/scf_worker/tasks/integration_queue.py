@@ -58,7 +58,7 @@ from scf_risk.signals import signals_from_changes
 from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
 from scf_worker.finalizer import mint_token, workspace_credentials
-from scf_worker.review_rules import default_branch_policy
+from scf_worker.review_rules import policy_at
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +112,7 @@ class NativeHost(Host, Protocol):
 #: ``(workspace, repository, permissions)`` -> a host client for that repository alone.
 HostFactory = Callable[[uuid.UUID, str, dict[str, str]], Host]
 #: ``(workspace, repository)`` -> the repository policy's ``risk_rules``.
-RulesLoader = Callable[[uuid.UUID, str], RiskRules | None]
+RulesLoader = Callable[[uuid.UUID, str, str], RiskRules | None]
 
 
 def github_host(
@@ -132,18 +132,18 @@ def github_host(
     return GitHubClient(token=token, base_url=creds.api_base_url)
 
 
-def repository_policy(workspace_id: uuid.UUID, repo: str) -> Policy | None:
-    """The policy at the default branch of the workspace's mirror; ``None`` when unreadable."""
+def repository_policy(workspace_id: uuid.UUID, repo: str, branch: str) -> Policy | None:
+    """The policy on ``branch`` of the workspace's mirror; ``None`` when unreadable."""
     try:
         owner, name = split_repo_name(repo)
-        return default_branch_policy(workspace_mirrors(workspace_id) / owner / name)
+        return policy_at(workspace_mirrors(workspace_id) / owner / name, branch)
     except Exception:  # no mirror, no policy, an invalid one: the secure default applies
         logger.warning("no readable policy for %s in workspace %s", repo, workspace_id)
         return None
 
 
-def repository_rules(workspace_id: uuid.UUID, repo: str) -> RiskRules | None:
-    policy = repository_policy(workspace_id, repo)
+def repository_rules(workspace_id: uuid.UUID, repo: str, branch: str) -> RiskRules | None:
+    policy = repository_policy(workspace_id, repo, branch)
     return policy.risk_rules if policy is not None else None
 
 
@@ -619,7 +619,7 @@ def _reclassify(
     session: Session, entry: IntegrationQueueEntry, host: Host, head: str, rules: RulesLoader
 ) -> str | None:
     """Classify the updated head as #193 does; the reason to leave when its class changed."""
-    found = rules(entry.workspace_id, entry.repository)
+    found = rules(entry.workspace_id, entry.repository, entry.target_branch)
     if found is None or found.enforcement != "enforcing":
         return "risk_rules_not_enforcing"
     files = host.list_pr_files(entry.repository, entry.pr_number)

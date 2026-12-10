@@ -157,6 +157,15 @@ Back up first if the data matters — see [backup.md](backup.md).
   (`SCF_MODEL_API_KEY`, or `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) the worker runs
   the offline scripted model — set those to enable live agent runs.
 
+## Knowledge search answers 503 "took longer than"
+
+Each knowledge search query runs under a Postgres statement timeout,
+`SCF_KNOWLEDGE_SEARCH_TIMEOUT_MS` (default `5000`; `0` turns it off). A search
+that runs past it answers 503 (`POST /knowledge/search`, `/context/assemble`) or
+a tool error (`knowledge_search`), not a 500. A query is scored on at most 16
+distinct terms, the rarest ones, so a shorter query rarely changes the answer.
+On a large index, raise the timeout if ordinary queries hit it.
+
 ## Resource pressure
 
 - **OOM kills / container restarts under load:** the per-service memory limits in

@@ -167,6 +167,27 @@ async def test_unreadable_policy_stamps_the_default_marker(
     assert request.required_approvals == 1
 
 
+async def test_pr_gate_takes_the_rules_of_the_tasks_base_branch(
+    factory: sessionmaker[Session], mirrors: Path, tmp_path: Path
+) -> None:
+    """#681: a task whose work lands on another branch is gated by that branch's rules."""
+    mirror = _mirror(mirrors, tmp_path, _policy(3))
+    run_branch = subprocess.run(
+        ["git", "for-each-ref", "--format=%(refname)", "refs/heads/forge/"],
+        cwd=mirror,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    _git(mirror, "branch", "integration", run_branch)  # declares min_approvals: 1
+
+    request = await _open(
+        factory, "pr", repo_targets=[{"repo": REPO, "base_branch": "integration"}]
+    )
+
+    assert request.gate_payload["review_rules"]["min_approvals"] == 1
+
+
 async def test_a_task_without_a_repository_stamps_the_default_marker(
     factory: sessionmaker[Session], mirrors: Path
 ) -> None:

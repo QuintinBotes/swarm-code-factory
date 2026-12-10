@@ -7,7 +7,7 @@ global:
   resolve_timeout: 5m
 
 route:
-  receiver: forge-default
+  receiver: scf-default
   group_by: ["alertname", "component"]
   group_wait: 30s
   group_interval: 5m
@@ -15,17 +15,17 @@ route:
   routes:
     - matchers:
         - severity="critical"
-      receiver: forge-critical
+      receiver: scf-critical
       group_wait: 10s
       repeat_interval: 1h
 
 receivers:
-  - name: forge-default
+  - name: scf-default
     webhook_configs:
       - url: "http://api:8000/observability/alerts/webhook"
         send_resolved: true
 
-  - name: forge-critical
+  - name: scf-critical
     webhook_configs:
       - url: "http://api:8000/observability/alerts/webhook"
         send_resolved: true

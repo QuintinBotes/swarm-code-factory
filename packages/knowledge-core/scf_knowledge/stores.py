@@ -43,6 +43,7 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -56,13 +57,14 @@ from sqlalchemy import (
     insert,
     or_,
     select,
+    text,
     update,
 )
 from sqlalchemy import cast as cast_
 from sqlalchemy.dialects.postgresql import TSQUERY, TSVECTOR
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 if TYPE_CHECKING:
@@ -79,6 +81,7 @@ from scf_db.models import (
 )
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.text import (
+    cap_query_terms,
     chunk_tokens,
     identifier_terms,
     is_instruction_path,
@@ -92,6 +95,7 @@ __all__ = [
     "Bm25Store",
     "KnowledgeSourceNotFoundError",
     "PgVectorStore",
+    "SearchTimeoutError",
     "VectorLegUnconfiguredError",
     "bm25_score",
     "rebuild_bm25_stats",
@@ -151,6 +155,39 @@ def _dialect_insert(session: Session, model: Any) -> Any:
 
 class KnowledgeSourceNotFoundError(LookupError):
     """Raised when ``index`` targets a ``source_id`` that has no row."""
+
+
+class SearchTimeoutError(RuntimeError):
+    """A search ran past its Postgres statement timeout (``SET LOCAL statement_timeout``)."""
+
+
+#: SQLSTATE ``query_canceled``: Postgres cancelled the statement (its timeout ran out).
+_QUERY_CANCELED = "57014"
+
+
+@contextmanager
+def _search_session(factory: SessionFactory, timeout_ms: int | None) -> Iterator[Session]:
+    """A session whose statements Postgres cancels after ``timeout_ms`` (unset or 0: none).
+
+    ``SET LOCAL`` lasts for the session's one transaction, so a pooled connection
+    goes back without the limit. A cancelled statement raises
+    :class:`SearchTimeoutError`.
+    """
+    with factory() as session:
+        if timeout_ms and session.get_bind().dialect.name == "postgresql":
+            # set_config(..., true) is SET LOCAL with a bound value.
+            session.execute(
+                text("SELECT set_config('statement_timeout', :ms, true)"),
+                {"ms": str(int(timeout_ms))},
+            )
+        try:
+            yield session
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) == _QUERY_CANCELED:
+                raise SearchTimeoutError(
+                    f"knowledge search took longer than {timeout_ms} ms; use a shorter query"
+                ) from exc
+            raise
 
 
 class VectorLegUnconfiguredError(RuntimeError):
@@ -470,10 +507,15 @@ class PgVectorStore:
     """Semantic (dense) retrieval over pgvector. Implements ``KnowledgeStore``."""
 
     def __init__(
-        self, session_factory: SessionFactory, embedding_client: EmbeddingClient | None
+        self,
+        session_factory: SessionFactory,
+        embedding_client: EmbeddingClient | None,
+        *,
+        search_timeout_ms: int | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._embedding = embedding_client
+        self._search_timeout_ms = search_timeout_ms
 
     @property
     def has_embedder(self) -> bool:
@@ -783,7 +825,7 @@ class PgVectorStore:
                 "(set SCF_EMBEDDING_PROVIDER); the BM25 leg remains available"
             )
         query_vector = self._embedding.embed_query(query)
-        with self._session_factory() as session:
+        with _search_session(self._session_factory, self._search_timeout_ms) as session:
             if session.get_bind().dialect.name == "postgresql":
                 return self._search_postgres(session, query_vector, scope, k)
             return self._search_python(session, query_vector, scope, k)
@@ -835,8 +877,11 @@ class Bm25Store:
     :func:`bm25_score`, so ``PgVectorStore`` finds the class before its callers.
     """
 
-    def __init__(self, session_factory: SessionFactory) -> None:
+    def __init__(
+        self, session_factory: SessionFactory, *, search_timeout_ms: int | None = None
+    ) -> None:
         self._session_factory = session_factory
+        self._search_timeout_ms = search_timeout_ms
 
     def search(self, query: str, scope: KnowledgeScope, k: int = 10) -> list[RetrievedChunk]:
         """Return up to ``k`` chunks ranked by BM25 relevance to ``query``."""
@@ -845,10 +890,13 @@ class Bm25Store:
         query_terms = _query_terms_of(query)
         if not query_terms:
             return []
-        # Only a symbol among the scored query terms can earn the definition boost.
-        identifiers = identifier_terms(query).intersection(query_terms)
-        with self._session_factory() as session:
+        with _search_session(self._session_factory, self._search_timeout_ms) as session:
             df, n_docs, avg_len = self._load_stats(session, scope, query_terms)
+            # Each scored term adds a clause to the candidate query; keep the rarest
+            # ones, chosen from the same statistics on both dialects.
+            query_terms = cap_query_terms(query_terms, df if n_docs > 0 else None)
+            # Only a symbol among the scored query terms can earn the definition boost.
+            identifiers = identifier_terms(query).intersection(query_terms)
             if session.get_bind().dialect.name == "postgresql":
                 candidates = self._candidates_postgres(
                     session, query_terms, scope, identifiers, df, n_docs

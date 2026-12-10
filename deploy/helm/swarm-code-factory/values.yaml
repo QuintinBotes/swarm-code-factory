@@ -135,6 +135,7 @@ worker:
       cpu: "2"
       memory: 2Gi
   # Celery queues consumed (mirrors the compose worker command, F14/F17).
+  # kept: persistent name, renaming would orphan existing data
   queues: "forge,incident"
   # Celery prefork processes per pod, bounded so the pod stays inside
   # resources.limits.memory (#533). Empty = one per node CPU: Celery counts the
@@ -153,6 +154,7 @@ worker:
   # ScaledObject replaces the CPU HPA for the worker.
   keda:
     enabled: false
+    # kept: persistent name, renaming would orphan existing data
     listName: forge
     lagThreshold: 20
     minReplicaCount: 1
@@ -273,6 +275,7 @@ secrets:
     # Bundled datastore credentials (used to build SCF_DATABASE_URL / _REDIS_URL).
     POSTGRES_PASSWORD: "forge"
     REDIS_PASSWORD: ""
+    # kept: persistent name, renaming would orphan existing data
     MINIO_ROOT_USER: "forge"
     MINIO_ROOT_PASSWORD: "forge-change-me"
     # Integration credentials (optional; blank = feature disabled).
@@ -322,6 +325,7 @@ postgresql:
     repository: pgvector/pgvector
     tag: pg16
   auth:
+    # kept: persistent name, renaming would orphan existing data
     username: forge
     database: forge
     # Reuse the chart Secret so the bundled DB password matches SCF_DATABASE_URL.
@@ -340,6 +344,7 @@ postgresql:
 externalDatabase:
   host: ""
   port: 5432
+  # kept: persistent name, renaming would orphan existing data
   user: forge
   database: forge
   existingSecret: ""
@@ -383,12 +388,14 @@ minio:
     existingSecret: ""
     rootUserSecretKey: MINIO_ROOT_USER
     rootPasswordSecretKey: MINIO_ROOT_PASSWORD
+  # kept: persistent name, renaming would orphan existing data
   defaultBuckets: forge
   persistence:
     enabled: true
     size: 16Gi
 externalObjectStore:
   endpoint: ""
+  # kept: persistent name, renaming would orphan existing data
   bucket: forge
   region: us-east-1
   existingSecret: ""
@@ -542,6 +549,7 @@ temporal:
   enabled: false
   # External Temporal frontend, host:port. Required when enabled.
   host: ""
+  # kept: persistent name, renaming would orphan existing data
   namespace: forge
   taskQueue: forge-feature
   # EVALUATION ONLY (#377): run Temporal's single-process dev server
@@ -595,10 +603,11 @@ sandbox:
   gvisorPlatform: systrap # systrap | kvm | ptrace
   microvmRuntime: kata-fc
   requireKvm: true
-  jailerRoot: /var/lib/forge/jailer
+  jailerRoot: /var/lib/scf/jailer
   runtimeClasses:
     gvisor:
       enabled: false
+      # kept: persistent name, renaming would orphan existing data
       name: forge-gvisor
       handler: runsc
       scheduling:
@@ -611,6 +620,7 @@ sandbox:
             effect: NoSchedule
     kataFc:
       enabled: false
+      # kept: persistent name, renaming would orphan existing data
       name: forge-kata-fc
       handler: kata-fc
       # microvm nodes must expose /dev/kvm (bare metal or nested virt).
