@@ -14,6 +14,8 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
 
+const PROJECT_ID = "00000000-0000-4000-8000-0000000000a1";
+
 function progressWith(
   overrides: Partial<Record<"spec" | "run" | "review" | "merge", number>>,
 ): OnboardingProgress {
@@ -25,7 +27,7 @@ function progressWith(
   }));
   const completedCount = steps.filter((s) => s.done).length;
   return {
-    projectId: "default",
+    projectId: PROJECT_ID,
     steps,
     completedCount,
     totalCount: 4,
@@ -36,7 +38,10 @@ function progressWith(
 function makeClient(
   getOnboardingProgress: ScfApiClient["getOnboardingProgress"],
 ): ScfApiClient {
-  return { getOnboardingProgress } as unknown as ScfApiClient;
+  return {
+    getOnboardingProgress,
+    listProjects: () => Promise.resolve([{ id: PROJECT_ID, name: "Core" }]),
+  } as unknown as ScfApiClient;
 }
 
 function renderView(props: Partial<Parameters<typeof WalkthroughView>[0]> = {}) {
@@ -110,6 +115,21 @@ describe("WalkthroughView", () => {
       client: makeClient(vi.fn(() => Promise.reject(new Error("offline")))),
     });
     expect(await screen.findByTestId("progress-error")).toBeInTheDocument();
+  });
+
+  it("reads the progress of the workspace's project", async () => {
+    const getOnboardingProgress = vi.fn(() => Promise.resolve(progressWith({})));
+    renderView({ client: makeClient(getOnboardingProgress) });
+    await waitFor(() => expect(getOnboardingProgress).toHaveBeenCalledWith(PROJECT_ID));
+  });
+
+  it("still offers the tour when the workspace has no project", async () => {
+    const getOnboardingProgress = vi.fn(() => Promise.resolve(progressWith({})));
+    const client = makeClient(getOnboardingProgress);
+    client.listProjects = () => Promise.resolve([]);
+    renderView({ client });
+    expect(await screen.findByTestId("progress-empty")).toBeInTheDocument();
+    expect(getOnboardingProgress).not.toHaveBeenCalled();
   });
 
   it("guides an empty workspace to its first action", async () => {

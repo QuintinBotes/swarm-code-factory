@@ -290,8 +290,7 @@ class ContainerSandboxProvider:
         *,
         docker_host: str = "tcp://docker-proxy:2375",
         client: Any = None,
-        # kept: persistent name, renaming would orphan existing data
-        egress_network: str = "forge_sandbox_egress",
+        egress_network: str = "scf_sandbox_egress",
         egress_proxy: str = "http://sandbox-proxy:3128",
         artifact_store: ArtifactStore | None = None,
         output_cap_bytes: int = 262144,

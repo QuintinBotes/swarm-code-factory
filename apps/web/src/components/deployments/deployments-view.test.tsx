@@ -23,6 +23,7 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
 
+const PROJECT_ID = "00000000-0000-4000-8000-0000000000a1";
 const DEV_SHA = "aaa1111beefcafe";
 const STG_SHA = "bbb2222beefcafe";
 const AWAIT_SHA = "ccc3333beefcafe";
@@ -30,7 +31,7 @@ const AWAIT_SHA = "ccc3333beefcafe";
 function dep(id: string, over: Partial<DeploymentRead> = {}): DeploymentRead {
   return {
     id,
-    project_id: "default",
+    project_id: PROJECT_ID,
     environment_name: "staging",
     repo_id: "acme/web",
     commit_sha: STG_SHA,
@@ -70,7 +71,7 @@ const deployments: DeploymentRead[] = [
 
 const pipeline: PipelineRead = {
   id: "pl-1",
-  project_id: "default",
+  project_id: PROJECT_ID,
   repo_id: "acme/web",
   enabled: true,
   version: 3,
@@ -175,7 +176,7 @@ function renderView(client: ScfApiClient) {
       </QueryClientProvider>
     );
   }
-  return render(<DeploymentsView client={client} />, { wrapper: Wrapper });
+  return render(<DeploymentsView projectId={PROJECT_ID} client={client} />, { wrapper: Wrapper });
 }
 
 function devStage(): HTMLElement {
@@ -270,7 +271,7 @@ describe("DeploymentsView", () => {
 
     await waitFor(() =>
       expect(client.requestDeployment).toHaveBeenCalledWith(
-        "default",
+        PROJECT_ID,
         expect.objectContaining({
           environment: "dev",
           commit_sha: "deadbee1234",

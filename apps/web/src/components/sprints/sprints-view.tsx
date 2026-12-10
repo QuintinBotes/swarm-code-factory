@@ -65,13 +65,10 @@ import {
   type Tone,
 } from "./sprint-meta";
 
-/** Placeholder project until project routing lands (mirrors the spec screen). */
-export const DEFAULT_PROJECT_ID = "default";
-
 const VELOCITY_WINDOW = 6;
 
 export interface SprintsViewProps {
-  projectId?: string;
+  projectId: string;
   client?: ScfApiClient;
 }
 
@@ -84,7 +81,7 @@ export interface SprintsViewProps {
  * action drives the sprint's lifecycle.
  */
 export function SprintsView({
-  projectId = DEFAULT_PROJECT_ID,
+  projectId,
   client = apiClient,
 }: SprintsViewProps) {
   const [picked, setPicked] = useState<string | null>(null);

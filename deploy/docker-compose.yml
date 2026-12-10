@@ -43,7 +43,7 @@ x-persistence-env: &persistence-env
   # The spec engine's on-disk store. Without it `spec_root` is the relative
   # path `specs` on each container's own writable layer: specs do not survive
   # a redeploy, and the API and worker cannot see each other's.
-  SCF_SPEC_ROOT: /srv/forge/specs
+  SCF_SPEC_ROOT: /srv/scf/specs
   # Set it to force supervised mode everywhere, whatever the database says (#610).
   SCF_AUTONOMY_DISABLED: ${SCF_AUTONOMY_DISABLED:-}
 
@@ -55,16 +55,17 @@ services:
     image: pgvector/pgvector:pg16@sha256:ad2e18408bf447f62092a8a5259e7df10505c5a0360bd1a1853ac8b8b0763da2
     restart: unless-stopped
     environment:
-      # kept: persistent name, renaming would orphan existing data
-      POSTGRES_USER: ${POSTGRES_USER:-forge}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forge}
-      POSTGRES_DB: ${POSTGRES_DB:-forge}
+      # An install from before the rename keeps its user and database by setting
+      # POSTGRES_USER and POSTGRES_DB, or renames them: deploy/scripts/migrate-names.sh postgres
+      POSTGRES_USER: ${POSTGRES_USER:-scf}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scf}
+      POSTGRES_DB: ${POSTGRES_DB:-scf}
     volumes:
       - db-data:/var/lib/postgresql/data
     networks:
       - data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-forge} -d ${POSTGRES_DB:-forge}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-scf} -d ${POSTGRES_DB:-scf}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -121,9 +122,8 @@ services:
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
-      # kept: persistent name, renaming would orphan existing data
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-forge}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-forge-change-me}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-scf}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-scf-change-me}
     volumes:
       - minio-data:/data
     networks:
@@ -160,7 +160,7 @@ services:
     user: "1000:1000"
     command: ["alembic", "-c", "packages/db/alembic.ini", "upgrade", "head"]
     environment:
-      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:-scf}@db:5432/${POSTGRES_DB:-scf}
     depends_on:
       db:
         condition: service_healthy
@@ -194,7 +194,7 @@ services:
       # Prometheus scrapes /metrics here: no credentials, so never publish or proxy it (#661).
       SCF_METRICS_PORT: "9100"
       OBS_ENABLED: ${OBS_ENABLED:-false}
-      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:-scf}@db:5432/${POSTGRES_DB:-scf}
       SCF_REDIS_URL: redis://redis:6379/0
       # HARD-11 reliability primitives (defaults shown; tune per deployment).
       SCF_SHUTDOWN_DRAIN_SECONDS: ${SCF_SHUTDOWN_DRAIN_SECONDS:-${FORGE_SHUTDOWN_DRAIN_SECONDS:-30}}
@@ -204,7 +204,7 @@ services:
       # Knowledge sync from checkouts on this host: a sync's `root` must lie in
       # <root>/<workspace_id>/. Mount the same path in the worker (see volumes;
       # docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
-      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       # #277/#377: the API and the Celery worker see the engine the Temporal worker
@@ -223,7 +223,7 @@ services:
       # orchestration layer, mirroring the app + CI check-config gate). Prefer the
       # mounted Docker secret below (SCF_SECRET_KEY_FILE) over an inline value.
       SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
-      SCF_SECRET_KEY_FILE: /run/secrets/forge_secret_key
+      SCF_SECRET_KEY_FILE: /run/secrets/scf_secret_key
       # #304: the address browsers reach the API at, including the /api prefix Caddy
       # strips. SSO, SAML and SCIM addresses, the CLI sign-in link, the cookie-write
       # origin check and the cookie's Secure flag are built from it.
@@ -281,9 +281,9 @@ services:
       # .pem is operator-provided + gitignored. Absent key -> routes fail closed.
       - ./secrets:/run/secrets:ro
       # Spec-engine store, shared with the worker so both see the same specs.
-      - forge-specs:/srv/forge/specs
+      - scf-specs:/srv/scf/specs
       # Knowledge sync checkouts (SCF_KNOWLEDGE_SYNC_ROOT), at the same path in the worker.
-      # - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      # - /srv/scf/knowledge:/srv/scf/knowledge:ro
     depends_on:
       db:
         condition: service_healthy
@@ -345,11 +345,11 @@ services:
     environment:
       <<: *persistence-env
       SCF_ENVIRONMENT: production
-      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:-scf}@db:5432/${POSTGRES_DB:-scf}
       SCF_REDIS_URL: redis://redis:6379/0
       # Knowledge sync: the same value as the api's; the worker checks the root again
       # before it reads it. Unset here, a sync of a checkout fails.
-      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      # SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       # #277/#377: the API and the Celery worker see the engine the Temporal worker
@@ -419,10 +419,10 @@ services:
       SCF_SANDBOX_KIND: ${SCF_SANDBOX_KIND:-${FORGE_SANDBOX_KIND:-container}}
       DOCKER_HOST: tcp://docker-proxy:2375
       SCF_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
-      SCF_SANDBOX_WORKTREE_VOLUME: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-forge_repos}}
+      SCF_SANDBOX_WORKTREE_VOLUME: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-scf_repos}}
       # Run checkouts and repository mirrors live on that volume (mounted below).
-      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
       SCF_SANDBOX_IMAGE_PYTHON: ${SCF_SANDBOX_IMAGE_PYTHON:-${FORGE_SANDBOX_IMAGE_PYTHON:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-python:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
       SCF_SANDBOX_IMAGE_NODE: ${SCF_SANDBOX_IMAGE_NODE:-${FORGE_SANDBOX_IMAGE_NODE:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-node:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
       SCF_SANDBOX_IMAGE_GO: ${SCF_SANDBOX_IMAGE_GO:-${FORGE_SANDBOX_IMAGE_GO:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-go:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
@@ -432,8 +432,7 @@ services:
       SCF_SANDBOX_IMAGE_POLYGLOT: ${SCF_SANDBOX_IMAGE_POLYGLOT:-${FORGE_SANDBOX_IMAGE_POLYGLOT:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-polyglot:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
       SCF_SANDBOX_ALLOWED_IMAGES: ${SCF_SANDBOX_ALLOWED_IMAGES:-${FORGE_SANDBOX_ALLOWED_IMAGES:-}}
       SCF_SANDBOX_NETWORK: ${SCF_SANDBOX_NETWORK:-${FORGE_SANDBOX_NETWORK:-none}}
-      # kept: persistent name, renaming would orphan existing data
-      SCF_SANDBOX_EGRESS_NETWORK: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-forge_sandbox_egress}}
+      SCF_SANDBOX_EGRESS_NETWORK: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-scf_sandbox_egress}}
       SCF_SANDBOX_EGRESS_ALLOWLIST: ${SCF_SANDBOX_EGRESS_ALLOWLIST:-${FORGE_SANDBOX_EGRESS_ALLOWLIST:-pypi.org,files.pythonhosted.org,registry.npmjs.org,index.crates.io,static.crates.io}}
       SCF_SANDBOX_REAP_INTERVAL_SECONDS: ${SCF_SANDBOX_REAP_INTERVAL_SECONDS:-${FORGE_SANDBOX_REAP_INTERVAL_SECONDS:-300}}
       SCF_SANDBOX_MAX_TTL_SECONDS: ${SCF_SANDBOX_MAX_TTL_SECONDS:-${FORGE_SANDBOX_MAX_TTL_SECONDS:-21600}}
@@ -451,14 +450,14 @@ services:
     volumes:
       # Worktrees live on a named volume so sibling sandbox containers can mount
       # only their run's subpath (volume-subpath; Docker Engine >= 26.1).
-      - forge_repos:/srv/forge/worktrees
+      - scf_repos:/srv/scf/worktrees
       # HARD-01: read-only GitHub App private key mount (see the api service).
       - ./secrets:/run/secrets:ro
       # Spec-engine store, shared with the worker so both see the same specs.
-      - forge-specs:/srv/forge/specs
+      - scf-specs:/srv/scf/specs
       # Knowledge sync checkouts: the api hands the worker the path it resolved,
       # so mount them at the same path as in the api service.
-      # - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      # - /srv/scf/knowledge:/srv/scf/knowledge:ro
     depends_on:
       db:
         condition: service_healthy
@@ -505,7 +504,7 @@ services:
       # Prometheus scrapes /metrics here: no credentials, so never publish or proxy it (#661).
       SCF_METRICS_PORT: "9100"
       OBS_ENABLED: ${OBS_ENABLED:-false}
-      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:-scf}@db:5432/${POSTGRES_DB:-scf}
       # HARD-13: fail-closed master KEK (same key as api/worker).
       SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
       SCF_ENVELOPE_ENCRYPTION: ${SCF_ENVELOPE_ENCRYPTION:-${FORGE_ENVELOPE_ENCRYPTION:-true}}
@@ -521,7 +520,7 @@ services:
       # Spec-engine store, shared with api + worker (the gateway resolves the
       # same SCF_SPEC_ROOT, so give it the same documents rather than an
       # empty directory that silently answers "no such spec").
-      - forge-specs:/srv/forge/specs
+      - scf-specs:/srv/scf/specs
     depends_on:
       db:
         condition: service_healthy
@@ -767,8 +766,8 @@ services:
     environment:
       POSTGRES_SEEDS: db
       DB_PORT: "5432"
-      POSTGRES_USER: ${POSTGRES_USER:-forge}
-      SQL_PASSWORD: ${POSTGRES_PASSWORD:-forge}
+      POSTGRES_USER: ${POSTGRES_USER:-scf}
+      SQL_PASSWORD: ${POSTGRES_PASSWORD:-scf}
     volumes:
       - ./temporal:/etc/scf/temporal:ro
     depends_on:
@@ -793,8 +792,8 @@ services:
     environment:
       DB: postgres12
       DB_PORT: "5432"
-      POSTGRES_USER: ${POSTGRES_USER:-forge}
-      POSTGRES_PWD: ${POSTGRES_PASSWORD:-forge}
+      POSTGRES_USER: ${POSTGRES_USER:-scf}
+      POSTGRES_PWD: ${POSTGRES_PASSWORD:-scf}
       POSTGRES_SEEDS: db
       DBNAME: temporal
       VISIBILITY_DBNAME: temporal_visibility
@@ -900,7 +899,7 @@ services:
     environment:
       <<: *persistence-env
       SCF_ENVIRONMENT: production
-      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:-scf}@db:5432/${POSTGRES_DB:-scf}
       SCF_REDIS_URL: redis://redis:6379/0
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       WORKFLOW_ENGINE_BACKEND: temporal
@@ -916,14 +915,14 @@ services:
       SCF_SANDBOX_KIND: ${SCF_SANDBOX_KIND:-${FORGE_SANDBOX_KIND:-container}}
       DOCKER_HOST: tcp://docker-proxy:2375
       SCF_SANDBOX_DOCKER_HOST: tcp://docker-proxy:2375
-      SCF_SANDBOX_WORKTREE_VOLUME: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-forge_repos}}
-      SCF_SANDBOX_WORKTREE_ROOT: /srv/forge/worktrees
-      SCF_REPO_MIRRORS_DIR: /srv/forge/worktrees/mirrors
+      SCF_SANDBOX_WORKTREE_VOLUME: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-scf_repos}}
+      SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
+      SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
       # #175: the worker signs each pull request's attestation with the stored key,
       # which is encrypted under the same master KEK as the API's; fail-closed if unset.
       SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
     volumes:
-      - forge_repos:/srv/forge/worktrees
+      - scf_repos:/srv/scf/worktrees
     depends_on:
       db:
         condition: service_healthy
@@ -1039,7 +1038,7 @@ services:
     restart: unless-stopped
     user: "472:472"
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-forge-change-me}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-scf-change-me}
       GF_SERVER_ROOT_URL: "%(protocol)s://%(domain)s/grafana/"
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
@@ -1181,7 +1180,7 @@ networks:
   # Sandbox containers <-> sandbox-proxy only; the proxy bridges out. Named
   # explicitly: the worker passes this name to the daemon, which knows no project prefix.
   sandbox_egress:
-    name: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-forge_sandbox_egress}}
+    name: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-scf_sandbox_egress}}
     driver: bridge
     internal: true
   # HARD-10 observability stack — no route to the internet; the collector and
@@ -1198,14 +1197,14 @@ volumes:
   caddy-config:
   # Worktrees, mounted by the worker and (subpath) by sandbox containers. Named
   # explicitly: the workers pass this name to the daemon, which knows no project prefix.
-  # kept: persistent name, renaming would orphan existing data
-  forge_repos:
-    name: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-forge_repos}}
+  # scf_repos was forge_repos before the rename: deploy/scripts/migrate-names.sh volumes copies it, or set SCF_WORKTREE_VOLUME=forge_repos
+  scf_repos:
+    name: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-scf_repos}}
   # Spec-engine documents. Shared by api + worker: the engine is filesystem
   # backed, so without a volume each container keeps its own copy and loses
   # every spec on redeploy.
-  # kept: persistent name, renaming would orphan existing data
-  forge-specs:
+  # scf-specs was forge-specs before the rename: deploy/scripts/migrate-names.sh volumes copies it
+  scf-specs:
   # HARD-10 observability stateful stores.
   prometheus-data:
   grafana-data:

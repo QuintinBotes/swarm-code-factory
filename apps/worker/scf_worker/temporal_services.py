@@ -112,6 +112,7 @@ from scf_worker.review import (
     REVIEWER_ROLE,
     ReviewerRefused,
     ensure_heterogeneous,
+    refuse_silent_cli,
     review_change,
     reviewer_client,
     reviewer_model,
@@ -784,7 +785,9 @@ def _workflow_result(agent_run_id: uuid.UUID, result: AgentRunResult) -> AgentRu
         status="succeeded" if succeeded else "failed",
         # No confidence claimed is not low confidence: the runtime's own rule.
         confidence=1.0 if result.confidence is None else result.confidence,
-        needs_human_reason=None if succeeded else (result.error or result.status.value),
+        needs_human_reason=None
+        if succeeded
+        else (result.error or result.stop_detail or result.status.value),
         branch_name=result.artifacts.get("branch"),
         head_commit_sha=result.artifacts.get("head_commit"),
     )
@@ -1501,6 +1504,7 @@ def _independent_review(
             builder_model=str(builder.model),
             read_first=read_first,
         )
+        refuse_silent_cli(model, result.status, result.error)
         with factory() as session:
             session.merge(
                 AgentRun(

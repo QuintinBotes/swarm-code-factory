@@ -264,7 +264,7 @@ def test_zero_exit_with_noisy_stderr_parses_normally():
 
 # -- Fix round 1: schema-file write must never escape complete() ------------ #
 #
-# Only the codex backend needs a schema file (``needs_schema_file`` is True);
+# Only the muse backend needs a schema file (``needs_schema_file`` is True);
 # the schema write happens before ``run_cli`` is ever reached, so none of
 # ``run_cli``'s own "never raises" handling covers it.
 
@@ -278,7 +278,7 @@ def test_schema_write_mkstemp_failure_is_provider_error(monkeypatch):
         raise OSError("disk full")
 
     monkeypatch.setattr(tempfile, "mkstemp", boom)
-    client = LocalCliModelClient(cli_name=CliName.codex, runner=_runner(ENVELOPE))
+    client = LocalCliModelClient(cli_name=CliName.muse, runner=_runner(ENVELOPE))
     response = client.complete(_request())
     assert response.stop_reason == "provider_error"
 
@@ -304,11 +304,11 @@ def test_schema_write_mid_write_failure_is_provider_error_and_leaves_no_temp_fil
     monkeypatch.setattr(tempfile, "mkstemp", recording_mkstemp)
     monkeypatch.setattr(json, "dump", boom_dump)
 
-    client = LocalCliModelClient(cli_name=CliName.codex, runner=_runner(ENVELOPE))
+    client = LocalCliModelClient(cli_name=CliName.muse, runner=_runner(ENVELOPE))
     response = client.complete(_request())
 
     assert response.stop_reason == "provider_error"
-    assert created, "mkstemp should have been called for the codex schema file"
+    assert created, "mkstemp should have been called for the schema file"
     assert not os.path.exists(created[0]), "the half-written temp file must not be left behind"
 
 
@@ -326,12 +326,12 @@ def test_schema_file_removed_after_run_cli_failure(monkeypatch):
     monkeypatch.setattr(tempfile, "mkstemp", recording_mkstemp)
 
     client = LocalCliModelClient(
-        cli_name=CliName.codex, runner=_runner("", returncode=2, stderr="boom")
+        cli_name=CliName.muse, runner=_runner("", returncode=2, stderr="boom")
     )
     response = client.complete(_request())
 
     assert response.stop_reason == "provider_error"
-    assert created, "mkstemp should have been called for the codex schema file"
+    assert created, "mkstemp should have been called for the schema file"
     assert not os.path.exists(created[0]), (
         "the schema temp file must be removed after a CLI failure"
     )
@@ -455,7 +455,7 @@ def test_model_id_is_namespaced_on_every_failure_path():
 
 @pytest.mark.parametrize("name", list(CliName))
 def test_every_cli_runs_in_a_fresh_directory_that_is_removed_afterwards(name):
-    """No project file is there for the CLI to load: only the prompt file, if it takes one."""
+    """No project file is there for the CLI to load: only its prompt file or its home."""
     seen = []
 
     def run(argv, **kwargs):
@@ -467,7 +467,7 @@ def test_every_cli_runs_in_a_fresh_directory_that_is_removed_afterwards(name):
     client.complete(_request())
     dirs = {path for path, _ in seen}
     assert len(dirs) == len(seen) >= 2
-    assert all(set(files) <= {"prompt.txt"} for _, files in seen)
+    assert all(set(files) <= {"prompt.txt", "codex-home"} for _, files in seen)
     assert not any(os.path.exists(path) for path in dirs)
 
 
@@ -527,3 +527,63 @@ def test_claude_reads_its_system_prompt_from_a_private_file():
     assert "S" * 200_000 in seen["system"]
     assert "hi" in seen["stdin"] and "S" * 1000 not in seen["stdin"]
     assert not os.path.exists(seen["path"])
+
+
+def _events(*events: dict) -> str:
+    return "\n".join(json.dumps(event) for event in events)
+
+
+def test_codex_answers_from_its_events():
+    stdout = _events(
+        {"type": "thread.started"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": ENVELOPE}},
+        {"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 7}},
+    )
+    runner = _runner(stdout)
+    response = LocalCliModelClient(cli_name=CliName.codex, runner=runner).complete(_request())
+    assert (response.content, response.stop_reason) == ("ok", "end_turn")
+    assert response.model == "local-cli:codex"
+    assert response.usage == TokenUsage(input_tokens=100, output_tokens=7)
+    assert len(runner.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "reason", "said"),
+    [
+        (
+            "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
+            "auth_error",
+            "codex login",
+        ),
+        (
+            "Your access token could not be refreshed. Please log out and sign in again.",
+            "auth_error",
+            "codex login",
+        ),
+        ("You've hit your usage limit. Try again at 11:53 AM.", "provider_error", "usage limit"),
+    ],
+    ids=["not signed in", "sign-in ended", "quota used up"],
+)
+def test_codex_says_what_went_wrong_in_its_events(message: str, reason: str, said: str):
+    """Codex 0.172.0 prints its errors as events; its stderr holds only start-up lines."""
+    stdout = _events(
+        {"type": "error", "message": f"Reconnecting... 5/5 ({message})"},
+        {"type": "error", "message": message},
+        {"type": "turn.failed", "error": {"message": message}},
+    )
+    client = LocalCliModelClient(
+        cli_name=CliName.codex,
+        runner=_runner(stdout, returncode=1, stderr="Reading prompt from stdin...\n"),
+    )
+    response = client.complete(_request())
+    assert response.stop_reason == reason
+    assert said in response.content and message in response.content
+
+
+def test_a_cli_that_is_not_installed_is_named():
+    def run(argv, **kwargs):
+        raise FileNotFoundError("nope")
+
+    response = LocalCliModelClient(cli_name=CliName.codex, runner=run).complete(_request())
+    assert response.stop_reason == "provider_unavailable"
+    assert response.content == "the codex CLI is not installed"
