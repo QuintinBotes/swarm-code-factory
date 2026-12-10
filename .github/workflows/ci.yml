@@ -131,13 +131,12 @@ jobs:
           path: ${{ env.HF_HOME }}
           key: st-model-${{ env.SENTENCE_TRANSFORMERS_MODEL }}
 
-      - name: Real-corpus eval tests (regression-gated)
-        run: uv run pytest -m realeval -q
-
-      - name: Write EVAL_RESULTS.md + enforce regression floor
-        # Non-zero exit (below the committed FORGE_EVAL_RECALL_FLOOR /
-        # FORGE_EVAL_NDCG_FLOOR) fails the job.
-        run: uv run python -m scf_eval.corpus_eval --write-report
+      - name: Real-corpus eval tests + EVAL_RESULTS.md (regression-gated)
+        # One process, so the corpus is embedded once. A score below the committed
+        # SCF_EVAL_RECALL_FLOOR / SCF_EVAL_NDCG_FLOOR fails it.
+        env:
+          SCF_EVAL_REPORT: ${{ github.workspace }}/docs/EVAL_RESULTS.md
+        run: uv run pytest packages/evaluation/tests -m realeval -q
 
       - name: Upload eval report artifact
         if: always()
