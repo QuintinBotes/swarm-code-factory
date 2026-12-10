@@ -96,7 +96,7 @@ print a single-use sign-in link on the server and open it:
 
 ```bash
 docker compose -f deploy/docker-compose.dev.yml exec \
-  api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+  api scf-cli admin sign-in-link --workspace demo --email admin@scf.local
 ```
 
 The link sets a session cookie; the browser stores no key. See

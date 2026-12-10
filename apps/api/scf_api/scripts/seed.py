@@ -27,6 +27,7 @@ from sqlalchemy import select
 from scf_contracts.enums import APIKeyKind
 from scf_contracts.enums import UserRole as ContractUserRole
 from scf_contracts.env import getenv
+from scf_contracts.legacy_names import warn_once
 from scf_db.models import Project, User, Workspace
 from scf_db.models.enums import UserRole as DbUserRole
 from scf_db.session import create_session_factory
@@ -36,7 +37,9 @@ logger = logging.getLogger("scf_api.seed")
 #: Stable identifiers for the demo tenant so re-runs are idempotent.
 DEMO_WORKSPACE_SLUG = "demo"
 DEMO_WORKSPACE_NAME = "Demo Workspace"
-DEMO_ADMIN_EMAIL = "admin@forge.local"
+DEMO_ADMIN_EMAIL = "admin@scf.local"
+#: The demo admin a seed made before the rename; kept, and used, when it exists.
+LEGACY_DEMO_ADMIN_EMAIL = "admin@forge.local"
 DEMO_ADMIN_NAME = "Demo Admin"
 DEMO_PROJECT_KEY = "DEMO"
 DEMO_PROJECT_NAME = "Demo Project"
@@ -127,12 +130,19 @@ def seed() -> None:
         else:
             logger.info("demo workspace already present id=%s", workspace.id)
 
-        admin = session.scalar(
-            select(User).where(
-                User.workspace_id == workspace.id,
-                User.email == DEMO_ADMIN_EMAIL,
+        admins = {
+            user.email: user
+            for user in session.scalars(
+                select(User).where(
+                    User.workspace_id == workspace.id,
+                    User.email.in_((DEMO_ADMIN_EMAIL, LEGACY_DEMO_ADMIN_EMAIL)),
+                )
             )
-        )
+        }
+        admin = admins.get(DEMO_ADMIN_EMAIL)
+        if admin is None and LEGACY_DEMO_ADMIN_EMAIL in admins:
+            admin = admins[LEGACY_DEMO_ADMIN_EMAIL]
+            warn_once(LEGACY_DEMO_ADMIN_EMAIL, DEMO_ADMIN_EMAIL)
         if admin is None:
             admin = User(
                 workspace_id=workspace.id,
@@ -144,7 +154,7 @@ def seed() -> None:
             session.flush()
             logger.info("created demo admin user email=%s", DEMO_ADMIN_EMAIL)
         else:
-            logger.info("demo admin user already present email=%s", DEMO_ADMIN_EMAIL)
+            logger.info("demo admin user already present email=%s", admin.email)
 
         # A task's project is a required FK, so a workspace with no project can
         # hold no work at all: the board's New-task dialog does not ask for a
@@ -170,12 +180,12 @@ def seed() -> None:
             logger.info("demo project already present id=%s", project.id)
 
         workspace_id = workspace.id
-        admin_id = admin.id
+        admin_id, admin_email = admin.id, admin.email
         session.commit()
 
     print(
         f"Seed complete: workspace slug={DEMO_WORKSPACE_SLUG!r} "
-        f"admin={DEMO_ADMIN_EMAIL!r} project={DEMO_PROJECT_KEY!r}"
+        f"admin={admin_email!r} project={DEMO_PROJECT_KEY!r}"
     )
 
     if not _mint_admin_key_enabled():

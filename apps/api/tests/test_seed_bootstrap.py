@@ -108,6 +108,35 @@ def test_seed_is_idempotent(
         assert len(session.scalars(select(Project)).all()) == 1
 
 
+def test_a_demo_admin_seeded_before_the_rename_stays_the_admin(
+    factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An install seeded as ``admin@forge.local`` keeps that user (until 0.2.0 and after):
+    a re-seed adds no second admin and names the existing one."""
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
+    with factory() as session:
+        workspace = Workspace(name="Demo", slug=seed_module.DEMO_WORKSPACE_SLUG)
+        session.add(workspace)
+        session.flush()
+        session.add(
+            User(
+                workspace_id=workspace.id,
+                email="admin@forge.local",
+                name="Demo Admin",
+                role=seed_module.DbUserRole.ADMIN,
+            )
+        )
+        session.commit()
+
+    seed_module.seed()
+
+    with factory() as session:
+        assert [u.email for u in session.scalars(select(User))] == ["admin@forge.local"]
+    assert "admin='admin@forge.local'" in capsys.readouterr().out
+
+
 # --- the bootstrap key ------------------------------------------------------ #
 
 
@@ -123,7 +152,7 @@ def test_no_key_is_minted_unless_asked_for(
     out = capsys.readouterr().out
     assert "forge_" not in out
     # Points to the supported sign-in, not to minting an admin key (#656).
-    assert "scf-cli admin sign-in-link --workspace demo --email admin@forge.local" in out
+    assert "scf-cli admin sign-in-link --workspace demo --email admin@scf.local" in out
     assert "SEED_ADMIN_KEY" not in out
 
 

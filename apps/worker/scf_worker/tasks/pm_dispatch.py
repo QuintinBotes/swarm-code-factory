@@ -23,7 +23,7 @@ Two halves, both driven from data SCF already persists:
 
 * :func:`post_run_writeback` — when a run that carries a tracker ref reaches a
   terminal state, post exactly one run-state comment (state, PR link if any,
-  hidden ``<!-- forge:run:<run_id> -->`` marker) to the originating issue and,
+  hidden ``<!-- scf:run:<run_id> -->`` marker) to the originating issue and,
   only when a PR was opened, apply the connection's mapped
   ``status_on_pr_opened`` transition. Best-effort: failures are logged and
   recorded on the run row, never raised into the run's outcome. A governed run
@@ -353,7 +353,7 @@ def maybe_dispatch(
             != GitHubClient.owner_repo(connection.external_project_key).lower()
         ):
             return skipped("repository_mismatch")
-    if config.label not in hint.labels_added:
+    if not config.label_in(hint.labels_added):
         return skipped("label_mismatch")
     if delivery.external_id is None:
         return skipped("missing_external_id")
@@ -389,7 +389,7 @@ def maybe_dispatch(
     external, open_dependency = asyncio.run(_read_issue(adapter, delivery.external_id))
     if external.status_category in _TRACKER_CLOSED:
         return skipped("issue_closed")
-    if config.label.lower() not in {label.lower() for label in external.labels}:
+    if not config.label_in(external.labels):
         return skipped("label_removed")
     # The board's routes choose the repository from the re-fetched issue (#374); a
     # route can outlive its repository, so the connection is checked after.

@@ -7,7 +7,7 @@
   "labels": [{"id": 206, "title": "bug"}],
   "changes": {
     "labels": {
-      "previous": [{"id": 206, "title": "bug"}, {"id": 207, "title": "forge:run"}],
+      "previous": [{"id": 206, "title": "bug"}, {"id": 207, "title": "scf:run"}],
       "current": [{"id": 206, "title": "bug"}]
     }
   }

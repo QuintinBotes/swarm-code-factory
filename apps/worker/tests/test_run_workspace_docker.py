@@ -59,8 +59,8 @@ def docker_volume(tmp_path: Path):
 
 def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "sample"
-    (repo / ".forge").mkdir(parents=True)
-    (repo / ".forge" / "policy.yaml").write_text(POLICY)
+    (repo / ".scf").mkdir(parents=True)
+    (repo / ".scf" / "policy.yaml").write_text(POLICY)
     (repo / "README.md").write_text("sample\n")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
     for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "init"]):

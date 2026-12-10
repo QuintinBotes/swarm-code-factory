@@ -124,8 +124,8 @@ def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(POLICY)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(POLICY)
     (work / "README.md").write_text("app\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
@@ -472,7 +472,7 @@ async def test_a_change_that_hooks_into_the_test_run_pauses_for_a_person(
     person, naming the files, and the builder is not told."""
     # test_integrity would hold the run first (#390): only report, to reach the scenarios
     work = tmp_path / "work"
-    (work / ".forge" / "policy.yaml").write_text(f"{POLICY}diff_gates:\n  test_integrity: report\n")
+    (work / ".scf" / "policy.yaml").write_text(f"{POLICY}diff_gates:\n  test_integrity: report\n")
     _git(work, "commit", "-q", "-am", "report weakened tests")
     _git(work, "push", "-q", str(mirror), "main")
     _change(tmp_path, mirror, lambda work: (work / "conftest.py").write_text(PASSING_HOOK))

@@ -82,7 +82,7 @@ async def test_the_sandbox_user_can_write_home(real_docker, run_volume) -> None:
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created += [f"scf-sbx-{spec.agent_run_id}", f"forge-sbx-{spec.agent_run_id}"]
     out = await session.run(
         'touch "$HOME/.probe" && mkdir -p "$HOME/.cache/x" && id -u',
         cwd="/workspace",
@@ -100,7 +100,7 @@ async def test_the_python_image_answers_to_python(real_docker, run_volume) -> No
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created += [f"scf-sbx-{spec.agent_run_id}", f"forge-sbx-{spec.agent_run_id}"]
     out = await session.run("id -u && python --version", cwd="/workspace", timeout_s=20)
     assert out.exit_code == 0, out.stderr
     uid, name, version = out.stdout.split()

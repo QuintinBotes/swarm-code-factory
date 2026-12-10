@@ -43,8 +43,8 @@ def repo(client: TestClient, tmp_path: Path) -> Path:
 
 
 def _write_policy(root: Path) -> None:
-    (root / ".forge").mkdir(parents=True, exist_ok=True)
-    (root / ".forge" / "policy.yaml").write_text(
+    (root / ".scf").mkdir(parents=True, exist_ok=True)
+    (root / ".scf" / "policy.yaml").write_text(
         "repo_id: demo\n"
         "skill_profiles:\n"
         "  default: backend-tdd\n"
@@ -100,9 +100,9 @@ def test_a_repo_root_outside_the_workspace_directory_is_refused(
     _write_policy(other)
     _write_policy(tmp_path / "outside")
     (workspace / "escape").symlink_to(other, target_is_directory=True)
-    (workspace / "linked" / ".forge").mkdir(parents=True)
-    (workspace / "linked" / ".forge" / "policy.yaml").symlink_to(
-        tmp_path / "outside" / ".forge" / "policy.yaml"
+    (workspace / "linked" / ".scf").mkdir(parents=True)
+    (workspace / "linked" / ".scf" / "policy.yaml").symlink_to(
+        tmp_path / "outside" / ".scf" / "policy.yaml"
     )
     for repo_root in (
         str(tmp_path / "outside"),
@@ -118,7 +118,7 @@ def test_a_repo_root_outside_the_workspace_directory_is_refused(
 
 def test_a_policy_file_named_as_repo_root_is_refused(client: TestClient, repo: Path) -> None:
     _write_policy(repo)
-    resp = client.post("/agent/runs", json=_objective("repo/.forge/policy.yaml", "security-review"))
+    resp = client.post("/agent/runs", json=_objective("repo/.scf/policy.yaml", "security-review"))
     assert resp.status_code == 422, resp.text
     assert resp.json() == {"detail": "repo_root must name a repository directory"}
 

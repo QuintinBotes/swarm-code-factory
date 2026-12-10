@@ -279,7 +279,7 @@ UTF-16 text. In a git checkout it reads only the files git lists, so
 everything git's ignore rules leave out stays out.
 
 A repository can narrow the sync with a `knowledge_rules` block in
-`.forge/policy.yaml` at the sync root. A policy file that does not parse fails
+`.scf/policy.yaml` at the sync root. A policy file that does not parse fails
 the run with `policy file is not valid`.
 
 ```yaml

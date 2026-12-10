@@ -84,7 +84,7 @@ uv run pytest -m live_github -q
 Expected evidence to capture for G-GH:
 
 - token mint + `health()` OK with a real latency;
-- a PR number + URL printed for `forge/hardening-smoke-<runid>`;
+- a PR number + URL printed for `scf/hardening-smoke-<runid>`;
 - the review reads returning (possibly empty) lists;
 - the webhook real-delivery assertion passing (or a clear skip if the App has no
   delivery yet — see step 5);

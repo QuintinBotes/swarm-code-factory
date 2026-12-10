@@ -464,8 +464,8 @@ def _closed_out_in_repo(
 
     monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     repo = tmp_path / "repo"
-    (repo / ".forge").mkdir(parents=True)
-    (repo / ".forge" / "policy.yaml").write_text(
+    (repo / ".scf").mkdir(parents=True)
+    (repo / ".scf" / "policy.yaml").write_text(
         "repo_id: r\nlanguages: [python]\ncommands:\n"
         f'  test: python -c "raise SystemExit({check_exit})"\n'
     )

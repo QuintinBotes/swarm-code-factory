@@ -1235,7 +1235,7 @@ def test_an_escalated_run_keeps_what_it_never_committed(
 
     message, content = _wip(mirror, run_id)
     assert message.startswith("WIP: work left uncommitted when the run ended escalated")
-    assert f"Forge-Run: {run_id}" in message
+    assert f"Scf-Run: {run_id}" in message
     assert content == "ok = True"
     head = _git(mirror, "rev-parse", run_branch("scf", run_id))
     assert result.artifacts["wip_commit"] == result.artifacts["head_commit"] == head

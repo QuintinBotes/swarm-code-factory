@@ -1,6 +1,6 @@
-"""Bootstrap a repo's ``.forge/policy.yaml`` from a named policy profile (F40).
+"""Bootstrap a repo's ``.scf/policy.yaml`` from a named policy profile (F40).
 
-A repo onboarding onto SCF needs a starting ``.forge/policy.yaml``. This module
+A repo onboarding onto SCF needs a starting ``.scf/policy.yaml``. This module
 turns a small set of curated :class:`~scf_contracts.Policy` *profiles* (a safe
 default, a locked-down profile, a permissive dev profile) into an on-disk policy
 file. Serialization round-trips through the frozen ``Policy`` DTO, so a
@@ -24,7 +24,7 @@ from scf_contracts import (
     ReviewRules,
     WriteRules,
 )
-from scf_policy.loader import POLICY_RELATIVE_PATH
+from scf_policy.loader import LEGACY_POLICY_RELATIVE_PATH, POLICY_RELATIVE_PATH
 
 __all__ = [
     "POLICY_PROFILES",
@@ -117,7 +117,7 @@ def bootstrap_policy_file(
     repo_id: str | None = None,
     overwrite: bool = False,
 ) -> Path:
-    """Write ``<repo_root>/.forge/policy.yaml`` from the named ``profile``.
+    """Write ``<repo_root>/.scf/policy.yaml`` from the named ``profile``.
 
     Returns the written path. Raises :class:`PolicyBootstrapError` when a policy
     already exists and ``overwrite`` is ``False`` (a repo's own governance is
@@ -125,8 +125,9 @@ def bootstrap_policy_file(
     """
     root = Path(repo_root)
     target = root / POLICY_RELATIVE_PATH
-    if target.exists() and not overwrite:
-        raise PolicyBootstrapError(f"policy already exists at {target} (pass overwrite=True)")
+    for existing in (target, root / LEGACY_POLICY_RELATIVE_PATH):
+        if existing.exists() and not overwrite:
+            raise PolicyBootstrapError(f"policy already exists at {existing} (pass overwrite=True)")
 
     policy = policy_profile(profile, repo_id or root.name)
     target.parent.mkdir(parents=True, exist_ok=True)
