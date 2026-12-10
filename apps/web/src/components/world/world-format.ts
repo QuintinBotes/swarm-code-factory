@@ -5,7 +5,7 @@
  */
 
 import { ApiError } from "@/lib/api/client";
-import type { FactOut, WorldPrecision } from "@/lib/api/types";
+import type { FactOut, ProposalOut, WorldPrecision } from "@/lib/api/types";
 
 /**
  * The human-readable failure for an error: the API's `detail` string when
@@ -174,6 +174,19 @@ export function proposalPayloadEntries(
     push(key);
   }
   return entries;
+}
+
+/** Who proposed this: a person, or an agent and the person it worked for. */
+export function proposedBy(proposal: ProposalOut): string {
+  const name = proposal.proposer_name;
+  if (proposal.proposer_kind === "agent") {
+    return name
+      ? `an agent working for ${name}`
+      : `an agent (${proposal.proposer})`;
+  }
+  return proposal.proposer_kind === "mcp"
+    ? `${name ?? proposal.proposer} over MCP`
+    : (name ?? proposal.proposer);
 }
 
 /**

@@ -48,7 +48,7 @@ def _principal(role: UserRole) -> Principal:
         workspace_id=WORKSPACE_ID,
         role=role,
         email="matrix@forge.local",
-        auth_method="test",
+        auth_method="session_jwt",
         scopes=["*"],
     )
 

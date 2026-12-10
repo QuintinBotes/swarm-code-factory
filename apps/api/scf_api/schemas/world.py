@@ -184,10 +184,14 @@ class ProposalOut(BaseModel):
     payload: dict[str, Any]
     status: str
     proposer_kind: str
+    #: The person, the person the agent worked for, or an agent key's id or a job's name.
     proposer: str
+    #: The name or email of ``proposer`` when it is a person.
+    proposer_name: str | None
     rationale: str
     gate: dict[str, Any]
     decided_by: str | None
+    decided_by_name: str | None
     decided_at: datetime | None
     decision_reason: str | None
     fact_id: uuid.UUID | None

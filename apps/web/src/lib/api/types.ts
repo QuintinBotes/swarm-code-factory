@@ -2811,10 +2811,14 @@ export interface ProposalOut {
   payload: Record<string, unknown>;
   status: string;
   proposer_kind: string;
+  /** The person, the person an agent worked for, or an agent key's or job's id. */
   proposer: string;
+  /** The name or email of `proposer` when it is a person. */
+  proposer_name: string | null;
   rationale: string;
   gate: Record<string, unknown>;
   decided_by: string | null;
+  decided_by_name: string | null;
   decided_at: string | null;
   decision_reason: string | null;
   fact_id: string | null;
