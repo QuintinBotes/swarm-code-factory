@@ -1415,9 +1415,9 @@ class WorldModelService:
 
         # How far each thing is from the end, so that only shortest paths are followed.
         away = {end: 0}
-        ring = [end]
+        ring = {end}
         while ring and start not in away:
-            ring = [other for node in ring for other in graph[node] if other not in away]
+            ring = {other for node in ring for other in graph[node] if other not in away}
             away |= dict.fromkeys(ring, max(away.values()) + 1)
 
         paths: list[tuple[uuid.UUID, ...]] = [(start,)] if start in away else []
