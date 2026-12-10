@@ -1,4 +1,4 @@
-"""Postgres lane (spec §8): tombstone trigger, live-dedup index, migration.
+"""Postgres lane (spec §8): append-only triggers, live indexes, the time rules, migration.
 
 These request the root ``pg_engine`` fixture and skip with its PARKED reason
 when no Postgres is available — the SQLite suite cannot prove trigger or
@@ -11,7 +11,8 @@ import importlib.util
 import threading
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
+from itertools import product
 from pathlib import Path
 from types import ModuleType
 
@@ -25,8 +26,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import scf_db.models  # noqa: F401
 from scf_db.base import Base
-from scf_db.models import Workspace
+from scf_db.models import AgentRun, Workspace, WorldFact
 from scf_world import (
+    ConflictError,
+    FeedbackOutcome,
     InvalidatedReason,
     Layer,
     RelationKind,
@@ -35,6 +38,8 @@ from scf_world import (
     StatementInput,
     WorldModelService,
     WorldRepository,
+    held_at,
+    holds_at,
 )
 
 WORLD_TABLES = [
@@ -195,10 +200,13 @@ def test_partial_unique_index_under_concurrent_sessions(
     )
     results: dict[str, tuple[uuid.UUID, bool]] = {}
     errors: dict[str, Exception] = {}
+    both_ready = threading.Barrier(2, timeout=30)
 
     def worker(name: str) -> None:
         try:
             with pg_factory() as session:
+                session.connection()  # so that only the insert is left to do
+                both_ready.wait()
                 fact, created = WorldRepository(session).insert_fact(
                     workspace_id,
                     statement,
@@ -231,6 +239,136 @@ def test_partial_unique_index_under_concurrent_sessions(
             {"ws": workspace_id},
         ).scalar_one()
     assert count == 1
+
+
+@pytest.mark.parametrize(
+    "table",
+    ["world_decision", "world_derivation", "world_extraction_drop", "world_fact_feedback"],
+)
+def test_append_only_tables_refuse_changes_and_deletes(
+    pg_factory: sessionmaker[Session], table: str
+) -> None:
+    workspace_id = _workspace(pg_factory)
+    with pg_factory() as session:
+        repo = WorldRepository(session)
+        fact_id, _ = _insert_fact(repo, workspace_id)
+        run = AgentRun(workspace_id=workspace_id)
+        session.add(run)
+        session.flush()
+        repo.insert_decision(
+            workspace_id,
+            title="Move",
+            outcome="",
+            actor="u1",
+            as_of=T0,
+            at=T0,
+            fact_ids=[fact_id],
+            links={},
+            now=T0,
+        )
+        repo.insert_derivation(
+            workspace_id, fact_id=fact_id, rule="symmetric", premise_ids=[], now=T0
+        )
+        repo.insert_drop(
+            workspace_id, source_ref="doc.md", chunk_index=0, reason="bad", item=None, now=T0
+        )
+        repo.insert_feedback(
+            workspace_id,
+            fact_id=fact_id,
+            run_id=run.id,
+            outcome=FeedbackOutcome.REINFORCED,
+            now=T0,
+        )
+        session.commit()
+
+        for change in (f"UPDATE {table} SET updated_at = now()", f"DELETE FROM {table}"):
+            with pytest.raises(DBAPIError, match="append-only"):
+                session.execute(text(f"{change} WHERE workspace_id = :ws"), {"ws": workspace_id})
+            session.rollback()
+
+
+def test_a_thing_has_one_live_merge(pg_factory: sessionmaker[Session]) -> None:
+    workspace_id = _workspace(pg_factory)
+    with pg_factory() as session:
+        repo = WorldRepository(session)
+        merged, one, other = (
+            repo.insert_entity(workspace_id, label=label, now=T0).id for label in "abc"
+        )
+
+        def merge_into(survivor: uuid.UUID) -> uuid.UUID:
+            merge = repo.insert_merge(
+                workspace_id,
+                survivor_id=survivor,
+                merged_id=merged,
+                actor="u1",
+                reason="",
+                now=T0,
+            )
+            session.commit()
+            return merge.id
+
+        first = merge_into(one)
+        # Nothing looks first, so it's the database that refuses.
+        with pytest.raises(ConflictError) as refused:
+            merge_into(other)
+        assert "uq_world_merge_live_merged" in str(refused.value.__cause__)
+        repo.revert_merge(workspace_id, first, reverted_by="u1", reason=None, now=T0)
+        merge_into(other)
+
+
+def test_sql_and_python_agree_on_what_is_true_and_known(
+    pg_factory: sessionmaker[Session],
+) -> None:
+    """ADR 0004: each time rule is written once in SQL and once in Python."""
+    workspace_id = _workspace(pg_factory)
+    d1, d2, d3 = (T0 + timedelta(days=day) for day in (1, 2, 3))
+    with pg_factory() as session:
+        repo = WorldRepository(session)
+        thing = repo.insert_entity(workspace_id, label="Acme", now=T0).id
+        rows = [
+            WorldFact(
+                workspace_id=workspace_id,
+                subject_id=thing,
+                phrase="based in",
+                value="Berlin",
+                layer=Layer.OPEN.value,
+                valid_from=start,
+                valid_to=end,
+                end_derived=end_derived,
+                source_kind=SourceKind.PERSON.value,
+                actor="u1",
+                dedup_key=uuid.uuid4().hex,
+                created_at=recorded,
+                updated_at=recorded,
+                invalidated_at=withdrawn,
+                invalidated_reason="retracted" if withdrawn else None,
+            )
+            for start, end, end_derived, recorded, withdrawn in product(
+                (None, d1, d2), (None, d2, d3), (False, True), (d1, d2), (None, d2, d3)
+            )
+        ]
+        session.add_all(rows)
+        session.commit()
+        ids = [row.id for row in rows]
+        facts = [fact for fact_id in ids if (fact := repo.get_fact(workspace_id, fact_id))]
+        assert len(facts) == len(rows)
+
+        tick = timedelta(microseconds=1)
+        # In another time zone than the facts, which changes nothing.
+        moments = [
+            (day + step).astimezone(timezone(timedelta(hours=5)))
+            for day, step in product((d1, d2, d3), (-tick, timedelta(), tick))
+        ]
+        seen = set()
+        for at, as_of in product(moments, moments):
+            believed = {fact.id for fact in facts if held_at(fact, as_of)}
+            true = {fact.id for fact in facts if holds_at(fact, at)}
+            held = repo.group_facts(workspace_id, as_of=as_of)
+            assert {fact.id for fact in held} == believed, as_of
+            found = repo.query_facts(workspace_id, at=at, as_of=as_of)
+            assert {fact.id for fact in found} == believed & true, (at, as_of)
+            seen |= believed & true
+        assert 0 < len(seen) < len(facts)  # some were found, and not all of them
 
 
 def test_a_closed_and_a_reopened_fact_keep_their_quotes(pg_factory: sessionmaker[Session]) -> None:

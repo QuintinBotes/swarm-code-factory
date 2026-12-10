@@ -1065,6 +1065,13 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "TaskEstimateEvent": ("GET /tasks/{task_id}/estimate-history",),
     "TaskStatusEvent": ("GET /projects/{project_id}/cfd",),
     "TeamMember": ("GET /teams/{team_id}/members",),
+    # Swept as DeclaredIncident: an incident's own rows, reached by the incident's id.
+    "IncidentEvent": ("GET /incidents/{incident_id}/timeline",),
+    "RemediationPlan": ("GET /incidents/{incident_id}/remediation",),
+    "Postmortem": ("GET /incidents/{incident_id}/postmortem",),
+    "PostmortemActionItem": ("GET /incidents/{incident_id}/postmortem",),
+    # An alert attaches to an open incident of its own workspace only.
+    "IncidentAlert": ("POST /integrations/alerts/manual",),
     "WorkflowDefinitionRevision": ("GET /workflow/editor/definitions/{name}/revisions",),
     "WorkflowStationVisit": ("GET /workflow/runs/{run_id}/stations",),
     "WorldDerivation": ("POST /world/derive",),
@@ -1092,11 +1099,6 @@ NO_API_SURFACE: dict[str, str] = {
     "request's workspace (swept as ApprovalRequest); no route serves it",
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
     "queue (#195), keyed by the entry's own workspace; no route serves it",
-    **dict.fromkeys(
-        ["IncidentAlert", "IncidentEvent", "RemediationPlan", "Postmortem", "PostmortemActionItem"],
-        "The incident routes keep incidents in process memory per workspace "
-        "(IncidentServiceRegistry), swept as DeclaredIncident; no API code reads this table",
-    ),
     **dict.fromkeys(
         ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument"],
         "No code outside its model and migrations reads or writes this table",
@@ -1181,6 +1183,10 @@ NOT_NAMED: dict[str, str] = {
         [
             "POST /board/tasks id",
             "PATCH /board/tasks/{task_id} id",
+            "POST /board/tasks last_run.run_id",
+            "POST /board/tasks last_run.workflow_run_id",
+            "PATCH /board/tasks/{task_id} last_run.run_id",
+            "PATCH /board/tasks/{task_id} last_run.workflow_run_id",
             "POST /board/epics id",
             "PATCH /board/epics/{epic_id} id",
             "POST /board/sprints id",
@@ -1472,7 +1478,7 @@ class Tenants:
             workspace_id=self.workspace,
             role=UserRole.ADMIN,
             email="tenant@example.com",
-            auth_method="test",
+            auth_method="session_jwt",
             scopes=["*"],
             decides=True,
         )
@@ -1941,6 +1947,8 @@ MCP_TOOLS: dict[str, str] = {
     "world_facts object_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
+    "world_paths from_id": "WorldEntity",
+    "world_paths to_id": "WorldEntity2",
     "spec_list project_id": "Project",
     "spec_get spec_id": "Spec",
     "board_items project_id": "Project",
@@ -1957,6 +1965,7 @@ MCP_TOOLS: dict[str, str] = {
 MCP_ARGS: dict[str, dict[str, Any]] = {
     "assemble_context": {"task": "x"},
     "knowledge_document": {"path": "a.md"},
+    "world_paths": {"from_id": "{WorldEntity}", "to_id": "{WorldEntity2}"},
     "world_propose": {"phrase": "x", "subject_id": "{WorldEntity}"},
 }
 

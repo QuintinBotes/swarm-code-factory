@@ -76,12 +76,13 @@ async def _replay(settings: TemporalSettings, workflow_id: str) -> int:
 
     from scf_workflow.temporal.client import build_data_converter, get_temporal_client
     from scf_workflow.temporal.worker import feature_workflow_runner
-    from scf_workflow.temporal.workflows import FeatureWorkflow
+    from scf_workflow.temporal.workflows import FeatureWorkflow, LegacyFeatureWorkflow
 
     client = await get_temporal_client(settings)
     history = await client.get_workflow_handle(workflow_id).fetch_history()
     replayer = Replayer(
-        workflows=[FeatureWorkflow],
+        # The legacy type replays a run started before the rename (until 0.2.0).
+        workflows=[FeatureWorkflow, LegacyFeatureWorkflow],
         workflow_runner=feature_workflow_runner(),
         data_converter=build_data_converter(settings.temporal_codec_key),
     )
