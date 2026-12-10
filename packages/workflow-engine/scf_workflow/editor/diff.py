@@ -80,6 +80,7 @@ def definition_diff(
     policy_changed = (
         from_graph.retry_policy != to_graph.retry_policy
         or from_graph.escalation_policy != to_graph.escalation_policy
+        or from_graph.autonomy_policy != to_graph.autonomy_policy
     )
 
     stations_changed: list[str] | None = None
