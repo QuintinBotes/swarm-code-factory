@@ -27,7 +27,9 @@ from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.integration import get_repository_host_transport
+from scf_api.services import repositories
 from scf_api.services.repositories import RepositoryRefused, lookup_github
+from scf_api.settings import Settings
 from scf_contracts import UserRole
 from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import APIKeyKind
@@ -61,7 +63,8 @@ class GitHub:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
-        self.calls.append((request.method, request.url.path, body))
+        path = request.url.path.removeprefix("/api/v3")  # an Enterprise host's prefix
+        self.calls.append((request.method, path, body))
         routes = {
             ("GET", "/repos/acme/api/installation"): (200, {"id": 4242}),
             ("POST", "/app/installations/4242/access_tokens"): (
@@ -71,7 +74,7 @@ class GitHub:
             ("GET", "/repos/acme/api"): (200, {"id": 99, "default_branch": "trunk"}),
             ("GET", "/app"): (200, {"id": 1}),
         }
-        code, payload = routes.get((request.method, request.url.path), (404, {"message": "Nope"}))
+        code, payload = routes.get((request.method, path), (404, {"message": "Nope"}))
         return httpx.Response(code, json=payload)
 
 
@@ -342,6 +345,27 @@ def test_the_lookup_refuses_a_path_github_cannot_name_before_any_request(path: s
     with pytest.raises(RepositoryRefused, match="owner/name"):
         lookup_github(vault, WS, "github.com", path, transport=httpx.MockTransport(github))
     assert github.calls == []
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [Settings(outbound_allowlist=["10.1.2.3"]), Settings(ssrf_allow_private=True)],
+    ids=["allowlisted", "every private host"],
+)
+def test_a_private_host_is_reached_only_where_the_operator_allows_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    """#868: the allowlist reaches the check of the host's address."""
+    body = {"host": "10.1.2.3", "path": "acme/api"}
+    refused = client.post(ROUTE, json=body)
+    assert (refused.status_code, refused.json()["detail"]) == (
+        422,
+        "host 10.1.2.3 is not a public address",
+    )
+
+    monkeypatch.setattr(repositories, "get_settings", lambda: settings)
+    connected = client.post(ROUTE, json=body)
+    assert (connected.status_code, connected.json()["host"]) == (201, "10.1.2.3")
 
 
 def test_the_same_repository_twice_is_409(client: TestClient) -> None:
