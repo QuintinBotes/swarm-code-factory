@@ -322,8 +322,8 @@ class RecordingMetrics:
         cost_usd: float,
     ) -> None:
         common = {"provider": provider, "model": model, "phase": phase or "unknown"}
-        self._inc("scf_model_tokens_total", prompt_tokens, token_kind="prompt", **common)
-        self._inc("scf_model_tokens_total", completion_tokens, token_kind="completion", **common)
+        self._inc("scf_model_tokens_total", prompt_tokens, token_kind="prompt", **common)  # nosec B106  # a label value
+        self._inc("scf_model_tokens_total", completion_tokens, token_kind="completion", **common)  # nosec B106  # a label value
         self._inc("scf_model_cost_usd_total", cost_usd, **common)
 
     def record_unpriced_model(self, *, provider: str, model: str) -> None:
