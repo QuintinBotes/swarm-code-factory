@@ -3,7 +3,7 @@
 The V2 spine: a ``TemporalWorkflowEngine`` implementing the **same frozen**
 :class:`scf_contracts.WorkflowEngine` protocol as the V1 Postgres FSM, driving
 the identical ``default_feature`` lifecycle as a durable Temporal Workflow
-(``forge.FeatureWorkflow``) with Updates (human gates), Signals (cancel), Queries
+(``scf.FeatureWorkflow``) with Updates (human gates), Signals (cancel), Queries
 (reads), and idempotent Activities (every effect). LangGraph stays the agent
 brain inside the ``run_agent`` Activity; Temporal becomes the durable spine.
 """

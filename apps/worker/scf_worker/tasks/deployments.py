@@ -311,7 +311,7 @@ def _session_factory() -> sessionmaker[Session]:  # pragma: no cover - prod seam
     return create_session_factory(create_db_engine(get_database_url()))
 
 
-@celery_app.task(name="forge.deployments.advance", queue="deployments")
+@celery_app.task(name="scf.deployments.advance", queue="deployments")
 def advance_deployment(
     deployment_id: str, workspace_id: str
 ) -> str:  # pragma: no cover - prod seam
@@ -329,7 +329,7 @@ def resume_waiting() -> int:  # pragma: no cover - prod seam
     return resume_waiting_sync(_session_factory())
 
 
-@celery_app.task(name="forge.deployments.request", queue="deployments")
+@celery_app.task(name="scf.deployments.request", queue="deployments")
 def request_deployment_task(
     workspace_id: str,
     project_id: str,

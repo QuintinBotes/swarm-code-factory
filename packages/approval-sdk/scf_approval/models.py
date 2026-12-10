@@ -155,6 +155,9 @@ class ApprovalContext(BaseModel):
     run_trace_ref: dict[str, Any] | None = None  # 8 — {workflow_run_id, agent_run_id}
     available_actions: list[ApprovalAction] = Field(default_factory=list)  # 9
     gate_payload: dict[str, Any] = Field(default_factory=dict)  # gate-specific extras
+    #: Why the gate's details are not here, when they are not (#723): the goal is then
+    #: only a title, which is no basis for approving anything.
+    details_missing: str | None = None
     #: A held action's earlier decisions of the same type, newest first (#191).
     precedents: list[ApprovalPrecedent] | None = None
 

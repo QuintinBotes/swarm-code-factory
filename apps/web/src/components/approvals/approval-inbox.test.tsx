@@ -158,6 +158,51 @@ describe("ApprovalInbox", () => {
     );
   });
 
+  it("asks before approving a gate whose details are missing", async () => {
+    const client = makeClient({
+      getApprovalContext: vi.fn((id: string) =>
+        Promise.resolve({ ...contextFor(id), details_missing: "SCF kept no plan." }),
+      ),
+    });
+    renderInbox(client);
+    expect(await screen.findByTestId("details-missing")).toHaveTextContent(
+      "SCF kept no plan.",
+    );
+
+    fireEvent.keyDown(screen.getByTestId("approval-inbox"), { key: "a" });
+    expect(await screen.findByTestId("reason-composer")).toBeInTheDocument();
+    expect(client.decideApproval).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("confirm-decision"));
+    await waitFor(() =>
+      expect(client.decideApproval).toHaveBeenCalledWith("a1", {
+        decision: "approve",
+        note: null,
+      }),
+    );
+  });
+
+  it("takes a context that cannot load as missing details", async () => {
+    const client = makeClient({
+      getApprovalContext: vi.fn(() => Promise.reject(new Error("down"))),
+    });
+    renderInbox(client);
+    expect(
+      await screen.findByRole("button", { name: /approve without details/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("decides nothing while the details are loading", async () => {
+    const client = makeClient({
+      getApprovalContext: vi.fn(() => new Promise<ApprovalContext>(() => {})),
+    });
+    renderInbox(client);
+    expect(await screen.findByTestId("decision-approve")).toBeDisabled();
+
+    fireEvent.keyDown(screen.getByTestId("approval-inbox"), { key: "a" });
+    expect(client.decideApproval).not.toHaveBeenCalled();
+  });
+
   it("approves with the reason typed in the decision bar", async () => {
     const client = makeClient();
     renderInbox(client);

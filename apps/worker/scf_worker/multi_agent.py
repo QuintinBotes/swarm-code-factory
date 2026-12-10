@@ -1,6 +1,6 @@
 """Supervised multi-agent dispatch (Task 17 — worker-side wiring of F27).
 
-``forge.agent.run`` branches here when an :class:`~scf_contracts.AgentObjective`
+``scf.agent.run`` branches here when an :class:`~scf_contracts.AgentObjective`
 selects ``execution_mode=supervised_multi_agent``: the run is driven by the
 deterministic F27 :class:`~scf_coordinator.Supervisor` instead of a single
 :class:`~scf_agent.AgentRunner`, returning the same ``AgentRunResult`` contract

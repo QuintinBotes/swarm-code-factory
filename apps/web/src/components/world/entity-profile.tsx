@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 
 import {
   errorDetail,
+  factPhrase,
   formatConfidence,
   formatTimestamp,
   formatValidRange,
@@ -117,7 +118,7 @@ function FactsTable({
         <tbody>
           {facts.map((fact) => {
             const isExpanded = expanded.has(fact.id);
-            const relation = fact.phrase || fact.predicate_key || "—";
+            const relation = factPhrase(fact);
             return (
               <Fragment key={fact.id}>
                 <tr className="border-b border-border align-top">

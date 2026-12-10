@@ -1,4 +1,4 @@
-"""``forge.load_guard_inputs`` reads the execute preconditions from stored data (#250).
+"""``scf.load_guard_inputs`` reads the execute preconditions from stored data (#250).
 
 Owner decisions (2026-11-15): a repository target on the task is always required;
 policy counts as loaded when the default branch's policy file parses, or when there
@@ -350,6 +350,8 @@ async def test_a_run_with_no_check_command_declared_waits_at_the_guard_and_runs_
     agent_calls: list[Any] = []
 
     def load(req: GuardInputsRequest) -> GuardInputs:
+        if req.phase == "admission":  # the check was still declared when the run began (#609)
+            return GuardInputs()
         # The engine's run lives in its own store; the guard reads the seeded run.
         inputs = guard(dataclasses.replace(req, workflow_run_id=run_id))
         if req.phase == "execute":

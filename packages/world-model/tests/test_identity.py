@@ -9,12 +9,12 @@ from scf_world.identity import normalise_name
 
 CLASSES = {
     "thing": ClassDef(key="thing", label="Thing"),
-    "org": ClassDef(key="org", label="Organisation", parent_key="thing"),
-    "company": ClassDef(key="company", label="Company", parent_key="org"),
-    "person": ClassDef(key="person", label="Person", parent_key="thing"),
+    "org": ClassDef(key="org", label="Organisation", parent_keys=("thing",)),
+    "company": ClassDef(key="company", label="Company", parent_keys=("org",)),
+    "person": ClassDef(key="person", label="Person", parent_keys=("thing",)),
     "project": ClassDef(key="project", label="Project", disjoint_with=("person",)),
     "software_project": ClassDef(
-        key="software_project", label="Software project", parent_key="project"
+        key="software_project", label="Software project", parent_keys=("project",)
     ),
 }
 

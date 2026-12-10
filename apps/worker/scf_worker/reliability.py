@@ -11,7 +11,8 @@ operator needs to run SCF without losing or duplicating work:
   :class:`TransientError` with exponential backoff + jitter, and exposes an
   idempotency guard (:meth:`ScfTask.is_duplicate`) so a *re-delivered* message
   is a no-op rather than a double-run. ``acks_late`` is only safe paired with
-  this dedup, so they ship together.
+  this dedup, so they ship together. While the task runs its claim is a lease, so a
+  message delivered again because its worker died is not dropped (#806).
 * :func:`configure_reliability` — applies the fair-dispatch / memory-bound /
   runaway-task Celery knobs, all env-driven so dev/test stay untouched.
 
@@ -28,6 +29,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 import celery
+from celery.signals import task_postrun
+from celery.states import RETRY
 
 from scf_contracts import env as scf_env
 from scf_contracts.env import getenv
@@ -150,6 +153,12 @@ class DedupBackend(Protocol):
         re-delivery inside the TTL gets ``True`` (duplicate — skip the work).
         """
 
+    def hold(self, key: str, *, ttl_s: int) -> None:
+        """Keep ``key`` for ``ttl_s`` from now."""
+
+    def release(self, key: str) -> None:
+        """Forget ``key``."""
+
 
 class InMemoryDedupBackend:
     """Process-local dedup store (dev/test; no Redis).
@@ -172,6 +181,14 @@ class InMemoryDedupBackend:
             self._seen[key] = now + max(1, ttl_s)
             return False
 
+    def hold(self, key: str, *, ttl_s: int) -> None:
+        with self._lock:
+            self._seen[key] = time.monotonic() + max(1, ttl_s)
+
+    def release(self, key: str) -> None:
+        with self._lock:
+            self._seen.pop(key, None)
+
     def _evict(self, now: float) -> None:
         expired = [k for k, exp in self._seen.items() if exp <= now]
         for k in expired:
@@ -191,6 +208,12 @@ class RedisDedupBackend:
             key, "1", nx=True, ex=max(1, ttl_s)
         )
         return not bool(claimed)
+
+    def hold(self, key: str, *, ttl_s: int) -> None:
+        self._client.set(key, "1", ex=max(1, ttl_s))  # type: ignore[attr-defined]
+
+    def release(self, key: str) -> None:
+        self._client.delete(key)  # type: ignore[attr-defined]
 
 
 _DEDUP_LOCK = threading.Lock()
@@ -237,6 +260,41 @@ def _build_dedup_backend() -> DedupBackend:
 
 
 _DEDUP_TTL_S = _env_int("SCF_TASK_DEDUP_TTL_SECONDS", 86_400)
+#: How long a running task's claim outlives its worker; renewed while the task runs.
+_LEASE_S = 60
+
+
+class _Lease:
+    """A running task's dedup claim, renewed until the task ends or its process dies (#806)."""
+
+    def __init__(self, backend: DedupBackend, key: str, *, ttl_s: int) -> None:
+        self._backend, self._key, self._ttl_s = backend, key, ttl_s
+        self._ended = threading.Event()
+        self._thread = threading.Thread(target=self._renew, daemon=True)
+        self._thread.start()
+
+    def _renew(self) -> None:
+        while not self._ended.wait(_LEASE_S / 3):
+            try:
+                self._backend.hold(self._key, ttl_s=_LEASE_S)
+            except Exception:
+                logger.warning("could not renew the claim %s", self._key, exc_info=True)
+
+    def end(self, *, retrying: bool) -> None:
+        """Free the key for the task's own retry, else keep it: an ended task never re-runs."""
+        self._ended.set()
+        self._thread.join()
+        if retrying:
+            self._backend.release(self._key)
+        else:
+            self._backend.hold(self._key, ttl_s=self._ttl_s)
+
+
+@task_postrun.connect(weak=False)
+def _end_lease(task: celery.Task, state: str, **_kwargs: object) -> None:
+    lease = getattr(task.request, "dedup_lease", None)
+    if lease is not None:
+        lease.end(retrying=state == RETRY)
 
 
 class ScfTask(celery.Task):
@@ -267,13 +325,24 @@ class ScfTask(celery.Task):
         """Return ``True`` when ``idem_key`` was already claimed for this task.
 
         ``None``/empty keys are never duplicates (idempotency is opt-in). The
-        first claim within the TTL returns ``False`` and reserves the slot; every
-        later delivery returns ``True`` so the caller can skip the side effect.
+        first claim returns ``False`` and reserves the slot while the task runs and,
+        once it has ended, for the TTL; every other delivery meanwhile returns ``True``
+        so the caller can skip the side effect. The task's own retry, or a delivery
+        after the claiming worker died, claims the slot afresh.
         """
         if not idem_key:
             return False
-        backend = resolve_dedup_backend()
-        return backend.seen(self.dedup_key(idem_key), ttl_s=ttl_s or _DEDUP_TTL_S)
+        backend, key = resolve_dedup_backend(), self.dedup_key(idem_key)
+        ttl_s = ttl_s or _DEDUP_TTL_S
+        if self.request.called_directly:  # not in a worker: nothing would end a lease
+            return backend.seen(key, ttl_s=ttl_s)
+        if not backend.seen(key, ttl_s=_LEASE_S):
+            self.request.dedup_lease = _Lease(backend, key, ttl_s=ttl_s)
+            return False
+        if (self.request.delivery_info or {}).get("redelivered"):
+            # The worker may have died with its lease not yet lapsed: ask again once it has.
+            raise self.retry(countdown=_LEASE_S + 1)
+        return True
 
 
 def configure_reliability(

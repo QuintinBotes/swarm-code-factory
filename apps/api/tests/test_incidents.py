@@ -4,27 +4,33 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import StaticPool, create_engine
-from sqlalchemy.orm import Session
+from sqlalchemy import Engine, create_engine, func, select
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
-from scf_api.routers.incidents import IncidentServiceRegistry, get_incident_registry
+from scf_api.routers.board import BoardServiceRegistry, get_board_registry
+from scf_api.services.incident_service import IncidentService
 from scf_api.settings import Settings, get_settings
+from scf_board.sql_service import SqlAlchemyBoardService
 from scf_contracts import UserRole
 from scf_contracts.incident import AlertProvider
+from scf_contracts.incident import IncidentAlert as Alert
 from scf_db.base import Base
-from scf_db.models import Project, Workspace
+from scf_db.models import Incident, IncidentAlert, PostmortemActionItem, Project, Task, Workspace
 from scf_integrations.alerts import get_alert_adapter
 
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 TEST_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 PROJECT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c3")
+OTHER_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a9")
+OTHER_PROJECT = uuid.UUID("00000000-0000-0000-0000-0000000000c9")
 
 
 def make_test_principal(
@@ -40,18 +46,19 @@ def make_test_principal(
     )
 
 
-def _with_project(app: FastAPI, workspace_id: uuid.UUID = TEST_WORKSPACE_ID) -> None:
-    """A database holding PROJECT_ID in the workspace: an incident names its own (#338)."""
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
+@pytest.fixture
+def engine(tmp_path: Path) -> Iterator[Engine]:
+    """A database of two workspaces, each with its own project (#338)."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'incidents.db'}")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
-        session.add(Workspace(id=workspace_id, name="W", slug=f"w-{workspace_id.hex[:8]}"))
-        session.flush()
-        session.add(Project(id=PROJECT_ID, workspace_id=workspace_id, name="P", key="P"))
+        for ws, project in ((TEST_WORKSPACE_ID, PROJECT_ID), (OTHER_WORKSPACE_ID, OTHER_PROJECT)):
+            session.add(Workspace(id=ws, name="W", slug=f"w-{ws.hex[-4:]}"))
+            session.flush()
+            session.add(Project(id=project, workspace_id=ws, name="P", key="P"))
         session.commit()
-    app.dependency_overrides[get_db] = lambda: Session(engine)
+    yield engine
+    engine.dispose()
 
 
 WEBHOOK_SECRETS = {
@@ -62,29 +69,35 @@ WEBHOOK_SECRETS = {
 }
 
 
-@pytest.fixture
-def registry() -> IncidentServiceRegistry:
-    return IncidentServiceRegistry()
-
-
 def _build(
-    registry: IncidentServiceRegistry,
+    engine: Engine,
     *,
     role: UserRole = UserRole.MEMBER,
+    workspace_id: uuid.UUID = TEST_WORKSPACE_ID,
     with_secrets: bool = True,
 ) -> TestClient:
+    """A replica of the API: an app of its own over the shared database."""
     app = create_app()
-    app.dependency_overrides[get_current_principal] = lambda: make_test_principal(role=role)
-    app.dependency_overrides[get_incident_registry] = lambda: registry
-    _with_project(app)
+    app.dependency_overrides[get_current_principal] = lambda: make_test_principal(
+        role=role, workspace_id=workspace_id
+    )
+    factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+
+    def _session() -> Iterator[Session]:
+        with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _session
+    boards = BoardServiceRegistry(backend="db", session_factory=factory)
+    app.dependency_overrides[get_board_registry] = lambda: boards
     if with_secrets:
         app.dependency_overrides[get_settings] = lambda: Settings(**WEBHOOK_SECRETS)
     return TestClient(app)
 
 
 @pytest.fixture
-def client(registry: IncidentServiceRegistry) -> Iterator[TestClient]:
-    with _build(registry) as c:
+def client(engine: Engine) -> Iterator[TestClient]:
+    with _build(engine) as c:
         yield c
 
 
@@ -172,10 +185,10 @@ def test_close_blocked_until_postmortem(client: TestClient) -> None:
     assert resp.status_code == 409
 
 
-def test_viewer_cannot_declare_or_drive(registry: IncidentServiceRegistry) -> None:
-    member = _build(registry, role=UserRole.MEMBER)
+def test_viewer_cannot_declare_or_drive(engine: Engine) -> None:
+    member = _build(engine, role=UserRole.MEMBER)
     inc = _declare(member)
-    viewer = _build(registry, role=UserRole.VIEWER)
+    viewer = _build(engine, role=UserRole.VIEWER)
     # Viewer can read.
     assert viewer.get(f"/incidents/{inc['id']}").status_code == 200
     # Viewer cannot declare or drive.
@@ -191,8 +204,8 @@ def test_viewer_cannot_declare_or_drive(registry: IncidentServiceRegistry) -> No
     )
 
 
-def test_agent_runner_cannot_approve(registry: IncidentServiceRegistry) -> None:
-    member = _build(registry, role=UserRole.MEMBER)
+def test_agent_runner_cannot_approve(engine: Engine) -> None:
+    member = _build(engine, role=UserRole.MEMBER)
     inc = _declare(member)
     iid = inc["id"]
     for ev in ("incident_acknowledged", "context_gathered", "impact_assessed"):
@@ -203,27 +216,24 @@ def test_agent_runner_cannot_approve(registry: IncidentServiceRegistry) -> None:
     )
     _drive(member, iid, "remediation_proposed")
     # The agent-runner (lacks WRITE) cannot approve its own remediation.
-    agent = _build(registry, role=UserRole.AGENT_RUNNER)
+    agent = _build(engine, role=UserRole.AGENT_RUNNER)
     resp = agent.post(f"/incidents/{iid}/events", json={"event": "remediation_approved"})
     assert resp.status_code == 403
 
 
-def test_cross_workspace_404(registry: IncidentServiceRegistry) -> None:
-    ws_a = make_test_principal(workspace_id=uuid.uuid4())
-    ws_b = make_test_principal(workspace_id=uuid.uuid4())
-
-    app_a = create_app()
-    app_a.dependency_overrides[get_current_principal] = lambda: ws_a
-    app_a.dependency_overrides[get_incident_registry] = lambda: registry
-    _with_project(app_a, ws_a.workspace_id)
-    client_a = TestClient(app_a)
-    inc = _declare(client_a)
-
-    app_b = create_app()
-    app_b.dependency_overrides[get_current_principal] = lambda: ws_b
-    app_b.dependency_overrides[get_incident_registry] = lambda: registry
-    client_b = TestClient(app_b)
-    assert client_b.get(f"/incidents/{inc['id']}").status_code == 404
+def test_cross_workspace_404(engine: Engine) -> None:
+    inc = _declare(_build(engine))
+    client_b = _build(engine, workspace_id=OTHER_WORKSPACE_ID)
+    assert client_b.get("/incidents").json() == []
+    iid = inc["id"]
+    for path in ("", "/timeline", "/remediation", "/postmortem"):
+        assert client_b.get(f"/incidents/{iid}{path}").status_code == 404
+    for path, body in (
+        ("/events", {"event": "cancel"}),
+        ("/remediation", {"steps": []}),
+        ("/postmortem/publish", {}),
+    ):
+        assert client_b.post(f"/incidents/{iid}{path}", json=body).status_code == 404
 
 
 # --------------------------------------------------------------------------- #
@@ -233,8 +243,8 @@ def test_cross_workspace_404(registry: IncidentServiceRegistry) -> None:
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 
 
-def _webhook_url(provider: str) -> str:
-    return f"/integrations/alerts/{provider}/webhook?workspace_id={WS}&project_id={PROJECT_ID}"
+def _webhook_url(provider: str, ws: uuid.UUID = WS, project: uuid.UUID = PROJECT_ID) -> str:
+    return f"/integrations/alerts/{provider}/webhook?workspace_id={ws}&project_id={project}"
 
 
 def _signed(provider: AlertProvider, body: bytes, secret: str) -> dict[str, str]:
@@ -252,9 +262,9 @@ def test_webhook_bad_signature_401(client: TestClient) -> None:
     assert resp.status_code == 401
 
 
-def test_webhook_without_any_secret_401(registry: IncidentServiceRegistry) -> None:
+def test_webhook_without_any_secret_401(engine: Engine) -> None:
     # #321: no secret answers as a wrong one does, so the answer tells nothing of the workspace.
-    no_secret = _build(registry, with_secrets=False)
+    no_secret = _build(engine, with_secrets=False)
     body = b'{"id":"1","title":"x","priority":"P1","aggreg_key":"k"}'
     resp = no_secret.post(
         _webhook_url("datadog"),
@@ -305,3 +315,187 @@ def test_manual_alert_creates_incident(client: TestClient) -> None:
     )
     assert resp.status_code == 201, resp.text
     assert resp.json()["source"] == "manual"
+
+
+# --------------------------------------------------------------------------- #
+# Durable incidents (#613)                                                    #
+# --------------------------------------------------------------------------- #
+
+
+def _to_resolved(client: TestClient, iid: str) -> None:
+    for event in ("incident_acknowledged", "context_gathered", "impact_assessed"):
+        _drive(client, iid, event)
+    client.post(
+        f"/incidents/{iid}/remediation",
+        json={"steps": [{"id": "s1", "order": 1, "title": "tail logs", "action": "read_logs"}]},
+    )
+    for event in (
+        "remediation_proposed",
+        "remediation_approved",
+        "runbook_completed",
+        "recovery_confirmed",
+    ):
+        _drive(client, iid, event)
+
+
+def test_a_restart_and_another_replica_see_the_same_incident(engine: Engine) -> None:
+    first = _build(engine)
+    iid = _declare(first)["id"]
+    _to_resolved(first, iid)
+
+    # A second app over the same database carries the incident on from where the first left it.
+    second = _build(engine)
+    assert _drive(second, iid, "postmortem_requested")["lifecycle_state"] == "postmortem_created"
+    assert second.post(f"/incidents/{iid}/postmortem/publish").status_code == 200
+
+    for path in ("", "/timeline", "/remediation", "/postmortem"):
+        seen = [c.get(f"/incidents/{iid}{path}") for c in (first, second, _build(engine))]
+        assert [r.status_code for r in seen] == [200, 200, 200], path
+        assert seen[0].json() == seen[1].json() == seen[2].json()
+    timeline = first.get(f"/incidents/{iid}/timeline").json()
+    assert [e["sequence"] for e in timeline] == list(range(1, len(timeline) + 1))
+    assert first.get(f"/incidents/{iid}/postmortem").json()["status"] == "published"
+    # A number is not given out again.
+    assert _declare(_build(engine))["key"] == "INC-2"
+
+
+def test_the_approved_plan_is_checked_again_by_the_replica_that_runs_it(engine: Engine) -> None:
+    first = _build(engine)
+    iid = _declare(first)["id"]
+    for event in ("incident_acknowledged", "context_gathered", "impact_assessed"):
+        _drive(first, iid, event)
+    step = {"id": "s1", "order": 1, "title": "t", "action": "read_logs"}
+    first.post(f"/incidents/{iid}/remediation", json={"steps": [step]})
+    _drive(first, iid, "remediation_proposed")
+    first.post(f"/incidents/{iid}/remediation", json={"steps": [{**step, "action": "deploy_prod"}]})
+
+    refused = _build(engine).post(
+        f"/incidents/{iid}/events", json={"event": "remediation_approved"}
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["offending_step_ids"] == ["s1"]
+    assert first.get(f"/incidents/{iid}").json()["lifecycle_state"] != "executing_runbook"
+
+
+def test_action_items_are_tasks_on_the_workspaces_board(engine: Engine) -> None:
+    client = _build(engine)
+    iid = _declare(client)["id"]
+    _to_resolved(client, iid)
+    _drive(client, iid, "postmortem_requested")
+
+    keys = client.get(f"/incidents/{iid}/postmortem").json()["action_item_task_keys"]
+    on_board = {t["key"]: t for t in _build(engine).get("/board/tasks").json()}
+    assert keys and set(keys) <= set(on_board)
+    assert all(on_board[k]["project_id"] == str(PROJECT_ID) for k in keys)
+    with Session(engine) as session:
+        linked = session.scalars(select(PostmortemActionItem.task_id)).all()
+        assert set(linked) == set(session.scalars(select(Task.id).where(Task.key.in_(keys))))
+    # Nothing of it is on another workspace's board.
+    assert _build(engine, workspace_id=OTHER_WORKSPACE_ID).get("/board/tasks").json() == []
+
+
+def test_the_board_cannot_move_an_incident_past_its_workflow(engine: Engine) -> None:
+    client = _build(engine)
+    made = _declare(client)
+    body = {"title": "renamed", "project_id": str(PROJECT_ID), "state": "resolved"}
+    patched = client.patch(f"/board/incidents/{made['id']}", json=body)
+    assert patched.status_code == 200, patched.text
+    seen = client.get(f"/incidents/{made['id']}").json()
+    assert (seen["title"], seen["state"]) == ("renamed", "incident_created")
+
+
+def _deliver(
+    client: TestClient, delivery: str, ws: uuid.UUID = WS, project: uuid.UUID = PROJECT_ID
+) -> dict:
+    body = b'{"id":"e1","title":"High CPU","priority":"P1","aggreg_key":"svc:cpu"}'
+    resp = client.post(
+        _webhook_url("datadog", ws, project),
+        content=body,
+        headers={
+            **_signed(AlertProvider.DATADOG, body, "dd-secret"),
+            "X-Datadog-Delivery-Id": delivery,
+        },
+    )
+    assert resp.status_code == 202, resp.text
+    return resp.json()
+
+
+def test_alert_dedup_survives_a_restart(engine: Engine) -> None:
+    made = _deliver(_build(engine), "del-1")
+    assert made["status"] == "created_incident"
+    assert _deliver(_build(engine), "del-1")["status"] == "skipped"
+    attached = _deliver(_build(engine), "del-2")
+    assert (attached["status"], attached["incident_id"]) == ("attached", made["incident_id"])
+
+    # Once the incident is over, the same alert opens another.
+    _drive(_build(engine), made["incident_id"], "cancel")
+    assert _deliver(_build(engine), "del-3")["status"] == "created_incident"
+    with Session(engine) as session:
+        assert session.scalar(select(func.count()).select_from(Incident)) == 2
+        assert session.scalar(select(func.count()).select_from(IncidentAlert)) == 3
+
+
+def test_two_workspaces_may_receive_the_same_delivery_id(engine: Engine) -> None:
+    client = _build(engine)
+    assert _deliver(client, "del-1")["status"] == "created_incident"
+    theirs = _deliver(client, "del-1", OTHER_WORKSPACE_ID, OTHER_PROJECT)
+    assert theirs["status"] == "created_incident"
+
+
+def test_a_webhook_naming_another_workspaces_project_makes_nothing(engine: Engine) -> None:
+    client = _build(engine)
+    body = b'{"id":"e1","title":"High CPU","priority":"P1","aggreg_key":"svc:cpu"}'
+    resp = client.post(
+        _webhook_url("datadog", WS, OTHER_PROJECT),
+        content=body,
+        headers=_signed(AlertProvider.DATADOG, body, "dd-secret"),
+    )
+    assert resp.status_code == 404
+    assert client.get("/incidents").json() == []
+
+
+@pytest.fixture
+def pg_tables(pg_engine: Engine) -> Iterator[Engine]:
+    """The session's Postgres with the tables, dropped again: later tests count rows."""
+    Base.metadata.create_all(pg_engine)
+    yield pg_engine
+    Base.metadata.drop_all(pg_engine)
+
+
+@pytest.mark.postgres
+def test_an_alert_two_replicas_receive_at_once_opens_one_incident(pg_tables: Engine) -> None:
+    factory = sessionmaker(bind=pg_tables, expire_on_commit=False, class_=Session)
+    ws, project = uuid.uuid4(), uuid.uuid4()
+    with factory() as session:
+        session.add(Workspace(id=ws, name="W", slug=f"w-{ws.hex[:8]}"))
+        session.flush()
+        session.add(Project(id=project, workspace_id=ws, name="P", key="P"))
+        session.commit()
+    board = SqlAlchemyBoardService(factory, ws)
+
+    def receive(n: int) -> str:
+        alert = Alert(
+            provider=AlertProvider.DATADOG,
+            dedup_key="svc:cpu",
+            title="High CPU",
+            delivery_id=f"d{n}",
+        )
+        with factory() as session:
+            return IncidentService(session, ws, board=board).ingest_alert(
+                alert=alert, project_id=project
+            )[1]
+
+    def note(_: int) -> None:
+        with factory() as session:
+            service = IncidentService(session, ws, board=board)
+            service.link_deployment(service.list()[0].id, None)
+
+    with ThreadPoolExecutor(4) as pool:
+        got = list(pool.map(receive, range(8)))
+        list(pool.map(note, range(8)))
+    assert sorted(got) == ["attached"] * 7 + ["created_incident"]
+    with factory() as session:
+        service = IncidentService(session, ws, board=board)
+        (incident,) = service.list()
+        timeline = service.timeline(incident.id)
+        assert [e.sequence for e in timeline] == list(range(1, len(timeline) + 1))
