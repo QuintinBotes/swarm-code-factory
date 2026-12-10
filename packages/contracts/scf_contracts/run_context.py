@@ -16,6 +16,8 @@ __all__ = [
     "INSTRUCTION_FILES_KEY",
     "MERGE_GUARD_KEY",
     "PLAN_KEY",
+    "POLICY_HELD_KEY",
+    "PRECONDITIONS_UNMET_KEY",
     "PULL_REQUESTS_KEY",
     "PULL_REQUEST_KEY",
     "RED_TEAM_CHECK",
@@ -33,6 +35,10 @@ MERGE_GUARD_KEY = "merge_guard"
 #: The plan its plan gate asks a person to approve (#727): steps, decisions and the
 #: hash the approval's audit entry names; or ``{"missing"}``, why none was written.
 PLAN_KEY = "plan"
+#: Why ``policy_loaded`` is unmet, or null when it is met (#272).
+POLICY_HELD_KEY = "policy_not_loaded"
+#: The preconditions that keep an agent from running, as last read (#793).
+PRECONDITIONS_UNMET_KEY = "preconditions_unmet"
 #: The pull request the run opened, ``{"number", "url"}``; its issue is told of it (#278).
 PULL_REQUEST_KEY = "pull_request"
 #: Every pull request a run opened when it opened more than one, a list shaped
