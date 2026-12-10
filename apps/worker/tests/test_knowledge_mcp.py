@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import MCPResource
@@ -38,6 +38,7 @@ from scf_knowledge import (
     SyncDirection,
 )
 from scf_mcp.client import MCPGatewayClient
+from scf_mcp.reference_server import start_http_server
 from scf_mcp.testing import FakeTransport, sample_connection, sample_transport
 from scf_worker.adapters.gateway_fetcher import GatewayMcpResourceFetcher
 from scf_worker.tasks.knowledge_mcp import refresh_stale_mcp_sources, run_sync
@@ -277,6 +278,82 @@ def test_read_only_no_tool_calls_ever(pg_factory: sessionmaker[Session]) -> None
 
 
 # --------------------------------------------------------------------------- #
+# The connection's real transport (#735)                                      #
+# --------------------------------------------------------------------------- #
+
+
+def _connect_source(factory: sessionmaker[Session], src_id: uuid.UUID, endpoint: str) -> None:
+    with factory() as session:
+        source = session.get(KnowledgeSource, src_id)
+        assert source is not None
+        source.config = {
+            **source.config,
+            "connection": {"transport": "http", "endpoint": endpoint, "auth": {"type": "none"}},
+        }
+        session.commit()
+
+
+def _state(factory: sessionmaker[Session], src_id: uuid.UUID) -> tuple[str, int, str | None]:
+    """The source's status, its number of chunks, and why its last run failed."""
+    with factory() as session:
+        source = session.get(KnowledgeSource, src_id)
+        assert source is not None
+        chunks = session.scalar(
+            select(func.count())
+            .select_from(RetrievalChunk)
+            .where(RetrievalChunk.knowledge_source_id == src_id)
+        )
+        run = session.scalars(
+            select(KnowledgeSyncRun)
+            .where(KnowledgeSyncRun.knowledge_source_id == src_id)
+            .order_by(KnowledgeSyncRun.started_at.desc())
+        ).first()
+        assert run is not None
+        return source.config["index_status"], chunks or 0, run.error
+
+
+def test_a_sync_reads_the_real_server_and_keeps_its_chunks_when_it_is_gone(
+    pg_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MCP_LIVE_TRANSPORT", "true")
+    _, src_id = _seed_source(pg_factory, namespaces=("engineering",))
+    store = _store(pg_factory)
+    server = start_http_server()
+    try:
+        _connect_source(pg_factory, src_id, server.url)
+        run_sync(str(src_id), SyncDirection.full, session_factory=pg_factory, store=store)
+    finally:
+        server.shutdown()
+    status, indexed, error = _state(pg_factory, src_id)
+    assert (status, error) == ("ready", None)
+    assert indexed > 0
+
+    run_sync(str(src_id), SyncDirection.incremental, session_factory=pg_factory, store=store)
+
+    status, kept, error = _state(pg_factory, src_id)
+    assert (status, kept) == ("error", indexed)
+    assert error
+
+
+@pytest.mark.parametrize(
+    ("live", "reason"),
+    [("false", "no live MCP transport configured"), ("true", "requires an endpoint")],
+)
+def test_a_source_whose_server_cannot_be_reached_says_why(
+    pg_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, live: str, reason: str
+) -> None:
+    monkeypatch.setenv("MCP_LIVE_TRANSPORT", live)
+    _, src_id = _seed_source(pg_factory)
+
+    run_sync(str(src_id), SyncDirection.full, session_factory=pg_factory, store=_store(pg_factory))
+
+    status, chunks, error = _state(pg_factory, src_id)
+    assert (status, chunks) == ("error", 0)
+    assert error is not None
+    assert reason in error
+
+
+# --------------------------------------------------------------------------- #
 # Freshness beat (AC12)                                                       #
 # --------------------------------------------------------------------------- #
 
@@ -293,6 +370,14 @@ def test_refresh_enqueues_only_stale_ready_sources(pg_factory: sessionmaker[Sess
     assert str(stale_id) in enqueued
     assert str(fresh_id) not in enqueued
     assert result["enqueued"] == enqueued
+
+
+def test_refresh_tries_a_failed_source_again(pg_factory: sessionmaker[Session]) -> None:
+    now = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
+    _, failed_id = _seed_source(pg_factory, status="error", last_synced_at=now - timedelta(hours=2))
+    enqueued: list[str] = []
+    refresh_stale_mcp_sources(session_factory=pg_factory, enqueue=enqueued.append, now=now)
+    assert enqueued == [str(failed_id)]
 
 
 def test_refresh_ignores_non_ready_sources(pg_factory: sessionmaker[Session]) -> None:

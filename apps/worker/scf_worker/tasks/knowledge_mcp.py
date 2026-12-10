@@ -9,9 +9,9 @@
 The heavy lifting is :class:`~scf_knowledge.mcp_indexer.McpSyncIndexer`; the
 tasks are thin and delegate to :func:`run_sync`, which is pure-ish (all I/O
 boundaries injectable) so it is tested directly against Postgres without a live
-Celery/Redis broker. ``build_mcp_fetcher`` defaults to a NullTransport-backed
-gateway client (no live MCP traffic) — the real transport is injected at the
-Phase-2 wire-up barrier, and tests override it with an in-memory fake.
+Celery/Redis broker. ``build_mcp_fetcher`` reaches the real server when
+``MCP_LIVE_TRANSPORT`` is set, as in the API and the MCP gateway; without it a sync
+ends in an error that says so. Tests may inject an in-memory fake.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
+from scf_contracts import MCPCapabilities, MCPConnection
 from scf_db.models import KnowledgeSource
 from scf_db.models.enums import KnowledgeSourceKind, SyncMode
 from scf_knowledge import (
@@ -33,7 +34,8 @@ from scf_knowledge import (
     SqlSyncRunRecorder,
     SyncDirection,
 )
-from scf_knowledge.mcp_indexer import McpResourceFetcher, SyncReport
+from scf_knowledge.mcp_chunking import McpResourceSnapshot
+from scf_knowledge.mcp_indexer import McpResourceFetcher, ResourceRef, SyncReport
 from scf_knowledge.sync import is_stale
 from scf_worker.adapters.gateway_fetcher import GatewayMcpResourceFetcher
 from scf_worker.celery_app import celery_app
@@ -62,27 +64,46 @@ def poll_seconds() -> float:
     return float(os.environ.get("MCP_INDEX_POLL_SECONDS", "300"))
 
 
-def build_mcp_fetcher(
-    *, slug: str, allowed_namespaces: list[str], endpoint: str | None = None
-) -> McpResourceFetcher:
-    """Default fetcher: a NullTransport gateway client (no live MCP traffic).
+def build_mcp_fetcher(descriptor: dict[str, Any]) -> McpResourceFetcher:
+    """A read-only fetcher over the connection's own transport.
 
-    Overridden in tests (and at the live wire-up barrier) to inject a real or
-    fake transport. Constructed lazily so importing this module stays hermetic.
+    Imported lazily so importing this module stays hermetic.
     """
-    from scf_contracts import MCPCapabilities, MCPConnection
+    from scf_mcp import live_transport_factory
     from scf_mcp.client import MCPGatewayClient
 
     conn = MCPConnection(
-        id=slug,
-        name=slug,
-        endpoint=endpoint,
-        allowed_namespaces=list(allowed_namespaces),
+        id=descriptor["slug"],
+        name=descriptor["slug"],
+        allowed_namespaces=descriptor["allowed_namespaces"],
         capabilities=MCPCapabilities(resources=True),
+        **descriptor["connection"],
     )
-    client = MCPGatewayClient()
+    transport = None
+    if os.environ.get("MCP_LIVE_TRANSPORT", "").strip().lower() in {"1", "true", "yes", "on"}:
+        transport = live_transport_factory(
+            token_resolver=lambda _conn: os.environ.get("MCP_TOKEN"),
+            timeout_s=float(os.environ.get("MCP_HTTP_TIMEOUT_S", "30")),
+            protocol_version=os.environ.get("MCP_PROTOCOL_VERSION", "2025-06-18"),
+        )(conn)
+    client = MCPGatewayClient(transport)
     client.connect(conn)
-    return GatewayMcpResourceFetcher(client, connection_slug=slug)
+    return GatewayMcpResourceFetcher(client, connection_slug=conn.id)
+
+
+class _NoFetcher:
+    """Stands in for a fetcher that couldn't be built, so the sync records why."""
+
+    def __init__(self, reason: Exception) -> None:
+        self._reason = reason
+
+    def list_resources(
+        self, *, namespaces: list[str] | None, cursor: str | None
+    ) -> tuple[list[ResourceRef], str | None]:
+        raise self._reason
+
+    def read_resource(self, uri: str) -> McpResourceSnapshot:
+        raise self._reason
 
 
 def _source_descriptor(session_factory: Callable[[], Any], source_id: UUID) -> dict[str, Any]:
@@ -95,7 +116,7 @@ def _source_descriptor(session_factory: Callable[[], Any], source_id: UUID) -> d
             "workspace_id": source.workspace_id,
             "slug": config.get("mcp_connection_id") or source.name,
             "allowed_namespaces": list(config.get("allowed_namespaces") or []),
-            "endpoint": config.get("endpoint"),
+            "connection": config.get("connection") or {},
         }
 
 
@@ -126,11 +147,10 @@ def run_sync(
     descriptor = _source_descriptor(factory, source_uuid)
 
     if fetcher is None:
-        fetcher = build_mcp_fetcher(
-            slug=descriptor["slug"],
-            allowed_namespaces=descriptor["allowed_namespaces"],
-            endpoint=descriptor["endpoint"],
-        )
+        try:
+            fetcher = build_mcp_fetcher(descriptor)
+        except Exception as exc:  # e.g. no endpoint: a failed sync, with its reason
+            fetcher = _NoFetcher(exc)
     store = store if store is not None else build_knowledge_service()
 
     indexer = McpSyncIndexer(
@@ -176,7 +196,10 @@ def refresh_stale_mcp_sources(
     enqueue: Callable[[str], None] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Enqueue an incremental sync for each stale, ready ``sync_and_index`` source."""
+    """Enqueue an incremental sync for each stale ``sync_and_index`` source that has synced.
+
+    One whose last sync failed is tried again: its server may be back.
+    """
     from scf_db import create_session_factory
 
     factory = session_factory or create_session_factory()
@@ -196,7 +219,7 @@ def refresh_stale_mcp_sources(
 
     for source in sources:
         try:
-            if (source.config or {}).get("index_status") != "ready":
+            if (source.config or {}).get("index_status") not in ("ready", "error"):
                 continue
             if is_stale(source, moment):
                 do_enqueue(str(source.id))
