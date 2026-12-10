@@ -13,7 +13,7 @@ records and orchestration.
 
 Key modules:
 
-* `models` — Pydantic v2 models + enums (the `forge-package.yaml` manifest, the
+* `models` — Pydantic v2 models + enums (the `scf-package.yaml` manifest, the
   registry `index.json`, install plan/result DTOs).
 * `manifest` — canonical artifact encoding + `content_hash` + fail-closed loader.
 * `index` — registry index parsing (`extra='forbid'`).

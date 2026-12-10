@@ -1,4 +1,4 @@
-# Example forge-package.yaml for an MCP connector (F32).
+# Example scf-package.yaml for an MCP connector (F32).
 # Installs read-only + pending: an admin must connect + supply credentials via F09.
 # transport: stdio is rejected by the install security floor.
 artifact:

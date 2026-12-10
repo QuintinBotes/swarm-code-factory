@@ -50,7 +50,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "The ``forge-package.yaml`` schema. ``extra='forbid'`` => fail-closed on typos.",
+  "description": "The ``scf-package.yaml`` schema. ``extra='forbid'`` => fail-closed on typos.",
   "properties": {
     "artifact": {
       "additionalProperties": true,

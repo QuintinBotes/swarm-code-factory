@@ -1,10 +1,12 @@
 // Light / dark / system theme. The palettes live in globals.css (`:root` and
 // `.dark`); this module only decides whether `<html>` carries `.dark`.
 
+import { LEGACY_KEYS, adoptLegacyKey } from "@/lib/legacy-storage";
+
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
-export const THEME_STORAGE_KEY = "forge-theme";
+export const THEME_STORAGE_KEY = "scf-theme";
 
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
@@ -15,6 +17,7 @@ const listeners = new Set<() => void>();
 /** The stored choice; anything else (or nothing stored) means "system". */
 export function readThemePreference(): ThemePreference {
   try {
+    adoptLegacyKey(window.localStorage, THEME_STORAGE_KEY);
     const value = window.localStorage.getItem(THEME_STORAGE_KEY);
     return value === "light" || value === "dark" ? value : "system";
   } catch {
@@ -88,6 +91,8 @@ export function watchSystemTheme(
  */
 export const THEME_INIT_SCRIPT = `(function(){try{var p=localStorage.getItem(${JSON.stringify(
   THEME_STORAGE_KEY,
+)});if(p===null)p=localStorage.getItem(${JSON.stringify(
+  LEGACY_KEYS[THEME_STORAGE_KEY],
 )});var d=p==="dark"||(p!=="light"&&window.matchMedia(${JSON.stringify(
   DARK_QUERY,
 )}).matches);var r=document.documentElement;r.classList.toggle("dark",d);r.style.colorScheme=d?"dark":"light"}catch(e){}})();`;

@@ -30,7 +30,7 @@ ssh_public_keys = {
 admin_ssh_cidrs = ["203.0.113.4/32"]
 
 # Pin to a release tag/sha before a real apply — do not ship "main".
-forge_repo_ref = "v1.0.0"
+scf_repo_ref = "v1.0.0"
 
 tags = {
   owner    = "platform-team"

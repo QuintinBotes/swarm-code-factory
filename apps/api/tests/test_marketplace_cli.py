@@ -44,7 +44,7 @@ def test_package_roundtrips_reverifiable_content_hash(tmp_path: Path) -> None:
         ]
     )
     assert code == 0
-    pkg_file = out / "forge-package.yaml"
+    pkg_file = out / "scf-package.yaml"
     assert pkg_file.is_file()
     # load_manifest recomputes + asserts the content_hash — no raise == re-verified.
     manifest = load_manifest(pkg_file.read_text())
