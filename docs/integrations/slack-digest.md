@@ -30,6 +30,9 @@ section posts one line that says so.
 - **Pull requests opened and still open**, linked.
 - **Runs failed or parked**, with the run's recorded reason.
 - **Approvals waiting**, oldest first, with how long each has waited.
+- **Waiting on a person**: how many of the inbox's other items wait, by reason.
+  A failed run counts only on the day it failed. Open spec questions are in the
+  inbox alone.
 - **Spend** of the runs that settled in the window, with usage that has no price
   counted separately instead of being left out.
 
@@ -52,3 +55,36 @@ A Slack failure is retried inside the notifier under its usual rules
 is recorded as `failed` with the error and tried again on the next check that
 day. A worker that stops in the middle of posting leaves the day claimed and it
 is not posted again: the digest can be missed, but never posted twice.
+
+## Pages
+
+Everything a run needs a person for has one reason, which the inbox groups by
+(`ExceptionReason` in `packages/contracts/scf_contracts/exception_reasons.py`).
+Four of them cannot wait for the inbox or the digest, and are posted to a Slack
+channel within about a minute:
+
+| Reason | When |
+| --- | --- |
+| `security_finding` | a run used up its retries with the secret scan, the dependency check or the static analysis still failing, or the audit log's hash chain is broken |
+| `canary_restore_failed` | a canary was aborted and the previous version was not restored |
+| `kill_switch` | an admin stopped the factory |
+| `fuse_tripped` | a repository lost its autonomy |
+
+The last two page once SCF has the factory stop and the fuse.
+
+Nothing is posted until a workspace admin turns it on:
+
+```bash
+curl -X PUT https://<host>/api/integration/slack/paging \
+  -H "Authorization: Bearer <admin key>" -H "Content-Type: application/json" \
+  -d '{"enabled": true, "channel": "#oncall"}'
+```
+
+- `PUT /integration/slack/paging` needs the workspace admin role and records an
+  `integration.slack_paging.updated` audit entry. `GET` returns the setting to
+  any member, or `404` before one is set.
+- The message names the reason, the workspace and the time, and nothing of a
+  repository or a run. What it is about is in the inbox, for a week.
+- The same thing pages once. A post Slack refuses is tried again every five
+  minutes for an hour, so a page can arrive twice, and one raised while paging
+  was off is not sent when it is turned on.

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_contracts.audit import AuditEvent
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.base import Base
-from scf_db.models import AuditLog, Workspace
+from scf_db.models import AuditLog, Page, Workspace
 from scf_worker.beat import AUDIT_VERIFY_TASK as BEAT_AUDIT_VERIFY_TASK
 from scf_worker.beat import BEAT_SCHEDULE
 from scf_worker.celery_app import celery_app
@@ -99,6 +99,10 @@ def test_verify_all_ok_and_detects_tamper(session: Session) -> None:
     assert event.actor_type == "system"
     assert event.severity == "critical"
     assert event.details["broken_at_seq"] == 2
+
+    run_verify_all(session)  # a chain still broken the next day pages no one again (#625)
+    [page] = session.scalars(select(Page))
+    assert (page.workspace_id, page.reason) == (WS, "security_finding")
 
 
 def test_tasks_and_beat_are_registered() -> None:

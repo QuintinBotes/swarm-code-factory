@@ -20,6 +20,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from scf_obs.analytics.exceptions import RepositoryExceptions, repository_exceptions
 from scf_obs.analytics.human import human_evidence
 
 if TYPE_CHECKING:
@@ -180,6 +181,8 @@ class FactoryMetricsReport(BaseModel):
     person_wait_time: PersonWaitMetric
     #: The last two for each repository with a landed change, by name.
     by_repository: list[RepositoryPeopleMetrics] = []
+    #: How often runs stopped for a person, for each repository (#625).
+    exceptions: list[RepositoryExceptions] = []
 
 
 def _ratio(numerator: int, denominator: int, *, sample: int, reason: str) -> dict[str, Any]:
@@ -340,6 +343,14 @@ class SqlFactoryMetricsReader:
         landed = [a.run_id for a in attempts if a.outcome == LANDED]
         with self._session_factory() as session:
             people = human_evidence(session, workspace_id, landed)
+            exceptions = repository_exceptions(
+                session,
+                workspace_id,
+                since=since,
+                until=until,
+                repository=repository,
+                source=source,
+            )
         attempts = [
             replace(
                 a,
@@ -353,7 +364,9 @@ class SqlFactoryMetricsReader:
             for a in attempts
         ]
         report = compute_factory_metrics(attempts, since=since, until=until, now=now)
-        return report.model_copy(update={"repository": repository, "source": source})
+        return report.model_copy(
+            update={"repository": repository, "source": source, "exceptions": exceptions}
+        )
 
     def attempts(
         self,

@@ -16,6 +16,7 @@ function item(id: string, kind: InboxKind, title: string): InboxItem {
   return {
     id,
     kind,
+    exception: kind === "approval" ? "approval" : "spend_cap",
     title,
     reason: "waiting",
     urgency: "blocking",
@@ -90,15 +91,15 @@ describe("InboxScreen", () => {
     expect(screen.getByTestId("decision-bar")).toBeInTheDocument();
   });
 
-  it("filters by kind", async () => {
+  it("filters by reason", async () => {
     await renderScreen();
-    const chips = screen.getByRole("group", { name: "Filter by kind" });
+    const chips = screen.getByRole("group", { name: "Filter by reason" });
     expect(within(chips).getAllByRole("button").map((b) => b.textContent)).toEqual([
       "All (3)",
       "Approvals (2)",
-      "Parked runs (1)",
+      "Spend caps reached (1)",
     ]);
-    const parked = within(chips).getByRole("button", { name: "Parked runs (1)" });
+    const parked = within(chips).getByRole("button", { name: "Spend caps reached (1)" });
     fireEvent.click(parked);
     expect(parked).toHaveAttribute("aria-pressed", "true");
     expect(rows()).toHaveLength(1);

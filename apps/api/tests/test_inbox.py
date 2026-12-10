@@ -219,6 +219,7 @@ def test_the_inbox_gathers_the_kinds_by_urgency_then_age_in_the_callers_workspac
         assert set(item) == {
             "id",
             "kind",
+            "exception",
             "title",
             "reason",
             "urgency",
@@ -346,3 +347,46 @@ def test_a_mark_hides_an_item_for_the_caller_only(
     assert item not in _ids(mine, include="dismissed")
     assert mine.put(f"/inbox/items/{item}/state", json={"state": "done"}).status_code == 404
     assert mine.put("/inbox/items/run:nope/state", json={"state": "hidden"}).status_code == 422
+
+
+def test_each_item_names_why_it_needs_a_person(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    """#625: the typed reason the inbox groups by, and a run that escalated on its own."""
+    client = make_client()
+    _approval(client)
+    _run(workflow_db, context={"parked": {"state": "x", "visit": 1, "reason": "budget_exhausted"}})
+    stop = {"to_state": "needs_human_input", "event": "low_confidence"}
+    for reason in ("out_of_scope: a.py", "reviewer_unavailable", "something else"):
+        _run(
+            workflow_db,
+            state="needs_human_input",
+            context={"transitions": [{**stop, "payload": {"reason": reason}}]},
+        )
+    _run(workflow_db, status=RunStatus.FAILED, state="failed", context={"start_error": "no"})
+    _review(workflow_db, at=T0)
+    task_id = workflow_db.seed_task(TEST_WORKSPACE_ID)
+    with workflow_db.factory() as s:
+        s.add(
+            AgentRun(
+                workspace_id=TEST_WORKSPACE_ID,
+                task_id=task_id,
+                status=RunStatus.ESCALATED,
+                output={"error": "no acceptance criterion proven", "stop_reason": "unproven"},
+            )
+        )
+        s.commit()
+
+    items = client.get("/inbox").json()["items"]
+    assert sorted((i["kind"], i["exception"]) for i in items) == [
+        ("approval", "deploy_approval"),
+        ("changes_requested", "changes_requested"),
+        ("run_failed", "run_failed"),
+        ("run_needs_input", "needs_human_input"),
+        ("run_needs_input", "out_of_scope"),
+        ("run_needs_input", "reviewer_unavailable"),
+        ("run_needs_input", "unproven"),
+        ("run_parked", "spend_cap"),
+    ]
+    [alone] = [i for i in items if i["exception"] == "unproven"]
+    assert (alone["urgency"], alone["reason"]) == ("blocking", "no acceptance criterion proven")

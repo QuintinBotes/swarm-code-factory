@@ -79,7 +79,12 @@ from scf_api.services.repositories import (
     update_repository,
     workspace_app,
 )
-from scf_api.services.slack_digest import DigestSettingIn, DigestSettingOut
+from scf_api.services.slack_digest import (
+    DigestSettingIn,
+    DigestSettingOut,
+    PagingSettingIn,
+    PagingSettingOut,
+)
 from scf_api.services.workflow_gate_hook import EngineFactory, _default_engine_factory
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
@@ -96,7 +101,7 @@ from scf_contracts import (
 )
 from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import APIKeyKind, ApprovalStatus, RepoProvider
-from scf_db.models import AgentRun, SlackDigestSetting
+from scf_db.models import AgentRun, PagingSetting, SlackDigestSetting
 from scf_integrations import (
     AuditSink,
     GitHubAuditEvent,
@@ -985,6 +990,47 @@ def put_slack_digest(
     )
     session.commit()
     return _digest_out(row)
+
+
+def _paging_out(row: PagingSetting) -> PagingSettingOut:
+    return PagingSettingOut(workspace_id=row.workspace_id, enabled=row.enabled, channel=row.channel)
+
+
+@router.get("/slack/paging", response_model=PagingSettingOut, summary="Where pages go.")
+def get_slack_paging(principal: ReaderDep, session: DbSession) -> PagingSettingOut:
+    """404 until a workspace admin has set it: until then nothing is paged."""
+    row = session.scalar(
+        select(PagingSetting).where(PagingSetting.workspace_id == principal.workspace_id)
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no paging is set")
+    return _paging_out(row)
+
+
+@router.put("/slack/paging", response_model=PagingSettingOut, summary="Set where pages go.")
+def put_slack_paging(
+    principal: AdminDep, session: DbSession, body: PagingSettingIn
+) -> PagingSettingOut:
+    """Turn paging on or off and set its channel (admin)."""
+    row = session.scalar(
+        select(PagingSetting).where(PagingSetting.workspace_id == principal.workspace_id)
+    )
+    if row is None:
+        row = PagingSetting(workspace_id=principal.workspace_id, **body.model_dump())
+        session.add(row)
+    else:
+        row.enabled, row.channel = body.enabled, body.channel
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="integration.slack_paging.updated",
+            actor_id=principal.user_id,
+            target_type="paging_setting",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    return _paging_out(row)
 
 
 @router.post(

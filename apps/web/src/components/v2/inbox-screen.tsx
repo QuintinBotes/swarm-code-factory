@@ -10,7 +10,7 @@ import { ACTION_META, actionForKey } from "@/components/approvals/approval-meta"
 import { DecisionBar, type ComposedAction } from "@/components/approvals/decision-bar";
 import { relativeTime } from "@/components/approvals/format";
 import { ReviewPanel } from "@/components/approvals/review-panel";
-import { INBOX_KINDS } from "@/components/inbox/inbox-view";
+import { INBOX_REASONS, waitsOnPerson } from "@/components/inbox/inbox-view";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
@@ -19,7 +19,7 @@ import { toast } from "@/components/ui/toast";
 import { useApprovalContext, useDecideApproval } from "@/lib/api/approvals";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { inboxKeys, useInbox } from "@/lib/api/inbox";
-import type { ApprovalAction, InboxItem, InboxKind } from "@/lib/api/types";
+import type { ApprovalAction, ExceptionReason, InboxItem } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
 import { holdDecision, useHeldDecisions } from "./held-decisions";
@@ -53,7 +53,7 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
   const held = useHeldDecisions();
   // Read once on mount, which the session gate leaves to the browser.
   const [snoozedIds, setSnoozedIds] = useState(readSnoozed);
-  const [chip, setChip] = useState<InboxKind | null>(null);
+  const [chip, setChip] = useState<ExceptionReason | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const list = useRef<HTMLUListElement>(null);
   const detail = useRef<HTMLElement>(null);
@@ -62,15 +62,15 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
   const waiting = all.filter((item) => item.state === "open" && !held.has(item.id));
   const snoozed = waiting.filter((item) => snoozedIds.includes(item.id));
   const open = waiting.filter((item) => !snoozedIds.includes(item.id));
-  const hiddenInApp = all.filter((i) => i.state !== "open" && i.kind !== "run_failed").length;
-  const kinds = INBOX_KINDS.map(({ kind, label }) => ({
-    kind,
+  const hiddenInApp = all.filter((i) => i.state !== "open" && waitsOnPerson(i)).length;
+  const reasons = INBOX_REASONS.map(([reason, label]) => ({
+    reason,
     label,
-    count: open.filter((item) => item.kind === kind).length,
+    count: open.filter((item) => item.exception === reason).length,
   })).filter(({ count }) => count > 0);
-  // A kind with nothing left has no chip to turn off, so it no longer filters.
-  const kind = kinds.some((k) => k.kind === chip) ? chip : null;
-  const shown = kind ? open.filter((item) => item.kind === kind) : open;
+  // A reason with nothing left has no chip to turn off, so it no longer filters.
+  const reason = reasons.some((r) => r.reason === chip) ? chip : null;
+  const shown = reason ? open.filter((item) => item.exception === reason) : open;
   const selected = shown.find((item) => item.id === selectedId) ?? shown[0];
 
   const snooze = (item: InboxItem, on: boolean) => {
@@ -111,15 +111,15 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
   return (
     <div className="flex flex-col gap-4">
       <h1 className="text-xl font-semibold">Inbox</h1>
-      {kinds.length > 0 ? (
-        <div role="group" aria-label="Filter by kind" className="flex flex-wrap gap-2">
-          {[{ kind: null, label: "All", count: open.length }, ...kinds].map((option) => (
+      {reasons.length > 0 ? (
+        <div role="group" aria-label="Filter by reason" className="flex flex-wrap gap-2">
+          {[{ reason: null, label: "All", count: open.length }, ...reasons].map((option) => (
             <Button
               key={option.label}
               size="sm"
-              variant={option.kind === kind ? "secondary" : "ghost"}
-              aria-pressed={option.kind === kind}
-              onClick={() => setChip(option.kind)}
+              variant={option.reason === reason ? "secondary" : "ghost"}
+              aria-pressed={option.reason === reason}
+              onClick={() => setChip(option.reason)}
             >
               {option.label} ({option.count})
             </Button>

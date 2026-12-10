@@ -5,13 +5,16 @@ Items are read from where each waiting state is already recorded, never copied:
 * ``approval``: the approval requests the caller can decide, exactly
   ``GET /approvals?mine=true&status=pending``;
 * ``run_parked``: a workflow run whose station parked (``context["parked"]``);
-* ``run_needs_input``: a workflow run at ``needs_human_input``;
+* ``run_needs_input``: a workflow run at ``needs_human_input``, and an agent run outside
+  any workflow that stopped for a person;
 * ``run_failed``: a failed workflow run its task has not started again since, and a
   failed agent run outside any workflow;
 * ``changes_requested``: a review that requested changes on a run's pull request,
   until a new commit is pushed, a new attempt starts or the pull request closes;
-* ``deploy_gate``, ``spec_question``, ``incident`` and ``budget_over_cap``: see
+* ``deploy_gate``, ``spec_question``, ``incident``, ``budget_over_cap`` and ``page``: see
   :mod:`scf_api.services.inbox_sources` (#617).
+
+Each names its :class:`ExceptionReason`, which the inbox groups by (#625).
 
 A caller gets only what they may act on: a run or a review takes the write permission,
 which moves runs. An item with work waiting on it is ``blocking``; here that is all of
@@ -35,16 +38,27 @@ from sqlalchemy.orm import Session
 from scf_api.auth.rbac import Permission, can
 from scf_api.deps import Principal
 from scf_api.schemas.inbox import InboxItem, InboxKind
-from scf_approval.models import ApprovalSummary
+from scf_approval.models import ApprovalSummary, GateType
+from scf_contracts.exception_reasons import (
+    ExceptionReason,
+    agent_run_reason,
+    reason_for,
+    run_reasons,
+)
 from scf_db.models import AgentRun, ChangeOutcome, RunIntervention, Task, WorkflowRun
 from scf_db.models.enums import RunStatus, WorkflowState
 from scf_db.models.inbox import InboxItemState
 from scf_obs.analytics.factory import FOREIGN_COMMIT, REVIEW_CHANGES_REQUESTED
 
-__all__ = ["inbox_items", "set_item_state", "sort_key"]
+__all__ = ["inbox_items", "run_items", "set_item_state", "sort_key"]
 
 _EPOCH = datetime.min.replace(tzinfo=UTC)
 _NOT_BUILDERS = ("reviewer", "verifier")
+#: The gates that are more than an ordinary approval.
+_GATE_REASONS = {
+    GateType.AUTOMATION_ACTION: ExceptionReason.HELD_ACTION,
+    GateType.DEPLOY: ExceptionReason.DEPLOY_APPROVAL,
+}
 
 
 def _utc(value: datetime | None) -> datetime:
@@ -58,6 +72,19 @@ def _run_reason(run: WorkflowRun) -> str:
     transitions = run.context.get("transitions") or []
     payload = (transitions[-1].get("payload") or {}) if transitions else {}
     return str(payload.get("reason") or run.context.get("last_event") or run.current_state)
+
+
+def _exception(run: WorkflowRun) -> ExceptionReason:
+    """The typed reason the run waits now."""
+    if isinstance(parked := run.context.get("parked"), dict):
+        return reason_for(parked.get("reason"))
+    reasons = run_reasons(run.context, status=run.status.value)
+    return reasons[-1] if reasons else ExceptionReason.NEEDS_HUMAN_INPUT
+
+
+def run_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
+    """Every run and review of a workspace that waits on someone."""
+    return _run_items(session, workspace_id) + _review_items(session, workspace_id)
 
 
 def _run_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
@@ -111,6 +138,7 @@ def _run_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
             InboxItem(
                 id=item_id,
                 kind=kind,
+                exception=_exception(run),
                 title=title,
                 reason=reason,
                 urgency="normal" if kind == "run_failed" else "blocking",
@@ -118,26 +146,27 @@ def _run_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
                 link=link,
             )
         )
-    failed_alone = session.execute(
+    alone = session.execute(
         select(AgentRun, Task.title)
         .join(Task, Task.id == AgentRun.task_id)
         .where(
             AgentRun.workspace_id == workspace_id,
             AgentRun.workflow_run_id.is_(None),
-            AgentRun.status == RunStatus.FAILED,
+            AgentRun.status.in_((RunStatus.FAILED, RunStatus.ESCALATED)),
         )
     ).all()
     items += [
         InboxItem(
             id=f"agent_run:{run.id}",
-            kind="run_failed",
+            kind="run_failed" if run.status == RunStatus.FAILED else "run_needs_input",
+            exception=agent_run_reason(run.output),
             title=title,
-            reason=str((run.output or {}).get("error") or "failed"),
-            urgency="normal",
+            reason=str((run.output or {}).get("error") or run.status.value),
+            urgency="normal" if run.status == RunStatus.FAILED else "blocking",
             waiting_since=_utc(run.completed_at or run.updated_at),
             link=f"/runs/{run.id}",
         )
-        for run, title in failed_alone
+        for run, title in alone
     ]
     return items
 
@@ -185,6 +214,7 @@ def _review_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
             InboxItem(
                 id=f"review:{review.id}",
                 kind="changes_requested",
+                exception=ExceptionReason.CHANGES_REQUESTED,
                 title=title,
                 reason=f"changes requested ({review.source_key})",
                 urgency="blocking",
@@ -212,6 +242,7 @@ def inbox_items(
         InboxItem(
             id=f"approval:{a.id}",
             kind="approval",
+            exception=_GATE_REASONS.get(a.gate_type, ExceptionReason.APPROVAL),
             title=a.title,
             reason=f"{a.gate_type.value} approval",
             urgency="blocking",
@@ -222,8 +253,7 @@ def inbox_items(
     ]
     items += sources
     if can(principal.role, Permission.WRITE):
-        items += _run_items(session, workspace_id)
-        items += _review_items(session, workspace_id)
+        items += run_items(session, workspace_id)
     states: dict[str, Any] = dict(
         session.execute(
             select(InboxItemState.item_id, InboxItemState.state).where(

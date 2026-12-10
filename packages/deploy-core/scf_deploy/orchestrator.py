@@ -23,7 +23,9 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from scf_contracts import RiskReader
+from scf_contracts.exception_reasons import ExceptionReason
 from scf_db.models.deployment import Deployment, Environment
+from scf_db.paging import raise_page
 from scf_deploy.engine import DeploymentStateMachine
 from scf_deploy.freeze import Clock, SystemClock
 from scf_deploy.gate import (
@@ -301,6 +303,14 @@ class DeploymentOrchestrator:
         )
         if can_restore:
             self._do_rollback(dep)
+        if dep.state != DeploymentState.ROLLED_BACK:
+            raise_page(
+                self.session,
+                dep.workspace_id,
+                ExceptionReason.CANARY_RESTORE_FAILED,
+                key=f"deployment:{dep.id}",
+                link="/deployments",
+            )
         if self.audit is not None:
             self.audit(
                 "deployment.canary_aborted",
