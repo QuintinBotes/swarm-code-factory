@@ -827,12 +827,18 @@ def execute_run(
     parsed, events = pin_policy_commit(run.objective), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
-    with prepared_workspace(
-        parsed,
-        run_id=run.run_id,
-        workspace_id=run.workspace_id,
-        model=assisted_model(client, parsed.model),
-    ) as workspace:
+    if parsed.run_kind == "report":
+        from scf_worker.report_run import finish_report, report_workspace
+
+        workspaces = report_workspace(parsed, run_id=run.run_id, workspace_id=run.workspace_id)
+    else:
+        workspaces = prepared_workspace(
+            parsed,
+            run_id=run.run_id,
+            workspace_id=run.workspace_id,
+            model=assisted_model(client, parsed.model),
+        )
+    with workspaces as workspace:
         if events is not None:
             events.emit(
                 RunEventDraft(
@@ -840,7 +846,7 @@ def execute_run(
                     summary=parsed.objective[:120],
                     payload={
                         "repo": parsed.context.get("repo_full_name"),
-                        "branch": workspace.branch if workspace else None,
+                        "branch": (workspace.branch or None) if workspace else None,
                     },
                 )
             )
@@ -862,7 +868,9 @@ def execute_run(
             except Exception:  # a time limit too: the worktree goes with the run
                 keep_unfinished_work(workspace, "interrupted")
                 raise
-        if workspace is not None:
+        if parsed.run_kind == "report":
+            finish_report(result, workspace)
+        elif workspace is not None:
             if result.status is not RunStatus.SUCCEEDED:
                 wip = keep_unfinished_work(workspace, result.status.value)
                 if wip:
@@ -1318,10 +1326,15 @@ def _event_sink(run_id: uuid.UUID, workspace_id: uuid.UUID) -> RunRecord:
 
 
 def _emit_terminal(events: RunRecord | None, result: AgentRunResult) -> None:
+    from celery.exceptions import SoftTimeLimitExceeded
+
     if events is None:
         return
-    for draft in terminal_drafts(result):
-        events.emit(draft)
+    try:
+        for draft in terminal_drafts(result):
+            events.emit(draft)
+    except SoftTimeLimitExceeded:  # the run is over: what is left is to record its outcome
+        logger.warning("the time limit was reached as the run's last events were recorded")
 
 
 def _record_run_outcome(
@@ -1376,6 +1389,9 @@ def _write_run_outcome(
         row.output = result.model_dump(mode="json") | {
             key: previous[key] for key in ("tracker_writeback", EXECUTOR_KEY) if previous.get(key)
         }
+        ran = (result.artifacts.get("model_usage") or {}).get("model") or ""
+        if ran.startswith("local-cli"):  # the CLI that answered; the row has the setting's label
+            row.model = ran
         row.confidence = result.confidence
         # The tier the run's commands ran in (#184); an unknown value never fails the record.
         sandbox_kind = result.artifacts.get("sandbox_kind")

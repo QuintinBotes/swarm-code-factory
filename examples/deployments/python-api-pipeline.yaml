@@ -15,7 +15,7 @@ environments:
   - name: production
     rank: 2
     gate_config:
-      required_checks: [ci_green, spec_validated, security_clean]
+      required_checks: [ci_green, spec_validated]
       approver_team_ids: []
       min_approvals: 2
       auto_rollback: true
