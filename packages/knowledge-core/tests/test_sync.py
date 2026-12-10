@@ -503,6 +503,11 @@ def test_links_and_special_files_are_counted_as_skipped(
     assert "pkg/f.py (link)" in result.files_skipped_sample
 
 
+def test_a_byte_order_mark_is_not_part_of_a_files_text(tmp_path: Path) -> None:
+    (tmp_path / "a.cs").write_bytes(b"\xef\xbb\xbfclass A {}\n")
+    assert dict(iter_source_files(tmp_path)) == {"a.cs": "class A {}\n"}
+
+
 def _swap_on_read(monkeypatch: pytest.MonkeyPatch, trigger: bytes, swap: Any) -> None:
     """Run ``swap`` once, while the walk reads the file whose bytes are ``trigger``."""
     decode = sync_module._decode

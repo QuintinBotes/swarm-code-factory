@@ -235,7 +235,7 @@
     },
     "specs": {
       "type": "object",
-      "description": "The spec engine's shared store, mounted at /srv/forge/specs in the api, workers and MCP gateway (#366).",
+      "description": "The spec engine's shared store, mounted at /srv/scf/specs in the api, workers and MCP gateway (#366).",
       "properties": {
         "persistence": {
           "type": "object",

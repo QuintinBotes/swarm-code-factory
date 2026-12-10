@@ -24,7 +24,7 @@ tests:
       - equal: {path: data.SCF_PROJECTION_BACKEND, value: db}
       - equal: {path: data.SCF_SECRET_BACKEND, value: db}
       - equal: {path: data.SCF_REALTIME_BACKEND, value: redis}
-      - equal: {path: data.SCF_SPEC_ROOT, value: /srv/forge/specs}
+      - equal: {path: data.SCF_SPEC_ROOT, value: /srv/scf/specs}
   - it: the Secret carries the master key as SCF_SECRET_KEY
     template: templates/secret.yaml
     asserts:
@@ -71,7 +71,7 @@ tests:
     asserts: &mounted
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
-          content: {name: specs, mountPath: /srv/forge/specs}
+          content: {name: specs, mountPath: /srv/scf/specs}
       - contains:
           path: spec.template.spec.volumes
           content: {name: specs, persistentVolumeClaim: {claimName: forge-specs}}

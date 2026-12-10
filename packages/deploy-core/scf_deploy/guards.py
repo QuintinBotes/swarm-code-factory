@@ -65,7 +65,7 @@ def auto_rollback_enabled(ctx: GuardContext) -> bool:
 
 
 def auto_rollback_disabled(ctx: GuardContext) -> bool:
-    return not ctx.gate_config().auto_rollback
+    return not auto_rollback_enabled(ctx)
 
 
 def canary_rollout(ctx: GuardContext) -> bool:

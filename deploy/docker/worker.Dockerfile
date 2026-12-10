@@ -27,7 +27,8 @@ RUN groupadd -g 1000 scf && useradd -u 1000 -g scf -m scf \
 # a named volume over it Docker seeds the volume from this directory and the
 # non-root process can write. A volume mounted onto a path absent from the image
 # is created root-owned, and the engine then fails to write any spec.
-RUN mkdir -p /srv/forge/specs /srv/forge/worktrees && chown -R scf:scf /srv/forge
+# /srv/forge: the path before the rename, for settings that still name it (until 0.2.0).
+RUN mkdir -p /srv/scf/specs /srv/scf/worktrees && chown -R scf:scf /srv/scf && ln -s /srv/scf /srv/forge
 USER scf
 
 CMD ["celery", "-A", "scf_worker", "worker", "--loglevel=info"]

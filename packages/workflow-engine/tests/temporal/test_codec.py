@@ -165,3 +165,26 @@ async def test_a_value_on_its_own_line_of_a_json_string_is_masked(text: str) -> 
     assert REDACTED in out["diff"]
     assert out["diff"].count("\n") == text.count("\n")
     assert (out["note"], out["count"]) == ("a\tb \\ é", 1.5)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"token": 5},
+        {"password": [1, None, True]},
+        {"token": 5, "password": ["s3cret-value", {"note": "ok"}]},
+        {"token": 5, "code": 'password = "s3cret-value"; say = \'a "quoted" word\'\npassword: x'},
+        {"token": 5, "inner": json.dumps({"password": 'a "s3cret-value" b'})},
+        {"token": 5, "password": 's3cret-value" and \\ more'},
+    ],
+)
+@pytest.mark.asyncio
+async def test_what_the_codec_writes_always_decodes(value: dict[str, object]) -> None:
+    """Masking never breaks a payload's JSON, or what is not a string in it (#852)."""
+    codec = RedactingEncryptionCodec(KEY)
+    [decoded] = await codec.decode(await codec.encode([_payload(json.dumps(value))]))
+
+    out = json.loads(decoded.data)
+    assert out.keys() == value.keys()
+    assert "s3cret-value" not in decoded.data.decode()
+    assert out.get("token") == value.get("token")

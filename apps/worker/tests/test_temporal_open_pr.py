@@ -327,7 +327,7 @@ def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     # Production refuses in-memory stores at load (#366); these tests only read the environment.
     for name in DURABLE_STORE_BACKENDS:
         monkeypatch.setenv(f"SCF_{name.upper()}", "db")
-    monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
+    monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/scf/specs")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
