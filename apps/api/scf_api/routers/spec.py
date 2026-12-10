@@ -41,6 +41,7 @@ from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.board import BoardServiceDep
 from scf_api.services import spec_version_service
+from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.spec_draft_service import SpecDraft, draft_spec
 from scf_api.services.spec_import_service import SpecImport, SpecImportRequest, import_spec
 from scf_api.settings import get_settings
@@ -551,13 +552,31 @@ def spec_plan(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
 
 
 @router.post("/specs/{spec_id}/approve", response_model=SpecManifest, dependencies=[DecideGate])
-def approve_spec(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
+def approve_spec(
+    engine: EngineDep,
+    spec_id: SpecRef,
+    db: DbSession,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+) -> SpecManifest:
     """Approve a spec (the human gate); moves it to ``approved``.
 
     409 naming what is missing when the spec has no repositories or no
     acceptance criteria: its tasks would have nothing to run against or verify.
+    409 too naming each of its ``repos`` that is not a repository registered and
+    active in the workspace (#682): no run could resolve it.
     """
     with _spec_errors():
+        repos = engine.read_manifest(spec_id).repos
+        unregistered = [r for r in repos if not repo_connected(db, principal.workspace_id, r)]
+        if unregistered:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"spec cannot be approved: {', '.join(unregistered)} "
+                    f"{'is' if len(unregistered) == 1 else 'are'} not a repository registered "
+                    "in this workspace; register it with POST /integration/repositories"
+                ),
+            )
         return engine.approve_spec(spec_id)
 
 

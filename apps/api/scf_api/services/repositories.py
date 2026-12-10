@@ -67,6 +67,38 @@ def _github_api(host: str) -> str:
     return base
 
 
+def _unseen(client: httpx.Client, jwt: str, host: str, path: str) -> str:
+    """Why the App cannot see ``path``, naming where a person fixes it (#682)."""
+    owner, name = path.split("/")
+    listed = client.get(
+        "/app/installations", params={"per_page": 100}, headers={"Authorization": f"Bearer {jwt}"}
+    )
+    # shortcut: reads the first 100 installations; page through them if an App has more.
+    found = next(
+        (
+            i
+            for i in (listed.json() if listed.status_code < 400 else [])
+            if str((i.get("account") or {}).get("login", "")).lower() == owner.lower()
+        ),
+        None,
+    )
+    if found is None:
+        return (
+            f"the workspace's GitHub App cannot see {path} on {host}: it is not installed on "
+            f"{owner}. Install the App on {owner} with access to {name}, then register again"
+        )
+    settings = (
+        f"organizations/{owner}/settings/installations/{found['id']}"
+        if (found.get("account") or {}).get("type") == "Organization"
+        else f"settings/installations/{found['id']}"
+    )
+    return (
+        f"the workspace's GitHub App cannot see {path} on {host}: its installation on {owner} "
+        f"does not include {name}. Add {name} under Repository access at "
+        f"https://{host}/{settings}, then register again"
+    )
+
+
 def workspace_app(vault: SecretVault, workspace_id: uuid.UUID) -> tuple[str, str, str] | None:
     """``(source, app id, private key)`` of the GitHub App the workspace's runs use (#599).
 
@@ -109,12 +141,12 @@ def lookup_github(
     api = _github_api(host)
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": API_VERSION}
     with httpx.Client(base_url=api, transport=transport, headers=headers, timeout=10.0) as client:
+        jwt = build_app_jwt(app_id, key)
         found = client.get(
-            f"/repos/{path}/installation",
-            headers={"Authorization": f"Bearer {build_app_jwt(app_id, key)}"},
+            f"/repos/{path}/installation", headers={"Authorization": f"Bearer {jwt}"}
         )
         if found.status_code == 404:
-            raise RepositoryRefused(f"the workspace's GitHub App cannot see {path} on {host}")
+            raise RepositoryRefused(_unseen(client, jwt, host, path))
         if found.status_code >= 400:
             raise GitHubError("installation lookup rejected", status_code=found.status_code)
         installation_id = str(found.json()["id"])
