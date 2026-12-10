@@ -785,6 +785,8 @@ def test_a_policy_linked_outside_the_root_fails_the_run_without_its_content(
     assert resp.status_code == 202, resp.text
     ((sid, job),) = enqueued
     monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    # The worker is configured with the api's sync root, as on a server.
+    monkeypatch.setattr("scf_worker.syncer.knowledge_sync_root", lambda: str(sync_dir.parent))
     with pytest.raises(ValueError):
         sync_source_task(sid, **job)
 
@@ -815,6 +817,8 @@ def test_sync_status_names_why_files_were_left_out(
     assert (pending["files_skipped"], pending["files_skipped_sample"]) == ({}, [])
     ((sid, job),) = enqueued
     monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    # The worker is configured with the api's sync root, as on a server.
+    monkeypatch.setattr("scf_worker.syncer.knowledge_sync_root", lambda: str(sync_dir.parent))
     sync_source_task(sid, **job)
 
     status = client.get(f"/knowledge/sources/{source_id}/sync").json()

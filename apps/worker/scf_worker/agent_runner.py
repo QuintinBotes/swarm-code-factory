@@ -83,7 +83,7 @@ from scf_obs.genai import agent_span
 from scf_worker.celery_app import celery_app
 from scf_worker.criterion_proof import NO_TESTS_COMMAND, PROVEN, proof_summary, prove_criteria
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
-from scf_worker.finalizer import push_and_open_pr, workspace_credentials
+from scf_worker.finalizer import push_and_open_pr, push_branch, workspace_credentials
 from scf_worker.held_out_check import changed_test_hooks
 from scf_worker.observability import process_usage_meter
 from scf_worker.observability.cost import MeteredModelClient, RunCostScope
@@ -94,7 +94,12 @@ from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
-from scf_worker.run_workspace import ToolchainMissing, prepared_workspace, run_declared_checks
+from scf_worker.run_workspace import (
+    RunWorkspace,
+    ToolchainMissing,
+    prepared_workspace,
+    run_declared_checks,
+)
 
 if TYPE_CHECKING:
     from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -761,8 +766,16 @@ def execute_run(
             cost_scope=cost_scope,
         )
         with agent_span(run_id=run.run_id, workspace_id=run.workspace_id):
-            result = run_objective(runner, parsed)
+            try:
+                result = run_objective(runner, parsed)
+            except Exception:  # a time limit too: the worktree goes with the run
+                keep_unfinished_work(workspace, "interrupted")
+                raise
         if workspace is not None:
+            if result.status is not RunStatus.SUCCEEDED:
+                wip = keep_unfinished_work(workspace, result.status.value)
+                if wip:
+                    result.artifacts["wip_commit"] = wip
             # The branch outlives the worktree; close-out delivers it.
             result.artifacts["branch"] = workspace.branch
             tree, git_dir = workspace.path, workspace.git_dir
@@ -800,6 +813,30 @@ def execute_run(
     if persist_recording:
         _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
     return result
+
+
+#: The message of the commit that keeps an unfinished run's uncommitted work (#648).
+WIP_COMMIT_MESSAGE = "WIP: work left uncommitted when the run ended {how}"
+
+
+def keep_unfinished_work(workspace: RunWorkspace | None, how: str) -> str | None:
+    """Commit what a run that did not succeed left uncommitted to its branch (#648).
+
+    The worktree is removed with the run but the branch stays, and only a succeeded
+    run's branch is delivered, so this keeps the work for the person who picks the run
+    up. It goes through the run's own ``git_commit`` tool, whose git calls name the
+    checkout's recorded git dir (#631). Returns the commit, or ``None`` when nothing
+    was left or the commit failed: keeping the work never changes the run's outcome.
+    """
+    commit = workspace.tools.get("git_commit") if workspace is not None else None
+    if commit is None:
+        return None
+    try:
+        kept = commit.run({"message": WIP_COMMIT_MESSAGE.format(how=how)})
+    except Exception:
+        logger.exception("could not commit an unfinished run's work")
+        return None
+    return str(kept.data["sha"]) if kept.ok else None
 
 
 def _run_cost_scope(
@@ -1240,7 +1277,9 @@ def _finalize(
     Records the outcome in ``result.artifacts["pull_request"]``: ``opened`` with
     the PR, ``no_changes``, ``not_configured`` (the workspace has no GitHub App
     credentials, #186), or a failure that fails the run — delivery that did not
-    happen is not success.
+    happen is not success. A target with ``delivery: branch`` (#638) pushes the
+    branch and opens no PR: ``result.artifacts["delivery"]`` names the branch, its
+    commit and ``pushed``, ``not_configured`` or ``failed``.
     """
     from scf_api.services.agent_dispatch import ungoverned_runs_allowed
     from scf_api.services.workflow_engine import resolve_backend
@@ -1261,6 +1300,31 @@ def _finalize(
         return
     workspace_id = uuid.UUID(str(objective.context["workspace_id"]))
     credentials = workspace_credentials(workspace_id, str(repo_full_name))
+    if target is not None and target.delivery == "branch":
+        delivery: dict[str, Any] = {
+            "mode": "branch",
+            "branch": branch,
+            "commit": result.artifacts.get("head_commit"),
+            "status": "not_configured" if credentials is None else "pushed",
+        }
+        result.artifacts["delivery"] = delivery
+        if credentials is None:
+            return
+        try:
+            push_branch(
+                repo_path=repo_path,
+                branch=branch,
+                repo_full_name=str(repo_full_name),
+                workspace_id=workspace_id,
+                credentials=credentials,
+                run_id=run_id,
+            )
+        except Exception as exc:  # the branch was not delivered
+            message = SecretRedactor().redact(_default_redactor()(f"{type(exc).__name__}: {exc}"))
+            result.status = RunStatus.FAILED
+            result.error = f"run branch could not be pushed: {message}"
+            delivery.update(status="failed", error=message)
+        return
     if credentials is None:
         result.artifacts["pull_request"] = {"status": "not_configured"}
         return

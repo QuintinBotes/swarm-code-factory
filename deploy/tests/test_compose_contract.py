@@ -595,3 +595,33 @@ def test_docker_proxy_verbs_unchanged_by_f34() -> None:
     assert {verb for verb in expected if env.get(verb) == "1"} == expected
     for denied in ("NETWORKS", "VOLUMES", "SWARM", "SERVICES", "SECRETS", "BUILD"):
         assert env[denied] == "0"
+
+
+# --------------------------------------------------------------------------- #
+# #657 — the migrate one-shot                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def test_migrate_applies_the_migrations_once_the_database_is_healthy() -> None:
+    migrate = _service("migrate")
+    assert migrate["command"] == ["alembic", "-c", "packages/db/alembic.ini", "upgrade", "head"]
+    assert migrate["restart"] == "no"
+    assert migrate["image"] == _service("api")["image"]
+    assert (
+        migrate["environment"]["SCF_DATABASE_URL"]
+        == (_service("api")["environment"]["SCF_DATABASE_URL"])
+    )
+    assert migrate["depends_on"] == {"db": {"condition": "service_healthy"}}
+
+
+def test_every_service_that_uses_the_database_waits_for_the_migrations() -> None:
+    users = [
+        name
+        for name, svc in _compose()["services"].items()
+        if name != "migrate" and "SCF_DATABASE_URL" in (svc.get("environment") or {})
+    ]
+    assert {"api", "worker"} <= set(users)
+    for name in users:
+        assert _service(name)["depends_on"]["migrate"] == {
+            "condition": "service_completed_successfully"
+        }, name

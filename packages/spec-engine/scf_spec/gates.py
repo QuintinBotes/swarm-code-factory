@@ -80,10 +80,27 @@ def check_approval_gate(manifest: SpecManifest) -> SpecManifest:
     return manifest
 
 
+def check_edit(stored: SpecManifest | None, edited: SpecManifest) -> SpecManifest:
+    """Return ``edited`` as it may be saved by a document edit (#680).
+
+    A document never sets the status: the stored one is kept (a new spec starts
+    at ``draft``), so ``approved`` is reached only through ``approve_spec`` and its
+    gate. An edit that changes a spec already past the human gate sends it back
+    to ``draft``, so an approval always covers the text that runs.
+    """
+    if stored is None:
+        return edited.model_copy(update={"status": SpecStatus.DRAFT})
+    kept = edited.model_copy(update={"status": stored.status})
+    if stored.status in IMPLEMENTABLE_STATUSES and kept != stored:
+        return kept.model_copy(update={"status": SpecStatus.DRAFT})
+    return kept
+
+
 __all__ = [
     "IMPLEMENTABLE_STATUSES",
     "REVIEWABLE_STATUSES",
     "check_approval_gate",
+    "check_edit",
     "check_implementation_gate",
     "check_review_gate",
 ]

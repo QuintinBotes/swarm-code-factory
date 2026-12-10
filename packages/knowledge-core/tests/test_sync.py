@@ -20,6 +20,7 @@ network, no live services.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import uuid
 from collections.abc import Iterator, Mapping
@@ -42,6 +43,7 @@ from scf_knowledge.sync import (
     DEFAULT_MAX_COMMITS,
     MAX_COMMITS,
     ChangeSet,
+    OutsideSyncRootError,
     commit_limit,
     full_sync,
     git_changed_files,
@@ -49,6 +51,7 @@ from scf_knowledge.sync import (
     incremental_sync,
     iter_source_files,
     read_repo_files,
+    resolve_sync_root,
     sync_source,
     sync_tracker,
 )
@@ -409,6 +412,85 @@ def test_iter_source_files_never_follows_a_link_out_of_the_root(tmp_path: Path) 
     assert dict(iter_source_files(repo)) == {"a.py": "a = 1\n"}
 
 
+def _swap_on_read(monkeypatch: pytest.MonkeyPatch, trigger: bytes, swap: Any) -> None:
+    """Run ``swap`` once, while the walk reads the file whose bytes are ``trigger``."""
+    decode = sync_module._decode
+
+    def hooked(data: bytes) -> tuple[str | None, str | None]:
+        if data == trigger and not getattr(hooked, "done", False):
+            hooked.done = True  # type: ignore[attr-defined]
+            swap()
+        return decode(data)
+
+    monkeypatch.setattr(sync_module, "_decode", hooked)
+
+
+def _swap_for_link(path: Path, target: Path) -> None:
+    """Move the directory ``path`` aside and put a link to ``target`` in its place."""
+    path.rename(path.with_name(path.name + ".moved"))
+    path.symlink_to(target, target_is_directory=True)
+
+
+@pytest.fixture
+def swap_tree(tmp_path: Path) -> tuple[Path, Path]:
+    """``repo`` and a sibling ``outside`` holding the same layout with other text."""
+    repo, outside = tmp_path / "repo", tmp_path / "outside"
+    for base, text in ((repo, "inside"), (outside, "outside")):
+        for rel in ("pkg/sub/c.py", "pkg/b.py", "z/d.py"):
+            (base / rel).parent.mkdir(parents=True, exist_ok=True)
+            (base / rel).write_text(f"{text} = '{rel}'\n", encoding="utf-8")
+    (repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+    return repo, outside
+
+
+def test_a_directory_swapped_for_a_link_mid_walk_is_never_read_through(
+    swap_tree: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, outside = swap_tree
+
+    def swap() -> None:
+        _swap_for_link(repo / "pkg", outside / "pkg")  # its sub/ is not walked yet
+        _swap_for_link(repo / "z", outside / "z")  # listed in the root, not entered yet
+
+    _swap_on_read(monkeypatch, b"inside = 'pkg/b.py'\n", swap)
+
+    found = dict(iter_source_files(repo))
+
+    # pkg/sub is read from the directory the walk opened, z (now a link) is skipped.
+    assert found == {
+        "a.py": "a = 1\n",
+        "pkg/b.py": "inside = 'pkg/b.py'\n",
+        "pkg/sub/c.py": "inside = 'pkg/sub/c.py'\n",
+    }
+
+
+def test_a_root_swapped_for_a_link_mid_sync_fails_the_sync(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    swap_tree: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, outside = swap_tree
+    _swap_on_read(monkeypatch, b"a = 1\n", lambda: _swap_for_link(repo, outside))
+
+    with pytest.raises(ValueError, match="the sync root was replaced during the sync"):
+        sync_source(store, str(source_id), repo, mode=SyncMode.FULL)
+
+    with session_factory() as session:
+        contents = list(session.scalars(select(RetrievalChunk.content)))
+    assert not any("outside" in content for content in contents)
+
+
+def test_a_root_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+
+    with pytest.raises(ValueError, match="missing or not a directory"):
+        dict(iter_source_files(tmp_path / "link"))
+
+
 def test_read_repo_files_round_trips(tmp_path: Path) -> None:
     (tmp_path / "a.py").write_text("a = 1\n", encoding="utf-8")
     (tmp_path / "b.md").write_text("# b\n", encoding="utf-8")
@@ -547,13 +629,13 @@ def test_sync_source_incremental_requires_base_ref(
 def _count_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The files a sync opens, recorded as it opens them."""
     opened: list[str] = []
-    real = sync_module._open_no_follow
+    real = sync_module._read_at
 
-    def recording(path: str, flags: int) -> int:
-        opened.append(Path(path).name)
-        return real(path, flags)
+    def recording(dir_fd: int, name: str, max_bytes: int) -> Any:
+        opened.append(name)
+        return real(dir_fd, name, max_bytes)
 
-    monkeypatch.setattr(sync_module, "_open_no_follow", recording)
+    monkeypatch.setattr(sync_module, "_read_at", recording)
     return opened
 
 
@@ -1609,3 +1691,28 @@ def test_a_linked_policy_refuses_the_sync_without_reading_it(
     with pytest.raises(ValueError, match=r"^policy file is not a regular file") as info:
         sync_source(store, str(source_id), repo, mode=SyncMode.FULL)
     assert _PLANTED not in str(info.value)
+
+
+def test_resolve_sync_root_keeps_a_root_inside_the_workspace_directory(tmp_path: Path) -> None:
+    top = tmp_path / "sync"
+    (top / "ws" / "repo").mkdir(parents=True)
+    (top / "other").mkdir()
+    (top / "ws0").mkdir()  # shares the workspace directory's prefix
+    (top / "ws" / "out").symlink_to(top / "other", target_is_directory=True)
+    repo = os.path.realpath(top / "ws" / "repo")
+    assert resolve_sync_root(str(top), "ws", "repo") == repo
+    assert resolve_sync_root(str(top), "ws", repo) == repo
+    for root in ("..", "../other", "out", str(top / "ws0"), "/"):
+        with pytest.raises(OutsideSyncRootError):
+            resolve_sync_root(str(top), "ws", root)
+
+
+def test_resolve_sync_root_refuses_a_workspace_directory_linked_out_of_the_sync_root(
+    tmp_path: Path,
+) -> None:
+    top = tmp_path / "sync"
+    top.mkdir()
+    (tmp_path / "elsewhere" / "repo").mkdir(parents=True)
+    (top / "ws").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    with pytest.raises(OutsideSyncRootError):
+        resolve_sync_root(str(top), "ws", "repo")

@@ -23,11 +23,23 @@ exit 0
 REFUSED = "agent runs will be REFUSED (HTTP 503)"
 
 
-def _up(tmp_path: Path, **env: str) -> str:
+#: The seed's real output around a minted key: log lines, then the key, with a `-`
+#: and `_` in its random part, on its own line (#651).
+SEED_LOG = """INFO scf_api.seed: created demo workspace id=1 slug=demo
+Seed complete: workspace slug='demo' admin='admin@forge.local' project='DEMO'
+
+  Admin API key (shown once - it is not recoverable):
+
+    forge_system_abc-def_ghijklmnopqrstuvwxyz
+
+"""
+
+
+def _up(tmp_path: Path, docker: str = FAKE_DOCKER, **env: str) -> str:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "docker"
-    fake.write_text(FAKE_DOCKER)
+    fake.write_text(docker)
     fake.chmod(0o755)
     keep = {k: v for k, v in os.environ.items() if not k.startswith(("SCF_", "FORGE_"))}
     result = subprocess.run(
@@ -72,3 +84,17 @@ def test_bridge_without_token_still_warns(tmp_path: Path) -> None:
         SCF_CLI_BRIDGE_URL="http://host.docker.internal:8099",
     )
     assert REFUSED in out
+
+
+def test_the_seed_key_is_read_back_from_a_real_seed_log(tmp_path: Path) -> None:
+    docker = f"""#!/usr/bin/env bash
+case "$*" in
+  *" logs "*) cat <<'LOG'
+{SEED_LOG}LOG
+  ;;
+esac
+exit 0
+"""
+    out = _up(tmp_path, docker=docker)
+    assert "\n  forge_system_abc-def_ghijklmnopqrstuvwxyz\n" in out
+    assert "No admin API key found" not in out

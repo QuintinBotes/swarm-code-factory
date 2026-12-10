@@ -13,7 +13,7 @@ none of this: only a sync that reads a server path (`root`) does.
 
 | Variable | Default | Read by | Meaning |
 | --- | --- | --- | --- |
-| `SCF_KNOWLEDGE_SYNC_ROOT` | unset | `api` | Base directory of the checkouts a sync may read. Unset, any request with a `root` is refused with `403` (`reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)`). |
+| `SCF_KNOWLEDGE_SYNC_ROOT` | unset | `api`, `worker` | Base directory of the checkouts a sync may read. Unset on `api`, any request with a `root` is refused with `403` (`reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)`). Unset on `worker`, such a sync's run fails with `the worker has no knowledge sync root (SCF_KNOWLEDGE_SYNC_ROOT)`. Give both the same value. |
 | `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` | `3600` | `worker` | How long a sync run may go without progress before the sweep fails it (see [Stuck runs](#stuck-runs)). |
 
 The same directory also bounds the `repo_root` the `/policy` routes accept.
@@ -46,9 +46,15 @@ symlinks to somewhere else.
 The API resolves the path, records a pending run and hands the **absolute**
 path to the worker, which reads the files. Nothing is copied between them, so
 the directory must be mounted at the same path in the `api` and `worker`
-containers. The API checks the path only in its own container. When the
-worker lacks the mount, the API accepts the request and the run fails with
-`the sync root is missing or not a directory`.
+containers. When the worker lacks the mount, the API accepts the request and
+the run fails with `the sync root is missing or not a directory`.
+
+The worker checks the path again, just before it reads the tree: links and
+`..` are resolved once more and the result must still lie in the workspace's
+directory, which must itself lie in `SCF_KNOWLEDGE_SYNC_ROOT`. A link put in
+place of the checkout, or of a directory above it, after the API's check fails
+the run with `path is outside the workspace's sync directory`, and nothing is
+read or indexed.
 
 When the worker sees the directory but it is empty, the sync reads no files.
 For a source that already has chunks, the run fails with `the sync read no
@@ -78,7 +84,7 @@ docker compose -p forge-dev -f deploy/docker-compose.dev.yml exec worker \
 
 **Docker Compose.** `deploy/docker-compose.yml` and
 `deploy/docker-compose.dev.yml` carry the lines commented out. Uncomment the
-setting on `api` and the mount on both `api` and `worker`:
+setting and the mount on both `api` and `worker`:
 
 ```yaml
 services:
@@ -88,6 +94,8 @@ services:
     volumes:
       - /srv/scf/knowledge:/srv/forge/knowledge:ro
   worker:
+    environment:
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
     volumes:
       - /srv/scf/knowledge:/srv/forge/knowledge:ro
 ```
@@ -287,3 +295,17 @@ An `index_paths` glob that names an excluded directory as a path segment, such
 as `generated/**`, brings that directory back. `.git`, `.hg` and `.svn` never
 come back. A directory left out this way counts in `resources_skipped`: in a
 git checkout as the files git lists under it, elsewhere as one entry.
+
+## Credentials in indexed text
+
+Before a file's text is chunked and stored, a sync masks credentials in it
+with `[redacted]`: private-key blocks, bearer tokens, JWTs, cloud and provider
+tokens, the values of secret-named assignments (`password: "..."`,
+`clientSecret = "..."`, `API_TOKEN=...`), `;`-separated connection-string
+fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL parameter, and the
+`user:password@` part of a URL. A key name stays, so code that names a secret
+is still found by search.
+
+Chunks already in the index keep the text they were stored with. After an
+upgrade that masks more shapes, run a full sync (`"mode": "full"`) of each
+source to rewrite them; an incremental sync rewrites only the files it re-reads.

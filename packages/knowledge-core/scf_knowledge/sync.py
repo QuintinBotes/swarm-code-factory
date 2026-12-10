@@ -72,6 +72,7 @@ __all__ = [
     "SYNC_BATCH_CHARS",
     "SYNC_BATCH_FILES",
     "ChangeSet",
+    "OutsideSyncRootError",
     "SyncProgress",
     "SyncStore",
     "check_ref",
@@ -86,6 +87,7 @@ __all__ = [
     "iter_source_files",
     "knowledge_rules",
     "read_repo_files",
+    "resolve_sync_root",
     "sync_source",
     "sync_tracker",
     "tracker_repo",
@@ -281,9 +283,56 @@ def _decode(data: bytes) -> tuple[str | None, str | None]:
     return text.replace("\r\n", "\n").replace("\r", "\n"), None
 
 
-def _open_no_follow(path: str, flags: int) -> int:
-    """``os.open`` that fails on a link, even one swapped in after the ``lstat``."""
-    return os.open(path, flags | os.O_NOFOLLOW)
+class OutsideSyncRootError(ValueError):
+    """A sync root that resolves outside its workspace's sync directory."""
+
+
+def _contains(base: str, path: str) -> bool:
+    # realpath then a plain prefix check: the guard form code scanners recognise.
+    if not path.startswith(base):
+        return False
+    # Not a sibling such as <base>0; a base of "/" already ends with the separator.
+    return path == base or base.endswith(os.sep) or path[len(base)] == os.sep
+
+
+def resolve_sync_root(sync_root: str, workspace_id: object, root: str) -> str:
+    """``root`` resolved inside the workspace's sync directory, ``<sync_root>/<workspace_id>``.
+
+    A relative ``root`` is taken from that directory. Links and ``..`` are
+    resolved before the containment checks, so neither can reach a path outside
+    it, and the directory itself must resolve inside ``sync_root``. Raises
+    :class:`OutsideSyncRootError` otherwise (``ValueError`` for a NUL byte). The
+    API checks a request's root with it, and the worker checks it again just
+    before the walk, so a link swapped in between is refused.
+    """
+    top = os.path.realpath(sync_root)
+    base = os.path.realpath(os.path.join(top, str(workspace_id)))
+    path = os.path.realpath(os.path.join(base, root))
+    if not (_contains(top, base) and _contains(base, path)):
+        raise OutsideSyncRootError("path is outside the workspace's sync directory")
+    return path
+
+
+#: Why a sync whose root became another directory (or a link) during its walk failed.
+ROOT_REPLACED = "the sync root was replaced during the sync"
+
+
+def _read_at(dir_fd: int, name: str, max_bytes: int) -> tuple[str | None, str | None] | None:
+    """``_decode`` of the regular file ``name`` in ``dir_fd``; ``None`` if not one.
+
+    Opened relative to the directory handle and never through a link, so a
+    directory swapped for a link elsewhere in the path cannot redirect the read.
+    """
+    if not stat.S_ISREG(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+        return None  # a link or special file is never opened (a FIFO would block)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        if info.st_size > max_bytes:
+            return None, "too_large"
+        return _decode(fh.read())
 
 
 def iter_source_files(
@@ -310,13 +359,48 @@ def iter_source_files(
     ``rules.exclude_paths`` are kept. An excluded directory is recorded in ``skipped``
     under ``excluded_dir``: in a checkout as the files git lists under it that the rules
     would keep, elsewhere as the directory itself (``generated/``). Links (to files or
-    directories) and special files are skipped, so nothing outside ``root`` is read. Files
+    directories) and special files are skipped, so nothing outside ``root`` is read: the
+    tree is walked and its files opened by directory handle from ``root``, never by path,
+    so a directory swapped for a link mid-walk is never read through. ``root`` must not
+    be a link, and one replaced during the walk raises ``ValueError`` (:data:`ROOT_REPLACED`)
+    once the walk ends. Files
     over ``max_bytes`` (``too_large``), binary files (``not_text``), text in another
     encoding (``encoding``) and text holding a NUL (``nul``) are skipped and, given
     ``skipped``, recorded there by reason. Output is deterministic (sorted) so repeated
     syncs are stable.
     """
     root_path = Path(root)
+    try:
+        root_fd = os.open(root_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise ValueError("the sync root is missing or not a directory") from None
+    try:
+        yield from _walk(
+            root_path, root_fd, exclude_dirs, exclude_suffixes, max_bytes, skipped, rules, paths
+        )
+        # The handle kept the walk inside the tree it opened; a root replaced since fails the
+        # run (git and the policy read ``root`` by path, so they may have read the new one).
+        try:
+            now = os.stat(root_path, follow_symlinks=False)
+        except FileNotFoundError:
+            raise ValueError(ROOT_REPLACED) from None
+        if not os.path.samestat(os.fstat(root_fd), now):
+            raise ValueError(ROOT_REPLACED)
+    finally:
+        os.close(root_fd)
+
+
+def _walk(
+    root_path: Path,
+    root_fd: int,
+    exclude_dirs: Iterable[str],
+    exclude_suffixes: Iterable[str],
+    max_bytes: int,
+    skipped: dict[str, list[str]] | None,
+    rules: KnowledgeRules | None,
+    paths: Collection[str] | None,
+) -> Iterator[tuple[str, str]]:
+    """:func:`iter_source_files`' walk of the directory ``root_fd`` (``root_path``)."""
     exclude_dir_set = frozenset(exclude_dirs)
     exclude_suffix_set = frozenset(s.lower() for s in exclude_suffixes)
     index_paths = rules.index_paths if rules else []
@@ -330,9 +414,12 @@ def iter_source_files(
         else {p.rsplit("/", n)[0] for p in paths for n in range(1, p.count("/") + 1)}
     )
 
-    for dirpath, dirnames, filenames in os.walk(root_path):
-        rel_dir = Path(dirpath).relative_to(root_path).as_posix()
-        prefix = "" if rel_dir == "." else f"{rel_dir}/"
+    # fwalk opens each directory from its parent's handle and skips one whose lstat and
+    # opened handle differ (a link swapped in); git's listing above only filters names.
+    for dirpath, dirnames, filenames, dir_fd in os.fwalk(
+        ".", dir_fd=root_fd, follow_symlinks=False
+    ):
+        prefix = "" if dirpath == "." else f"{dirpath[2:]}/"
         kept = []
         for d in sorted(dirnames):
             if wanted is not None and prefix + d not in wanted:
@@ -358,7 +445,6 @@ def iter_source_files(
                 fnmatch.fnmatch(filename.lower(), glob) for glob in DEFAULT_EXCLUDE_GLOBS
             ):
                 continue
-            abs_path = Path(dirpath) / filename
             rel_path = prefix + filename
             if (
                 (paths is not None and rel_path not in paths)
@@ -368,18 +454,12 @@ def iter_source_files(
             ):
                 continue
             try:
-                info = abs_path.lstat()
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                text: str | None
-                reason: str | None
-                if info.st_size > max_bytes:
-                    text, reason = None, "too_large"
-                else:
-                    with open(abs_path, "rb", opener=_open_no_follow) as fh:
-                        text, reason = _decode(fh.read())
+                read = _read_at(dir_fd, filename, max_bytes)
             except OSError:
                 continue
+            if read is None:
+                continue
+            text, reason = read
             if text is not None:
                 yield rel_path, text
             elif skipped is not None and reason is not None:

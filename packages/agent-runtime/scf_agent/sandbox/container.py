@@ -108,10 +108,14 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         "network_mode": network_mode,
         "read_only": True,
         "tmpfs": {
-            "/tmp": f"size={spec.limits.tmpfs_mb}m",
-            "/home/scf": "size=64m",
+            # exec: test runners run what they build there (go test, a test's own
+            # scripts), as they may in the writable /workspace already (#598).
+            "/tmp": f"size={spec.limits.tmpfs_mb}m,exec",
+            # Owned by the run's uid: a tmpfs over the image's home is root's otherwise,
+            # and tools that keep state there (the .NET CLI) fail (#598).
+            "/home/scf": f"size=64m,uid={spec.run_as_uid},gid={spec.run_as_gid}",
             # The home of sandbox images built before the rename (#595 follow-up).
-            "/home/forge": "size=64m",
+            "/home/forge": f"size=64m,uid={spec.run_as_uid},gid={spec.run_as_gid}",
         },
         "mem_limit": f"{spec.limits.memory_mb}m",
         "nano_cpus": int(spec.limits.cpus * 1_000_000_000),

@@ -60,6 +60,10 @@ The production file follows the spec's "Production Docker Compose Requirements":
   work out of the box. Set `WORKFLOW_ENGINE_BACKEND=postgres_fsm` to go back to
   the in-database engine, which refuses those runs (#277). The schema and
   namespace steps are idempotent and run again on every `up`.
+  The dev stack (`docker-compose.dev.yml`) runs no engine unless you set
+  `COMPOSE_PROFILES=temporal` and `WORKFLOW_ENGINE_BACKEND=temporal` in
+  `deploy/.env.dev`; its `temporal` service is Temporal's single-process dev
+  server, as in the chart's evaluation engine (#638).
 
   `minio-data`, `forge-specs`, `forge_repos`, `caddy-data`, `caddy-config`) —
   never bind mounts. `forge-specs` is the spec engine's document store, mounted
@@ -149,8 +153,10 @@ beat to a service of its own first, the way the Helm chart does.
 
 ## Configuration
 
-All services read configuration from environment variables, sourced from `.env`
-in the repo root. Compose substitutes them at `up` time. See
+All services read configuration from environment variables. Compose substitutes
+them at `up` time from `deploy/.env`: it reads `.env` from the compose file's
+directory, so a `.env` in the repository root is not used by
+`docker compose -f deploy/docker-compose.yml`. See
 [../../.env.example](../../.env.example) for the full list and
 [security.md](security.md) for which values must be treated as secrets.
 

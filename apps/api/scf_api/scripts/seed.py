@@ -8,14 +8,13 @@ workspace + admin user only when they are absent, so it can run on every
 The database URL is resolved from ``SCF_DATABASE_URL`` (shared with the rest
 of the workspace via ``scf_db.session``).
 
-**Bootstrap credential.** A fresh install has no way to authenticate: the web UI
-has no password login, and ``POST /auth/login`` starts an OAuth handshake that
-needs an IdP nobody has configured yet. With ``SCF_SEED_ADMIN_KEY`` enabled
-this script therefore mints an admin API key for the demo workspace and prints
-it once, which is the credential the UI's *Connect* dialog and every ``curl``
-example expect. It is **opt-in and dev-only**: the token is written to stdout,
-which on a compose stack means the container log, so a production seed never
-emits one unless an operator explicitly asks for it.
+**Signing in.** The first administrator signs in to the web app with the
+single-use link ``scf-cli admin sign-in-link`` prints, so the seed mints no
+credential by default and says so. With ``SCF_SEED_ADMIN_KEY`` enabled it
+also mints an admin API key for the demo workspace and prints it once, for
+``curl`` and scripts. That is **opt-in and dev-only**: the token is written to
+stdout, which on a compose stack means the container log, so a production seed
+never emits one unless an operator explicitly asks for it.
 """
 
 from __future__ import annotations
@@ -181,8 +180,9 @@ def seed() -> None:
 
     if not _mint_admin_key_enabled():
         print(
-            "No API key minted. A fresh install has no other way to sign in — "
-            "re-run with SCF_SEED_ADMIN_KEY=1 to mint one (development only)."
+            "No API key minted. To sign in to the web app, run "
+            f"`scf-cli admin sign-in-link --workspace {DEMO_WORKSPACE_SLUG} "
+            f"--email {DEMO_ADMIN_EMAIL}` on the server and open the link it prints."
         )
         return
 
