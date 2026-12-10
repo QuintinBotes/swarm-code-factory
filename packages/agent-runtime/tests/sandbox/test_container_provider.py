@@ -47,6 +47,20 @@ async def test_create_args_hardening(fake_docker_client: FakeDockerClient, conta
     assert fake_docker_client.created[0].started is True
 
 
+async def test_every_tmpfs_is_writable_by_the_sandbox_user(
+    fake_docker_client: FakeDockerClient, container_spec
+) -> None:
+    """#660: a tmpfs over an image directory (HOME) is otherwise root 0755."""
+    await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+
+    tmpfs = fake_docker_client.create_kwargs["tmpfs"]
+    assert {"/tmp", "/home/forge"} <= set(tmpfs)
+    home = tmpfs["/home/forge"].split(",")
+    assert f"uid={container_spec.run_as_uid}" in home
+    assert f"gid={container_spec.run_as_gid}" in home
+    assert tmpfs["/tmp"].startswith("size=")
+
+
 async def test_an_empty_subpath_is_refused_before_any_container(
     fake_docker_client: FakeDockerClient, container_spec
 ) -> None:
