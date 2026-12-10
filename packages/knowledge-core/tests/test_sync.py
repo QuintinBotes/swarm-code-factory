@@ -194,6 +194,65 @@ def test_full_sync_without_prune_keeps_orphans(
     assert "auth/jwt.py" in _rows_by_path(session_factory, source_id)
 
 
+def _stored_counts(
+    session_factory: sessionmaker[Session], source_id: uuid.UUID
+) -> tuple[int, int, int]:
+    with session_factory() as session:
+        source = session.get(KnowledgeSource, source_id)
+        assert source is not None
+        assert (source.newest_chunk_at is None) == (source.chunk_count == 0)
+        return source.chunk_count, source.embedded_chunk_count, source.file_count
+
+
+def test_a_sync_stores_the_source_counts_when_it_ends(
+    store: PgVectorStore, source_id: uuid.UUID, session_factory: sessionmaker[Session]
+) -> None:
+    """#675: after a full, a pruning and an incremental sync, and one that failed midway."""
+
+    def rows() -> tuple[int, int, int]:
+        with session_factory() as session:
+            found = list(session.scalars(select(RetrievalChunk)))
+        return (
+            len(found),
+            sum(row.embedding is not None for row in found),
+            len({row.path for row in found}),
+        )
+
+    assert _stored_counts(session_factory, source_id) == (0, 0, 0)
+    full_sync(store, str(source_id), CORPUS)
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] == len(CORPUS)
+
+    full_sync(store, str(source_id), {"README.md": CORPUS["README.md"]})
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] == 1
+
+    incremental_sync(store, str(source_id), CORPUS, ChangeSet(added=["auth/jwt.py"]))
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] == 2
+
+    class _Unreadable(dict[str, str]):
+        def items(self) -> Any:
+            yield from ((f"f{n}.py", f"f{n} = {n}\n") for n in range(sync_module.SYNC_BATCH_FILES))
+            raise RuntimeError("the disk went away")
+
+    with pytest.raises(RuntimeError, match="the disk went away"):
+        full_sync(store, str(source_id), _Unreadable())
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] > 2
+
+
+def test_a_failed_count_refresh_never_fails_the_sync(
+    store: PgVectorStore, source_id: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(source_id: str) -> None:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(store, "refresh_counts", refuse)
+    result = full_sync(store, str(source_id), CORPUS)
+    assert result.indexed > 0 and result.errors == []
+
+
 class _WatchedStore(PgVectorStore):
     """Records the source's chunk contents at the moment of every deletion."""
 
