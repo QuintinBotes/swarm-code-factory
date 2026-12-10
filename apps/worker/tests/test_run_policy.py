@@ -121,10 +121,10 @@ def test_a_direct_run_with_no_base_checks_out_and_opens_its_pr_against_the_defau
 ) -> None:
     """A direct run naming no base, on a repository registered with ``dev``."""
     ws = uuid.uuid4()
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    monkeypatch.setenv("FORGE_ALLOW_SCRIPTED_AGENT", "1")
-    for name in ("FORGE_MODEL_PROVIDER", "FORGE_RECORD_RUNS", "FORGE_GITHUB_APP_ID"):
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_ALLOW_SCRIPTED_AGENT", "1")
+    for name in ("SCF_MODEL_PROVIDER", "SCF_RECORD_RUNS", "SCF_GITHUB_APP_ID"):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
     work.mkdir()
