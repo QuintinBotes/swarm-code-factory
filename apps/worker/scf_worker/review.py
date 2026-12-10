@@ -16,8 +16,16 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from scf_agent.providers import ModelClientConfig, ModelClientError, build_model_client
+from scf_agent.providers import (
+    LocalCliBridgeClient,
+    ModelClientConfig,
+    ModelClientError,
+    ProviderName,
+    build_model_client,
+)
+from scf_agent.providers.bridge_client import bridge_health
 from scf_agent.providers.family import UnknownModelFamily, provider_family, same_family
+from scf_agent.providers.local_cli.detect import CliName, cli_named
 from scf_agent.tools import ToolRegistry, agent_tool_belt
 from scf_contracts import AgentObjective, AgentRunResult, ModelClient, RunStatus
 from scf_contracts import env as scf_env
@@ -39,8 +47,10 @@ __all__ = [
     "REVIEWER_ROLE",
     "HomogeneousReviewerError",
     "ReviewerRefused",
+    "builder_that_runs",
     "ensure_heterogeneous",
     "parse_verdict",
+    "refuse_silent_cli",
     "review_change",
     "reviewer_client",
     "reviewer_model",
@@ -122,13 +132,82 @@ def ensure_heterogeneous(builder_model: str | None, reviewer: str) -> None:
         )
 
 
-def reviewer_client(model: str) -> ModelClient:
-    """A client for ``model`` on its own provider, with that provider's key."""
+def _config_for(provider: str, model: str) -> ModelClientConfig | None:
+    """The worker's settings for ``provider``, whatever the builder's model is."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(_MODEL_PREFIXES)}
-    family = provider_family(model)
-    config = ModelClientConfig.from_env(
-        {**env, "SCF_MODEL_PROVIDER": family.value, "SCF_MODEL_NAME": model}
+    return ModelClientConfig.from_env(
+        {**env, "SCF_MODEL_PROVIDER": provider, "SCF_MODEL_NAME": model}
     )
+
+
+def builder_that_runs(model: str | None) -> str | None:
+    """The builder's ``model``, or for a local CLI the one the bridge runs for it.
+
+    The worker's setting only labels a CLI behind the bridge; the bridge picks it.
+    """
+    if not (model or "").startswith("local-cli"):
+        return model
+    config = _config_for(ProviderName.local_cli.value, "")
+    if config is None or not config.bridge_url:
+        return model
+    try:
+        clis = bridge_health(config.bridge_url).get("clis")
+    except ModelClientError:
+        return model
+    return f"local-cli:{clis[0]}" if isinstance(clis, list) and clis else model
+
+
+def _cli_client(cli: CliName) -> ModelClient:
+    """A client that runs ``cli`` through the CLI bridge, and no other CLI."""
+    refused = "reviewer_not_configured"
+    config = _config_for(ProviderName.local_cli.value, "")
+    if config is None or not config.bridge_url:
+        raise ReviewerRefused(refused, f"the {cli} CLI needs the CLI bridge (SCF_CLI_BRIDGE_URL)")
+    try:
+        health = bridge_health(config.bridge_url)
+        client = LocalCliBridgeClient(
+            base_url=config.bridge_url,
+            token=config.bridge_token,
+            cli_name=cli,
+            require_cli=True,
+            timeout_s=config.timeout_s,
+            redactor=_default_redactor(),
+        )
+    except ModelClientError as exc:
+        raise ReviewerRefused(refused, str(exc)) from exc
+    if not health.get("cli_by_name"):
+        raise ReviewerRefused(
+            refused, "the CLI bridge is too old to run a CLI by name: update and restart it"
+        )
+    if cli not in (health.get("clis") or []):
+        raise ReviewerRefused(
+            refused,
+            f"the {cli} CLI is not installed where the CLI bridge runs, or its "
+            "SCF_LOCAL_CLI_PREFERENCE leaves it out",
+        )
+    return client
+
+
+def refuse_silent_cli(model: str, status: RunStatus, error: str | None) -> None:
+    """Refuse when the local CLI ``model`` names gave no answer.
+
+    Not signed in, over its quota or unreachable is no judgement on the change, so it
+    asks a person rather than the builder for another attempt.
+    """
+    if status is RunStatus.FAILED and cli_named(model):
+        raise ReviewerRefused("reviewer_unavailable", f"{model}: {error or 'no answer'}")
+
+
+def reviewer_client(model: str) -> ModelClient:
+    """A client for ``model`` on its own provider, with that provider's key.
+
+    ``local-cli:<cli>`` runs that CLI through the CLI bridge instead, with no key.
+    """
+    cli = cli_named(model)
+    if cli is not None:
+        return _cli_client(cli)
+    family = provider_family(model)
+    config = _config_for(family.value, model)
     if config is None:
         raise ReviewerRefused(
             "reviewer_not_configured", f"no API key for the reviewer's provider {family.value}"

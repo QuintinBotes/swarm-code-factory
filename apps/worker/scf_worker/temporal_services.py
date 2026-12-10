@@ -111,6 +111,7 @@ from scf_worker.review import (
     REVIEWER_ROLE,
     ReviewerRefused,
     ensure_heterogeneous,
+    refuse_silent_cli,
     review_change,
     reviewer_client,
     reviewer_model,
@@ -1485,6 +1486,7 @@ def _independent_review(
             builder_model=str(builder.model),
             read_first=read_first,
         )
+        refuse_silent_cli(model, result.status, result.error)
         with factory() as session:
             session.merge(
                 AgentRun(

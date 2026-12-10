@@ -26,7 +26,7 @@ from scf_agent.context import build_system_prompt
 from scf_agent.runtime import AgentRunner
 from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.services.attestation_service import AttestationService
-from scf_contracts import AcceptanceCriterion, AgentObjective, Policy
+from scf_contracts import AcceptanceCriterion, AgentObjective, ModelResponse, Policy
 from scf_contracts.attestation import decode_statement
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
@@ -707,6 +707,38 @@ async def test_no_verifier_of_another_family_pauses_and_audits_nothing(
     [attempt] = _context(factory, run_id)["checks"]
     assert all("audit" not in c for c in attempt["criteria"])
     assert "criterion_audit" not in result.results
+
+
+async def test_a_codex_cli_that_gives_no_answer_pauses_and_fails_no_criterion(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#840: not signed in or out of quota is no judgement on the tests."""
+    failed = ModelResponse(
+        content="You've hit your usage limit.",
+        model="local-cli:codex",
+        stop_reason="provider_error",
+    )
+    monkeypatch.setattr(
+        temporal_main,
+        "run_checks_service",
+        functools.partial(run_checks_service, verifier=lambda _: ScriptedModelClient([failed])),
+    )
+    mirror = _mirror(tmp_path, monkeypatch)
+    run_id, _ = _seed(factory, mirror, PROVING)
+    with factory() as s:
+        [config] = s.query(AgentRoleConfig).filter_by(role=AgentRole.REVIEWER).all()
+        config.model_or_tier = "local-cli:codex"
+        s.commit()
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason is not None
+    assert result.pause_reason.startswith("verifier_unavailable: local-cli:codex")
+    assert "usage limit" in result.pause_reason
+    assert "criterion_audit" not in result.results
+    assert _verifier_runs(factory) == []
 
 
 # --------------------------------------------------------------------------- #

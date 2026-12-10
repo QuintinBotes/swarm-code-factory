@@ -24,7 +24,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
-from scf_contracts import Policy
+from scf_contracts import ModelResponse, Policy
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
 from scf_db.models import (
@@ -997,6 +997,56 @@ async def test_a_reviewer_run_that_does_not_succeed_cannot_approve(
     [row] = _reviewer_runs(factory, run_id)
     assert row.status == RunStatus.ESCALATED
     assert "model_usage" in row.output
+
+
+async def test_the_codex_cli_reviews_and_attacks_under_its_own_name(
+    factory: sessionmaker[Session], repo: tuple[Path, Path], adversary: Adversary
+) -> None:
+    """#840: the review and the scan record the CLI that made them."""
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(
+        factory, run_id, reviewer_model="local-cli:codex", adversary_model="local-cli:codex"
+    )
+
+    result = await _checks(factory, run_id)
+
+    assert result.results["independent_review"] and result.results["red_team"]
+    [row] = _reviewer_runs(factory, run_id)
+    assert row.model == "local-cli:codex" and "model_usage" in row.output
+    [review] = _context(factory, run_id)["reviews"]
+    assert review["reviewer_model"] == "local-cli:codex"
+    [scan] = _scans(factory, run_id)
+    assert scan.adversary_model == "local-cli:codex"
+
+
+async def test_a_codex_cli_that_gives_no_answer_pauses_for_a_person(
+    factory: sessionmaker[Session],
+    repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#840: no quota is no judgement on the change, so the builder gets no attempt for it."""
+    failed = ModelResponse(
+        content="You've hit your usage limit.",
+        model="local-cli:codex",
+        stop_reason="provider_error",
+    )
+    monkeypatch.setattr(
+        temporal_main,
+        "run_checks_service",
+        functools.partial(run_checks_service, reviewer=lambda _: ScriptedModelClient([failed])),
+    )
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(factory, run_id, reviewer_model="local-cli:codex")
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason == "reviewer_unavailable"
+    assert "independent_review" not in result.results
+    assert _reviewer_runs(factory, run_id) == []  # a retry asks again
+    [review] = _context(factory, run_id)["reviews"]
+    assert "usage limit" in review["detail"] and "verdict" not in review
 
 
 async def test_the_pause_notice_goes_on_the_builders_run(
