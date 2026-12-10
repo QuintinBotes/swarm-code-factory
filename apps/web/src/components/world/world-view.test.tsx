@@ -161,9 +161,11 @@ const proposal: ProposalOut = {
   status: "proposed",
   proposer_kind: "agent",
   proposer: "agent-1",
+  proposer_name: null,
   rationale: "Found in the memoir translation.",
   gate: { decision: "accept", confidence: 0.8 },
   decided_by: null,
+  decided_by_name: null,
   decided_at: null,
   decision_reason: null,
   fact_id: null,
@@ -277,6 +279,37 @@ describe("WorldView", () => {
       "e1",
       expect.objectContaining({}),
     );
+  });
+
+  it("says in words that a fact is a plan or a requirement", async () => {
+    const client = makeClient({
+      getWorldEntity: vi.fn(() =>
+        Promise.resolve({
+          ...profileFor("e1"),
+          facts: [fact({ mood: "plan" })],
+          object_of: [
+            fact({
+              id: "f3",
+              subject_id: "e3",
+              object_id: "e1",
+              phrase: "collaborated with",
+              mood: "requirement",
+            }),
+          ],
+        }),
+      ),
+    });
+    await selectAda(client);
+
+    expect(
+      screen.getByRole("cell", { name: "plan: worked on" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("cell", { name: "requirement: collaborated with" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Ada Lovelace — plan: worked on →/ }),
+    ).toBeInTheDocument();
   });
 
   it("clicking a neighbour node refocuses on it and updates the URL", async () => {
@@ -452,6 +485,40 @@ describe("WorldView", () => {
       }),
     );
   });
+
+  it.each([
+    ["agent", "u1", "Ada Lovelace", "an agent working for Ada Lovelace"],
+    ["agent", "run-lessons", null, "an agent (run-lessons)"],
+    ["person", "u1", "Ada Lovelace", "Ada Lovelace"],
+    ["mcp", "u1", "Ada Lovelace", "Ada Lovelace over MCP"],
+  ])(
+    "says whose a suggestion by %s %s is",
+    async (kind, proposer, name, text) => {
+      const client = makeClient({
+        listWorldProposals: vi.fn(() =>
+          Promise.resolve({
+            items: [
+              {
+                ...proposal,
+                proposer_kind: kind,
+                proposer,
+                proposer_name: name,
+              },
+            ],
+          }),
+        ),
+      });
+      renderView(client);
+
+      fireEvent.click(screen.getByRole("tab", { name: "Proposals" }));
+
+      expect(
+        await screen.findByText((content) =>
+          content.startsWith(`Proposed by ${text} ·`),
+        ),
+      ).toBeInTheDocument();
+    },
+  );
 
   it("shows the API detail when a decision is refused with 403", async () => {
     const client = makeClient({

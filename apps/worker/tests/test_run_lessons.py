@@ -9,14 +9,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from sqlalchemy import StaticPool, create_engine, select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_worker.run_lessons as rl
 from scf_api.services.world_service import make_world_service
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent, TokenUsage
 from scf_contracts.run_context import CHECKS_KEY, HELD_OUT_CHECK, REVIEWS_KEY
-from scf_db.base import Base
 from scf_db.models import AgentRun, CostEvent, Project, RunIntervention, Task, Workspace
 from scf_db.models.enums import RunStatus
 from scf_db.models.runs import WorkflowRun
@@ -51,17 +50,12 @@ def _reply(*lessons: str, evidence: str = "check pytest exited 4") -> str:
 
 
 @pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    sf = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+def factory(db_engine: Engine) -> sessionmaker[Session]:
+    sf = sessionmaker(bind=db_engine, expire_on_commit=False, class_=Session)
     with sf() as s:
         s.add(Workspace(id=WS, name="WS", slug="ws", settings={"run_lessons": {"enabled": True}}))
         s.commit()
-    yield sf
-    engine.dispose()
+    return sf
 
 
 def _failed_attempt(output: str = "ModuleNotFoundError: conftest") -> dict[str, Any]:

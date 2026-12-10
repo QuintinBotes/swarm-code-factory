@@ -117,8 +117,6 @@ kept, and a later change will need a migration or a staged rollout.
 
 **Names stored in other systems**
 
-- Celery task names and the default queue (`forge.*`, `forge`), Temporal workflow, activity
-  and task-queue names.
 - Metric names (`forge_*`), recording rules (`forge:*`), alert names, Prometheus job names and
   the OpenTelemetry `service.name` values (`forge-api`, `forge-worker`, `forge-mcp-gateway`).
   Existing dashboards and alert rules keep working.
@@ -244,6 +242,47 @@ under an old name logs `<old> is deprecated, use <new> (removed in 0.2.0)` once 
 | Commit trailer, commit author | `Forge-Run:`, `forge-agent <agent@forge.local>` | `Scf-Run:`, `scf-agent <agent@scf.local>` |
 | Demo admin the seed creates | `admin@forge.local` | `admin@scf.local`; an existing `admin@forge.local` stays the admin and is not duplicated |
 
+## Queue and workflow names
+
+Celery tasks, the worker queue and the Temporal namespace, task queue, workflow and activity
+types changed from `forge` to `scf`. New work goes out under the new names only; work queued
+or started before the upgrade finishes under the old ones, which the workers keep serving
+until 0.2.0.
+
+| What | Before | Now | Until 0.2.0 |
+|---|---|---|---|
+| Celery task names | `forge.agent.run`, `forge.pm.*`, `forge.knowledge.*`, ... | `scf.*` | the workers also register every old name, so a message queued under one still runs (logs the deprecation once) |
+| Celery worker queue | `forge` | `scf` | the workers consume `scf,forge,incident`; KEDA scales on both lists (`worker.keda.legacyListName`) |
+| Temporal namespace, task queue | `forge`, `forge-feature` | `scf`, `scf-feature` | the Temporal worker also polls the old ones when the namespace exists (`TEMPORAL_LEGACY_NAMESPACE`, `TEMPORAL_LEGACY_TASK_QUEUE`) |
+| Temporal workflow and activity types | `forge.FeatureWorkflow`, `forge.StationWorkflow`, `forge.<activity>` | `scf.*` | that worker registers the old types, so a workflow started before the upgrade replays and finishes |
+| Service names in a line definition | `forge.<service>` | `scf.<service>` | a saved line naming `forge.<service>` runs the renamed service |
+
+The API records, for each run, the namespace its workflow was started in. A run started
+before the upgrade recorded none: its signals, updates and cancels go to the old namespace.
+
+**Compose.** Nothing to do. The `temporal-namespace` step registers `scf` next to the
+existing `forge` namespace, and the Temporal worker drains `forge`. A new install never had
+`forge`, so it runs one worker only.
+
+**Helm with an external Temporal.** SCF does not create namespaces there. Before upgrading,
+create the `scf` namespace on your server (`temporal operator namespace create -n scf`), or
+keep the old names with `temporal.namespace=forge` and `temporal.taskQueue=forge-feature`.
+An install that keeps them runs one worker for both type names; there is nothing to drain.
+The evaluation dev server (`temporal.dev.enabled`) creates `scf` itself and keeps `forge` in
+its database.
+
+**When the old names are drained.** Before upgrading to 0.2.0:
+
+1. Check that the old namespace has no open workflows:
+   `temporal workflow count --namespace forge --query 'ExecutionStatus="Running"'` returns 0.
+   With Compose: `docker compose run --rm --entrypoint temporal temporal-namespace workflow
+   count --address temporal:7233 --namespace forge --query 'ExecutionStatus="Running"'`, or
+   the Web UI under `/_temporal`.
+2. Check that the old Celery queue is empty: `redis-cli LLEN forge` returns 0 (pass the Redis
+   password with `-a`).
+3. Set `TEMPORAL_LEGACY_NAMESPACE=` (empty) on the api and the Temporal worker (Helm:
+   `temporal.legacyNamespace=""`) to stop polling. The namespace can then be deleted.
+
 ## Compatibility aliases due for removal
 
 | Alias | Read since | Removed in | What to do |
@@ -254,6 +293,9 @@ under an old name logs `<old> is deprecated, use <new> (removed in 0.2.0)` once 
 | The `forge:run:<id>` comment marker, recognised on comments SCF wrote before the rename | 0.1.0 | 0.2.0 | Nothing; old comments stop being recognised as SCF's own |
 | `forge/run-<id>` branches of runs started before the rename, used until the run ends | 0.1.0 | 0.2.0 | Let in-flight runs finish before upgrading to 0.2.0 |
 | The `Forge-Run:` commit trailer, still stripped from an agent's message as SCF's own | 0.1.0 | 0.2.0 | Query `Scf-Run` (and `Forge-Run` for older commits) |
+| Celery task names `forge.*` and the `forge` queue, still consumed | 0.1.0 | 0.2.0 | Nothing; check the queue is empty before 0.2.0 |
+| The `forge` Temporal namespace and `forge-feature` queue, drained with the `forge.*` workflow and activity types | 0.1.0 | 0.2.0 | Let open workflows finish, then set `TEMPORAL_LEGACY_NAMESPACE=` |
+| `forge.<service>` service names in a saved line definition | 0.1.0 | 0.2.0 | Save the line again (the editor writes `scf.<service>`) |
 
 **`FORGE_*` environment variables (#595).** Every setting is read as `SCF_X` first, then as
 the old `FORGE_X`. This holds for the API and worker settings, every other place the code

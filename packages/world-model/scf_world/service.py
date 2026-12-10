@@ -11,10 +11,13 @@ and its audit event commit atomically.
 
 from __future__ import annotations
 
+import time
 import uuid
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import batched, pairwise
 from typing import Any, Literal
 
 from sqlalchemy.orm import Session
@@ -69,14 +72,24 @@ from scf_world.ledger import (
     normalise_value,
     validate_key,
 )
-from scf_world.reasoning import Violation
+from scf_world.reasoning import DerivedFact, Violation
 from scf_world.reasoning import derive as _derive_pure
-from scf_world.repository import WorldRepository
+from scf_world.repository import Link, WorldRepository
 from scf_world.temporal import Closure, compute_ends
 from scf_world.time import WorldBound, ensure_utc, parse_bound, period_end
 from scf_world.vocabulary import VocabularyProblem, check_vocabulary
 
 Clock = Callable[[], datetime]
+
+#: The most steps between two things a path search looks for.
+MAX_PATH_STEPS = 4
+#: A path search reads no more facts than this, and takes no longer.
+MAX_PATH_FACTS = 20_000
+MAX_PATH_SECONDS = 5.0
+#: Things looked up in one query of a path search, so that none of them takes long.
+_PATH_BATCH = 500
+#: Facts shown for one step of a path.
+_STEP_FACTS = 5
 
 #: How far a merge chain is followed when resolving an id to its survivor.
 _MAX_MERGE_HOPS = 8
@@ -237,6 +250,36 @@ class EntityProfile:
     names: tuple[str, ...]
     facts: tuple[FactData, ...]
     object_of: tuple[FactData, ...]
+    #: What each other thing named in the facts is, by the id the fact gives. A merged
+    #: thing is given as the one it became.
+    neighbours: Mapping[uuid.UUID, EntityData]
+
+
+@dataclass(frozen=True)
+class EntityHit:
+    """A thing found, with all its names and how many facts it is part of."""
+
+    entity: EntityData
+    names: tuple[str, ...]
+    fact_count: int
+
+
+@dataclass(frozen=True)
+class PathStep:
+    """From one thing to the next, by the facts between them (in either direction)."""
+
+    from_id: uuid.UUID
+    to_id: uuid.UUID
+    links: tuple[Link, ...]
+
+
+@dataclass(frozen=True)
+class PathResult:
+    """The shortest paths found. A ``limit_hit`` means there may be others, even shorter ones."""
+
+    paths: tuple[tuple[PathStep, ...], ...]
+    entities: Mapping[uuid.UUID, EntityData]
+    limit_hit: Literal["facts", "time", "paths"] | None
 
 
 @dataclass(frozen=True)
@@ -1016,7 +1059,8 @@ class WorldModelService:
             for fact in self._repo.group_facts(workspace_id, as_of=now, predicate_key=relation.key)
             if fact.layer is not Layer.DERIVED
         ]
-        closures, _ = compute_ends([*live, provisional], sides=sides)
+        merged = self._merged_view(workspace_id, [*live, provisional], as_of=now)
+        closures, _ = compute_ends(merged, sides=sides)
         for closure in closures:
             if closure.fact_id == provisional.id and not closure.new_valid_to.is_unknown:
                 return replace(statement, valid_to=closure.new_valid_to, end_derived=True)
@@ -1184,8 +1228,13 @@ class WorldModelService:
             sides.append("subject")
         if relation.inverse_functional:
             sides.append("object")
-        closures, _ = compute_ends(facts, sides=sides)
+        merged = self._merged_view(workspace_id, facts, as_of=now)
+        closures, _ = compute_ends(merged, sides=sides)
         self._apply_closures(workspace_id, closures, facts, now=now)
+
+    def _close_all(self, workspace_id: uuid.UUID, *, now: datetime) -> None:
+        for relation in self._repo.list_relations(workspace_id):
+            self._close_after(workspace_id, relation, now=now)
 
     def _apply_closures(
         self,
@@ -1244,6 +1293,24 @@ class WorldModelService:
             merge.merged_id: merge.survivor_id
             for merge in self._repo.list_merges(workspace_id, as_of=as_of)
         }
+
+    def _merged_view(
+        self, workspace_id: uuid.UUID, facts: Sequence[FactData], *, as_of: datetime
+    ) -> list[FactData]:
+        """``facts`` (ids unchanged) about the things the merges say they are about."""
+        merge_map = self._merge_map(workspace_id, as_of=as_of)
+        return [
+            replace(
+                fact,
+                subject_id=self._resolve_id(fact.subject_id, merge_map),
+                object_id=(
+                    self._resolve_id(fact.object_id, merge_map)
+                    if fact.object_id is not None
+                    else None
+                ),
+            )
+            for fact in facts
+        ]
 
     @staticmethod
     def _resolve_id(entity_id: uuid.UUID, merge_map: Mapping[uuid.UUID, uuid.UUID]) -> uuid.UUID:
@@ -1308,7 +1375,7 @@ class WorldModelService:
                     raise ConflictError(
                         f"classes {survivor_type!r} and {merged_type!r} are disjoint"
                     )
-        return self._repo.insert_merge(
+        merge = self._repo.insert_merge(
             workspace_id,
             survivor_id=survivor_id,
             merged_id=merged_id,
@@ -1316,6 +1383,8 @@ class WorldModelService:
             reason=reason,
             now=now,
         )
+        self._close_all(workspace_id, now=now)
+        return merge
 
     def revert_merge(
         self,
@@ -1325,13 +1394,15 @@ class WorldModelService:
         actor: str,
         reason: str | None = None,
     ) -> MergeData:
-        return self._repo.revert_merge(
-            workspace_id,
-            merge_id,
-            reverted_by=actor,
-            reason=reason,
-            now=self._now(),
+        """Undo a merge, the ends it gave facts, and what the rules worked out from it."""
+        now = self._now()
+        merge = self._repo.revert_merge(
+            workspace_id, merge_id, reverted_by=actor, reason=reason, now=now
         )
+        self._close_all(workspace_id, now=now)
+        derived, _, _ = self._consequences(workspace_id, now=now)
+        self._withdraw_unfounded(workspace_id, derived, now=now)
+        return merge
 
     def _live_version(self, workspace_id: uuid.UUID, fact: FactData) -> FactData:
         """Follow supersession (e.g. a just-closed fact) to its live copy."""
@@ -1520,12 +1591,176 @@ class WorldModelService:
                 fact.value for fact in facts if fact.predicate_key == KNOWN_AS_KEY and fact.value
             )
         )
+        others = {fact.object_id for fact in facts if fact.object_id is not None} | {
+            fact.subject_id for fact in object_of
+        }
+        resolved = {other: self._resolve_id(other, merge_map) for other in others}
+        entities = self._repo.entities_by_ids(workspace_id, set(resolved.values()))
         return EntityProfile(
             entity=entity,
             resolved_id=resolved_id,
             names=names,
             facts=tuple(facts),
             object_of=tuple(object_of),
+            neighbours={other: entities[became] for other, became in resolved.items()},
+        )
+
+    def find_entities(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        q: str | None = None,
+        type_key: str | None = None,
+        without_relation: str | None = None,
+        at: datetime | None = None,
+        as_of: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[EntityHit], int]:
+        """Things by name, by kind or by having no value for a relation, and the total.
+
+        Each is found once, however many were merged into it.
+        """
+        if (
+            without_relation is not None
+            and self.get_relation(workspace_id, without_relation) is None
+        ):
+            raise WorldValidationError(f"unknown relation key {without_relation!r}")
+        at_moment = ensure_utc(at) if at is not None else self._now()
+        as_of_moment = ensure_utc(as_of) if as_of is not None else self._now()
+        merge_map = self._merge_map(workspace_id, as_of=as_of_moment)
+        survivors = {merged: self._resolve_id(merged, merge_map) for merged in merge_map}
+        found, total = self._repo.find_entities(
+            workspace_id,
+            q=q,
+            type_key=type_key,
+            without_relation=without_relation,
+            survivors=survivors,
+            at=at_moment,
+            as_of=as_of_moment,
+            limit=limit,
+            offset=offset,
+        )
+        became = {entity.id: entity.id for entity in found}
+        became |= {merged: survivor for merged, survivor in survivors.items() if survivor in became}
+        names: dict[uuid.UUID, dict[str, None]] = {entity.id: {} for entity in found}
+        labels = {
+            entity_id: entity.label
+            for entity_id, entity in self._repo.entities_by_ids(workspace_id, became).items()
+        }
+        for entity_id, root in became.items():
+            names[root][labels[entity_id]] = None
+        for fact in self._repo.query_facts(
+            workspace_id,
+            at=at_moment,
+            as_of=as_of_moment,
+            subject_ids=list(became),
+            predicate_key=KNOWN_AS_KEY,
+        ):
+            if fact.value:
+                names[became[fact.subject_id]][fact.value] = None
+        counts: dict[uuid.UUID, int] = defaultdict(int)
+        for ends, count in self._repo.count_facts(
+            workspace_id, list(became), at=at_moment, as_of=as_of_moment
+        ).items():
+            for root in {became[end] for end in ends if end in became}:
+                counts[root] += count
+        hits = [EntityHit(entity, tuple(names[entity.id]), counts[entity.id]) for entity in found]
+        return hits, total
+
+    def find_paths(
+        self,
+        workspace_id: uuid.UUID,
+        from_id: uuid.UUID,
+        to_id: uuid.UUID,
+        *,
+        max_steps: int = MAX_PATH_STEPS,
+        at: datetime | None = None,
+        as_of: datetime | None = None,
+        limit: int = 10,
+    ) -> PathResult:
+        """The shortest paths between two things, over facts that are so (no plans).
+
+        Searches from both ends, always from the one with fewer things at its edge, and
+        stops where the two meet.
+        """
+        deadline = time.monotonic() + MAX_PATH_SECONDS
+        at_moment = ensure_utc(at) if at is not None else self._now()
+        as_of_moment = ensure_utc(as_of) if as_of is not None else self._now()
+        merge_map = self._merge_map(workspace_id, as_of=as_of_moment)
+        members: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+        for merged in merge_map:
+            members[self._resolve_id(merged, merge_map)].append(merged)
+        start, end = (
+            self._resolve_id(self._entity_or_404(workspace_id, entity_id).id, merge_map)
+            for entity_id in (from_id, to_id)
+        )
+        if start == end:
+            raise WorldValidationError("both ids are the same thing")
+
+        graph: dict[uuid.UUID, dict[uuid.UUID, dict[uuid.UUID, Link]]] = defaultdict(dict)
+        seen = [{start}, {end}]
+        edge = [{start}, {end}]
+        left = MAX_PATH_FACTS
+        limit_hit: Literal["facts", "time", "paths"] | None = None
+        for _ in range(max_steps):
+            side = 0 if len(edge[0]) <= len(edge[1]) else 1
+            reached: set[uuid.UUID] = set()
+            ids = [member for node in edge[side] for member in (node, *members[node])]
+            for batch in batched(sorted(ids), _PATH_BATCH, strict=False):
+                if time.monotonic() > deadline:
+                    limit_hit = "time"
+                    break
+                links = self._repo.links(
+                    workspace_id, batch, at=at_moment, as_of=as_of_moment, limit=left + 1
+                )
+                if len(links) > left:
+                    limit_hit = "facts"
+                    links = links[:left]
+                left -= len(links)
+                for link in links:
+                    ends = (
+                        self._resolve_id(link.subject_id, merge_map),
+                        self._resolve_id(link.object_id, merge_map),
+                    )
+                    for one, other in (ends, ends[::-1]):
+                        graph[one].setdefault(other, {})[link.fact_id] = link
+                    reached.update(ends)
+                if limit_hit:
+                    break
+            edge[side] = reached - seen[side]
+            seen[side] |= reached
+            if limit_hit or not edge[side] or seen[0] & seen[1]:
+                break
+
+        # How far each thing is from the end, so that only shortest paths are followed.
+        away = {end: 0}
+        ring = {end}
+        while ring and start not in away:
+            ring = {other for node in ring for other in graph[node] if other not in away}
+            away |= dict.fromkeys(ring, max(away.values()) + 1)
+
+        paths: list[tuple[uuid.UUID, ...]] = [(start,)] if start in away else []
+        for steps_left in range(away.get(start, 0) - 1, -1, -1):
+            paths = [
+                (*path, other)
+                for path in paths
+                for other in sorted(graph[path[-1]])
+                if away.get(other) == steps_left
+            ][: limit + 1]
+        if len(paths) > limit:
+            limit_hit = limit_hit or "paths"
+            paths = paths[:limit]
+        return PathResult(
+            paths=tuple(
+                tuple(
+                    PathStep(one, other, tuple(graph[one][other].values())[:_STEP_FACTS])
+                    for one, other in pairwise(path)
+                )
+                for path in paths
+            ),
+            entities=self._repo.entities_by_ids(workspace_id, {n for path in paths for n in path}),
+            limit_hit=limit_hit,
         )
 
     def entity_changes(
@@ -1692,13 +1927,14 @@ class WorldModelService:
     ) -> ProposalDecisionOutcome:
         """Accept (asserting the fact) or reject a proposal, once.
 
-        The decider must not be the proposer; rejection needs a reason.
+        The decider must not be the proposer, except that a person decides what
+        their agent proposed; rejection needs a reason.
         Nothing here ever auto-applies the shadow gate's verdict.
         """
         proposal = self.get_proposal(workspace_id, proposal_id)
         if proposal.status is not ProposalStatus.PROPOSED:
             raise ConflictError(f"proposal {proposal_id} was already decided")
-        if decider == proposal.proposer:
+        if decider == proposal.proposer and proposal.proposer_kind is not SourceKind.AGENT:
             raise ForbiddenError("the proposer cannot decide their own proposal")
         now = self._now()
         fact: FactData | None = None
@@ -1971,6 +2207,30 @@ class WorldModelService:
 
     # --- reasoning and conflicts ---------------------------------------- #
 
+    def _consequences(
+        self, workspace_id: uuid.UUID, *, now: datetime
+    ) -> tuple[list[DerivedFact], list[Violation], list[str]]:
+        """What the rules say of the asserted typed facts, with merged things as one."""
+        asserted = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.TYPED)
+        return _derive_pure(
+            self._merged_view(workspace_id, asserted, as_of=now),
+            self.list_relations(workspace_id),
+        )
+
+    def _withdraw_unfounded(
+        self, workspace_id: uuid.UUID, derived: Sequence[DerivedFact], *, now: datetime
+    ) -> int:
+        """Invalidate the live derived facts that are not among ``derived``."""
+        wanted = {dedup_key(item.to_statement()) for item in derived}
+        invalidated = 0
+        for fact in self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED):
+            if fact.dedup_key not in wanted:
+                self._repo.invalidate_fact(
+                    workspace_id, fact.id, reason=InvalidatedReason.UNDERIVED, now=now
+                )
+                invalidated += 1
+        return invalidated
+
     def derive(self, workspace_id: uuid.UUID, *, actor: str) -> DeriveResult:
         """Rebuild the derived layer from the asserted typed facts.
 
@@ -1979,10 +2239,8 @@ class WorldModelService:
         an unchanged base changes nothing.
         """
         now = self._now()
-        relations = self.list_relations(workspace_id)
-        asserted = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.TYPED)
         existing = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED)
-        derived, violations, capped = _derive_pure(asserted, relations)
+        derived, violations, capped = self._consequences(workspace_id, now=now)
 
         wanted = {dedup_key(item.to_statement()): item for item in derived}
         existing_by_key = {fact.dedup_key: fact for fact in existing}
@@ -1992,16 +2250,7 @@ class WorldModelService:
             if live is not None:
                 real_ids[item.id] = live.id
 
-        invalidated = 0
-        for fact in existing:
-            if fact.dedup_key not in wanted:
-                self._repo.invalidate_fact(
-                    workspace_id,
-                    fact.id,
-                    reason=InvalidatedReason.UNDERIVED,
-                    now=now,
-                )
-                invalidated += 1
+        invalidated = self._withdraw_unfounded(workspace_id, derived, now=now)
 
         created = 0
         for item in derived:  # depth order: premises precede consequences
@@ -2053,17 +2302,6 @@ class WorldModelService:
 
         merge_map = self._merge_map(workspace_id, as_of=now)
 
-        def _remap(fact: FactData) -> FactData:
-            return replace(
-                fact,
-                subject_id=self._resolve_id(fact.subject_id, merge_map),
-                object_id=(
-                    self._resolve_id(fact.object_id, merge_map)
-                    if fact.object_id is not None
-                    else None
-                ),
-            )
-
         if entity_ids is not None:
             if not entity_ids:
                 return []
@@ -2093,10 +2331,13 @@ class WorldModelService:
         else:
             holding = self._repo.query_facts(workspace_id, at=at_moment, as_of=now)
             held_all = self._repo.group_facts(workspace_id, as_of=now)
-        found = functional_conflicts([_remap(fact) for fact in holding], relations)
+        found = functional_conflicts(self._merged_view(workspace_id, holding, as_of=now), relations)
 
-        held = [fact for fact in held_all if fact.layer is not Layer.DERIVED]
-        held_remapped = [_remap(fact) for fact in held]
+        held = self._merged_view(
+            workspace_id,
+            [fact for fact in held_all if fact.layer is not Layer.DERIVED],
+            as_of=now,
+        )
         functional_keys = {
             relation.key
             for relation in relations.values()
@@ -2108,11 +2349,11 @@ class WorldModelService:
             if relation.kind is RelationKind.STATE and relation.inverse_functional
         }
         _, unordered_subject = compute_ends(
-            [fact for fact in held_remapped if fact.predicate_key in functional_keys],
+            [fact for fact in held if fact.predicate_key in functional_keys],
             side="subject",
         )
         _, unordered_object = compute_ends(
-            [fact for fact in held_remapped if fact.predicate_key in inverse_keys],
+            [fact for fact in held if fact.predicate_key in inverse_keys],
             side="object",
         )
         found.extend(unordered_subject)
@@ -2198,8 +2439,11 @@ __all__ = [
     "ChangeEvent",
     "Clock",
     "DeriveResult",
+    "EntityHit",
     "EntityProfile",
     "IngestResult",
+    "PathResult",
+    "PathStep",
     "ProposalDecisionOutcome",
     "StatementInput",
     "WorldModelService",

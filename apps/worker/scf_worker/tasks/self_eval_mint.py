@@ -139,7 +139,7 @@ def mint_and_store(
     return [c.id for c in minted]
 
 
-@celery_app.task(name="forge.self_eval.mint", queue="self_eval")
+@celery_app.task(name="scf.self_eval.mint", queue="self_eval")
 def self_eval_mint_task(repo: str, pr_number: int, version_dir: str) -> dict[str, Any]:
     """Prod seam: mint a case for one merged PR into a workspace private suite.
 
