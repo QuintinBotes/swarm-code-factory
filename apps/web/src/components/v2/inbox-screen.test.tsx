@@ -218,6 +218,21 @@ describe("InboxScreen", () => {
     expect(rows()).toHaveLength(3);
   });
 
+  it("says when held-out scenarios need a decision first (#822)", async () => {
+    const client = makeClient();
+    client.decideApproval.mockRejectedValueOnce(
+      new ApiError(409, "conflict", {
+        detail: { error: "held_out_scenarios_undecided", scenario_ids: ["s1"] },
+      }),
+    );
+    await renderScreen(client);
+    press("a");
+    await settle(UNDO_MS);
+    expect(screen.getByTestId("toast")).toHaveTextContent(
+      "“Merge auth”: Its held-out scenarios need a decision first, on the Approvals page.",
+    );
+  });
+
   it("decides nothing on a held-down key, before the details load, or off an approval", async () => {
     const client = makeClient(ITEMS, () => new Promise(() => {}));
     await renderScreen(client);
