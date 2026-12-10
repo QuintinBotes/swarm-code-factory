@@ -28,6 +28,8 @@
 # Each var is still overridable (``SCF_BOARD_BACKEND=memory docker compose up``)
 # for a deliberately ephemeral stack.
 x-persistence-env: &persistence-env
+  # Private hosts SCF may call, as a JSON list (docs/self-hosting/security.md, #813).
+  SCF_OUTBOUND_ALLOWLIST: ${SCF_OUTBOUND_ALLOWLIST:-[]}
   SCF_APIKEY_BACKEND: ${SCF_APIKEY_BACKEND:-${FORGE_APIKEY_BACKEND:-db}}
   SCF_APPROVAL_BACKEND: ${SCF_APPROVAL_BACKEND:-${FORGE_APPROVAL_BACKEND:-db}}
   SCF_AUDIT_BACKEND: ${SCF_AUDIT_BACKEND:-${FORGE_AUDIT_BACKEND:-db}}
@@ -196,7 +198,7 @@ services:
       SCF_REDIS_URL: redis://redis:6379/0
       # HARD-11 reliability primitives (defaults shown; tune per deployment).
       SCF_SHUTDOWN_DRAIN_SECONDS: ${SCF_SHUTDOWN_DRAIN_SECONDS:-${FORGE_SHUTDOWN_DRAIN_SECONDS:-30}}
-      SCF_RATE_LIMIT_ENABLED: ${SCF_RATE_LIMIT_ENABLED:-${FORGE_RATE_LIMIT_ENABLED:-true}}
+      SCF_RATELIMIT_ENABLED: ${SCF_RATELIMIT_ENABLED:-${FORGE_RATELIMIT_ENABLED:-true}}
       SCF_IDEMPOTENCY_ENABLED: ${SCF_IDEMPOTENCY_ENABLED:-${FORGE_IDEMPOTENCY_ENABLED:-true}}
       SCF_READINESS_REQUIRE_DEPS: ${SCF_READINESS_REQUIRE_DEPS:-${FORGE_READINESS_REQUIRE_DEPS:-true}}
       # Knowledge sync from checkouts on this host: a sync's `root` must lie in
@@ -331,9 +333,8 @@ services:
     # than being SIGKILLed mid-run.
     stop_grace_period: 120s
     stop_signal: SIGTERM
-    # Consume the default queue plus the dedicated F17 `incident` queue, so
-    # long-running incident diagnosis / recovery monitoring does not starve the
-    # feature/verification/indexing work on the default queue.
+    # Every task goes to the default queue, `scf`; `forge` and `incident` are read only
+    # for what was queued under them before an upgrade.
     # `-B` (#346): this single worker also runs the stack's one Celery beat
     # scheduler (approval SLA sweep, run reconciler, scheduled automations...).
     # Do not scale this service: every replica would schedule each job again.
@@ -921,6 +922,8 @@ services:
       SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
     volumes:
       - scf_repos:/srv/scf/worktrees
+      # A governed run's checks and merge gate read its spec; they never write one.
+      - scf-specs:/srv/scf/specs:ro
     depends_on:
       db:
         condition: service_healthy

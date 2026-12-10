@@ -4,13 +4,13 @@
 # docs/self-hosting/kubernetes.md. Layered on top of values.yaml defaults; only
 # the values an evaluator must set are listed here.
 #
-#   helm install forge deploy/helm/swarm-code-factory -n forge -f values.example.yaml \
+#   helm install scf deploy/helm/swarm-code-factory -n scf -f values.example.yaml \
 #     --set secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \
 #     --set secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
 #     --set secrets.data.TEMPORAL_CODEC_KEY="$(openssl rand -hex 32)"
 
-forge:
-  domain: forge.example.com
+scf:
+  domain: scf.example.com
 
 # Self-signed/existing TLS for a quick evaluation (no cert-manager required).
 ingress:
@@ -18,7 +18,7 @@ ingress:
   className: nginx
   tls:
     enabled: true
-    secretName: forge-tls
+    secretName: scf-tls
 
 # Keep the eval lightweight: no autoscaling, no ServiceMonitor.
 api:

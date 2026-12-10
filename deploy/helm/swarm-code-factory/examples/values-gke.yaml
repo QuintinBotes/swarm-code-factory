@@ -1,7 +1,7 @@
 # Google Kubernetes Engine reference values. NOT tested on a live GKE cluster in
 # CI; CI only renders it and checks it with kubeconform. Replace every placeholder.
 #
-#   helm install forge deploy/helm/swarm-code-factory -n forge \
+#   helm install scf deploy/helm/swarm-code-factory -n scf \
 #     -f deploy/helm/swarm-code-factory/values-production.yaml \
 #     -f deploy/helm/swarm-code-factory/examples/values-gke.yaml
 #
@@ -10,8 +10,8 @@
 # `standard-rwx` StorageClass); Workload Identity Federation for GKE; Cloud SQL
 # for PostgreSQL with `vector` and Memorystore for Redis, on private IPs.
 
-forge:
-  domain: forge.example.com
+scf:
+  domain: scf.example.com
 
 # --- Edge: GKE Gateway, global external Application Load Balancer.
 ingress:
@@ -24,7 +24,7 @@ ingress:
     enabled: true
     # A Kubernetes TLS Secret for the HTTPS listener (or switch to a Certificate
     # Manager map with the networking.gke.io/certmap Gateway annotation).
-    secretName: forge-tls
+    secretName: scf-tls
     certManager:
       enabled: false
 

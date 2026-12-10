@@ -1,0 +1,30 @@
+"""The compose stacks pass on the private hosts SCF may call (issue #813)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from rename_env_prefix import without_fallbacks
+
+yaml = pytest.importorskip("yaml")
+
+DEPLOY = Path(__file__).resolve().parent.parent
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["docker-compose.yml", "docker-compose.dev.yml", "docker-compose.single-user.yml"],
+)
+def test_the_outbound_allowlist_reaches_the_api_and_every_worker(name: str) -> None:
+    services = yaml.safe_load(without_fallbacks((DEPLOY / name).read_text(encoding="utf-8")))[
+        "services"
+    ]
+    callers = {"api", "worker", "temporal-worker"} & services.keys()
+    assert {"api", "worker"} <= callers
+    for caller in callers:
+        # Unset must still be a JSON list: an empty value is refused at startup.
+        assert (
+            services[caller]["environment"].get("SCF_OUTBOUND_ALLOWLIST")
+            == "${SCF_OUTBOUND_ALLOWLIST:-[]}"
+        ), caller

@@ -72,6 +72,7 @@ from scf_api.services.pull_request_status import (
     workspace_github_client,
 )
 from scf_api.services.replay_service import replay_recording
+from scf_api.services.run_hold import not_started
 from scf_api.services.workflow_engine import resolve_backend
 from scf_api.settings import Settings, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
@@ -622,8 +623,13 @@ def list_runs(
 
 @router.get("/runs/{run_id}", response_model=AgentRunResult)
 def get_run(store: StoreDep, principal: ReaderDep, run_id: uuid.UUID) -> AgentRunResult:
-    """Fetch a recorded agent run result with its steps (own workspace only)."""
-    result = store.get(run_id, workspace_id=principal.workspace_id)
+    """Fetch a recorded agent run result with its steps (own workspace only).
+
+    A governed run whose agent has not started answers ``pending``, with why (#793).
+    """
+    result = store.get(run_id, workspace_id=principal.workspace_id) or not_started(
+        store.session, workspace_id=principal.workspace_id, run_id=run_id
+    )
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no agent run {run_id}")
     return result

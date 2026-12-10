@@ -135,7 +135,7 @@ def _run_and_record(  # pragma: no cover - live run needs repo clone + BYOK mode
     }
 
 
-@celery_app.task(name="scf.self_eval.run", queue="self_eval")
+@celery_app.task(name="scf.self_eval.run")
 def self_eval_run_task(
     workspace_id: str,
     proposed_config: dict[str, Any],

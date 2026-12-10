@@ -44,7 +44,7 @@ def test_the_chart_configmap_matches_the_compose_persistence_env(profile: str) -
     configmap = next(
         d
         for d in render_docs(profile)
-        if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "forge-env"
+        if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "scf-env"
     )
     data = configmap["data"]
     expected = {**_compose_persistence_env(), "SCF_ENVIRONMENT": "production"}

@@ -74,7 +74,8 @@ WORLD_TOOLS = {
 
 
 class FakeRunStore:
-    def __init__(self) -> None:
+    def __init__(self, session: Session) -> None:
+        self.session = session
         self.runs: dict[tuple[uuid.UUID, uuid.UUID], AgentRunResult] = {}
 
     def get(self, run_id: uuid.UUID, *, workspace_id: uuid.UUID) -> AgentRunResult | None:
@@ -112,7 +113,7 @@ class World:
             events=InMemoryActivityBus(),
             redactor=redact_mapping,
         )
-        self.runs = FakeRunStore()
+        self.runs = FakeRunStore(self.db())
         self.audit = AuditLog()
 
     def client(self, role: UserRole = UserRole.ADMIN, ws: uuid.UUID = WS) -> TestClient:

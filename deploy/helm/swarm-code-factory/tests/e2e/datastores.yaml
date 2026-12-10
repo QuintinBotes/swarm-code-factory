@@ -7,36 +7,36 @@
 # POSTGRES_USER as a SUPERUSER, so the baseline migration's
 # `CREATE EXTENSION vector` succeeds with no extra grants.
 #
-#   kubectl -n forge apply -f datastores.yaml
-#   kubectl -n forge rollout status deploy/forge-ext-postgres deploy/forge-ext-redis
+#   kubectl -n scf apply -f datastores.yaml
+#   kubectl -n scf rollout status deploy/scf-ext-postgres deploy/scf-ext-redis
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: forge-ext-postgres
-  labels: { app: forge-ext-postgres }
+  name: scf-ext-postgres
+  labels: { app: scf-ext-postgres }
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: forge-ext-postgres }
+    matchLabels: { app: scf-ext-postgres }
   template:
     metadata:
-      labels: { app: forge-ext-postgres }
+      labels: { app: scf-ext-postgres }
     spec:
       containers:
         - name: postgres
           image: pgvector/pgvector:pg16
           imagePullPolicy: Never
           env:
-            - { name: POSTGRES_USER, value: forge }
-            - { name: POSTGRES_PASSWORD, value: forge }
-            - { name: POSTGRES_DB, value: forge }
+            - { name: POSTGRES_USER, value: scf }
+            - { name: POSTGRES_PASSWORD, value: scf }
+            - { name: POSTGRES_DB, value: scf }
             - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
           ports:
             - containerPort: 5432
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", "forge", "-d", "forge"]
+              command: ["pg_isready", "-U", "scf", "-d", "scf"]
             initialDelaySeconds: 3
             periodSeconds: 3
           resources:
@@ -51,25 +51,25 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: forge-ext-postgres
-  labels: { app: forge-ext-postgres }
+  name: scf-ext-postgres
+  labels: { app: scf-ext-postgres }
 spec:
-  selector: { app: forge-ext-postgres }
+  selector: { app: scf-ext-postgres }
   ports:
     - { port: 5432, targetPort: 5432 }
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: forge-ext-redis
-  labels: { app: forge-ext-redis }
+  name: scf-ext-redis
+  labels: { app: scf-ext-redis }
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: forge-ext-redis }
+    matchLabels: { app: scf-ext-redis }
   template:
     metadata:
-      labels: { app: forge-ext-redis }
+      labels: { app: scf-ext-redis }
     spec:
       containers:
         - name: redis
@@ -90,9 +90,9 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: forge-ext-redis
-  labels: { app: forge-ext-redis }
+  name: scf-ext-redis
+  labels: { app: scf-ext-redis }
 spec:
-  selector: { app: forge-ext-redis }
+  selector: { app: scf-ext-redis }
   ports:
     - { port: 6379, targetPort: 6379 }
