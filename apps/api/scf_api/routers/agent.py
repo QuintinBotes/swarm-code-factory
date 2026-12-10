@@ -672,7 +672,7 @@ def get_run_pull_request(
 
 
 #: The task that bundles a run's branch from the worker's mirror (#638).
-EXPORT_BRANCH_TASK = "forge.agent.export_branch"
+EXPORT_BRANCH_TASK = "scf.agent.export_branch"
 #: How long a bundle request waits for the worker.
 EXPORT_TIMEOUT_S = 60.0
 
@@ -708,7 +708,7 @@ def export_run_branch(session: SessionDep, principal: ReaderDep, run_id: uuid.UU
     pending = _celery_app().send_task(
         EXPORT_BRANCH_TASK,
         args=[str(run.workspace_id), str(repo), str(branch), str(head), base],
-        queue="forge",
+        queue=WORKER_QUEUE,
         expires=EXPORT_TIMEOUT_S,  # a request no one waits for any more is not run
     )
     try:
