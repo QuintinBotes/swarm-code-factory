@@ -2,7 +2,7 @@
 
 On local git repositories and the worktree sandbox (tests only). The run-level tests go
 through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset; the builder's
-run is seeded as ``forge.run_agent`` records it, with its ``criterion_proof`` map. Each
+run is seeded as ``scf.run_agent`` records it, with its ``criterion_proof`` map. Each
 test is a shell script the repository's ``tests_command`` (``sh``) runs.
 """
 

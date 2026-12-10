@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-RUN_LESSONS_TASK = "forge.run_lessons.capture"
+RUN_LESSONS_TASK = "scf.run_lessons.capture"
 #: The run-context key that claims the step and records what it did.
 LESSONS_KEY = "run_lessons"
 MAX_LESSONS = 3

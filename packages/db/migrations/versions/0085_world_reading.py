@@ -9,7 +9,7 @@ Idempotent like 0081: ``upgrade`` creates only what is missing (a fresh chain's
 metadata-driven baseline already has the tables, the column and the triggers).
 
 Revision ID: 0085_world_reading
-Revises: 0081_world_class_parents
+Revises: 0082_incident_persistence
 Create Date: 2026-12-10
 """
 
@@ -28,7 +28,7 @@ from scf_db.base import Base, truncate_trigger_sql
 
 # revision identifiers, used by Alembic.
 revision: str = "0085_world_reading"
-down_revision: str | None = "0081_world_class_parents"
+down_revision: str | None = "0082_incident_persistence"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -40,7 +40,7 @@ tests:
             - --ip=0.0.0.0
             - --headless
             - --db-filename=/data/temporal.db
-            - --namespace=forge
+            - --namespace=scf
         documentIndex: 1
       - contains:
           path: spec.template.spec.volumes

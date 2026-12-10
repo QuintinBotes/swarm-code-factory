@@ -32,6 +32,7 @@ from scf_board import InMemoryBoardService, SqlAlchemyBoardService
 from scf_board.exceptions import (
     CycleError,
     EntityNotFoundError,
+    IncidentHasHistoryError,
     InvalidStatusTransitionError,
     NoProjectError,
 )
@@ -159,7 +160,7 @@ def _domain_errors() -> Iterator[None]:
         yield
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except (CycleError, InvalidStatusTransitionError) as exc:
+    except (CycleError, IncidentHasHistoryError, InvalidStatusTransitionError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except NoProjectError as exc:
         # The workspace has nothing to attach the work to. That is a request the

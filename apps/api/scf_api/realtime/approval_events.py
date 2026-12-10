@@ -114,7 +114,7 @@ async def create_published(
 ) -> ApprovalRequest:
     """``ApprovalService.create`` that announces the gate, for processes off the API loop.
 
-    The worker's ``forge.create_approval`` uses it, and station gates (spec K P2
+    The worker's ``scf.create_approval`` uses it, and station gates (spec K P2
     wave 2) reuse it. ``create`` is idempotent while pending, so a retry
     announces the same gate again; clients apply events by id.
     """

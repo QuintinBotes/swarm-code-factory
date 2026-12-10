@@ -35,7 +35,7 @@ function makeStatus(over: Partial<SelfEvalStatusOut> = {}): SelfEvalStatusOut {
 function makeAccepted(): SelfEvalRunAccepted {
   return {
     status: "queued",
-    task: "forge.self_eval.run",
+    task: "scf.self_eval.run",
     workspace_id: "w-test",
     benchmark_suite_id: "s-1",
   };
