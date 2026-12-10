@@ -5,7 +5,7 @@ signature/secret-verified webhook intake route, one path per provider (no bearer
 workspace-scoped (cross-workspace ids -> 404, no existence leak).
 
 An accepted webhook now completes the inbound loop: the service persists the
-delivery and enqueues the worker board-write task ``forge.pm.process_webhook``
+delivery and enqueues the worker board-write task ``scf.pm.process_webhook``
 (``scf_worker.tasks.pm_sync`` — re-fetch through the provider adapter, then
 ``PMSyncEngine.sync_in`` onto the F01 Postgres board substrate, workspace-scoped
 and idempotent on redelivery; see the ``pm_service`` docstring).

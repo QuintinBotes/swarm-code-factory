@@ -26,7 +26,7 @@ from scf_db.models.benchmark import SelfEvalBaseline
 #: duplicated (not imported) because ``forge-api`` cannot depend on
 #: ``forge-worker`` (the dependency runs the other way); mirrors the
 #: ``PROCESS_WEBHOOK_TASK`` pattern in ``pm_service.py``.
-SELF_EVAL_RUN_TASK = "forge.self_eval.run"
+SELF_EVAL_RUN_TASK = "scf.self_eval.run"
 
 
 _celery_app = celery_app  # the seam tests monkeypatch
@@ -38,7 +38,7 @@ def enqueue_self_eval_run(  # pragma: no cover - prod seam
     *,
     recorded_by: uuid.UUID | None = None,
 ) -> None:
-    """Enqueue the worker-owned private-suite run (``forge.self_eval.run``).
+    """Enqueue the worker-owned private-suite run (``scf.self_eval.run``).
 
     The run itself stays in the worker (minutes-long, agent-driven); this is the
     thin API->worker seam the settings panel's "run self-eval" action goes

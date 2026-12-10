@@ -29,6 +29,7 @@ from scf_policy.verification import run_static_gate
 
 __all__ = [
     "AGENTS_MD_MAX_BYTES",
+    "INSTRUCTION_FILENAMES",
     "SandboxError",
     "WorktreeSandbox",
     "checkout_git",
@@ -40,6 +41,19 @@ __all__ = [
 
 #: Candidate AGENTS.md filenames, in priority order.
 _AGENTS_FILENAMES = ("AGENTS.md", "agents.md", "AGENTS.MD")
+
+#: Read in place of a missing root ``AGENTS.md``: the first that exists (#640). A name
+#: added here belongs in the worker's ``diff_gates._INSTRUCTION_FILES`` too.
+_FALLBACK_FILENAMES = (
+    "CLAUDE.md",
+    ".github/copilot-instructions.md",
+    "CONTRIBUTING.md",
+    ".github/CONTRIBUTING.md",
+    "docs/CONTRIBUTING.md",
+)
+
+#: Where a repository's root instructions are looked for, in priority order.
+INSTRUCTION_FILENAMES = ("AGENTS.md", *_FALLBACK_FILENAMES)
 
 #: Directories never descended when discovering nested AGENTS.md files.
 _SKIP_DIRS = frozenset(
@@ -122,6 +136,9 @@ def load_agents_md(
     per-file headers. A lone root file is returned verbatim (no header) so the
     single-file case is byte-for-byte unchanged.
 
+    Without a root ``AGENTS.md``, the first of ``_FALLBACK_FILENAMES`` the
+    repository has stands in for it, under a header naming it (#640).
+
     With ``subpaths`` only the root file and the files on each root→subpath
     chain are merged (an empty list means the root file alone); without it,
     every file in the tree. The result is capped at ``max_bytes``: files past
@@ -138,14 +155,19 @@ def load_agents_md(
             {f for chain in chains for f in chain},
             key=lambda f: (len(f.relative_to(root).parts), f.as_posix()),
         )
+    if _agents_md_in(root) is None:
+        files = [*[root / n for n in _FALLBACK_FILENAMES if (root / n).is_file()][:1], *files]
+    base = root.resolve()
+    files = [f for f in files if f.resolve().is_relative_to(base)]
     if not files:
         return None
-    if len(files) == 1 and files[0].parent == root:
-        sections = [files[0].read_text()]
+    texts = [f.read_text(errors="replace") for f in files]
+    if len(files) == 1 and files[0] == _agents_md_in(root):
+        sections = texts
     else:
         sections = [
-            f"# AGENTS.md ({f.relative_to(root).as_posix()})\n{f.read_text().strip()}"
-            for f in files
+            f"# {f.name} ({f.relative_to(root).as_posix()})\n{text.strip()}"
+            for f, text in zip(files, texts, strict=True)
         ]
 
     kept: list[str] = []

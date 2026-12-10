@@ -375,7 +375,7 @@ def _merge_phase_ci(factory: sessionmaker[Session], run_id: uuid.UUID) -> list[s
 def test_every_activity_but_resume_agent_is_bound(
     factory: sessionmaker[Session], remotes: Path
 ) -> None:
-    """Criterion 1: with fakes off, only ``forge.resume_agent`` still refuses."""
+    """Criterion 1: with fakes off, only ``scf.resume_agent`` still refuses."""
     activities = tm.build_activities(factory)
     services = {
         "load_guard_inputs": activities._guard_inputs_fn,

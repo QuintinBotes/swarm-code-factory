@@ -55,7 +55,7 @@ function scalar(value: unknown): string | null {
 }
 
 export interface ReviewPanelProps {
-  summary: ApprovalSummary;
+  summary: Pick<ApprovalSummary, "id" | "title">;
   context: ApprovalContext | undefined;
   isLoading: boolean;
   isError: boolean;

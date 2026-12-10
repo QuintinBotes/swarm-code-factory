@@ -5,9 +5,12 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
-#: The queue every deployed worker consumes (compose ``-Q forge,...`` and the chart's
+from scf_contracts.legacy_names import CELERY_QUEUE
+
+#: The queue every deployed worker consumes (compose ``-Q scf,...`` and the chart's
 #: ``worker.queues``); a task sent without one would sit on Celery's ``celery`` queue.
-WORKER_QUEUE = "forge"
+#: Workers also drain the pre-rename ``forge`` queue until 0.2.0.
+WORKER_QUEUE = CELERY_QUEUE
 
 
 @lru_cache(maxsize=1)
@@ -17,6 +20,6 @@ def celery_app() -> Any:
     from scf_api.settings import redis_url_from_env
 
     url = redis_url_from_env()
-    app = Celery("forge-api-enqueue", broker=url, backend=url)
+    app = Celery("scf-api-enqueue", broker=url, backend=url)
     app.conf.task_default_queue = WORKER_QUEUE
     return app

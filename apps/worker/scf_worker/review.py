@@ -31,7 +31,7 @@ from scf_worker.agent_runner import (
     build_agent_runner,
     run_objective,
 )
-from scf_worker.run_workspace import _git_out, detached_worktree, file_at
+from scf_worker.run_workspace import _git_out, detached_worktree, instructions_at
 
 __all__ = [
     "DIFF_CAP_CHARS",
@@ -210,9 +210,9 @@ def review_change(
                 "diff": diff[:room],
                 "truncated": truncated,
             },
-            # The change may add or edit AGENTS.md files: only the base branch's are
+            # The change may add or edit instruction files: only the base branch's are
             # instructions, and the runtime would otherwise read the head's.
-            "agents_md": file_at(repo_path, base, "AGENTS.md"),
+            "agents_md": instructions_at(repo_path, base),
         },
     )
     with detached_worktree(repo_path, head) as worktree:

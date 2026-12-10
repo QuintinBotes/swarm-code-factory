@@ -322,7 +322,7 @@ def test_a_v1_graph_cannot_carry_line_fields(service: WorkflowEditorService) -> 
     service.fork_bundled(WS, "default_feature", actor=ACTOR)
     graph = service.get_definition(WS, "default_feature").draft.graph.model_copy(deep=True)
     graph.initial = graph.nodes[0].id
-    graph.nodes[0].station = {"kind": "service", "service": "forge.open_pr"}
+    graph.nodes[0].station = {"kind": "service", "service": "scf.open_pr"}
 
     saved = service.save_draft(WS, "default_feature", SaveDraftRequest(graph=graph), actor=ACTOR)
 

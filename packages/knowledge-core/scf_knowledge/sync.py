@@ -638,34 +638,38 @@ def git_changed_files(
 ) -> ChangeSet:
     """Parse ``git diff --name-status`` between ``base_ref`` and ``head_ref``.
 
-    With ``head_ref=None`` the diff is ``base_ref`` against the working tree (for
-    tracked files). Renames are detected (``-M``) and reported as ``(old, new)``.
+    Only files under ``root`` are reported, relative to it: ``root`` may be a
+    directory inside the checkout. With ``head_ref=None`` the diff is ``base_ref``
+    against the working tree (for tracked files). Renames are detected (``-M``) and
+    reported as ``(old, new)``; one across ``root``'s edge is an addition or a deletion.
     """
     check_ref(base_ref)
     check_ref(head_ref)
     target = base_ref if head_ref is None else f"{base_ref}..{head_ref}"
-    output = runner(Path(root), ["diff", "--name-status", "-M", "--end-of-options", target])
-    return _parse_name_status(output)
+    # -z: without it git quotes and escapes names that are not plain ASCII.
+    args = ["diff", "--name-status", "-z", "--relative", "-M", "--end-of-options", target]
+    return _parse_name_status(runner(Path(root), args))
 
 
 def _parse_name_status(output: str) -> ChangeSet:
     changes = ChangeSet()
-    for line in output.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("\t")
-        code = parts[0][:1]
-        if code == "A" and len(parts) >= 2:
-            changes.added.append(parts[1])
-        elif code in ("M", "T") and len(parts) >= 2:
-            changes.modified.append(parts[1])
-        elif code == "D" and len(parts) >= 2:
-            changes.deleted.append(parts[1])
-        elif code == "R" and len(parts) >= 3:
-            changes.renamed.append((parts[1], parts[2]))
-        elif code == "C" and len(parts) >= 3:
+    fields = iter(output.split("\0"))
+    for status in fields:
+        if not status:  # the empty field after the last NUL
+            break
+        path = next(fields)
+        code = status[:1]
+        if code == "A":
+            changes.added.append(path)
+        elif code in ("M", "T"):
+            changes.modified.append(path)
+        elif code == "D":
+            changes.deleted.append(path)
+        elif code == "R":
+            changes.renamed.append((path, next(fields)))
+        elif code == "C":
             # A copy: the destination is new content to index.
-            changes.added.append(parts[2])
+            changes.added.append(next(fields))
     return changes
 
 
