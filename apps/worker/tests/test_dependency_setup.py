@@ -445,8 +445,13 @@ def test_the_heads_tests_join_the_base_once_it_is_set_up(
 ) -> None:
     monkeypatch.setattr(SandboxSettings, "from_env", lambda *_: settings)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
-    subprocess.run([*git, "checkout", "-q", "-b", "agent"], check=True)
     (repo / "tests").mkdir()
+    (repo / "tests" / "old.sh").write_text("false\n")
+    (repo / "tests" / "old.sh").chmod(0o755)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "a test"], check=True)
+    subprocess.run([*git, "checkout", "-q", "-b", "agent"], check=True)
+    (repo / "tests" / "old.sh").write_text("true\n")
     (repo / "tests" / "new.sh").write_text("true\n")
     subprocess.run([*git, "add", "-A"], check=True)
     subprocess.run([*git, "commit", "-q", "-m", "agent change"], check=True)
@@ -455,6 +460,9 @@ def test_the_heads_tests_join_the_base_once_it_is_set_up(
     def answer(command: str) -> CommandOutput:
         if command in ("pnpm install --frozen-lockfile", "sh tests/new.sh"):
             seen.append((command, (sandboxes.checkout / "tests" / "new.sh").is_file()))
+            old = sandboxes.checkout / "tests" / "old.sh"
+            assert os.access(old, os.X_OK)
+            assert old.read_text() == ("true\n" if seen[-1][1] else "false\n")
         return CommandOutput(exit_code=0)
 
     sandboxes.answer = answer

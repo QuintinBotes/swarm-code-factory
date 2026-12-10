@@ -258,6 +258,10 @@ def egress(docker_volume) -> str:
     image = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text())["services"][
         "sandbox-proxy"
     ]["image"]
+    try:
+        client.images.get(image)
+    except docker.errors.ImageNotFound:
+        client.images.pull(image)
     suffix = uuid.uuid4().hex[:8]
     inside = client.networks.create(f"scf-test-egress-{suffix}", internal=True)
     outside = client.networks.create(f"scf-test-outside-{suffix}")

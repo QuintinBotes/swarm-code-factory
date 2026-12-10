@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import stat
 import time
 import tomllib
 import uuid
@@ -182,11 +183,15 @@ def _overlay(worktree: Path, files: list[dict[str, Any]]) -> None:
                 folder = inner
                 if made:  # the sandbox is another uid, and a test may write beside itself
                     os.fchmod(folder, 0o777)  # nosec B103  # the holder is 0700
+            mode = 0o644
             with suppress(FileNotFoundError):
+                found = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
+                if stat.S_ISREG(found):  # an executable test stays one
+                    mode = found & 0o777
                 os.unlink(name, dir_fd=folder)
-            new = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=folder)
+            new = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
             with open(new, "w") as out:
-                os.fchmod(new, 0o666)  # nosec B103  # likewise
+                os.fchmod(new, mode)
                 out.write(file.content)
         finally:
             os.close(folder)
