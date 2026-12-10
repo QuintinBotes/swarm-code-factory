@@ -162,7 +162,7 @@ async def test_egress_joins_only_the_internal_network_with_the_proxy_env(
         assert "NO_PROXY=localhost,127.0.0.1" in env.stdout.splitlines()
     finally:
         with contextlib.suppress(Exception):  # the network cannot go while a container is on it
-            client.containers.get(f"forge-sbx-{spec.agent_run_id}").remove(force=True)
+            client.containers.get(f"scf-sbx-{spec.agent_run_id}").remove(force=True)
         network.remove()
 
 
