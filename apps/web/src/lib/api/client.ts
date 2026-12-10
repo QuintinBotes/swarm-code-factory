@@ -56,6 +56,8 @@ import type {
   CostTimeseries,
   CostTimeseriesQuery,
   EpicDTO,
+  FactoryPauseScope,
+  FactoryStatus,
   GoalAlignment,
   HealthResponse,
   IncidentDeclareRequest,
@@ -91,6 +93,7 @@ import type {
   PortfolioVelocity,
   Principal,
   ProjectAccess,
+  ProjectSummary,
   ProjectTeamAccess,
   ProjectTeamAccessInput,
   ProjectVisibilityInput,
@@ -538,6 +541,23 @@ export class ScfApiClient {
       `/inbox/items/${encodeURIComponent(itemId)}/state`,
       { method: "PUT", body: { state } },
     );
+  }
+
+  // --- Factory pause (#610) ------------------------------------------------ //
+
+  /** Whether the factory runs for the caller's workspace, and what is paused. */
+  factoryStatus(): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/status");
+  }
+
+  /** Pause the workspace: no new runs, and runs in flight park (admin). */
+  pauseFactory(reason: string): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/pause", { method: "POST", body: { reason } });
+  }
+
+  /** Lift the pause at exactly this scope (admin). */
+  resumeFactory(scope: FactoryPauseScope): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/resume", { method: "POST", body: scope });
   }
 
   // --- Repositories and board routes (#427 / #373) ----------------------- //
@@ -1016,7 +1036,7 @@ export class ScfApiClient {
   }
 
   /**
-   * Enqueue the worker-owned `forge.self_eval.run` task for this workspace
+   * Enqueue the worker-owned `scf.self_eval.run` task for this workspace
    * (admin, 202). The run itself is minutes-long and agent-driven — it scores
    * the private suite and records the baseline; this call only queues it.
    */
@@ -1557,6 +1577,11 @@ export class ScfApiClient {
       `/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
       { method: "DELETE" },
     );
+  }
+
+  /** The projects the caller can see, oldest first. */
+  listProjects(): Promise<ProjectSummary[]> {
+    return this.request<ProjectSummary[]>("/projects");
   }
 
   /** A project's visibility + per-team access (404 when invisible/foreign). */

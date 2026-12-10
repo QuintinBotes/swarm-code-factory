@@ -68,6 +68,8 @@ class _Handle:
 class _FakeClient:
     """Reads the run row on its own connection when ``start_workflow`` is called."""
 
+    namespace = "scf"
+
     def __init__(self, factory: sessionmaker[Session], fail: Exception | None = None) -> None:
         self._factory = factory
         self._fail = fail

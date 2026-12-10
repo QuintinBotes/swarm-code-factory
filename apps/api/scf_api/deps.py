@@ -67,6 +67,15 @@ class Principal(BaseModel):
     credential_id: uuid.UUID | None = None
     credential_expires_at: datetime | None = None
 
+    @property
+    def web_session(self) -> bool:
+        """Whether a person signed in on the web: with a session JWT, or the session key
+        ``routers.saml.start_session`` puts in the cookie, the only key on the ``web``
+        surface. No key a person mints and no agent's token is one."""
+        return self.auth_method == "session_jwt" or (
+            self.auth_method == "api_key" and self.surface == "web" and self.decides
+        )
+
 
 def scope_session_cookie(scope: Scope) -> str | None:
     """The session cookie of a raw ASGI request, parsed as authentication parses it.

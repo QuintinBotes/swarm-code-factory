@@ -47,7 +47,7 @@ async def test_happy_path_replays_deterministically(harness: Any) -> None:
     await replayer.replay_workflow(history)
 
 
-@workflow.defn(name="forge.FeatureWorkflow")
+@workflow.defn(name="scf.FeatureWorkflow")
 class _DivergentWorkflow:
     """Same workflow name, structurally different body — a non-determinism canary."""
 

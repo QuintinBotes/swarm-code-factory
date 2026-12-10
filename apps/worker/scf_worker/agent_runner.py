@@ -72,7 +72,9 @@ from scf_contracts import (
     RunEventDraft,
     RunEventType,
     RunStatus,
+    RunStopReason,
     Step,
+    UnmetCriterion,
 )
 from scf_contracts.env import getenv
 from scf_contracts.run_context import CRITERIA_KEY
@@ -80,6 +82,7 @@ from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import SandboxKind as DbSandboxKind
 from scf_db.session import create_session_factory
+from scf_db.task_board import agent_run_ended, agent_run_started
 from scf_obs.genai import agent_span
 from scf_worker.celery_app import RELIABILITY, celery_app
 from scf_worker.criterion_proof import NO_TESTS_COMMAND, PROVEN, proof_summary, prove_criteria
@@ -591,7 +594,7 @@ def _maybe_persist_recording(runner: AgentRunner, objective: dict[str, Any]) -> 
 @celery_app.task(
     bind=True,
     base=ScfTask,
-    name="forge.agent.run",
+    name="scf.agent.run",
     # Its own limits, not every task's 300 s: a run makes many slow model calls (#635).
     soft_time_limit=RELIABILITY.agent_run_soft_time_limit,
     time_limit=RELIABILITY.agent_run_time_limit,
@@ -607,6 +610,7 @@ def run_agent_task(
     ``idempotency_key`` (defaulting to the objective's ``task_id``) guards against
     a re-delivered / retried enqueue starting a second run: the duplicate returns
     a ``{"deduplicated": True}`` marker instead of re-invoking the model loop.
+    A delivery after the run's worker died fails the run (#806).
     """
     from celery.exceptions import SoftTimeLimitExceeded
 
@@ -622,6 +626,9 @@ def run_agent_task(
         from scf_worker.launched_runs import launch_run
 
         return launch_run(AgentObjective.model_validate(objective), executor)
+    lost = _fail_lost_run(AgentObjective.model_validate(objective))
+    if lost is not None:
+        return lost.model_dump(mode="json")
     if objective.get("execution_mode") == ExecutionMode.SUPERVISED_MULTI_AGENT.value:
         # Task 17 (F27): a supervised-mode objective is driven by the
         # deterministic multi-agent Supervisor, never a single AgentRunner.
@@ -641,9 +648,7 @@ def run_agent_task(
     try:
         result, _ = run_agent_objective(AgentObjective.model_validate(objective))
     except SoftTimeLimitExceeded:
-        # The run is already recorded ESCALATED. ``acks_late`` means the message is
-        # not acked, so an operator can re-drive it (dedup-guarded) after raising
-        # the budget.
+        # The run is already recorded ESCALATED, so its message is done with.
         return {
             "escalated": True,
             "reason": "soft_time_limit_exceeded",
@@ -680,14 +685,52 @@ def _refuse_ungoverned_run(objective: AgentObjective) -> AgentRunResult | None:
     return None
 
 
+#: The error of a run whose message came again after its worker died (#806).
+WORKER_LOST = "worker_lost: the worker stopped before the run ended"
+
+
+def _fail_lost_run(objective: AgentObjective) -> AgentRunResult | None:
+    """Fail a run that an earlier delivery started and its worker died before ending (#806).
+
+    It isn't run again: a run that exhausts its worker's memory would do so each time,
+    and the first attempt may already have pushed its work.
+    """
+    run_id = _opt_uuid(objective.context.get("agent_run_id"))
+    workspace_id = _opt_uuid(objective.context.get("workspace_id"))
+    if run_id is None or workspace_id is None:
+        return None
+    try:
+        with create_session_factory()() as session:
+            row = session.get(AgentRun, run_id)
+            if row is None or row.workspace_id != workspace_id:
+                return None
+            if row.status is not DbRunStatus.RUNNING:
+                return None
+    except Exception:
+        logger.exception("could not check whether agent run %s was started before", run_id)
+        return None
+    failed = AgentRunResult(
+        run_id=run_id, task_id=objective.task_id, status=RunStatus.FAILED, error=WORKER_LOST
+    )
+    _record_terminal(
+        objective,
+        run_id,
+        workspace_id,
+        failed,
+        events=_event_sink(run_id, workspace_id),
+        persisted_row=True,
+    )
+    return failed
+
+
 def run_agent_objective(
     parsed: AgentObjective, *, deliver: bool = True
 ) -> tuple[AgentRunResult, AgentObjective]:
-    """Run one agent objective: the body the Celery task and ``forge.run_agent`` share.
+    """Run one agent objective: the body the Celery task and ``scf.run_agent`` share.
 
     The three phases in order (#238): :func:`prepare_run`, :func:`execute_run` and
     :func:`close_out_run`. ``deliver`` pushes the branch and opens the pull request;
-    a workflow run opens its own through ``forge.open_pr_with_spec_traceability``.
+    a workflow run opens its own through ``scf.open_pr_with_spec_traceability``.
     Returns the result and the objective with its repository resolved. A failure,
     or Celery's soft time limit, is recorded on the run and then re-raised.
     """
@@ -979,6 +1022,8 @@ def _escalate(result: AgentRunResult, reason: str) -> None:
     result.status = RunStatus.ESCALATED
     result.needs_human = True
     result.error = reason
+    if result.stop_reason is None:
+        result.stop_reason, result.stop_detail = RunStopReason.UNPROVEN, reason
 
 
 def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> None:
@@ -1087,9 +1132,7 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
             note += f"{', '.join(claimed)}."
         result.summary = f"{result.summary}\n\n{note}" if result.summary else note
     if failed:
-        result.status = RunStatus.ESCALATED
-        result.needs_human = True
-        result.error = f"declared checks failed: {', '.join(failed)}"
+        _escalate(result, f"declared checks failed: {', '.join(failed)}")
 
 
 def failure_result(
@@ -1111,19 +1154,35 @@ def failure_result(
 
     if isinstance(exc, SoftTimeLimitExceeded):
         seconds, setting = time_limit or _task_soft_time_limit()
+        error = (
+            f"soft_time_limit_exceeded: the run had {seconds:g} s; raise {setting}"
+            " to give it longer"
+        )
         return AgentRunResult(
             run_id=run_id,
             task_id=task_id,
             status=RunStatus.ESCALATED,
             steps=steps or [],
-            error=f"soft_time_limit_exceeded: the run had {seconds:g} s; raise {setting}"
-            " to give it longer",
+            error=error,
+            stop_reason=RunStopReason.TIME_LIMIT,
+            stop_detail=error,
         )
     error = (
         exc.reason if isinstance(exc, ModelCreditExhausted | ToolchainMissing) else _error_text(exc)
     )
+    stop = RunStopReason.ERROR
+    if isinstance(exc, ModelCreditExhausted):
+        stop = RunStopReason.PROVIDER_FAILURE
+    elif isinstance(exc, ToolchainMissing):
+        stop = RunStopReason.MISSING_TOOL
     return AgentRunResult(
-        run_id=run_id, task_id=task_id, status=RunStatus.FAILED, steps=steps or [], error=error
+        run_id=run_id,
+        task_id=task_id,
+        status=RunStatus.FAILED,
+        steps=steps or [],
+        error=error,
+        stop_reason=stop,
+        stop_detail=error,
     )
 
 
@@ -1188,10 +1247,48 @@ def _record_terminal(
     """
     if objective.context.get("workflow_run_id") is None:
         result.artifacts["governance"] = "none"
+    _explain_stop(objective, result)
     _emit_terminal(events, result)
     if persisted_row:
         _record_run_outcome(run_id, workspace_id, result)
         _maybe_tracker_writeback(objective, run_id, workspace_id, result)
+
+
+#: The stop reasons of a run whose model ended it by finishing.
+_MODEL_FINISHED = frozenset(
+    {
+        RunStopReason.CONFIDENCE_GATE,
+        RunStopReason.POLICY_DENIED,
+        RunStopReason.TOOL_FAILED,
+        RunStopReason.UNPROVEN,
+    }
+)
+
+
+def _explain_stop(objective: AgentObjective, result: AgentRunResult) -> None:
+    """Say why the run stopped short, and name each criterion it left unmet with why (#639)."""
+    if result.stop_reason is None and result.status is not RunStatus.SUCCEEDED:
+        result.stop_reason, result.stop_detail = RunStopReason.ERROR, result.error
+    why = result.stop_detail or result.error or "the run did not claim it"
+    if result.stop_reason in _MODEL_FINISHED:
+        why = f"The model finished the run without claiming it. {why}"
+    proofs = result.artifacts.get(CRITERIA_KEY)
+    unproven: dict[str, str] = {}
+    if isinstance(proofs, list):  # each criterion's own tests (#444)
+        unproven = {
+            str(p.get("id")): f"not proven by its tests: {p.get('reason') or p.get('verdict')}"
+            for p in proofs
+            if isinstance(p, dict)
+        }
+    elif isinstance(proofs, dict):  # the declared checks (#527)
+        claimed = [str(c) for c in proofs.get("claimed") or ()]
+        unproven = dict.fromkeys(claimed, "claimed by the agent, but no check proved it")
+    met = result.acceptance_criteria_satisfied
+    result.unmet_criteria = [
+        UnmetCriterion(id=ac.id, text=ac.text, reason=unproven.get(ac.id, why))
+        for ac in objective.acceptance_criteria
+        if ac.id not in met
+    ]
 
 
 def _mark_started(run_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
@@ -1203,7 +1300,9 @@ def _mark_started(run_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
                 return
             if row.status is DbRunStatus.PENDING:  # never reopens a run that ended
                 row.status = DbRunStatus.RUNNING
-            row.started_at = row.started_at or datetime.now(UTC)
+            if row.started_at is None:
+                row.started_at = datetime.now(UTC)
+                agent_run_started(session, row)
             session.commit()
     except Exception:
         logger.exception("could not mark agent run %s started", run_id)
@@ -1287,6 +1386,8 @@ def _write_run_outcome(
         sandbox_kind = result.artifacts.get("sandbox_kind")
         if isinstance(sandbox_kind, str) and sandbox_kind in DbSandboxKind.__members__.values():
             row.sandbox_kind = DbSandboxKind(sandbox_kind)
+        if row.completed_at is None:
+            agent_run_ended(session, row)
         row.completed_at = datetime.now(UTC)
         session.commit()
 

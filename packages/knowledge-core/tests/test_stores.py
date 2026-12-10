@@ -17,8 +17,9 @@ The headline assertions:
 - BM25 returns an **exact-identifier** match that the vector search *misses*,
   proving the hybrid pipeline's keyword leg earns its keep.
 
-Hermetic: in-memory SQLite, no network, no live services. The Postgres path is
-exercised separately in ``test_stores_postgres.py`` (skips without Postgres).
+In-memory SQLite, no network. The tests marked ``on_both_databases`` also run on
+Postgres, whose own path is exercised in ``test_stores_postgres.py``; both skip
+without one.
 """
 
 from __future__ import annotations
@@ -27,13 +28,12 @@ import uuid
 from itertools import pairwise
 
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_contracts.enums import ChunkType
 from scf_contracts.protocols import KnowledgeStore
-from scf_db.base import Base
 from scf_db.models import (
     KnowledgeSource,
     RetrievalChunk,
@@ -43,7 +43,7 @@ from scf_db.models import (
 )
 from scf_db.session import create_session_factory
 from scf_knowledge.chunking import chunk_file
-from scf_knowledge.embeddings import DeterministicEmbeddingClient
+from scf_knowledge.embeddings import DEFAULT_EMBEDDING_DIM, DeterministicEmbeddingClient
 from scf_knowledge.stores import (
     Bm25Store,
     KnowledgeSourceNotFoundError,
@@ -54,12 +54,16 @@ from scf_knowledge.stores import (
 )
 from scf_knowledge.text import chunk_tokens
 
+SQLITE = "sqlite_database"
+#: The test runs once on SQLite and once on Postgres.
+on_both_databases = pytest.mark.parametrize(
+    "session_factory", [SQLITE, "pg_database"], indirect=True, ids=["sqlite", "postgres"]
+)
+
 
 @pytest.fixture
-def session_factory() -> sessionmaker[Session]:
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
-    return create_session_factory(engine)
+def session_factory(request: pytest.FixtureRequest) -> sessionmaker[Session]:
+    return create_session_factory(request.getfixturevalue(getattr(request, "param", SQLITE)))
 
 
 @pytest.fixture
@@ -104,11 +108,12 @@ def test_pgvector_store_satisfies_knowledge_store_protocol(
     assert isinstance(store, KnowledgeStore)
 
 
+@on_both_databases
 def test_index_writes_one_row_per_chunk(
     session_factory: sessionmaker[Session], workspace_id: uuid.UUID
 ) -> None:
     source_id = _make_source(session_factory, workspace_id)
-    store = PgVectorStore(session_factory, DeterministicEmbeddingClient(dimension=128))
+    store = PgVectorStore(session_factory, DeterministicEmbeddingClient())
     chunks = [_chunk(f"def fn_{i}(): return {i}", f"mod_{i}.py") for i in range(5)]
 
     result = store.index(source_id=str(source_id), chunks=chunks)
@@ -124,11 +129,12 @@ def test_index_writes_one_row_per_chunk(
     assert count == 5
 
 
+@on_both_databases
 def test_index_is_idempotent_by_content_hash(
     session_factory: sessionmaker[Session], workspace_id: uuid.UUID
 ) -> None:
     source_id = _make_source(session_factory, workspace_id)
-    store = PgVectorStore(session_factory, DeterministicEmbeddingClient(dimension=128))
+    store = PgVectorStore(session_factory, DeterministicEmbeddingClient())
     chunks = [_chunk(f"def fn_{i}(): return {i}", f"mod_{i}.py") for i in range(5)]
 
     store.index(source_id=str(source_id), chunks=chunks)
@@ -145,17 +151,18 @@ def test_index_is_idempotent_by_content_hash(
     assert count == 5
 
 
+@on_both_databases
 def test_index_persists_embeddings_and_attribution(
     session_factory: sessionmaker[Session], workspace_id: uuid.UUID
 ) -> None:
     source_id = _make_source(session_factory, workspace_id)
-    store = PgVectorStore(session_factory, DeterministicEmbeddingClient(dimension=64))
+    store = PgVectorStore(session_factory, DeterministicEmbeddingClient())
     store.index(source_id=str(source_id), chunks=[_chunk("def x(): pass", "x.py")])
 
     with session_factory() as session:
         row = session.scalars(select(RetrievalChunk)).one()
     assert row.embedding is not None
-    assert len(row.embedding) == 64
+    assert len(row.embedding) == DEFAULT_EMBEDDING_DIM
     assert row.path == "x.py"
     assert row.content_hash
 
@@ -173,11 +180,12 @@ def test_index_unknown_source_raises(
 # --------------------------------------------------------------------------- #
 
 
+@on_both_databases
 def test_vector_search_returns_nearest_by_embedding(
     session_factory: sessionmaker[Session], workspace_id: uuid.UUID
 ) -> None:
     source_id = _make_source(session_factory, workspace_id)
-    store = PgVectorStore(session_factory, DeterministicEmbeddingClient(dimension=512))
+    store = PgVectorStore(session_factory, DeterministicEmbeddingClient())
     store.index(
         source_id=str(source_id),
         chunks=[
@@ -197,6 +205,22 @@ def test_vector_search_returns_nearest_by_embedding(
     assert results[0].source_id == str(source_id)
     # Scores are sorted descending.
     assert all(a.score >= b.score for a, b in pairwise(results))
+
+
+@on_both_databases
+def test_a_passage_says_its_source_file_and_lines(
+    session_factory: sessionmaker[Session], workspace_id: uuid.UUID
+) -> None:
+    source_id = _make_source(session_factory, workspace_id)
+    store = PgVectorStore(session_factory, DeterministicEmbeddingClient())
+    chunk = _chunk("alpha beta gamma", "a.py").model_copy(update={"start_line": 7, "end_line": 9})
+    store.index(source_id=str(source_id), chunks=[chunk])
+    scope = KnowledgeScope(workspace_id=workspace_id)
+
+    for search in (store.search, Bm25Store(session_factory).search):
+        [hit] = search("alpha", scope, k=5)
+        assert (hit.source_id, hit.source_uri) == (str(source_id), "github.com/org/api")
+        assert (hit.path, hit.start_line, hit.end_line) == ("a.py", 7, 9)
 
 
 def test_vector_search_respects_k(
@@ -277,7 +301,7 @@ def _index_identifier_corpus(
     IDF makes the rare identifier dominate and recovers the target at rank 1.
     """
     source_id = _make_source(session_factory, workspace_id)
-    store = PgVectorStore(session_factory, DeterministicEmbeddingClient(dimension=512))
+    store = PgVectorStore(session_factory, DeterministicEmbeddingClient())
     boiler = "please configure the settings"
     fillers = [
         _chunk(f"{boiler} for module {name} handling input output", f"{name}.py")
@@ -294,6 +318,7 @@ def _index_identifier_corpus(
     return source_id, store
 
 
+@on_both_databases
 def test_keyword_search_finds_exact_identifier_vector_misses(
     session_factory: sessionmaker[Session], workspace_id: uuid.UUID
 ) -> None:

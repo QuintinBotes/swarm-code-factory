@@ -9,7 +9,7 @@ run inside that session; the model only chooses which one.
 
 The worktree is removed afterwards but the run branch and its commits stay in
 the clone, so the finalizer (G2) can push them. :func:`remove_run_worktrees`
-removes a worktree a crashed or cancelled run left behind (``forge.cleanup_worktree``).
+removes a worktree a crashed or cancelled run left behind (``scf.cleanup_worktree``).
 """
 
 from __future__ import annotations
@@ -31,6 +31,8 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 from scf_agent.sandbox import (
+    AGENTS_MD_MAX_BYTES,
+    INSTRUCTION_FILENAMES,
     SandboxError,
     SandboxStartupError,
     WorktreeSandbox,
@@ -241,6 +243,14 @@ def file_at(repo: Path, ref: str, path: str) -> str:
         return ""
 
 
+def instructions_at(repo: Path, ref: str) -> str:
+    """The repository's root instructions as committed at ``ref`` (#640), or nothing."""
+    for name in INSTRUCTION_FILENAMES:
+        if text := file_at(repo, ref, name):
+            return text[:AGENTS_MD_MAX_BYTES]
+    return ""
+
+
 def _repo_policy(worktree: Path) -> Policy | None:
     try:
         return load_policy(worktree)
@@ -301,6 +311,7 @@ def prepared_workspace(
                 commands=policy.commands if policy else None,
                 run_command=run_command,
                 git_dir=git_dir,
+                identity=policy.commit_identity if policy else None,
             )
             assert worktree_sandbox.branch is not None  # set by create()
             yield RunWorkspace(
@@ -643,6 +654,7 @@ __all__ = [
     "e2e_not_run_reason",
     "existing_run_branch",
     "file_at",
+    "instructions_at",
     "prepared_workspace",
     "remove_run_worktrees",
     "resolve_sandbox",
