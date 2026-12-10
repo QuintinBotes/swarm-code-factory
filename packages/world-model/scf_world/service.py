@@ -23,7 +23,13 @@ from scf_contracts import PROVIDER_FAILURE_STOP_REASONS, ModelClient
 from scf_knowledge.chunking import chunk_paragraphs
 from scf_world.conflicts import Conflict, functional_conflicts
 from scf_world.decisions import DriftReport, drift
-from scf_world.extraction import DropReason, build_request, parse_reply, verify
+from scf_world.extraction import (
+    DropReason,
+    VerifiedStatement,
+    build_request,
+    parse_reply,
+    verify,
+)
 from scf_world.governance import Precedent, Verdict, gate
 from scf_world.identity import classes_disjoint, names_match, normalise_name, types_compatible
 from scf_world.ledger import (
@@ -605,6 +611,10 @@ class WorldModelService:
         if self._repo.get_class(workspace_id, type_key) is None:
             raise WorldValidationError(f"unknown entity type {type_key!r}")
 
+    def _lock_names_of(self, workspace_id: uuid.UUID, inp: StatementInput) -> None:
+        if inp.subject_name is not None or inp.object_name is not None:
+            self._repo.lock_names(workspace_id)
+
     def _resolve_input(
         self,
         workspace_id: uuid.UUID,
@@ -781,6 +791,7 @@ class WorldModelService:
         proposal_id: uuid.UUID | None = None,
     ) -> AssertResult:
         """Resolve a caller-stated claim (names allowed) and assert it."""
+        self._lock_names_of(workspace_id, inp)
         now = self._now()
         statement, created_ids, typed_ids = self._resolve_input(
             workspace_id,
@@ -820,6 +831,7 @@ class WorldModelService:
         actor: str,
     ) -> AssertResult:
         """Correct a fact: invalidate the old row, then insert its successor."""
+        self._lock_names_of(workspace_id, inp)
         now = self._now()
         old = self._repo.get_fact(workspace_id, fact_id)
         if old is None:
@@ -1493,14 +1505,7 @@ class WorldModelService:
         entities_created = 0
         drops_by_reason: dict[str, int] = {}
         touched_predicates: set[str] = set()
-        # Described things are reused only within their own document:
-        # earliest wins (list_entities is creation-ordered), keyed by the
-        # exact normalised label so suffix stripping cannot merge
-        # "the company" with "the corp".
         described_lookup: dict[str, EntityData] = {}
-        for entity in self._repo.list_entities(workspace_id):
-            if entity.described and entity.described_in == source_ref:
-                described_lookup.setdefault(normalise_name(entity.label), entity)
 
         def described_entity(label: str) -> EntityData:
             nonlocal entities_created
@@ -1536,6 +1541,7 @@ class WorldModelService:
                 now=now,
             )
 
+        readings: list[tuple[int, VerifiedStatement]] = []
         for index, chunk in enumerate(chunks):
             request = build_request(
                 title=title,
@@ -1572,102 +1578,116 @@ class WorldModelService:
                 note_drop(index, drop.reason, drop.item)
 
             for verified in accepted:
-                evidence = (
-                    source_ref,
-                    index,
-                    verified.quote,
-                    verified.start_offset,
-                    verified.end_offset,
-                    doc_time_utc,
-                )
-                if verified.subject_kind == "described":
-                    subject = described_entity(verified.subject)
-                else:
-                    subject, made, _typed = self._recall_or_create(
-                        workspace_id,
-                        verified.subject,
-                        type_key=None,
-                        source_kind=SourceKind.DOCUMENT,
-                        actor=actor,
-                        proposal_id=None,
-                        evidence=evidence,
-                        now=now,
-                    )
-                    entities_created += int(made)
+                if verified.subject_kind != "described":
                     note_name(verified.subject)
-
-                object_id: uuid.UUID | None = None
-                if verified.object_name is not None and verified.object_kind == "described":
-                    object_id = described_entity(verified.object_name).id
-                elif verified.object_name is not None:
-                    target, made, _typed = self._recall_or_create(
-                        workspace_id,
-                        verified.object_name,
-                        type_key=None,
-                        source_kind=SourceKind.DOCUMENT,
-                        actor=actor,
-                        proposal_id=None,
-                        evidence=evidence,
-                        now=now,
-                    )
-                    entities_created += int(made)
+                if verified.object_name is not None and verified.object_kind != "described":
                     note_name(verified.object_name)
-                    object_id = target.id
+                readings.append((index, verified))
 
-                predicate_key: str | None = None
-                layer = Layer.OPEN
-                phrase_key = normalise_phrase(verified.phrase)
-                matches = [
-                    relation
-                    for relation in relations.values()
-                    if relation.kind is not RelationKind.STATE
-                    and (
-                        phrase_key == relation.key or phrase_key == normalise_phrase(relation.label)
-                    )
-                ]
-                if len(matches) == 1:
-                    predicate_key = matches[0].key
-                    layer = Layer.TYPED
+        # Only now, so that no other reader waits for this one's model calls.
+        self._repo.lock_names(workspace_id)
+        now = self._now()
+        # Described things are reused only within their own document:
+        # earliest wins (list_entities is creation-ordered), keyed by the
+        # exact normalised label so suffix stripping cannot merge
+        # "the company" with "the corp".
+        for entity in self._repo.list_entities(workspace_id):
+            if entity.described and entity.described_in == source_ref:
+                described_lookup.setdefault(normalise_name(entity.label), entity)
 
-                statement = Statement(
-                    subject_id=subject.id,
-                    phrase=verified.phrase,
-                    predicate_key=predicate_key,
-                    object_id=object_id,
-                    value=verified.value,
-                    layer=layer,
-                    mood=verified.mood,
-                    qualifiers=dict(verified.qualifiers),
-                    valid_from=verified.valid_from,
-                    valid_to=verified.valid_to,
-                )
-                relation = relations.get(predicate_key) if predicate_key else None
-                statement = self._adjust_for_relation(statement, relation)
-                fact, created = self._repo.insert_fact(
+        for index, verified in readings:
+            evidence = (
+                source_ref,
+                index,
+                verified.quote,
+                verified.start_offset,
+                verified.end_offset,
+                doc_time_utc,
+            )
+            if verified.subject_kind == "described":
+                subject = described_entity(verified.subject)
+            else:
+                subject, made, _typed = self._recall_or_create(
                     workspace_id,
-                    statement,
+                    verified.subject,
+                    type_key=None,
                     source_kind=SourceKind.DOCUMENT,
                     actor=actor,
+                    proposal_id=None,
+                    evidence=evidence,
                     now=now,
                 )
-                self._repo.insert_evidence(
+                entities_created += int(made)
+
+            object_id: uuid.UUID | None = None
+            if verified.object_name is not None and verified.object_kind == "described":
+                object_id = described_entity(verified.object_name).id
+            elif verified.object_name is not None:
+                target, made, _typed = self._recall_or_create(
                     workspace_id,
-                    fact_id=fact.id,
-                    source_ref=source_ref,
-                    chunk_index=index,
-                    quote=verified.quote,
-                    start_offset=verified.start_offset,
-                    end_offset=verified.end_offset,
-                    doc_time=doc_time_utc,
+                    verified.object_name,
+                    type_key=None,
+                    source_kind=SourceKind.DOCUMENT,
+                    actor=actor,
+                    proposal_id=None,
+                    evidence=evidence,
                     now=now,
                 )
-                fact_ids.append(fact.id)
-                if created:
-                    facts_created += 1
-                    if predicate_key is not None:
-                        touched_predicates.add(predicate_key)
-                else:
-                    duplicates += 1
+                entities_created += int(made)
+                object_id = target.id
+
+            predicate_key: str | None = None
+            layer = Layer.OPEN
+            phrase_key = normalise_phrase(verified.phrase)
+            matches = [
+                relation
+                for relation in relations.values()
+                if relation.kind is not RelationKind.STATE
+                and (phrase_key == relation.key or phrase_key == normalise_phrase(relation.label))
+            ]
+            if len(matches) == 1:
+                predicate_key = matches[0].key
+                layer = Layer.TYPED
+
+            statement = Statement(
+                subject_id=subject.id,
+                phrase=verified.phrase,
+                predicate_key=predicate_key,
+                object_id=object_id,
+                value=verified.value,
+                layer=layer,
+                mood=verified.mood,
+                qualifiers=dict(verified.qualifiers),
+                valid_from=verified.valid_from,
+                valid_to=verified.valid_to,
+            )
+            relation = relations.get(predicate_key) if predicate_key else None
+            statement = self._adjust_for_relation(statement, relation)
+            fact, created = self._repo.insert_fact(
+                workspace_id,
+                statement,
+                source_kind=SourceKind.DOCUMENT,
+                actor=actor,
+                now=now,
+            )
+            self._repo.insert_evidence(
+                workspace_id,
+                fact_id=fact.id,
+                source_ref=source_ref,
+                chunk_index=index,
+                quote=verified.quote,
+                start_offset=verified.start_offset,
+                end_offset=verified.end_offset,
+                doc_time=doc_time_utc,
+                now=now,
+            )
+            fact_ids.append(fact.id)
+            if created:
+                facts_created += 1
+                if predicate_key is not None:
+                    touched_predicates.add(predicate_key)
+            else:
+                duplicates += 1
 
         for key in sorted(touched_predicates):
             self._close_after(workspace_id, relations.get(key), now=now)
