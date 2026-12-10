@@ -78,12 +78,12 @@ export interface GraphLayout {
 const RING = 168;
 const NEXT_RING = 120;
 /** Room along the first ring for one thing at the end of its branch. */
-const SLOT = 42;
+const SLOT = 60;
 
 /**
  * Positions for a focal thing (first in `steps`) and those reached from it: each a
  * ring further out than the one it was reached from, and beside its own. With one
- * ring of up to 25 it is `radialLayout`; more make the drawing larger.
+ * ring of up to 17 it is `radialLayout`; more make the drawing larger.
  */
 export function treeLayout(steps: GraphStep[]): GraphLayout {
   const children = new Map<string, string[]>();
