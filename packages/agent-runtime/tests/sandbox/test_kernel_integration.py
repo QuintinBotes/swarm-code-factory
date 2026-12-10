@@ -54,7 +54,7 @@ async def test_gvisor_inspect_runtime(real_gvisor, run_volume) -> None:
     provider = GvisorSandboxProvider(client=client)
     spec = _spec(SandboxKind.GVISOR, "runsc", run_volume)
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     info = client.containers.get(session.sandbox_id).attrs
     assert info["HostConfig"]["Runtime"] == "runsc"
     await session.teardown(reason="completed")
@@ -68,7 +68,7 @@ async def test_gvisor_kernel_boundary(real_gvisor, run_volume) -> None:
     provider = GvisorSandboxProvider(client=client)
     spec = _spec(SandboxKind.GVISOR, "runsc", run_volume)
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     out = await session.run("cat /proc/version", cwd="/workspace", timeout_s=30)
     assert out.exit_code == 0
     assert "gVisor" in out.stdout
@@ -83,7 +83,7 @@ async def test_microvm_inspect_runtime(real_firecracker, run_volume) -> None:
     provider = MicroVMSandboxProvider(client=client)
     spec = _spec(SandboxKind.MICROVM, "kata-fc", run_volume)
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     info = client.containers.get(session.sandbox_id).attrs
     assert info["HostConfig"]["Runtime"] == "kata-fc"
     await session.teardown(reason="completed")
@@ -97,7 +97,7 @@ async def test_microvm_separate_kernel(real_firecracker, run_volume) -> None:
     provider = MicroVMSandboxProvider(client=client)
     spec = _spec(SandboxKind.MICROVM, "kata-fc", run_volume)
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     assert session.guest_kernel_version, "guest kernel must be captured post-start"
     assert session.guest_kernel_version != os.uname().release
     await session.teardown(reason="completed")

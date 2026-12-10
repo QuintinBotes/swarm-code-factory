@@ -314,11 +314,14 @@ async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
     body = kube.created[0]
     meta, pod = body["metadata"], body["spec"]
     assert meta["namespace"] == NAMESPACE
-    assert meta["name"] == f"forge-sbx-{spec.agent_run_id}" == session.sandbox_id
-    assert meta["labels"]["forge.sandbox"] == "true"
-    assert meta["labels"]["forge.agent_run_id"] == str(spec.agent_run_id)
-    assert meta["labels"]["forge.workspace_id"] == str(spec.workspace_id)
-    assert meta["labels"]["forge.sandbox_network"] == "none"
+    assert meta["name"] == f"scf-sbx-{spec.agent_run_id}" == session.sandbox_id
+    # Each label also under its pre-rename key until 0.2.0, so network policies an
+    # operator wrote against forge.sandbox_network keep selecting the pod.
+    for prefix in ("scf", "forge"):
+        assert meta["labels"][f"{prefix}.sandbox"] == "true"
+        assert meta["labels"][f"{prefix}.agent_run_id"] == str(spec.agent_run_id)
+        assert meta["labels"][f"{prefix}.workspace_id"] == str(spec.workspace_id)
+        assert meta["labels"][f"{prefix}.sandbox_network"] == "none"
 
     assert pod["automountServiceAccountToken"] is False
     assert pod["restartPolicy"] == "Never"
@@ -462,15 +465,17 @@ async def test_teardown_deletes_the_pod() -> None:
 
 async def test_reap_deletes_finished_and_unknown_runs_and_nothing_else() -> None:
     kube = FakeKubernetes()
-    label = {"forge.sandbox": "true"}
+    label = {"scf.sandbox": "true"}
+    old = {"forge.sandbox": "true"}  # pods a worker started before the rename
     kube.pods = {
         p.metadata.name: p
         for p in [
-            _pod("live", labels={**label, "forge.agent_run_id": "run-live"}),
-            _pod("terminal", labels={**label, "forge.agent_run_id": "run-done"}),
-            _pod("ended", labels={**label, "forge.agent_run_id": "run-x"}, phase="Failed"),
+            _pod("live", labels={**label, "scf.agent_run_id": "run-live"}),
+            _pod("old-live", labels={**old, "forge.agent_run_id": "run-live"}),
+            _pod("terminal", labels={**old, "forge.agent_run_id": "run-done"}),
+            _pod("ended", labels={**old, "forge.agent_run_id": "run-x"}, phase="Failed"),
             _pod("no-run", labels=label),
-            _pod("expired", labels={**label, "forge.agent_run_id": "run-old"}, age_s=10_000),
+            _pod("expired", labels={**label, "scf.agent_run_id": "run-old"}, age_s=10_000),
             _pod("someone-else", labels={"app": "web"}, phase="Succeeded"),
             _pod("unlabelled", labels=None, age_s=10_000),
         ]
@@ -481,7 +486,7 @@ async def test_reap_deletes_finished_and_unknown_runs_and_nothing_else() -> None
 
     assert removed == 4
     assert sorted(kube.deleted) == ["ended", "expired", "no-run", "terminal"]
-    assert sorted(kube.pods) == ["live", "someone-else", "unlabelled"]
+    assert sorted(kube.pods) == ["live", "old-live", "someone-else", "unlabelled"]
 
 
 # -- 5. preflight fails closed --------------------------------------------------- #

@@ -40,7 +40,7 @@ async def test_f19_hardening_matrix_preserved(fake_docker_client, gvisor_spec) -
     assert kwargs["nano_cpus"] == 2_000_000_000
     assert kwargs["pids_limit"] == 512
     assert kwargs["network_mode"] == "none"
-    assert kwargs["labels"]["forge.sandbox"] == "true"
+    assert kwargs["labels"]["scf.sandbox"] == "true"
     mounts = kwargs["mounts"]
     assert len(mounts) == 1
     assert mounts[0]["Target"] == "/workspace"

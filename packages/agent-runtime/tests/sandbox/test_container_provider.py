@@ -32,9 +32,9 @@ async def test_create_args_hardening(fake_docker_client: FakeDockerClient, conta
     assert kwargs["nano_cpus"] == 2_000_000_000
     assert kwargs["pids_limit"] == 512
     assert kwargs["network_mode"] == "none"
-    assert kwargs["labels"]["forge.sandbox"] == "true"
-    assert kwargs["labels"]["forge.agent_run_id"] == str(container_spec.agent_run_id)
-    assert kwargs["name"] == f"forge-sbx-{container_spec.agent_run_id}"
+    assert kwargs["labels"]["scf.sandbox"] == "true"
+    assert kwargs["labels"]["scf.agent_run_id"] == str(container_spec.agent_run_id)
+    assert kwargs["name"] == f"scf-sbx-{container_spec.agent_run_id}"
 
     # Exactly one mount, targeting /workspace at the run's subpath.
     mounts = kwargs["mounts"]

@@ -11,7 +11,7 @@ tests:
           value: forge
       - equal:
           path: metadata.labels["app.kubernetes.io/part-of"]
-          value: forge
+          value: scf
       - equal:
           path: metadata.labels["app.kubernetes.io/component"]
           value: api
@@ -38,4 +38,4 @@ tests:
     asserts:
       - equal:
           path: metadata.labels["app.kubernetes.io/part-of"]
-          value: forge
+          value: scf

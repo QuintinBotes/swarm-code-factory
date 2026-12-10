@@ -1,6 +1,7 @@
 """Orphan sandbox reaping (F19 AC12).
 
-A worker crash can leave a ``forge.sandbox=true`` container behind. The reaper
+A worker crash can leave a ``scf.sandbox=true`` container behind (or, from
+before the rename, a ``forge.sandbox=true`` one; both are found). The reaper
 removes any such container whose run is terminal, whose container has exited, or
 which is older than ``SCF_SANDBOX_MAX_TTL_SECONDS``. It runs on a Celery beat and
 once on worker boot (``worker_ready``).
@@ -27,7 +28,7 @@ async def reap_orphans(
     For the worktree (local) provider this is always 0 (host subprocesses cannot
     orphan a container). For the container-backed providers (``container``,
     ``gvisor``, ``microvm`` — F34 kernel sandboxes are ordinary
-    ``forge.sandbox=true`` containers), terminal runs are also reaped; the
+    ``scf.sandbox=true`` containers), terminal runs are also reaped; the
     microvm provider additionally sweeps orphaned VM artifacts (jailer chroots).
     """
     ids = {str(rid) for rid in (terminal_run_ids or [])}
