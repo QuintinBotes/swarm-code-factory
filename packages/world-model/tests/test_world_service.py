@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime
+from itertools import pairwise
 
 import pytest
 from conftest import WS, WS2, FakeClock, FakeModelClient
@@ -99,6 +100,29 @@ def test_unknown_relation_key_is_422(
             source_kind=PERSON,
             actor="u1",
         )
+
+
+@pytest.mark.usefixtures("based_in")
+def test_a_relation_to_text_refuses_a_thing_and_the_reverse(service: WorldModelService) -> None:
+    service.create_class(WS, key="place", label="Place")
+    for key, range_class in (("located_in", "place"), ("about", None)):
+        service.create_relation(
+            WS, key=key, label=key, kind=RelationKind.STATE, range_class=range_class
+        )
+
+    def say(key: str, **rest: str) -> None:
+        said = StatementInput(phrase=key, subject_name="Acme", predicate_key=key, **rest)
+        service.assert_input(WS, said, source_kind=PERSON, actor="u1")
+
+    with pytest.raises(WorldValidationError, match="takes a literal value, not an entity"):
+        say("based_in", object_name="Berlin")
+    with pytest.raises(WorldValidationError, match="takes an entity, not a literal value"):
+        say("located_in", value="Berlin")
+    say("based_in", value="Berlin")
+    say("located_in", object_name="Berlin")
+    # One that doesn't say takes either.
+    say("about", value="Berlin")
+    say("about", object_name="Berlin")
 
 
 @pytest.mark.usefixtures("based_in")
@@ -571,6 +595,31 @@ def test_merge_resolves_on_read_and_revert_restores(
     session.commit()
     after = service.get_entity_profile(WS, merged)
     assert after.resolved_id == merged
+
+
+@pytest.mark.parametrize("merges", [8, 9])
+def test_a_chain_of_merges_is_followed_eight_deep(
+    service: WorldModelService, session: Session, merges: int
+) -> None:
+    things = [
+        service.assert_input(
+            WS,
+            StatementInput(phrase="sells", subject_name=f"Shop {n}", value="widgets"),
+            source_kind=PERSON,
+            actor="u1",
+        ).fact.subject_id
+        for n in range(merges + 1)
+    ]
+    for merged, survivor in pairwise(things):
+        service.merge_entities(WS, survivor_id=survivor, merged_id=merged, actor="u1")
+    session.commit()
+
+    # At nine, the first thing is one merge short of the last.
+    assert service.get_entity_profile(WS, things[0]).resolved_id == things[8]
+    assert service.get_entity_profile(WS, things[1]).resolved_id == things[-1]
+    names = service.get_entity_profile(WS, things[-1]).names
+    assert ("Shop 0" in names) is (merges == 8)
+    assert len(names) == 9
 
 
 def test_merge_refusals(service: WorldModelService, session: Session) -> None:
@@ -1342,6 +1391,39 @@ def test_ingest_batches_paragraphs_into_few_model_calls(session: Session, clock:
         WS, source_ref="doc2.md", title="Doc", text=text, actor="u1", batch_chars=200
     )
     assert 1 < len(client.requests) == result.chunks < 16
+
+
+def test_a_document_with_no_date_gives_its_facts_none(session: Session, clock: FakeClock) -> None:
+    text = "Acme moved to Berlin."
+    said = {
+        "quote": text,
+        "subject": "Acme",
+        "subject_kind": "named",
+        "phrase": "moved to",
+        "object": None,
+        "value": "Berlin",
+        "object_kind": "value",
+        "time": {"from": None, "to": None, "words": None},
+        "mood": None,
+        "qualifiers": {},
+    }
+    svc, _ = _ingest_service(session, clock, [_reply([said])] * 2)
+    written = _dt(2020)
+    for source_ref, doc_time in (("undated.md", None), ("dated.md", written)):
+        result = svc.ingest(
+            WS, source_ref=source_ref, title="T", text=text, doc_time=doc_time, actor="u1"
+        )
+        session.commit()
+        [fact_id] = result.fact_ids
+        fact = svc.get_fact(WS, fact_id)
+        # Nor is the date of either said to be when it became true.
+        assert (fact.valid_from, fact.valid_to) == (None, None)
+        dates = {
+            quote.source_ref: quote.doc_time for quote in svc.evidence_for(WS, [fact_id])[fact_id]
+        }
+        assert dates[source_ref] == doc_time
+        profile = svc.get_entity_profile(WS, fact.subject_id)
+        assert {f.valid_from for f in profile.facts} == {None}  # its name, too
 
 
 def test_ingest_described_entities_are_never_recalled(session: Session, clock: FakeClock) -> None:
