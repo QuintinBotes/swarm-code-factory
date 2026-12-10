@@ -1,0 +1,109 @@
+# Deploy providers and health checks
+
+Each environment of a project's pipeline names what deploys to it (`provider_config`)
+and what decides that the deploy worked (`health_check`). Outside development
+(`SCF_ENVIRONMENT=development`) an environment needs both: without a provider its
+deployments are refused with `deploy_provider_not_configured`, and without a health check
+with `health_check_not_configured`.
+
+`PUT /projects/{project_id}/pipeline`:
+
+```json
+{
+  "repo_id": "your-org/your-app",
+  "environments": [
+    {
+      "name": "production",
+      "rank": 0,
+      "provider_config": {
+        "provider": "webhook",
+        "url": "https://deploy.example.com/deploys",
+        "status_url": "https://deploy.example.com/deploys/{id}",
+        "secret_name": "deploy_webhook",
+        "can_restore": true
+      },
+      "health_check": {"kind": "http", "url": "https://app.example.com/health"}
+    }
+  ]
+}
+```
+
+## Providers
+
+| `provider` | Starts a deploy by | Options |
+|---|---|---|
+| `github_actions` | running a workflow of the repository | `workflow_file` (`deploy.yml`), `ref` (a branch or tag; the default branch), `inputs` |
+| `github_deployments` | creating a GitHub deployment | `environment`, `payload` |
+| `webhook` | calling your URL | `url`, `status_url`, `method`, `headers`, `secret_name`, `secret_header`, `can_restore` |
+
+The GitHub providers use the workspace's own GitHub App. It needs **Actions: write** for
+`github_actions` and **Deployments: write** for `github_deployments`. A workflow must
+declare the inputs `environment` and `commit_sha`, which every run is given, and deploy
+that commit.
+
+### The webhook
+
+SCF sends `POST url` with the `deployment_id`, `repo_id`, `environment`, `commit_sha` and
+`artifact_ref`. Answer with `{"id": "..."}`, or with nothing to be asked about the
+`deployment_id`. SCF then reads `GET status_url`, with the id in place of `{id}`, until the
+answer's `state` is `success`, `failure` or `error` (`pending` or `in_progress` before
+that; a `description` is shown as the reason). A deploy with no result after the
+environment's `deploy_timeout_s` (30 minutes) fails.
+
+To send a secret, store it in the workspace vault (`POST /auth/secrets`) under a name that
+starts with `deploy_`, and give that name as `secret_name`. Both requests carry it in the
+`X-Forge-Signature` header, or in `secret_header`. `headers` are for everything else: a name
+that suggests a credential (`Authorization`, `Cookie`, or one with `token`, `secret`, `key`
+or `password` in it) is refused, and its value is masked when a pipeline is read.
+
+Set `can_restore` when the webhook deploys whichever commit it is sent. SCF can then put
+the previous version back when a canary is aborted; otherwise a person has to.
+
+A webhook or health check on a private network also needs its host name in
+[`SCF_OUTBOUND_ALLOWLIST`](../self-hosting/security.md), on the API and on the worker.
+
+## What the gate reads
+
+Every deployment but a rollback passes the same gate, whether the API or the worker starts
+it, and passes it again when a person has approved it. Whatever the gate needs and cannot
+read refuses the deployment, and a policy that cannot be read refuses a change to the
+pipeline too.
+
+| Check | Refuses unless |
+|---|---|
+| `policy_allows` (always) | the repository's `.forge/policy.yaml` can be read, and its `deploy_rules` declare the environment or declare none |
+| `ci_green` (the default) | the commit, given by its full hash, has check runs, and every one completed and passed |
+| `spec_validated` | the merge gate recorded that the change met its spec, on this commit or on the pull request merged as it; a change with no spec has no such record |
+| `security_clean` | never yet: SCF does not count a commit's security findings, so leave it out of `required_checks` |
+
+The policy is the one on the repository's default branch, and it adds to what the pipeline
+asks for:
+
+- An environment in `restricted_environments` needs a person's approval.
+- A deployment an agent starts needs one too, unless `allow_agent_deploy` is true.
+- `risk_rules` in `enforcing` mode refuse a commit whose full hash cannot be found.
+
+A repository without a policy file has no rules: any environment may be deployed to with the
+approvals its pipeline asks for, and what an agent starts needs one. A session, or an API
+key bound to a person who may decide approvals, gives an approval.
+
+SCF reads both as the workspace's own GitHub App, which needs **Contents: read** for the
+policy and **Checks: read** for CI. Older commit statuses are not check runs and do not
+count. A workflow that deploys is a check run of the commit it runs on, so a failed one
+also holds that commit back until it is run again and passes.
+
+In development, a workspace with no GitHub App deploys without a policy; `ci_green` still
+refuses.
+
+## Health checks
+
+| `kind` | Passes when |
+|---|---|
+| `http` | `url` answers `expect_status` (200) |
+| `command` | `command` exits 0, in the worker's sandbox with the sandbox's own network rules |
+
+A check is tried `retries` times (3), `interval_s` seconds apart (10), for at most
+`timeout_s` seconds each time (60).
+
+The worker looks every 30 seconds at each deployment that waits for its deploy, its health
+check or its rollback.

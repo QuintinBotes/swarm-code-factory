@@ -35,6 +35,7 @@ import {
 import { ApprovalList } from "./approval-list";
 import { DecisionBar, type ComposedAction } from "./decision-bar";
 import { actorLabel, relativeTime } from "./format";
+import { HELD_OUT_SECTION_ID, HeldOutScenarios } from "./held-out-scenarios";
 import { ReviewPanel } from "./review-panel";
 
 export const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
@@ -50,10 +51,20 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+/** The held-out scenarios a spec gate's approval was refused over, if that is why (#822). */
+function undecidedScenarios(error: unknown): string[] | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const detail = (error.body as { detail?: { error?: string; scenario_ids?: string[] } } | null)
+    ?.detail;
+  return detail?.error === "held_out_scenarios_undecided" ? (detail.scenario_ids ?? []) : null;
+}
+
 export function decisionErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
       return "You don't have permission to decide this gate.";
+    if (undecidedScenarios(error))
+      return "Its held-out scenarios need a decision first, on the Approvals page.";
     if (error.status === 409) return "This gate was already resolved.";
   }
   return "Couldn't record the decision. Please try again.";
@@ -81,6 +92,7 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
   const [noteAction, setNoteAction] = useState<ComposedAction | null>(null);
   const [note, setNote] = useState("");
   const [decisionError, setDecisionError] = useState<string | null>(null);
+  const [undecided, setUndecided] = useState<string[] | null>(null);
 
   const filters = useMemo(
     () => ({ status: "pending" as const, mine: mine || undefined }),
@@ -119,6 +131,7 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
     setNoteAction(null);
     setNote("");
     setDecisionError(null);
+    setUndecided(null);
   }, []);
 
   const selectGate = useCallback(
@@ -141,11 +154,16 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
     (action: ApprovalAction, reason?: string) => {
       if (!selected) return;
       setDecisionError(null);
+      setUndecided(null);
       setFollowLink(false);
       decide.mutate(
         { approvalId: selected.id, body: { decision: action, note: reason ?? null } },
         {
-          onError: (error) => setDecisionError(decisionErrorMessage(error)),
+          onError: (error) => {
+            const scenarios = undecidedScenarios(error);
+            setUndecided(scenarios);
+            if (!scenarios) setDecisionError(decisionErrorMessage(error));
+          },
           onSuccess: () => {
             setNoteAction(null);
             setNote("");
@@ -328,6 +346,13 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
                   onRetry={() => contextQuery.refetch()}
                   client={client}
                 />
+                {undecided ? (
+                  <HeldOutScenarios
+                    approvalId={selected.id}
+                    scenarioIds={undecided}
+                    client={client}
+                  />
+                ) : null}
               </div>
               <DecisionBar
                 actions={availableActions}
@@ -338,7 +363,18 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
                 pending={decide.isPending}
                 disabled={contextQuery.isLoading}
                 detailsMissing={detailsMissing}
-                errorMessage={decisionError}
+                errorMessage={
+                  undecided ? (
+                    <>
+                      Its held-out scenarios need a decision first.{" "}
+                      <a href={`#${HELD_OUT_SECTION_ID}`} className="underline">
+                        Decide them
+                      </a>
+                    </>
+                  ) : (
+                    decisionError
+                  )
+                }
                 onTrigger={triggerAction}
                 onConfirm={() =>
                   noteAction && submitDecision(noteAction, note.trim() || undefined)

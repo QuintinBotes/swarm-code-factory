@@ -128,7 +128,12 @@ def build_pod_body(spec: SandboxSpec, *, namespace: str, runtime_class: str | No
                 },
                 "resources": {"limits": resources, "requests": resources},
                 "volumeMounts": [
-                    {"name": "workspace", "mountPath": "/workspace", "subPath": subpath},
+                    {
+                        "name": "workspace",
+                        "mountPath": "/workspace",
+                        "subPath": subpath,
+                        "readOnly": spec.read_only_workspace,
+                    },
                     {"name": "tmp", "mountPath": "/tmp"},  # nosec B108  # pod-private tmpfs
                     {"name": "home", "mountPath": "/home/scf"},
                     # The home of sandbox images built before the rename (#595 follow-up).

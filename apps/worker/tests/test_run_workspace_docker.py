@@ -17,9 +17,10 @@ from pathlib import Path
 import pytest
 
 from scf_agent.sandbox.settings import SandboxSettings
-from scf_contracts import AgentObjective, SandboxKind
+from scf_contracts import AgentObjective, RepoTarget, SandboxKind
 from scf_contracts.env import getenv
 from scf_policy.loader import load_policy
+from scf_worker.report_run import report_workspace
 from scf_worker.run_workspace import prepared_workspace, run_declared_checks
 
 pytestmark = pytest.mark.docker
@@ -180,3 +181,32 @@ def test_a_rust_and_pnpm_repository_runs_its_tests_in_the_polyglot_image(
     assert check.passed, check.output_tail
     assert "test adds ... ok" in check.output_tail
     assert re.search(r"^\S+ pass 1$", check.output_tail, re.MULTILINE), check.output_tail
+
+
+def test_a_report_runs_command_cannot_write_to_its_checkout(tmp_path: Path, docker_volume) -> None:
+    """#649: the checkout is mounted read-only; reading it still works."""
+    volume, root = docker_volume
+    settings = SandboxSettings(
+        kind=SandboxKind.WORKTREE,  # a report run takes a container whatever the stack's tier
+        docker_host=os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+        worktree_volume=volume,
+        worktree_root=str(root),
+        image_python=_IMAGE,
+    )
+    with report_workspace(
+        AgentObjective(
+            objective="x",
+            run_kind="report",
+            repo_targets=[RepoTarget(repo="acme/widgets")],
+            context={"repo_path": str(_repo(tmp_path))},
+        ),
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        settings=settings,
+    ) as run:
+        assert run is not None
+        assert "README.md" in run.tools.dispatch("run_command", {"name": "test"}).output
+        wrote = run.tools.dispatch("run_command", {"name": "lint"})
+        assert wrote.data["exit_code"] != 0 and "Read-only file system" in wrote.output
+        assert not (run.path / "out").exists()
+    assert list(root.iterdir()) == []

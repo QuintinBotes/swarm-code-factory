@@ -56,6 +56,9 @@ _AUTH_MARKERS = (
     "run `codex login` to authenticate",
     "not logged in",
     "authentication_error",
+    "401 unauthorized",
+    "log in again",
+    "sign in again",
     "invalid api key",
 )
 
@@ -206,6 +209,7 @@ class LocalCliModelClient:
                 runner=self._runner,
                 input=stdin_payload,
                 cwd=work_dir,
+                env=self._backend.env(work_dir),
             )
         except Exception as exc:
             # Mirrors run_cli's own "never raises" contract: anything that can go
@@ -256,19 +260,24 @@ class LocalCliModelClient:
             # unavailable. A real CLI invocation can legitimately return 124/127
             # as ordinary shell-convention exit codes, so the numeric code alone
             # must never be treated as a sentinel (see backends.CliResult docs).
-            return self._failure("provider_unavailable")
+            return self._failure(
+                "provider_unavailable", f"the {self._cli_name} CLI is not installed"
+            )
         if result.returncode != 0:
             # Amendment C: this branch is reachable only on a non-zero exit;
             # stderr on a *successful* (zero-exit) run is never inspected here,
             # since a healthy CLI can still print startup noise to stderr.
-            stderr = result.stderr or ""
+            stderr = self._backend.error(result.stdout) or result.stderr or ""
             scrubbed = self._scrub(stderr)
             reason: ProviderFailureStopReason = (
                 "auth_error" if _looks_like_auth_failure(stderr) else "provider_error"
             )
             _logger.warning("local cli %s failed (%s): %s", self._cli_name, reason, scrubbed)
             # The tail of stderr names the cause; bounded so a run's error stays short.
-            return self._failure(reason, scrubbed.strip()[-_FAILURE_DETAIL_CAP:])
+            detail = scrubbed.strip()[-_FAILURE_DETAIL_CAP:]
+            if reason == "auth_error":
+                detail = f"sign in with `{self._cli_name} login` on the CLI's host: {detail}"
+            return self._failure(reason, detail)
         return None
 
     def _scrub(self, stderr: str) -> str:
