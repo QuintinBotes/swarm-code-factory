@@ -12,6 +12,7 @@ without Celery or a live database:
   connection, never a credential of its own.
 * :func:`sync_source_task` — the thin Celery task that builds the default service
   from configuration and delegates to the pure helpers.
+* :func:`delete_source_task` — deletes a source and its chunks (#673).
 * :func:`sweep_abandoned_sync_runs` — on beat, fails the sync runs a dead worker
   left open (#560).
 """
@@ -62,6 +63,7 @@ __all__ = [
     "SYNC_TIME_LIMIT_ENV",
     "TRACKER_NOT_CONNECTED",
     "TrackerNotConnectedError",
+    "delete_source_task",
     "github_tracker_client",
     "sweep_abandoned_sync_runs",
     "sync_files",
@@ -418,6 +420,34 @@ def _sync(
     if not result.errors:  # a sync that raised or reported errors is not fresh
         _record_sync(service, source_id)
     return result
+
+
+@celery_app.task(
+    bind=True,
+    base=ScfTask,
+    name="knowledge.delete_source",
+    soft_time_limit=SYNC_TIME_LIMIT,
+    time_limit=SYNC_TIME_LIMIT + 300,
+)
+def delete_source_task(self: ScfTask, source_id: str, *, sync_run_id: str) -> dict[str, Any]:
+    """Celery entrypoint: delete ``source_id`` and its chunks (``DELETE /knowledge/sources/{id}``).
+
+    ``sync_run_id`` is the run the API recorded: while it is open no sync of the
+    source starts, and it goes with the source. A failed deletion fails the run,
+    leaving the source with its remaining chunks, to be deleted again.
+    """
+    service = build_knowledge_service()
+    if (refusal := _start_run(service, sync_run_id)) is not None:
+        return refusal
+    try:
+        deleted = service.delete_source(
+            source_id,
+            progress=lambda done: _update_run(service, sync_run_id, chunks_deleted=done),
+        )
+    except Exception as exc:
+        _fail_run(service, sync_run_id, exc)
+        raise
+    return {"source_id": source_id, "chunks_deleted": deleted}
 
 
 def sweep_abandoned_sync_runs(

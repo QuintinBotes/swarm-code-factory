@@ -262,6 +262,7 @@ DECLARED: dict[str, Permission] = {
             "POST /knowledge/index",
             "POST /knowledge/sync",
             "POST /knowledge/sources",
+            "DELETE /knowledge/sources/{source_id}",
             "POST /world/facts",
             "POST /world/facts/{fact_id}/supersede",
             "POST /world/facts/{fact_id}/retract",
