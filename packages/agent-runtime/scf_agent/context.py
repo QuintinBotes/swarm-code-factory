@@ -16,6 +16,14 @@ from scf_contracts import AgentObjective, SkillProfile
 
 __all__ = ["CRITERION_PROOF_INSTRUCTIONS", "build_system_prompt", "skill_profile_directives"]
 
+#: What a report run is for, and where its report goes (#649).
+REPORT_RUN_INSTRUCTIONS = (
+    "This is a report run: read and measure the repository, and change nothing. Its "
+    "checkout is read-only, so a command that writes must write under /tmp. Put the whole "
+    "report, in Markdown, in the 'output' of 'finish': it is all the run delivers. Base "
+    "every number on a command you ran or a file you read, and say which."
+)
+
 #: How the builder maps each acceptance criterion to its proof (#384).
 CRITERION_PROOF_INSTRUCTIONS = (
     "# Proving the acceptance criteria\n"
@@ -262,6 +270,8 @@ def build_system_prompt(
         )
     elif objective.description:
         parts.append(f"Description: {objective.description}")
+    if objective.run_kind == "report":
+        parts.append(REPORT_RUN_INSTRUCTIONS)
     if objective.instructions:
         parts.append(f"Instructions: {objective.instructions}")
     if objective.skill_profile is not None:

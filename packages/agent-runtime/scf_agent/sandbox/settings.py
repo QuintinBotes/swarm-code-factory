@@ -132,6 +132,8 @@ class SandboxSettings(BaseModel):
     #: Where the worker mounts ``worktree_volume``; run checkouts are made under it so a
     #: container sandbox can mount one run's directory. Empty: the system temp directory.
     worktree_root: str = ""
+    #: Mount the run's checkout read-only: set by a report run, never from env (#649).
+    read_only_workspace: bool = False
     cpus: float = 2.0
     memory_mb: int = 4096
     pids_limit: int = 512
