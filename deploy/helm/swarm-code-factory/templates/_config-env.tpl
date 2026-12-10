@@ -26,6 +26,8 @@ SCF_SPEC_ROOT: "/srv/scf/specs"
 # SCF_KNOWLEDGE_SYNC_ROOT: "/srv/scf/knowledge"
 LOG_LEVEL: {{ .Values.forge.logLevel | quote }}
 SCF_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
+# --- Private hosts SCF may call (docs/self-hosting/security.md) ---
+SCF_OUTBOUND_ALLOWLIST: {{ .Values.config.outboundAllowlist | default list | toJson | quote }}
 # --- BYOK model provider. SCF_MODEL_PROVIDER is the master switch; the key
 #     itself is in the Secret (SCF_MODEL_API_KEY). With the key blank the
 #     worker runs the offline scripted model. SCF_MODEL_NAME is optional for
