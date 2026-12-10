@@ -70,6 +70,7 @@ from scf_workflow.temporal.payloads import (
     StationGateResult,
     StationVisitRecord,
     TransitionRecord,
+    WithdrawGateInput,
 )
 
 logger = logging.getLogger(__name__)
@@ -110,6 +111,8 @@ CleanupFn = Callable[[CleanupInput], bool]
 #: The approval service is async; the injected callable may be sync or async
 #: (the activity awaits an awaitable result).
 ApprovalFn = Callable[[ApprovalInput], uuid.UUID | Awaitable[uuid.UUID]]
+#: Withdraws a run's pending gate request; returns how many it withdrew (#614).
+WithdrawGateFn = Callable[[WithdrawGateInput], int]
 RedTeamFn = Callable[[RedTeamInput], RedTeamResult]
 DraftScenariosFn = Callable[[DraftScenariosInput], DraftScenariosResult]
 #: A service station's body, bound by catalog name (spec K §4.1).
@@ -178,6 +181,10 @@ def _default_approval(_: ApprovalInput) -> uuid.UUID:
     return uuid.uuid4()
 
 
+def _default_withdraw_gate(_: WithdrawGateInput) -> int:
+    return 0
+
+
 def _default_draft_scenarios(_: DraftScenariosInput) -> DraftScenariosResult:
     # No verifier wired: nothing is drafted, and the result says why (#258).
     return DraftScenariosResult(reason="verifier_not_configured")
@@ -226,6 +233,7 @@ class WorkflowActivities:
         notify_fn: NotifyFn | None = None,
         cleanup_fn: CleanupFn | None = None,
         approval_fn: ApprovalFn | None = None,
+        withdraw_gate_fn: WithdrawGateFn | None = None,
         red_team_fn: RedTeamFn | None = None,
         draft_scenarios_fn: DraftScenariosFn | None = None,
         service_bodies: Mapping[str, ServiceFn] | None = None,
@@ -253,6 +261,7 @@ class WorkflowActivities:
         self._notify_fn = pick(notify_fn, _default_notify, "forge.pause_and_notify")
         self._cleanup_fn = pick(cleanup_fn, _default_cleanup, "forge.cleanup_worktree")
         self._approval_fn = pick(approval_fn, _default_approval, "forge.create_approval")
+        self._withdraw_gate_fn = pick(withdraw_gate_fn, _default_withdraw_gate, "scf.withdraw_gate")
         self._red_team_fn = pick(red_team_fn, _default_red_team, "forge.run_red_team_scan")
         self._draft_scenarios_fn = pick(
             draft_scenarios_fn, _default_draft_scenarios, "forge.draft_held_out_scenarios"
@@ -280,6 +289,7 @@ class WorkflowActivities:
             self.pause_and_notify,
             self.cleanup_worktree,
             self.create_approval,
+            self.withdraw_gate,
             self.run_red_team_scan,
             self.draft_held_out_scenarios,
             self.run_service_station,
@@ -421,6 +431,10 @@ class WorkflowActivities:
     @activity.defn(name="forge.create_approval")
     async def create_approval(self, inp: ApprovalInput) -> str:
         return str(await _heartbeating(self._approval_fn, inp, {"phase": "approval"}))
+
+    @activity.defn(name="scf.withdraw_gate")
+    async def withdraw_gate(self, inp: WithdrawGateInput) -> int:
+        return await asyncio.to_thread(self._withdraw_gate_fn, inp)  # DB work blocks
 
     # -- red-team gate (heterogeneous adversary, sandboxed) --------------- #
 

@@ -87,8 +87,12 @@ def expire_open_gates(
     workflow_run_id: uuid.UUID,
     workspace_id: uuid.UUID,
     actor: str,
+    reason: str = "run_cancelled",
+    gate: GateType | None = None,
 ) -> int:
     """Expire every gate request still pending for a cancelled run (spec K §4.11).
+
+    Or only its ``gate`` requests, for another ``reason`` (#614).
 
     The API expires the open gate when it cancels, but a Temporal workflow can open
     a gate request after that, before it acts on the cancel; its cancel path runs
@@ -101,6 +105,7 @@ def expire_open_gates(
                     ApprovalRequest.workspace_id == workspace_id,
                     ApprovalRequest.workflow_run_id == workflow_run_id,
                     ApprovalRequest.status == ApprovalStatus.PENDING,
+                    *([ApprovalRequest.gate == gate] if gate is not None else []),
                 )
             )
         )
@@ -111,7 +116,7 @@ def expire_open_gates(
     async def _expire_all() -> None:
         for approval_id in ids:
             request = await service.get(approval_id, workspace_id=workspace_id)
-            await service.expire(request, actor=actor, reason="run_cancelled")
+            await service.expire(request, actor=actor, reason=reason)
 
     asyncio.run(_expire_all())
     return len(ids)
