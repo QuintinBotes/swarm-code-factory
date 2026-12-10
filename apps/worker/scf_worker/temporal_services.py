@@ -84,7 +84,11 @@ from scf_db.models.traceability import TraceabilityCriterionLink
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_policy.dependency_gate import RegistryClient
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
-from scf_worker.approval_activity import build_approval_service, make_create_approval_fn
+from scf_worker.approval_activity import (
+    build_approval_service,
+    expire_open_gates,
+    make_create_approval_fn,
+)
 from scf_worker.clarifier import CLARIFICATIONS_KEY
 from scf_worker.code_hosts import run_code_host
 from scf_worker.criterion_audit import CRITERION_AUDIT_CHECK, audit_criteria
@@ -147,6 +151,7 @@ from scf_workflow.temporal.activities import (
     RunAgentFn,
     RunChecksFn,
     StationGateFn,
+    WithdrawGateFn,
 )
 from scf_workflow.temporal.ids import station_visit_id
 from scf_workflow.temporal.payloads import (
@@ -164,6 +169,7 @@ from scf_workflow.temporal.payloads import (
     RunChecksInput,
     StationGateInput,
     StationGateResult,
+    WithdrawGateInput,
 )
 from scf_workflow.temporal.station_workflow import ATTESTATION_MISSING
 
@@ -256,6 +262,22 @@ def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
         return await create(inp)
 
     return create_for_owned_run
+
+
+def withdraw_gate_service(factory: sessionmaker[Session]) -> WithdrawGateFn:
+    """Withdraw a gate request whose run went on without a decision (#614)."""
+
+    def withdraw(inp: WithdrawGateInput) -> int:
+        return expire_open_gates(
+            factory,
+            workflow_run_id=inp.workflow_run_id,
+            workspace_id=inp.workspace_id,
+            actor=inp.actor,
+            reason=inp.reason,
+            gate=GateType(inp.gate),
+        )
+
+    return withdraw
 
 
 def _gate_refused(reason: str) -> ApplicationError:

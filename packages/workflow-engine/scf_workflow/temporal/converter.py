@@ -24,6 +24,7 @@ import json
 import os
 import re
 from collections.abc import Sequence
+from typing import Any
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -92,8 +93,40 @@ _JSON_STRING_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*+"')
 
 def _redacted(text: str) -> str:
     """JSON ``text`` masked: first each string in it as the text it stands for, where a
-    line break is no ``\\n``, then the whole, which pairs a key with its value."""
-    return redact_secrets(_JSON_STRING_RE.sub(_redacted_string, text))
+    line break is no ``\\n``, then the whole, which pairs a key with its value. Where
+    that would leave it unreadable, value by value (#852)."""
+    masked = redact_secrets(_JSON_STRING_RE.sub(_redacted_string, text))
+    if masked == text:
+        return text
+    try:
+        document = json.loads(text)
+    except ValueError:  # not JSON
+        return masked
+    try:
+        json.loads(masked)
+    except ValueError:
+        return json.dumps(_masked_json(document))
+    return masked
+
+
+def _masked_json(value: Any, key: str | None = None) -> Any:
+    """``value`` with each string in it masked, alone and as the value of its ``key``."""
+    if isinstance(value, dict):
+        return {redact_secrets(k): _masked_json(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_masked_json(item, key) for item in value]
+    if not isinstance(value, str):
+        return value
+    masked = redact_secrets(value)
+    pair = json.dumps({key or "": masked})
+    masked_pair = redact_secrets(pair)
+    if masked_pair == pair:
+        return masked
+    try:
+        [found] = json.loads(masked_pair).values()
+    except ValueError:
+        return REDACTED
+    return found if isinstance(found, str) else REDACTED
 
 
 def _redacted_string(match: re.Match[str]) -> str:

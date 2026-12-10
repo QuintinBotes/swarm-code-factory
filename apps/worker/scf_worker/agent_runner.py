@@ -1326,10 +1326,15 @@ def _event_sink(run_id: uuid.UUID, workspace_id: uuid.UUID) -> RunRecord:
 
 
 def _emit_terminal(events: RunRecord | None, result: AgentRunResult) -> None:
+    from celery.exceptions import SoftTimeLimitExceeded
+
     if events is None:
         return
-    for draft in terminal_drafts(result):
-        events.emit(draft)
+    try:
+        for draft in terminal_drafts(result):
+            events.emit(draft)
+    except SoftTimeLimitExceeded:  # the run is over: what is left is to record its outcome
+        logger.warning("the time limit was reached as the run's last events were recorded")
 
 
 def _record_run_outcome(
