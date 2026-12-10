@@ -7,7 +7,7 @@ with exact Okapi BM25 — spec J §2.5, ADR-0017), including the proof that
 SQLite and Postgres rank the same corpus identically and that migration
 ``0042_retrieval_bm25_stats`` backfills statistics for pre-existing chunks.
 They use the shared ``pg_engine`` fixture (root ``conftest.py``), which yields
-a pgvector-enabled Postgres from ``FORGE_TEST_DATABASE_URL`` or a
+a pgvector-enabled Postgres from ``SCF_TEST_DATABASE_URL`` or a
 ``testcontainers`` container, and otherwise **skips** with a parked reason —
 never faked. This is the Phase-2 / CI verification of the live retrieval path.
 """
@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable, Iterator
 
 import pytest
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -34,7 +34,7 @@ from scf_db.models import (
 )
 from scf_db.session import create_session_factory
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
-from scf_knowledge.stores import Bm25Store, PgVectorStore
+from scf_knowledge.stores import Bm25Store, PgVectorStore, SearchTimeoutError
 
 # pg_engine is a session-scoped Engine; importing the fixture name is enough.
 pytestmark = pytest.mark.usefixtures("pg_engine")
@@ -565,7 +565,7 @@ def test_migration_backfills_bm25_stats_for_existing_chunks(
         admin.dispose()
 
     scratch_url = base_url.set(database=scratch_name).render_as_string(hide_password=False)
-    monkeypatch.setenv("FORGE_DATABASE_URL", scratch_url)
+    monkeypatch.setenv("SCF_DATABASE_URL", scratch_url)
     cfg = build_alembic_config(scratch_url)
 
     workspace_id = uuid.uuid4()
@@ -824,6 +824,65 @@ def test_parity_holds_for_queries_beyond_the_term_cap(
         [(f"retry {filler}", True), (f"{filler} omega", False)],
     )
     assert MAX_QUERY_TERMS < 20_000
+
+
+def test_rarest_terms_parity_beyond_the_term_cap(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    from scf_knowledge.text import MAX_QUERY_TERMS
+
+    common = [f"c{i}" for i in range(MAX_QUERY_TERMS + 4)]
+    corpus = [
+        *(Chunk(content=" ".join(common), path=f"common{i}.py") for i in range(3)),
+        Chunk(content="zebra crossing", path="rare.py"),
+    ]
+    _assert_parity(pg_session_factory, corpus, [(" ".join([*common, "zebra"]), True)])
+
+
+def test_search_runs_under_a_local_statement_timeout(
+    pg_engine, pg_session_factory: sessionmaker[Session]
+) -> None:
+    workspace_id, source_id = _seed(pg_session_factory)
+    embedder = DeterministicEmbeddingClient()
+    PgVectorStore(pg_session_factory, embedder).index(
+        source_id=str(source_id), chunks=[Chunk(content="retry helper", path="retry.py")]
+    )
+    scope = KnowledgeScope(workspace_id=workspace_id)
+    issued: list[tuple[str, object]] = []
+
+    def _record(_conn, _cursor, statement, parameters, *_args) -> None:
+        issued.append((statement, parameters))
+
+    event.listen(pg_engine, "before_cursor_execute", _record)
+    try:
+        assert Bm25Store(pg_session_factory, search_timeout_ms=2500).search("retry", scope)
+        before = len(issued)
+        PgVectorStore(pg_session_factory, embedder, search_timeout_ms=2500).search("retry", scope)
+    finally:
+        event.remove(pg_engine, "before_cursor_execute", _record)
+    # Each search opens its transaction with the limit, before any query.
+    limit = ("SELECT set_config('statement_timeout', %(ms)s, true)", {"ms": "2500"})
+    assert issued[0] == issued[before] == limit
+    assert issued.count(limit) == 2
+
+
+def test_a_search_past_its_timeout_raises_and_leaves_no_limit_behind(
+    pg_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id, _ = _seed(pg_session_factory)
+    with pg_session_factory() as session:
+        default = session.scalar(text("SHOW statement_timeout"))
+
+    def _slow_stats(session: Session, *_args: object) -> None:
+        session.execute(text("SELECT pg_sleep(2)"))
+
+    monkeypatch.setattr(Bm25Store, "_load_stats", staticmethod(_slow_stats))
+    with pytest.raises(SearchTimeoutError, match="longer than 50 ms"):
+        Bm25Store(pg_session_factory, search_timeout_ms=50).search(
+            "retry", KnowledgeScope(workspace_id=workspace_id)
+        )
+    with pg_session_factory() as session:
+        assert session.scalar(text("SHOW statement_timeout")) == default
 
 
 def test_concurrent_stat_upserts_add_up(pg_session_factory: sessionmaker[Session]) -> None:

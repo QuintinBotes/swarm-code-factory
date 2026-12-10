@@ -173,7 +173,7 @@ command.
 - A run exceeds its wall-clock limit: the unit is stopped and the run is recorded as escalated.
 - The worker restarts while units are running: runs continue, and the reconciler closes them out.
 - Port 5432 or 6379 is already in use on the contributor's machine: the start command says which port is taken and how to choose another.
-- `FORGE_TEST_DATABASE_URL` points at a database that is not the disposable test database: the documentation warns that fixtures drop tables; the start command only ever prints its own loopback address.
+- `SCF_TEST_DATABASE_URL` points at a database that is not the disposable test database: the documentation warns that fixtures drop tables; the start command only ever prints its own loopback address.
 
 ## Requirements *(mandatory)*
 

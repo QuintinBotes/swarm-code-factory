@@ -2,7 +2,7 @@
 
 ``build`` and ``proxy`` ingest the shipped suite's committed corpus (an
 invented project, Quayline) into fresh SQLite databases (and fresh Postgres
-schemas when ``FORGE_TEST_DATABASE_URL`` is set), with no network and no
+schemas when ``SCF_TEST_DATABASE_URL`` is set), with no network and no
 model. ``run`` and ``grade`` call the fake ``claude`` executable in
 ``packages/evaluation/tests/ctxbench`` over synthetic suites, never a model.
 """
@@ -101,8 +101,8 @@ def synthetic_suite(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_CTXBENCH_SUBJECT", SUBJECT)
-    monkeypatch.setenv("FORGE_CTXBENCH_TOKEN", TOKEN)
+    monkeypatch.setenv("SCF_CTXBENCH_SUBJECT", SUBJECT)
+    monkeypatch.setenv("SCF_CTXBENCH_TOKEN", TOKEN)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-fake-never-used")
 
 
@@ -440,10 +440,10 @@ def test_run_refuses_without_its_inputs(
     forge = [*base, "--arms", "forge", "--mcp-url", "http://forge.invalid/api/v1/mcp"]
     assert cli.main(_live(synthetic_suite, *forge)) == 2  # a vector leg and no --embedder
     assert "--embedder" in capsys.readouterr().err
-    monkeypatch.delenv("FORGE_CTXBENCH_SUBJECT")
+    monkeypatch.delenv("SCF_CTXBENCH_SUBJECT")
     assert cli.main(_live(synthetic_suite, *base, "--arms", "none")) == 2
     assert cli.main(["ctxbench", "gate", str(tmp_path)]) == 2  # no summary there
-    monkeypatch.setenv("FORGE_CTXBENCH_SUBJECT", SUBJECT)
+    monkeypatch.setenv("SCF_CTXBENCH_SUBJECT", SUBJECT)
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     capsys.readouterr()
     assert cli.main(_live(synthetic_suite, *base, "--arms", "none")) == 2

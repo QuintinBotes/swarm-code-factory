@@ -346,6 +346,41 @@ def test_bm25_search_no_match_returns_empty(
     assert hits == []
 
 
+def test_a_long_query_scores_its_rarest_terms(
+    session_factory: sessionmaker[Session], workspace_id: uuid.UUID
+) -> None:
+    from scf_knowledge.text import MAX_QUERY_TERMS
+
+    common = [f"c{i}" for i in range(MAX_QUERY_TERMS + 4)]
+    source_id = _make_source(session_factory, workspace_id)
+    PgVectorStore(session_factory, DeterministicEmbeddingClient(dimension=128)).index(
+        source_id=str(source_id),
+        chunks=[
+            *(_chunk(" ".join(common), f"common{i}.py") for i in range(3)),
+            _chunk("zebra crossing", "rare.py"),
+        ],
+    )
+    # The rare term comes after the first MAX_QUERY_TERMS terms but is kept.
+    hits = Bm25Store(session_factory).search(
+        " ".join([*common, "zebra"]), KnowledgeScope(workspace_id=workspace_id), k=10
+    )
+    assert "rare.py" in [h.path for h in hits]
+
+
+def test_sqlite_search_sets_no_statement_timeout(
+    session_factory: sessionmaker[Session], workspace_id: uuid.UUID
+) -> None:
+    # ``SET LOCAL statement_timeout`` is Postgres-only; SQLite searches as before.
+    source_id = _make_source(session_factory, workspace_id)
+    PgVectorStore(session_factory, DeterministicEmbeddingClient(dimension=128)).index(
+        source_id=str(source_id), chunks=[_chunk("retry helper", "retry.py")]
+    )
+    hits = Bm25Store(session_factory, search_timeout_ms=1).search(
+        "retry", KnowledgeScope(workspace_id=workspace_id)
+    )
+    assert [h.path for h in hits] == ["retry.py"]
+
+
 # --------------------------------------------------------------------------- #
 # bm25_score — the shared pure scorer (spec J §2.5)                            #
 # --------------------------------------------------------------------------- #

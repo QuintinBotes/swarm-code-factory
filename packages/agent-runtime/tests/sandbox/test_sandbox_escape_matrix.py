@@ -6,7 +6,7 @@ Two layers over the classes declared in ``_containment``:
   control a class relies on, removing any one control is caught, the session is
   torn down, and command output cannot grow the worker's memory;
 * real runtime (``docker`` / ``gvisor`` / ``firecracker`` markers, opt in with
-  ``FORGE_SANDBOX_DOCKER_TESTS=1`` and ``FORGE_SANDBOX_IMAGE_PYTHON``): each class
+  ``SCF_SANDBOX_DOCKER_TESTS=1`` and ``SCF_SANDBOX_IMAGE_PYTHON``): each class
   is attempted inside a live session, containment is asserted, and the session is
   torn down with no container left behind. A missing runtime skips, naming the tier.
 """
@@ -85,8 +85,8 @@ async def test_runaway_output_is_capped_without_buffering(kind) -> None:
 # Real-runtime layer                                                           #
 # --------------------------------------------------------------------------- #
 
-_IMAGE = getenv("FORGE_SANDBOX_IMAGE_PYTHON", "")
-_OPT_IN = getenv("FORGE_SANDBOX_DOCKER_TESTS") == "1" and bool(_IMAGE)
+_IMAGE = getenv("SCF_SANDBOX_IMAGE_PYTHON", "")
+_OPT_IN = getenv("SCF_SANDBOX_DOCKER_TESTS") == "1" and bool(_IMAGE)
 _FIXTURE = {
     SandboxKind.CONTAINER: "real_docker",
     SandboxKind.GVISOR: "real_gvisor",
@@ -187,8 +187,8 @@ def _tier_param(kind: SandboxKind) -> Any:
             _MARK[kind],
             pytest.mark.skipif(
                 not _OPT_IN,
-                reason=f"{kind} tier: the real-runtime layer needs FORGE_SANDBOX_DOCKER_TESTS=1 "
-                "and FORGE_SANDBOX_IMAGE_PYTHON",
+                reason=f"{kind} tier: the real-runtime layer needs SCF_SANDBOX_DOCKER_TESTS=1 "
+                "and SCF_SANDBOX_IMAGE_PYTHON",
             ),
         ],
     )
@@ -214,7 +214,7 @@ async def test_attempt_is_contained(kind, attempt, request, tmp_path, run_volume
     )
     provider = _provider(kind, client, output_cap_bytes=_OUTPUT_CAP)
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     command, timeout_s, contained = _PROBES[attempt.id]
     try:
         out = await session.run(command, cwd="/workspace", timeout_s=timeout_s)

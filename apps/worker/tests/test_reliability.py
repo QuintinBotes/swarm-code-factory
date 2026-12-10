@@ -43,13 +43,13 @@ def _fresh_dedup_backend() -> None:
 
 def test_settings_from_env_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in [
-        "FORGE_WORKER_PREFETCH_MULTIPLIER",
-        "FORGE_WORKER_MAX_TASKS_PER_CHILD",
-        "FORGE_TASK_SOFT_TIME_LIMIT",
-        "FORGE_TASK_TIME_LIMIT",
-        "FORGE_TASK_MAX_RETRIES",
-        "FORGE_TASK_RETRY_BACKOFF",
-        "FORGE_TASK_ACKS_LATE",
+        "SCF_WORKER_PREFETCH_MULTIPLIER",
+        "SCF_WORKER_MAX_TASKS_PER_CHILD",
+        "SCF_TASK_SOFT_TIME_LIMIT",
+        "SCF_TASK_TIME_LIMIT",
+        "SCF_TASK_MAX_RETRIES",
+        "SCF_TASK_RETRY_BACKOFF",
+        "SCF_TASK_ACKS_LATE",
     ]:
         monkeypatch.delenv(var, raising=False)
     cfg = WorkerReliabilitySettings.from_env()
@@ -63,13 +63,13 @@ def test_settings_from_env_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_settings_from_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_WORKER_PREFETCH_MULTIPLIER", "4")
-    monkeypatch.setenv("FORGE_WORKER_MAX_TASKS_PER_CHILD", "50")
-    monkeypatch.setenv("FORGE_TASK_SOFT_TIME_LIMIT", "10")
-    monkeypatch.setenv("FORGE_TASK_TIME_LIMIT", "20")
-    monkeypatch.setenv("FORGE_TASK_MAX_RETRIES", "7")
-    monkeypatch.setenv("FORGE_TASK_RETRY_BACKOFF", "false")
-    monkeypatch.setenv("FORGE_TASK_ACKS_LATE", "no")
+    monkeypatch.setenv("SCF_WORKER_PREFETCH_MULTIPLIER", "4")
+    monkeypatch.setenv("SCF_WORKER_MAX_TASKS_PER_CHILD", "50")
+    monkeypatch.setenv("SCF_TASK_SOFT_TIME_LIMIT", "10")
+    monkeypatch.setenv("SCF_TASK_TIME_LIMIT", "20")
+    monkeypatch.setenv("SCF_TASK_MAX_RETRIES", "7")
+    monkeypatch.setenv("SCF_TASK_RETRY_BACKOFF", "false")
+    monkeypatch.setenv("SCF_TASK_ACKS_LATE", "no")
     cfg = WorkerReliabilitySettings.from_env()
     assert cfg.prefetch_multiplier == 4
     assert cfg.max_tasks_per_child == 50
@@ -81,23 +81,23 @@ def test_settings_from_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_settings_from_env_bad_int_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_TASK_MAX_RETRIES", "not-a-number")
-    monkeypatch.setenv("FORGE_TASK_SOFT_TIME_LIMIT", "")
+    monkeypatch.setenv("SCF_TASK_MAX_RETRIES", "not-a-number")
+    monkeypatch.setenv("SCF_TASK_SOFT_TIME_LIMIT", "")
     cfg = WorkerReliabilitySettings.from_env()
     assert cfg.max_retries == 3
     assert cfg.task_soft_time_limit == 300
 
 
 _PROVIDER_ENV = (
-    "FORGE_MODEL_PROVIDER",
-    "FORGE_LOCAL_CLI_ENABLED",
-    "FORGE_CLI_BRIDGE_URL",
-    "FORGE_LOCAL_CLI_TIMEOUT_S",
-    "FORGE_MODEL_TIMEOUT_S",
-    "FORGE_TASK_SOFT_TIME_LIMIT",
-    "FORGE_TASK_TIME_LIMIT",
-    "FORGE_AGENT_RUN_SOFT_TIME_LIMIT",
-    "FORGE_AGENT_RUN_TIME_LIMIT",
+    "SCF_MODEL_PROVIDER",
+    "SCF_LOCAL_CLI_ENABLED",
+    "SCF_CLI_BRIDGE_URL",
+    "SCF_LOCAL_CLI_TIMEOUT_S",
+    "SCF_MODEL_TIMEOUT_S",
+    "SCF_TASK_SOFT_TIME_LIMIT",
+    "SCF_TASK_TIME_LIMIT",
+    "SCF_AGENT_RUN_SOFT_TIME_LIMIT",
+    "SCF_AGENT_RUN_TIME_LIMIT",
 )
 
 
@@ -112,9 +112,9 @@ def no_provider_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 def test_an_agent_run_gets_the_task_limits_with_an_api_provider(
     no_provider_env: pytest.MonkeyPatch,
 ) -> None:
-    no_provider_env.setenv("FORGE_MODEL_PROVIDER", "anthropic")
+    no_provider_env.setenv("SCF_MODEL_PROVIDER", "anthropic")
     no_provider_env.setenv("ANTHROPIC_API_KEY", "test-key")
-    no_provider_env.setenv("FORGE_TASK_SOFT_TIME_LIMIT", "400")
+    no_provider_env.setenv("SCF_TASK_SOFT_TIME_LIMIT", "400")
     cfg = WorkerReliabilitySettings.from_env()
     assert (cfg.agent_run_soft_time_limit, cfg.agent_run_time_limit) == (400, 460)
 
@@ -123,8 +123,8 @@ def test_an_agent_run_gets_longer_with_the_local_cli_provider(
     no_provider_env: pytest.MonkeyPatch,
 ) -> None:
     """#635: 300 s fits about six local-CLI calls; the other tasks keep theirs."""
-    no_provider_env.setenv("FORGE_MODEL_PROVIDER", "local_cli")
-    no_provider_env.setenv("FORGE_CLI_BRIDGE_URL", "http://bridge:8099")
+    no_provider_env.setenv("SCF_MODEL_PROVIDER", "local_cli")
+    no_provider_env.setenv("SCF_CLI_BRIDGE_URL", "http://bridge:8099")
     cfg = WorkerReliabilitySettings.from_env()
     assert (cfg.task_soft_time_limit, cfg.task_time_limit) == (300, 360)
     assert cfg.agent_run_soft_time_limit == reliability.LOCAL_CLI_AGENT_RUN_SOFT_TIME_LIMIT
@@ -132,8 +132,8 @@ def test_an_agent_run_gets_longer_with_the_local_cli_provider(
 
 
 def test_the_agent_run_limits_can_be_set(no_provider_env: pytest.MonkeyPatch) -> None:
-    no_provider_env.setenv("FORGE_MODEL_PROVIDER", "local_cli")
-    no_provider_env.setenv("FORGE_CLI_BRIDGE_URL", "http://bridge:8099")
+    no_provider_env.setenv("SCF_MODEL_PROVIDER", "local_cli")
+    no_provider_env.setenv("SCF_CLI_BRIDGE_URL", "http://bridge:8099")
     no_provider_env.setenv("SCF_AGENT_RUN_SOFT_TIME_LIMIT", "5000")
     no_provider_env.setenv("SCF_AGENT_RUN_TIME_LIMIT", "5400")
     cfg = WorkerReliabilitySettings.from_env()
@@ -144,15 +144,15 @@ def test_a_model_call_as_long_as_the_run_is_warned_about(
     no_provider_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """One allowed bridge call must not outlast the whole run (#635)."""
-    no_provider_env.setenv("FORGE_MODEL_PROVIDER", "local_cli")
-    no_provider_env.setenv("FORGE_CLI_BRIDGE_URL", "http://bridge:8099")
-    no_provider_env.setenv("FORGE_LOCAL_CLI_TIMEOUT_S", "900")
-    no_provider_env.setenv("FORGE_AGENT_RUN_SOFT_TIME_LIMIT", "300")
+    no_provider_env.setenv("SCF_MODEL_PROVIDER", "local_cli")
+    no_provider_env.setenv("SCF_CLI_BRIDGE_URL", "http://bridge:8099")
+    no_provider_env.setenv("SCF_LOCAL_CLI_TIMEOUT_S", "900")
+    no_provider_env.setenv("SCF_AGENT_RUN_SOFT_TIME_LIMIT", "300")
     with caplog.at_level("WARNING", logger="scf_worker.reliability"):
         WorkerReliabilitySettings.from_env()
-    assert "FORGE_AGENT_RUN_SOFT_TIME_LIMIT" in caplog.text
+    assert "SCF_AGENT_RUN_SOFT_TIME_LIMIT" in caplog.text
     caplog.clear()
-    no_provider_env.setenv("FORGE_AGENT_RUN_SOFT_TIME_LIMIT", "3000")
+    no_provider_env.setenv("SCF_AGENT_RUN_SOFT_TIME_LIMIT", "3000")
     with caplog.at_level("WARNING", logger="scf_worker.reliability"):
         WorkerReliabilitySettings.from_env()
     assert caplog.text == ""
@@ -232,7 +232,7 @@ def test_configure_reliability_applies_celery_knobs() -> None:
 def test_configure_reliability_reads_env_when_no_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("FORGE_WORKER_PREFETCH_MULTIPLIER", "3")
+    monkeypatch.setenv("SCF_WORKER_PREFETCH_MULTIPLIER", "3")
     app = Celery("t2")
     configure_reliability(app)
     assert app.conf.worker_prefetch_multiplier == 3
@@ -341,7 +341,7 @@ def test_in_memory_dedup_ttl_eviction() -> None:
 
 def test_resolve_dedup_backend_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     set_dedup_backend(None)
-    monkeypatch.setenv("FORGE_TASK_DEDUP_BACKEND", "memory")
+    monkeypatch.setenv("SCF_TASK_DEDUP_BACKEND", "memory")
     backend = resolve_dedup_backend()
     assert isinstance(backend, InMemoryDedupBackend)
     # Cached: a second resolve returns the same instance.
@@ -349,7 +349,7 @@ def test_resolve_dedup_backend_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_build_dedup_backend_redis_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_TASK_DEDUP_BACKEND", raising=False)
+    monkeypatch.delenv("SCF_TASK_DEDUP_BACKEND", raising=False)
 
     class _FakeRedisModule:
         class Redis:
@@ -363,7 +363,7 @@ def test_build_dedup_backend_redis_path(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_build_dedup_backend_falls_back_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_TASK_DEDUP_BACKEND", raising=False)
+    monkeypatch.delenv("SCF_TASK_DEDUP_BACKEND", raising=False)
 
     class _BoomModule:
         class Redis:

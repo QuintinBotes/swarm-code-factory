@@ -82,7 +82,7 @@ def get_policy_evaluator() -> ConditionalPolicyEvaluator:
 
 @lru_cache(maxsize=1)
 def _policy_service_singleton() -> PolicyService:
-    # The audit sink is env-selected (``FORGE_POLICY_AUDIT_BACKEND``): ``memory``
+    # The audit sink is env-selected (``SCF_POLICY_AUDIT_BACKEND``): ``memory``
     # (default) keeps the hermetic in-memory sink; ``db`` durably persists each
     # emitted ``policy.decision`` event to ``policy_rule_evaluation``. Both satisfy
     # the same ``PolicyAuditSink`` seam, so the service is agnostic.

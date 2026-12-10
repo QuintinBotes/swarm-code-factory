@@ -11,7 +11,7 @@ connection scoping, ``delete`` (idempotent), the ``uq_pm_task_link_conn_task`` /
 ``uq_pm_task_link_conn_extid`` storage-boundary constraints, returned-copy
 isolation, durability across repository instances, and structural conformance to
 the same protocol the in-memory store implements. Skips cleanly (parked) when no
-Postgres is reachable; runs under ``FORGE_TEST_DATABASE_URL`` (pgvector :5433) in
+Postgres is reachable; runs under ``SCF_TEST_DATABASE_URL`` (pgvector :5433) in
 the gate.
 
 Each behaviour mirrors the in-memory contract, so both backends are proven to

@@ -239,6 +239,10 @@ class RepoTarget(_Model):
     branch_prefix: str | None = None
     base_branch: str = "main"
     worktree: bool = True
+    #: How a run that is not inside a workflow run delivers its commit (#638):
+    #: ``pull_request`` pushes the run branch and opens a pull request; ``branch``
+    #: pushes the run branch and opens none.
+    delivery: Literal["pull_request", "branch"] = "pull_request"
     # --- F22 multi-repo coordination ---------------------------------------- #
     #: Exactly one target in a multi-repo task is ``primary`` (the dependency
     #: root / merge anchor); the rest are ``secondary``.
@@ -721,6 +725,9 @@ class Policy(_Model):
     flaky_reruns: int = Field(default=1, ge=0, le=3)
     #: Whether a flaky check counts as passed. Off by default: luck is not a pass.
     allow_flaky_pass: bool = False
+    #: Tool turns a run on this repository may take; ``None`` keeps the worker's
+    #: ``SCF_AGENT_MAX_ITERATIONS`` (#637).
+    max_iterations: int | None = Field(default=None, gt=0)
     write_rules: WriteRules = Field(default_factory=WriteRules)
     review_rules: ReviewRules = Field(default_factory=ReviewRules)
     deploy_rules: DeployRules = Field(default_factory=DeployRules)

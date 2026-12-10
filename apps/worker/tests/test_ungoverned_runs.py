@@ -24,11 +24,11 @@ REPO_OBJECTIVE: dict[str, Any] = {
 @pytest.fixture
 def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], None]]:
     def _set(name: str) -> None:
-        monkeypatch.setenv("FORGE_ENVIRONMENT", name)
+        monkeypatch.setenv("SCF_ENVIRONMENT", name)
         if name == "production":  # production refuses in-memory stores at load (#366)
             for store in DURABLE_STORE_BACKENDS:
-                monkeypatch.setenv(f"FORGE_{store.upper()}", "db")
-            monkeypatch.setenv("FORGE_SPEC_ROOT", "/srv/forge/specs")
+                monkeypatch.setenv(f"SCF_{store.upper()}", "db")
+            monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
         get_settings.cache_clear()
 
     yield _set
@@ -64,7 +64,7 @@ def test_a_run_with_no_workflow_run_is_labelled_ungoverned(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Criterion 3: the run's artifacts state ``governance: none``."""
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
 
     result = run_agent_task({"objective": "do the thing"})
 
@@ -72,7 +72,7 @@ def test_a_run_with_no_workflow_run_is_labelled_ungoverned(
 
 
 def test_a_run_inside_a_workflow_run_is_not_labelled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_MODEL_PROVIDER", raising=False)
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
     objective = AgentObjective(
         objective="do the thing", context={"workflow_run_id": str(uuid.uuid4())}
     )

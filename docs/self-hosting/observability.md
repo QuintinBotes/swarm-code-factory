@@ -81,9 +81,22 @@ cannot be evaluated (no exchange rate for its currency, or a budget store or
 ledger that cannot be read) refuses too. A budget that is not a hard cap never
 refuses: its overrun shows on `/observability/analytics/budgets`. A run can carry
 its own US-dollar cap in `context.cost_cap_usd`. Unpriced usage (local CLIs)
-counts toward no currency cap; the token budget (`FORGE_AGENT_RUN_TOKEN_BUDGET`)
-still bounds it. A run in its own process (`FORGE_RUN_EXECUTOR`) holds no
-database credential, so it reads the workspace and project caps through its run
+counts toward no currency cap; the token budget (`SCF_AGENT_RUN_TOKEN_BUDGET`)
+still bounds it. The budget charges each model call the input it adds over the
+previous call plus its output, not the whole re-sent conversation, so it grows
+with what a run reads and writes rather than with the square of its calls; past
+80% of it the model is asked to wrap up and finish. A run also stops after
+`SCF_AGENT_MAX_ITERATIONS` tool turns (40 by default; `max_iterations` in the
+default branch's `.forge/policy.yaml` overrides it for one repository). Turns
+are not cost, which the token budget and the run time limit already bound, so
+the cap only stops a run that never finishes. With two turns left the model is
+asked to commit and finish. A run stopped by either limit before `finish` still
+gets a hand-off as its summary, built from its steps with no model call: the
+limit and the setting that raises it, the steps taken, the files changed, the
+commits made and the last assistant message. A provider that reports no
+usage is charged an estimate of four characters a token, which `model_usage`
+shows with `estimated_calls` and never prices. A run in its own process
+(`SCF_RUN_EXECUTOR`) holds no database credential, so it reads the workspace and project caps through its run
 token (`GET /agent/runs/{run_id}/record/spend-cap`) and stops the same way; a
 supervised multi-agent run checks them before each role's model calls.
 
@@ -96,7 +109,7 @@ supervised multi-agent run checks them before each role's model calls.
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | OTLP collector endpoint (reserved; see below) |
 | `OTEL_TRACES_SAMPLER_ARG` | `0.1` | Trace sampling ratio (reserved) |
 | `OBS_METRIC_WORKSPACE_LABEL` | `false` | Cardinality guard: never label series with workspace ids unless opted in |
-| `FORGE_OBS_FRESHNESS_INTERVAL_SECONDS` | `60` | Beat cadence of the MCP freshness gauge |
+| `SCF_OBS_FRESHNESS_INTERVAL_SECONDS` | `60` | Beat cadence of the MCP freshness gauge |
 
 ## Parked (documented deviation)
 

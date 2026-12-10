@@ -18,9 +18,11 @@ from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.db import get_db
+from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.spec import SpecEngineRegistry, get_spec_engine, get_spec_registry
 from scf_contracts import Requirement
+from scf_contracts.enums import UserRole
 from scf_db.base import Base
 from scf_db.models import Project, Workspace
 from scf_spec import FileSpecEngine, spec_id_for_key
@@ -380,3 +382,122 @@ def test_approve_refuses_a_spec_missing_repos_or_criteria(
     assert named in resp.json()["detail"]
     assert client.get(f"/spec/specs/{manifest['id']}").json()["status"] == "draft"
     assert client.post(f"/spec/specs/{manifest['id']}/tasks").status_code == 409
+
+
+# --------------------------------------------------------------------------- #
+# #680: a document edit never moves a spec past the human gate                #
+# --------------------------------------------------------------------------- #
+
+
+def _act_as(client: TestClient, role: UserRole, *, api_key: bool = False, decides: bool = False):
+    """Make every later request resolve as this principal of the test workspace."""
+    principal = Principal(
+        user_id=uuid.uuid4(),
+        workspace_id=_TEST_WORKSPACE_ID,
+        role=role,
+        auth_method="api_key" if api_key else "test",
+        decides=decides,
+    )
+    client.app.dependency_overrides[get_current_principal] = lambda: principal  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("role", [UserRole.ADMIN, UserRole.MEMBER])
+def test_manifest_put_cannot_approve_a_spec(client: TestClient, role: UserRole) -> None:
+    manifest = _create_spec(client)  # no repos, no acceptance criteria: the gate refuses it
+    _act_as(client, role)
+    url = f"/spec/specs/{manifest['id']}"
+    forged = client.get(f"{url}/manifest").text.replace("status: draft", "status: approved")
+    assert "status: approved" in forged
+
+    resp = client.put(f"{url}/manifest", content=forged, headers={"Content-Type": "text/plain"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "draft"
+    assert client.get(url).json()["status"] == "draft"
+    assert client.post(f"{url}/tasks").status_code == 409
+    # Approval still goes through its gate, which names what is missing.
+    assert client.post(f"{url}/approve").status_code == 409
+
+
+def test_json_put_and_markdown_put_cannot_approve_a_spec(client: TestClient) -> None:
+    manifest = _approvable_spec(client)
+    url = f"/spec/specs/{manifest['id']}"
+
+    assert client.put(url, json={**manifest, "status": "approved"}).json()["status"] == "draft"
+    md = client.get(f"{url}/markdown").text.replace("status: draft", "status: validated")
+    assert client.put(f"{url}/markdown", json={"content": md}).json()["status"] == "draft"
+    assert client.get(url).json()["status"] == "draft"
+
+
+def test_creating_a_spec_by_manifest_put_starts_it_as_draft(client: TestClient) -> None:
+    body = "id: SPEC-98\nname: Forged\nstatus: approved\nrepos: []\n"
+
+    resp = client.put("/spec/specs/SPEC-98/manifest", json={"content": body})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "draft"
+
+
+@pytest.mark.parametrize("route", ["manifest", "markdown", "json"])
+def test_editing_an_approved_spec_returns_it_to_draft(client: TestClient, route: str) -> None:
+    manifest = _approvable_spec(client)
+    url = f"/spec/specs/{manifest['id']}"
+    assert client.post(f"{url}/approve").status_code == 200
+
+    if route == "json":
+        manifest["requirements"][0]["text"] = "Search customers by anything"
+        resp = client.put(url, json={**manifest, "status": "approved"})
+    else:
+        text = client.get(f"{url}/{route}").text.replace("by name", "by anything")
+        resp = client.put(f"{url}/{route}", json={"content": text})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "draft"
+    assert client.post(f"{url}/tasks").status_code == 409
+    assert client.post(f"{url}/approve").json()["status"] == "approved"
+
+
+def test_saving_an_approved_spec_unchanged_keeps_it_approved(client: TestClient) -> None:
+    manifest = _approvable_spec(client)
+    url = f"/spec/specs/{manifest['id']}"
+    assert client.post(f"{url}/approve").status_code == 200
+
+    resp = client.put(f"{url}/manifest", json={"content": client.get(f"{url}/manifest").text})
+
+    assert resp.json()["status"] == "approved"
+
+
+@pytest.mark.parametrize("route", ["manifest", "markdown", "json"])
+def test_a_body_naming_another_spec_is_422(client: TestClient, route: str) -> None:
+    first = _create_spec(client)
+    second = _create_spec(client)
+    other = f"/spec/specs/{second['id']}"
+
+    if route == "json":
+        resp = client.put(f"/spec/specs/{first['id']}", json={**second, "name": "Overwritten"})
+    else:
+        text = client.get(f"{other}/{route}").text.replace("Customer search", "Overwritten")
+        resp = client.put(f"/spec/specs/{first['id']}/{route}", json={"content": text})
+
+    assert resp.status_code == 422, resp.text
+    assert second["id"] in resp.json()["detail"]
+    assert client.get(other).json()["name"] == "Customer search"
+
+
+def test_a_key_that_edits_but_does_not_decide_cannot_review_a_spec(client: TestClient) -> None:
+    """An automation key with write access (unbound, so not a person) edits specs only."""
+    manifest = _approvable_spec(client)
+    url = f"/spec/specs/{manifest['id']}"
+    _act_as(client, UserRole.MEMBER, api_key=True)
+
+    edit = client.put(url, json={**manifest, "name": "Renamed", "status": "approved"})
+    assert edit.status_code == 200, edit.text
+    assert edit.json()["status"] == "draft"
+    for decision in ("approve", "reject", "request-changes"):
+        resp = client.post(f"{url}/{decision}", json={"note": "self-review"})
+        assert resp.status_code == 403, decision
+    assert client.get(url).json()["status"] == "draft"
+
+    # A person's key decides.
+    _act_as(client, UserRole.MEMBER, api_key=True, decides=True)
+    assert client.post(f"{url}/approve").json()["status"] == "approved"

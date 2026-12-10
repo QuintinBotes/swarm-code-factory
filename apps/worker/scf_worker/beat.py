@@ -1,7 +1,7 @@
 """Celery beat schedule for the SCF worker (F19 sandbox reaper).
 
 Registers the periodic ``sandbox.reap_orphans`` beat entry on the shared
-``celery_app``. The cadence comes from ``FORGE_SANDBOX_REAP_INTERVAL_SECONDS``
+``celery_app``. The cadence comes from ``SCF_SANDBOX_REAP_INTERVAL_SECONDS``
 (default 300s). Imported via the app ``include`` so the schedule is present
 whenever the app is loaded for ``celery beat``.
 """
@@ -60,7 +60,7 @@ SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
 
 
 def reap_interval_seconds() -> float:
-    return float(getenv("FORGE_SANDBOX_REAP_INTERVAL_SECONDS", "300"))
+    return float(getenv("SCF_SANDBOX_REAP_INTERVAL_SECONDS", "300"))
 
 
 def marketplace_sync_seconds() -> float:
@@ -69,13 +69,13 @@ def marketplace_sync_seconds() -> float:
 
 
 def authz_purge_seconds() -> float:
-    """Beat cadence for the F30 expired-grant purge (``FORGE_AUTHZ_PURGE_INTERVAL_SECONDS``)."""
-    return float(getenv("FORGE_AUTHZ_PURGE_INTERVAL_SECONDS", "300"))
+    """Beat cadence for the F30 expired-grant purge (``SCF_AUTHZ_PURGE_INTERVAL_SECONDS``)."""
+    return float(getenv("SCF_AUTHZ_PURGE_INTERVAL_SECONDS", "300"))
 
 
 def auth_purge_keys_seconds() -> float:
     """Beat cadence for the F37 expired-platform-key purge (default 15m)."""
-    return float(getenv("FORGE_AUTH_PURGE_KEYS_INTERVAL_SECONDS", "900"))
+    return float(getenv("SCF_AUTH_PURGE_KEYS_INTERVAL_SECONDS", "900"))
 
 
 def mcp_index_poll_seconds() -> float:
@@ -85,52 +85,52 @@ def mcp_index_poll_seconds() -> float:
 
 def sso_metadata_refresh_seconds() -> float:
     """Beat cadence for the F33 IdP metadata refresh (default 6h)."""
-    return float(getenv("FORGE_SSO_METADATA_REFRESH_SECONDS", str(6 * 3600)))
+    return float(getenv("SCF_SSO_METADATA_REFRESH_SECONDS", str(6 * 3600)))
 
 
 def sso_replay_cleanup_seconds() -> float:
     """Beat cadence for the F33 saml_replay eviction (default 15m)."""
-    return float(getenv("FORGE_SSO_REPLAY_CLEANUP_SECONDS", "900"))
+    return float(getenv("SCF_SSO_REPLAY_CLEANUP_SECONDS", "900"))
 
 
 def approval_expire_seconds() -> float:
     """Beat cadence for the F36 approval-SLA sweep (default 60s)."""
-    return float(getenv("FORGE_APPROVAL_EXPIRE_INTERVAL_SECONDS", "60"))
+    return float(getenv("SCF_APPROVAL_EXPIRE_INTERVAL_SECONDS", "60"))
 
 
 def obs_freshness_seconds() -> float:
     """Beat cadence for the F38 MCP freshness-lag gauge sample (default 60s)."""
-    return float(getenv("FORGE_OBS_FRESHNESS_INTERVAL_SECONDS", "60"))
+    return float(getenv("SCF_OBS_FRESHNESS_INTERVAL_SECONDS", "60"))
 
 
 def outcome_sweep_seconds() -> float:
     """Beat cadence for the change-verdict sweep (default hourly)."""
-    return float(getenv("FORGE_OUTCOME_SWEEP_INTERVAL_SECONDS", "3600"))
+    return float(getenv("SCF_OUTCOME_SWEEP_INTERVAL_SECONDS", "3600"))
 
 
 def audit_verify_seconds() -> float:
     """Beat cadence for the F39 audit chain verifier (default daily)."""
-    return float(getenv("FORGE_AUDIT_VERIFY_INTERVAL_SECONDS", str(24 * 3600)))
+    return float(getenv("SCF_AUDIT_VERIFY_INTERVAL_SECONDS", str(24 * 3600)))
 
 
 def run_reconcile_seconds() -> float:
     """Beat cadence for the launched-run reconciler (default 60s)."""
-    return float(getenv("FORGE_RUN_RECONCILE_INTERVAL_SECONDS", "60"))
+    return float(getenv("SCF_RUN_RECONCILE_INTERVAL_SECONDS", "60"))
 
 
 def slack_digest_seconds() -> float:
     """Beat cadence for the #395 daily-digest check (default 5m)."""
-    return float(getenv("FORGE_SLACK_DIGEST_INTERVAL_SECONDS", "300"))
+    return float(getenv("SCF_SLACK_DIGEST_INTERVAL_SECONDS", "300"))
 
 
 def pm_reprocess_seconds() -> float:
     """Beat cadence for the stuck tracker delivery sweep (default 5m)."""
-    return float(getenv("FORGE_PM_REPROCESS_INTERVAL_SECONDS", "300"))
+    return float(getenv("SCF_PM_REPROCESS_INTERVAL_SECONDS", "300"))
 
 
 def pm_poll_seconds() -> float:
     """Beat cadence for the tracker board poll (default 15m)."""
-    return float(getenv("FORGE_PM_POLL_INTERVAL_SECONDS", "900"))
+    return float(getenv("SCF_PM_POLL_INTERVAL_SECONDS", "900"))
 
 
 def configure_beat(app: object) -> dict[str, object]:

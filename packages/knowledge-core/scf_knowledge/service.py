@@ -95,14 +95,19 @@ class KnowledgeService:
         rerank_candidates: int = DEFAULT_RERANK_CANDIDATES,
         rerank_enabled: bool = True,
         rerank_budget_ms: int = DEFAULT_RERANK_BUDGET_MS,
+        search_timeout_ms: int | None = None,
     ) -> KnowledgeService:
         """Build a service from a DB session factory and BYOK clients.
 
         ``embedding_client=None`` selects honest BM25-only mode (ADR-0018);
         ``reranker=None`` selects rerank-off (weighted-RRF order).
+        ``search_timeout_ms`` bounds each leg's queries on Postgres; past it a
+        search raises :class:`~scf_knowledge.stores.SearchTimeoutError`.
         """
-        vector_store = PgVectorStore(session_factory, embedding_client)
-        keyword_store = Bm25Store(session_factory)
+        vector_store = PgVectorStore(
+            session_factory, embedding_client, search_timeout_ms=search_timeout_ms
+        )
+        keyword_store = Bm25Store(session_factory, search_timeout_ms=search_timeout_ms)
         retriever = HybridRetriever(
             vector_store if embedding_client is not None else None,
             keyword_store,

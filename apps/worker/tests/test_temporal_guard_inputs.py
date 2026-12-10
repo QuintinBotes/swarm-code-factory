@@ -5,7 +5,7 @@ policy counts as loaded when the default branch's policy file parses, or when th
 is none and the default policy applies; a skill profile and a knowledge sync are
 required only when the workspace has configured them, and the run records which of
 the two were not in use. Every test goes through ``build_activities`` with
-``FORGE_ALLOW_FAKE_ACTIVITIES`` unset.
+``SCF_ALLOW_FAKE_ACTIVITIES`` unset.
 
 Owner decision (2026-12-08, #272): a default branch that declares no check command
 does not count as a loaded policy, and the run records ``no_checks_declared``, so the
@@ -76,10 +76,10 @@ def factory() -> Iterator[sessionmaker[Session]]:
 @pytest.fixture
 def mirrors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
-    for name in ("FORGE_GITHUB_APP_ID", "FORGE_GITHUB_INSTALLATION_ID"):
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
+    for name in ("SCF_GITHUB_APP_ID", "SCF_GITHUB_INSTALLATION_ID"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.delenv("FORGE_ALLOW_FAKE_ACTIVITIES", raising=False)
+    monkeypatch.delenv("SCF_ALLOW_FAKE_ACTIVITIES", raising=False)
     return root
 
 

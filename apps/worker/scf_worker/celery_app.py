@@ -3,8 +3,8 @@
 The :class:`~celery.Celery` instance is created at import time but does **not**
 open a broker connection until a worker starts or a task is dispatched, so
 importing this module stays hermetic (tests register/inspect tasks without a live
-Redis). Broker/result-backend URLs come from ``FORGE_REDIS_URL`` (with
-``FORGE_REDIS_PASSWORD`` inserted) to match the rest of the workspace; ``include``
+Redis). Broker/result-backend URLs come from ``SCF_REDIS_URL`` (with
+``SCF_REDIS_PASSWORD`` inserted) to match the rest of the workspace; ``include``
 pre-imports the task modules so their ``@celery_app.task`` registrations are present.
 """
 
@@ -58,7 +58,7 @@ celery_app.conf.task_default_queue = "forge"
 # HARD-11: apply the env-driven reliability knobs (acks_late + reject-on-lost so
 # an interrupted task re-queues, fair prefetch, per-child task cap bounding
 # memory, soft/hard time limits for runaway tasks). Default-on with safe
-# defaults so dev/test are unaffected; overridden via FORGE_* env vars.
+# defaults so dev/test are unaffected; overridden via SCF_* env vars.
 from scf_worker.reliability import configure_reliability, fit_visibility_timeout  # noqa: E402
 
 #: The limits applied, which ``forge.agent.run`` takes its own from (#635).

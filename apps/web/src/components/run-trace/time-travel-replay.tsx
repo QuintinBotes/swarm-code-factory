@@ -14,7 +14,7 @@ export interface TimeTravelReplayProps {
    * The `RunRecording` id to replay — a separate id space from the
    * `AgentRunResult.run_id` this viewer otherwise shows (see
    * `scf_api.routers.agent.replay_run`); only populated for runs taped
-   * under `FORGE_RECORD_RUNS=1`.
+   * under `SCF_RECORD_RUNS=1`.
    */
   runId: string;
   client?: ScfApiClient;

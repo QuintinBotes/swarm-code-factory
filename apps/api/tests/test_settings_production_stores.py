@@ -26,12 +26,12 @@ def test_production_with_every_store_durable_loads() -> None:
 def test_production_refuses_an_in_memory_store(name: str) -> None:
     values = {**DURABLE, name: "memory"}
 
-    with pytest.raises(ValidationError, match=f"FORGE_{name.upper()}=memory"):
+    with pytest.raises(ValidationError, match=f"SCF_{name.upper()}=memory"):
         Settings(environment="production", spec_root="/srv/forge/specs", **values)
 
 
 def test_production_refuses_a_relative_spec_root() -> None:
-    with pytest.raises(ValidationError, match="FORGE_SPEC_ROOT=specs"):
+    with pytest.raises(ValidationError, match="SCF_SPEC_ROOT=specs"):
         Settings(environment="production", **DURABLE)
 
 
@@ -41,14 +41,14 @@ def test_the_refusal_names_every_offending_setting() -> None:
 
     message = str(caught.value)
     for name in DURABLE_STORE_BACKENDS:
-        assert f"FORGE_{name.upper()}=memory" in message
-    assert "FORGE_SPEC_ROOT=specs" in message
+        assert f"SCF_{name.upper()}=memory" in message
+    assert "SCF_SPEC_ROOT=specs" in message
 
 
 def test_production_from_the_environment_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_ENVIRONMENT", "production")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "production")
 
-    with pytest.raises(ValidationError, match="FORGE_BOARD_BACKEND=memory"):
+    with pytest.raises(ValidationError, match="SCF_BOARD_BACKEND=memory"):
         Settings()
 
 

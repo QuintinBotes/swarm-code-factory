@@ -194,7 +194,7 @@ def test_soft_time_limit_records_terminal_escalated(factory, monkeypatch, fresh_
         limit = agent_runner_module.RELIABILITY.agent_run_soft_time_limit
         assert run.output["error"] == (
             f"soft_time_limit_exceeded: the run had {limit} s;"
-            " raise FORGE_AGENT_RUN_SOFT_TIME_LIMIT to give it longer"
+            " raise SCF_AGENT_RUN_SOFT_TIME_LIMIT to give it longer"
         )
         assert [step["thought"] for step in run.steps] == ["read the repository first"]
         assert run.output["steps"] == run.steps

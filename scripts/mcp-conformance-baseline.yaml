@@ -60,4 +60,4 @@ server:
   - tasks-required-task-error  # SCF does not implement the io.modelcontextprotocol/tasks extension
   - tasks-mrtr-composition  # SCF does not implement the io.modelcontextprotocol/tasks extension
   # Deliberate SCF policy (spec I section 4).
-  - dns-rebinding-protection:localhost-host-valid-accepted  # SCF admits no browser Origin unless FORGE_MCP_ALLOWED_ORIGINS lists it (default none); a localhost Origin gets 403 by design
+  - dns-rebinding-protection:localhost-host-valid-accepted  # SCF admits no browser Origin unless SCF_MCP_ALLOWED_ORIGINS lists it (default none); a localhost Origin gets 403 by design

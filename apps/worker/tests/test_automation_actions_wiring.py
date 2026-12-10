@@ -201,7 +201,7 @@ def test_auto_merge_is_forbidden_by_default_through_the_worker_dispatch_path(
 @pytest.fixture
 def test_hooks_allowed(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The release path's SSRF guard resolves hosts; the test host is allowlisted."""
-    monkeypatch.setenv("FORGE_OUTBOUND_ALLOWLIST", '["hooks.example.test"]')
+    monkeypatch.setenv("SCF_OUTBOUND_ALLOWLIST", '["hooks.example.test"]')
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

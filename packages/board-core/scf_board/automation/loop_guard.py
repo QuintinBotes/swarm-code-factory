@@ -22,8 +22,8 @@ DEFAULT_MAX_DEPTH = 5
 
 
 def resolve_max_depth() -> int:
-    """The configured cascade depth cap (``FORGE_AUTOMATION_MAX_DEPTH``)."""
-    raw = getenv("FORGE_AUTOMATION_MAX_DEPTH")
+    """The configured cascade depth cap (``SCF_AUTOMATION_MAX_DEPTH``)."""
+    raw = getenv("SCF_AUTOMATION_MAX_DEPTH")
     if not raw:
         return DEFAULT_MAX_DEPTH
     try:

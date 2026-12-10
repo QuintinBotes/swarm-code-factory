@@ -4,7 +4,7 @@ A drop-in, workspace-scoped alternative to :class:`InMemoryBoardService` that
 persists the *same* board DTOs (Epic / Task / Sprint / Milestone / Incident, the
 dependency graph, the status workflow, bulk ops, and saved-filter queries) to
 real Postgres via ``scf_db``. It implements the same frozen ``BoardService``
-protocol, so the API/service factory swaps it in behind ``FORGE_BOARD_BACKEND=db``
+protocol, so the API/service factory swaps it in behind ``SCF_BOARD_BACKEND=db``
 with no behavioural change — the default stays ``memory`` and the in-memory store
 remains the unit-test default.
 
@@ -69,7 +69,7 @@ from scf_contracts import (
 )
 from scf_contracts import enums as ce
 from scf_db.base import WorkspaceScopedModel, in_workspace
-from scf_db.default_branch import with_default_branch
+from scf_db.default_branch import stored_target, with_default_branch
 from scf_db.models import (
     Epic,
     Incident,
@@ -338,8 +338,7 @@ class SqlAlchemyBoardService:
         row.estimate = data.estimate
         row.execution_mode = dbe.ExecutionMode(data.execution_mode.value)
         row.repo_targets = [
-            with_default_branch(session, self._ws, m).model_dump(mode="json")
-            for m in data.repo_targets
+            stored_target(with_default_branch(session, self._ws, m)) for m in data.repo_targets
         ]
         row.instructions_profile = data.instructions_profile
         row.skill_profile = data.skill_profile

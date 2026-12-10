@@ -20,10 +20,10 @@ Serves the hybrid-retrieval spine over HTTP:
 
 Handlers delegate to a :class:`KnowledgeService`. The default service is built
 from the API's DB session factory with the *configured* production embedder and
-reranker (spec J §2.5, ADR-0018): ``FORGE_EMBEDDING_PROVIDER`` selects the
+reranker (spec J §2.5, ADR-0018): ``SCF_EMBEDDING_PROVIDER`` selects the
 embedder (unset -> honest BM25-only search whose responses carry
 ``legs: ["bm25"]`` / ``vector_leg: "unconfigured"``; never the hash embedder)
-and ``FORGE_RERANK_PROVIDER`` defaults to ``none`` (``rerank: "off"``). Tests
+and ``SCF_RERANK_PROVIDER`` defaults to ``none`` (``rerank: "off"``). Tests
 swap in deterministic clients behind the same dependency via
 ``app.dependency_overrides``.
 """
@@ -82,6 +82,7 @@ from scf_db.models import (
 from scf_db.models.enums import KnowledgeSourceKind, RunStatus
 from scf_knowledge import (
     KnowledgeService,
+    SearchTimeoutError,
     VectorLegUnconfiguredError,
     build_embedding_client_from_settings,
     build_reranker_from_settings,
@@ -168,7 +169,7 @@ def get_configured_embedder() -> EmbeddingClient | None:
     settings = get_settings()
     return build_embedding_client_from_settings(
         settings,
-        api_key=getenv("FORGE_EMBEDDING_API_KEY"),
+        api_key=getenv("SCF_EMBEDDING_API_KEY"),
         url_validator=partial(
             assert_safe_url,
             allow_private=settings.ssrf_allow_private,
@@ -184,7 +185,7 @@ def get_configured_embedder() -> EmbeddingClient | None:
 def _knowledge_service_singleton() -> KnowledgeService:
     settings = get_settings()
     # ``build_reranker_from_settings`` returns None by default
-    # (FORGE_RERANK_PROVIDER=none -> rerank "off"), and only builds a budgeted,
+    # (SCF_RERANK_PROVIDER=none -> rerank "off"), and only builds a budgeted,
     # SSRF-guarded live client when an operator opts in. The BYOK key is resolved
     # on demand and never stored on the settings object.
     reranker = build_reranker_from_settings(settings, api_key=_resolve_reranker_key(settings))
@@ -195,6 +196,7 @@ def _knowledge_service_singleton() -> KnowledgeService:
         rerank_candidates=settings.rerank_candidates,
         rerank_enabled=settings.rerank_enabled,
         rerank_budget_ms=settings.rerank_timeout_ms,
+        search_timeout_ms=settings.knowledge_search_timeout_ms,
     )
 
 
@@ -245,7 +247,7 @@ def _assert_source_in_workspace(
 def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> str:
     """``root`` resolved inside the workspace's sync directory (403 otherwise).
 
-    The directory is ``<FORGE_KNOWLEDGE_SYNC_ROOT>/<workspace_id>``; a relative
+    The directory is ``<SCF_KNOWLEDGE_SYNC_ROOT>/<workspace_id>``; a relative
     ``root`` is taken from it. Links are resolved before the containment check
     (:func:`~scf_knowledge.sync.resolve_sync_root`, which the worker repeats),
     so neither ``..`` nor a link can reach a path outside it.
@@ -253,7 +255,7 @@ def _workspace_root(settings: Settings, workspace_id: uuid.UUID, root: str) -> s
     if not settings.knowledge_sync_root:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="reading a server path is disabled (FORGE_KNOWLEDGE_SYNC_ROOT is unset)",
+            detail="reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)",
         )
     try:
         return resolve_sync_root(settings.knowledge_sync_root, workspace_id, root)
@@ -320,13 +322,13 @@ def search(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "vector search is unconfigured (set FORGE_EMBEDDING_PROVIDER); "
+                "vector search is unconfigured (set SCF_EMBEDDING_PROVIDER); "
                 "BM25-only search remains available without require_vector"
             ),
         )
     try:
         results = svc.search(request.query, scope, k=request.k)
-    except VectorLegUnconfiguredError as exc:
+    except (VectorLegUnconfiguredError, SearchTimeoutError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
         ) from exc
@@ -790,8 +792,9 @@ def document(
 ) -> KnowledgeDocumentResponse:
     """A whole document's chunks in order, capped at ``max_tokens`` (READ).
 
-    Whole chunks only, never a cut one; ``truncated`` says the rest was left
-    out. Symbol summaries are index entries, not document text, so they are
+    Whole chunks only, never a cut one; each passage costs its serialized
+    size, metadata included, and ``truncated`` says the rest was left out.
+    Symbol summaries are index entries, not document text, so they are
     skipped. Workspace-scoped: another workspace's source is not found.
     """
     found = _workspace_source(session, principal.workspace_id, source)
@@ -815,25 +818,25 @@ def document(
     passages: list[KnowledgePassage] = []
     tokens = 0
     for row in rows:
-        cost = count_tokens(row.content)
+        passage = KnowledgePassage(
+            id=str(row.id),
+            content=row.content,
+            chunk_type=ContractChunkType(row.chunk_type.value),
+            path=row.path,
+            start_line=row.start_line,
+            end_line=row.end_line,
+            weight=row.weight,
+            source_id=str(found.id),
+            source_uri=uri,
+            metadata={**(row.chunk_metadata or {}), "source_kind": found.kind.value},
+            source=source_label(found.kind.value, uri, row.path),
+        )
+        # The whole serialized passage counts, metadata and labels too (#671).
+        cost = count_tokens(passage.model_dump_json())
         if tokens + cost > max_tokens:
             break
         tokens += cost
-        passages.append(
-            KnowledgePassage(
-                id=str(row.id),
-                content=row.content,
-                chunk_type=ContractChunkType(row.chunk_type.value),
-                path=row.path,
-                start_line=row.start_line,
-                end_line=row.end_line,
-                weight=row.weight,
-                source_id=str(found.id),
-                source_uri=uri,
-                metadata={**(row.chunk_metadata or {}), "source_kind": found.kind.value},
-                source=source_label(found.kind.value, uri, row.path),
-            )
-        )
+        passages.append(passage)
     return KnowledgeDocumentResponse(
         source_id=str(found.id),
         source=uri,

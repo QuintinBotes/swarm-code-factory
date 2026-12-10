@@ -130,7 +130,7 @@ def create_app(settings: BridgeSettings) -> FastAPI:
     @app.post("/v1/complete", dependencies=[Depends(_authorize)])
     async def complete(request: ModelRequest) -> ModelResponse:
         # Fix wave (final review, I3): `settings.preference` --
-        # `FORGE_LOCAL_CLI_PREFERENCE` from the *bridge's* own environment --
+        # `SCF_LOCAL_CLI_PREFERENCE` from the *bridge's* own environment --
         # is honoured here, not just used for the run's label on the worker
         # side. This call is the one place that decides which host binary
         # actually runs, so ignoring it here made the operator's stated choice

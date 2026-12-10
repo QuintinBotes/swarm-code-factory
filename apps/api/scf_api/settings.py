@@ -2,7 +2,7 @@
 
 Settings are read from the environment with the ``SCF_`` prefix so they align
 with the rest of the workspace (``SCF_DATABASE_URL`` is shared with ``scf_db``).
-The old ``FORGE_`` names are read as deprecated fallbacks for one release
+The names under the old prefix are read as deprecated fallbacks for one release
 (:mod:`scf_contracts.env`, #595). ``get_settings`` is cached so the app and its
 dependencies share a single resolved instance.
 """
@@ -29,7 +29,7 @@ from scf_api import __version__
 from scf_contracts import env as scf_env
 
 # Matches ``scf_db.session.DEFAULT_DATABASE_URL`` so the API and the data-model
-# layer resolve to the same database when ``FORGE_DATABASE_URL`` is unset.
+# layer resolve to the same database when ``SCF_DATABASE_URL`` is unset.
 DEFAULT_DATABASE_URL = "postgresql+psycopg://forge:forge@localhost:5432/forge"
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 
@@ -51,10 +51,10 @@ def with_redis_password(url: str, password: str) -> str:
 
 
 def redis_url_from_env() -> str:
-    """The Redis URL every process uses: ``FORGE_REDIS_URL`` plus ``FORGE_REDIS_PASSWORD``."""
+    """The Redis URL every process uses: ``SCF_REDIS_URL`` plus ``SCF_REDIS_PASSWORD``."""
     return with_redis_password(
-        scf_env.getenv("FORGE_REDIS_URL", DEFAULT_REDIS_URL),
-        scf_env.getenv("FORGE_REDIS_PASSWORD", ""),
+        scf_env.getenv("SCF_REDIS_URL", DEFAULT_REDIS_URL),
+        scf_env.getenv("SCF_REDIS_PASSWORD", ""),
     )
 
 
@@ -103,7 +103,7 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """Read ``SCF_X``, falling back to the deprecated ``FORGE_X`` (#595)."""
+        """Read ``SCF_X``, falling back to the deprecated ``SCF_X`` (#595)."""
         assert isinstance(dotenv_settings, DotEnvSettingsSource)
         return (
             init_settings,
@@ -119,9 +119,9 @@ class Settings(BaseSettings):
 
     # --- HARD-13 secrets & config hardening ---------------------------------
     # The instance master KEK. Required in production (the auth service refuses
-    # to boot without it); ``FORGE_SECRET_KEY_FILE`` may point at a mounted
+    # to boot without it); ``SCF_SECRET_KEY_FILE`` may point at a mounted
     # Docker/K8s secret instead (the ``_FILE`` convention, honoured by the
-    # secret provider). ``SECRET_KEY``/``FORGE_ENV`` remain as one-release
+    # secret provider). ``SECRET_KEY``/``SCF_ENV`` remain as one-release
     # deprecated aliases (see the model validator below).
     secret_key: str | None = None
     secret_key_version: int | None = None
@@ -133,7 +133,7 @@ class Settings(BaseSettings):
     # off elsewhere (single-tier); an explicit value always wins.
     envelope_encryption: bool | None = None
     # Explicit opt-in to the dev-only process-ephemeral master key. NEVER set in
-    # production — a missing FORGE_SECRET_KEY otherwise fails closed.
+    # production — a missing SCF_SECRET_KEY otherwise fails closed.
     dev_insecure: bool = False
     # Default lifetime (seconds) for minted agent-runner tokens (auto-expiry).
     agent_token_ttl: int = 86_400
@@ -155,7 +155,7 @@ class Settings(BaseSettings):
         unset one then arrives as ``""`` rather than being absent. For a string
         field that is harmless and intended; for a bool it is a hard
         ValidationError at import time, so the API refuses to start at all —
-        which is how a single ``FORGE_ALLOW_SCRIPTED_AGENT: ${...:-}`` took the
+        which is how a single ``SCF_ALLOW_SCRIPTED_AGENT: ${...:-}`` took the
         whole dev stack down. Blanking a value in ``.env`` does the same.
 
         An empty value means the operator expressed no preference, so drop it and
@@ -173,25 +173,25 @@ class Settings(BaseSettings):
     @model_validator(mode="before")
     @classmethod
     def _apply_legacy_aliases(cls, data: Any) -> Any:
-        """Map the deprecated ``SECRET_KEY``/``FORGE_ENV`` names (one release).
+        """Map the deprecated ``SECRET_KEY``/``SCF_ENV`` names (one release).
 
         These are the names the shipped compose files set. They are honoured for
         one release with a loud deprecation warning so an existing operator's
-        deployment keeps booting while they migrate to ``FORGE_SECRET_KEY`` /
-        ``FORGE_ENVIRONMENT``; the canonical name always wins when both are set.
+        deployment keeps booting while they migrate to ``SCF_SECRET_KEY`` /
+        ``SCF_ENVIRONMENT``; the canonical name always wins when both are set.
         """
         if not isinstance(data, dict):
             return data
         provided = {k.lower() for k in data}
 
-        legacy_env = scf_env.getenv("FORGE_ENV")
+        legacy_env = scf_env.getenv("SCF_ENV")
         if (
             legacy_env
             and "environment" not in provided
-            and scf_env.getenv("FORGE_ENVIRONMENT") is None
+            and scf_env.getenv("SCF_ENVIRONMENT") is None
         ):
             warnings.warn(
-                "FORGE_ENV is deprecated; set FORGE_ENVIRONMENT instead.",
+                "SCF_ENV is deprecated; set SCF_ENVIRONMENT instead.",
                 DeprecationWarning,
                 stacklevel=2,
             )
@@ -201,10 +201,10 @@ class Settings(BaseSettings):
         if (
             legacy_secret
             and "secret_key" not in provided
-            and scf_env.getenv("FORGE_SECRET_KEY") is None
+            and scf_env.getenv("SCF_SECRET_KEY") is None
         ):
             warnings.warn(
-                "SECRET_KEY is deprecated; set FORGE_SECRET_KEY instead.",
+                "SECRET_KEY is deprecated; set SCF_SECRET_KEY instead.",
                 DeprecationWarning,
                 stacklevel=2,
             )
@@ -223,21 +223,21 @@ class Settings(BaseSettings):
     # F01 board backend selection. ``memory`` (default) keeps the hermetic,
     # process-memory ``InMemoryBoardService`` (unit-test default, no Postgres);
     # ``db`` wires the Postgres-backed ``SqlAlchemyBoardService`` behind the same
-    # frozen ``BoardService`` protocol. Read via ``FORGE_BOARD_BACKEND``.
+    # frozen ``BoardService`` protocol. Read via ``SCF_BOARD_BACKEND``.
     board_backend: str = "memory"
 
     # Observability audit-store backend selection. ``memory`` (default) keeps the
     # hermetic, process-memory ``InMemoryAuditStore`` (unit-test default, no
     # Postgres); ``db`` wires the Postgres-backed ``DbAuditStore`` behind the same
     # frozen ``AuditStore`` protocol so the platform audit trail (and the MCP
-    # db-path sink) is durably persisted. Read via ``FORGE_AUDIT_BACKEND``.
+    # db-path sink) is durably persisted. Read via ``SCF_AUDIT_BACKEND``.
     audit_backend: str = "memory"
 
     # F36 approval-repository backend selection. ``memory`` (default) keeps the
     # hermetic, process-memory ``InMemoryApprovalRepository`` (unit-test default,
     # no Postgres); ``db`` wires the Postgres-backed ``SqlAlchemyApprovalRepository``
     # behind the same ``ApprovalRepository`` protocol so approval gates + decisions
-    # are durably persisted. Read via ``FORGE_APPROVAL_BACKEND``.
+    # are durably persisted. Read via ``SCF_APPROVAL_BACKEND``.
     approval_backend: str = "memory"
 
     # Platform API-key backend selection. ``memory`` (default) keeps the hermetic,
@@ -245,7 +245,7 @@ class Settings(BaseSettings):
     # ``db`` wires the Postgres-backed ``DbAPIKeyBackend`` behind the same
     # ``APIKeyBackend`` seam (``add`` / ``by_prefix`` / ``list`` / ``get``) onto the
     # ``platform_api_key`` table so minted keys, revocations, and last-used stamps
-    # survive a restart. Read via ``FORGE_APIKEY_BACKEND``.
+    # survive a restart. Read via ``SCF_APIKEY_BACKEND``.
     apikey_backend: str = "memory"
 
     # F23 traceability-projection repository backend selection. ``memory``
@@ -254,7 +254,7 @@ class Settings(BaseSettings):
     # ``SqlAlchemyProjectionRepository`` behind the same ``ProjectionRepository``
     # protocol so the F23 dashboard's denormalised projection (criterion links +
     # spec rollups, with the monotonic ``projection_version``) is durably
-    # persisted. Read via ``FORGE_PROJECTION_BACKEND``.
+    # persisted. Read via ``SCF_PROJECTION_BACKEND``.
     projection_backend: str = "memory"
 
     # F29 policy-audit sink backend selection. ``memory`` (default) keeps the
@@ -262,7 +262,7 @@ class Settings(BaseSettings):
     # Postgres); ``db`` wires the Postgres-backed ``DbPolicyAuditSink`` behind the
     # same ``PolicyAuditSink`` seam so each emitted ``policy.decision`` event lands
     # durably as an append-only ``policy_rule_evaluation`` row. Read via
-    # ``FORGE_POLICY_AUDIT_BACKEND``.
+    # ``SCF_POLICY_AUDIT_BACKEND``.
     policy_audit_backend: str = "memory"
 
     # F18 PM-sync link-repository backend selection. ``memory`` (default) keeps
@@ -271,7 +271,7 @@ class Settings(BaseSettings):
     # ``DbLinkRepository`` behind the same ``LinkRepository`` protocol so a
     # ``PMSyncEngine``'s SCF-task <-> external-issue links (and the loop-
     # suppression hashes) land durably on the ``pm_task_link`` table. Read via
-    # ``FORGE_PM_LINK_BACKEND``.
+    # ``SCF_PM_LINK_BACKEND``.
     pm_link_backend: str = "memory"
 
     # F36 policy-override grant-store backend selection (J5). ``memory`` (default)
@@ -279,7 +279,7 @@ class Settings(BaseSettings):
     # no Postgres); ``db`` wires the Postgres-backed ``DbGrantStore`` behind the
     # same ``mint`` / ``consume`` / ``all`` grant-store seam so single-use override
     # grants survive a restart and the single-active + atomic-consume invariants
-    # are enforced by the database. Read via ``FORGE_OVERRIDE_GRANT_BACKEND``.
+    # are enforced by the database. Read via ``SCF_OVERRIDE_GRANT_BACKEND``.
     override_grant_backend: str = "memory"
 
     # Encrypted secret-vault store backend selection. ``memory`` (default) keeps
@@ -288,7 +288,7 @@ class Settings(BaseSettings):
     # ``SecretStore`` seam (``add`` / ``get`` / ``list`` / ``remove`` + rotation's
     # ``all_records``) so envelope-encrypted BYOK secrets survive a restart. Only
     # ever holds ciphertext — plaintext is never persisted. Read via
-    # ``FORGE_SECRET_BACKEND``.
+    # ``SCF_SECRET_BACKEND``.
     secret_backend: str = "memory"
 
     # Explicit opt-in to the offline scripted agent model. OFF by default: a
@@ -297,7 +297,7 @@ class Settings(BaseSettings):
     # silently made a run that did nothing indistinguishable from one that did
     # the work — the board moved, the task closed, the trace looked clean. Set
     # this only for offline demos and hermetic tests, never where a run's result
-    # is trusted. Read via ``FORGE_ALLOW_SCRIPTED_AGENT``.
+    # is trusted. Read via ``SCF_ALLOW_SCRIPTED_AGENT``.
     allow_scripted_agent: bool = False
 
     # Filesystem root for the spec engine's SDD artifacts (manifests, plans).
@@ -306,7 +306,7 @@ class Settings(BaseSettings):
     # Base directory of the checkouts ``POST /knowledge/sync`` and the ``/policy``
     # routes may read: a request's ``root`` / ``repo_root`` must resolve inside
     # ``<this>/<workspace_id>``. Unset, reading a server path is refused. Read
-    # via ``FORGE_KNOWLEDGE_SYNC_ROOT``.
+    # via ``SCF_KNOWLEDGE_SYNC_ROOT``.
     knowledge_sync_root: str | None = None
 
     # Integration credentials (BYOK). Unset by default so the overnight build
@@ -371,7 +371,7 @@ class Settings(BaseSettings):
     mcp_allowed_origins: list[str] = []
 
     # OpenAPI docs (/docs, /redoc, /openapi.json). In production the pages are
-    # forced OFF unless FORGE_DOCS_ENABLED is *explicitly* set (info-disclosure
+    # forced OFF unless SCF_DOCS_ENABLED is *explicitly* set (info-disclosure
     # reduction, HARD-09); see ``docs_effectively_enabled``.
     docs_enabled: bool = True
 
@@ -401,7 +401,7 @@ class Settings(BaseSettings):
     # Postgres); ``db`` wires the Postgres-backed ``DbIdempotencyStore`` behind the
     # same ``IdempotencyStore`` protocol so the cached idempotency-key responses
     # survive a restart and dedup across processes. Read via
-    # ``FORGE_IDEMPOTENCY_BACKEND``.
+    # ``SCF_IDEMPOTENCY_BACKEND``.
     idempotency_backend: str = "memory"
 
     # RT-2 realtime fan-out backend selection. ``memory`` (default) forwards
@@ -409,7 +409,7 @@ class Settings(BaseSettings):
     # (single-worker, no external infra — the unit-test default); ``redis`` wires
     # the Redis pub/sub broadcaster (connecting to ``redis_url``) so a broadcast
     # on one API worker reaches sockets pinned to another. Read via
-    # ``FORGE_REALTIME_BACKEND``.
+    # ``SCF_REALTIME_BACKEND``.
     realtime_backend: str = "memory"
 
     # Graceful-shutdown request drain grace: on SIGTERM readiness flips to 503 and
@@ -426,7 +426,7 @@ class Settings(BaseSettings):
     ssrf_allow_private: bool = False
     outbound_allowlist: list[str] = []
     # #191: how long a held automatic action waits for a person before the SLA
-    # sweep expires it, so a stale trigger never runs. ``FORGE_HELD_ACTION_TTL_HOURS``.
+    # sweep expires it, so a stale trigger never runs. ``SCF_HELD_ACTION_TTL_HOURS``.
     held_action_ttl_hours: int = Field(default=72, ge=1)
 
     # --- HARD-03 live cross-encoder reranker --------------------------------
@@ -435,7 +435,7 @@ class Settings(BaseSettings):
     # field). ``none`` (default, ADR-0018) builds no reranker and search reports
     # ``rerank: "off"`` (weighted-RRF order); ``jina``/``cohere``/``selfhosted``
     # build a budgeted, SSRF-guarded live client; ``fixture`` is test-only.
-    # ``FORGE_RERANK_ENABLED=false`` -> weighted-RRF only, no client.
+    # ``SCF_RERANK_ENABLED=false`` -> weighted-RRF only, no client.
     rerank_enabled: bool = True
     rerank_provider: str = "none"
     rerank_model: str | None = None
@@ -445,6 +445,9 @@ class Settings(BaseSettings):
     rerank_timeout_ms: int = 800
     # Max documents sent to the reranker per call (DoS bound).
     rerank_candidates: int = 50
+    # Postgres statement timeout (ms) for each knowledge search query; past it
+    # ``/knowledge/search`` answers 503. 0 turns the limit off.
+    knowledge_search_timeout_ms: int = Field(default=5_000, ge=0)
     # Required to point a self-hosted reranker at a non-private (public) host.
     rerank_allow_insecure_url: bool = False
 
@@ -453,7 +456,7 @@ class Settings(BaseSettings):
     # ``vector_leg: "unconfigured"``; indexing stores chunks without vectors.
     # ``openai-compatible`` -> HttpEmbeddingClient (SSRF-validated base_url);
     # ``local`` -> SentenceTransformerEmbeddingClient. The API key is NOT a
-    # Settings field: it is read from ``FORGE_EMBEDDING_API_KEY`` on demand so
+    # Settings field: it is read from ``SCF_EMBEDDING_API_KEY`` on demand so
     # it never lands in a logged settings object (mirrors the reranker key).
     embedding_provider: str | None = None
     embedding_model: str | None = None
@@ -470,7 +473,7 @@ class Settings(BaseSettings):
         """Whether the OpenAPI doc pages should be served.
 
         Production forces docs off unless the operator explicitly set
-        ``FORGE_DOCS_ENABLED`` (the field appearing in ``model_fields_set``);
+        ``SCF_DOCS_ENABLED`` (the field appearing in ``model_fields_set``);
         every other environment honours the plain flag.
         """
         if self.environment == "production" and "docs_enabled" not in self.model_fields_set:
@@ -481,7 +484,7 @@ class Settings(BaseSettings):
     # in-process FSM; ``temporal`` wires the V2 durable Temporal engine. The
     # detailed Temporal connection settings live in
     # ``scf_workflow.temporal.config.TemporalSettings`` (env vars without the
-    # FORGE_ prefix: WORKFLOW_ENGINE_BACKEND, TEMPORAL_*), the single source of
+    # SCF_ prefix: WORKFLOW_ENGINE_BACKEND, TEMPORAL_*), the single source of
     # truth shared with both workers + the CLI.
     workflow_engine_backend: str = "postgres_fsm"
 
@@ -504,7 +507,7 @@ class Settings(BaseSettings):
     # F35 — benchmark suite & public leaderboard. The public, unauthenticated,
     # read-only ``/public/*`` router is DISABLED by default (self-hosted privacy:
     # a fresh instance never accidentally publishes internal eval data). Env vars
-    # carry the workspace-wide FORGE_ prefix (deviation from the F35 draft's
+    # carry the workspace-wide SCF_ prefix (deviation from the F35 draft's
     # bare names, conforming to every other setting here).
     public_leaderboard_enabled: bool = False
     # Filesystem root holding <slug>/<version>/manifest.yaml benchmark suites;
@@ -538,12 +541,12 @@ class Settings(BaseSettings):
         if self.environment != "production":
             return self
         offending = [
-            f"FORGE_{name.upper()}={getattr(self, name)}"
+            f"SCF_{name.upper()}={getattr(self, name)}"
             for name in DURABLE_STORE_BACKENDS
             if getattr(self, name) == "memory"
         ]
         if not os.path.isabs(self.spec_root):
-            offending.append(f"FORGE_SPEC_ROOT={self.spec_root} (must be an absolute path)")
+            offending.append(f"SCF_SPEC_ROOT={self.spec_root} (must be an absolute path)")
         if offending:
             raise ValueError(
                 "production refuses in-memory stores; set a durable backend for: "

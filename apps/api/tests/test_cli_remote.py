@@ -36,7 +36,7 @@ def _run(
     return code, out.getvalue(), err.getvalue()
 
 
-ENV = {"FORGE_URL": SERVER, "FORGE_TOKEN": TOKEN}
+ENV = {"SCF_URL": SERVER, "SCF_TOKEN": TOKEN}
 
 
 @pytest.mark.parametrize(
@@ -120,7 +120,7 @@ def test_table_output_names_the_source() -> None:
 
 def test_token_is_read_from_the_named_variable() -> None:
     seen: list[httpx.Request] = []
-    env = {"FORGE_URL": SERVER, "TERVIN_FORGE_TOKEN": TOKEN}
+    env = {"SCF_URL": SERVER, "TERVIN_FORGE_TOKEN": TOKEN}
     code, _, err = _run(["approvals", "--token-env", "TERVIN_FORGE_TOKEN"], env, _handler(seen))
     assert code == 0, err
     assert seen[0].headers["authorization"] == f"Bearer {TOKEN}"
@@ -129,8 +129,8 @@ def test_token_is_read_from_the_named_variable() -> None:
 @pytest.mark.parametrize(
     ("env", "message"),
     [
-        ({"FORGE_TOKEN": TOKEN}, "set FORGE_URL"),
-        ({"FORGE_URL": SERVER}, "set the FORGE_TOKEN environment variable"),
+        ({"SCF_TOKEN": TOKEN}, "set SCF_URL"),
+        ({"SCF_URL": SERVER}, "set the SCF_TOKEN environment variable"),
     ],
 )
 def test_missing_configuration_exits_2_without_calling(env: dict[str, str], message: str) -> None:
@@ -168,8 +168,8 @@ def test_main_dispatches_remote_groups(
     monkeypatch.setattr(
         cli_remote, "fetch", lambda a, *, env: real_fetch(a, env=env, transport=transport)
     )
-    monkeypatch.setenv("FORGE_URL", SERVER)
-    monkeypatch.setenv("FORGE_TOKEN", TOKEN)
+    monkeypatch.setenv("SCF_URL", SERVER)
+    monkeypatch.setenv("SCF_TOKEN", TOKEN)
     assert cli.main(["approvals", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["kind"] == "approvals"
     assert seen[0].url.path == "/api/approvals"

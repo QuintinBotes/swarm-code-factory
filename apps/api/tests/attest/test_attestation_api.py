@@ -58,7 +58,7 @@ WS = uuid.UUID("00000000-0000-0000-0000-0000000000e1")
 WS2 = uuid.UUID("00000000-0000-0000-0000-0000000000e2")
 
 #: Fixed 32-byte Ed25519 seeds → deterministic, silent signers. ``_SEED_B64`` is
-#: also exported as ``FORGE_ATTEST_SIGNING_KEY`` (autouse below), so the REST
+#: also exported as ``SCF_ATTEST_SIGNING_KEY`` (autouse below), so the REST
 #: surface's env-fallback verification key matches records minted with it —
 #: and does NOT match records minted with ``_OTHER_SEED_B64``.
 _SEED_B64 = base64.b64encode(bytes(range(1, 33))).decode("ascii")
@@ -67,17 +67,17 @@ _OTHER_SEED_B64 = base64.b64encode(bytes(range(33, 65))).decode("ascii")
 
 @pytest.fixture(autouse=True)
 def _deployment_signing_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_ATTEST_SIGNING_KEY", _SEED_B64)
+    monkeypatch.setenv("SCF_ATTEST_SIGNING_KEY", _SEED_B64)
 
 
 @pytest.fixture
 def signer() -> DsseSigner:
-    return DsseSigner(EnvSigningKeyProvider(environ={"FORGE_ATTEST_SIGNING_KEY": _SEED_B64}))
+    return DsseSigner(EnvSigningKeyProvider(environ={"SCF_ATTEST_SIGNING_KEY": _SEED_B64}))
 
 
 @pytest.fixture
 def other_signer() -> DsseSigner:
-    return DsseSigner(EnvSigningKeyProvider(environ={"FORGE_ATTEST_SIGNING_KEY": _OTHER_SEED_B64}))
+    return DsseSigner(EnvSigningKeyProvider(environ={"SCF_ATTEST_SIGNING_KEY": _OTHER_SEED_B64}))
 
 
 @pytest.fixture
@@ -260,7 +260,7 @@ def test_a_pull_request_attestation_lists_as_verified_with_the_stored_key(
 ) -> None:
     """#175 criterion 9: with no configured key, the pull-request attestation is signed
     and verified with the deployment's stored key."""
-    monkeypatch.delenv("FORGE_ATTEST_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("SCF_ATTEST_SIGNING_KEY", raising=False)
     run_id = _seed_run(factory)
     with factory() as s:
         attestation = AttestationService(s).attest_pull_request(
@@ -767,8 +767,8 @@ def test_the_envelope_endpoint_returns_what_scf_verify_accepts_offline(
         row = s.get(Attestation, att_id)
         assert row is not None
         assert resp.json() == row.envelope
-    monkeypatch.delenv("FORGE_DATABASE_URL", raising=False)
-    monkeypatch.delenv("FORGE_ATTEST_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("SCF_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SCF_ATTEST_SIGNING_KEY", raising=False)
     path = tmp_path / "envelope.json"
     path.write_text(resp.text, encoding="utf-8")
     assert cli_verify.main(["--attestation", str(path), "--public-key", signer.public_key_b64]) == 0

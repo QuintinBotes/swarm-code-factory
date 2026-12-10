@@ -54,7 +54,7 @@ def test_every_object_has_recommended_labels() -> None:
     for doc in render_docs("default"):
         labels = (doc.get("metadata") or {}).get("labels") or {}
         # Skip subchart (bundled datastore) objects — they carry their own labels.
-        if labels.get("app.kubernetes.io/part-of") != "forge":
+        if labels.get("app.kubernetes.io/part-of") != "scf":
             continue
         for key in RECOMMENDED_LABELS:
             assert key in labels, f"{doc['kind']}/{doc['metadata']['name']} missing {key}"
@@ -96,9 +96,9 @@ def test_secret_and_config_keys_are_disjoint() -> None:
     sec_keys = set(secret.get("stringData") or {}) | set(secret.get("data") or {})
     assert cm_keys & sec_keys == set(), f"leaked keys: {cm_keys & sec_keys}"
     boot = {
-        "FORGE_SECRET_KEY",
+        "SCF_SECRET_KEY",
         "AUTH_SECRET",
-        "FORGE_VAULT_KEYS",
+        "SCF_VAULT_KEYS",
         "API_KEY_PEPPER",
         "INTERNAL_SERVICE_TOKEN",
     }
@@ -106,8 +106,8 @@ def test_secret_and_config_keys_are_disjoint() -> None:
     # The BYOK model key lives in the Secret but is OPTIONAL (blank -> offline
     # scripted model), so it is present-not-required: assert it renders as a key,
     # but do NOT require a non-blank value (that would break the offline default).
-    assert "FORGE_MODEL_API_KEY" in sec_keys
-    assert "FORGE_VAULT_ACTIVE_KEY_VERSION" in cm_keys
+    assert "SCF_MODEL_API_KEY" in sec_keys
+    assert "SCF_VAULT_ACTIVE_KEY_VERSION" in cm_keys
 
 
 def test_production_images_are_digest_pinned() -> None:

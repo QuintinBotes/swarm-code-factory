@@ -47,7 +47,7 @@ def factory() -> sessionmaker[Session]:
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch, factory: sessionmaker[Session]):
-    monkeypatch.setenv("FORGE_MODEL_PROVIDER", "anthropic")
+    monkeypatch.setenv("SCF_MODEL_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
     monkeypatch.setattr(agent_runner_module, "create_session_factory", lambda: factory)
     set_dedup_backend(InMemoryDedupBackend())

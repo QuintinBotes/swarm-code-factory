@@ -34,7 +34,7 @@ SCF_MCP_TOKEN=<SCF API key> scripts/mcp-conformance.sh http://localhost:8000/mcp
   `env -u SCF_MCP_TOKEN`. If the proxy cannot listen, for example because the port is taken, the
   script exits `2` before the suite starts. The proxy stops when the script exits.
 - The suite sends a few hundred requests in a burst. With the default rate limit
-  (`FORGE_RATELIMIT_RPM=120`, `FORGE_RATELIMIT_BURST=60`) SCF answers some of them with HTTP 429
+  (`SCF_RATELIMIT_RPM=120`, `SCF_RATELIMIT_BURST=60`) SCF answers some of them with HTTP 429
   and scenarios fail for that reason alone. Run it against an instance with a higher limit.
 - Exit status is the suite's: `0` when every failure is in the baseline, `1` for a failure that
   is not, and `1` for a baseline entry that now passes (remove that entry).
@@ -51,8 +51,8 @@ SCF_MCP_TOKEN=<SCF API key> scripts/mcp-conformance.sh http://localhost:8000/mcp
 
 How SCF was run: the API app from this branch under uvicorn on `127.0.0.1`, with its real
 API-key authentication (a member key minted in the in-memory key store), its real tool registry,
-an in-memory SQLite database holding one workspace, and `FORGE_RATELIMIT_RPM=100000`,
-`FORGE_RATELIMIT_BURST=10000`. It was not the Docker Compose stack, so Caddy and Postgres were
+an in-memory SQLite database holding one workspace, and `SCF_RATELIMIT_RPM=100000`,
+`SCF_RATELIMIT_BURST=10000`. It was not the Docker Compose stack, so Caddy and Postgres were
 not in the path. A first attempt at the default rate limit got HTTP 429 responses and is not
 recorded here.
 
@@ -139,7 +139,7 @@ or check and gives the reason on the same line.
 3. **Custom request headers.** No SCF tool marks a parameter with `x-mcp-header`, so
    `http-custom-header-server-validation` has nothing to test.
 4. **SCF policy.** `dns-rebinding-protection` expects a localhost `Origin` to be accepted. SCF
-   accepts a browser `Origin` only when `FORGE_MCP_ALLOWED_ORIGINS` lists it, and lists none by
+   accepts a browser `Origin` only when `SCF_MCP_ALLOWED_ORIGINS` lists it, and lists none by
    default (spec I section 4), so the check gets HTTP 403.
 
 Entries name single checks wherever a scenario also exercises something SCF does implement, so

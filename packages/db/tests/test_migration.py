@@ -786,7 +786,7 @@ def test_f34_kernel_sandbox_migration_up_down(alembic_config: Config) -> None:
 # the Postgres-specific column types (VECTOR(1536), TSVECTOR, JSONB) plus the
 # CREATE EXTENSION vector step are verified via dialect compilation in
 # test_models.py. Re-run `alembic -c packages/db/alembic.ini upgrade head` with
-# FORGE_DATABASE_URL pointing at Postgres in Phase 2 (docker compose) to close.
+# SCF_DATABASE_URL pointing at Postgres in Phase 2 (docker compose) to close.
 
 
 # F35 benchmark-leaderboard tables, owned by 0018_f35_benchmark_leaderboard.
@@ -1116,7 +1116,7 @@ def scratch_pg_config(postgres_url: str, monkeypatch: pytest.MonkeyPatch) -> Ite
     same server the ``postgres_url`` fixture resolves, so ``alembic upgrade`` runs
     against a clean slate and the ``CREATE EXTENSION vector`` + full drop on
     ``downgrade base`` are exercised end-to-end without touching any other test's
-    data. The database is dropped on teardown. ``FORGE_DATABASE_URL`` is pointed
+    data. The database is dropped on teardown. ``SCF_DATABASE_URL`` is pointed
     at the scratch DB for the duration so Alembic's ``env.py`` targets it.
     """
     base_url = make_url(postgres_url)
@@ -1131,9 +1131,9 @@ def scratch_pg_config(postgres_url: str, monkeypatch: pytest.MonkeyPatch) -> Ite
 
     scratch_url = base_url.set(database=scratch_name)
     url_str = scratch_url.render_as_string(hide_password=False)
-    # env.py reads FORGE_DATABASE_URL first, then the config's sqlalchemy.url;
+    # env.py reads SCF_DATABASE_URL first, then the config's sqlalchemy.url;
     # set both to the scratch DB so nothing external can redirect the migration.
-    monkeypatch.setenv("FORGE_DATABASE_URL", url_str)
+    monkeypatch.setenv("SCF_DATABASE_URL", url_str)
     cfg = build_alembic_config(url_str)
     try:
         yield cfg

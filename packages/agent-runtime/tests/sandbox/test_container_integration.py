@@ -3,7 +3,7 @@
 These exercise the hardening matrix, cross-task isolation, network posture,
 timeout/oom, uid round-trip and teardown against a **live** Docker daemon with the
 curated sandbox images present. They are the Docker-gated CI tier: opt in with
-``FORGE_SANDBOX_DOCKER_TESTS=1`` (building/pulling images needs network, so the
+``SCF_SANDBOX_DOCKER_TESTS=1`` (building/pulling images needs network, so the
 default offline gate skips them — parked, never faked).
 """
 
@@ -19,14 +19,14 @@ from scf_contracts.env import getenv
 
 pytestmark = pytest.mark.docker
 
-_OPT_IN = getenv("FORGE_SANDBOX_DOCKER_TESTS") == "1"
-_SANDBOX_IMAGE = getenv("FORGE_SANDBOX_IMAGE_PYTHON", "")
+_OPT_IN = getenv("SCF_SANDBOX_DOCKER_TESTS") == "1"
+_SANDBOX_IMAGE = getenv("SCF_SANDBOX_IMAGE_PYTHON", "")
 
 skip_unless_docker = pytest.mark.skipif(
     not (_OPT_IN and _SANDBOX_IMAGE),
     reason=(
-        "PARKED: real-daemon sandbox tests need FORGE_SANDBOX_DOCKER_TESTS=1 + a "
-        "curated FORGE_SANDBOX_IMAGE_PYTHON; image pulls need network unavailable "
+        "PARKED: real-daemon sandbox tests need SCF_SANDBOX_DOCKER_TESTS=1 + a "
+        "curated SCF_SANDBOX_IMAGE_PYTHON; image pulls need network unavailable "
         "in the offline gate. Run in the Docker-gated CI job to close."
     ),
 )
@@ -51,14 +51,14 @@ async def test_container_inspect_hardening(real_docker, run_volume) -> None:
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     info = client.containers.get(session.sandbox_id).attrs
     host_config = info["HostConfig"]
     assert info["Config"]["User"] == "10001:10001"
     assert host_config["ReadonlyRootfs"] is True
     assert "ALL" in host_config["CapDrop"]
     assert any("no-new-privileges" in opt for opt in host_config["SecurityOpt"])
-    assert info["Config"]["Labels"]["forge.sandbox"] == "true"
+    assert info["Config"]["Labels"]["scf.sandbox"] == "true"
     await session.teardown(reason="completed")
 
 
@@ -69,9 +69,27 @@ async def test_network_none_blocks_egress(real_docker, run_volume) -> None:
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     out = await session.run("getent hosts pypi.org", cwd="/workspace", timeout_s=20)
     assert out.exit_code != 0
+    await session.teardown(reason="completed")
+
+
+@skip_unless_docker
+async def test_the_sandbox_user_can_write_home(real_docker, run_volume) -> None:
+    """#660: HOME is a tmpfs over an image directory; uid 10001 must be able to write it."""
+    client, created = real_docker
+    provider = ContainerSandboxProvider(client=client)
+    spec = _spec(run_volume, "run")
+    session = await provider.create(spec)
+    created.append(f"forge-sbx-{spec.agent_run_id}")
+    out = await session.run(
+        'touch "$HOME/.probe" && mkdir -p "$HOME/.cache/x" && id -u',
+        cwd="/workspace",
+        timeout_s=20,
+    )
+    assert out.exit_code == 0, out.stderr
+    assert out.stdout.strip() == "10001"
     await session.teardown(reason="completed")
 
 
@@ -111,7 +129,7 @@ async def test_network_none_keeps_loopback_and_nothing_else(real_docker, run_vol
     provider = ContainerSandboxProvider(client=client)
     spec = _spec(run_volume, "run")
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     local = await session.run(_REACH_LOOPBACK, cwd="/workspace", timeout_s=20)
     outside = await session.run(_REACH_OUTSIDE, cwd="/workspace", timeout_s=20)
     assert local.exit_code == 0, local.stderr

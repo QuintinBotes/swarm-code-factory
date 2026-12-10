@@ -13,7 +13,7 @@ from scf_db import session as session_mod
 @pytest.fixture
 def db_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     url = f"sqlite:///{tmp_path / 'a.db'}"
-    monkeypatch.setenv("FORGE_DATABASE_URL", url)
+    monkeypatch.setenv("SCF_DATABASE_URL", url)
     return url
 
 
