@@ -33,6 +33,7 @@ from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective
 from scf_contracts.lines import SERVICE_CATALOG, OpenPrParams
+from scf_db.default_branch import resolve_task_bases
 from scf_db.line_claims import claim_paths, release_slot, take_slot
 from scf_db.models import Task
 from scf_db.models.pm import PMTaskLink
@@ -53,7 +54,7 @@ from scf_worker.finalizer import (
     push_and_open_pr,
     workspace_credentials,
 )
-from scf_worker.review_rules import default_branch_policy
+from scf_worker.review_rules import policy_at
 from scf_worker.run_workspace import CheckRun, _git_out, run_branch, run_declared_checks
 from scf_worker.tasks.pm_dispatch import (
     _connection_service,
@@ -163,6 +164,8 @@ def line_services(
             run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             task = session.get(Task, run.task_id)
             assert task is not None  # workflow_run.task_id is a non-null foreign key
+            if resolve_task_bases(session, inp.workspace_id, task):
+                session.commit()  # the base every later station uses (#681)
             target = AgentObjective(
                 objective=task.title, repo_targets=task.repo_targets
             ).primary_repo_target
@@ -281,8 +284,10 @@ def line_services(
         The declared test command runs on both commits; test names are never parsed.
         """
         run = run_of(inp)
-        try:  # the default branch's policy: an agent cannot change its own checks
-            policy = default_branch_policy(run.mirror)
+        head = run.head()
+        base = _git_out(run.mirror, "merge-base", run.base, head).strip()
+        try:  # the base's policy, where the run started: an agent cannot change its own checks
+            policy = policy_at(run.mirror, base)
         except (ValueError, yaml.YAMLError) as exc:
             return _failed("policy_invalid", str(exc))
         commands = policy.commands if policy else {}
@@ -290,22 +295,24 @@ def line_services(
         if policy is None or name is None:
             return _failed("no_test_command", f"the policy declares none of {TEST_COMMANDS}")
         tests = policy.model_copy(update={"commands": {name: commands[name]}})
-        head = run.head()
-        [on_base] = checks(
-            inp, run, _git_out(run.mirror, "merge-base", run.base, head).strip(), tests
-        )
+        [on_base] = checks(inp, run, base, tests)
         if not on_base.passed:
             return _failed("base_not_green", on_base.output_tail[-500:])
         [on_head] = checks(inp, run, head, tests)
         return ServiceStationResult("not_red" if on_head.passed else "succeeded")
 
     def policy_checks(inp: ServiceStationInput, run: _Run) -> ServiceStationResult:
-        """The default branch's declared commands on a clean checkout of the run head."""
+        """The base's declared commands on a clean checkout of the run head.
+
+        The policy is the one at the commit the run started from on its base branch.
+        """
+        head = run.head()
         try:
-            policy = default_branch_policy(run.mirror)
+            base = _git_out(run.mirror, "merge-base", run.base, head).strip()
+            policy = policy_at(run.mirror, base)
         except (ValueError, yaml.YAMLError) as exc:
             return _failed("policy_invalid", str(exc))
-        runs = checks(inp, run, run.head(), policy)
+        runs = checks(inp, run, head, policy)
         if not runs:
             return _failed("no_checks_declared", "the policy declares no command")
         failing = [r for r in runs if not r.passed]

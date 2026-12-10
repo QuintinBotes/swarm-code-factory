@@ -52,6 +52,7 @@ from scf_contracts import (
     SandboxSpec,
 )
 from scf_policy.loader import load_policy
+from scf_worker.review_rules import policy_at, policy_ref
 
 
 @dataclass(frozen=True)
@@ -245,7 +246,9 @@ def prepared_workspace(
     assert git_dir is not None  # set by create()
     try:
         base_commit = _git(worktree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
-        policy = _repo_policy(worktree)
+        # From the base branch at the pinned commit, as every later reader (#681): never the
+        # worktree, which for a revision is the agent's own branch.
+        policy = policy_at(Path(str(repo_path)), policy_ref(objective))
         with _sandbox_commands(
             worktree, policy, run_id=run_id, workspace_id=workspace_id, settings=settings
         ) as (sandbox_kind, run_command):

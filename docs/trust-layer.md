@@ -58,7 +58,8 @@ binds every activity except `forge.resume_agent`:
   means no review and no pull request. A gate the worker could not run (no
   `bandit`, a registry that errors or times out) pauses the run for a person with
   the reason, instead of spending the builder's retries. What they allow comes from
-  the default branch's `diff_gates` policy block, so a change cannot loosen its own
+  the run's policy: its base branch's `diff_gates` block, at the commit the run
+  started from (#681), so a change cannot loosen its own
   gates. Nothing from the change runs.
   - **`secret_scan`** matches the lines each commit adds, each commit message and
     each path a commit adds or renames against a small set of high-precision
@@ -184,7 +185,7 @@ binds every activity except `forge.resume_agent`:
   block as the reviewer, cut at the same 60,000 characters (the record's
   evidence then says `truncated`). Its repository instructions are the base
   branch's root `AGENTS.md`. Its test runs in the sandbox the declared checks
-  get (the workspace's settings strengthened by the default branch's policy, no
+  get (the workspace's settings strengthened by the run's policy, no
   network) on a fresh, detached worktree of the head commit, which is removed
   afterwards, so the test never reaches the run branch.
   - **Its model** is the `adversary` role's model in the role configuration,
@@ -522,7 +523,8 @@ and before the independent review, each criterion is proven on the change. The
 result is one more check, `criterion_proof`, so a failure takes the existing
 `checks_failed` route.
 
-- **The test command:** the default branch's `.forge/policy.yaml` declares
+- **The test command:** the run's `.forge/policy.yaml` (its base branch, at the
+  commit the run started from) declares
   `tests_command`. The gate appends one test path or node id to it as a single,
   shell-quoted argument. A test id that is absolute, contains `..` or starts with
   `-` is refused (`invalid_test_id`).
