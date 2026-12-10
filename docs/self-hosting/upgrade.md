@@ -150,6 +150,18 @@ docker compose -f deploy/docker-compose.yml up -d --wait
 This path was tested with a workflow started on `auto-setup` 1.25.2. It was still
 there on 1.32.2.
 
+## Background work that never ran (#796)
+
+Before #796, some scheduled jobs went to queues no worker reads (`knowledge`, `auth` and
+`marketplace`), so they never ran. New ones now run. The old
+ones stay in Redis and are safe to delete: each job is sent again on its schedule.
+After upgrading, clear them once (skip this if other software uses the same Redis):
+
+```bash
+docker compose -f deploy/docker-compose.yml exec redis \
+  redis-cli DEL knowledge auth marketplace
+```
+
 ## Verify after upgrading
 
 - `GET /health` returns 200 on `api` and `mcp-gateway` (`https://$DOMAIN/api/health`

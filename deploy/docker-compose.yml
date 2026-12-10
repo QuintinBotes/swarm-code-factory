@@ -333,9 +333,8 @@ services:
     # than being SIGKILLed mid-run.
     stop_grace_period: 120s
     stop_signal: SIGTERM
-    # Consume the default queue plus the dedicated F17 `incident` queue, so
-    # long-running incident diagnosis / recovery monitoring does not starve the
-    # feature/verification/indexing work on the default queue.
+    # Every task goes to the default queue, `scf`; `forge` and `incident` are read only
+    # for what was queued under them before an upgrade.
     # `-B` (#346): this single worker also runs the stack's one Celery beat
     # scheduler (approval SLA sweep, run reconciler, scheduled automations...).
     # Do not scale this service: every replica would schedule each job again.
