@@ -1,7 +1,7 @@
-# SCF Alertmanager config (HARD-10 §3.5). Routes Prometheus alerts; the
-# default receiver is a webhook that can reuse the existing
-# SCF_GRAFANA_WEBHOOK_SECRET seam. Critical alerts page faster and repeat more
-# often than warnings. No host port — internal `observability` network only.
+# SCF Alertmanager config (HARD-10 §3.5). Routes Prometheus alerts to SCF's own alert
+# webhook, whose address and secret the operator puts in deploy/secrets/alertmanager/
+# (docs/self-hosting/observability.md). Critical alerts page faster and repeat more
+# often than warnings. No host port.
 
 global:
   resolve_timeout: 5m
@@ -22,13 +22,17 @@ route:
 receivers:
   - name: scf-default
     webhook_configs:
-      - url: "http://api:8000/observability/alerts/webhook"
-        send_resolved: true
+      - &scf
+        url_file: /run/secrets/alertmanager/webhook-url
+        # SCF opens an incident for each delivery, so it is not told of resolved alerts.
+        send_resolved: false
+        http_config:
+          authorization:
+            credentials_file: /run/secrets/alertmanager/webhook-secret
 
   - name: scf-critical
     webhook_configs:
-      - url: "http://api:8000/observability/alerts/webhook"
-        send_resolved: true
+      - *scf
 
 inhibit_rules:
   # A down collector makes the app-scrape alerts noise; suppress them.

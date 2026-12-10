@@ -51,7 +51,7 @@ from scf_api.services.incident_service import IncidentService
 from scf_board.incidents.alert import derive_dedup_key
 from scf_contracts.enums import APIKeyKind
 from scf_contracts.incident import AlertProvider, IncidentAlert
-from scf_integrations.alerts import get_alert_adapter
+from scf_integrations.alerts import ALERT_ADAPTERS, get_alert_adapter
 
 router = APIRouter(prefix="/integrations/alerts", tags=["alerts"])
 
@@ -76,7 +76,7 @@ def _provider(provider: str) -> AlertProvider:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown provider {provider!r}"
         ) from exc
-    if alert_provider not in _SECRET_ATTR:
+    if alert_provider not in ALERT_ADAPTERS:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"provider {provider!r} has no webhook adapter",
@@ -265,7 +265,7 @@ async def ingest_alert(
     """
     alert_provider = _provider(provider)
     secrets = _workspace_secrets(auth, workspace_id, alert_provider)
-    fallback = getattr(settings, _SECRET_ATTR[alert_provider], None)
+    fallback = getattr(settings, _SECRET_ATTR.get(alert_provider, ""), None)
     if not secrets and fallback and settings.environment == "development":
         secrets = [fallback]
 
