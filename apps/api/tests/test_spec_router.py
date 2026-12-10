@@ -24,7 +24,7 @@ from scf_api.routers.spec import SpecEngineRegistry, get_spec_engine, get_spec_r
 from scf_contracts import Requirement
 from scf_contracts.enums import UserRole
 from scf_db.base import Base
-from scf_db.models import Project, Workspace
+from scf_db.models import Project, RepositoryConnection, Workspace
 from scf_spec import FileSpecEngine, spec_id_for_key
 
 #: Mirrors ``conftest.py``'s deterministic test workspace (tests mirror rather
@@ -52,6 +52,19 @@ def client(tmp_path: Path, authenticate_app: Callable[..., FastAPI]) -> Iterator
         session.add(Workspace(id=_TEST_WORKSPACE_ID, name="Acme", slug="acme"))
         session.flush()
         session.add(Project(id=_PROJECT_ID, workspace_id=_TEST_WORKSPACE_ID, name="P", key="P"))
+        session.add(
+            RepositoryConnection(
+                workspace_id=_TEST_WORKSPACE_ID, repo_id="acme/api", name="acme/api"
+            )
+        )  # the spec's repository (#682)
+        session.add(
+            RepositoryConnection(
+                workspace_id=_TEST_WORKSPACE_ID,
+                repo_id="acme/old",
+                name="acme/old",
+                is_active=False,
+            )
+        )  # disconnected: it does not count
         session.commit()
 
     def _override_db() -> Iterator[Session]:
@@ -382,6 +395,31 @@ def test_approve_refuses_a_spec_missing_repos_or_criteria(
     assert named in resp.json()["detail"]
     assert client.get(f"/spec/specs/{manifest['id']}").json()["status"] == "draft"
     assert client.post(f"/spec/specs/{manifest['id']}/tasks").status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("repos", "named"),
+    [
+        (["acme/api", "acme/unknown"], "acme/unknown is not"),
+        (["acme/old"], "acme/old is not"),
+        (["acme/x", "acme/y"], "acme/x, acme/y are not"),
+    ],
+    ids=["unregistered", "inactive", "several"],
+)
+def test_approve_refuses_a_spec_naming_an_unregistered_repository(
+    client: TestClient, repos: list[str], named: str
+) -> None:
+    """#682: a spec for a repository the workspace has not registered cannot be approved."""
+    manifest = _approvable_spec(client)
+    manifest["repos"] = repos
+    assert client.put(f"/spec/specs/{manifest['id']}", json=manifest).status_code == 200
+
+    resp = client.post(f"/spec/specs/{manifest['id']}/approve")
+
+    assert resp.status_code == 409
+    assert named in resp.json()["detail"]
+    assert "POST /integration/repositories" in resp.json()["detail"]
+    assert client.get(f"/spec/specs/{manifest['id']}").json()["status"] == "draft"
 
 
 # --------------------------------------------------------------------------- #
