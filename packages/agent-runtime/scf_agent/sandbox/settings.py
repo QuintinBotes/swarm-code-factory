@@ -10,7 +10,7 @@ boundary) must be set explicitly, and only in a development environment (#184).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict
@@ -24,11 +24,57 @@ from scf_contracts import env as scf_env
 DEFAULT_IMAGE_PYTHON = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0"
 DEFAULT_IMAGE_NODE = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-node:0.1.0"
 DEFAULT_IMAGE_GO = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-go:0.1.0"
+DEFAULT_IMAGE_RUST = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-rust:0.1.0"
+DEFAULT_IMAGE_DOTNET = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-dotnet:0.1.0"
+DEFAULT_IMAGE_POLYGLOT = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-polyglot:0.1.0"
+
+#: The toolchain each language name a policy may give runs on (#598). A name not
+#: here (``yaml``, ``markdown``) needs no toolchain of its own.
+TOOLCHAINS = {
+    "python": "python",
+    "py": "python",
+    "node": "node",
+    "nodejs": "node",
+    "javascript": "node",
+    "typescript": "node",
+    "ts": "node",
+    "js": "node",
+    "go": "go",
+    "golang": "go",
+    "rust": "rust",
+    "dotnet": "dotnet",
+    ".net": "dotnet",
+    "csharp": "dotnet",
+    "c#": "dotnet",
+    "fsharp": "dotnet",
+    "f#": "dotnet",
+}
+
+
+def sandbox_toolchain(languages: Iterable[str]) -> str:
+    """The one image key for a repository's languages (#598).
+
+    The toolchain they name, ``polyglot`` when they name more than one, and
+    ``python`` when they name none. The polyglot image holds python, node, rust
+    and go; with .NET in the mix, the preflight fails the dotnet commands by name.
+    """
+    found = {TOOLCHAINS[k] for lang in languages if (k := lang.strip().lower()) in TOOLCHAINS}
+    if len(found) > 1:
+        return "polyglot"
+    return found.pop() if found else "python"
+
 
 #: Where the container-backed tiers run (``SCF_SANDBOX_BACKEND``).
 SandboxBackend = Literal["docker", "kubernetes"]
 
-DEFAULT_EGRESS_ALLOWLIST = ("pypi.org", "files.pythonhosted.org", "registry.npmjs.org")
+DEFAULT_EGRESS_ALLOWLIST = (
+    "pypi.org",
+    "files.pythonhosted.org",
+    "registry.npmjs.org",
+    # cargo's sparse index and crate downloads (#598).
+    "index.crates.io",
+    "static.crates.io",
+)
 
 #: ``SCF_ENVIRONMENT`` values that are development. The same set as the API's
 #: ``scf_api.auth.service._DEV_ENVIRONMENTS``; a test keeps the two identical.
@@ -78,6 +124,9 @@ class SandboxSettings(BaseModel):
     image_python: str = DEFAULT_IMAGE_PYTHON
     image_node: str = DEFAULT_IMAGE_NODE
     image_go: str = DEFAULT_IMAGE_GO
+    image_rust: str = DEFAULT_IMAGE_RUST
+    image_dotnet: str = DEFAULT_IMAGE_DOTNET
+    image_polyglot: str = DEFAULT_IMAGE_POLYGLOT
     allowed_images: tuple[str, ...] = ()
     # kept: persistent name, renaming would orphan existing data
     worktree_volume: str = "forge_repos"
@@ -115,22 +164,30 @@ class SandboxSettings(BaseModel):
     k8s_pod_start_timeout_seconds: int = 120
 
     def resolved_allowed_images(self) -> tuple[str, ...]:
-        """The allowlist, defaulting to the three per-language images."""
+        """The allowlist, defaulting to the curated toolchain images."""
         if self.allowed_images:
             return self.allowed_images
-        return (self.image_python, self.image_node, self.image_go)
+        return (
+            self.image_python,
+            self.image_node,
+            self.image_go,
+            self.image_rust,
+            self.image_dotnet,
+            self.image_polyglot,
+        )
 
     def image_for(self, language: str | None) -> str:
-        """The default sandbox image for ``language`` (python fallback)."""
+        """The default sandbox image for ``language``, a language name or ``polyglot``
+        (python fallback)."""
         lang = (language or "python").strip().lower()
-        if lang in {"node", "nodejs", "javascript", "typescript", "ts", "js"}:
-            return self.image_node
-        if lang in {"go", "golang"}:
-            return self.image_go
-        # No .NET image ships (deploy/sandbox has python, node and go recipes): a
-        # dotnet repository gets the python image, and the worker's toolchain
-        # preflight fails its dotnet commands as ``toolchain_missing: dotnet`` (#528).
-        return self.image_python
+        toolchain = "polyglot" if lang == "polyglot" else sandbox_toolchain([lang])
+        return {
+            "node": self.image_node,
+            "go": self.image_go,
+            "rust": self.image_rust,
+            "dotnet": self.image_dotnet,
+            "polyglot": self.image_polyglot,
+        }.get(toolchain, self.image_python)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> SandboxSettings:
@@ -148,6 +205,9 @@ class SandboxSettings(BaseModel):
             image_python=e.get("SCF_SANDBOX_IMAGE_PYTHON", defaults.image_python),
             image_node=e.get("SCF_SANDBOX_IMAGE_NODE", defaults.image_node),
             image_go=e.get("SCF_SANDBOX_IMAGE_GO", defaults.image_go),
+            image_rust=e.get("SCF_SANDBOX_IMAGE_RUST", defaults.image_rust),
+            image_dotnet=e.get("SCF_SANDBOX_IMAGE_DOTNET", defaults.image_dotnet),
+            image_polyglot=e.get("SCF_SANDBOX_IMAGE_POLYGLOT", defaults.image_polyglot),
             allowed_images=tuple(_split_csv(e.get("SCF_SANDBOX_ALLOWED_IMAGES"))),
             worktree_volume=e.get("SCF_SANDBOX_WORKTREE_VOLUME", defaults.worktree_volume),
             worktree_root=e.get("SCF_SANDBOX_WORKTREE_ROOT", defaults.worktree_root),
@@ -210,4 +270,10 @@ class SandboxSettings(BaseModel):
         }
 
 
-__all__ = ["DEV_ENVIRONMENTS", "SandboxBackend", "SandboxSettings", "check_tier_allowed"]
+__all__ = [
+    "DEV_ENVIRONMENTS",
+    "SandboxBackend",
+    "SandboxSettings",
+    "check_tier_allowed",
+    "sandbox_toolchain",
+]

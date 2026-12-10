@@ -481,6 +481,7 @@ ran in as `agent_run.sandbox_kind`.
 - **Curated image allowlist.** The sandbox image must be on
   `SCF_SANDBOX_ALLOWED_IMAGES`; a repo policy cannot point the sandbox at an
   arbitrary image.
+- **Toolchain images.** See [toolchain images](#toolchain-images) below.
 - **Secrets never enter a container sandbox.** The BYOK model key and GitHub App
   credentials are never placed in a container sandbox's environment or any
   persisted `sandbox_instance` row. The `worktree` tier is no sandbox: its
@@ -496,6 +497,54 @@ ran in as `agent_run.sandbox_kind`.
 
 > Future hardening (V3): Sysbox/gVisor runtimes and Firecracker microVMs plug in
 > behind the same `SandboxProvider` seam — shipped as F34, below.
+
+### Toolchain images
+
+A container sandbox runs one curated image (`deploy/sandbox/`), chosen by the
+`languages` in the repository's `.forge/policy.yaml`. When the policy names none,
+the image is chosen by the repository's root files (`package.json`, `go.mod`,
+`Cargo.toml`, `*.sln`/`*.csproj`):
+
+| Languages | Image | Setting | Holds |
+|---|---|---|---|
+| python, or none | `sandbox-python` | `SCF_SANDBOX_IMAGE_PYTHON` | python3, uv |
+| typescript, javascript, node | `sandbox-node` | `SCF_SANDBOX_IMAGE_NODE` | Node.js 22, npm, pnpm (corepack) |
+| rust | `sandbox-rust` | `SCF_SANDBOX_IMAGE_RUST` | stable cargo/rustc, rustfmt, clippy |
+| go | `sandbox-go` | `SCF_SANDBOX_IMAGE_GO` | Go |
+| csharp, fsharp, dotnet | `sandbox-dotnet` | `SCF_SANDBOX_IMAGE_DOTNET` | .NET 10 SDK |
+| more than one of these | `sandbox-polyglot` | `SCF_SANDBOX_IMAGE_POLYGLOT` | python, node, rust and go (no .NET) |
+
+For example, `languages: [rust, typescript]` runs in `sandbox-polyglot`. Before
+any model call, the worker checks that every program a declared command starts
+(`cargo` and `pnpm` in `cargo test && pnpm test`) is in the image. A missing one
+fails the run as `toolchain_missing: <program>`, so a run never looks verified
+when its tests could not run.
+
+**Dependencies.** The declared checks and the criterion proof run with no
+network, whatever the policy asks for. A repository's tests must therefore build
+from what is in the checkout. The image carries the toolchain, and pnpm is
+fetched when the image is built. Its caches are on the `/tmp` tmpfs, so they
+start empty in each sandbox.
+
+- Rust: run `cargo vendor` and commit `vendor/` with the `.cargo/config.toml` it
+  prints. `cargo test --offline` then needs nothing from the network.
+- pnpm: a workspace whose tests need packages cannot install them offline
+  today. Only a workspace with no external packages runs offline.
+- A repository whose `package.json` pins another pnpm version in
+  `packageManager` needs the image built with `--build-arg PNPM_VERSION=<that>`.
+
+During the agent's session, `sandbox.setup_commands` (for example `cargo fetch`
+or `pnpm install --frozen-lockfile`) run in the session's sandbox. With
+`sandbox.network: egress` they can fetch dependencies, as described under
+**No network by default** above. The default egress allowlist holds PyPI, npm and
+crates.io (`index.crates.io`, `static.crates.io`). The development stack has no
+`sandbox-proxy`, so it has no `egress` mode.
+
+**Development stack.** Its worker runs commands as its own processes (the
+`worktree` tier), and the worker image has only Python. The stack also starts
+`docker-proxy`, so a repository can use the container tier and these images
+instead: run `make dev-sandbox-images`, then set `SCF_SANDBOX_KIND=container`,
+or set `sandbox: {isolation: container}` in the repository's policy.
 
 ## Kernel-boundary sandboxing (F34)
 

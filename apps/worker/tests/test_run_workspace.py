@@ -447,6 +447,25 @@ def test_command_program_skips_env_assignments() -> None:
 
 
 @pytest.mark.parametrize(
+    ("command", "programs"),
+    [
+        ("cargo test --offline && pnpm test", ["cargo", "pnpm"]),
+        ("CI=1 pnpm -r test", ["pnpm"]),
+        ("(cd web && pnpm test) || exit 1", ["cd", "pnpm", "exit"]),
+        ("pytest > out.txt 2>&1 | tee log", ["pytest", "tee"]),
+        ("make lint;make test", ["make", "make"]),
+        ("'unterminated", []),
+    ],
+)
+def test_command_programs_names_every_program_a_command_starts(
+    command: str, programs: list[str]
+) -> None:
+    from scf_worker.run_workspace import command_programs
+
+    assert command_programs(command) == programs
+
+
+@pytest.mark.parametrize(
     ("files", "language"),
     [
         (["package.json"], "node"),
@@ -454,6 +473,8 @@ def test_command_program_skips_env_assignments() -> None:
         (["App.sln"], "dotnet"),
         (["App.csproj"], "dotnet"),
         (["setup.py"], "python"),
+        (["Cargo.toml"], "rust"),
+        (["Cargo.toml", "package.json", "pnpm-workspace.yaml"], "polyglot"),
     ],
 )
 def test_the_sandbox_language_is_detected_from_root_files(
@@ -514,6 +535,27 @@ def test_a_missing_tests_command_program_fails_the_run_before_any_model_call(
         pytest.fail("the workspace must not open: no model call may follow")
 
     assert raised.value.reason == "toolchain_missing: nosuchtool"
+
+
+def test_a_missing_program_later_in_a_command_fails_the_preflight(repo: Path) -> None:
+    """#598: ``cargo test && pnpm test`` needs pnpm too, not only its first program."""
+    (repo / ".forge" / "policy.yaml").write_text(
+        "repo_id: o/r\ntests_command: python --version && no-such-pnpm-xyz test\n"
+    )
+    _git(repo, "commit", "-q", "-am", "declare a compound test command")
+
+    with (
+        pytest.raises(ToolchainMissing) as raised,
+        prepared_workspace(
+            _objective(repo),
+            run_id=uuid.uuid4(),
+            workspace_id=uuid.uuid4(),
+            settings=SandboxSettings(kind=SandboxKind.WORKTREE),
+        ),
+    ):
+        pytest.fail("the workspace must not open: no model call may follow")
+
+    assert raised.value.reason == "toolchain_missing: no-such-pnpm-xyz"
 
 
 def test_a_present_toolchain_passes_the_preflight(repo: Path) -> None:
