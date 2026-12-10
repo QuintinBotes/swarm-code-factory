@@ -135,9 +135,9 @@ _TERM_INSERT_BATCH = 10_000
 #: ``retrieval_term_stats.term`` column width; longer terms are not tracked.
 _TERM_MAX_LEN = 255
 
-#: Tokens from :func:`~scf_knowledge.text.tokenize` are ``[a-z0-9_]+``, so
+#: Tokens from :func:`~scf_knowledge.text.tokenize` hold no quote or backslash, so
 #: they are safe inside a quoted tsvector/tsquery lexeme. Asserted at query time.
-_SAFE_LEXEME_RE = re.compile(r"[a-z0-9_]+")
+_SAFE_LEXEME_RE = re.compile(r"[^'\\]+")
 
 
 def _pages(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
@@ -720,6 +720,34 @@ class PgVectorStore:
             out.update(self._embed_rows([row], errors))
         return out
 
+    def refresh_counts(self, source_id: str) -> None:
+        """Store this source's chunk and file counts on its row (#675).
+
+        ``GET /knowledge/sources`` reads them there, so the aggregate runs once
+        per sync instead of once per page load.
+        """
+        source_uuid = uuid.UUID(str(source_id))
+        with self._session_factory() as session:
+            chunks, embedded, files, newest = session.execute(
+                select(
+                    func.count(RetrievalChunk.id),
+                    func.count(RetrievalChunk.embedding),
+                    func.count(RetrievalChunk.path.distinct()),
+                    func.max(RetrievalChunk.created_at),
+                ).where(RetrievalChunk.knowledge_source_id == source_uuid)
+            ).one()
+            session.execute(
+                update(KnowledgeSource)
+                .where(KnowledgeSource.id == source_uuid)
+                .values(
+                    chunk_count=chunks,
+                    embedded_chunk_count=embedded,
+                    file_count=files,
+                    newest_chunk_at=newest,
+                )
+            )
+            session.commit()
+
     # -- introspection / deletion (foundation for sync, Task 1.4) -------- #
 
     def source_paths(self, source_id: str) -> set[str]:
@@ -762,6 +790,36 @@ class PgVectorStore:
                     row.id for row in rows if row.content_hash not in current.get(row.path, ())
                 )
         return self._delete_in(source_uuid, RetrievalChunk.id, stale)
+
+    def delete_source(
+        self, source_id: str, *, progress: Callable[[int], None] | None = None
+    ) -> int:
+        """Delete ``source_id``, its chunks and its sync history; how many chunks (#673).
+
+        A page of chunks at a time, each page its own transaction that backs its
+        BM25 statistics out, so a large source never holds the workspace's
+        statistics locked for long. Stopped part-way, the source stays and the
+        next call carries on. ``progress`` gets the chunks deleted so far.
+        """
+        source_uuid = uuid.UUID(str(source_id))
+        removed = 0
+        while True:
+            with self._session_factory() as session:
+                page = session.scalars(
+                    select(RetrievalChunk.id)
+                    .where(RetrievalChunk.knowledge_source_id == source_uuid)
+                    .limit(_IN_PAGE)
+                ).all()
+            if not page:
+                break
+            removed += self._delete_in(source_uuid, RetrievalChunk.id, page)
+            if progress is not None:
+                progress(removed)
+        with self._session_factory() as session:
+            # The database cascades to the source's sync runs and resource ledger.
+            session.execute(delete(KnowledgeSource).where(KnowledgeSource.id == source_uuid))
+            session.commit()
+        return removed
 
     def _delete_in(self, source_uuid: uuid.UUID, column: Any, values: Iterable[Any]) -> int:
         """Delete this source's rows whose ``column`` is in ``values``; back out stats."""
@@ -959,7 +1017,7 @@ class Bm25Store:
         # token exactly as ``tokenize`` sees it (``retry`` never matches
         # ``retry_count``; ``__all__`` matches itself).
         assert all(_SAFE_LEXEME_RE.fullmatch(term) for term in query_terms), (
-            "query terms must be tokenizer output ([a-z0-9_]+)"
+            "query terms must be tokenizer output (no quote or backslash)"
         )
         ts_query = cast_(tsquery_literal(query_terms), TSQUERY)
         # ``tsv`` is set by every writer and backfilled for every pre-existing

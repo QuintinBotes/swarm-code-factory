@@ -22,14 +22,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.enqueue import celery_app
 from scf_api.schemas.mcp import McpIndexStatus
+from scf_contracts import MCPConnection
 from scf_contracts.enums import MCPIndexStrategy
 from scf_db.models import KnowledgeSource, RetrievalChunk
 from scf_db.models.enums import KnowledgeSourceKind, SyncMode
-from scf_knowledge import index_status_counts, latest_run, purge_index
+from scf_knowledge import PgVectorStore, index_status_counts, latest_run, purge_index
 from scf_knowledge.sync import (
     DEFAULT_MCP_FRESHNESS_SLA_MINUTES,
     freshness_sla_minutes,
     is_stale,
+    refresh_counts,
 )
 
 SessionFactory = Callable[[], Session] | sessionmaker[Session]
@@ -64,14 +66,10 @@ def find_indexed_source(
 
 
 def ensure_indexed_source(
-    factory: SessionFactory,
-    *,
-    slug: str,
-    workspace_id: uuid.UUID,
-    allowed_namespaces: list[str],
-    freshness_sla_minutes: int | None,
+    factory: SessionFactory, connection: MCPConnection, *, workspace_id: uuid.UUID
 ) -> uuid.UUID:
     """Idempotently create/refresh the linked ``mcp_resource`` knowledge source."""
+    slug = connection.id
     with factory() as session:
         source = session.scalar(
             select(KnowledgeSource).where(
@@ -83,7 +81,12 @@ def ensure_indexed_source(
         config = {
             "mcp_connection_id": slug,
             "index_strategy": MCPIndexStrategy.SYNC_AND_INDEX.value,
-            "allowed_namespaces": list(allowed_namespaces),
+            "allowed_namespaces": list(connection.allowed_namespaces),
+            # For the worker, which never sees this process's connections. The token is
+            # kept only as a reference.
+            "connection": connection.model_dump(
+                mode="json", include={"transport", "endpoint", "auth"}
+            ),
         }
         if source is None:
             source = KnowledgeSource(
@@ -92,7 +95,7 @@ def ensure_indexed_source(
                 name=slug,
                 uri=_source_uri(slug),
                 sync_mode=SyncMode.SYNC_AND_INDEX,
-                freshness_sla_minutes=freshness_sla_minutes,
+                freshness_sla_minutes=connection.freshness_sla_minutes,
                 config={**config, "index_status": "pending"},
             )
             session.add(source)
@@ -100,7 +103,7 @@ def ensure_indexed_source(
             existing_status = (source.config or {}).get("index_status")
             status = "pending" if existing_status in (None, "disabled") else existing_status
             source.sync_mode = SyncMode.SYNC_AND_INDEX
-            source.freshness_sla_minutes = freshness_sla_minutes
+            source.freshness_sla_minutes = connection.freshness_sla_minutes
             source.config = {**config, "index_status": status}
         session.flush()
         source_id = source.id
@@ -124,6 +127,7 @@ def teardown_indexed_source(
             )
             session.commit()
         purge_index(factory, source_id)
+        refresh_counts(PgVectorStore(factory, None), str(source_id))
     with factory() as session:
         live = session.get(KnowledgeSource, source_id)
         if live is not None:

@@ -59,7 +59,7 @@ class FakeApiError(Exception):
 
 @dataclass
 class FakeExec:
-    exit_code: int = 0
+    exit_code: int | None = 0
     stdout: bytes = b""
     stderr: bytes = b""
 
@@ -413,6 +413,13 @@ async def test_run_command_shape_and_timeout() -> None:
     assert out.exit_code == 124
     assert out.sandbox_kind is SandboxKind.CONTAINER
     assert out.container_id == session.sandbox_id
+
+
+async def test_a_command_with_no_exit_status_is_an_error() -> None:
+    kube = FakeKubernetes(exec_results=[FakeExec(exit_code=None)])
+    session = await _provider(kube).create(_spec())
+    with pytest.raises(SandboxExecError, match="exit status is unknown"):
+        await session.run("make test", cwd="/workspace", timeout_s=30)
 
 
 async def test_run_demux_stdout_stderr_and_exit_code() -> None:

@@ -15,6 +15,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from scf_contracts.autonomy import AutonomyPolicy
 from scf_contracts.conditions import ConditionGroup
 from scf_contracts.constants import DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_MAX_RETRIES
 from scf_contracts.enums import (
@@ -34,12 +35,14 @@ from scf_contracts.enums import (
     RepoProvider,
     RuleEffect,
     RunStatus,
+    RunStopReason,
     SpecStatus,
     StepKind,
     SyncMode,
     TaskKind,
     TaskStatus,
 )
+from scf_contracts.legacy_names import AGENT_AUTHOR
 from scf_contracts.risk import RiskRules
 
 #: What git refuses in a branch name (``git check-ref-format --branch``): checked on a
@@ -129,7 +132,7 @@ class IndexResult(_Model):
     skipped: int = 0
     errors: list[str] = Field(default_factory=list)
     #: Files a filesystem sync left out, counted by reason (``too_large``,
-    #: ``not_text``, ``encoding``, ``nul``).
+    #: ``not_text``, ``encoding``, ``nul``, ``excluded_dir``, ``link``, ``special``).
     files_skipped: dict[str, int] = Field(default_factory=dict)
     #: A bounded sample of those files, as ``"<path> (<reason>)"``.
     files_skipped_sample: list[str] = Field(default_factory=list)
@@ -214,15 +217,30 @@ class Step(_Model):
     duration_ms: int | None = None
     timestamp: datetime | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    #: ``tool_call.tool``, flat, so a client can count a run's tools (#636).
+    tool: str | None = None
+
+    @model_validator(mode="after")
+    def _flat_tool(self) -> Step:
+        self.tool = self.tool_call.tool if self.tool_call is not None else None
+        return self
+
+
+#: How a criterion is proven (#384); only a person can judge a ``person`` one.
+CriterionKind = Literal["change", "keep", "check", "person"]
 
 
 class AcceptanceCriterion(_Model):
-    """An acceptance criterion (spec / task schema). ``req_refs`` link requirements."""
+    """An acceptance criterion (spec / task schema). ``req_refs`` link requirements.
+
+    ``kind`` is how it is to be proven, when its author says (#615).
+    """
 
     id: str
     text: str
     req_refs: list[str] = Field(default_factory=list)
     spec_ref: str | None = None
+    kind: CriterionKind | None = None
 
 
 class RepoTarget(_Model):
@@ -388,6 +406,14 @@ class RepoChangeSet(_Model):
     has_changes: bool = False
 
 
+class UnmetCriterion(_Model):
+    """An acceptance criterion a run ended without meeting, and why (#639)."""
+
+    id: str
+    text: str
+    reason: str
+
+
 class AgentRunResult(_Model):
     """Structured output of ``AgentRuntime.run`` (spec: AgentRun ``steps``/output)."""
 
@@ -402,6 +428,11 @@ class AgentRunResult(_Model):
     acceptance_criteria_satisfied: list[str] = Field(default_factory=list)
     artifacts: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
+    #: Why the run stopped before it finished its instructions; ``None`` when it did not (#639).
+    stop_reason: RunStopReason | None = None
+    #: The same in a sentence, naming the setting that raises a limit.
+    stop_detail: str | None = None
+    unmet_criteria: list[UnmetCriterion] = Field(default_factory=list)
     # F22: one change set per repo target (empty on the V1 single-repo path).
     repo_change_sets: list[RepoChangeSet] = Field(default_factory=list)
 
@@ -704,6 +735,22 @@ class E2ECheck(_Model):
     timeout_seconds: int = Field(default=1800, gt=0)
 
 
+class CommitIdentity(_Model):
+    """The ``commit_identity`` block: the git author and committer of agent commits (#640)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: One letter or digit at least: git refuses a name made of punctuation alone.
+    name: str = Field(
+        default=AGENT_AUTHOR, max_length=100, pattern=r"^[^<>\x00-\x1f\x7f]*\w[^<>\x00-\x1f\x7f]*$"
+    )
+    email: str = Field(
+        default="agent@scf.local",
+        max_length=254,
+        pattern=r"^[^\s<>@\x00-\x1f]+@[^\s<>@\x00-\x1f]+$",
+    )
+
+
 class Policy(_Model):
     """Parsed ``.scf/policy.yaml`` (spec: policy.yaml Schema).
 
@@ -728,6 +775,7 @@ class Policy(_Model):
     #: Tool turns a run on this repository may take; ``None`` keeps the worker's
     #: ``SCF_AGENT_MAX_ITERATIONS`` (#637).
     max_iterations: int | None = Field(default=None, gt=0)
+    commit_identity: CommitIdentity = Field(default_factory=CommitIdentity)
     write_rules: WriteRules = Field(default_factory=WriteRules)
     review_rules: ReviewRules = Field(default_factory=ReviewRules)
     deploy_rules: DeployRules = Field(default_factory=DeployRules)
@@ -785,6 +833,8 @@ class Policy(_Model):
 class Requirement(_Model):
     id: str
     text: str
+    #: Ids of earlier requirements this one builds on: its task waits for theirs (#646).
+    depends_on: list[str] = Field(default_factory=list)
 
 
 class OpenQuestion(_Model):
@@ -881,6 +931,24 @@ class SpecManifest(_Model):
     execution_mode: ExecutionMode = ExecutionMode.SINGLE_AGENT
     skill_profile: str | None = None
 
+    @model_validator(mode="after")
+    def _requirements_depend_on_earlier_ones(self) -> SpecManifest:
+        """A requirement may only depend on one listed before it (#646).
+
+        That rules out dangling refs and cycles, and puts each dependency's task
+        on the board before the tasks that wait for it.
+        """
+        seen: set[str] = set()
+        for requirement in self.requirements:
+            for dep in requirement.depends_on:
+                if dep not in seen:
+                    raise ValueError(
+                        f"requirement {requirement.id!r} depends on {dep!r}, "
+                        "which is not a requirement listed before it"
+                    )
+            seen.add(requirement.id)
+        return self
+
 
 class RequirementTrace(_Model):
     """Requirement -> acceptance -> task -> test traceability row."""
@@ -931,6 +999,15 @@ class EpicDTO(_Model):
     updated_at: datetime | None = None
 
 
+class TaskRun(_Model):
+    """An agent run of a task, as the board links it (#652)."""
+
+    run_id: uuid.UUID
+    workflow_run_id: uuid.UUID | None = None
+    status: RunStatus
+    branch: str | None = None
+
+
 class TaskDTO(_Model):
     """A board task (spec: Task Schema)."""
 
@@ -964,6 +1041,8 @@ class TaskDTO(_Model):
     sprint_id: uuid.UUID | None = None
     milestone_id: uuid.UUID | None = None
     depends_on: list[uuid.UUID] = Field(default_factory=list)
+    #: The task's newest agent run: read-only, and set only by the database board (#652).
+    last_run: TaskRun | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -1098,6 +1177,8 @@ class WorkflowDefinition(_Model):
     transitions: list[WorkflowTransition] = Field(default_factory=list)
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
     escalation_policy: EscalationPolicy = Field(default_factory=EscalationPolicy)
+    #: Lets policy approve the gates of low-risk work (ADR-0021); absent, only people do.
+    autonomy_policy: AutonomyPolicy | None = None
 
 
 class WorkflowRun(_Model):

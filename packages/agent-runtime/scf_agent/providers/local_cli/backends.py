@@ -1,19 +1,12 @@
 """Argv construction and subprocess execution for each supported agent CLI.
 
-Every backend disables the CLI's own tool use. The CLIs are agents; left
-unconstrained they would plan and edit files on the host while SCF's own loop
-also acted — two agent loops, one working tree, no sandbox. Here they are text
-oracles only; all tool execution stays inside SCF's audited sandbox.
+Every call is a single model turn that loads no host configuration. The CLIs are
+agents; left unconstrained they would plan and edit files on the host while SCF's
+own loop also acted: two agent loops, one working tree, no sandbox. Here they are
+text oracles only; all tool execution stays inside SCF's audited sandbox.
 
-TODO(local_cli behavioural verification): the suppression flags below have
-only been checked for *acceptance* by the real CLIs (they don't error), never
-for *enforcement* — no test yet sends a prompt engineered to provoke a tool
-call and asserts the CLI performs no tool use end to end. That test needs a
-real, authenticated CLI invocation (real subscription quota), so it belongs
-on an opt-in live lane (e.g. a ``live_local_cli`` pytest marker, following the
-``live_model``/``live_github``/etc. convention in ``pyproject.toml``), not the
-default hermetic suite. Not yet written; see
-``ClaudeCliBackend``'s docstring for the same caveat spelled out.
+A CLI too old for one of the flags below exits non-zero, and its message becomes
+the run's error. The opt-in ``live_local_cli`` test checks the real claude binary.
 """
 
 from __future__ import annotations
@@ -22,11 +15,13 @@ import errno
 import json
 import os
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Protocol
+from pathlib import Path
+from typing import Any, Protocol
 
 from scf_agent.providers.local_cli.detect import CliName
+from scf_contracts import TokenUsage
 
 __all__ = [
     "ClaudeCliBackend",
@@ -34,12 +29,77 @@ __all__ = [
     "CliResult",
     "CodexCliBackend",
     "MuseCliBackend",
+    "add_usage",
     "backend_for",
     "run_cli",
 ]
 
 #: Claude Code tool names suppressed on every invocation.
 _CLAUDE_TOOLS = "Bash,Edit,Write,Read,Glob,Grep,NotebookEdit,WebFetch,WebSearch,Task,TodoWrite"
+
+#: Codex features turned off on every invocation.
+_CODEX_FEATURES_OFF = (
+    "apps",
+    "browser_use",
+    "code_mode_host",
+    "computer_use",
+    "goals",
+    "hooks",
+    "image_generation",
+    "plugins",
+    "shell_tool",
+    "sleep_tool",
+    "unified_exec",
+    "view_image",
+)
+
+#: Codex settings passed on every invocation, last so they win over a wrapper's.
+_CODEX_SETTINGS = (
+    'web_search="disabled"',
+    "agents.enabled=false",
+    "mcp_servers={}",
+    "project_doc_max_bytes=0",
+    "skills.include_instructions=false",
+    "skills.bundled.enabled=false",
+    'default_permissions="scf"',
+    'permissions.scf.filesystem={":minimal"="read"}',
+)
+
+
+def _events(stdout: str) -> Iterator[dict[str, Any]]:
+    """The JSONL events a CLI printed; a line that is not one is skipped."""
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _count(raw: dict[str, object], key: str) -> int:
+    value = raw.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def add_usage(a: TokenUsage | None, b: TokenUsage | None) -> TokenUsage | None:
+    """``a + b``; ``None`` only when neither reports usage."""
+    if a is None or b is None:
+        return a or b
+    return TokenUsage(
+        input_tokens=a.input_tokens + b.input_tokens,
+        output_tokens=a.output_tokens + b.output_tokens,
+    )
+
+
+def _token_usage(raw: object, input_keys: tuple[str, ...]) -> TokenUsage | None:
+    """``TokenUsage`` from a CLI's usage object; malformed counts read as zero."""
+    if not isinstance(raw, dict):
+        return None
+    return TokenUsage(
+        input_tokens=sum(_count(raw, key) for key in input_keys),
+        output_tokens=_count(raw, "output_tokens"),
+    )
 
 
 @dataclass(frozen=True)
@@ -79,8 +139,20 @@ class CliBackend(Protocol):
         """The CLI's final answer extracted from its raw stdout."""
         ...
 
+    def usage(self, stdout: str) -> TokenUsage | None:
+        """The tokens the CLI reports it spent, or ``None`` when it reports none."""
+        ...
+
     def prompt_file_text(self, *, system: str, user: str) -> str:
         """The text written to the prompt file when ``needs_prompt_file``."""
+        ...
+
+    def env(self, work_dir: str) -> dict[str, str] | None:
+        """The call's environment, or ``None`` for this process's own."""
+        ...
+
+    def error(self, stdout: str) -> str | None:
+        """The error the CLI reports on stdout, or ``None`` when that is on stderr."""
         ...
 
     def stdin_payload(self, *, system: str, user: str) -> str | None:
@@ -98,37 +170,27 @@ class CliBackend(Protocol):
 
 
 class ClaudeCliBackend:
-    """`claude -p` with a JSON result and every tool disabled.
+    """`claude -p` with a JSON result: one model turn, no tools, no host configuration.
 
-    Layered, most-restrictive-first tool suppression, as *configured*:
+    * ``--tools ""`` offers the model no built-in tool, and ``--strict-mcp-config``
+      with no ``--mcp-config`` starts no MCP server, so a call is one turn.
+    * ``--setting-sources ""``, ``--disable-slash-commands`` and ``--safe-mode`` load
+      no settings, skills, plugins, hooks or CLAUDE.md. ``--safe-mode`` also drops
+      hooks passed on the command line by a wrapper around ``claude``, and unlike
+      ``--bare`` keeps the subscription login.
+    * ``--no-session-persistence`` leaves no session file behind.
+    * ``--allowedTools ""``, ``--disallowedTools <known names>``,
+      ``--permission-mode dontAsk`` and ``--permission-prompts none`` stay as a second
+      layer: a tool call that happens anyway is refused at once. Not ``plan`` (#432):
+      plan mode adds the CLI's own "do not make changes" instruction, which the model
+      then applied to the write tools SCF asks it to *propose*, so runs read files and
+      never wrote any.
 
-    * ``--allowedTools ""`` — an empty allow-list. By construction, an empty
-      allow-list should deny anything not explicitly named — the primary
-      layer, intended so a future Claude Code release that ships a twelfth
-      tool is denied by default instead of silently slipping past a
-      hardcoded deny-list (which is fail-open by construction).
-    * ``--disallowedTools <known names>`` — kept as a second, defence-in-depth
-      layer naming today's known tools explicitly.
-    * ``--permission-mode dontAsk`` / ``--permission-prompts none`` — intended
-      to guard the case where a permission request arises anyway: ``dontAsk``
-      denies any tool not pre-approved, and under ``--print`` there is no
-      human and no SDK host to answer one, so without ``--permission-prompts
-      none`` the subprocess would hang until the timeout instead of failing
-      fast. Not ``plan`` (#432): plan mode adds the CLI's own "do not make
-      changes" instruction, which the model then applied to the write tools
-      SCF asks it to *propose*, so runs read files and never wrote any.
+    Checked on claude 2.1.341: the ``init`` event lists no tools, MCP servers, skills
+    or slash commands, no hook starts, and a trivial call takes about 3k input tokens
+    instead of 34k. The ``live_local_cli`` test repeats the check.
 
-    **What is proven vs. what is configured:** as of this commit, only flag
-    *acceptance* has been verified against the real CLI — a live call with
-    ``--allowedTools ""`` completed and returned ``permission_denials: []``
-    for a prompt ("say ok") that never attempted a tool call. That result is
-    consistent both with "nothing was ever attempted" and with "something
-    was attempted and blocked" — acceptance is not enforcement. No test yet
-    sends a prompt engineered to provoke a tool call and observes the CLI
-    perform no tool use end to end; see the module-level TODO below for the
-    missing behavioural test.
-
-    ``--allowedTools``/``--disallowedTools`` are documented by ``claude
+    ``--tools``/``--allowedTools``/``--disallowedTools`` are documented by ``claude
     --help`` as variadic (``<tools...>``): each greedily consumes every
     following bare (non-``--``-prefixed) argv token as another tool name,
     including a trailing prompt with nothing to terminate it. Verified live:
@@ -185,6 +247,14 @@ class ClaudeCliBackend:
             *(["--model", model] if model else []),
             "--output-format",
             "json",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+            "--safe-mode",
+            "--no-session-persistence",
             "--allowedTools",
             "",
             "--disallowedTools",
@@ -203,29 +273,51 @@ class ClaudeCliBackend:
     def prompt_file_text(self, *, system: str, user: str) -> str:
         return system
 
+    def env(self, work_dir: str) -> dict[str, str] | None:
+        return None
+
+    def error(self, stdout: str) -> str | None:
+        return None
+
     def final_text(self, stdout: str) -> str:
         return stdout
 
+    def usage(self, stdout: str) -> TokenUsage | None:
+        """The ``usage`` of the JSON result (#653).
+
+        Cache writes and reads count as input: ``TokenUsage`` has no cache field,
+        and a subscription run is unpriced, so the input is all the context sent.
+        """
+        try:
+            result = json.loads(stdout)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(result, dict):
+            return None
+        return _token_usage(
+            result.get("usage"),
+            ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
+        )
+
 
 class CodexCliBackend:
-    """`codex exec` with a read-only sandbox and a schema-enforced result.
+    """`codex exec` as a text oracle: no tools and no host configuration.
 
-    Like the claude backend, the prompt is sent on stdin rather than as an
-    argv positional (Fix round 1, CRITICAL — see ``ClaudeCliBackend``'s
-    docstring for the underlying argv-injection risk this closes). Confirmed
-    via ``codex exec --help`` (local help text only; no live model call was
-    made — the operator's codex quota was exhausted at the time of this fix):
-    the ``[PROMPT]`` argument's help text states verbatim "If not provided as
-    an argument (or if `-` is used), instructions are read from stdin. If
-    stdin is piped and a prompt is also provided, stdin is appended as a
-    `<stdin>` block" — so omitting the positional entirely (as done here) and
-    piping the prompt on stdin is a documented, first-class codex input mode,
-    not an inferred workaround. This is INFERRED-FROM-DOCS, not live-verified
-    against the real binary; see the Task 7 fix-round-1 report for the exact
-    ``--help`` transcript.
+    It runs in an empty directory (``--skip-git-repo-check``) with a fresh
+    ``CODEX_HOME`` (:meth:`env`), so it loads no user configuration, rules,
+    instructions or skills, and leaves no session file. The features that add or run
+    tools are off; a model that calls one gets an error and takes another turn. The
+    permission profile allows reading only the platform's own files.
+    ``--strict-config``: a Codex that does not know one of the settings refuses to run.
+
+    Checked on codex 0.172.0 by reading the requests it sends to a local server. No
+    ``--output-schema``: Codex sends it as a strict schema, which cannot describe a
+    tool call's free-form arguments.
+
+    Like the claude backend, the prompt is sent on stdin, never as an argv positional.
     """
 
-    needs_schema_file = True
+    needs_schema_file = False
     needs_prompt_file = False
 
     def argv(
@@ -237,11 +329,14 @@ class CodexCliBackend:
         model: str | None = None,
         prompt_path: str | None = None,
     ) -> list[str]:
-        argv = ["codex", "exec", "--json", "--sandbox", "read-only"]
+        argv = ["codex", "exec", "--json", "--strict-config"]
+        argv += ["--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check"]
+        for feature in _CODEX_FEATURES_OFF:
+            argv += ["--disable", feature]
+        for setting in _CODEX_SETTINGS:
+            argv += ["-c", setting]
         if model:
             argv += ["-m", model]
-        if schema_path:
-            argv += ["--output-schema", schema_path]
         return argv
 
     def stdin_payload(self, *, system: str, user: str) -> str | None:
@@ -250,8 +345,52 @@ class CodexCliBackend:
     def prompt_file_text(self, *, system: str, user: str) -> str:
         return f"{system}\n\n{user}"
 
+    def env(self, work_dir: str) -> dict[str, str] | None:
+        """A fresh ``CODEX_HOME`` that only links to the sign-in of the host's own.
+
+        Links, never copies: Codex saves a refreshed sign-in through the link, and the
+        locks stay shared with the host's other Codex processes.
+        """
+        host = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").absolute()
+        home = Path(work_dir, "codex-home")
+        home.mkdir(mode=0o700)
+        for name in ("auth.json", "auth.lock"):
+            (home / name).symlink_to(host / name)
+        return {**os.environ, "CODEX_HOME": str(home)}
+
     def final_text(self, stdout: str) -> str:
-        return stdout
+        """The last ``agent_message`` of the JSONL events, or ``""``."""
+        final = ""
+        for event in _events(stdout):
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                final = str(item.get("text") or "")
+        return final
+
+    def error(self, stdout: str) -> str | None:
+        """The message of the last ``error`` or ``turn.failed`` event: what went wrong."""
+        message = None
+        for event in _events(stdout):
+            failed = event.get("error") if event.get("type") == "turn.failed" else None
+            if event.get("type") == "error":
+                failed = event
+            if isinstance(failed, dict):
+                message = str(failed.get("message") or "") or message
+        return message
+
+    def usage(self, stdout: str) -> TokenUsage | None:
+        """The summed ``usage`` of the ``turn.completed`` events (#653).
+
+        Its ``input_tokens`` already include ``cached_input_tokens``.
+        """
+        total: TokenUsage | None = None
+        for event in _events(stdout):
+            if event.get("type") != "turn.completed":
+                continue
+            turn = _token_usage(event.get("usage"), ("input_tokens",))
+            if turn is not None:
+                total = turn if total is None else add_usage(total, turn)
+        return total
 
 
 class MuseCliBackend:
@@ -263,9 +402,9 @@ class MuseCliBackend:
     token. ``--workspace`` is that file's own fresh directory, so the run is
     rooted nowhere near the host's repositories. Verified offline against the
     ``echo`` provider (muse 2026-11): this argv is accepted and the final answer
-    arrives as the ``text`` of the ``run.terminal.completed`` JSONL event.
-    Enforcement of the tool flags against the live ``meta`` provider is
-    unverified (see the module-level TODO).
+    arrives as the ``text`` of the ``run.terminal.completed`` JSONL event. Checked on
+    muse 1.4.28 by reading the request it sends: no tools. Its built-in skill list is
+    still sent; no flag removes it.
     """
 
     needs_schema_file = True
@@ -296,6 +435,7 @@ class MuseCliBackend:
             "--disable-web-tools",
             "--disable-request-user-input",
             "--disable-reminders",
+            "--no-foreign-personal-context",
             "--approval-mode",
             "untrusted",
         ]
@@ -311,18 +451,24 @@ class MuseCliBackend:
     def prompt_file_text(self, *, system: str, user: str) -> str:
         return f"{system}\n\n{user}"
 
+    def env(self, work_dir: str) -> dict[str, str] | None:
+        return None
+
+    def error(self, stdout: str) -> str | None:
+        return None
+
     def final_text(self, stdout: str) -> str:
         """The ``text`` of the last ``run.terminal.completed`` event, or ``""``."""
         final = ""
-        for line in stdout.splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(event, dict) and event.get("payload_type") == "run.terminal.completed":
+        for event in _events(stdout):
+            if event.get("payload_type") == "run.terminal.completed":
                 text = (event.get("payload") or {}).get("text")
                 final = text if isinstance(text, str) else ""
         return final
+
+    def usage(self, stdout: str) -> TokenUsage | None:
+        """None: muse's events carry no usage, so the run charges an estimate."""
+        return None
 
 
 _BACKENDS: dict[CliName, CliBackend] = {
@@ -342,8 +488,10 @@ def run_cli(
     timeout_s: float,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     input: str | None = None,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> CliResult:
-    """Execute ``argv``. Never raises; failures come back as a ``CliResult``.
+    """Execute ``argv`` in ``cwd``. Never raises; failures come back as a ``CliResult``.
 
     ``input``, when given, is forwarded to ``runner`` as its ``input=``
     keyword (``subprocess.run``-compatible: written to the child's stdin,
@@ -356,7 +504,14 @@ def run_cli(
     """
     try:
         completed = runner(
-            argv, capture_output=True, text=True, timeout=timeout_s, check=False, input=input
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+            input=input,
+            cwd=cwd,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return CliResult(stdout="", stderr="timed out", returncode=124, timed_out=True)

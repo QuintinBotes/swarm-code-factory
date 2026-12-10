@@ -95,6 +95,18 @@ def _default_health_resolver(config: dict) -> HealthChecker:
     return NullHealthChecker()
 
 
+def authorize_approver(dep: Deployment, env: Environment | None, principal: Principal) -> None:
+    """Raise unless ``principal`` may decide ``dep``."""
+    actor = f"user:{principal.user_id}"
+    agent_actor = f"agent:{principal.user_id}"
+    if dep.initiated_by in {actor, agent_actor}:
+        raise SelfApprovalError("the initiator cannot approve their own deployment")
+    if env is not None:
+        cfg = GateConfig.model_validate(env.gate_config or {})
+        if cfg.approver_user_ids and principal.user_id not in cfg.approver_user_ids:
+            raise UnauthorizedApproverError("principal is not in the environment approver group")
+
+
 class DeploymentService:
     def __init__(
         self,
@@ -526,7 +538,7 @@ class DeploymentService:
                     f"deployment is not awaiting approval (state={dep.state.value})"
                 )
             env = session.get(Environment, dep.environment_id)
-            self._authorize_approver(dep, env, principal)
+            authorize_approver(dep, env, principal)
             actor = f"user:{principal.user_id}"
             engine = self._engine(session, ws)
             if decision == "reject":
@@ -564,20 +576,6 @@ class DeploymentService:
                 target=f"deployment:{deployment_id}",
             )
             return self._dto(self._repo(session, ws).get_or_404(deployment_id))
-
-    def _authorize_approver(
-        self, dep: Deployment, env: Environment | None, principal: Principal
-    ) -> None:
-        actor = f"user:{principal.user_id}"
-        agent_actor = f"agent:{principal.user_id}"
-        if dep.initiated_by in {actor, agent_actor}:
-            raise SelfApprovalError("the initiator cannot approve their own deployment")
-        if env is not None:
-            cfg = GateConfig.model_validate(env.gate_config or {})
-            if cfg.approver_user_ids and principal.user_id not in cfg.approver_user_ids:
-                raise UnauthorizedApproverError(
-                    "principal is not in the environment approver group"
-                )
 
     # --------------------------------------------------------------- cancel
     def cancel(

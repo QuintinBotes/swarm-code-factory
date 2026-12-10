@@ -3,23 +3,31 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine, StaticPool, create_engine, select
+from sqlalchemy.orm import Session
 
 from scf_api.auth.service import AuthService, get_auth_service
+from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
-from scf_api.routers.incidents import IncidentServiceRegistry, get_incident_registry
 from scf_api.settings import Settings, get_settings
 from scf_contracts import UserRole
 from scf_contracts.audit import AuditEvent
 from scf_contracts.incident import AlertProvider
+from scf_db.base import Base
+from scf_db.models import Incident, Project, Workspace
 from scf_integrations.alerts import get_alert_adapter
 
 WS_A = uuid.UUID("00000000-0000-0000-0000-0000000321a1")
 WS_B = uuid.UUID("00000000-0000-0000-0000-0000000321b2")
-PROJECT = uuid.UUID("00000000-0000-0000-0000-0000000321c3")
+PROJECTS = {
+    WS_A: uuid.UUID("00000000-0000-0000-0000-0000000321c3"),
+    WS_B: uuid.UUID("00000000-0000-0000-0000-0000000321c4"),
+}
 SECRET_A = "workspace-a-datadog-secret"
 SECRET_B = "workspace-b-datadog-secret"
 PROCESS_SECRET = "process-wide-datadog-secret"
@@ -45,13 +53,24 @@ def service(sink: Sink) -> AuthService:
 
 
 @pytest.fixture
-def registry() -> IncidentServiceRegistry:
-    return IncidentServiceRegistry()
+def engine() -> Iterator[Engine]:
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        for ws, project in PROJECTS.items():
+            session.add(Workspace(id=ws, name="W", slug=f"w-{ws.hex[-4:]}"))
+            session.flush()
+            session.add(Project(id=project, workspace_id=ws, name="P", key="P"))
+        session.commit()
+    yield engine
+    engine.dispose()
 
 
 def _client(
     service: AuthService,
-    registry: IncidentServiceRegistry,
+    engine: Engine,
     *,
     workspace_id: uuid.UUID = WS_A,
     role: UserRole = UserRole.ADMIN,
@@ -62,17 +81,15 @@ def _client(
     settings = Settings(environment=environment, datadog_webhook_secret=PROCESS_SECRET)
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_auth_service] = lambda: service
-    app.dependency_overrides[get_incident_registry] = lambda: registry
+    app.dependency_overrides[get_db] = lambda: Session(engine)
     app.dependency_overrides[get_current_principal] = lambda: Principal(
         user_id=uuid.uuid4(), workspace_id=workspace_id, role=role, auth_method="test"
     )
     return TestClient(app)
 
 
-def _set(
-    service: AuthService, registry: IncidentServiceRegistry, ws: uuid.UUID, secret: str
-) -> None:
-    resp = _client(service, registry, workspace_id=ws).put(
+def _set(service: AuthService, engine: Engine, ws: uuid.UUID, secret: str) -> None:
+    resp = _client(service, engine, workspace_id=ws).put(
         "/integrations/alerts/datadog/webhook-secret", json={"secret": secret}
     )
     assert resp.status_code == 204, resp.text
@@ -86,24 +103,25 @@ def _deliver(client: TestClient, secret: str, ws: uuid.UUID, delivery: str = "d1
     }
     resp = client.post(
         "/integrations/alerts/datadog/webhook",
-        params={"workspace_id": str(ws), "project_id": str(PROJECT)},
+        params={"workspace_id": str(ws), "project_id": str(PROJECTS[ws])},
         content=BODY,
         headers=headers,
     )
     return resp.status_code
 
 
-def _incidents(registry: IncidentServiceRegistry, ws: uuid.UUID) -> int:
-    return len(registry.for_workspace(ws).list())
+def _incidents(engine: Engine, ws: uuid.UUID) -> int:
+    with Session(engine) as session:
+        return len(session.scalars(select(Incident).where(Incident.workspace_id == ws)).all())
 
 
 # --- 1. set and clear, behind manage_keys, never returned -------------------- #
 
 
 def test_admin_sets_replaces_and_clears_the_secret_without_it_coming_back(
-    service: AuthService, registry: IncidentServiceRegistry, sink: Sink
+    service: AuthService, engine: Engine, sink: Sink
 ) -> None:
-    client = _client(service, registry)
+    client = _client(service, engine)
     route = "/integrations/alerts/datadog/webhook-secret"
     first = client.put(route, json={"secret": SECRET_A})
     second = client.put(route, json={"secret": SECRET_B})
@@ -125,9 +143,9 @@ def test_admin_sets_replaces_and_clears_the_secret_without_it_coming_back(
 
 
 def test_a_malformed_body_is_refused_without_echoing_it(
-    service: AuthService, registry: IncidentServiceRegistry
+    service: AuthService, engine: Engine
 ) -> None:
-    client = _client(service, registry)
+    client = _client(service, engine)
     route = "/integrations/alerts/datadog/webhook-secret"
     for body in ({"secret": "short-secret"}, {"secret": SECRET_A, "extra": SECRET_A}):
         resp = client.put(route, json=body)
@@ -144,9 +162,9 @@ def test_a_malformed_body_is_refused_without_echoing_it(
 
 @pytest.mark.parametrize("role", [UserRole.VIEWER, UserRole.AGENT_RUNNER, UserRole.MEMBER])
 def test_only_a_key_manager_sets_or_clears_it(
-    service: AuthService, registry: IncidentServiceRegistry, role: UserRole
+    service: AuthService, engine: Engine, role: UserRole
 ) -> None:
-    client = _client(service, registry, role=role)
+    client = _client(service, engine, role=role)
     route = "/integrations/alerts/datadog/webhook-secret"
     assert client.put(route, json={"secret": SECRET_A}).status_code == 403
     assert client.delete(route).status_code == 403
@@ -157,57 +175,57 @@ def test_only_a_key_manager_sets_or_clears_it(
 
 
 def test_only_the_named_workspaces_own_secret_is_accepted(
-    service: AuthService, registry: IncidentServiceRegistry
+    service: AuthService, engine: Engine
 ) -> None:
-    _set(service, registry, WS_A, SECRET_A)
-    _set(service, registry, WS_B, SECRET_B)
-    client = _client(service, registry)
+    _set(service, engine, WS_A, SECRET_A)
+    _set(service, engine, WS_B, SECRET_B)
+    client = _client(service, engine)
 
     assert _deliver(client, SECRET_B, WS_A, "other-workspace") == 401
     assert _deliver(client, PROCESS_SECRET, WS_A, "process-wide") == 401
-    assert _incidents(registry, WS_A) == 0
+    assert _incidents(engine, WS_A) == 0
 
     assert _deliver(client, SECRET_A, WS_A) == 202
-    assert _incidents(registry, WS_A) == 1
+    assert _incidents(engine, WS_A) == 1
 
 
 def test_a_workspace_without_a_secret_refuses_every_delivery_outside_development(
-    service: AuthService, registry: IncidentServiceRegistry
+    service: AuthService, engine: Engine
 ) -> None:
-    _set(service, registry, WS_A, SECRET_A)
-    client = _client(service, registry)
+    _set(service, engine, WS_A, SECRET_A)
+    client = _client(service, engine)
     assert _deliver(client, PROCESS_SECRET, WS_B) == 401
     assert _deliver(client, SECRET_A, WS_B) == 401
-    assert _incidents(registry, WS_B) == 0
+    assert _incidents(engine, WS_B) == 0
 
 
 # --- 3. a delivery replayed to another workspace ----------------------------- #
 
 
 def test_a_delivery_for_one_workspace_replayed_to_another_is_refused(
-    service: AuthService, registry: IncidentServiceRegistry
+    service: AuthService, engine: Engine
 ) -> None:
-    _set(service, registry, WS_A, SECRET_A)
-    _set(service, registry, WS_B, SECRET_B)
-    client = _client(service, registry)
+    _set(service, engine, WS_A, SECRET_A)
+    _set(service, engine, WS_B, SECRET_B)
+    client = _client(service, engine)
     assert _deliver(client, SECRET_A, WS_A, "same-delivery") == 202
     assert _deliver(client, SECRET_A, WS_B, "same-delivery") == 401
-    assert _incidents(registry, WS_B) == 0
+    assert _incidents(engine, WS_B) == 0
 
 
 # --- 4. the process-wide secret: a development fallback only ----------------- #
 
 
 def test_the_process_wide_secret_is_a_fallback_only_in_development(
-    service: AuthService, registry: IncidentServiceRegistry
+    service: AuthService, engine: Engine
 ) -> None:
-    dev = _client(service, registry, environment="development")
+    dev = _client(service, engine, environment="development")
     assert _deliver(dev, PROCESS_SECRET, WS_A) == 202
     # A workspace that stored its own secret no longer takes the fallback.
-    _set(service, registry, WS_B, SECRET_B)
+    _set(service, engine, WS_B, SECRET_B)
     assert _deliver(dev, PROCESS_SECRET, WS_B) == 401
     assert _deliver(dev, SECRET_B, WS_B) == 202
 
     for environment in ("staging", "preview"):
-        client = _client(service, registry, environment=environment)
+        client = _client(service, engine, environment=environment)
         assert _deliver(client, PROCESS_SECRET, WS_A, environment) == 401

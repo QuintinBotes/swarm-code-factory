@@ -1,3 +1,6 @@
+"use client";
+
+import { ProjectScope } from "@/components/project-scope";
 import { DeploymentsView } from "@/components/deployments/deployments-view";
 
 /**
@@ -9,5 +12,5 @@ import { DeploymentsView } from "@/components/deployments/deployments-view";
  * move, `p` promotes) with a single ember Promote action.
  */
 export default function DeploymentsPage() {
-  return <DeploymentsView />;
+  return <ProjectScope>{(projectId) => <DeploymentsView projectId={projectId} />}</ProjectScope>;
 }

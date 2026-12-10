@@ -34,6 +34,7 @@ Document shape (a YAML frontmatter block for scalar/list *metadata*, then
     ## Requirements
 
     - **R1**: <text>
+    - **R2** (after R1): <text>
 
     ## Acceptance Criteria
 
@@ -65,7 +66,7 @@ both round-trip, and a spec.md and its manifest.yaml parse to the *same*
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, cast, get_args
 
 import yaml
 
@@ -78,6 +79,7 @@ from scf_contracts import (
     ScfError,
     SpecManifest,
 )
+from scf_contracts.dtos import CriterionKind
 
 # --------------------------------------------------------------------------- #
 # Error                                                                        #
@@ -125,6 +127,10 @@ _ADR_SEP = " — "  # id — title (em dash, spaced)
 
 # ``- **ID**: text`` (Requirements / Open Questions).
 _BOLD_BULLET = re.compile(r"^- \*\*(?P<id>[^*]+)\*\*:\s?(?P<text>.*)$")
+# ``- **ID** (after R1, R2): text`` (Requirements / Non-Goals; the parenthetical is optional).
+_REQ_BULLET = re.compile(
+    r"^- \*\*(?P<id>[^*]+)\*\*(?: \(after (?P<deps>[^)]*)\))?:\s?(?P<text>.*)$"
+)
 # ``- **ID** (refs): text`` (Acceptance Criteria; the parenthetical is optional).
 _ACCEPT_BULLET = re.compile(r"^- \*\*(?P<id>[^*]+)\*\*(?: \((?P<refs>[^)]*)\))?:\s?(?P<text>.*)$")
 # ``  - Resolution: text`` (indented sub-bullet under an open question).
@@ -157,6 +163,11 @@ def _frontmatter(manifest: SpecManifest) -> str:
     return f"---\n{body}---"
 
 
+def _requirement_line(requirement: Requirement) -> str:
+    after = f" (after {', '.join(requirement.depends_on)})" if requirement.depends_on else ""
+    return f"- **{requirement.id}**{after}: {requirement.text}"
+
+
 def _acceptance_lines(criterion: AcceptanceCriterion) -> list[str]:
     """Render one criterion, spanning multiple lines when ``text`` is multi-line.
 
@@ -170,6 +181,8 @@ def _acceptance_lines(criterion: AcceptanceCriterion) -> list[str]:
         inner.append(", ".join(criterion.req_refs))
     if criterion.spec_ref:
         inner.append(f"spec={criterion.spec_ref}")
+    if criterion.kind:
+        inner.append(f"kind={criterion.kind}")
     paren = f" ({'; '.join(inner)})" if inner else ""
     text_lines = criterion.text.split("\n")
     head = text_lines[0] if text_lines else ""
@@ -195,11 +208,11 @@ def render_spec_md(manifest: SpecManifest) -> str:
 
     if manifest.requirements:
         parts += ["", f"{_H2}Requirements", ""]
-        parts += [f"- **{r.id}**: {r.text}" for r in manifest.requirements]
+        parts += [_requirement_line(r) for r in manifest.requirements]
 
     if manifest.non_goals:
         parts += ["", f"{_H2}Non-Goals", ""]
-        parts += [f"- **{n.id}**: {n.text}" for n in manifest.non_goals]
+        parts += [_requirement_line(n) for n in manifest.non_goals]
 
     if manifest.acceptance_criteria:
         parts += ["", f"{_H2}Acceptance Criteria", ""]
@@ -298,27 +311,31 @@ def _parse_goal(section: _Section) -> str:
 def _parse_requirements(section: _Section) -> list[Requirement]:
     out: list[Requirement] = []
     for line_no, text in _nonblank(section):
-        match = _BOLD_BULLET.match(text)
+        match = _REQ_BULLET.match(text)
         if not match:
             raise SpecParseError("requirement must be '- **ID**: text'", line=line_no)
-        out.append(Requirement(id=match["id"].strip(), text=match["text"].strip()))
+        deps = [d.strip() for d in (match["deps"] or "").split(",") if d.strip()]
+        out.append(Requirement(id=match["id"].strip(), text=match["text"].strip(), depends_on=deps))
     return out
 
 
-def _parse_refs(refs: str | None) -> tuple[list[str], str | None]:
-    if refs is None:
-        return [], None
+def _parse_refs(refs: str | None) -> tuple[list[str], str | None, str | None]:
     req_refs: list[str] = []
     spec_ref: str | None = None
+    kind: str | None = None
+    if refs is None:
+        return req_refs, spec_ref, kind
     for part in refs.split(";"):
         chunk = part.strip()
         if not chunk:
             continue
         if chunk.startswith("spec="):
             spec_ref = chunk[len("spec=") :].strip() or None
+        elif chunk.startswith("kind="):
+            kind = chunk[len("kind=") :].strip() or None
         else:
             req_refs = [ref.strip() for ref in chunk.split(",") if ref.strip()]
-    return req_refs, spec_ref
+    return req_refs, spec_ref, kind
 
 
 def _parse_acceptance(section: _Section) -> list[AcceptanceCriterion]:
@@ -337,13 +354,18 @@ def _parse_acceptance(section: _Section) -> list[AcceptanceCriterion]:
             raise SpecParseError(
                 "acceptance criterion must be '- **ID** (refs): text'", line=line_no
             )
-        req_refs, spec_ref = _parse_refs(match["refs"])
+        req_refs, spec_ref, kind = _parse_refs(match["refs"])
+        if kind is not None and kind not in get_args(CriterionKind):
+            raise SpecParseError(
+                f"criterion kind must be one of {', '.join(get_args(CriterionKind))}", line=line_no
+            )
         out.append(
             AcceptanceCriterion(
                 id=match["id"].strip(),
                 text=match["text"].strip(),
                 req_refs=req_refs,
                 spec_ref=spec_ref,
+                kind=cast("CriterionKind | None", kind),
             )
         )
     return out

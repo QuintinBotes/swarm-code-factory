@@ -14,8 +14,8 @@ The headline behaviours proved here:
 - ``git_changed_files`` parses a *real* ``git diff --name-status`` against a
   throwaway repository (added / modified / deleted / renamed), with no network.
 
-Hermetic: in-memory SQLite, a local throwaway git repo in ``tmp_path``. No
-network, no live services.
+In-memory SQLite and a local throwaway git repo in ``tmp_path``, no network. The
+tests marked ``on_both_databases`` also run on Postgres, and skip without one.
 """
 
 from __future__ import annotations
@@ -28,12 +28,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_contracts.enums import ChunkType, SyncMode
-from scf_db.base import Base
 from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace
 from scf_db.session import create_session_factory
 from scf_knowledge import sync as sync_module
@@ -70,11 +69,16 @@ CORPUS: dict[str, str] = {
 # --------------------------------------------------------------------------- #
 
 
+SQLITE = "sqlite_database"
+#: The test runs once on SQLite and once on Postgres.
+on_both_databases = pytest.mark.parametrize(
+    "session_factory", [SQLITE, "pg_database"], indirect=True, ids=["sqlite", "postgres"]
+)
+
+
 @pytest.fixture
-def session_factory() -> sessionmaker[Session]:
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
-    return create_session_factory(engine)
+def session_factory(request: pytest.FixtureRequest) -> sessionmaker[Session]:
+    return create_session_factory(request.getfixturevalue(getattr(request, "param", SQLITE)))
 
 
 @pytest.fixture
@@ -103,7 +107,7 @@ def source_id(session_factory: sessionmaker[Session], workspace_id: uuid.UUID) -
 
 @pytest.fixture
 def store(session_factory: sessionmaker[Session]) -> PgVectorStore:
-    return PgVectorStore(session_factory, DeterministicEmbeddingClient(dimension=128))
+    return PgVectorStore(session_factory, DeterministicEmbeddingClient())
 
 
 def _rows_by_path(
@@ -158,6 +162,7 @@ def test_full_sync_indexes_all_files(
     assert set(_rows_by_path(session_factory, source_id)) == set(CORPUS)
 
 
+@on_both_databases
 def test_full_sync_is_idempotent(store: PgVectorStore, source_id: uuid.UUID) -> None:
     first = full_sync(store, str(source_id), CORPUS)
     second = full_sync(store, str(source_id), CORPUS)
@@ -194,6 +199,65 @@ def test_full_sync_without_prune_keeps_orphans(
     assert "auth/jwt.py" in _rows_by_path(session_factory, source_id)
 
 
+def _stored_counts(
+    session_factory: sessionmaker[Session], source_id: uuid.UUID
+) -> tuple[int, int, int]:
+    with session_factory() as session:
+        source = session.get(KnowledgeSource, source_id)
+        assert source is not None
+        assert (source.newest_chunk_at is None) == (source.chunk_count == 0)
+        return source.chunk_count, source.embedded_chunk_count, source.file_count
+
+
+def test_a_sync_stores_the_source_counts_when_it_ends(
+    store: PgVectorStore, source_id: uuid.UUID, session_factory: sessionmaker[Session]
+) -> None:
+    """#675: after a full, a pruning and an incremental sync, and one that failed midway."""
+
+    def rows() -> tuple[int, int, int]:
+        with session_factory() as session:
+            found = list(session.scalars(select(RetrievalChunk)))
+        return (
+            len(found),
+            sum(row.embedding is not None for row in found),
+            len({row.path for row in found}),
+        )
+
+    assert _stored_counts(session_factory, source_id) == (0, 0, 0)
+    full_sync(store, str(source_id), CORPUS)
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] == len(CORPUS)
+
+    full_sync(store, str(source_id), {"README.md": CORPUS["README.md"]})
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] == 1
+
+    incremental_sync(store, str(source_id), CORPUS, ChangeSet(added=["auth/jwt.py"]))
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] == 2
+
+    class _Unreadable(dict[str, str]):
+        def items(self) -> Any:
+            yield from ((f"f{n}.py", f"f{n} = {n}\n") for n in range(sync_module.SYNC_BATCH_FILES))
+            raise RuntimeError("the disk went away")
+
+    with pytest.raises(RuntimeError, match="the disk went away"):
+        full_sync(store, str(source_id), _Unreadable())
+    assert _stored_counts(session_factory, source_id) == rows()
+    assert rows()[2] > 2
+
+
+def test_a_failed_count_refresh_never_fails_the_sync(
+    store: PgVectorStore, source_id: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(source_id: str) -> None:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(store, "refresh_counts", refuse)
+    result = full_sync(store, str(source_id), CORPUS)
+    assert result.indexed > 0 and result.errors == []
+
+
 class _WatchedStore(PgVectorStore):
     """Records the source's chunk contents at the moment of every deletion."""
 
@@ -215,6 +279,7 @@ class _WatchedStore(PgVectorStore):
         return super().delete_source_paths(source_id, paths)
 
 
+@on_both_databases
 def test_resync_after_chunker_change_replaces_old_chunks_without_a_gap(
     session_factory: sessionmaker[Session], source_id: uuid.UUID
 ) -> None:
@@ -240,6 +305,7 @@ def test_resync_after_chunker_change_replaces_old_chunks_without_a_gap(
     assert (again.indexed, again.deleted) == (0, 0)
 
 
+@on_both_databases
 def test_full_sync_replaces_a_changed_files_stale_chunks(
     store: PgVectorStore, source_id: uuid.UUID, session_factory: sessionmaker[Session]
 ) -> None:
@@ -261,6 +327,7 @@ def test_full_sync_replaces_a_changed_files_stale_chunks(
 # --------------------------------------------------------------------------- #
 
 
+@on_both_databases
 def test_incremental_sync_touches_only_modified_file(
     store: PgVectorStore,
     source_id: uuid.UUID,
@@ -342,6 +409,7 @@ def test_incremental_sync_handles_rename(
     assert result.indexed >= 1
 
 
+@on_both_databases
 def test_incremental_sync_no_changes_is_noop(store: PgVectorStore, source_id: uuid.UUID) -> None:
     full_sync(store, str(source_id), CORPUS)
     result = incremental_sync(store, str(source_id), CORPUS, ChangeSet())
@@ -410,6 +478,34 @@ def test_iter_source_files_never_follows_a_link_out_of_the_root(tmp_path: Path) 
     (repo / "linked").symlink_to(outside / "dir", target_is_directory=True)
 
     assert dict(iter_source_files(repo)) == {"a.py": "a = 1\n"}
+
+
+def test_links_and_special_files_are_counted_as_skipped(
+    store: PgVectorStore, source_id: uuid.UUID, tmp_path: Path
+) -> None:
+    """#672: a link (to a file or a directory) or a FIFO is skipped and recorded."""
+    outside = tmp_path / "outside"
+    (outside / "dir").mkdir(parents=True)
+    (outside / "f.py").write_text("f = 1\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (repo / "pkg" / "f.py").symlink_to(outside / "f.py")
+    (repo / "linked").symlink_to(outside / "dir", target_is_directory=True)
+    os.mkfifo(repo / "pipe")
+
+    skipped: dict[str, list[str]] = {}
+    assert dict(iter_source_files(repo, skipped=skipped)) == {"a.py": "a = 1\n"}
+    assert skipped == {"link": ["linked", "pkg/f.py"], "special": ["pipe"]}
+
+    result = sync_source(store, str(source_id), repo, mode=SyncMode.FULL)
+    assert result.files_skipped == {"link": 2, "special": 1}
+    assert "pkg/f.py (link)" in result.files_skipped_sample
+
+
+def test_a_byte_order_mark_is_not_part_of_a_files_text(tmp_path: Path) -> None:
+    (tmp_path / "a.cs").write_bytes(b"\xef\xbb\xbfclass A {}\n")
+    assert dict(iter_source_files(tmp_path)) == {"a.cs": "class A {}\n"}
 
 
 def _swap_on_read(monkeypatch: pytest.MonkeyPatch, trigger: bytes, swap: Any) -> None:
@@ -619,6 +715,63 @@ def test_sync_source_incremental_reindexes_only_changed(
     assert after["churn.py"] != before["churn.py"]
 
 
+def test_incremental_sync_of_a_subdirectory_reads_the_diff_from_its_root(
+    store: PgVectorStore, source_id: uuid.UUID, git_repo: Path
+) -> None:
+    root = git_repo / "sub"
+    root.mkdir()
+    for name in ("plain.txt", "edit.txt", "drop.txt", "move_out.txt", "same.txt"):
+        (git_repo / name).write_text(f"top {name} before\n", encoding="utf-8")
+        (root / name).write_text(f"sub {name} before, a line of its own\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "baseline")
+    sync_source(store, str(source_id), root)
+
+    (git_repo / "plain.txt").unlink()  # sub/plain.txt stays
+    (git_repo / "same.txt").write_text("top changed\n", encoding="utf-8")
+    (git_repo / "outside.txt").write_text("added outside\n", encoding="utf-8")
+    (root / "edit.txt").write_text("sub edited\n", encoding="utf-8")
+    (root / "drop.txt").unlink()
+    (root / "new.txt").write_text("added inside\n", encoding="utf-8")
+    _git(git_repo, "mv", "sub/move_out.txt", "moved.txt")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "change")
+
+    changes = git_changed_files(root, "HEAD~1", "HEAD")
+    assert changes.changed_paths == {"edit.txt", "new.txt"}
+    assert changes.removed_paths == {"drop.txt", "move_out.txt"}
+    sync_source(store, str(source_id), root, mode=SyncMode.INCREMENTAL, base_ref="HEAD~1")
+    assert store.source_paths(str(source_id)) == {"plain.txt", "edit.txt", "same.txt", "new.txt"}
+
+
+def test_incremental_sync_follows_files_whose_names_git_quotes(
+    store: PgVectorStore,
+    source_id: uuid.UUID,
+    session_factory: sessionmaker[Session],
+    git_repo: Path,
+) -> None:
+    edited, deleted, old, new = "naïve.txt", "a\tb.txt", 'say "hi".txt', "café\tnew.txt"
+    for name in (edited, deleted, old):
+        (git_repo / name).write_text(f"{name!r} as first indexed\n", encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "baseline")
+    sync_source(store, str(source_id), git_repo)
+    before = _rows_by_path(session_factory, source_id)
+    assert set(before) == {edited, deleted, old}
+
+    (git_repo / edited).write_text("edited since\n", encoding="utf-8")
+    (git_repo / deleted).unlink()
+    _git(git_repo, "mv", old, new)
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "-m", "change")
+
+    assert git_changed_files(git_repo, "HEAD~1", "HEAD").renamed == [(old, new)]
+    sync_source(store, str(source_id), git_repo, mode=SyncMode.INCREMENTAL, base_ref="HEAD~1")
+    after = _rows_by_path(session_factory, source_id)
+    assert set(after) == {edited, new}
+    assert after[edited] != before[edited]
+
+
 def test_sync_source_incremental_requires_base_ref(
     store: PgVectorStore, source_id: uuid.UUID, tmp_path: Path
 ) -> None:
@@ -787,6 +940,7 @@ def test_git_log_reads_commits_with_their_paths(git_repo: Path) -> None:
         list(git_log(git_repo, "--output=/tmp/x"))
 
 
+@on_both_databases
 def test_repo_sync_indexes_commit_history_idempotently(
     store: PgVectorStore,
     source_id: uuid.UUID,
@@ -1000,7 +1154,8 @@ def test_sync_source_refuses_a_ref_git_could_read_as_an_option(
 def test_git_changed_files_ends_options_before_the_revision() -> None:
     seen: list[list[str]] = []
     git_changed_files("/repo", "main", "topic", runner=lambda root, args: seen.append(args) or "")
-    assert seen == [["diff", "--name-status", "-M", "--end-of-options", "main..topic"]]
+    assert len(seen) == 1
+    assert seen[0][-2:] == ["--end-of-options", "main..topic"]
 
 
 class _FlakyEmbedder(DeterministicEmbeddingClient):
@@ -1158,6 +1313,7 @@ def tracker_source(
     return source
 
 
+@on_both_databases
 def test_tracker_sync_indexes_issues_and_pulls_and_is_idempotent(
     store: PgVectorStore,
     session_factory: sessionmaker[Session],
@@ -1480,6 +1636,26 @@ def test_full_sync_masks_a_key_longer_than_one_chunk(
     # Masked content is stable: an unchanged file is skipped on the next sync.
     assert first.indexed > 0 and not first.errors
     assert (second.indexed, second.deleted, second.skipped) == (0, 0, first.indexed)
+
+
+@pytest.mark.parametrize("pad", range(0, 12))
+@pytest.mark.parametrize(
+    ("path", "shape"),
+    [
+        ("app.yaml", "signing_key: |\n  k1hunter2\n  k2hunter2\nport: 1\n"),
+        ("env.yaml", "- name: API_TOKEN\n  value: hunter2\n"),
+        ("app.config", '<add key="ApiKey"\n  value="hunter2"/>\n'),
+        ("App.cs", 'var key = config["ApiKey"]\n  ?? "hunter2";\n'),
+        ("app.py", 'password = """\n  hunter2\n"""\n'),
+    ],
+)
+def test_a_value_over_several_lines_is_masked_wherever_the_chunks_are_cut(
+    path: str, shape: str, pad: int
+) -> None:
+    text = "# a line of text\n" * pad + shape + "# a line of text\n" * 12
+    chunks = sync_module._chunk_files({path: text}, [path], 60)
+    assert len(chunks) > 2
+    assert not any("hunter2" in chunk.content for chunk in chunks)
 
 
 def _write_policy(root: Path, knowledge_rules: str) -> None:

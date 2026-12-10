@@ -3,9 +3,9 @@
 Every route requires an authenticated principal and scopes by
 ``principal.workspace_id``; cross-workspace ids are 404. Reads need READ;
 writes need WRITE, except proposing and decision-recording, which also
-admit RUN_AGENT (agents propose; only people with WRITE — never the
-proposer — decide), and the workspace's run-lessons setting, which needs
-ADMIN. A personal access token or an agent's token never records a decision,
+admit RUN_AGENT (agents propose; only people with WRITE, signed in on the web
+and never the proposer, decide), and the workspace's run-lessons setting, which
+needs ADMIN. A personal access token or an agent's token never records a decision,
 which would be stored as its owner's own. Ingest resolves the workspace model
 client and refuses with 503 when none is configured. Every mutation emits
 exactly one audit event (``world.<verb>``) in the same transaction, with fact
@@ -18,10 +18,12 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
 
 from scf_api.auth.rbac import Permission, can
 from scf_api.deps import DbSession, Principal, get_current_principal
@@ -30,6 +32,7 @@ from scf_api.schemas.world import (
     RUN_LESSONS_SETTING,
     ChangeOut,
     ChangesOut,
+    ClassEditIn,
     ClassesOut,
     ClassIn,
     ClassOut,
@@ -53,11 +56,13 @@ from scf_api.schemas.world import (
     IngestOut,
     MergeIn,
     MergeOut,
+    NeighbourOut,
     ProposalDecisionIn,
     ProposalDecisionOut,
     ProposalIn,
     ProposalListOut,
     ProposalOut,
+    RelationEditIn,
     RelationIn,
     RelationOut,
     RelationsOut,
@@ -65,6 +70,8 @@ from scf_api.schemas.world import (
     RunLessonsSettings,
     StatementIn,
     ViolationOut,
+    VocabularyCheckOut,
+    VocabularyProblemOut,
 )
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.world_service import (
@@ -74,7 +81,7 @@ from scf_api.services.world_service import (
 )
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
-from scf_db.models import Workspace
+from scf_db.models import User, Workspace
 from scf_world import (
     ClassDef,
     ConflictError,
@@ -91,6 +98,7 @@ from scf_world import (
     ProposalStatus,
     RelationDef,
     SourceKind,
+    VocabularyRemoval,
     WorldModelService,
     WorldValidationError,
 )
@@ -140,6 +148,18 @@ def _require_decision_recorder(principal: ProposerDep) -> Principal:
 
 
 RecorderDep = Annotated[Principal, Depends(_require_decision_recorder)]
+
+
+def _require_signed_in_person(principal: WriterDep) -> Principal:
+    """WRITE, and a person signed in on the web: no key and no agent decides."""
+    if not principal.web_session:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="only a signed-in person decides"
+        )
+    return principal
+
+
+PersonDep = Annotated[Principal, Depends(_require_signed_in_person)]
 
 
 @contextmanager
@@ -194,6 +214,24 @@ def _audit(
 
 def _actor(principal: Principal) -> str:
     return str(principal.user_id)
+
+
+def _proposer_kind(principal: Principal, *, person: SourceKind = SourceKind.PERSON) -> SourceKind:
+    """Whose suggestion this is, told from the credential and never from the request (ADR-0005).
+
+    An agent's token or any agent-runner key is an agent, whoever it works for. Any other
+    caller is the person (``person`` says how they came), so a key bound to nobody is refused:
+    its suggestion could not be told from its decider's own.
+    """
+    if principal.agent or principal.role is UserRole.AGENT_RUNNER:
+        return SourceKind.AGENT
+    if principal.auth_method == "api_key" and principal.user_id == principal.credential_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="a suggestion is a person's or an agent's: use a key bound to a person, "
+            "or an agent-runner key",
+        )
+    return person
 
 
 def _evidence_out(evidence: EvidenceData) -> EvidenceOut:
@@ -277,7 +315,29 @@ def _entity_out(entity: EntityData) -> EntityOut:
     )
 
 
-def _proposal_out(proposal: ProposalData) -> ProposalOut:
+def _proposals_out(
+    service: WorldModelService, workspace_id: uuid.UUID, proposals: Sequence[ProposalData]
+) -> list[ProposalOut]:
+    """Proposals with the names of the people who made and decided them."""
+    ids: set[uuid.UUID] = set()
+    for proposal in proposals:
+        for ref in (proposal.proposer, proposal.decided_by):
+            try:
+                ids.add(uuid.UUID(ref or ""))
+            except ValueError:  # a job's name, or not decided yet
+                continue
+    names = {
+        str(user_id): name or email
+        for user_id, name, email in service.session.execute(
+            select(User.id, User.name, User.email).where(
+                User.workspace_id == workspace_id, User.id.in_(ids)
+            )
+        )
+    }
+    return [_proposal_out(proposal, names) for proposal in proposals]
+
+
+def _proposal_out(proposal: ProposalData, names: Mapping[str, str]) -> ProposalOut:
     return ProposalOut(
         id=proposal.id,
         kind=proposal.kind,
@@ -285,14 +345,20 @@ def _proposal_out(proposal: ProposalData) -> ProposalOut:
         status=proposal.status.value,
         proposer_kind=proposal.proposer_kind.value,
         proposer=proposal.proposer,
+        proposer_name=names.get(proposal.proposer),
         rationale=proposal.rationale,
         gate=dict(proposal.gate),
         decided_by=proposal.decided_by,
+        decided_by_name=names.get(proposal.decided_by or ""),
         decided_at=proposal.decided_at,
         decision_reason=proposal.decision_reason,
         fact_id=proposal.fact_id,
         created_at=proposal.created_at,
     )
+
+
+def _neighbour_out(entity: EntityData) -> NeighbourOut:
+    return NeighbourOut(id=entity.id, label=entity.label, type_key=entity.type_key)
 
 
 def _merge_out(merge: MergeData) -> MergeOut:
@@ -314,7 +380,8 @@ def _class_out(definition: ClassDef) -> ClassOut:
         id=definition.id,
         key=definition.key,
         label=definition.label,
-        parent_key=definition.parent_key,
+        parent_keys=list(definition.parent_keys),
+        parent_key=definition.parent_keys[0] if definition.parent_keys else None,
         disjoint_with=list(definition.disjoint_with),
         iri=definition.iri,
     )
@@ -336,6 +403,24 @@ def _relation_out(definition: RelationDef) -> RelationOut:
         sub_property_of=definition.sub_property_of,
         iri=definition.iri,
     )
+
+
+def _entry_json(entry: ClassDef | RelationDef) -> dict[str, Any]:
+    out = _class_out(entry) if isinstance(entry, ClassDef) else _relation_out(entry)
+    return out.model_dump(mode="json")
+
+
+def _removal_json(removal: VocabularyRemoval) -> dict[str, Any]:
+    return {
+        "key": removal.old.key,
+        "old": _entry_json(removal.old),
+        "replaced_by": removal.replaced_by,
+        "moved": removal.moved,
+        "also_changed": [
+            {"old": _entry_json(change.old), "new": _entry_json(change.new)}
+            for change in removal.changes
+        ],
+    }
 
 
 def _decision_out(decision: DecisionData) -> DecisionOut:
@@ -415,6 +500,9 @@ def get_entity(
             _fact_out(fact, evidence, effective_confidence=effective[fact.id])
             for fact in profile.object_of
         ],
+        neighbours={
+            entity_id: _neighbour_out(entity) for entity_id, entity in profile.neighbours.items()
+        },
     )
 
 
@@ -648,17 +736,15 @@ def list_proposals(
         proposals = service.list_proposals(
             principal.workspace_id, status=status_filter, limit=limit, offset=offset
         )
-    return ProposalListOut(items=[_proposal_out(proposal) for proposal in proposals])
+    return ProposalListOut(items=_proposals_out(service, principal.workspace_id, proposals))
 
 
 @router.post("/proposals", response_model=ProposalOut, status_code=status.HTTP_201_CREATED)
 def create_proposal(principal: ProposerDep, service: ServiceDep, body: ProposalIn) -> ProposalOut:
     """Propose a fact (never writes one; carries the shadow gate verdict)."""
-    # Provenance is derived from the authenticated role (ADR-0005): an agent can never
-    # present its claim as a person's, which would make an accepted fact's typing final.
-    proposer_kind = (
-        SourceKind.AGENT if principal.role is UserRole.AGENT_RUNNER else SourceKind.PERSON
-    )
+    # An agent can never present its claim as a person's, which would make an accepted
+    # fact's typing final.
+    proposer_kind = _proposer_kind(principal)
     with _world_errors():
         proposal = service.create_proposal(
             principal.workspace_id,
@@ -683,17 +769,17 @@ def create_proposal(principal: ProposerDep, service: ServiceDep, body: ProposalI
         },
     )
     service.session.commit()
-    return _proposal_out(proposal)
+    return _proposals_out(service, principal.workspace_id, [proposal])[0]
 
 
 @router.post("/proposals/{proposal_id}/decision", response_model=ProposalDecisionOut)
 def decide_proposal(
-    principal: WriterDep,
+    principal: PersonDep,
     service: ServiceDep,
     proposal_id: uuid.UUID,
     body: ProposalDecisionIn,
 ) -> ProposalDecisionOut:
-    """Accept or reject a proposal (never by its proposer)."""
+    """Accept or reject a proposal (a signed-in person, never its proposer)."""
     with _world_errors():
         outcome = service.decide_proposal(
             principal.workspace_id,
@@ -710,6 +796,9 @@ def decide_proposal(
         target_id=proposal_id,
         details={
             "accepted": body.accept,
+            "decider_kind": SourceKind.PERSON.value,
+            "proposer_kind": outcome.proposal.proposer_kind.value,
+            "proposer": _clip(outcome.proposal.proposer),
             "fact_id": str(outcome.fact.id) if outcome.fact is not None else None,
             "object_id": (
                 str(outcome.fact.object_id)
@@ -731,7 +820,7 @@ def decide_proposal(
     )
     service.session.commit()
     return ProposalDecisionOut(
-        proposal=_proposal_out(outcome.proposal),
+        proposal=_proposals_out(service, principal.workspace_id, [outcome.proposal])[0],
         fact=(
             _fact_out(
                 outcome.fact,
@@ -881,13 +970,14 @@ def list_classes(principal: ReaderDep, service: ServiceDep) -> ClassesOut:
 @router.post("/ontology/classes", response_model=ClassOut, status_code=status.HTTP_201_CREATED)
 def create_class(principal: WriterDep, service: ServiceDep, body: ClassIn) -> ClassOut:
     with _world_errors():
+        definition = body.to_definition(body.key)
         created = service.create_class(
             principal.workspace_id,
-            key=body.key,
-            label=body.label,
-            parent_key=body.parent_key,
-            disjoint_with=body.disjoint_with,
-            iri=body.iri,
+            key=definition.key,
+            label=definition.label,
+            parent_keys=definition.parent_keys,
+            disjoint_with=definition.disjoint_with,
+            iri=definition.iri,
         )
     _audit(
         service,
@@ -895,10 +985,49 @@ def create_class(principal: WriterDep, service: ServiceDep, body: ClassIn) -> Cl
         "class_created",
         target_type="world_class",
         target_id=created.id,
-        details={"key": created.key},
+        details={"key": created.key, "new": _entry_json(created)},
     )
     service.session.commit()
     return _class_out(created)
+
+
+@router.put("/ontology/classes/{key}", response_model=ClassOut)
+def update_class(
+    principal: WriterDep, service: ServiceDep, key: str, body: ClassEditIn
+) -> ClassOut:
+    with _world_errors():
+        change = service.update_class(principal.workspace_id, body.to_definition(key))
+    _audit(
+        service,
+        principal,
+        "class_updated",
+        target_type="world_class",
+        target_id=change.new.id,
+        details={"key": key, "old": _entry_json(change.old), "new": _entry_json(change.new)},
+    )
+    service.session.commit()
+    return _class_out(change.new)
+
+
+@router.delete("/ontology/classes/{key}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_class(
+    principal: WriterDep,
+    service: ServiceDep,
+    key: str,
+    replace_with: Annotated[str | None, Query()] = None,
+) -> None:
+    """Remove a kind. One in use is a 409, unless another kind replaces it."""
+    with _world_errors():
+        removal = service.delete_class(principal.workspace_id, key, replace_with=replace_with)
+    _audit(
+        service,
+        principal,
+        "class_deleted",
+        target_type="world_class",
+        target_id=removal.old.id,
+        details=_removal_json(removal),
+    )
+    service.session.commit()
 
 
 @router.get("/ontology/relations", response_model=RelationsOut)
@@ -936,10 +1065,60 @@ def create_relation(principal: WriterDep, service: ServiceDep, body: RelationIn)
         "relation_created",
         target_type="world_relation",
         target_id=created.id,
-        details={"key": created.key, "kind": created.kind.value},
+        details={
+            "key": created.key,
+            "kind": created.kind.value,
+            "new": _entry_json(created),
+        },
     )
     service.session.commit()
     return _relation_out(created)
+
+
+@router.put("/ontology/relations/{key}", response_model=RelationOut)
+def update_relation(
+    principal: WriterDep, service: ServiceDep, key: str, body: RelationEditIn
+) -> RelationOut:
+    with _world_errors():
+        change = service.update_relation(principal.workspace_id, body.to_definition(key))
+    _audit(
+        service,
+        principal,
+        "relation_updated",
+        target_type="world_relation",
+        target_id=change.new.id,
+        details={"key": key, "old": _entry_json(change.old), "new": _entry_json(change.new)},
+    )
+    service.session.commit()
+    return _relation_out(change.new)
+
+
+@router.delete("/ontology/relations/{key}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_relation(
+    principal: WriterDep,
+    service: ServiceDep,
+    key: str,
+    replace_with: Annotated[str | None, Query()] = None,
+) -> None:
+    """Remove a relation. One in use is a 409, unless another relation replaces it."""
+    with _world_errors():
+        removal = service.delete_relation(principal.workspace_id, key, replace_with=replace_with)
+    _audit(
+        service,
+        principal,
+        "relation_deleted",
+        target_type="world_relation",
+        target_id=removal.old.id,
+        details=_removal_json(removal),
+    )
+    service.session.commit()
+
+
+@router.get("/ontology/check", response_model=VocabularyCheckOut)
+def check_vocabulary(principal: ReaderDep, service: ServiceDep) -> VocabularyCheckOut:
+    """What is wrong with the vocabulary: loops, gaps, contradictions, entries nothing uses."""
+    problems = service.check_vocabulary(principal.workspace_id)
+    return VocabularyCheckOut(items=[VocabularyProblemOut(**asdict(item)) for item in problems])
 
 
 @router.post("/decisions", response_model=DecisionOut, status_code=status.HTTP_201_CREATED)

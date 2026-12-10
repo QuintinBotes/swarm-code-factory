@@ -77,6 +77,7 @@ from scf_coordinator import (
 )
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
+from scf_db.task_board import agent_run_ended, agent_run_started
 from scf_obs.genai import INVOKE_WORKFLOW, agent_span
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.observability.cost import RunCostScope
@@ -119,7 +120,7 @@ def _ensure_parent_agent_run(
     workspace_id: uuid.UUID,
     objective: AgentObjective,
 ) -> None:
-    """Insert the supervisor's own ``agent_run`` row if it does not exist yet.
+    """The supervisor's own ``agent_run`` row, running: the one the API made, or a new one.
 
     Every ``sub_agent_run`` row FKs ``parent_agent_run_id -> agent_run.id``, so
     the parent row must exist before the graph dispatches (the coordinator's own
@@ -129,7 +130,13 @@ def _ensure_parent_agent_run(
     from scf_db.models import AgentRun
 
     with session_factory() as session:
-        if session.get(AgentRun, parent_id) is not None:
+        row = session.get(AgentRun, parent_id, with_for_update=True)
+        if row is not None:
+            if row.workspace_id == workspace_id and row.status is DbRunStatus.PENDING:
+                row.status = DbRunStatus.RUNNING
+                row.started_at = row.started_at or datetime.now(UTC)
+                agent_run_started(session, row)
+                session.commit()
             return
         session.add(
             AgentRun(
@@ -166,6 +173,7 @@ def _finalize_parent_agent_run(session_factory: SessionFactory, *, result: Agent
             if row is None:  # pragma: no cover - ensured before the run
                 return
             row.status = DbRunStatus(result.status.value)
+            agent_run_ended(session, row)
             row.pattern = result.artifacts.get("pattern")
             row.confidence = result.confidence
             row.output = {
@@ -310,6 +318,7 @@ class _SubAgentRuntime:
                     commands=policy.commands if policy else None,
                     run_command=run_command,
                     git_dir=git_dir,
+                    identity=policy.commit_identity if policy else None,
                 )
                 tools = ToolRegistry()
                 for name in belt.names():

@@ -11,6 +11,7 @@ pre-imports the task modules so their ``@celery_app.task`` registrations are pre
 from __future__ import annotations
 
 from celery import Celery, Task
+from celery.signals import celeryd_init
 
 from scf_api.settings import redis_url_from_env
 from scf_contracts.legacy_names import (
@@ -35,6 +36,8 @@ celery_app = Celery(
         "scf_worker.syncer",
         "scf_worker.agent_runner",
         "scf_worker.run_export",
+        "scf_worker.readiness",
+        "scf_worker.auto_approver",
         "scf_worker.launched_runs",
         "scf_worker.run_lessons",
         "scf_worker.tasks.incident",
@@ -109,9 +112,18 @@ def register_legacy_task_names(app: Celery = celery_app) -> list[str]:
 # an interrupted task re-queues, fair prefetch, per-child task cap bounding
 # memory, soft/hard time limits for runaway tasks). Default-on with safe
 # defaults so dev/test are unaffected; overridden via SCF_* env vars.
-from scf_worker.reliability import configure_reliability  # noqa: E402
+from scf_worker.reliability import configure_reliability, fit_visibility_timeout  # noqa: E402
 
-configure_reliability(celery_app)
+#: The limits applied, which ``forge.agent.run`` takes its own from (#635).
+RELIABILITY = configure_reliability(celery_app)
+
+
+def _fit_visibility_timeout(**_kwargs: object) -> None:
+    """Once the worker has imported every task, before it connects to the broker (#635)."""
+    fit_visibility_timeout(celery_app)
+
+
+celeryd_init.connect(_fit_visibility_timeout, weak=False)
 
 
 # F38 + HARD-10: one shared telemetry init per worker process (env-driven; the

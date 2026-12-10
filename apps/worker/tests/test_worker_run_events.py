@@ -11,11 +11,14 @@ from sqlalchemy.orm import Session, sessionmaker
 import scf_worker.agent_runner as agent_runner_module
 from scf_contracts import (
     ENFORCEMENT,
+    AcceptanceCriterion,
+    AgentObjective,
     AgentRunResult,
     Decision,
     DecisionEffect,
     RunEventType,
     RunStatus,
+    RunStopReason,
     Step,
     StepKind,
     ToolCall,
@@ -25,6 +28,7 @@ from scf_db.models import AgentRun, AgentRunEvent, Workspace
 from scf_worker.agent_runner import run_agent_task
 from scf_worker.reliability import InMemoryDedupBackend, set_dedup_backend
 from scf_worker.run_events import MAX_TEXT, RunEventSink, terminal_drafts
+from scf_worker.run_record import InProcessRunRecord
 
 
 @pytest.fixture
@@ -162,6 +166,127 @@ def test_a_real_run_streams_from_started_to_a_terminal_event(
         assert run is not None and run.completed_at is not None
 
 
+def _unmet(result: AgentRunResult) -> dict[str, str]:
+    objective = AgentObjective(
+        objective="o",
+        acceptance_criteria=[AcceptanceCriterion(id=f"AC-{n}", text=f"text {n}") for n in (1, 2)],
+    )
+    agent_runner_module._explain_stop(objective, result)
+    return {c.id: c.reason for c in result.unmet_criteria}
+
+
+def test_each_unmet_criterion_is_named_with_why_the_run_stopped() -> None:
+    """#639: what the run left, and the reason, whichever way it ended."""
+    cap = "Stopped at the iteration cap of 12; raise SCF_AGENT_MAX_ITERATIONS to allow more."
+    result = AgentRunResult(
+        status=RunStatus.ESCALATED, stop_reason=RunStopReason.ITERATION_CAP, stop_detail=cap
+    )
+    assert _unmet(result) == {"AC-1": cap, "AC-2": cap}
+    assert result.unmet_criteria[0].text == "text 1"
+
+    low = "Escalated: confidence 0.5 below threshold 0.72."
+    result = AgentRunResult(
+        status=RunStatus.ESCALATED,
+        stop_reason=RunStopReason.CONFIDENCE_GATE,
+        stop_detail=low,
+        acceptance_criteria_satisfied=["AC-1"],
+    )
+    assert _unmet(result) == {
+        "AC-2": f"The model finished the run without claiming it. {low}",
+    }
+
+    result = AgentRunResult(status=RunStatus.FAILED, error="RuntimeError: upstream 503")
+    assert _unmet(result) == dict.fromkeys(("AC-1", "AC-2"), "RuntimeError: upstream 503")
+    assert result.stop_reason is RunStopReason.ERROR
+
+    result = AgentRunResult(
+        status=RunStatus.SUCCEEDED, acceptance_criteria_satisfied=["AC-1", "AC-2"]
+    )
+    assert _unmet(result) == {} and result.stop_reason is None
+
+
+def test_a_criterion_close_out_could_not_prove_says_so() -> None:
+    tests = [
+        {"id": "AC-1", "verdict": "proven", "reason": None},
+        {"id": "AC-2", "verdict": "unproven", "reason": "failed_after"},
+    ]
+    result = AgentRunResult(
+        status=RunStatus.ESCALATED,
+        acceptance_criteria_satisfied=["AC-1"],
+        artifacts={"criteria": tests},
+    )
+    assert _unmet(result) == {"AC-2": "not proven by its tests: failed_after"}
+    claims = {"proven": [], "claimed": ["AC-1", "AC-2"]}
+    result = AgentRunResult(status=RunStatus.SUCCEEDED, artifacts={"criteria": claims})
+    assert _unmet(result) == dict.fromkeys(
+        ("AC-1", "AC-2"), "claimed by the agent, but no check proved it"
+    )
+
+
+def _saved(factory: sessionmaker[Session], run_id: uuid.UUID) -> tuple[str, list[str]]:
+    with factory() as session:
+        run = session.get(AgentRun, run_id)
+        assert run is not None
+        return run.status.value, [step["thought"] for step in run.steps]
+
+
+def test_a_run_reads_running_with_its_steps_while_it_runs(factory, monkeypatch) -> None:
+    """#636: the status and the steps are there before the run ends."""
+    workspace_id, run_id = _run(factory)
+    monkeypatch.setattr(agent_runner_module, "create_session_factory", lambda: factory)
+    seen = []
+
+    def loop(runner, *_args):
+        seen.append(_saved(factory, run_id))
+        steps = []
+        for index, thought in enumerate(("plan", "read")):
+            steps.append(Step(index=index, thought=thought))
+            runner._on_step(steps[-1])
+            seen.append(_saved(factory, run_id))
+        return AgentRunResult(status=RunStatus.SUCCEEDED, steps=steps)
+
+    monkeypatch.setattr(agent_runner_module, "run_objective", loop)
+    inputs = {
+        "objective": "do the thing",
+        "context": {"agent_run_id": str(run_id), "workspace_id": str(workspace_id)},
+    }
+    run_agent_task(inputs)
+
+    both = ["plan", "read"]
+    assert seen == [("running", []), ("running", ["plan"]), ("running", both)]
+    assert _saved(factory, run_id) == ("succeeded", both)
+
+    # Redelivered after it ended: the run never reopens and its steps never double.
+    seen.clear()
+    run_agent_task(inputs)
+    assert seen == [("succeeded", both)] * 3
+    assert _saved(factory, run_id) == ("succeeded", both)
+
+
+def test_a_run_started_over_replaces_the_steps_of_the_attempt_before(factory) -> None:
+    """#636: its worker died mid-run, so the same run is delivered again."""
+    workspace_id, run_id = _run(factory)
+    for thoughts in (["a0", "a1", "a2"], ["b0", "b1"]):
+        record = InProcessRunRecord(run_id, workspace_id, session_factory=factory, redact=str)
+        for index, thought in enumerate(thoughts):
+            record.on_step(Step(index=index, thought=thought))
+    assert _saved(factory, run_id) == ("pending", ["b0", "b1"])
+
+
+def test_an_outcome_without_steps_keeps_the_saved_ones(factory) -> None:
+    """#636: the verdict on a lost unit or worker holds none of the run's steps."""
+    workspace_id, run_id = _run(factory)
+    record = InProcessRunRecord(run_id, workspace_id, session_factory=factory, redact=str)
+    record.on_step(Step(index=0, thought="plan"))
+    agent_runner_module._record_run_outcome(
+        run_id,
+        workspace_id,
+        AgentRunResult(status=RunStatus.FAILED, error="executor_lost"),
+        session_factory=factory,
+    )
+    assert _saved(factory, run_id) == ("failed", ["plan"])
+
+
 def test_soft_time_limit_records_terminal_escalated(factory, monkeypatch, fresh_dedup) -> None:
     """The soft-limit path closes the run out instead of leaving it PENDING."""
     from celery.exceptions import SoftTimeLimitExceeded
@@ -169,7 +294,8 @@ def test_soft_time_limit_records_terminal_escalated(factory, monkeypatch, fresh_
     workspace_id, run_id = _run(factory)
     monkeypatch.setattr(agent_runner_module, "create_session_factory", lambda: factory)
 
-    def _raise(*_args, **_kwargs):
+    def _raise(runner, *_args, **_kwargs):
+        runner._on_step(Step(kind=StepKind.PLAN, thought="read the repository first"))
         raise SoftTimeLimitExceeded
 
     monkeypatch.setattr(agent_runner_module, "run_objective", _raise)
@@ -189,7 +315,16 @@ def test_soft_time_limit_records_terminal_escalated(factory, monkeypatch, fresh_
         run = session.get(AgentRun, run_id)
         assert run is not None
         assert run.status.value == "escalated"
-        assert run.output["error"] == "soft_time_limit_exceeded"
+        # #635: it says how long the run had and what raises it, and keeps its steps.
+        limit = agent_runner_module.RELIABILITY.agent_run_soft_time_limit
+        assert run.output["error"] == (
+            f"soft_time_limit_exceeded: the run had {limit} s;"
+            " raise SCF_AGENT_RUN_SOFT_TIME_LIMIT to give it longer"
+        )
+        assert [step["thought"] for step in run.steps] == ["read the repository first"]
+        assert run.output["steps"] == run.steps
+        assert run.output["stop_reason"] == "time_limit"  # #639
+        assert rows[-1].payload["stop_reason"] == "time_limit"
         assert run.completed_at is not None
 
 

@@ -77,7 +77,8 @@ class RunIntervention(WorkspaceScopedModel):
     agent_run_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("agent_run.id", ondelete="CASCADE"), nullable=False
     )
-    #: ``review_changes_requested`` | ``foreign_commit``.
+    #: ``review_changes_requested`` | ``foreign_commit``, or ``review_comment``, which
+    #: counts as a person's touch and not as an intervention (#611).
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     #: What makes a redelivery the same intervention: the review id or the pushed head.
     source_key: Mapped[str] = mapped_column(String(255), nullable=False)

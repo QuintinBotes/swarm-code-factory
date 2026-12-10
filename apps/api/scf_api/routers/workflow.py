@@ -3,11 +3,13 @@
 Serves the FSM workflow surface over HTTP:
 
 * ``POST /workflow/runs``                    — start a run for a task.
+* ``GET  /workflow/runs``                    — list the workspace's runs, newest first.
 * ``GET  /workflow/runs/{run_id}``           — fetch a run.
 * ``POST /workflow/runs/{run_id}/transition``— apply an FSM event and return the run.
 * ``GET  /workflow/runs/{run_id}/red-team``  — Red-Team Gate verdict + evidence.
 * ``POST /workflow/runs/{run_id}/red-team``  — trigger a Red-Team scan for a run.
 * ``GET  /workflow/runs/{run_id}/stations``  — a line run's station visits.
+* ``GET  /workflow/runs/{run_id}/evidence``  — a run's trust marks.
 * ``GET  /workflow/claims[?repo=owner/name]`` — the active file claims of line runs.
 
 Handlers delegate to a process-wide :class:`~scf_workflow.WorkflowEngineImpl`
@@ -44,7 +46,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import anyio.from_thread
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -56,8 +58,11 @@ from scf_api.realtime import approval_events
 from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaster
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.red_team import RedTeamGateOut, RedTeamRecordOut, RedTeamTriggerOut
+from scf_api.schemas.workflow_runs import WorkflowRunPage
 from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.approval_service import get_approval_service, to_approval_principal
+from scf_api.services.run_evidence import RunEvidence, run_evidence
+from scf_api.services.run_plan import record_plan
 from scf_api.services.workflow_gate_hook import (
     EVENT_CANCEL,
     GATE_BY_STATE,
@@ -68,6 +73,7 @@ from scf_api.services.workflow_gate_hook import (
     agent_actor_for_run,
     sync_gate_event,
 )
+from scf_api.services.workflow_runs import list_workflow_runs, parse_cursor
 from scf_approval import ApprovalService
 from scf_approval.models import GateStatus, GateType
 from scf_contracts import LineDefinition, WorkflowDefinition, WorkflowRun, WorkflowState
@@ -307,13 +313,18 @@ def _open_gate_approval(
     The same request the Temporal ``scf.create_approval`` activity opens
     (one pending per ``(run, gate)`` — :meth:`ApprovalService.create` is
     idempotent while pending), requested by the run's agent identity so the
-    approval authorizer's rules decide who may resolve it. The gate is then
+    approval authorizer's rules decide who may resolve it. A ``plan`` gate writes
+    the run's plan and names it by hash (#727). The gate is then
     announced on ``/ws`` (spec L §6a).
     """
     gate = GATE_BY_STATE[run.current_state]
     run_id = _run_id(run)
     task_id = _run_task_id(run)
     title = _task_title(session, task_id) or f"{gate.value} approval for run {run_id}"
+    payload: dict[str, object] = {}
+    if gate is GateType.PLAN:
+        payload["plan"] = record_plan(session, workspace_id=workspace_id, workflow_run_id=run_id)
+        session.commit()
     request = asyncio.run(
         service.create(
             workspace_id=workspace_id,
@@ -324,6 +335,7 @@ def _open_gate_approval(
             task_id=task_id,
             title=title,
             requested_actor=agent_actor_for_run(run_id),
+            gate_payload=payload,
         )
     )
     # From this worker thread onto the app's loop, where the sockets live.
@@ -577,6 +589,39 @@ def _reads_task_repo(line: LineDefinition) -> bool:
     return False
 
 
+@router.get("/runs", response_model=WorkflowRunPage)
+def list_runs(
+    session: SessionDep,
+    principal: ReaderDep,
+    state: Annotated[str | None, Query(max_length=64)] = None,
+    repository: Annotated[str | None, Query(max_length=255)] = None,
+    active: bool | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    cursor: str | None = None,
+) -> WorkflowRunPage:
+    """The workspace's governed runs, newest first (#616).
+
+    ``state`` is a run's exact current state, ``repository`` an ``owner/name`` its
+    task targets, and ``active`` keeps the runs that have not ended (``true``) or
+    those that have (``false``).
+    """
+    try:
+        after = parse_cursor(cursor) if cursor else None
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid cursor"
+        ) from None
+    return list_workflow_runs(
+        session,
+        workspace_id=principal.workspace_id,
+        state=state,
+        repository=repository,
+        active=active,
+        limit=limit,
+        after=after,
+    )
+
+
 @router.get("/runs/{run_id}", response_model=WorkflowRun)
 def get_run(engine: EngineDep, principal: ReaderDep, run_id: uuid.UUID) -> WorkflowRun:
     with _workflow_errors():
@@ -778,6 +823,21 @@ def list_run_stations(
         .order_by(WorkflowStationVisit.started_at, WorkflowStationVisit.visit)
     )
     return [StationVisitOut.model_validate(row) for row in session.scalars(stmt)]
+
+
+@router.get("/runs/{run_id}/evidence", response_model=RunEvidence)
+def get_run_evidence(session: SessionDep, principal: ReaderDep, run_id: uuid.UUID) -> RunEvidence:
+    """What proves a run's change: criteria, checks, review, red team, risk, attestation (#619).
+
+    A source with nothing recorded reads ``unknown``. Unknown or foreign runs read as
+    ``404`` (no existence leak).
+    """
+    found = run_evidence(session, workspace_id=principal.workspace_id, run_id=run_id)
+    if found is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"workflow run {run_id} not found"
+        )
+    return found
 
 
 @router.get("/claims", response_model=list[PathClaimOut])

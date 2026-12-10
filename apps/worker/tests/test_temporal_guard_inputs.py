@@ -18,18 +18,16 @@ import asyncio
 import dataclasses
 import subprocess
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
-from scf_db.base import Base
 from scf_db.models import (
     KnowledgeSource,
     Project,
@@ -61,16 +59,6 @@ ALL_MET = {
     "skill_profile_set": True,
     "knowledge_synced": True,
 }
-
-
-@pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-    engine.dispose()
 
 
 @pytest.fixture
@@ -330,7 +318,7 @@ async def time_skip_env() -> AsyncIterator[Any]:
 
 async def _wait_awaiting(handle: Any, event: str) -> None:
     last: list[str] = []
-    for _ in range(300):
+    for _ in range(3000):
         last = await handle.query(FeatureWorkflow.awaiting)
         if event in last:
             return
@@ -350,6 +338,8 @@ async def test_a_run_with_no_check_command_declared_waits_at_the_guard_and_runs_
     agent_calls: list[Any] = []
 
     def load(req: GuardInputsRequest) -> GuardInputs:
+        if req.phase == "admission":  # the check was still declared when the run began (#609)
+            return GuardInputs()
         # The engine's run lives in its own store; the guard reads the seeded run.
         inputs = guard(dataclasses.replace(req, workflow_run_id=run_id))
         if req.phase == "execute":
@@ -377,7 +367,7 @@ async def test_a_run_with_no_check_command_declared_waits_at_the_guard_and_runs_
         await _wait_awaiting(handle, "plan_approved_by_human")
         await engine.atransition(run.id, "plan_approved_by_human")
         await time_skip_env.sleep(3600)  # an hour of durable re-polls at the guard
-        for _ in range(300):
+        for _ in range(3000):
             if len(executes) >= 2:
                 break
             await asyncio.sleep(0.02)

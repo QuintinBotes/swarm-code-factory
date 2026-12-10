@@ -12,9 +12,10 @@ Swarm Code Factory's model client is provider-agnostic BYOK (`SCF_MODEL_PROVIDER
 plus an API key). This provider is a third option for local development and
 self-hosting: instead of an API key, SCF drives a locally installed `claude`
 or `codex` CLI as a **text oracle** — it sends a prompt, parses a structured
-JSON envelope back, and treats that exactly like an API response. The CLI's
-own tool use (Bash, Edit, Write, file access, web fetch, ...) is configured
-off on every invocation: these CLIs are themselves autonomous coding agents,
+JSON envelope back, and treats that exactly like an API response. Each call is
+a single model turn that loads no host configuration, which keeps its tokens
+low. The CLI's own tool use (Bash, Edit, Write, file access, web fetch, ...) is
+configured off on every invocation: these CLIs are themselves autonomous coding agents,
 and running one unconstrained *while SCF's own agent loop also acts* would
 mean two agent loops mutating one working tree with no sandbox boundary
 between them. All tool execution is meant to stay inside SCF's own audited
@@ -64,9 +65,15 @@ credentials.
 2. **Start the bridge on the host**, in its own terminal:
 
    ```bash
-   export SCF_CLI_BRIDGE_TOKEN=$(openssl rand -hex 16)
    make cli-bridge
    ```
+
+   The bridge's token lives in `deploy/secrets/bridge-token` (gitignored, mode
+   600). `make cli-bridge` creates it on first use and `scripts/dev.sh` hands
+   the same file's token to the dev stack, so the two always agree, across
+   restarts and new terminals. An exported `SCF_CLI_BRIDGE_TOKEN` overrides
+   the file on either side. To rotate the token, delete the file and restart
+   both.
 
    `make cli-bridge` runs `uv run python -m scf_cli_bridge.main` —
    **not** `uvicorn scf_cli_bridge.main:app --host ... --port ...`. This
@@ -102,24 +109,52 @@ credentials.
    `/health` requires no auth. `clis` is empty if neither `claude` nor
    `codex` is on the bridge process's `PATH`.
 
-4. **Add these three variables to `deploy/.env.dev`** (or your `.env` for a
-   non-dev compose file) and re-run `make dev-up` / `scripts/dev.sh up` so the
-   worker and API containers pick them up:
+4. **Add these two variables to `deploy/.env.dev`** and re-run
+   `make dev-up` / `scripts/dev.sh up` so the worker and API containers pick
+   them up (`scripts/dev.sh` adds the token from `deploy/secrets/bridge-token`
+   itself; for a non-dev compose file, also set `SCF_CLI_BRIDGE_TOKEN` to that
+   file's contents in its `.env`):
 
    ```bash
    SCF_LOCAL_CLI_ENABLED=1
    SCF_CLI_BRIDGE_URL=http://host.docker.internal:8099
-   SCF_CLI_BRIDGE_TOKEN=<the same token you exported above>
    ```
+
+   A `SCF_CLI_BRIDGE_TOKEN` line left in `deploy/.env.dev` from an older setup
+   is not used; `scripts/dev.sh` says so, and you can remove it.
 
    Leave `SCF_MODEL_PROVIDER` unset — `SCF_LOCAL_CLI_ENABLED` is the
    auto-detect opt-in that only takes effect when no other provider is
    explicitly configured (see "Resolution order" below). `scripts/dev.sh`
-   prints these same three lines automatically whenever it detects `claude`
+   prints these same lines automatically whenever it detects `claude`
    or `codex` on your `PATH` and no `SCF_MODEL_PROVIDER` is set.
 
 5. **Run an agent objective.** A run that previously returned `503 no model
    provider is configured` now proceeds through the bridge instead.
+
+## Review with the Codex CLI
+
+The reviewer and the adversary must be of another model family than the builder.
+With Claude building through the bridge, a signed-in Codex CLI on the same host can
+be both, without an API key:
+
+1. Update and restart the bridge. `GET /health` must list `codex` in `clis`, after
+   `claude` (the builder runs on the first one), and say `"cli_by_name":true`.
+2. In Settings > Models, set the model of the reviewer and the adversary to
+   `local-cli:codex`.
+
+This is never a fallback: a role with an API model and no key is still refused.
+
+- Codex counts as OpenAI's family. The bridge runs Codex or nothing, and an answer
+  from another CLI is refused.
+- Codex must be signed in with `codex login`, with its sign-in in a file
+  (`auth.json` in its home directory) rather than the system keyring.
+- `SCF_LOCAL_CLI_MODEL` applies to the builder's CLI only; Codex runs its own
+  default model.
+- `GET /repositories/{id}/readiness` reports `reviewer_not_configured` when the bridge
+  is down, too old or has no Codex. When Codex then gives no answer (not signed in, its
+  quota used up), the run pauses with `reviewer_unavailable` and its own message, and
+  you can retry it once that is fixed.
 
 ## Verification status
 
@@ -132,9 +167,9 @@ verification.
 | | `claude` | `codex` | `muse` |
 | --- | --- | --- | --- |
 | Implemented + unit-tested | Yes | Yes | Yes |
-| Tool suppression *configured* | Yes — empty `--allowedTools`, an explicit `--disallowedTools` deny-list, `--permission-mode dontAsk`, `--permission-prompts none` | Yes — `--sandbox read-only` | Yes — `--preset empty`, `--disable-shell`, `--disable-write`, `--disable-web-tools`, `--disable-request-user-input`, `--approval-mode untrusted`, and a fresh empty `--workspace` |
-| Tool suppression *enforced end to end* | **Not yet exercised by a test** (flag *acceptance* only — see "Security posture" below) | **Not yet exercised by a test** (same caveat) | **Not yet exercised by a test** (same caveat) |
-| Run against the real binary at all | **Yes** — this task's own end-to-end verification drove a real `claude` subprocess through the bridge in a real agent run | **No.** Argv construction, `--output-schema` handling, and stdin behavior are inferred from `codex exec --help` text, not from a live invocation | **Offline only.** The exact argv was run against the real binary with muse's offline `echo` provider: it is accepted, and the answer arrives as the `run.terminal.completed` event. `muse exec` cannot read stdin, so the prompt goes in a private (0600) temp file passed with `--prompt-file`. No live `meta` model call yet |
+| Tool suppression *configured* | Yes — `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, `--disable-slash-commands`, `--safe-mode`, empty `--allowedTools`, an explicit `--disallowedTools` deny-list, `--permission-mode dontAsk`, `--permission-prompts none` | Yes — `--ignore-user-config`, `--ignore-rules`, the tool features disabled, a permission profile that reads no file of yours, and a fresh `CODEX_HOME` that holds only a link to your sign-in | Yes — `--preset empty`, `--no-foreign-personal-context`, `--disable-shell`, `--disable-write`, `--disable-web-tools`, `--disable-request-user-input`, `--approval-mode untrusted`, and a fresh empty `--workspace` |
+| Tool suppression *enforced end to end* | **Yes** — the opt-in `live_local_cli` test makes one real call and checks that it has no tools and takes one turn | **Not yet exercised by a test** (see "Security posture" below) | **Not yet exercised by a test** (same caveat) |
+| Run against the real binary at all | **Yes** — this task's own end-to-end verification drove a real `claude` subprocess through the bridge in a real agent run | **Offline only.** The exact argv was run against the real binary (0.172.0) with a local server in place of the model: it is accepted, and the answer, the errors and the token counts are read from its events. No live model call yet | **Offline only.** The exact argv was run against the real binary with muse's offline `echo` provider: it is accepted, and the answer arrives as the `run.terminal.completed` event. `muse exec` cannot read stdin, so the prompt goes in a private (0600) temp file passed with `--prompt-file`. No live `meta` model call yet |
 | Why | — | The operator's `codex` subscription quota has been exhausted since before this sub-project started; every live verification across every task used `claude` only | — |
 
 **`claude` permission mode (#432).** The backend used to pass
@@ -153,6 +188,9 @@ run here when it is done (manual until #383).
 Pick the CLI's model with `SCF_LOCAL_CLI_MODEL` (for example
 `muse-wonder-full-1.0` or `muse-spark-1.3`); it becomes that CLI's `--model`
 flag (`-m` for codex). With the bridge, set it in the bridge's environment.
+A model, provider or environment variable set in `~/.claude/settings.json` or
+`~/.codex/config.toml` does not apply, because a call loads neither file: set
+the model here, and export the rest where the bridge starts.
 
 **If you set `SCF_LOCAL_CLI_PREFERENCE=codex` (or let `codex` win auto-detect
 because `claude` isn't installed), your own first run is the first real test
@@ -163,8 +201,7 @@ unexercised. It is a reason to know which one you are trusting.
 
 See `packages/agent-runtime/scf_agent/providers/local_cli/backends.py` —
 `CodexCliBackend`'s docstring spells out exactly what is inferred-from-docs
-vs. verified, and the module-level `TODO(local_cli behavioural verification)`
-covers both backends' tool-suppression enforcement gap.
+vs. verified.
 
 ## Resolution order
 
@@ -198,7 +235,6 @@ which CLI is preferred when more than one is detected; it defaults to
 > same shell you start the bridge from:
 >
 > ```bash
-> export SCF_CLI_BRIDGE_TOKEN=$(openssl rand -hex 16)
 > export SCF_LOCAL_CLI_PREFERENCE=codex   # optional; defaults to claude,codex
 > make cli-bridge
 > ```
@@ -220,7 +256,7 @@ which CLI is preferred when more than one is detected; it defaults to
 | CLI credentials | Never read or forwarded by the bridge. They stay in the host's keychain/CLI config and are used directly by the `claude`/`codex` subprocess the bridge spawns; the bridge itself only ever sees the request/response envelope text. |
 | Startup banner | An unconditional warning-level log line restates "DEVELOPMENT / SELF-HOST CONVENIENCE ONLY" every time the process starts, not only when the non-loopback override is set. |
 | Concurrency bound | At most `SCF_CLI_BRIDGE_MAX_CONCURRENCY` (default 4) `/v1/complete` calls may spawn a CLI subprocess at once — each can run for up to `SCF_LOCAL_CLI_TIMEOUT_S` (default 600s) and spends real subscription quota, so an unbounded burst is a plausible accident, not only an attack. |
-| CLI tool use | **Configured** off on every invocation (empty `--allowedTools` plus an explicit `--disallowedTools` deny-list, `--permission-mode dontAsk`, `--permission-prompts none` for `claude`; `--sandbox read-only` for `codex`) — the CLI is meant to be a text oracle only. Configuration has been verified to be *accepted* by the real `claude` CLI (it doesn't error on it); the `codex` flags have never been sent to the live binary at all (see "Verification status" above), so for `codex` even acceptance is unverified. **Enforcement has not yet been exercised end to end**: no test sends a prompt engineered to provoke a tool call and asserts none occurs (see the `TODO(local_cli behavioural verification)` in `packages/agent-runtime/scf_agent/providers/local_cli/backends.py`). Treat suppression as the intended, configured design, not as independently proven. |
+| CLI tool use | Configured off on every invocation — the CLI is meant to be a text oracle only: each call is a single model turn that loads no host configuration and runs in an empty directory. For `claude`, the opt-in `live_local_cli` test checks this against the real CLI. For `codex` and `muse` no live test does yet, so treat it as the intended, configured design. A CLI too old for one of the flags fails the run with the CLI's own message. |
 | Stderr redaction | Raw CLI stderr is passed through the shared `scf_api` secret redactor before it ever reaches the host log, when that package is installed; otherwise the bridge logs a loud warning that redaction is unavailable rather than silently skipping it. |
 | `/health` semantics | Reports detected CLIs and whether *this process's own* `SCF_CLI_BRIDGE_ALLOW_NON_LOOPBACK` was set — it is not, and cannot be, a report of the actual bound socket (that depends on how the process was launched; see "Setup" above). Confirm real exposure with `lsof -i :8099` if you need to. |
 
@@ -250,6 +286,11 @@ never silently reported as free.
   `PATH`, not just your interactive shell's.
 - **`stop_reason: auth_error`** — the CLI itself reported it is not logged in;
   run `claude login` / `codex login` again on the host.
+- **Run escalated with `soft_time_limit_exceeded`** — the run used up its time
+  limit. With the local CLI an agent run gets 3000 s by default; raise
+  `SCF_AGENT_RUN_SOFT_TIME_LIMIT` for longer runs (see
+  [reliability.md](reliability.md#agent-run-time-limit)). The steps made before
+  the limit are kept on the run.
 - **Worker container cannot resolve `host.docker.internal`** — on Docker
   Desktop (macOS/Windows) this resolves out of the box. On Linux Docker
   Engine, add `extra_hosts: ["host.docker.internal:host-gateway"]` to the
