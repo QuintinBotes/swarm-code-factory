@@ -73,7 +73,7 @@ def _deploy_gates(session: Session, principal: Principal) -> list[InboxItem]:
     items = []
     for deployment, environment in rows:
         try:
-            authorize_approver(deployment, environment, principal)
+            authorize_approver(session, deployment, environment, principal)
         except (SelfApprovalError, UnauthorizedApproverError):
             continue
         items.append(

@@ -18,7 +18,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.deps import Principal
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.services import deploy_providers
+from scf_api.services.agent_dispatch import repo_connected
+from scf_api.services.authz_service import AuthzService
 from scf_api.services.deploy_gate import GateReaders, gate_readers
+from scf_api.settings import get_settings
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
@@ -35,6 +38,7 @@ from scf_deploy.errors import (
     EnvironmentNotFoundError,
     InvalidTransitionError,
     PipelineNotFoundError,
+    RuleValidationError,
     SelfApprovalError,
     UnauthorizedApproverError,
     VersionConflictError,
@@ -69,13 +73,16 @@ from scf_deploy.states import (
     DeploymentState,
     DeploymentTrigger,
 )
+from scf_integrations.github import GitHubClient
 
 
 class NotInitiatorError(Exception):
     """Caller is neither the deployment initiator nor an admin."""
 
 
-def authorize_approver(dep: Deployment, env: Environment | None, principal: Principal) -> None:
+def authorize_approver(
+    session: Session, dep: Deployment, env: Environment | None, principal: Principal
+) -> None:
     """Raise unless ``principal`` may decide ``dep``."""
     actor = f"user:{principal.user_id}"
     agent_actor = f"agent:{principal.user_id}"
@@ -85,8 +92,15 @@ def authorize_approver(dep: Deployment, env: Environment | None, principal: Prin
         raise UnauthorizedApproverError("only a person decides a deployment")
     if env is not None:
         cfg = GateConfig.model_validate(env.gate_config or {})
-        if cfg.approver_user_ids and principal.user_id not in cfg.approver_user_ids:
-            raise UnauthorizedApproverError("principal is not in the environment approver group")
+        named = cfg.approver_user_ids or cfg.approver_team_ids
+        if named and principal.user_id not in cfg.approver_user_ids:
+            member = AuthzService(session).load_principal_context(
+                dep.workspace_id, principal.user_id
+            )
+            if not any(t.team_id in cfg.approver_team_ids for t in member.team_memberships):
+                raise UnauthorizedApproverError(
+                    "principal is not in the environment approver group"
+                )
 
 
 class DeploymentService:
@@ -224,6 +238,16 @@ class DeploymentService:
                         raise PipelineNotFoundError(f"approver {ident} not found")
             repo = self._repo(session, ws)
             existing = repo.get_pipeline_for_project(project_id)
+            # Development may have no GitHub App, and so no repository it could connect.
+            if (
+                (existing is None or existing.repo_id != repo_id)
+                and get_settings().environment != "development"
+                and not repo_connected(session, ws, GitHubClient.owner_repo(repo_id))
+            ):
+                raise RuleValidationError(
+                    f"{repo_id} is not connected to this workspace; "
+                    "connect it with POST /integration/repositories"
+                )
             if existing is None:
                 existing = EnvironmentPipeline(
                     workspace_id=ws,
@@ -537,7 +561,7 @@ class DeploymentService:
                     f"deployment is not awaiting approval (state={dep.state.value})"
                 )
             env = session.get(Environment, dep.environment_id)
-            authorize_approver(dep, env, principal)
+            authorize_approver(session, dep, env, principal)
             actor = f"user:{principal.user_id}"
             engine = self._engine(session, ws)
             if decision == "reject":
@@ -608,35 +632,12 @@ class DeploymentService:
         with self._sf() as session:
             repo = self._repo(session, ws)
             dep = repo.get_or_404(deployment_id)
-            target = repo.last_good(dep.environment_id, exclude_id=dep.id)
-            if target is None:
+            orchestrator = self._orchestrator(session, ws)
+            rb = orchestrator.start_rollback(dep, initiated_by=f"user:{principal.user_id}")
+            if rb is None:
                 raise InvalidTransitionError("no last-good artifact to roll back to")
-            rb = repo.create_deployment(
-                project_id=dep.project_id,
-                pipeline_id=dep.pipeline_id,
-                environment_id=dep.environment_id,
-                environment_name=dep.environment_name,
-                repo_id=dep.repo_id,
-                commit_sha=target.commit_sha,
-                artifact_ref=target.artifact_ref,
-                from_environment_name=dep.from_environment_name,
-                kind=DeploymentKind.ROLLBACK,
-                rollback_of=dep.id,
-                trigger=DeploymentTrigger.ROLLBACK,
-                initiated_by=f"user:{principal.user_id}",
-                state=DeploymentState.APPROVED,
-            )
-            session.flush()
-            repo.append_transition(
-                rb,
-                from_state=DeploymentState.REQUESTED.value,
-                to_state=DeploymentState.APPROVED.value,
-                event="rollback_initiated",
-                actor=f"user:{principal.user_id}",
-                effects=["trigger_deploy"],
-            )
             rb_id = rb.id
-            self._orchestrator(session, ws).advance(rb_id)
+            orchestrator.advance(rb_id)
             session.commit()
             self._audit_record(
                 "deployment.rollback",

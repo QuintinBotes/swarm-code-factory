@@ -246,6 +246,17 @@ def test_persist_writes_check_rows(session: Session, project_id) -> None:
     }
 
 
+def test_a_disabled_pipeline_passes_no_gate(session: Session, project_id) -> None:
+    seeded = seed_pipeline(session, project_id=project_id)
+    dep = make_deployment(session, seeded["env"]["dev"], "abc123")
+    assert _evaluator(session).evaluate(dep.id).can_proceed is True
+    seeded["pipeline"].enabled = False
+
+    ev = _evaluator(session).evaluate(dep.id)
+
+    assert (ev.can_proceed, ev.blocking_reasons) == (False, ["the pipeline is disabled"])
+
+
 def test_evaluate_is_total(session: Session, project_id) -> None:
     """Restricted-env cases always require approval; evaluation never raises."""
     seeded = seed_pipeline(session, project_id=project_id)

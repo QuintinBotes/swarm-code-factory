@@ -28,6 +28,9 @@ with `health_check_not_configured`.
 }
 ```
 
+Only an admin sees how an environment deploys: everyone else is shown the provider's name.
+Outside development, the repository must be one that is connected to the workspace.
+
 ## Providers
 
 | `provider` | Starts a deploy by | Options |
@@ -71,7 +74,7 @@ pipeline too.
 
 | Check | Refuses unless |
 |---|---|
-| `policy_allows` (always) | the repository's `.forge/policy.yaml` can be read, and its `deploy_rules` declare the environment or declare none |
+| `policy_allows` (always) | the pipeline is enabled, the repository's `.forge/policy.yaml` can be read, and its `deploy_rules` declare the environment or declare none |
 | `ci_green` (the default) | the commit, given by its full hash, has check runs, and every one completed and passed |
 | `spec_validated` | the merge gate recorded that the change met its spec, on this commit or on the pull request merged as it; a change with no spec has no such record |
 | `security_clean` | never yet: SCF does not count a commit's security findings, so leave it out of `required_checks` |
@@ -80,12 +83,21 @@ The policy is the one on the repository's default branch, and it adds to what th
 asks for:
 
 - An environment in `restricted_environments` needs a person's approval.
-- A deployment an agent starts needs one too, unless `allow_agent_deploy` is true.
+- A deployment an agent starts needs one too, unless `allow_agent_deploy` is true. Who
+  starts a deployment is read from the credential: an agent's token is an agent, an API
+  key bound to no person is an automation, and everyone else is a person. A request may
+  still ask for the agent's rules with `"trigger": "agent"`.
 - `risk_rules` in `enforcing` mode refuse a commit whose full hash cannot be found.
 
 A repository without a policy file has no rules: any environment may be deployed to with the
 approvals its pipeline asks for, and what an agent starts needs one. A session, or an API
-key bound to a person who may decide approvals, gives an approval.
+key bound to a person who may decide approvals, gives an approval. When the environment's
+`gate_config` lists `approver_user_ids` or `approver_team_ids`, only those people and the
+members of those teams do.
+
+A rollback starts at once, also of a disabled pipeline. With `rollback_requires_approval` in
+the environment's `gate_config` it waits for an approval first, and so does one that SCF
+starts itself.
 
 SCF reads both as the workspace's own GitHub App, which needs **Contents: read** for the
 policy and **Checks: read** for CI. Older commit statuses are not check runs and do not

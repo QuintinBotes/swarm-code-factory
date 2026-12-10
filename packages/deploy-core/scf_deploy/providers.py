@@ -215,7 +215,7 @@ class WebhookCommandProvider:
         return DeployHandle(
             provider=self.name,
             external_id=str(result.get("id", str(req.deployment_id))),
-            url=result.get("url", url),
+            url=result.get("url"),
         )
 
     def get_status(self, handle: DeployHandle) -> DeployStatus:
