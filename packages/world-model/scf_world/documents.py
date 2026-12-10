@@ -1,0 +1,363 @@
+"""The documents of synced sources, waiting to be read for facts (#760).
+
+Every function here works in the caller's transaction and leaves the commit to it.
+A row is claimed by a conditional UPDATE that sets a lease, so no lock is held while
+a document is read and a claim whose lease has passed can be taken again.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
+from typing import Any, cast
+
+from sqlalchemy import ColumnElement, CursorResult, Update, and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from scf_contracts.redaction import redact_secrets
+from scf_db.models import KnowledgeSource, RetrievalChunk
+from scf_db.models.enums import ChunkType
+from scf_db.models.world import WorldAllowance, WorldDocument
+from scf_world.reading import split_pages
+
+#: Longest document that is read.
+MAX_DOCUMENT_CHARS = 200_000
+#: The wait before each retry of a failed reading; after the last one it is ``failed``.
+RETRY_AFTER = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=25))
+#: How long a claimed document belongs to the reader that claimed it.
+LEASE = timedelta(minutes=35)
+
+#: Read of what a source syncs; code and commits never are.
+_TEXT_SUFFIXES = (".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc")
+_MCP_TEXT = (None, "text/markdown", "text/x-markdown", "text/plain", "text/html")
+
+
+def pages_per_day(config: Mapping[str, Any] | None) -> int:
+    """A source's daily limit in pages; 0, the default, means it is not read."""
+    world = (config or {}).get("world")
+    pages = world.get("pages_per_day") if isinstance(world, Mapping) else None
+    return pages if type(pages) is int and pages > 0 else 0
+
+
+def sources_read(session: Session) -> dict[uuid.UUID, int]:
+    """Every source that is switched on, with its daily limit."""
+    rows = session.execute(select(KnowledgeSource.id, KnowledgeSource.config)).all()
+    return {source_id: pages for source_id, config in rows if (pages := pages_per_day(config))}
+
+
+# --- queueing -------------------------------------------------------------- #
+
+
+def _is_document(path: str, chunk_type: ChunkType, language: str | None) -> bool:
+    if chunk_type is ChunkType.MCP_RESOURCE:
+        return language in _MCP_TEXT
+    if language is None:  # a tracker item: an issue, a pull request or a commit
+        return path.startswith("issues/")
+    if language != "markdown":  # what the sync calls everything that is not code
+        return False
+    return chunk_type in (ChunkType.README, ChunkType.SPEC, ChunkType.POLICY) or (
+        chunk_type is ChunkType.MARKDOWN and path.lower().endswith(_TEXT_SUFFIXES)
+    )
+
+
+def _source_documents(session: Session, source_id: uuid.UUID) -> list[tuple[str, str]]:
+    """``(path, text)`` of every document ``source_id`` holds, newest first.
+
+    The text is put back together from the pieces the index keeps, without the header
+    line each piece repeats.
+    """
+    # shortcut: reads all the source's pieces; by changed path once sources are too big for it.
+    rows = session.execute(
+        select(
+            RetrievalChunk.path,
+            RetrievalChunk.chunk_type,
+            RetrievalChunk.language,
+            RetrievalChunk.content,
+            RetrievalChunk.updated_at,
+            RetrievalChunk.start_line,
+            RetrievalChunk.end_line,
+            RetrievalChunk.chunk_metadata,
+        ).where(
+            RetrievalChunk.knowledge_source_id == source_id,
+            RetrievalChunk.chunk_type.not_in((ChunkType.CODE, ChunkType.SUMMARY)),
+        )
+    ).all()
+    pieces: dict[str, list[Any]] = {}
+    for row in rows:
+        if row.path and _is_document(row.path, row.chunk_type, row.language):
+            pieces.setdefault(row.path, []).append(row)
+
+    documents: list[tuple[datetime, str, str]] = []
+    for path, of_path in pieces.items():
+        of_path.sort(
+            key=lambda p: (
+                p.start_line or 0,
+                (p.chunk_metadata or {}).get("chunk_index", 0),
+                p.end_line or 0,
+            )
+        )
+        bodies: list[str] = []
+        header = None
+        for piece in of_path:
+            first, _, body = piece.content.partition("\n")
+            repeated = first == header or first.startswith(path)
+            bodies.append(body if repeated else piece.content)
+            header = first
+        text = "\n\n".join(body.strip("\n") for body in bodies)
+        if text.strip():
+            documents.append((max(piece.updated_at for piece in of_path), path, text))
+    documents.sort(key=lambda doc: doc[0], reverse=True)
+    return [(path, text) for _, path, text in documents]
+
+
+def content_hash(text: str) -> str:
+    """The same for texts that differ only in white space."""
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
+
+
+def document_ref(source_id: uuid.UUID, path: str) -> str:
+    """The ``source_ref`` of a synced document; a path too long for it is cut and hashed."""
+    ref = f"knowledge:{source_id}/{path}"
+    return ref if len(ref) <= 512 else f"{ref[:447]}:{hashlib.sha256(ref.encode()).hexdigest()}"
+
+
+def latest_version(session: Session, workspace_id: uuid.UUID, source_ref: str) -> int:
+    """The newest version recorded of a document; 0 for a new one."""
+    newest = session.scalar(
+        select(func.max(WorldDocument.version)).where(
+            WorldDocument.workspace_id == workspace_id, WorldDocument.source_ref == source_ref
+        )
+    )
+    return newest or 0
+
+
+def queue_documents(session: Session, source_id: uuid.UUID, *, now: datetime) -> int:
+    """Queue what is new or changed in a source since its last sync was looked at; how many.
+
+    A source that is off, or has not synced since, queues nothing. The source's row lock
+    keeps two workers from queueing one sync twice.
+    """
+    source = session.scalar(
+        select(KnowledgeSource)
+        .where(KnowledgeSource.id == source_id)
+        .with_for_update(skip_locked=True)
+    )
+    if source is None or not pages_per_day(source.config) or source.last_synced_at is None:
+        return 0
+    world, synced = source.config["world"], source.last_synced_at.isoformat()
+    if world.get("queued_sync") == synced:
+        return 0
+    source.config = {**source.config, "world": {**world, "queued_sync": synced}}
+
+    latest: dict[str, tuple[int, str]] = {}
+    for ref, version, known in session.execute(
+        select(WorldDocument.source_ref, WorldDocument.version, WorldDocument.content_hash)
+        .where(WorldDocument.knowledge_source_id == source_id)
+        .order_by(WorldDocument.version)
+    ):
+        latest[ref] = (version, known)
+
+    queued = 0
+    for path, stored in _source_documents(session, source_id):
+        text = redact_secrets(stored)
+        ref, digest = document_ref(source_id, path), content_hash(text)
+        version, known = latest.get(ref, (0, ""))
+        if digest == known:
+            continue
+        session.execute(
+            update(WorldDocument)
+            .where(
+                WorldDocument.workspace_id == source.workspace_id,
+                WorldDocument.source_ref == ref,
+                WorldDocument.status.in_(("pending", "waiting")),
+            )
+            .values(status="cancelled", error="a newer version was synced")
+        )
+        too_long = len(text) > MAX_DOCUMENT_CHARS
+        session.add(
+            WorldDocument(
+                workspace_id=source.workspace_id,
+                knowledge_source_id=source_id,
+                source_ref=ref,
+                path=path,
+                version=version + 1,
+                content_hash=digest,
+                text=None if too_long else text,
+                status="failed" if too_long else "pending",
+                error=f"longer than {MAX_DOCUMENT_CHARS:,} characters" if too_long else None,
+                created_at=now + timedelta(microseconds=queued),  # read in this order
+            )
+        )
+        queued += 1
+    session.flush()
+    return queued
+
+
+# --- claiming -------------------------------------------------------------- #
+
+
+def _due(now: datetime) -> ColumnElement[bool]:
+    return or_(
+        and_(
+            WorldDocument.status.in_(("pending", "waiting")),
+            or_(WorldDocument.next_attempt_at.is_(None), WorldDocument.next_attempt_at <= now),
+        ),
+        and_(WorldDocument.status == "running", WorldDocument.lease_until < now),
+    )
+
+
+def due_documents(
+    session: Session, sources: Iterable[uuid.UUID], *, now: datetime, limit: int
+) -> list[uuid.UUID]:
+    """Up to ``limit`` documents of ``sources`` to read next, less those being read now."""
+    running = session.scalar(
+        select(func.count()).where(
+            WorldDocument.status == "running", WorldDocument.lease_until >= now
+        )
+    )
+    return list(
+        session.scalars(
+            select(WorldDocument.id)
+            .where(WorldDocument.knowledge_source_id.in_(list(sources)), _due(now))
+            .order_by(WorldDocument.created_at, WorldDocument.id)
+            .limit(max(0, limit - (running or 0)))
+        )
+    )
+
+
+@dataclass(frozen=True)
+class Claim:
+    """A document one reader holds: ``attempt`` tells it apart from any other's claim."""
+
+    document_id: uuid.UUID
+    workspace_id: uuid.UUID
+    source_ref: str
+    path: str
+    text: str
+    pages: tuple[str, ...]
+    attempt: int
+
+    def held(self) -> ColumnElement[bool]:
+        return and_(
+            WorldDocument.id == self.document_id,
+            WorldDocument.status == "running",
+            WorldDocument.attempts == self.attempt,
+        )
+
+
+def _changed(session: Session, statement: Update) -> bool:
+    result = session.execute(statement.execution_options(synchronize_session=False))
+    return bool(cast("CursorResult[Any]", result).rowcount)
+
+
+def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -> Claim | None:
+    """Claim a due document and reserve its pages for today; ``None`` when it is not to be read.
+
+    Too many pages for what is left of today leave it ``waiting`` until tomorrow.
+    """
+    row = session.get(WorldDocument, document_id)
+    source = session.get(KnowledgeSource, row.knowledge_source_id) if row else None
+    if row is None or source is None or row.text is None:
+        return None
+    limit = pages_per_day(source.config)
+    if not limit or not _changed(
+        session,
+        update(WorldDocument)
+        .where(WorldDocument.id == document_id, _due(now))
+        .values(
+            status="running",
+            attempts=WorldDocument.attempts + 1,
+            lease_until=now + LEASE,
+            next_attempt_at=None,
+            error=None,
+        ),
+    ):
+        return None
+    session.refresh(row)
+    pages = tuple(split_pages(row.source_ref, row.text))
+    row.pages = len(pages)
+    if row.attempts > len(RETRY_AFTER) + 1:
+        row.status, row.error = "failed", "the reading was interrupted every time it was tried"
+    elif len(pages) > limit:
+        row.status = "failed"
+        row.error = f"it has {len(pages)} pages, more than the daily limit of {limit}"
+    elif not reserve(
+        session, row.workspace_id, f"source:{source.id}", len(pages), limit=limit, now=now
+    ):
+        row.status, row.error = "waiting", "the daily limit is reached"
+        row.attempts -= 1
+        row.next_attempt_at = datetime.combine(now.date() + timedelta(days=1), time(), UTC)
+    if row.status != "running":
+        row.lease_until = None
+        session.flush()
+        return None
+    session.flush()
+    return Claim(
+        document_id,
+        row.workspace_id,
+        row.source_ref,
+        row.path or row.source_ref,
+        row.text,
+        pages,
+        row.attempts,
+    )
+
+
+def reserve(
+    session: Session, workspace_id: uuid.UUID, bucket: str, pages: int, *, limit: int, now: datetime
+) -> bool:
+    """Take ``pages`` from today's ``limit`` of ``bucket``, all of them or none."""
+    row = (
+        WorldAllowance.workspace_id == workspace_id,
+        WorldAllowance.bucket == bucket,
+        WorldAllowance.day == now.date(),
+    )
+    if session.scalar(select(WorldAllowance.id).where(*row)) is None:
+        try:
+            with session.begin_nested():
+                session.add(
+                    WorldAllowance(workspace_id=workspace_id, bucket=bucket, day=now.date(), used=0)
+                )
+        except IntegrityError:
+            pass  # another worker just added it
+    return _changed(
+        session,
+        update(WorldAllowance)
+        .where(*row, WorldAllowance.used + pages <= limit)
+        .values(used=WorldAllowance.used + pages),
+    )
+
+
+def used_today(session: Session, source_id: uuid.UUID, *, now: datetime) -> int:
+    """The pages of today's limit a source has used."""
+    used = session.scalar(
+        select(WorldAllowance.used).where(
+            WorldAllowance.bucket == f"source:{source_id}", WorldAllowance.day == now.date()
+        )
+    )
+    return used or 0
+
+
+# --- while and after reading ----------------------------------------------- #
+
+
+def update_claimed(session: Session, claim: Claim, **values: Any) -> bool:
+    """Set ``values`` on a claimed document; ``False`` once it is no longer the claimer's."""
+    return _changed(session, update(WorldDocument).where(claim.held()).values(**values))
+
+
+def fail_document(session: Session, claim: Claim, reason: str, *, now: datetime) -> None:
+    """End a reading that failed: to be tried again after a wait, or ``failed`` for good."""
+    again = claim.attempt <= len(RETRY_AFTER)
+    update_claimed(
+        session,
+        claim,
+        status="pending" if again else "failed",
+        next_attempt_at=now + RETRY_AFTER[claim.attempt - 1] if again else None,
+        lease_until=None,
+        error=redact_secrets(reason)[:500],
+    )

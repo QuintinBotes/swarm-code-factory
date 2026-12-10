@@ -58,6 +58,7 @@ with workflow.unsafe.imports_passed_through():
         EVENT_RESUME,
         AgentRunResultDTO,
         CleanupInput,
+        FactoryGateInput,
         RunAgentInput,
         ServiceStationInput,
         ServiceStationResult,
@@ -89,6 +90,10 @@ _PERSIST_RETRY = RetryPolicy(maximum_attempts=0)  # 0 == unlimited
 _ONCE = RetryPolicy(maximum_attempts=1)
 _THRICE = RetryPolicy(maximum_attempts=3)
 _GATE_TIMEOUT = timedelta(seconds=60)
+#: How a paused run waits: the gate is asked again this often, without limit (#610).
+_FACTORY_GATE_RETRY = RetryPolicy(
+    initial_interval=timedelta(seconds=30), backoff_coefficient=1.0, maximum_attempts=0
+)
 #: A human station re-reads its gate at least this often, Signal or not.
 _GATE_WAKE = timedelta(minutes=15)
 #: Runs recorded before human stations ran failed at them; they replay that way.
@@ -98,6 +103,8 @@ HUMAN_STATIONS_PATCH = "human-stations"
 #: changes where recorded runs continued, so a change needs its own patch.
 HISTORY_LIMIT = 10_000
 CONTINUE_AS_NEW_PATCH = "continue-as-new"
+#: #610: a run waits at the factory gate before each visit; earlier histories had none.
+FACTORY_GATE_PATCH = "factory-gate-610"
 
 
 class _Cancelled(Exception):
@@ -169,6 +176,7 @@ class StationWorkflow:
         try:
             while self._state not in terminals:
                 self._check_cancel()
+                await self._factory_gate()
                 await self._visit(line, evaluator, terminals)
         except _Cancelled:
             return await self._do_cancel()
@@ -179,6 +187,23 @@ class StationWorkflow:
             await self._transition("failed", EVENT_ACTIVITY_FAILED, "failed", {"reason": reason})
             raise
         return self._state
+
+    async def _factory_gate(self) -> None:
+        """Wait here, between stations, while the factory is paused (#610)."""
+        if self._gate is not None or not workflow.patched(FACTORY_GATE_PATCH):
+            return  # a visit carried over continue-as-new is already inside its station
+        assert self._params is not None
+        await self._cancellable(
+            workflow.start_activity(
+                "scf.factory_gate",
+                arg=FactoryGateInput(
+                    workflow_run_id=self._params.workflow_run_id,
+                    workspace_id=self._params.workspace_id,
+                ),
+                start_to_close_timeout=_GATE_TIMEOUT,
+                retry_policy=_FACTORY_GATE_RETRY,
+            )
+        )
 
     # ------------------------------------------------------------------ #
     # One visit                                                           #

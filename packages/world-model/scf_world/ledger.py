@@ -351,6 +351,8 @@ class EvidenceData:
     start_offset: int
     end_offset: int
     doc_time: datetime | None
+    #: The read document it came from (#760); ``None`` for older quotes.
+    document_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)

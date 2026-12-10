@@ -224,6 +224,30 @@ def test_parse_reply_truncated_is_salvaged() -> None:
     assert [drop.reason for drop in drops] == [DropReason.TRUNCATED_REPLY]
 
 
+def test_parse_reply_cuts_off_where_it_repeats_itself() -> None:
+    said = _item().model_dump(mode="json", by_alias=True)
+    other = {**said, "value": "Bonn"}
+    items, drops = parse_reply(json.dumps({"statements": [said, other, said, said, said, other]}))
+    assert [item.value for item in items] == ["Berlin", "Bonn", "Berlin"]
+    assert [drop.reason for drop in drops] == [DropReason.REPEATED_REPLY] * 3
+    assert drops[-1].item == other
+
+    cut = json.dumps({"statements": [said] * 4})[:-20]  # it ran until it was stopped
+    items, drops = parse_reply(cut)
+    assert len(items) == 2
+    assert [drop.reason for drop in drops] == [
+        DropReason.REPEATED_REPLY,
+        DropReason.TRUNCATED_REPLY,
+    ]
+
+
+def test_an_item_longer_than_the_ledger_keeps_is_thrown_out_alone() -> None:
+    said = _item().model_dump(mode="json", by_alias=True)
+    items, drops = parse_reply(json.dumps({"statements": [{**said, "phrase": "x" * 513}, said]}))
+    assert len(items) == 1
+    assert [drop.reason for drop in drops] == [DropReason.MALFORMED_ITEM]
+
+
 def test_parse_reply_not_json_at_all() -> None:
     items, drops = parse_reply("I could not find any statements.")
     assert items == []
