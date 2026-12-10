@@ -2,10 +2,12 @@
 
 ``deploy/scripts/deploy-provider-e2e.sh`` runs this on its own compose stack:
 
-    app     the sample application and its webhook, standard library only
-    drive   inside the API's container: deploy a good commit, then a bad one as a
-            canary, and check that the bad one is aborted, the good one restored, and
-            the two changes judged ``worked`` and ``failed``
+    app     the sample application, its webhook and its repository as GitHub serves
+            it, standard library only
+    drive   inside the API's container: check that the repository's policy decides,
+            deploy a good commit, then a bad one as a canary, and check that the bad
+            one is aborted, the good one restored, and the two changes judged
+            ``worked`` and ``failed``
 
 What a deployment does not make itself (the two landed changes, the bad one's risk
 class and a second person) is written to the database; the rest goes through the API.
@@ -13,6 +15,7 @@ class and a second person) is written to the database; the rest goes through the
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import threading
@@ -38,9 +41,16 @@ class App(BaseHTTPRequestHandler):
     """Serves the commit it was last deployed at, and is unhealthy at ``BAD``."""
 
     live: str | None = None
+    #: The repository's ``deploy_rules``; ``None`` while its policy cannot be read.
+    rules: dict[str, Any] | None = {}  # noqa: RUF012
     deploys: dict[str, str] = {}  # noqa: RUF012 - one application per process
 
     def do_POST(self) -> None:
+        if self.path.startswith("/app/installations/"):
+            return self._answer(201, {"token": "sample"})
+        if self.path == "/rules":
+            App.rules = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["rules"]
+            return self._answer(200, {})
         if self.headers.get("X-Forge-Signature") != HOOK_SECRET:
             return self._answer(403, {})
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -56,6 +66,15 @@ class App(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/health":
             return self._answer(503 if App.live == BAD else 200, {"commit": App.live})
+        if self.path == f"/repos/{REPO}/contents/.forge/policy.yaml":
+            if App.rules is None:
+                return self._answer(503, {"message": "Service Unavailable"})
+            policy = json.dumps({"repo_id": REPO, "deploy_rules": App.rules})
+            content = base64.b64encode(policy.encode()).decode()
+            return self._answer(200, {"encoding": "base64", "content": content})
+        if self.path.startswith(f"/repos/{REPO}/commits/"):
+            run = {"name": "build", "status": "completed", "conclusion": "success"}
+            return self._answer(200, {"check_runs": [run]})
         state = App.deploys.get(self.path.removeprefix("/deploys/"))
         return self._answer(200 if state else 404, {"state": state})
 
@@ -170,8 +189,29 @@ def seed() -> tuple[str, str, str]:
     return project_id, keys[0], keys[1]
 
 
+def app_key() -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    return (
+        rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        .private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        .decode()
+    )
+
+
 def drive() -> None:
     project, key, approver = seed()
+    call(
+        "PUT",
+        f"{API}/integration/github/app-credentials",
+        {"app_id": "1", "installation_id": "1", "private_key": app_key()},
+        key=key,
+    )
     call(
         "POST",
         f"{API}/auth/secrets",
@@ -194,7 +234,7 @@ def drive() -> None:
             "name": "production",
             "rank": 0,
             "requires_approval": False,
-            "gate_config": {"required_checks": []},
+            "gate_config": {"required_checks": ["ci_green"]},
             "provider_config": provider,
             "health_check": health,
         }
@@ -206,6 +246,11 @@ def drive() -> None:
         result: dict[str, Any] = call(
             "POST", f"{API}/projects/{project}/deployments", body, key=key
         )
+        return result
+
+    def approve(deployment: dict[str, Any]) -> dict[str, Any]:
+        url = f"{API}/deployments/{deployment['id']}/decision"
+        result: dict[str, Any] = call("POST", url, {"decision": "approve"}, key=approver)
         return result
 
     def settled(deployment: dict[str, Any]) -> dict[str, Any]:
@@ -230,8 +275,22 @@ def drive() -> None:
         )
 
     configure(webhook, http)
+    for what, rules, reason in (
+        ("does not declare the environment", {"environments": ["staging"]}, "not declared"),
+        ("cannot be read", None, "could not be read"),
+    ):
+        call("POST", f"{APP}/rules", {"rules": rules})
+        refused = deploy(GOOD)
+        check(
+            f"a policy that {what} refuses: {refused['failure_reason']}",
+            refused["state"] == "gate_rejected" and reason in refused["failure_reason"],
+        )
+    call("POST", f"{APP}/rules", {"rules": {"restricted_environments": ["production"]}})
     good = deploy(GOOD)
+    check("an environment it restricts waits for a person", good["state"] == "awaiting_approval")
+    good = approve(good)
     check("the deploy is in progress when the API answers", good["state"] == "deploying")
+    call("POST", f"{APP}/rules", {"rules": {}})
     good = settled(good)
     check("the worker finishes the good deploy", good["state"] == "succeeded")
     live = call("GET", f"{APP}/health")["commit"]
@@ -239,13 +298,7 @@ def drive() -> None:
 
     bad = deploy(BAD)
     check("the bad change waits for a person", bad["state"] == "awaiting_approval")
-    call(
-        "POST",
-        f"{API}/deployments/{bad['id']}/decision",
-        {"decision": "approve"},
-        key=approver,
-    )
-    bad = settled(bad)
+    bad = settled(approve(bad))
     rollout = call("GET", f"{API}/deployments/{bad['id']}/rollout", key=key)
     check(f"its canary is aborted: {bad['failure_reason']}", rollout["decision"] == "aborted")
     check("and rolled back", bad["state"] == "rolled_back")

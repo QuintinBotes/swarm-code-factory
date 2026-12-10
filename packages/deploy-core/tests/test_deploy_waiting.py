@@ -12,11 +12,13 @@ from conftest import (
     FakeGitHub,
     FakePolicyReader,
     FakeValidationReader,
+    make_approved,
     make_deployment,
     seed_pipeline,
 )
 from sqlalchemy.orm import Session
 
+from scf_contracts.dtos import DeployRules
 from scf_contracts.testing import RecordingRiskReader
 from scf_db.models.deployment import Deployment, Environment
 from scf_deploy.errors import (
@@ -81,7 +83,7 @@ def env(session: Session, project_id: uuid.UUID) -> Environment:
 
 
 def approved(session: Session, env: Environment) -> Deployment:
-    return make_deployment(session, env, "new222", state=DeploymentState.APPROVED)
+    return make_approved(session, env, "new222")
 
 
 # ------------------------------------------------------------------- refusals
@@ -110,13 +112,13 @@ def test_the_gate_refuses_a_deployment_without_a_provider_or_a_health_check(
     assert str(error) in (dep.failure_reason or "")
 
 
-def test_a_provider_that_goes_after_the_gate_fails_the_deployment(
+def test_a_provider_that_goes_before_the_approval_rejects_the_deployment(
     session: Session, env: Environment
 ) -> None:
     dep = approved(session, env)
     orch = orchestrator(session, provider_resolver=refuse(ProviderNotConfiguredError("gone")))
 
-    assert orch.advance(dep.id) is DeploymentState.FAILED
+    assert orch.advance(dep.id) is DeploymentState.GATE_REJECTED
 
     assert dep.failure_reason == "deploy_provider_not_configured: gone"
 
@@ -131,6 +133,41 @@ def test_a_provider_that_refuses_the_deploy_fails_it(session: Session, env: Envi
     assert orchestrator(session, provider=Refusing()).advance(dep.id) is DeploymentState.FAILED
 
     assert dep.failure_reason == "webhook deploy failed: 503"
+
+
+# ------------------------------------------------------------ after the approval
+@pytest.mark.parametrize(
+    ("readers", "reason"),
+    [
+        ({"ci": FakeGitHub(status="failure")}, "CI combined status is failure"),
+        ({"policy": None}, "policy"),
+        ({"policy": FakePolicyReader(DeployRules(environments=["dev"]))}, "not declared"),
+    ],
+)
+def test_an_approved_deployment_goes_out_only_while_its_gate_passes(
+    session: Session, env: Environment, readers: dict[str, Any], reason: str
+) -> None:
+    dep = approved(session, env)
+    provider = NullDeployProvider()
+
+    state = orchestrator(session, provider=provider, **readers).advance(dep.id)
+
+    assert (state, provider.triggered) == (DeploymentState.GATE_REJECTED, [])
+    assert reason in (dep.failure_reason or "")
+
+
+def test_a_deployment_that_needed_no_approval_waits_for_none_it_now_needs(
+    session: Session, project_id: uuid.UUID
+) -> None:
+    dev = seed_pipeline(session, project_id=project_id)["env"]["dev"]
+    dep = make_deployment(session, dev, "new222", state=DeploymentState.APPROVED)
+    provider = NullDeployProvider()
+    restricting = FakePolicyReader(DeployRules(restricted_environments=["dev"]))
+
+    state = orchestrator(session, provider=provider, policy=restricting).advance(dep.id)
+
+    assert (state, provider.triggered) == (DeploymentState.GATE_REJECTED, [])
+    assert "a person's approval" in (dep.failure_reason or "")
 
 
 # -------------------------------------------------------------------- polling

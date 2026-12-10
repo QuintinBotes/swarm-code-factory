@@ -25,6 +25,7 @@ frozen surface:
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -565,6 +566,21 @@ class GitHubClient:
         )
         self._raise_for_status(resp)
         return str(resp.json().get("sha") or "")
+
+    def default_branch_file(self, repo: str, path: str) -> bytes | None:
+        """A file on ``repo``'s default branch; ``None`` when there is none (#612)."""
+        r = self.owner_repo(repo)
+        action = "default_branch_file"
+        resp = self._request("GET", f"/repos/{r}/contents/{quote(path)}", action=action, repo=r)
+        if resp.status_code == 404:
+            # A repository GitHub does not show us is a 404 too, and that is not "no file".
+            self._raise_for_status(self._request("GET", f"/repos/{r}", action=action, repo=r))
+            return None
+        self._raise_for_status(resp)
+        data = resp.json()
+        if not isinstance(data, dict) or data.get("encoding") != "base64":
+            raise GitHubError(f"{path} is not a file GitHub can show")
+        return base64.b64decode(data["content"])
 
     def request_reviews(self, pr: PullRequest, reviewers: list[str]) -> None:
         repo = self.owner_repo(pr.repo)

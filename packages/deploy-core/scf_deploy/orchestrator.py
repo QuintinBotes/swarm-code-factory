@@ -48,6 +48,7 @@ from scf_deploy.schemas import (
     DeployRequest,
     DeployStatus,
     GateConfig,
+    GateEvaluation,
     HealthCheckResult,
     HealthCheckSpec,
 )
@@ -118,6 +119,7 @@ class DeploymentOrchestrator:
 
     # ------------------------------------------------------------------ drive
     def advance(self, deployment_id: uuid.UUID) -> DeploymentState:
+        gated = False  # whether this call has evaluated the gate
         for _ in range(self.max_steps):
             dep = self.repo.get_or_404(deployment_id)
             state = dep.state
@@ -128,10 +130,13 @@ class DeploymentOrchestrator:
             elif state == DeploymentState.GATE_EVALUATING:
                 if not self._evaluate_gate(dep):
                     break  # awaiting human approval
+                gated = True
             elif state == DeploymentState.AWAITING_APPROVAL:
                 break
             elif state == DeploymentState.APPROVED:
-                self._trigger_deploy(dep)
+                # It may have waited long for its approval. A rollback has no gate.
+                if gated or dep.rollback_of is not None or self._gate_still_passes(dep):
+                    self._trigger_deploy(dep)
             elif state == DeploymentState.DEPLOYING:
                 if not self._poll_deploy(dep):
                     break  # provider pending; the worker's timer polls again
@@ -149,8 +154,9 @@ class DeploymentOrchestrator:
         return self.repo.get_or_404(deployment_id).state
 
     # ----------------------------------------------------------------- steps
-    def _evaluate_gate(self, dep: Deployment) -> bool:
-        ev = self.evaluator.evaluate(dep.id, persist=True)
+    def _gate(self, dep: Deployment, *, persist: bool) -> GateEvaluation:
+        """The gate's decision, with what the environment needs to deploy at all."""
+        ev = self.evaluator.evaluate(dep.id, persist=persist)
         env = self._env_for(dep)
         for resolve, config in (
             (self.provider_resolver, env.provider_config if env else {}),
@@ -170,15 +176,32 @@ class DeploymentOrchestrator:
                     "the change's risk class requires a canary rollout, which needs a health "
                     f"check; none is configured for {dep.environment_name!r}"
                 )
+        return ev
+
+    def _reject(self, dep: Deployment, reasons: list[str]) -> None:
+        dep.failure_reason = "; ".join(reasons) or "gate blocked"
+        self.engine.transition(
+            dep.id,
+            DeploymentEvent(
+                type=DeploymentEventType.GATE_FAILED,
+                payload={"blocking_reasons": reasons},
+            ),
+        )
+
+    def _gate_still_passes(self, dep: Deployment) -> bool:
+        """Evaluate an approved deployment's gate again; reject it when it no longer passes."""
+        ev = self._gate(dep, persist=False)  # the recorded checks stay those that were approved
+        if ev.requires_human_approval and not self.repo.distinct_approver_count(dep.id):
+            ev.can_proceed = False
+            ev.blocking_reasons.append("the deployment now needs a person's approval")
         if not ev.can_proceed:
-            dep.failure_reason = "; ".join(ev.blocking_reasons) or "gate blocked"
-            self.engine.transition(
-                dep.id,
-                DeploymentEvent(
-                    type=DeploymentEventType.GATE_FAILED,
-                    payload={"blocking_reasons": ev.blocking_reasons},
-                ),
-            )
+            self._reject(dep, ev.blocking_reasons)
+        return ev.can_proceed
+
+    def _evaluate_gate(self, dep: Deployment) -> bool:
+        ev = self._gate(dep, persist=True)
+        if not ev.can_proceed:
+            self._reject(dep, ev.blocking_reasons)
             return True
         if ev.requires_human_approval:
             self.engine.transition(

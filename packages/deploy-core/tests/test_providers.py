@@ -19,6 +19,7 @@ from scf_deploy.schemas import (
     DeployProviderConfig,
     DeployRequest,
     DeployStatus,
+    masked_provider_config,
 )
 
 
@@ -164,6 +165,29 @@ def test_webhook_restores_only_when_its_config_says_so(
 def test_a_provider_config_holds_no_secret() -> None:
     with pytest.raises(ValueError, match="secret_name"):
         DeployProviderConfig.model_validate({"provider": "webhook", "secret": "s3cr3t"})
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["Authorization", "Cookie", "X-Auth-Token", "X-Client-Secret", "x-api-key", "X-Password"],
+)
+def test_a_credential_is_named_not_put_in_the_headers(header: str) -> None:
+    with pytest.raises(ValueError, match="secret_name"):
+        DeployProviderConfig.model_validate({"headers": {"X-Team": "web", header: "v"}})
+
+    stored = {"provider": "webhook", "secret": "v", "headers": {header: "v", "X-Team": "web"}}
+    assert masked_provider_config(stored) == {
+        "provider": "webhook",
+        "secret": "***",
+        "headers": {header: "***", "X-Team": "web"},
+    }
+    assert stored["secret"] == "v"
+
+
+def test_headers_map_names_to_values() -> None:
+    DeployProviderConfig.model_validate({"headers": {"X-Team": "web"}})
+    with pytest.raises(ValueError, match="headers"):
+        DeployProviderConfig.model_validate({"headers": [["X-Team", "web"]]})
 
 
 def test_webhook_requires_url() -> None:

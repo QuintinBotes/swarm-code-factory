@@ -41,6 +41,42 @@ def test_a_deployment_is_created_without_merging_into_its_commit() -> None:
     }
 
 
+_FILE, _REPO = "GET /repos/org/api/contents/.forge/policy.yaml", "GET /repos/org/api"
+
+
+@pytest.mark.parametrize(
+    ("answers", "content"),
+    [
+        (
+            {_FILE: httpx.Response(200, json={"encoding": "base64", "content": "YTog\nMQ=="})},
+            b"a: 1",
+        ),
+        ({_FILE: httpx.Response(404), _REPO: httpx.Response(200, json={})}, None),
+    ],
+)
+def test_a_file_is_read_from_the_default_branch(
+    answers: dict[str, httpx.Response], content: bytes | None
+) -> None:
+    client = GitHub(answers).client
+    assert client.default_branch_file("github.com/org/api", ".forge/policy.yaml") == content
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {_FILE: httpx.Response(404), _REPO: httpx.Response(404)},
+        {_FILE: httpx.Response(403)},
+        {_FILE: httpx.Response(200, json=[{"name": "a file in a directory"}])},
+        {_FILE: httpx.Response(200, json={"type": "symlink", "target": "policy.yaml"})},
+    ],
+)
+def test_a_file_that_cannot_be_read_is_not_a_missing_one(
+    answers: dict[str, httpx.Response],
+) -> None:
+    with pytest.raises(GitHubError):
+        GitHub(answers).client.default_branch_file("org/api", ".forge/policy.yaml")
+
+
 @pytest.mark.parametrize(
     ("statuses", "state"),
     [([], "pending"), ([{"state": "in_progress"}], "in_progress"), ([{"state": "error"}], "error")],

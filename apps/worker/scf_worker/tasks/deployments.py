@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_agent.sandbox import SandboxSettings
 from scf_api.observability.audit import AuditCategory
 from scf_api.services import deploy_providers
+from scf_api.services.deploy_gate import GateReaders, gate_readers
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
@@ -87,11 +88,8 @@ def _run_in_sandbox(workspace_id: uuid.UUID, command: str, timeout_s: int) -> in
 def _orchestrator(
     session: Session,
     workspace_id: uuid.UUID,
+    readers: GateReaders,
     *,
-    policy: PolicyReader | None,
-    ci: CIReader | None,
-    validation: ValidationReader | None,
-    security: SecurityReader | None,
     provider_resolver: ProviderResolver | None,
     health_resolver: HealthResolver | None,
 ) -> DeploymentOrchestrator:
@@ -101,10 +99,10 @@ def _orchestrator(
         provider_resolver=provider_resolver or deploy_providers.provider_resolver(workspace_id),
         health_resolver=health_resolver
         or deploy_providers.health_resolver(partial(_run_in_sandbox, workspace_id)),
-        policy=policy,
-        ci=ci,
-        validation=validation,
-        security=security,
+        policy=readers.policy,
+        ci=readers.ci,
+        validation=readers.validation,
+        security=readers.security,
         risk=DbRiskReader(session),
         audit=_audit,
     )
@@ -146,6 +144,15 @@ def request_deployment_sync(
     deployment, and :class:`GateBlockedError` when the named commit cannot be
     resolved and the repository enforces risk (#335).
     """
+    readers = gate_readers(
+        workspace_id,
+        session_factory,
+        policy=policy,
+        ci=ci,
+        validation=validation,
+        security=security,
+        commits=commits,
+    )
     with session_factory() as session:
         repo = DeploymentRepository(session, workspace_id=workspace_id)
         pipeline = repo.get_pipeline_for_project(project_id)
@@ -162,7 +169,10 @@ def request_deployment_sync(
             raise DeploymentConflictError(f"an active deployment already exists for {env.name!r}")
         pred = repo.predecessor(env)
         commit_sha = resolve_commit(
-            pipeline.repo_id, request.commit_sha, commits=commits, policy=policy
+            pipeline.repo_id,
+            request.commit_sha,
+            commits=readers.commits,
+            policy=readers.policy,
         )
         dep = repo.create_deployment(
             project_id=project_id,
@@ -186,10 +196,7 @@ def request_deployment_sync(
         _orchestrator(
             session,
             workspace_id,
-            policy=policy,
-            ci=ci,
-            validation=validation,
-            security=security,
+            readers,
             provider_resolver=provider_resolver,
             health_resolver=health_resolver,
         ).advance(dep_id)
@@ -210,14 +217,19 @@ def advance_deployment_sync(
     health_resolver: HealthResolver | None = None,
 ) -> DeploymentState:
     """Resume driving a deployment (e.g. after a provider status callback)."""
+    readers = gate_readers(
+        workspace_id,
+        session_factory,
+        policy=policy,
+        ci=ci,
+        validation=validation,
+        security=security,
+    )
     with session_factory() as session:
         state = _orchestrator(
             session,
             workspace_id,
-            policy=policy,
-            ci=ci,
-            validation=validation,
-            security=security,
+            readers,
             provider_resolver=provider_resolver,
             health_resolver=health_resolver,
         ).advance(deployment_id)
@@ -253,10 +265,7 @@ def resume_waiting_sync(
                 _orchestrator(
                     session,
                     workspace_id,
-                    policy=None,
-                    ci=None,
-                    validation=None,
-                    security=None,
+                    gate_readers(workspace_id, session_factory),
                     provider_resolver=provider_resolver,
                     health_resolver=health_resolver,
                 ).advance(deployment_id)

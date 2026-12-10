@@ -13,6 +13,7 @@ from conftest import (
     FakeGitHub,
     FakePolicyReader,
     FakeValidationReader,
+    make_approved,
     make_deployment,
     seed_pipeline,
 )
@@ -157,7 +158,7 @@ def test_health_fail_auto_rollback(session: Session, project_id) -> None:
         finished_at=datetime(2026, 6, 20, tzinfo=UTC),
     )
     # New production deployment def456, pre-approved, that will fail health.
-    dep = make_deployment(session, prod, "def456", state=DeploymentState.APPROVED)
+    dep = make_approved(session, prod, "def456")
     orch = _orch(session, health=ScriptedHealthChecker([False, True]))
     final = orch.advance(dep.id)
     assert final == DeploymentState.ROLLED_BACK
@@ -178,7 +179,7 @@ def test_health_fail_no_rollback_to_failed(session: Session, project_id) -> None
         session, project_id=project_id, gate_overrides={"staging": {"auto_rollback": False}}
     )
     staging = seeded["env"]["staging"]
-    dep = make_deployment(session, staging, "abc123", state=DeploymentState.APPROVED)
+    dep = make_approved(session, staging, "abc123")
     orch = _orch(session, health=ScriptedHealthChecker([False]))
     final = orch.advance(dep.id)
     assert final == DeploymentState.FAILED
