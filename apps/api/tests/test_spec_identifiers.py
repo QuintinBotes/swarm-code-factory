@@ -124,8 +124,8 @@ def test_lifecycle_actions_accept_the_key(client: TestClient) -> None:
     assert client.put(f"/spec/specs/{manifest['id']}", json=manifest).status_code == 200
     key = manifest["id"]
 
-    assert client.post(f"/spec/specs/{key}/plan").status_code == 200
     assert client.post(f"/spec/specs/{key}/approve").status_code == 200
+    assert client.post(f"/spec/specs/{key}/plan").status_code == 200
     assert client.post(f"/spec/specs/{key}/tasks").status_code == 200
 
 
