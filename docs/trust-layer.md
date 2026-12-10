@@ -133,6 +133,7 @@ binds every activity except `scf.resume_agent`:
     records `scope: undeclared`. Generated files get no exemption. Agent
     instruction files the change touches (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` at
     any depth, `.claude/**`, `.cursor/rules/**`, `.github/copilot-instructions.md`,
+    and `CONTRIBUTING.md` at the root, in `.github/` or in `docs/`;
     case-insensitive, deletions included) are listed as `instruction_files`, and
     the reviewer reads their diff first. The attestation records the scope result
     and how many instruction files changed.
@@ -169,8 +170,8 @@ binds every activity except `scf.resume_agent`:
   workflow run, with read-only tools (`read_file`, `list_dir`, `search_code`).
   It is given the diff against the base branch and the acceptance criteria as
   untrusted data, cut at 60,000 characters (the verdict then says `truncated`).
-  Its repository instructions are the base branch's root `AGENTS.md`, never
-  one the change adds or edits.
+  Its repository instructions are the base branch's root `AGENTS.md` (or the
+  file that stands in for it, such as `CONTRIBUTING.md`), never one the change adds or edits.
   - **Its model** is the `reviewer` role's model in the workspace's or project's
     role configuration. The built-in default and a tier name count as not
     configured, and the provider's key comes from the worker's environment
@@ -194,7 +195,7 @@ binds every activity except `scf.resume_agent`:
   branch and the acceptance criteria only as untrusted data, in the same fenced
   block as the reviewer, cut at the same 60,000 characters (the record's
   evidence then says `truncated`). Its repository instructions are the base
-  branch's root `AGENTS.md`. Its test runs in the sandbox the declared checks
+  branch's, as for the reviewer. Its test runs in the sandbox the declared checks
   get (the workspace's settings strengthened by the run's policy, no
   network) on a fresh, detached worktree of the head commit, which is removed
   afterwards, so the test never reaches the run branch.
@@ -804,6 +805,8 @@ Scf-Run: 6f1c...  (the agent run id)
   or configured model for a provider, `local-cli:<cli>` for a local CLI (which
   ignores a pinned model), and `scf-agent` alone for the scripted client or an
   unknown model. A model is never guessed. The format is SCF's own (ADR-0016).
+- The author and committer are `scf-agent <agent@scf.local>`, or the `name` and
+  `email` of the `commit_identity` block in the default branch's policy file.
 - No agent commit carries `Signed-off-by`: only a person can certify the
   Developer Certificate of Origin. A `Signed-off-by` line in an agent's message,
   in any letter case and behind any invisible format character (such as a
