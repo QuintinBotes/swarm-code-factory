@@ -34,7 +34,7 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from scf_api.auth.rbac import Permission
 from scf_api.deps import DbSession, Principal, get_current_principal
@@ -293,10 +293,24 @@ class SpecCreateRequest(BaseModel):
         pattern=r"^[A-Z][A-Z0-9]*-\d+$",
         examples=["MOD-893"],
         description=(
-            "Spec key to create under, as <PREFIX>-<number>. Defaults to the "
-            "next SCF-allocated SPEC-<n>. 409 if already in use."
+            "Spec key to create under, as <PREFIX>-<number>: an upper-case letter, "
+            "more upper-case letters or digits, a hyphen, then digits only (MOD-893, "
+            "not PM-1282D). Defaults to the next SCF-allocated SPEC-<n>. 409 if "
+            "already in use."
         ),
     )
+
+    @field_validator("key", mode="before")
+    @classmethod
+    def _key_is_a_spec_key(cls, key: object) -> object:
+        # Before the pattern check, so the 422 says what a key is, not a regex (#647).
+        if isinstance(key, str) and not is_spec_key(key):
+            raise ValueError(
+                f"{key!r} is not a spec key: expected <PREFIX>-<number>, an upper-case "
+                "letter, more upper-case letters or digits, a hyphen, then digits only "
+                "(e.g. 'MOD-893')"
+            )
+        return key
 
 
 class TextContent(BaseModel):
@@ -562,7 +576,7 @@ def approve_spec(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
 
 
 @router.post("/specs/{spec_id}/reject", response_model=SpecManifest, dependencies=[DecideGate])
-def reject_spec(engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewRequest) -> SpecManifest:
+def reject_spec(engine: EngineDep, spec_id: SpecRef, request: SpecReviewRequest) -> SpecManifest:
     """Reject a spec at the human gate; moves it to ``rejected``.
 
     Persists the reviewer's note in the manifest. 409 when the spec is already
@@ -576,7 +590,7 @@ def reject_spec(engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewReques
     "/specs/{spec_id}/request-changes", response_model=SpecManifest, dependencies=[DecideGate]
 )
 def request_changes(
-    engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewRequest
+    engine: EngineDep, spec_id: SpecRef, request: SpecReviewRequest
 ) -> SpecManifest:
     """Request changes on a spec at the human gate; moves it to ``changes_requested``.
 
