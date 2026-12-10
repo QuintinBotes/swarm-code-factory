@@ -317,7 +317,7 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
       <Card
         icon={<Sparkles className="h-5 w-5" aria-hidden />}
         title="Per-role model & effort"
-        description="Each agent role runs at its own model (or tier) and effort."
+        description="Each agent role runs at its own model (or tier) and effort. To run the reviewer or the adversary on a signed-in Codex CLI through the CLI bridge, set its model to local-cli:codex."
       >
         <div className="flex flex-col gap-3" data-testid="role-config-list">
           {ROLES.map((role) => {
