@@ -28,7 +28,7 @@ def _git(cwd: Path, *args: str) -> str:
 @pytest.fixture
 def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, str]:
     """A bare mirror of acme/widgets with a run branch one commit ahead of main."""
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
