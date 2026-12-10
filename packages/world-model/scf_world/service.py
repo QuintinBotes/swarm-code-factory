@@ -57,7 +57,7 @@ from scf_world.ledger import (
     normalise_value,
     validate_key,
 )
-from scf_world.reasoning import Violation
+from scf_world.reasoning import DerivedFact, Violation
 from scf_world.reasoning import derive as _derive_pure
 from scf_world.repository import WorldRepository
 from scf_world.temporal import Closure, compute_ends
@@ -739,7 +739,8 @@ class WorldModelService:
             for fact in self._repo.group_facts(workspace_id, as_of=now, predicate_key=relation.key)
             if fact.layer is not Layer.DERIVED
         ]
-        closures, _ = compute_ends([*live, provisional], sides=sides)
+        merged = self._merged_view(workspace_id, [*live, provisional], as_of=now)
+        closures, _ = compute_ends(merged, sides=sides)
         for closure in closures:
             if closure.fact_id == provisional.id and not closure.new_valid_to.is_unknown:
                 return replace(statement, valid_to=closure.new_valid_to, end_derived=True)
@@ -905,8 +906,13 @@ class WorldModelService:
             sides.append("subject")
         if relation.inverse_functional:
             sides.append("object")
-        closures, _ = compute_ends(facts, sides=sides)
+        merged = self._merged_view(workspace_id, facts, as_of=now)
+        closures, _ = compute_ends(merged, sides=sides)
         self._apply_closures(workspace_id, closures, facts, now=now)
+
+    def _close_all(self, workspace_id: uuid.UUID, *, now: datetime) -> None:
+        for relation in self._repo.list_relations(workspace_id):
+            self._close_after(workspace_id, relation, now=now)
 
     def _apply_closures(
         self,
@@ -952,6 +958,24 @@ class WorldModelService:
             merge.merged_id: merge.survivor_id
             for merge in self._repo.list_merges(workspace_id, as_of=as_of)
         }
+
+    def _merged_view(
+        self, workspace_id: uuid.UUID, facts: Sequence[FactData], *, as_of: datetime
+    ) -> list[FactData]:
+        """``facts`` (ids unchanged) about the things the merges say they are about."""
+        merge_map = self._merge_map(workspace_id, as_of=as_of)
+        return [
+            replace(
+                fact,
+                subject_id=self._resolve_id(fact.subject_id, merge_map),
+                object_id=(
+                    self._resolve_id(fact.object_id, merge_map)
+                    if fact.object_id is not None
+                    else None
+                ),
+            )
+            for fact in facts
+        ]
 
     @staticmethod
     def _resolve_id(entity_id: uuid.UUID, merge_map: Mapping[uuid.UUID, uuid.UUID]) -> uuid.UUID:
@@ -1016,7 +1040,7 @@ class WorldModelService:
                     raise ConflictError(
                         f"classes {survivor_type!r} and {merged_type!r} are disjoint"
                     )
-        return self._repo.insert_merge(
+        merge = self._repo.insert_merge(
             workspace_id,
             survivor_id=survivor_id,
             merged_id=merged_id,
@@ -1024,6 +1048,8 @@ class WorldModelService:
             reason=reason,
             now=now,
         )
+        self._close_all(workspace_id, now=now)
+        return merge
 
     def revert_merge(
         self,
@@ -1033,13 +1059,15 @@ class WorldModelService:
         actor: str,
         reason: str | None = None,
     ) -> MergeData:
-        return self._repo.revert_merge(
-            workspace_id,
-            merge_id,
-            reverted_by=actor,
-            reason=reason,
-            now=self._now(),
+        """Undo a merge, the ends it gave facts, and what the rules worked out from it."""
+        now = self._now()
+        merge = self._repo.revert_merge(
+            workspace_id, merge_id, reverted_by=actor, reason=reason, now=now
         )
+        self._close_all(workspace_id, now=now)
+        derived, _, _ = self._consequences(workspace_id, now=now)
+        self._withdraw_unfounded(workspace_id, derived, now=now)
+        return merge
 
     def _live_version(self, workspace_id: uuid.UUID, fact: FactData) -> FactData:
         """Follow supersession (e.g. a just-closed fact) to its live copy."""
@@ -1671,6 +1699,30 @@ class WorldModelService:
 
     # --- reasoning and conflicts ---------------------------------------- #
 
+    def _consequences(
+        self, workspace_id: uuid.UUID, *, now: datetime
+    ) -> tuple[list[DerivedFact], list[Violation], list[str]]:
+        """What the rules say of the asserted typed facts, with merged things as one."""
+        asserted = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.TYPED)
+        return _derive_pure(
+            self._merged_view(workspace_id, asserted, as_of=now),
+            self.list_relations(workspace_id),
+        )
+
+    def _withdraw_unfounded(
+        self, workspace_id: uuid.UUID, derived: Sequence[DerivedFact], *, now: datetime
+    ) -> int:
+        """Invalidate the live derived facts that are not among ``derived``."""
+        wanted = {dedup_key(item.to_statement()) for item in derived}
+        invalidated = 0
+        for fact in self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED):
+            if fact.dedup_key not in wanted:
+                self._repo.invalidate_fact(
+                    workspace_id, fact.id, reason=InvalidatedReason.UNDERIVED, now=now
+                )
+                invalidated += 1
+        return invalidated
+
     def derive(self, workspace_id: uuid.UUID, *, actor: str) -> DeriveResult:
         """Rebuild the derived layer from the asserted typed facts.
 
@@ -1679,10 +1731,8 @@ class WorldModelService:
         an unchanged base changes nothing.
         """
         now = self._now()
-        relations = self.list_relations(workspace_id)
-        asserted = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.TYPED)
         existing = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED)
-        derived, violations, capped = _derive_pure(asserted, relations)
+        derived, violations, capped = self._consequences(workspace_id, now=now)
 
         wanted = {dedup_key(item.to_statement()): item for item in derived}
         existing_by_key = {fact.dedup_key: fact for fact in existing}
@@ -1692,16 +1742,7 @@ class WorldModelService:
             if live is not None:
                 real_ids[item.id] = live.id
 
-        invalidated = 0
-        for fact in existing:
-            if fact.dedup_key not in wanted:
-                self._repo.invalidate_fact(
-                    workspace_id,
-                    fact.id,
-                    reason=InvalidatedReason.UNDERIVED,
-                    now=now,
-                )
-                invalidated += 1
+        invalidated = self._withdraw_unfounded(workspace_id, derived, now=now)
 
         created = 0
         for item in derived:  # depth order: premises precede consequences
@@ -1753,17 +1794,6 @@ class WorldModelService:
 
         merge_map = self._merge_map(workspace_id, as_of=now)
 
-        def _remap(fact: FactData) -> FactData:
-            return replace(
-                fact,
-                subject_id=self._resolve_id(fact.subject_id, merge_map),
-                object_id=(
-                    self._resolve_id(fact.object_id, merge_map)
-                    if fact.object_id is not None
-                    else None
-                ),
-            )
-
         if entity_ids is not None:
             if not entity_ids:
                 return []
@@ -1793,10 +1823,13 @@ class WorldModelService:
         else:
             holding = self._repo.query_facts(workspace_id, at=at_moment, as_of=now)
             held_all = self._repo.group_facts(workspace_id, as_of=now)
-        found = functional_conflicts([_remap(fact) for fact in holding], relations)
+        found = functional_conflicts(self._merged_view(workspace_id, holding, as_of=now), relations)
 
-        held = [fact for fact in held_all if fact.layer is not Layer.DERIVED]
-        held_remapped = [_remap(fact) for fact in held]
+        held = self._merged_view(
+            workspace_id,
+            [fact for fact in held_all if fact.layer is not Layer.DERIVED],
+            as_of=now,
+        )
         functional_keys = {
             relation.key
             for relation in relations.values()
@@ -1808,11 +1841,11 @@ class WorldModelService:
             if relation.kind is RelationKind.STATE and relation.inverse_functional
         }
         _, unordered_subject = compute_ends(
-            [fact for fact in held_remapped if fact.predicate_key in functional_keys],
+            [fact for fact in held if fact.predicate_key in functional_keys],
             side="subject",
         )
         _, unordered_object = compute_ends(
-            [fact for fact in held_remapped if fact.predicate_key in inverse_keys],
+            [fact for fact in held if fact.predicate_key in inverse_keys],
             side="object",
         )
         found.extend(unordered_subject)
