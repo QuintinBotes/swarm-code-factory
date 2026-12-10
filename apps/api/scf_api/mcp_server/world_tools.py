@@ -1,7 +1,7 @@
 """The world model over MCP (spec I §5).
 
-Every read tool calls the same handler the REST router serves, so the MCP and REST
-answers cannot drift; a domain error the handler raises as HTTP comes back as an
+A read tool with a REST route calls the same handler the router serves, so the MCP and
+REST answers cannot drift; a domain error the handler raises as HTTP comes back as an
 in-band tool error. ``world_propose`` is the only write tool, and it only ever
 creates a proposal a person must accept (ADR-0005). Its provenance is ``mcp``: a
 member's token used by an IDE agent is a machine acting for that member.
@@ -19,9 +19,22 @@ from pydantic import BaseModel, Field
 
 from scf_api.mcp_server.registry import McpTool, ToolContext, ToolError
 from scf_api.routers import world as world_router
-from scf_api.schemas.world import ProposalIn, ProposalOut
+from scf_api.schemas.world import (
+    ClassOut,
+    EntityHitOut,
+    EntityHitsOut,
+    LogicRuleOut,
+    PathFactOut,
+    PathsOut,
+    PathStepOut,
+    ProposalIn,
+    ProposalOut,
+    RelationOut,
+    RulesOut,
+)
 from scf_api.services.world_service import make_world_service
 from scf_world import Layer, SourceKind
+from scf_world.service import MAX_PATH_STEPS
 
 #: MCP pages are smaller than REST pages (spec I §4).
 MAX_LIMIT = 100
@@ -30,9 +43,13 @@ MAX_LIMIT = 100
 class WorldSearchIn(BaseModel):
     query: str | None = Field(default=None, description="Name to search for")
     type: str | None = Field(default=None, description="Ontology class key")
+    without: str | None = Field(
+        default=None, description="Relation key: only things with no value for it"
+    )
     at: datetime | None = Field(default=None, description="World time (default now)")
     as_of: datetime | None = Field(default=None, description="Record time (default now)")
     limit: int = Field(default=20, ge=1, le=MAX_LIMIT)
+    cursor: int = Field(default=0, ge=0, le=world_router._MAX_OFFSET, description="`next_cursor`")
 
 
 class WorldEntityIn(BaseModel):
@@ -65,6 +82,19 @@ class WorldDecisionDriftIn(BaseModel):
     decision_id: uuid.UUID
 
 
+class WorldPathsIn(BaseModel):
+    from_id: uuid.UUID
+    to_id: uuid.UUID
+    max_steps: int = Field(default=MAX_PATH_STEPS, ge=1, le=MAX_PATH_STEPS)
+    at: datetime | None = None
+    as_of: datetime | None = None
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+class WorldRulesIn(BaseModel):
+    pass
+
+
 def _call[T](fn: Callable[[], T]) -> T:
     try:
         return fn()
@@ -74,18 +104,34 @@ def _call[T](fn: Callable[[], T]) -> T:
 
 def _search(ctx: ToolContext, args: WorldSearchIn) -> BaseModel:
     service = make_world_service(ctx.session)
-    return _call(
-        lambda: world_router.search_entities(
-            principal=ctx.principal,
-            service=service,
-            q=args.query,
-            type=args.type,
-            at=args.at,
-            as_of=args.as_of,
-            limit=args.limit,
-            offset=0,
+
+    def find() -> EntityHitsOut:
+        with world_router._world_errors():
+            hits, total = service.find_entities(
+                ctx.principal.workspace_id,
+                q=args.query,
+                type_key=args.type,
+                without_relation=args.without,
+                at=args.at,
+                as_of=args.as_of,
+                limit=args.limit,
+                offset=args.cursor,
+            )
+        seen = args.cursor + len(hits)
+        return EntityHitsOut(
+            items=[
+                EntityHitOut(
+                    **world_router._entity_out(hit.entity).model_dump(),
+                    names=list(hit.names),
+                    fact_count=hit.fact_count,
+                )
+                for hit in hits
+            ],
+            total=total,
+            next_cursor=seen if hits and seen < total else None,
         )
-    )
+
+    return _call(find)
 
 
 def _entity(ctx: ToolContext, args: WorldEntityIn) -> BaseModel:
@@ -148,6 +194,71 @@ def _drift(ctx: ToolContext, args: WorldDecisionDriftIn) -> BaseModel:
     )
 
 
+def _paths(ctx: ToolContext, args: WorldPathsIn) -> BaseModel:
+    service = make_world_service(ctx.session)
+
+    def find() -> PathsOut:
+        with world_router._world_errors():
+            result = service.find_paths(
+                ctx.principal.workspace_id,
+                args.from_id,
+                args.to_id,
+                max_steps=args.max_steps,
+                at=args.at,
+                as_of=args.as_of,
+                limit=args.limit,
+            )
+        things = {
+            entity_id: world_router._neighbour_out(entity)
+            for entity_id, entity in result.entities.items()
+        }
+        return PathsOut(
+            paths=[
+                [
+                    PathStepOut(
+                        start=things[step.from_id],
+                        end=things[step.to_id],
+                        facts=[PathFactOut(**link._asdict()) for link in step.links],
+                    )
+                    for step in path
+                ]
+                for path in result.paths
+            ],
+            limit_hit=result.limit_hit,
+        )
+
+    return _call(find)
+
+
+def _rules(ctx: ToolContext, args: WorldRulesIn) -> BaseModel:
+    service = make_world_service(ctx.session)
+    kinds = world_router.list_classes(principal=ctx.principal, service=service).items
+    relations = world_router.list_relations(principal=ctx.principal, service=service).items
+    return RulesOut(kinds=kinds, relations=relations, logic=_logic(kinds, relations))
+
+
+def _logic(kinds: list[ClassOut], relations: list[RelationOut]) -> list[LogicRuleOut]:
+    """The rules the vocabulary's own settings stand for, in words."""
+    rules: list[tuple[str, str]] = []
+    for kind in kinds:
+        if kind.parent_key:
+            rules.append(("subkind", f"Every {kind.key} is a {kind.parent_key}."))
+        for other in kind.disjoint_with:
+            rules.append(("disjoint", f"Nothing is both a {kind.key} and a {other}."))
+    for relation in relations:
+        key, inverse, general = relation.key, relation.inverse_of, relation.sub_property_of
+        texts = {
+            "functional": f"A thing has one value of {key} at a time.",
+            "inverse_functional": f"One thing at a time has a given value of {key}.",
+            "transitive": f"If A {key} B and B {key} C, then A {key} C.",
+            "symmetric": f"If A {key} B, then B {key} A.",
+            "inverse_of": f"If A {key} B, then B {inverse} A.",
+            "sub_property_of": f"If A {key} B, then A {general} B.",
+        }
+        rules.extend((name, text) for name, text in texts.items() if getattr(relation, name))
+    return [LogicRuleOut(rule=name, text=text) for name, text in rules]
+
+
 def _propose(ctx: ToolContext, args: ProposalIn) -> ProposalOut:
     service = make_world_service(ctx.session)
 
@@ -185,14 +296,16 @@ def _propose(ctx: ToolContext, args: ProposalIn) -> ProposalOut:
 WORLD_TOOLS: tuple[McpTool, ...] = (
     McpTool(
         "world_search",
-        "Find entities in SCF's world model by name. `at` is world time, `as_of` record time.",
+        "Find entities in SCF's world model by name, by kind (`type`), or by having no value "
+        "for a relation (`without`), a page at a time. Each has its names and number of facts. "
+        "`at` is world time, `as_of` record time.",
         WorldSearchIn,
         _search,
     ),
     McpTool(
         "world_entity",
         "One entity: its names and the facts holding at `at` as SCF knew them at `as_of`, "
-        "each with verbatim evidence.",
+        "each with verbatim evidence. `neighbours` names the other entities in those facts.",
         WorldEntityIn,
         _entity,
     ),
@@ -220,6 +333,19 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
         "Which facts a recorded decision rested on have since been corrected or retracted.",
         WorldDecisionDriftIn,
         _drift,
+    ),
+    McpTool(
+        "world_paths",
+        "How two entities connect: the shortest paths of up to four facts between them that hold "
+        "at `at`, plans left out. `limit_hit` says when there may be more than it found.",
+        WorldPathsIn,
+        _paths,
+    ),
+    McpTool(
+        "world_rules",
+        "The kinds and relations the world model knows, and the logic rules it applies to them.",
+        WorldRulesIn,
+        _rules,
     ),
     McpTool(
         "world_propose",

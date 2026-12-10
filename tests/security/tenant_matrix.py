@@ -1919,6 +1919,8 @@ MCP_TOOLS: dict[str, str] = {
     "world_facts object_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
+    "world_paths from_id": "WorldEntity",
+    "world_paths to_id": "WorldEntity2",
     "spec_list project_id": "Project",
     "spec_get spec_id": "Spec",
     "board_items project_id": "Project",
@@ -1935,6 +1937,7 @@ MCP_TOOLS: dict[str, str] = {
 MCP_ARGS: dict[str, dict[str, Any]] = {
     "assemble_context": {"task": "x"},
     "knowledge_document": {"path": "a.md"},
+    "world_paths": {"from_id": "{WorldEntity}", "to_id": "{WorldEntity2}"},
     "world_propose": {"phrase": "x", "subject_id": "{WorldEntity}"},
 }
 
