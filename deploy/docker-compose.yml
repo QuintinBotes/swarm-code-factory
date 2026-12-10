@@ -30,6 +30,8 @@
 x-persistence-env: &persistence-env
   # Private hosts SCF may call, as a JSON list (docs/self-hosting/security.md, #813).
   SCF_OUTBOUND_ALLOWLIST: ${SCF_OUTBOUND_ALLOWLIST:-[]}
+  # Every private host at once (#868).
+  SCF_SSRF_ALLOW_PRIVATE: ${SCF_SSRF_ALLOW_PRIVATE:-false}
   SCF_APIKEY_BACKEND: ${SCF_APIKEY_BACKEND:-${FORGE_APIKEY_BACKEND:-db}}
   SCF_APPROVAL_BACKEND: ${SCF_APPROVAL_BACKEND:-${FORGE_APPROVAL_BACKEND:-db}}
   SCF_AUDIT_BACKEND: ${SCF_AUDIT_BACKEND:-${FORGE_AUDIT_BACKEND:-db}}

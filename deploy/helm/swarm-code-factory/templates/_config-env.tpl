@@ -28,6 +28,7 @@ LOG_LEVEL: {{ (include "swarm-code-factory.setting" (list . "logLevel")) | quote
 SCF_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
 # --- Private hosts SCF may call (docs/self-hosting/security.md) ---
 SCF_OUTBOUND_ALLOWLIST: {{ .Values.config.outboundAllowlist | default list | toJson | quote }}
+SCF_SSRF_ALLOW_PRIVATE: {{ .Values.config.ssrfAllowPrivate | default false | quote }}
 # --- BYOK model provider. SCF_MODEL_PROVIDER is the master switch; the key
 #     itself is in the Secret (SCF_MODEL_API_KEY). With the key blank the
 #     worker runs the offline scripted model. SCF_MODEL_NAME is optional for

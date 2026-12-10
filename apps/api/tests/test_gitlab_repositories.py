@@ -13,8 +13,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.crypto import FernetCipher
 from scf_api.auth.vault import SecretVault
+from scf_api.security.ssrf import assert_safe_url
 from scf_api.services import gitlab_repositories
 from scf_api.services.gitlab_repositories import GitLabRefused, connect_gitlab
+from scf_api.settings import Settings
 from scf_db.base import Base
 from scf_db.models import RepositoryConnection, Workspace
 from scf_db.models.enums import RepoProvider
@@ -27,7 +29,7 @@ BASE = "https://gitlab.example.com"
 
 @pytest.fixture
 def session(monkeypatch: pytest.MonkeyPatch) -> Iterator[Session]:
-    monkeypatch.setattr(gitlab_repositories, "assert_safe_url", lambda url: url)  # no DNS
+    monkeypatch.setattr(gitlab_repositories, "assert_safe_url", lambda url, **_: url)  # no DNS
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
@@ -104,3 +106,28 @@ def test_a_bad_path_or_plain_http_instance_is_refused(
     vault = SecretVault(cipher=FernetCipher(b"g" * 32))
     with pytest.raises(GitLabRefused):
         connect_gitlab(session, vault, WS, path=path, token=TOKEN, base_url=base_url)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [Settings(outbound_allowlist=["10.1.2.3"]), Settings(ssrf_allow_private=True)],
+    ids=["allowlisted", "every private host"],
+)
+def test_a_private_instance_is_connected_only_where_the_operator_allows_it(
+    session: Session, monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    """#868: the allowlist reaches the check of the instance's address."""
+    monkeypatch.setattr(gitlab_repositories, "assert_safe_url", assert_safe_url)
+
+    def connect() -> RepositoryConnection:
+        vault = SecretVault(cipher=FernetCipher(b"g" * 32))
+        base_url = "https://10.1.2.3"
+        transport = _gitlab(200)
+        return connect_gitlab(
+            session, vault, WS, path="acme/app", token=TOKEN, base_url=base_url, transport=transport
+        )
+
+    with pytest.raises(GitLabRefused, match="not a public address"):
+        connect()
+    monkeypatch.setattr(gitlab_repositories, "get_settings", lambda: settings)
+    assert connect().repo_id == "4242"

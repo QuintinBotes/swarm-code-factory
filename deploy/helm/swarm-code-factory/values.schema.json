@@ -145,7 +145,8 @@
     "config": {
       "type": "object",
       "properties": {
-        "outboundAllowlist": {"type": "array", "items": {"type": "string"}}
+        "outboundAllowlist": {"type": "array", "items": {"type": "string"}},
+        "ssrfAllowPrivate": {"type": "boolean"}
       }
     },
     "postgresql": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},

@@ -23,8 +23,9 @@ def test_the_outbound_allowlist_reaches_the_api_and_every_worker(name: str) -> N
     callers = {"api", "worker", "temporal-worker"} & services.keys()
     assert {"api", "worker"} <= callers
     for caller in callers:
+        environment = services[caller]["environment"]
         # Unset must still be a JSON list: an empty value is refused at startup.
-        assert (
-            services[caller]["environment"].get("SCF_OUTBOUND_ALLOWLIST")
-            == "${SCF_OUTBOUND_ALLOWLIST:-[]}"
-        ), caller
+        assert environment.get("SCF_OUTBOUND_ALLOWLIST") == "${SCF_OUTBOUND_ALLOWLIST:-[]}", caller
+        assert environment.get("SCF_SSRF_ALLOW_PRIVATE") == "${SCF_SSRF_ALLOW_PRIVATE:-false}", (
+            caller
+        )

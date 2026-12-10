@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from scf_api.auth.vault import SecretVault
 from scf_api.security.ssrf import SsrfBlockedError, assert_safe_url
+from scf_api.settings import get_settings
 from scf_contracts.enums import APIKeyKind
 from scf_db.models.connections import RepositoryConnection
 from scf_db.models.enums import RepoProvider
@@ -51,8 +52,13 @@ def connect_gitlab(
     base_url = base_url.rstrip("/")
     if not base_url.startswith("https://"):
         raise GitLabRefused("the GitLab base URL must be https")
+    settings = get_settings()
     try:
-        assert_safe_url(base_url)
+        assert_safe_url(
+            base_url,
+            allow_private=settings.ssrf_allow_private,
+            allowlist=settings.outbound_allowlist,
+        )
     except SsrfBlockedError:
         raise GitLabRefused(f"{base_url} is not a public address") from None
     try:
