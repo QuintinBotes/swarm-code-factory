@@ -24,14 +24,14 @@ immediately before** and a **pinned version you can roll back to**.
 
 ## Pin the version you deploy
 
-Application images are tagged from `FORGE_VERSION` (see
+Application images are tagged from `SCF_VERSION` (see
 [../../deploy/docker-compose.yml](../../deploy/docker-compose.yml)). Set it
 explicitly in `.env` rather than relying on a floating default, so the version
 running is the version you intend and rollback is a one-line change:
 
 ```bash
 # in .env
-FORGE_VERSION=0.2.0
+SCF_VERSION=0.2.0
 ```
 
 > Base images (`db`, `redis`, `minio`, `caddy`) are pinned to version tags, not
@@ -52,7 +52,7 @@ images listed in the release's `images.txt` first. A Helm install upgrades with
 git fetch --tags
 git checkout v0.2.0          # or your target tag
 
-# 2. Pull the released images (FORGE_VERSION in .env), or build from source
+# 2. Pull the released images (SCF_VERSION in .env), or build from source
 docker compose -f deploy/docker-compose.yml pull
 
 # 3. Run database migrations FIRST, while the old app is still serving
@@ -172,7 +172,7 @@ and a pending approval, an API key, a vault secret and a spec through the API,
 takes a backup, follows the procedure above, and checks that `alembic current`
 equals `heads`, every item reads back, the old API key still signs in and the
 vault secret still decrypts. It then restores the pre-upgrade backup into a
-fresh stack with the same `FORGE_SECRET_KEY` ([restore.md](restore.md)) and
+fresh stack with the same `SCF_SECRET_KEY` ([restore.md](restore.md)) and
 checks the same again. It does not yet seed a completed run (#369).
 
 ```bash
@@ -195,7 +195,7 @@ docker compose -f deploy/docker-compose.yml stop api worker mcp-gateway web
 
 # 2. Return to the previous code/images
 git checkout "$(cat ./backups/PREVIOUS_VERSION)"
-# set FORGE_VERSION in .env back to the previous tag
+# set SCF_VERSION in .env back to the previous tag
 
 # 3. If migrations must be reversed, restore the pre-upgrade database
 #    backup (the safe, supported path):
@@ -218,7 +218,7 @@ no Postgres is reachable, so the hermetic suite stays green):
 
 ```bash
 # Point at a pgvector-enabled Postgres and run the live migration gates.
-export FORGE_TEST_DATABASE_URL=postgresql+psycopg://forge:forge@localhost:5433/forge
+export SCF_TEST_DATABASE_URL=postgresql+psycopg://forge:forge@localhost:5433/forge
 uv run pytest packages/db -m postgres -q
 ```
 

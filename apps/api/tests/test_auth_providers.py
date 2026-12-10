@@ -38,9 +38,9 @@ def test_env_provider_plain_wins_over_file(tmp_path: Path) -> None:
 
 
 def test_file_provider_reads_run_secrets_convention(tmp_path: Path) -> None:
-    (tmp_path / "FORGE_SECRET_KEY").write_text("mounted-key\n")
+    (tmp_path / "SCF_SECRET_KEY").write_text("mounted-key\n")
     provider = FileSecretProvider(root=tmp_path)
-    assert provider.get("FORGE_SECRET_KEY") == "mounted-key"
+    assert provider.get("SCF_SECRET_KEY") == "mounted-key"
     assert provider.get("ABSENT") is None
 
 
@@ -67,13 +67,13 @@ def test_resolve_secret_uses_the_default_provider() -> None:
 
         def get(self, key: str) -> str | None:
             calls.append(key)
-            return "resolved" if key == "FORGE_SECRET_KEY" else None
+            return "resolved" if key == "SCF_SECRET_KEY" else None
 
     set_default_provider(RecordingProvider())
     try:
-        assert resolve_secret("FORGE_SECRET_KEY") == "resolved"
+        assert resolve_secret("SCF_SECRET_KEY") == "resolved"
         assert resolve_secret("OTHER") is None
-        assert calls == ["FORGE_SECRET_KEY", "OTHER"]
+        assert calls == ["SCF_SECRET_KEY", "OTHER"]
     finally:
         set_default_provider(None)
 
@@ -89,12 +89,12 @@ def test_resolve_secret_is_the_ingress_for_the_auth_service() -> None:
 
         def get(self, key: str) -> str | None:
             seen.append(key)
-            return "service-master-key-000000" if key == "FORGE_SECRET_KEY" else None
+            return "service-master-key-000000" if key == "SCF_SECRET_KEY" else None
 
     set_default_provider(RecordingProvider())
     try:
         assert _resolve_master_key(None) == b"service-master-key-000000"
-        assert "FORGE_SECRET_KEY" in seen
+        assert "SCF_SECRET_KEY" in seen
     finally:
         set_default_provider(None)
 

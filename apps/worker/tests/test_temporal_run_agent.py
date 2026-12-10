@@ -1,6 +1,6 @@
 """``forge.run_agent`` and ``forge.pause_and_notify`` for a workflow run (#250 criteria 3, 5, 6).
 
-Through ``build_activities`` with ``FORGE_ALLOW_FAKE_ACTIVITIES`` unset, on a local
+Through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset, on a local
 bare mirror, the worktree sandbox and the offline scripted model (tests only).
 """
 
@@ -71,15 +71,15 @@ def _git(cwd: Path, *args: str) -> str:
 @pytest.fixture
 def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    monkeypatch.setenv("FORGE_ALLOW_SCRIPTED_AGENT", "1")
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_ALLOW_SCRIPTED_AGENT", "1")
     for name in (
-        "FORGE_ALLOW_FAKE_ACTIVITIES",
-        "FORGE_MODEL_PROVIDER",
-        "FORGE_RECORD_RUNS",
-        "FORGE_GITHUB_APP_ID",
-        "FORGE_GITHUB_INSTALLATION_ID",
+        "SCF_ALLOW_FAKE_ACTIVITIES",
+        "SCF_MODEL_PROVIDER",
+        "SCF_RECORD_RUNS",
+        "SCF_GITHUB_APP_ID",
+        "SCF_GITHUB_INSTALLATION_ID",
     ):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
@@ -94,12 +94,22 @@ def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-def _seed(factory: sessionmaker[Session], *, connected: bool = True) -> tuple[uuid.UUID, uuid.UUID]:
+def _seed(
+    factory: sessionmaker[Session],
+    *,
+    connected: bool = True,
+    target: dict[str, str] | None = None,
+    default_branch: str = "main",
+) -> tuple[uuid.UUID, uuid.UUID]:
     with factory() as s:
         s.add(Workspace(id=WS, name="Acme", slug="acme"))
         s.flush()
         if connected:
-            s.add(RepositoryConnection(workspace_id=WS, repo_id=REPO, name=REPO))
+            s.add(
+                RepositoryConnection(
+                    workspace_id=WS, repo_id=REPO, name=REPO, default_branch=default_branch
+                )
+            )
         project = Project(workspace_id=WS, name="Core", key="CORE")
         s.add(project)
         s.flush()
@@ -108,7 +118,7 @@ def _seed(factory: sessionmaker[Session], *, connected: bool = True) -> tuple[uu
             project_id=project.id,
             key="CORE-7",
             title="Add a health endpoint",
-            repo_targets=[{"repo": REPO, "base_branch": "main", "branch_prefix": "scf"}],
+            repo_targets=[target or {"repo": REPO, "base_branch": "main", "branch_prefix": "scf"}],
         )
         s.add(task)
         s.flush()
@@ -274,6 +284,34 @@ async def test_the_first_agent_run_has_the_id_its_starter_was_given(
     assert result.agent_run_id == agent_run_id(run_id)
     with factory() as s:
         assert s.get(AgentRun, agent_run_id(run_id)) is not None
+
+
+async def test_a_task_naming_no_base_runs_from_the_registered_default_branch(
+    factory: sessionmaker[Session], mirror: Path, tmp_path: Path
+) -> None:
+    """#681: no base given, the run checks out the connection's default branch, not main."""
+    work = tmp_path / "work"
+    _git(work, "checkout", "-q", "-b", "dev")
+    (work / "DEV").write_text("only on dev\n")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "dev moves ahead of main")
+    _git(work, "push", "-q", str(mirror), "dev")
+    run_id, task_id = _seed(
+        factory, target={"repo": REPO, "branch_prefix": "scf"}, default_branch="dev"
+    )
+
+    result = await _run(factory, _input(run_id, task_id))
+
+    dev = _git(mirror, "rev-parse", "refs/heads/dev")
+    with factory() as s:
+        row = s.get(AgentRun, result.agent_run_id)
+        assert row is not None and row.output is not None
+        assert row.output["artifacts"]["base_commit"] == dev
+        assert row.output["artifacts"]["policy_commit"] == dev
+        task = s.get(Task, task_id)
+        assert task is not None
+        # Stored: the checks, the gates and the pull request read the same base.
+        assert task.repo_targets[0]["base_branch"] == "dev"
 
 
 async def test_a_repository_the_workspace_has_not_connected_is_refused(

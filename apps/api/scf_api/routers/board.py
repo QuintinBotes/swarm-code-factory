@@ -83,7 +83,7 @@ class BoardServiceRegistry:
     only ever see, fetch, mutate, or delete entities in its own workspace; a
     foreign id simply does not exist there (404), and listing never spans tenants.
 
-    The backend is chosen once (``FORGE_BOARD_BACKEND``): ``memory`` (default)
+    The backend is chosen once (``SCF_BOARD_BACKEND``): ``memory`` (default)
     vends a hermetic :class:`InMemoryBoardService`; ``db`` vends a
     :class:`SqlAlchemyBoardService` bound to the workspace + shared session
     factory, which filters by ``workspace_id`` behind the same dependency. Both

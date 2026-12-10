@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import cast
 
 import httpx
@@ -40,6 +41,9 @@ WS = uuid.UUID("00000000-0000-0000-0000-0000000372a1")
 OTHER_WS = uuid.UUID("00000000-0000-0000-0000-0000000372b2")
 ROUTE = "/integration/repositories"
 
+#: Sets the process-wide App, as a deployment of the given environment.
+EnvApp = Callable[[str], None]
+
 
 class Sink:
     def __init__(self) -> None:
@@ -65,6 +69,7 @@ class GitHub:
                 {"token": "ghs_narrow", "expires_at": "2099-01-01T00:00:00Z"},
             ),
             ("GET", "/repos/acme/api"): (200, {"id": 99, "default_branch": "trunk"}),
+            ("GET", "/app"): (200, {"id": 1}),
         }
         code, payload = routes.get((request.method, request.url.path), (404, {"message": "Nope"}))
         return httpx.Response(code, json=payload)
@@ -213,11 +218,110 @@ def test_a_repository_the_app_cannot_see_names_the_fix(
     assert fix in resp.json()["detail"]
 
 
-def test_a_workspace_without_a_github_app_is_refused(app: FastAPI, client: TestClient) -> None:
+@pytest.fixture
+def env_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pem: str) -> Iterator[EnvApp]:
+    """Set the process-wide ``SCF_GITHUB_*`` App, as a deployment of ``environment``."""
+    from scf_api.settings import get_settings
+
+    key = tmp_path / "github-app.pem"
+    key.write_text(pem)
+
+    def _set(environment: str) -> None:
+        monkeypatch.setenv("SCF_ENVIRONMENT", environment)
+        monkeypatch.setenv("SCF_GITHUB_APP_ID", "77")
+        monkeypatch.setenv("SCF_GITHUB_APP_PRIVATE_KEY_PATH", str(key))
+        get_settings.cache_clear()
+
+    monkeypatch.delenv("SCF_GITHUB_APP_ID", raising=False)
+    get_settings.cache_clear()
+    yield _set
+    get_settings.cache_clear()
+
+
+def test_a_workspace_without_a_github_app_is_refused(
+    app: FastAPI, client: TestClient, env_app: EnvApp
+) -> None:
     act_as(app, UserRole.ADMIN, OTHER_WS)
     resp = client.post(ROUTE, json={"path": "acme/api"})
     assert resp.status_code == 422
     assert "no GitHub App" in resp.json()["detail"]
+
+
+def test_development_registers_with_the_environment_app_when_the_workspace_has_none(
+    app: FastAPI, client: TestClient, env_app: EnvApp
+) -> None:
+    """The App a development run falls back to registers the repository too (#599)."""
+    env_app("development")
+    act_as(app, UserRole.ADMIN, OTHER_WS)
+    resp = client.post(ROUTE, json={"path": "acme/api"})
+    assert resp.status_code == 201, resp.text
+
+
+def test_outside_development_the_environment_app_never_registers(
+    app: FastAPI, client: TestClient, env_app: EnvApp
+) -> None:
+    env_app("staging")
+    act_as(app, UserRole.ADMIN, OTHER_WS)
+    resp = client.post(ROUTE, json={"path": "acme/api"})
+    assert resp.status_code == 422
+    assert "no GitHub App" in resp.json()["detail"]
+
+
+HEALTH = "/integration/github/health"
+
+
+def test_health_probes_the_workspace_app_and_names_it(
+    client: TestClient, github: GitHub, env_app: EnvApp
+) -> None:
+    env_app("development")  # the workspace's own App wins over the environment's
+    body = client.get(HEALTH).json()
+    assert body["healthy"] is True, body
+    assert "the workspace's GitHub App" in body["message"]
+    assert ("GET", "/app", None) in github.calls
+
+
+def test_health_names_the_environment_app_development_falls_back_to(
+    app: FastAPI, client: TestClient, env_app: EnvApp
+) -> None:
+    env_app("development")
+    act_as(app, UserRole.VIEWER, OTHER_WS)
+    body = client.get(HEALTH).json()
+    assert body["healthy"] is True, body
+    assert "SCF_GITHUB_*" in body["message"]
+
+
+def test_health_says_the_environment_app_is_unused_outside_development(
+    app: FastAPI, client: TestClient, env_app: EnvApp
+) -> None:
+    """The env App alone no longer reads as healthy where runs would not use it (#599)."""
+    env_app("staging")
+    act_as(app, UserRole.VIEWER, OTHER_WS)
+    body = client.get(HEALTH).json()
+    assert (body["healthy"], body["status"]) == (False, "not_configured")
+    assert "PUT /integration/github/app-credentials" in body["message"]
+    assert "only development" in body["message"]
+
+
+def test_health_without_any_app_is_not_configured(
+    app: FastAPI, client: TestClient, env_app: EnvApp
+) -> None:
+    act_as(app, UserRole.VIEWER, OTHER_WS)
+    body = client.get(HEALTH).json()
+    assert (body["healthy"], body["status"]) == (False, "not_configured")
+    assert "SCF_GITHUB_APP_ID" not in body["message"]
+
+
+def test_health_reports_an_app_github_refuses_without_its_key(
+    app: FastAPI, client: TestClient, pem: str
+) -> None:
+    app.dependency_overrides[get_repository_host_transport] = lambda: httpx.MockTransport(
+        lambda request: httpx.Response(401, json={"message": "Bad credentials"})
+    )
+    resp = client.get(HEALTH)
+    body = resp.json()
+    assert (body["healthy"], body["status"]) == (False, "error")
+    assert "401" in body["message"]
+    assert pem.splitlines()[1] not in resp.text
 
 
 def test_a_provider_without_a_code_host_is_refused_by_name(client: TestClient) -> None:

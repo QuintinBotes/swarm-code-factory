@@ -398,7 +398,9 @@ jobs:
         run: uv sync --all-packages
 
       - name: Toolchain images (docker marker)
-        run: uv run pytest -m docker packages/agent-runtime/tests/sandbox/test_toolchain_images.py -q
+        run: >-
+          uv run pytest -m docker -q packages/agent-runtime/tests/sandbox/test_toolchain_images.py
+          apps/worker/tests/test_run_workspace_docker.py
 
   # ------------------------------------------------------------------- #
   # Security (HARD-09, G-SEC-AUTOMATED): SAST + deps + secrets + SBOM +   #

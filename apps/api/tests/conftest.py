@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 # ephemeral fallback). Provide a stable, obviously-fake test key so the default
 # ``AuthService()`` constructs deterministically; tests that exercise the
 # missing-key / dev-insecure paths override this via ``monkeypatch``.
-os.environ.setdefault("FORGE_SECRET_KEY", "test-forge-master-secret-0123456789")
+os.environ.setdefault("SCF_SECRET_KEY", "test-forge-master-secret-0123456789")
 
 from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal

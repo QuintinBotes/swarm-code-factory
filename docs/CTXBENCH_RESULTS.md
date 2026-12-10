@@ -111,7 +111,7 @@ questions still hit; `scf-req-08` fell from 3rd to 10th and `scf-dec-01` from 2n
 To reproduce, against any migrated database (each run builds a fresh workspace):
 
 ```bash
-FORGE_CTXBENCH_SUBJECT=example/quayline scf-cli ctxbench proxy --out proxy-result.json
+SCF_CTXBENCH_SUBJECT=example/quayline scf-cli ctxbench proxy --out proxy-result.json
 scf-cli ctxbench gate proxy-result.json \
   --baseline packages/evaluation/scf_eval/benchmarks/ctxbench-scf/1.0.0/proxy-baseline.json
 ```

@@ -45,7 +45,7 @@ def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[sessionmaker[Session]]:
 @pytest.fixture
 def durable_keys(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Select the Postgres-backed key store, as the compose files now do."""
-    monkeypatch.setenv("FORGE_APIKEY_BACKEND", "db")
+    monkeypatch.setenv("SCF_APIKEY_BACKEND", "db")
     from scf_api.settings import get_settings
 
     get_settings.cache_clear()
@@ -66,7 +66,7 @@ def _token_from(capsys: pytest.CaptureFixture[str]) -> str | None:
 def test_seed_creates_the_demo_workspace_and_admin(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("FORGE_SEED_ADMIN_KEY", raising=False)
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
     seed_module.seed()
 
     with factory() as session:
@@ -83,7 +83,7 @@ def test_seed_creates_a_default_project(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A task's project is a required FK, so no project means no work at all."""
-    monkeypatch.delenv("FORGE_SEED_ADMIN_KEY", raising=False)
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
     seed_module.seed()
 
     with factory() as session:
@@ -98,7 +98,7 @@ def test_seed_creates_a_default_project(
 def test_seed_is_idempotent(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("FORGE_SEED_ADMIN_KEY", raising=False)
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
     seed_module.seed()
     seed_module.seed()
 
@@ -117,7 +117,7 @@ def test_no_key_is_minted_unless_asked_for(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The token goes to stdout, which on compose is a log — never by default."""
-    monkeypatch.delenv("FORGE_SEED_ADMIN_KEY", raising=False)
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
     seed_module.seed()
 
     out = capsys.readouterr().out
@@ -131,13 +131,13 @@ def test_no_key_is_minted_unless_asked_for(
 def test_the_flag_accepts_the_usual_truthy_spellings(
     monkeypatch: pytest.MonkeyPatch, flag: str
 ) -> None:
-    monkeypatch.setenv("FORGE_SEED_ADMIN_KEY", flag)
+    monkeypatch.setenv("SCF_SEED_ADMIN_KEY", flag)
     assert seed_module._mint_admin_key_enabled()
 
 
 @pytest.mark.parametrize("flag", ["", "0", "false", "no", "off", "maybe"])
 def test_the_flag_rejects_everything_else(monkeypatch: pytest.MonkeyPatch, flag: str) -> None:
-    monkeypatch.setenv("FORGE_SEED_ADMIN_KEY", flag)
+    monkeypatch.setenv("SCF_SEED_ADMIN_KEY", flag)
     assert not seed_module._mint_admin_key_enabled()
 
 
@@ -147,7 +147,7 @@ def test_the_minted_key_is_printed_and_persisted(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("FORGE_SEED_ADMIN_KEY", "1")
+    monkeypatch.setenv("SCF_SEED_ADMIN_KEY", "1")
     seed_module.seed()
 
     token = _token_from(capsys)
@@ -168,7 +168,7 @@ def test_the_minted_key_authenticates_as_a_workspace_admin(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The point of the whole feature: this token actually gets you in."""
-    monkeypatch.setenv("FORGE_SEED_ADMIN_KEY", "1")
+    monkeypatch.setenv("SCF_SEED_ADMIN_KEY", "1")
     seed_module.seed()
     token = _token_from(capsys)
     assert token is not None
@@ -190,7 +190,7 @@ def test_reseeding_retires_the_previous_key(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A re-run must not leave a second live admin credential behind."""
-    monkeypatch.setenv("FORGE_SEED_ADMIN_KEY", "1")
+    monkeypatch.setenv("SCF_SEED_ADMIN_KEY", "1")
     seed_module.seed()
     first = _token_from(capsys)
     seed_module.seed()
@@ -213,20 +213,20 @@ def test_reseeding_retires_the_previous_key(
 
 
 def test_an_inmemory_backend_is_called_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_APIKEY_BACKEND", "memory")
+    monkeypatch.setenv("SCF_APIKEY_BACKEND", "memory")
     from scf_api.settings import get_settings
 
     get_settings.cache_clear()
     try:
         warning = seed_module.warn_if_key_is_ephemeral()
         assert warning is not None
-        assert "FORGE_APIKEY_BACKEND=db" in warning
+        assert "SCF_APIKEY_BACKEND=db" in warning
     finally:
         get_settings.cache_clear()
 
 
 def test_a_db_backend_warns_about_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_APIKEY_BACKEND", "db")
+    monkeypatch.setenv("SCF_APIKEY_BACKEND", "db")
     from scf_api.settings import get_settings
 
     get_settings.cache_clear()

@@ -12,19 +12,19 @@
 # `docker info --format '{{json .Runtimes}}'`.
 #
 # Test/CI seams (all optional):
-#   FORGE_DAEMON_JSON     daemon.json path        (default /etc/docker/daemon.json)
-#   FORGE_SKIP_INSTALL=1  skip the binary installs (registration/merge only)
-#   FORGE_SKIP_RESTART=1  skip `systemctl restart docker`
-#   FORGE_SKIP_VERIFY=1   skip the `docker info` verification
+#   SCF_DAEMON_JSON     daemon.json path        (default /etc/docker/daemon.json)
+#   SCF_SKIP_INSTALL=1  skip the binary installs (registration/merge only)
+#   SCF_SKIP_RESTART=1  skip `systemctl restart docker`
+#   SCF_SKIP_VERIFY=1   skip the `docker info` verification
 set -euo pipefail
-# SCF_* names, with the deprecated FORGE_* names as fallbacks (#595).
+# SCF_* names, with the deprecated old-prefix names as fallbacks (#595).
 # shellcheck source=scripts/lib/scf-env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/scf-env.sh"
 scf_env_compat
 
-DAEMON_JSON="${FORGE_DAEMON_JSON:-/etc/docker/daemon.json}"
-GVISOR_RUNTIME_NAME="${FORGE_SANDBOX_GVISOR_RUNTIME:-runsc}"
-MICROVM_RUNTIME_NAME="${FORGE_SANDBOX_MICROVM_RUNTIME:-kata-fc}"
+DAEMON_JSON="${SCF_DAEMON_JSON:-/etc/docker/daemon.json}"
+GVISOR_RUNTIME_NAME="${SCF_SANDBOX_GVISOR_RUNTIME:-runsc}"
+MICROVM_RUNTIME_NAME="${SCF_SANDBOX_MICROVM_RUNTIME:-kata-fc}"
 
 WANT_GVISOR=0
 WANT_FIRECRACKER=0
@@ -56,8 +56,8 @@ if [ "${WANT_GVISOR}" -eq 0 ] && [ "${WANT_FIRECRACKER}" -eq 0 ]; then
 fi
 
 install_gvisor() {
-  if [ "${FORGE_SKIP_INSTALL:-0}" = "1" ]; then
-    info "FORGE_SKIP_INSTALL=1 — skipping runsc binary install"
+  if [ "${SCF_SKIP_INSTALL:-0}" = "1" ]; then
+    info "SCF_SKIP_INSTALL=1 — skipping runsc binary install"
     return 0
   fi
   if command -v runsc >/dev/null 2>&1; then
@@ -83,8 +83,8 @@ install_gvisor() {
 }
 
 install_firecracker() {
-  if [ "${FORGE_SKIP_INSTALL:-0}" = "1" ]; then
-    info "FORGE_SKIP_INSTALL=1 — skipping Kata/Firecracker install"
+  if [ "${SCF_SKIP_INSTALL:-0}" = "1" ]; then
+    info "SCF_SKIP_INSTALL=1 — skipping Kata/Firecracker install"
     return 0
   fi
   if command -v kata-runtime >/dev/null 2>&1; then
@@ -130,8 +130,8 @@ restart_docker_if_needed() {
     info "daemon.json unchanged — no restart needed"
     return 0
   fi
-  if [ "${FORGE_SKIP_RESTART:-0}" = "1" ]; then
-    info "FORGE_SKIP_RESTART=1 — restart docker manually to pick up ${DAEMON_JSON}"
+  if [ "${SCF_SKIP_RESTART:-0}" = "1" ]; then
+    info "SCF_SKIP_RESTART=1 — restart docker manually to pick up ${DAEMON_JSON}"
     return 0
   fi
   info "restarting docker to register the new runtimes"
@@ -140,8 +140,8 @@ restart_docker_if_needed() {
 
 verify_runtime() {
   local name="$1"
-  if [ "${FORGE_SKIP_VERIFY:-0}" = "1" ]; then
-    info "FORGE_SKIP_VERIFY=1 — skipping docker info verification for ${name}"
+  if [ "${SCF_SKIP_VERIFY:-0}" = "1" ]; then
+    info "SCF_SKIP_VERIFY=1 — skipping docker info verification for ${name}"
     return 0
   fi
   local runtimes

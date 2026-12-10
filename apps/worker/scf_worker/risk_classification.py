@@ -3,9 +3,10 @@
 At close-out, a run that made commits is classified when the repository policy
 has ``risk_rules``: the facts of its diff (:func:`signals_from_diff`) give the
 derived class, and one append-only ``risk_classification`` row per agent run
-records it. The rules come from the default branch's policy, as the diff gates'
-do, so a change cannot loosen its own classification. Nothing here alters the run: without
-``risk_rules`` nothing is computed, and any failure is logged and swallowed.
+records it. The rules come from the run's policy (its base branch at the pinned
+commit), as the diff gates' do, so a change cannot loosen its own classification.
+Nothing here alters the run: without ``risk_rules`` nothing is computed, and any
+failure is logged and swallowed.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from scf_contracts import AgentObjective, AgentRunResult, ChangeSignals, RiskCla
 from scf_db.risk_repository import RiskRepository
 from scf_risk import derive, evaluate, requirements_for
 from scf_risk.signals import signals_from_changes
-from scf_worker.review_rules import default_branch_policy
+from scf_worker.review_rules import policy_at, policy_ref
 
 __all__ = ["classify_change", "signals_from_diff"]
 
@@ -110,7 +111,7 @@ def _classify(
     if not (base and head and repo_path) or base == head:
         return  # no commits, nothing to classify
     repo = Path(str(repo_path))
-    policy = default_branch_policy(repo)
+    policy = policy_at(repo, policy_ref(objective, artifacts))
     rules = policy.risk_rules if policy is not None else None
     if rules is None:
         return

@@ -11,7 +11,7 @@ retry that lands after the gate was decided returns the decided request, found
 by the activity's idempotency key, and the request's audit entry goes on the
 database audit chain (issue #170).
 
-A ``pr`` gate carries the repository's review rules from the default branch
+A ``pr`` gate carries the repository's review rules from the task's base branch
 (:mod:`scf_worker.review_rules`, spec K §4.11), so repo policy can raise its
 quorum. A ``spec`` gate names the held-out scenarios the verifier drafted for
 the run's spec, by id and title only (#288). The opened gate is announced on
@@ -56,7 +56,7 @@ def build_approval_service(factory: sessionmaker[Session]) -> ApprovalService:
         GateRegistry(),
         ApprovalAuthorizer(),
         # The request row is always in Postgres, so its audit entry is too,
-        # whatever FORGE_AUDIT_BACKEND selects for the API.
+        # whatever SCF_AUDIT_BACKEND selects for the API.
         audit=AuditLog(DbAuditStore(factory)),
         redactor=redact_mapping,
         risk=DbRiskReader(factory),

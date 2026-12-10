@@ -1,6 +1,6 @@
 """#293: the chart gives the api, the Celery worker and a Temporal worker one durable engine.
 
-The chart always runs ``FORGE_ENVIRONMENT=production``, where a repository-changing run
+The chart always runs ``SCF_ENVIRONMENT=production``, where a repository-changing run
 without the durable engine is refused (#277, spec FR-005). So the three workloads
 must see the same ``WORKFLOW_ENGINE_BACKEND`` and ``TEMPORAL_*`` settings, and the
 codec key and the master key must reach them from a Secret, never a ConfigMap.
@@ -34,8 +34,8 @@ ENGINE_KEYS = (
     "TEMPORAL_TASK_QUEUE",
     "TEMPORAL_CODEC_KEY",
 )
-# FORGE_SECRET_KEY is the master key the chart's Secret carries.
-SECRET_KEYS = ("TEMPORAL_CODEC_KEY", "FORGE_SECRET_KEY")
+# SCF_SECRET_KEY is the master key the chart's Secret carries.
+SECRET_KEYS = ("TEMPORAL_CODEC_KEY", "SCF_SECRET_KEY")
 ENGINE_WORKLOADS = ("forge-api", "forge-worker", "forge-temporal-worker")
 
 
@@ -113,7 +113,7 @@ def test_three_workloads_see_the_same_engine_settings_and_master_key() -> None:
     assert api["TEMPORAL_TASK_QUEUE"] == ("ConfigMap", "forge-feature")
     assert api["TEMPORAL_CODEC_KEY"] == ("Secret", CODEC_KEY)
     for name, env in envs.items():
-        for key in (*ENGINE_KEYS, "FORGE_SECRET_KEY"):
+        for key in (*ENGINE_KEYS, "SCF_SECRET_KEY"):
             assert env.get(key) == api[key], f"{name} sees a different {key}"
 
 
@@ -203,7 +203,7 @@ def test_workers_keep_repository_mirrors_on_a_writable_mount() -> None:
     docs = render_docs("engine")
     for name in ("forge-worker", "forge-temporal-worker"):
         deploy = _deployments(docs)[name]
-        mirrors = _env(docs, deploy).get("FORGE_REPO_MIRRORS_DIR", ("", "/var/lib/forge/mirrors"))
+        mirrors = _env(docs, deploy).get("SCF_REPO_MIRRORS_DIR", ("", "/var/lib/forge/mirrors"))
         writable = [
             m["mountPath"] for m in _container(deploy)["volumeMounts"] if not m.get("readOnly")
         ]
@@ -221,8 +221,8 @@ def test_workers_keep_run_checkouts_and_mirrors_on_the_worktrees_mount() -> None
         [mount] = [
             m["mountPath"] for m in _container(deploy)["volumeMounts"] if m["name"] == "worktrees"
         ]
-        assert env["FORGE_SANDBOX_WORKTREE_ROOT"][1] == mount
-        assert env["FORGE_REPO_MIRRORS_DIR"][1].startswith(f"{mount}/")
+        assert env["SCF_SANDBOX_WORKTREE_ROOT"][1] == mount
+        assert env["SCF_REPO_MIRRORS_DIR"][1].startswith(f"{mount}/")
 
 
 def test_production_runs_one_temporal_worker() -> None:

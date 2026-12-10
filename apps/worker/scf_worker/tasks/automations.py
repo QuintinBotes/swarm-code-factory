@@ -295,7 +295,7 @@ def _automation_audit_log() -> AuditLog:  # pragma: no cover - prod seam
     Cached (not rebuilt per envelope) so the ``memory`` backend's entries
     actually accumulate for the life of the worker process instead of each
     evaluation writing to a throwaway store that is immediately discarded —
-    the ``db`` backend (``FORGE_AUDIT_BACKEND=db``) is durable across
+    the ``db`` backend (``SCF_AUDIT_BACKEND=db``) is durable across
     processes either way.
     """
     return AuditLog(build_audit_store())
@@ -367,7 +367,9 @@ def _task_policy(session: Session, envelope: AutomationTriggerEnvelope) -> Polic
         return None
     target = AgentObjective(objective="automation", repo_targets=task.repo_targets)
     repo = target.primary_repo_target
-    return repository_policy(envelope.workspace_id, repo.repo) if repo is not None else None
+    if repo is None:
+        return None
+    return repository_policy(envelope.workspace_id, repo.repo, repo.base_branch)
 
 
 def _load_entity(

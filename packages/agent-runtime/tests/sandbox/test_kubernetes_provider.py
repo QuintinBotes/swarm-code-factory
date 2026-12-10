@@ -232,11 +232,11 @@ def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
     assert SandboxSettings.from_env({}).backend == "docker"
     settings = SandboxSettings.from_env(
         {
-            "FORGE_SANDBOX_BACKEND": "kubernetes",
-            "FORGE_SANDBOX_K8S_NAMESPACE": "sbx",
-            "FORGE_SANDBOX_K8S_GVISOR_RUNTIME_CLASS": "gv",
-            "FORGE_SANDBOX_K8S_MICROVM_RUNTIME_CLASS": "kata",
-            "FORGE_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS": "30",
+            "SCF_SANDBOX_BACKEND": "kubernetes",
+            "SCF_SANDBOX_K8S_NAMESPACE": "sbx",
+            "SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS": "gv",
+            "SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS": "kata",
+            "SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS": "30",
         }
     )
     assert settings.backend == "kubernetes"
@@ -248,7 +248,7 @@ def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
 
 def test_an_unknown_backend_is_refused() -> None:
     with pytest.raises(ValueError, match="backend"):
-        SandboxSettings.from_env({"FORGE_SANDBOX_BACKEND": "podman"})
+        SandboxSettings.from_env({"SCF_SANDBOX_BACKEND": "podman"})
 
 
 @pytest.mark.parametrize("kind", POD_KINDS)
@@ -282,7 +282,7 @@ async def test_gvisor_and_microvm_map_to_the_configured_runtime_class(
 
 
 def test_the_worktree_tier_is_unaffected_by_the_backend(monkeypatch) -> None:
-    monkeypatch.setenv("FORGE_ENVIRONMENT", "development")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "development")
     settings = SandboxSettings(kind=SandboxKind.WORKTREE, backend="kubernetes")
     assert isinstance(build_sandbox_provider(settings), LocalSandboxProvider)
 
@@ -314,11 +314,14 @@ async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
     body = kube.created[0]
     meta, pod = body["metadata"], body["spec"]
     assert meta["namespace"] == NAMESPACE
-    assert meta["name"] == f"forge-sbx-{spec.agent_run_id}" == session.sandbox_id
-    assert meta["labels"]["forge.sandbox"] == "true"
-    assert meta["labels"]["forge.agent_run_id"] == str(spec.agent_run_id)
-    assert meta["labels"]["forge.workspace_id"] == str(spec.workspace_id)
-    assert meta["labels"]["forge.sandbox_network"] == "none"
+    assert meta["name"] == f"scf-sbx-{spec.agent_run_id}" == session.sandbox_id
+    # Each label also under its pre-rename key until 0.2.0, so network policies an
+    # operator wrote against forge.sandbox_network keep selecting the pod.
+    for prefix in ("scf", "forge"):
+        assert meta["labels"][f"{prefix}.sandbox"] == "true"
+        assert meta["labels"][f"{prefix}.agent_run_id"] == str(spec.agent_run_id)
+        assert meta["labels"][f"{prefix}.workspace_id"] == str(spec.workspace_id)
+        assert meta["labels"][f"{prefix}.sandbox_network"] == "none"
 
     assert pod["automountServiceAccountToken"] is False
     assert pod["restartPolicy"] == "Never"
@@ -344,6 +347,8 @@ async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["workspace"]["persistentVolumeClaim"] == {"claimName": "forge-worktrees"}
     assert volumes["tmp"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "256Mi"}
+    # Kubelet makes an emptyDir 1777, so HOME stays writable by the sandbox user (#660).
+    assert volumes["home"]["emptyDir"]["medium"] == "Memory"
     assert all(set(v) <= {"name", "emptyDir", "persistentVolumeClaim"} for v in pod["volumes"])
     assert "hostNetwork" not in pod and "hostPID" not in pod
 
@@ -358,7 +363,7 @@ async def test_a_pod_never_mounts_more_than_the_run_checkout(subpath: str) -> No
 
 async def test_the_pod_carries_no_credential(monkeypatch) -> None:
     """FR-010: no secret reference or value reaches the pod spec."""
-    monkeypatch.setenv("FORGE_GITHUB_APP_ID", "99")
+    monkeypatch.setenv("SCF_GITHUB_APP_ID", "99")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
     kube = FakeKubernetes()
     await _provider(kube).create(_spec(env={"CI": "true"}))
@@ -367,7 +372,7 @@ async def test_the_pod_carries_no_credential(monkeypatch) -> None:
     assert container["env"] == [{"name": "CI", "value": "true"}]
     assert "envFrom" not in container
     blob = repr(body)
-    for marker in ("valueFrom", "secret", "Secret", "sk-ant", "FORGE_GITHUB", "hostPath"):
+    for marker in ("valueFrom", "secret", "Secret", "sk-ant", "SCF_GITHUB", "hostPath"):
         assert marker not in blob
 
 
@@ -462,15 +467,17 @@ async def test_teardown_deletes_the_pod() -> None:
 
 async def test_reap_deletes_finished_and_unknown_runs_and_nothing_else() -> None:
     kube = FakeKubernetes()
-    label = {"forge.sandbox": "true"}
+    label = {"scf.sandbox": "true"}
+    old = {"forge.sandbox": "true"}  # pods a worker started before the rename
     kube.pods = {
         p.metadata.name: p
         for p in [
-            _pod("live", labels={**label, "forge.agent_run_id": "run-live"}),
-            _pod("terminal", labels={**label, "forge.agent_run_id": "run-done"}),
-            _pod("ended", labels={**label, "forge.agent_run_id": "run-x"}, phase="Failed"),
+            _pod("live", labels={**label, "scf.agent_run_id": "run-live"}),
+            _pod("old-live", labels={**old, "forge.agent_run_id": "run-live"}),
+            _pod("terminal", labels={**old, "forge.agent_run_id": "run-done"}),
+            _pod("ended", labels={**old, "forge.agent_run_id": "run-x"}, phase="Failed"),
             _pod("no-run", labels=label),
-            _pod("expired", labels={**label, "forge.agent_run_id": "run-old"}, age_s=10_000),
+            _pod("expired", labels={**label, "scf.agent_run_id": "run-old"}, age_s=10_000),
             _pod("someone-else", labels={"app": "web"}, phase="Succeeded"),
             _pod("unlabelled", labels=None, age_s=10_000),
         ]
@@ -481,7 +488,7 @@ async def test_reap_deletes_finished_and_unknown_runs_and_nothing_else() -> None
 
     assert removed == 4
     assert sorted(kube.deleted) == ["ended", "expired", "no-run", "terminal"]
-    assert sorted(kube.pods) == ["live", "someone-else", "unlabelled"]
+    assert sorted(kube.pods) == ["live", "old-live", "someone-else", "unlabelled"]
 
 
 # -- 5. preflight fails closed --------------------------------------------------- #

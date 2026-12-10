@@ -57,7 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_log_redaction()
 
     # HARD-09: OpenAPI docs are forced off in production unless the operator
-    # explicitly sets FORGE_DOCS_ENABLED (info-disclosure reduction). The
+    # explicitly sets SCF_DOCS_ENABLED (info-disclosure reduction). The
     # openapi.json document itself is gated too, not just the UI pages.
     docs_on = cfg.docs_effectively_enabled
     app = FastAPI(

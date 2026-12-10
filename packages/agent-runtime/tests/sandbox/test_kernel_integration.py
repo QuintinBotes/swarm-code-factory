@@ -4,7 +4,7 @@
 These exercise ACs 6-11 against a **live** daemon with the gVisor (``runsc``)
 and Kata+Firecracker (``kata-fc``) OCI runtimes registered — a virtualization-
 enabled CI tier (bare metal or nested virt). They are opt-in via
-``FORGE_SANDBOX_DOCKER_TESTS=1`` + a curated image, and skip (parked, never
+``SCF_SANDBOX_DOCKER_TESTS=1`` + a curated image, and skip (parked, never
 faked) when the runtime is unregistered or ``/dev/kvm`` is absent.
 """
 
@@ -19,14 +19,14 @@ from scf_agent.sandbox import GvisorSandboxProvider, MicroVMSandboxProvider
 from scf_contracts import SandboxKind, SandboxSpec
 from scf_contracts.env import getenv
 
-_OPT_IN = getenv("FORGE_SANDBOX_DOCKER_TESTS") == "1"
-_SANDBOX_IMAGE = getenv("FORGE_SANDBOX_IMAGE_PYTHON", "")
+_OPT_IN = getenv("SCF_SANDBOX_DOCKER_TESTS") == "1"
+_SANDBOX_IMAGE = getenv("SCF_SANDBOX_IMAGE_PYTHON", "")
 
 skip_unless_docker = pytest.mark.skipif(
     not (_OPT_IN and _SANDBOX_IMAGE),
     reason=(
-        "PARKED: real-runtime kernel-boundary tests need FORGE_SANDBOX_DOCKER_TESTS=1 "
-        "+ a curated FORGE_SANDBOX_IMAGE_PYTHON on a virtualization-enabled runner "
+        "PARKED: real-runtime kernel-boundary tests need SCF_SANDBOX_DOCKER_TESTS=1 "
+        "+ a curated SCF_SANDBOX_IMAGE_PYTHON on a virtualization-enabled runner "
         "(runsc / kata-fc registered, /dev/kvm for microvm). Run in the "
         "virtualization-gated CI job to close."
     ),
@@ -54,7 +54,7 @@ async def test_gvisor_inspect_runtime(real_gvisor, run_volume) -> None:
     provider = GvisorSandboxProvider(client=client)
     spec = _spec(SandboxKind.GVISOR, "runsc", run_volume)
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     info = client.containers.get(session.sandbox_id).attrs
     assert info["HostConfig"]["Runtime"] == "runsc"
     await session.teardown(reason="completed")
@@ -68,7 +68,7 @@ async def test_gvisor_kernel_boundary(real_gvisor, run_volume) -> None:
     provider = GvisorSandboxProvider(client=client)
     spec = _spec(SandboxKind.GVISOR, "runsc", run_volume)
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     out = await session.run("cat /proc/version", cwd="/workspace", timeout_s=30)
     assert out.exit_code == 0
     assert "gVisor" in out.stdout
@@ -83,7 +83,7 @@ async def test_microvm_inspect_runtime(real_firecracker, run_volume) -> None:
     provider = MicroVMSandboxProvider(client=client)
     spec = _spec(SandboxKind.MICROVM, "kata-fc", run_volume)
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     info = client.containers.get(session.sandbox_id).attrs
     assert info["HostConfig"]["Runtime"] == "kata-fc"
     await session.teardown(reason="completed")
@@ -97,7 +97,7 @@ async def test_microvm_separate_kernel(real_firecracker, run_volume) -> None:
     provider = MicroVMSandboxProvider(client=client)
     spec = _spec(SandboxKind.MICROVM, "kata-fc", run_volume)
     session = await provider.create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created.append(f"scf-sbx-{spec.agent_run_id}")
     assert session.guest_kernel_version, "guest kernel must be captured post-start"
     assert session.guest_kernel_version != os.uname().release
     await session.teardown(reason="completed")

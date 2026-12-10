@@ -25,7 +25,7 @@ class AgentState:
     pending: list[ModelToolCall] = field(default_factory=list)
     last_content: str = ""
     iteration: int = 0
-    max_iterations: int = 12
+    max_iterations: int = 40
     finished: bool = False
 
     # Accumulated outcome.

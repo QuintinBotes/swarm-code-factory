@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Mapping
 
 #: Word = run of ASCII letters/digits/underscores (keeps identifiers intact).
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
@@ -220,10 +221,15 @@ ENGLISH_STOPWORDS: frozenset[str] = frozenset(
 )
 
 
-#: Distinct query terms kept (the first ones, in query order). Postgres
-#: evaluates a tsquery recursively and exceeds its stack at ~15k terms; both
-#: dialects apply the same cap so they still answer identically.
-MAX_QUERY_TERMS = 64
+#: Distinct query terms a search scores. Each one adds an IDF clause to the
+#: Postgres candidate query, so its cost grows with the count (64 terms took
+#: 17 s on ~640k chunks). Both dialects pick the same terms
+#: (:func:`cap_query_terms`), so they still answer identically.
+MAX_QUERY_TERMS = 16
+#: Distinct terms :func:`query_terms` keeps (the first ones, in query order), for
+#: :func:`cap_query_terms` to choose from. Postgres evaluates a tsquery
+#: recursively and exceeds its stack at ~15k terms.
+_MAX_TERM_CHOICES = 64
 
 
 def query_terms(query: str) -> list[str]:
@@ -237,7 +243,27 @@ def query_terms(query: str) -> list[str]:
     # split identifiers (#525).
     tokens = tokenize(query, split_identifiers=False)
     terms = [term for term in dict.fromkeys(tokens) if term not in ENGLISH_STOPWORDS]
-    return terms[:MAX_QUERY_TERMS]
+    return terms[:_MAX_TERM_CHOICES]
+
+
+def cap_query_terms(terms: list[str], doc_freq: Mapping[str, int] | None) -> list[str]:
+    """At most :data:`MAX_QUERY_TERMS` of ``terms``, kept in query order.
+
+    With document frequencies the rarest terms stay: they carry the most IDF. A
+    term with no count matches nothing indexed (or is too long to be counted),
+    so it goes last. Without them the first terms stay.
+    """
+    if len(terms) <= MAX_QUERY_TERMS:
+        return terms
+    if not doc_freq:
+        return terms[:MAX_QUERY_TERMS]
+
+    def rarity(index: int) -> tuple[bool, int, int]:
+        count = doc_freq.get(terms[index], 0)
+        return (count <= 0, count, index)
+
+    kept = set(sorted(range(len(terms)), key=rarity)[:MAX_QUERY_TERMS])
+    return [term for index, term in enumerate(terms) if index in kept]
 
 
 #: A word written as code: an underscore, a capital after a lower-case letter or
@@ -343,6 +369,7 @@ def strip_uri_credentials(uri: str) -> str:
 __all__ = [
     "ENGLISH_STOPWORDS",
     "MAX_QUERY_TERMS",
+    "cap_query_terms",
     "chunk_tokens",
     "identifier_terms",
     "is_instruction_path",

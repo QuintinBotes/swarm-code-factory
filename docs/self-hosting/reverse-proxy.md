@@ -187,7 +187,7 @@ caddy:
     # server for that port.
 ```
 
-nginx serves the API under `/api` as Caddy does, so `FORGE_PUBLIC_URL` stays
+nginx serves the API under `/api` as Caddy does, so `SCF_PUBLIC_URL` stays
 `https://<DOMAIN>/api`. For a proxy that routes the API under a different path,
 see [docker-compose.md](docker-compose.md#configuration).
 

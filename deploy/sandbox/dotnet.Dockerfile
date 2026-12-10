@@ -1,8 +1,9 @@
 # SCF sandbox image — .NET (#598). The .NET 10 SDK from the official image on the
-# locked-down base. Pinned in env as FORGE_SANDBOX_IMAGE_DOTNET.
+# locked-down base. Pinned in env as SCF_SANDBOX_IMAGE_DOTNET.
 ARG FORGE_SANDBOX_BASE=swarm-code-factory/sandbox-base:latest
+ARG SCF_SANDBOX_BASE=${FORGE_SANDBOX_BASE}
 FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:aff8e56307cc2389d1b07d60a2d9512402361d445be6e24630e1edf89ae50bcd AS dotnet
-FROM ${FORGE_SANDBOX_BASE}
+FROM ${SCF_SANDBOX_BASE}
 
 USER root
 # The SDK's native dependencies on Debian 12.

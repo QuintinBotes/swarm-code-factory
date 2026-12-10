@@ -2,16 +2,17 @@
 # and Go in one image, for a repository whose policy names more than one of them
 # (for example a Rust crate beside a pnpm workspace). Each toolchain is set up as
 # in its own image here (python, node, rust, go). Pinned in env as
-# FORGE_SANDBOX_IMAGE_POLYGLOT. No .NET: a repository that needs it with another
+# SCF_SANDBOX_IMAGE_POLYGLOT. No .NET: a repository that needs it with another
 # toolchain fails its preflight as `toolchain_missing: dotnet`.
 ARG FORGE_SANDBOX_BASE=swarm-code-factory/sandbox-base:latest
+ARG SCF_SANDBOX_BASE=${FORGE_SANDBOX_BASE}
 FROM ghcr.io/astral-sh/uv:latest@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 FROM node:22-bookworm-slim@sha256:813a7480f28fdadac1f7f5c824bcdad435b5bc1322a5968bbbdef8d058f9dff4 AS node
 FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS rust
 RUN rustup component add rustfmt clippy
 FROM golang:1-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS go
 
-FROM ${FORGE_SANDBOX_BASE}
+FROM ${SCF_SANDBOX_BASE}
 ARG PNPM_VERSION=10.34.9
 USER root
 RUN apt-get update \
