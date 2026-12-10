@@ -270,6 +270,21 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ),
     ("HeldOutScenario", "POST /tasks/{Task}/held-out-scenarios", {}),
     ("AuditLog", "AuditLog", {"action": "a.action", "actor_id": "{User}", "target_id": "{Task}"}),
+    (
+        "GateOpinion",
+        "AuditLog",
+        {
+            "action": "autonomy.gate_opinion",
+            "target_id": "{ApprovalRequest}",
+            "details": {
+                "gate": "spec",
+                "repository": "a-only/repo",
+                "decider": "policy:a@sha256:" + "0" * 64,
+                "reasons": [],
+            },
+        },
+    ),
+    ("JudgedRepository", "=a-only/repo", {}),
     ("DeclaredIncident", "POST /incidents", {"project_id": "{Project}", "title": "a-inc"}),
     ("Remediation", "POST /incidents/{DeclaredIncident}/remediation", {}),
     ("Budget", "Budget", {"name": "a-budget", "amount": 10}),
@@ -872,6 +887,8 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /flags": ("FeatureFlag",),
     # Per-gate counts only: a gate only A observed must not appear in B's.
     "GET /risk/agreement": ("RiskGate",),
+    # A repository only A has had gates judged on must not appear in B's.
+    "GET /autonomy/agreement": ("JudgedRepository",),
     "GET /scim/v2/Users": ("Users",),
     "GET /scim/v2/Groups": ("Groups",),
 }
@@ -1183,6 +1200,10 @@ NOT_NAMED: dict[str, str] = {
         [
             "POST /board/tasks id",
             "PATCH /board/tasks/{task_id} id",
+            "POST /board/tasks last_run.run_id",
+            "POST /board/tasks last_run.workflow_run_id",
+            "PATCH /board/tasks/{task_id} last_run.run_id",
+            "PATCH /board/tasks/{task_id} last_run.workflow_run_id",
             "POST /board/epics id",
             "PATCH /board/epics/{epic_id} id",
             "POST /board/sprints id",
@@ -1474,7 +1495,7 @@ class Tenants:
             workspace_id=self.workspace,
             role=UserRole.ADMIN,
             email="tenant@example.com",
-            auth_method="test",
+            auth_method="session_jwt",
             scopes=["*"],
             decides=True,
         )
@@ -1943,6 +1964,8 @@ MCP_TOOLS: dict[str, str] = {
     "world_facts object_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
+    "world_paths from_id": "WorldEntity",
+    "world_paths to_id": "WorldEntity2",
     "spec_list project_id": "Project",
     "spec_get spec_id": "Spec",
     "board_items project_id": "Project",
@@ -1959,6 +1982,7 @@ MCP_TOOLS: dict[str, str] = {
 MCP_ARGS: dict[str, dict[str, Any]] = {
     "assemble_context": {"task": "x"},
     "knowledge_document": {"path": "a.md"},
+    "world_paths": {"from_id": "{WorldEntity}", "to_id": "{WorldEntity2}"},
     "world_propose": {"phrase": "x", "subject_id": "{WorldEntity}"},
 }
 

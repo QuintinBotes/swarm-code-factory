@@ -26,7 +26,13 @@ from scf_approval.models import (
 )
 from scf_approval.registry import bare_context, default_actions
 from scf_contracts import RiskClass, SpecManifest
-from scf_contracts.run_context import CHECKS_KEY, CRITERIA_KEY, PULL_REQUEST_KEY, PULL_REQUESTS_KEY
+from scf_contracts.run_context import (
+    CHECKS_KEY,
+    CRITERIA_KEY,
+    PLAN_KEY,
+    PULL_REQUEST_KEY,
+    PULL_REQUESTS_KEY,
+)
 from scf_db.base import in_workspace
 from scf_db.models import AgentRun, RiskClassification, Task, WorkflowRun
 
@@ -168,9 +174,34 @@ class PlanGateProvider(_RunGateProvider):
         run: WorkflowRun | None,
         criteria: dict[str, str],
     ) -> None:
-        context.details_missing = (
-            "SCF kept no plan for this run. Below is what was asked for, not how it will be done."
-        )
+        """The plan the gate's request names, and no other: that is what is approved."""
+        plan = (run.context.get(PLAN_KEY) or {}) if run is not None else {}
+        named = (context.gate_payload.get("plan") or {}).get("sha256")
+        if not named or plan.get("sha256") != named:
+            why = (
+                "The run's plan is not the one this gate opened with."
+                if named
+                else f"No plan was written for this run. {plan.get('missing', '')}".rstrip()
+            )
+            context.details_missing = f"{why} Below is what was asked for, not how it will be done."
+            return
+        rows = [_row("Plan", _step(step), step["key"]) for step in plan["steps"]]
+        rows += [
+            _row("Design decisions", f"{d['title']} ({d['status']}): {d['decision']}", d["id"])
+            for d in plan["decisions"]
+        ] or [_row("Design decisions", "The spec records none: the agent chooses how to build it.")]
+        source = f"{plan['spec']}, version {plan['spec_version']}"
+        rows.append(_row("Worked out from the spec", source, f"sha256 {named[:12]}"))
+        context.requirements = rows + context.requirements
+
+
+def _step(step: dict[str, Any]) -> str:
+    notes = ["this run" if step["this_run"] else "another task"]
+    if step["after"]:
+        notes.append("after " + ", ".join(step["after"]))
+    if step["criteria"]:
+        notes.append("proven by " + ", ".join(step["criteria"]))
+    return f"{step['text']} ({'; '.join(notes)})"
 
 
 class PrGateProvider(_RunGateProvider):

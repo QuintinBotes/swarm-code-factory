@@ -67,6 +67,8 @@ WORLD_TOOLS = {
     "world_changes",
     "world_conflicts",
     "world_decision_drift",
+    "world_paths",
+    "world_rules",
     "world_propose",
 }
 
