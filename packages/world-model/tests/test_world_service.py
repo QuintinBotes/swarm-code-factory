@@ -1,4 +1,4 @@
-"""Repository + service tests on SQLite (spec §8 unit lane, §9 criteria)."""
+"""Repository + service tests on both databases (spec §8 unit lane, §9 criteria)."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def _based(subject: str, value: str, *, valid_from: str | None = None) -> Statem
     )
 
 
-# --- dedup and basic writes (criterion 1, SQLite side) ---------------------- #
+# --- dedup and basic writes (criterion 1) ---------------------- #
 
 
 @pytest.mark.usefixtures("based_in")

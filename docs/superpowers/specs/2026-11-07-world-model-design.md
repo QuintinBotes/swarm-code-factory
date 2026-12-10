@@ -147,7 +147,8 @@ are a **conflict** (§3.9); a succession is not.
 
 `ingest(source_ref, title, text, doc_time)`:
 
-1. Chunk the text with `forge_knowledge.chunking` (≈300 tokens, no overlap, heading breadcrumbs).
+1. Chunk the text with `scf_knowledge.chunking` (no overlap, heading breadcrumbs) and
+   join its paragraphs into batches of up to 6,000 characters, each one call in step 2.
 2. For each chunk, one `ModelClient.complete` call at `temperature = 0` (ADR-0011) with: the
    title, the document's first 1,500 characters, the names already recorded from this document, and
    the chunk. No ontology and no document date go in the prompt.
