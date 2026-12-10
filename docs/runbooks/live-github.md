@@ -37,6 +37,19 @@ It closes the GitHub half of release blocker #1 (BETA gate **G-GH**).
    and note the **installation id** (the numeric id in the install URL, or via
    `GET /app/installations` with an App JWT).
 
+### Adding a repository to an existing installation
+
+An App installed with **Only select repositories** sees only those. Registering
+another one (`POST /api/integration/repositories`) is then refused with a 422
+that names the fix. To fix it, add the repository under **Repository access** on
+the installation's settings page, then register it again:
+
+- a personal account: `https://github.com/settings/installations/<installation_id>`
+- an organisation: `https://github.com/organizations/<org>/settings/installations/<installation_id>`
+
+If the App is not installed on the repository's owner at all, the 422 says so.
+Install it on that account first, with the repository selected.
+
 ## 2. Place the secret material (never committed)
 
 ```bash
