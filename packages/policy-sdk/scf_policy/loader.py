@@ -55,12 +55,23 @@ def resolve_policy_path(repo_root: str | Path) -> Path:
     path = Path(repo_root)
     if path.is_file():
         return path
-    new, legacy = path / POLICY_RELATIVE_PATH, path / LEGACY_POLICY_RELATIVE_PATH
+    new = path / POLICY_RELATIVE_PATH
+    # Probe only directories that resolve inside the repository; the read refuses
+    # anything else, and an old directory linked out of it is never read.
+    base = os.path.realpath(path)
+    new_dir = os.path.realpath(os.path.join(base, POLICY_DIR))
+    if not new_dir.startswith(base + os.sep):
+        return new
+    legacy_dir = os.path.realpath(os.path.join(base, LEGACY_POLICY_DIR))
+    if not legacy_dir.startswith(base + os.sep):
+        return new
     # lexists: a link at the old location is still found, and then refused.
-    if not os.path.lexists(new) and os.path.lexists(legacy):
-        warn_once(LEGACY_POLICY_RELATIVE_PATH.as_posix(), POLICY_RELATIVE_PATH.as_posix())
-        return legacy
-    return new
+    if os.path.lexists(os.path.join(new_dir, "policy.yaml")):
+        return new
+    if not os.path.lexists(os.path.join(legacy_dir, "policy.yaml")):
+        return new
+    warn_once(LEGACY_POLICY_RELATIVE_PATH.as_posix(), POLICY_RELATIVE_PATH.as_posix())
+    return path / LEGACY_POLICY_RELATIVE_PATH
 
 
 def _read_policy_bytes(repo_root: str | Path) -> tuple[Path, bytes]:
