@@ -9,8 +9,8 @@ workspace instead of in the whole deployment: providers number their own deliver
 Idempotent like 0080. ``downgrade`` clears the delivery ids, which two workspaces may
 share by then, so the deployment-wide index can be made again.
 
-Revision ID: 0081_incident_persistence
-Revises: 0080_source_chunk_counts
+Revision ID: 0082_incident_persistence
+Revises: 0081_world_class_parents
 Create Date: 2026-12-10
 """
 
@@ -24,8 +24,8 @@ from alembic import op
 from scf_db.base import json_type
 
 # revision identifiers, used by Alembic.
-revision: str = "0081_incident_persistence"
-down_revision: str | None = "0080_source_chunk_counts"
+revision: str = "0082_incident_persistence"
+down_revision: str | None = "0081_world_class_parents"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

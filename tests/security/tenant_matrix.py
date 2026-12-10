@@ -84,6 +84,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("MCPConnection", "POST /mcp/connections", {"id": "a-conn", "name": "a-conn"}),
     ("MarketplaceRegistry", "POST /marketplace/registries", {"name": "a-reg", "url": "x"}),
     ("WorldClass", "POST /world/ontology/classes", {"key": "a_class", "label": "A"}),
+    ("ClassKey", "=a_class", {}),
     ("WorldProposal", "POST /world/proposals", {"phrase": "a proposal"}),
     ("WorldDecision", "POST /world/decisions", {"title": "a-decision", "fact_ids": []}),
     (
@@ -193,6 +194,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     ),
     ("WorldRelation", "POST /world/ontology/relations", {"key": "a_rel", "label": "A"}),
+    ("RelationKey", "=a_rel", {}),
     ("WorkflowDefinition", "POST /workflow/editor/definitions#name", {"name": "a_flow"}),
     ("RegistrySlug", "=a-reg", {}),
     (
@@ -431,6 +433,10 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
+    "PUT /world/ontology/classes/{key}": ("ClassKey",),
+    "DELETE /world/ontology/classes/{key}": ("ClassKey",),
+    "PUT /world/ontology/relations/{key}": ("RelationKey",),
+    "DELETE /world/ontology/relations/{key}": ("RelationKey",),
     "GET /world/decisions/{decision_id}": ("WorldDecision",),
     "GET /world/decisions/{decision_id}/drift": ("WorldDecision",),
     **dict.fromkeys(

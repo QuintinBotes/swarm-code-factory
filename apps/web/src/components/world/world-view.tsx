@@ -3,9 +3,9 @@
 /**
  * The Knowledge graph view (`/world`): search the bitemporal world model,
  * travel on both of its clocks, explore an entity's neighbourhood as a
- * graph, read its facts with their evidence, and — in the other two tabs —
- * inspect conflicts and decide proposed facts. Machines propose; people
- * decide.
+ * graph, read its facts with their evidence, and — in the other tabs —
+ * inspect conflicts, decide proposed facts and edit the vocabulary. Machines
+ * propose; people decide.
  */
 
 import { Network } from "lucide-react";
@@ -38,18 +38,20 @@ import { cn } from "@/lib/utils";
 import { ConflictsPanel } from "./conflicts-panel";
 import { EntityProfile } from "./entity-profile";
 import { ProposalsPanel } from "./proposals-panel";
+import { VocabularyPanel } from "./vocabulary-panel";
 import { WorldGraph, type GraphEdge } from "./world-graph";
 import { errorDetail, shortId } from "./world-format";
 
 /** How many neighbours the graph resolves and draws (the rest are "+N more"). */
 export const NEIGHBOUR_CAP = 24;
 
-type WorldTab = "explore" | "conflicts" | "proposals";
+type WorldTab = "explore" | "conflicts" | "proposals" | "vocabulary";
 
 const TABS: { id: WorldTab; label: string }[] = [
   { id: "explore", label: "Explore" },
   { id: "conflicts", label: "Conflicts" },
   { id: "proposals", label: "Proposals" },
+  { id: "vocabulary", label: "Vocabulary" },
 ];
 
 /** A `datetime-local` value as an ISO string (empty/invalid means "now"). */
@@ -487,6 +489,16 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
             decisionError={decisionError}
             onDecide={onDecide}
           />
+        </div>
+      ) : null}
+
+      {tab === "vocabulary" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-vocabulary"
+          aria-labelledby="world-tab-vocabulary"
+        >
+          <VocabularyPanel client={client} />
         </div>
       ) : null}
     </div>
