@@ -156,6 +156,14 @@ binds every activity except `forge.resume_agent`:
   request body says which. SCF does not install browsers: a journey that drives one
   needs a sandbox image that has it (and its driver, such as Playwright's), since
   the sandbox cannot download one.
+- **Admission** (#609) is a governed run's first step, before any model spend. It
+  checks what every later step needs of the repository: a readable policy on the base
+  branch that declares a `tests_command` and at least one check, a usable reviewer and
+  adversary (below), the static analyser on the worker, and each declared command's
+  program in the sandbox. A run with a gap ends `failed` with `admission_refused` and
+  the list of gaps on its transition. `GET /repositories/{id}/readiness` gives the same
+  list for a connected repository (`{id}` is its connection's), read with the
+  workspace's roles.
 - **The independent reviewer** (#173) judges a change whose checks all pass,
   before its pull request. It is an agent run with role `reviewer` on the
   workflow run, with read-only tools (`read_file`, `list_dir`, `search_code`).

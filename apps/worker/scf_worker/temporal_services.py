@@ -100,9 +100,11 @@ from scf_worker.dispatch import (
     split_repo_name,
     workspace_mirrors,
 )
+from scf_worker.dispatch import run_mirror as _mirror
 from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
+from scf_worker.readiness import readiness_gaps
 from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
     REVIEWER_ROLE,
@@ -464,22 +466,6 @@ def read_station_gate_service(factory: sessionmaker[Session]) -> StationGateFn:
     return read
 
 
-def _mirror(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> Path:
-    """The workspace's mirror of ``repo``, fetched first when code host credentials exist.
-
-    Raises :class:`RepositoryUnavailable` with no credentials and no mirror.
-    """
-    objective = AgentObjective(
-        objective="mirror",
-        context={
-            "repo_full_name": repo,
-            "workspace_id": str(workspace_id),
-            "workflow_run_id": str(run_id),
-        },
-    )
-    return Path(str(resolve_run_repository(objective).context["repo_path"]))
-
-
 def _policy_held(workspace_id: uuid.UUID, repo: str, base: str, run_id: uuid.UUID) -> str | None:
     """Why the base branch's policy does not count as loaded; ``None`` when it does.
 
@@ -710,7 +696,7 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
     not fetched, and the workflow waits at the guard. A skill
     profile and a knowledge sync are required only once the workspace has configured
     one; the run records which of the two were not in use. Every phase keeps the plan
-    gate.
+    gate. ``admission``, the run's first step, reads what its repository lacks (#609).
     """
 
     def load(req: GuardInputsRequest) -> GuardInputs:
@@ -718,7 +704,7 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
             return _merge_guard(factory, req)
         with factory() as session:
             run = _owned_run(session, req.workflow_run_id, req.workspace_id)
-            if req.phase != "execute":
+            if req.phase not in ("admission", "execute"):
                 return GuardInputs(plan_required=True)
             task = session.get(Task, run.task_id)
             profiles = set(
@@ -742,6 +728,21 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
             ).primary_repo_target
             connected = target is not None and repo_connected(
                 session, req.workspace_id, target.repo
+            )
+            project_id = task.project_id if task is not None else None
+        if req.phase == "admission":
+            # With no connected target there is nothing to read; the execute guard waits for one.
+            return GuardInputs(
+                gaps=readiness_gaps(
+                    factory,
+                    workspace_id=req.workspace_id,
+                    repo=target.repo,
+                    base=target.base_branch,
+                    project_id=project_id,
+                    run_id=req.workflow_run_id,
+                )
+                if connected and target is not None
+                else []
             )
         policy_held = (
             _policy_held(req.workspace_id, target.repo, target.base_branch, req.workflow_run_id)

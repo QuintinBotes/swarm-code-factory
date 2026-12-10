@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -136,7 +136,7 @@ def _class_def(row: WorldClass) -> ClassDef:
     return ClassDef(
         key=row.key,
         label=row.label,
-        parent_key=row.parent_key,
+        parent_keys=tuple(str(item) for item in row.parent_keys),
         disjoint_with=tuple(str(item) for item in row.disjoint_with),
         iri=row.iri,
         id=row.id,
@@ -212,7 +212,7 @@ class WorldRepository:
             workspace_id=workspace_id,
             key=definition.key,
             label=definition.label,
-            parent_key=definition.parent_key,
+            parent_keys=list(definition.parent_keys),
             disjoint_with=list(definition.disjoint_with),
             iri=definition.iri,
             created_at=now,
@@ -276,7 +276,118 @@ class WorldRepository:
         ).all()
         return [_relation_def(row) for row in rows]
 
+    def update_class(
+        self, workspace_id: uuid.UUID, definition: ClassDef, *, now: datetime
+    ) -> ClassDef:
+        """Store ``definition`` over the class with its key."""
+        row = self._session.scalars(
+            select(WorldClass).where(
+                WorldClass.workspace_id == workspace_id, WorldClass.key == definition.key
+            )
+        ).one()
+        row.label = definition.label
+        row.parent_keys = list(definition.parent_keys)
+        row.disjoint_with = list(definition.disjoint_with)
+        row.iri = definition.iri
+        row.updated_at = now
+        self._session.flush()
+        return _class_def(row)
+
+    def update_relation(
+        self, workspace_id: uuid.UUID, definition: RelationDef, *, now: datetime
+    ) -> RelationDef:
+        """Store ``definition`` over the relation with its key."""
+        row = self._session.scalars(
+            select(WorldRelation).where(
+                WorldRelation.workspace_id == workspace_id, WorldRelation.key == definition.key
+            )
+        ).one()
+        row.label = definition.label
+        row.kind = definition.kind.value
+        row.domain_class = definition.domain_class
+        row.range_class = definition.range_class
+        row.functional = definition.functional
+        row.inverse_functional = definition.inverse_functional
+        row.transitive = definition.transitive
+        row.symmetric = definition.symmetric
+        row.inverse_of = definition.inverse_of
+        row.sub_property_of = definition.sub_property_of
+        row.iri = definition.iri
+        row.updated_at = now
+        self._session.flush()
+        return _relation_def(row)
+
+    def delete_class(self, workspace_id: uuid.UUID, key: str) -> None:
+        self._session.execute(
+            delete(WorldClass).where(WorldClass.workspace_id == workspace_id, WorldClass.key == key)
+        )
+
+    def delete_relation(self, workspace_id: uuid.UUID, key: str) -> None:
+        self._session.execute(
+            delete(WorldRelation).where(
+                WorldRelation.workspace_id == workspace_id, WorldRelation.key == key
+            )
+        )
+
+    def count_entities_of_type(self, workspace_id: uuid.UUID, type_key: str) -> int:
+        return (
+            self._session.scalar(
+                select(func.count()).where(
+                    WorldEntity.workspace_id == workspace_id, WorldEntity.type_key == type_key
+                )
+            )
+            or 0
+        )
+
+    def retype_entities(
+        self, workspace_id: uuid.UUID, old_key: str, new_key: str, *, now: datetime
+    ) -> None:
+        """Move every thing of one type to another; who set the type stays as it was."""
+        self._session.execute(
+            update(WorldEntity)
+            .where(WorldEntity.workspace_id == workspace_id, WorldEntity.type_key == old_key)
+            .values(type_key=new_key, updated_at=now)
+        )
+
+    def count_live_facts_of_type(self, workspace_id: uuid.UUID, type_key: str) -> int:
+        """How many live facts are about, or point at, a thing of that type."""
+        things = select(WorldEntity.id).where(
+            WorldEntity.workspace_id == workspace_id, WorldEntity.type_key == type_key
+        )
+        return (
+            self._session.scalar(
+                select(func.count()).where(
+                    WorldFact.workspace_id == workspace_id,
+                    WorldFact.invalidated_at.is_(None),
+                    or_(WorldFact.subject_id.in_(things), WorldFact.object_id.in_(things)),
+                )
+            )
+            or 0
+        )
+
+    def keys_in_use(self, workspace_id: uuid.UUID) -> tuple[set[str], set[str]]:
+        """The class keys some thing has, and the relation keys some live fact has."""
+        types = self._session.scalars(
+            select(WorldEntity.type_key).where(WorldEntity.workspace_id == workspace_id).distinct()
+        )
+        predicates = self._session.scalars(
+            select(WorldFact.predicate_key)
+            .where(WorldFact.workspace_id == workspace_id, WorldFact.invalidated_at.is_(None))
+            .distinct()
+        )
+        return {key for key in types if key}, {key for key in predicates if key}
+
     # --- entities ------------------------------------------------------ #
+
+    def lock_names(self, workspace_id: uuid.UUID) -> None:
+        """Until this transaction ends, nobody else looks up or adds a name here.
+
+        So two writers naming the same new thing go one after the other, and the second
+        finds the first's. SQLite has no such lock and serialises its writers itself.
+        """
+        if self._session.get_bind().dialect.name == "postgresql":
+            key = func.hashtextextended(f"world_names:{workspace_id}", 0)
+            self._session.execute(select(func.pg_advisory_xact_lock(key)))
 
     def insert_entity(
         self,

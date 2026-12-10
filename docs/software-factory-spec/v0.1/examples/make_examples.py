@@ -32,6 +32,11 @@ CHANGE = {"repository": REPO, "base_revision": BASE, "head_revision": HEAD}
 BUILDER = {"identity": "example-agent:example-model-1", "model": "example-model-1"}
 REVIEWER = {"identity": "example-reviewer:other-model-2", "kind": "agent", "model": "other-model-2"}
 PERSON = {"identity": "person:7f3a", "kind": "person"}
+#: A versioned policy that decides is a decider like any other, and not a person.
+POLICY = {
+    "identity": "policy:low-risk@sha256:" + hashlib.sha256(b"example low-risk policy").hexdigest(),
+    "kind": "agent",
+}
 ATTEMPT_CLASSES = [
     "filesystem_outside_root",
     "other_run_access",
@@ -287,6 +292,20 @@ def main() -> None:
     )
     for level in LEVELS:
         write_bundle(HERE / "valid" / level, level, items(level, key))
+
+    # A policy approved the change itself; a person still decided the criterion that
+    # waited for one, so the bundle lists both (CON-07, CON-08, CON-09).
+    ev = items("contained", key)
+    ev["decision-record"]["decisions"].append(
+        {
+            "subject": "change",
+            "decider": POLICY,
+            "decision": "approved",
+            "decided_at": "2026-11-20T11:03:00Z",
+            "rationale": "The change is classified low and met every check.",
+        }
+    )
+    write_bundle(HERE / "valid" / "contained-policy-decider", "contained", ev)
 
     # TRC-04: the run record changes after the manifest recorded its digest.
     root = invalid("traceable-digest-mismatch", "TRC-04", "traceable", items("traceable", key))

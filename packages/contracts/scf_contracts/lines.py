@@ -28,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from scf_contracts.autonomy import carries_gate_signal
 from scf_contracts.constants import DEFAULT_CONFIDENCE_THRESHOLD
 from scf_contracts.coordinator import ROLE_TOOLS
 from scf_contracts.dtos import WorkflowDefinition, WorkflowTransition
@@ -830,7 +831,7 @@ def validate_line(defn: LineDefinition) -> list[LineError]:
                 invariant=inv.id,
             )
         for i, t in matching:
-            if t.when != inv.required_signal:
+            if not carries_gate_signal({t.when}, inv.required_signal, defn.autonomy_policy):
                 err(
                     LineErrorCode.PROTECTED_INVARIANT_VIOLATION,
                     f"{inv.description} ({_edge(i, t)} is missing {inv.required_signal!r})",

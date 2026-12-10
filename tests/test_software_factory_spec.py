@@ -298,3 +298,34 @@ def test_no_private_key_is_published() -> None:
     for path in SPEC_DIR.rglob("*"):
         if path.is_file():
             assert "PRIVATE KEY" not in path.read_text(encoding="utf-8", errors="ignore"), path
+
+
+# --- a policy as decider (ADR-0021, #608) -------------------------------------
+
+
+def test_a_change_a_policy_approved_is_still_valid_at_level_4() -> None:
+    """CON-08: the decider is not a builder. CON-09: the person's decision is listed too."""
+    root = EXAMPLES / "valid" / "contained-policy-decider"
+    manifest, items = _bundle(root)
+    assert manifest["claimed_level"] == "contained"
+    assert _schema_errors(root) == []
+    for req, check in BREAK_CHECKS.items():
+        assert check(root), f"the policy-decided example fails {req}"
+
+    record = items["decision-record"]
+    by_subject = {d["subject"]: d["decider"] for d in record["decisions"]}
+    waiting = {
+        c["id"]
+        for c in items["criterion-proof"]["criteria"]
+        if c["verdict"] == "waiting_for_person"
+    }
+    assert waiting <= set(by_subject)  # CON-07
+    predicate = json.loads(base64.b64decode(items["attestation"]["payload"]))["predicate"]
+    builders = {b["identity"] for b in predicate["builders"]}
+    assert builders.isdisjoint(d["identity"] for d in by_subject.values())  # CON-08
+    assert by_subject["change"]["kind"] == "agent"  # never said to be a person
+    assert re.fullmatch(
+        r"policy:[a-z0-9._-]+@sha256:[0-9a-f]{64}", by_subject["change"]["identity"]
+    )
+    people = [d for d in by_subject.values() if d["kind"] == "person"]
+    assert record["human_decisions"] is True and len(people) == len(waiting) > 0  # CON-09
