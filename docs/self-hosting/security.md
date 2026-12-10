@@ -907,6 +907,7 @@ Kubernetes pod is still open (FR-013).
 |---|---|
 | `GET /agent/runs/{run_id}/record/inputs` | The run's stored objective. |
 | `POST /agent/runs/{run_id}/record/events` | Appends one event (`type`, `summary`, `payload`). SCF numbers it, redacts and truncates its text as the worker does, and sets its provenance (`enforcement`, `observed_by`, `enforceable`); the caller's claims are ignored. A type outside the event vocabulary gets `422`. A retry with the same `Idempotency-Key` stores one event. |
+| `POST /agent/runs/{run_id}/record/steps` | Saves one step of the run, so a client following the run sees it, and appends the step's events as the route above does. SCF redacts and truncates its text. |
 | `POST /agent/runs/{run_id}/record/handoff` | Records the run's result for close-out, once: a second attempt gets `409` and the first is kept. |
 | `POST /agent/runs/{run_id}/record/usage` | Records one model call (`request_id`, `provider`, `model`, `kind`, `prompt_tokens`, `completion_tokens`) in the cost ledger, priced. SCF sets the workspace, run, task, project and time; the caller's claims are ignored. A retry with the same `request_id` stores one row; a ledger failure gets `503`. |
 | `GET /agent/runs/{run_id}/record/spend-cap` | Why a hard spend cap over the run's workspace or project stops it (`reason`), or `null`. The run asks before its model calls and stops as an in-process run does; a cap whose ledger cannot be read stops it, and caps that cannot be read at all stop nothing, since admission checked them. |

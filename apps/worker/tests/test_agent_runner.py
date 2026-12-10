@@ -519,3 +519,21 @@ def test_a_failing_declared_check_escalates_and_leaves_criteria_claimed(
     assert result.error == "declared checks failed: test"
     assert result.artifacts["criteria"] == {"proven": [], "claimed": ["AC-1"]}
     assert result.summary is not None and "declared checks failed: test" in result.summary
+
+
+def test_a_supervised_run_the_api_created_reads_running(sqlite_engine: Engine) -> None:
+    """#636: the worker that picks the run up marks it, as it marks a single-agent run."""
+    ws_id, run_id = _seed_workspace(sqlite_engine), uuid.uuid4()
+    with Session(sqlite_engine) as session:
+        session.add(AgentRun(id=run_id, workspace_id=ws_id, is_supervisor=True))
+        session.commit()
+    multi_agent._ensure_parent_agent_run(
+        lambda: Session(sqlite_engine),
+        parent_id=run_id,
+        workspace_id=ws_id,
+        objective=AgentObjective(objective="o"),
+    )
+    with Session(sqlite_engine) as session:
+        row = session.get(AgentRun, run_id)
+        assert row is not None
+        assert row.status is DbRunStatus.RUNNING and row.started_at is not None
