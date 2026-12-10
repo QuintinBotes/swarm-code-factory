@@ -122,7 +122,7 @@ async def test_gitlab_comment_transition_and_link(gitlab_adapter, gitlab_transpo
     }
     # GitLab issues link only to issues: the link is a note carrying the run marker.
     assert PR in posts[1]["json"]["body"]
-    assert f"forge:run:{RUN_ID}" in posts[1]["json"]["body"]
+    assert f"scf:run:{RUN_ID}" in posts[1]["json"]["body"]
 
 
 # --- Echo suppression (AC3) --------------------------------------------------- #

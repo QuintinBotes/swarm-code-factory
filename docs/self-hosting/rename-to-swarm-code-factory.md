@@ -107,7 +107,7 @@ kept, and a later change will need a migration or a staged rollout.
 - HTTP routes, the `X-Forge-Signature` and `X-Forge-PM-Secret` headers, the `forge_session`
   cookie and the `forge.*` browser storage keys.
 - MCP tool names and the MCP server and client names.
-- Webhook payload fields, the `/forge` Slack command and the `Forge-Run:` commit trailer.
+- Webhook payload fields and the `/forge` Slack command.
 - ctxbench: the `forge` arm (`--arms none,forge`), the MCP server name `forge` and the
   `mcp__forge__*` tool names the Claude CLI derives from it, the `forge_sha` and
   `forge_dirty` keys of a run manifest, and the problem strings that name them
@@ -117,9 +117,6 @@ kept, and a later change will need a migration or a staged rollout.
 
 **Names stored in other systems**
 
-- The `forge:run` issue label and the `forge:run:<id>` comment marker.
-- `.forge/policy.yaml` and `.forge/policy.tests.yaml` in governed repositories.
-- Git branch prefixes (`forge/...`).
 - Celery task names and the default queue (`forge.*`, `forge`), Temporal workflow, activity
   and task-queue names.
 - Metric names (`forge_*`), recording rules (`forge:*`), alert names, Prometheus job names and
@@ -233,11 +230,30 @@ changed from `forge` to `scf`. Nothing that holds data was renamed.
 If you wrote your own network policy, alert or query against `forge.*` labels or a
 `job="forge-*"` label, move it to the new names.
 
+## Agent-facing names
+
+The names SCF writes into repositories, trackers and commits changed from `forge` to `scf`.
+The old ones are still recognised until 0.2.0 (see the table below), and each first read
+under an old name logs `<old> is deprecated, use <new> (removed in 0.2.0)` once per process.
+
+| What | Before | Now |
+|---|---|---|
+| Repository policy directory | `.forge/policy.yaml`, `.forge/policy.tests.yaml` | `.scf/...`; `.forge/` is read when `.scf/` is absent |
+| Issue label that starts a run, comment marker | `forge:run`, `forge:run:<id>` | `scf:run`, `scf:run:<id>`; both are recognised |
+| Run branches | `forge/run-<id>`, `forge/<KEY>/run-<id>` | `scf/...`; a run started before the upgrade keeps its branch |
+| Commit trailer, commit author | `Forge-Run:`, `forge-agent <agent@forge.local>` | `Scf-Run:`, `scf-agent <agent@scf.local>` |
+| Demo admin the seed creates | `admin@forge.local` | `admin@scf.local`; an existing `admin@forge.local` stays the admin and is not duplicated |
+
 ## Compatibility aliases due for removal
 
 | Alias | Read since | Removed in | What to do |
 |---|---|---|---|
 | Every `FORGE_X` environment variable, read as a fallback for `SCF_X` (#595) | 0.1.0 | 0.2.0 | Rename your keys: `scf-cli admin migrate-env <file>` |
+| `.forge/policy.yaml` and `.forge/policy.tests.yaml`, read when the repository has no `.scf/` policy | 0.1.0 | 0.2.0 | `git mv .forge .scf` in each governed repository |
+| The `forge:run` issue label, accepted next to `scf:run` while the connection's label is the default | 0.1.0 | 0.2.0 | Rename the label in your tracker to `scf:run` |
+| The `forge:run:<id>` comment marker, recognised on comments SCF wrote before the rename | 0.1.0 | 0.2.0 | Nothing; old comments stop being recognised as SCF's own |
+| `forge/run-<id>` branches of runs started before the rename, used until the run ends | 0.1.0 | 0.2.0 | Let in-flight runs finish before upgrading to 0.2.0 |
+| The `Forge-Run:` commit trailer, still stripped from an agent's message as SCF's own | 0.1.0 | 0.2.0 | Query `Scf-Run` (and `Forge-Run` for older commits) |
 
 **`FORGE_*` environment variables (#595).** Every setting is read as `SCF_X` first, then as
 the old `FORGE_X`. This holds for the API and worker settings, every other place the code

@@ -1,8 +1,8 @@
 """The run record a run process reaches through SCF's API (#256, spec 011 FR-011, FR-013).
 
 One route per method of the run-record port (``scf_worker.run_record.RunRecord``, #238):
-read the run's stored inputs, append an event (``emit``; ``on_step`` appends the events
-``events_for_step`` makes of a step), record the handoff, record each model call in
+read the run's stored inputs, append an event (``emit``) or a step and its events
+(``on_step``, #636), record the handoff, record each model call in
 the cost ledger and read whether a hard spend cap stops the run (#472), so a run in its
 own unit is metered and capped without a database credential. Each accepts only the
 live run token of the run in its path (:func:`~scf_api.auth.run_token.require_run_token`)
@@ -28,10 +28,11 @@ from scf_api.observability.redaction import redact_text
 from scf_api.services.run_record import (
     RunEventSink,
     record_handoff,
+    record_step,
     record_usage,
     spend_cap_reason,
 )
-from scf_contracts import AgentRunResult, RunEventDraft, RunEventType
+from scf_contracts import AgentRunResult, RunEventDraft, RunEventType, Step, events_for_step
 from scf_db.models import AgentRun
 from scf_obs.cost.models import ModelUsage
 
@@ -105,6 +106,35 @@ def append_event(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="the event was not stored; retry it with the same Idempotency-Key",
         )
+
+
+@router.post(
+    "/steps",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Append one step to the run, with its events (run token only).",
+)
+def append_step(
+    step: Step,
+    caller: RunCallerDep,
+    session: DbSession,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=1, max_length=200)
+    ] = None,
+) -> None:
+    """Saved at its index, redacted and truncated; a repeated ``Idempotency-Key`` stores once."""
+    sink = RunEventSink(
+        caller.run_id, caller.workspace_id, session_factory=_factory(session), redact=redact_text
+    )
+    for number, draft in enumerate(events_for_step(step)):
+        key = f"{idempotency_key}:{number}" if idempotency_key else None
+        if not sink.emit(draft, idempotency_key=key):
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="the step was not stored; retry it with the same Idempotency-Key",
+            )
+    with _factory(session)() as writer:
+        record_step(writer, caller.run_id, caller.workspace_id, step, redact_text)
+        writer.commit()
 
 
 async def _handoff_body(request: Request, _caller: RunCallerDep) -> AgentRunResult:

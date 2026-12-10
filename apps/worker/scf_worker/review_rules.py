@@ -1,9 +1,10 @@
 """Where a run's policy is read, and the review rules PR gates carry (spec K §4.11).
 
-A run reads ``.forge/policy.yaml`` from one place (#681): its base branch in the
-workspace's repository mirror, at the commit :func:`pin_policy_commit` resolves
-before the run starts (:data:`POLICY_COMMIT_KEY`), never the run's branch, so an
-agent cannot loosen its own gates. The preflight, ``tests_command``, the criterion
+A run reads ``.scf/policy.yaml`` (until 0.2.0, ``.forge/policy.yaml`` when that is
+absent) from one place (#681): its base branch in the workspace's repository mirror,
+at the commit :func:`pin_policy_commit` resolves before the run starts
+(:data:`POLICY_COMMIT_KEY`), never the run's branch, so an agent cannot loosen its
+own gates. The preflight, ``tests_command``, the criterion
 proof, the declared checks, the diff gates and the risk rules all read that commit.
 
 The review rules come from the task's base branch. They are stamped in the
@@ -31,8 +32,9 @@ import yaml
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import AgentObjective, Policy, RepoTarget
+from scf_contracts.legacy_names import warn_once
 from scf_db.models import Task
-from scf_policy.loader import POLICY_RELATIVE_PATH, load_policy
+from scf_policy.loader import LEGACY_POLICY_RELATIVE_PATH, POLICY_RELATIVE_PATH, load_policy
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
 
 logger = logging.getLogger(__name__)
@@ -100,10 +102,12 @@ def _git(mirror: Path, *args: str) -> bytes:
 
 def _policy_bytes(mirror: Path, ref: str) -> bytes | None:
     """The policy file at ``ref``, undecoded; ``None`` when ``ref`` has none."""
-    path = POLICY_RELATIVE_PATH.as_posix()
-    if not _git(mirror, "ls-tree", "--name-only", ref, "--", path).strip():
-        return None
-    return _git(mirror, "show", f"{ref}:{path}")
+    for path in (POLICY_RELATIVE_PATH, LEGACY_POLICY_RELATIVE_PATH):
+        if _git(mirror, "ls-tree", "--name-only", ref, "--", path.as_posix()).strip():
+            if path is LEGACY_POLICY_RELATIVE_PATH:
+                warn_once(path.as_posix(), POLICY_RELATIVE_PATH.as_posix())
+            return _git(mirror, "show", f"{ref}:{path.as_posix()}")
+    return None
 
 
 def policy_at(mirror: Path, ref: str) -> Policy | None:

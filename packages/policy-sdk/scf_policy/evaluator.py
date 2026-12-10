@@ -287,7 +287,7 @@ def evaluate(action: ToolCall, policy: Policy) -> Decision:
 
 
 class RepoPolicyEvaluator:
-    """Concrete :class:`~scf_contracts.PolicyEvaluator` over ``.forge/policy.yaml``."""
+    """Concrete :class:`~scf_contracts.PolicyEvaluator` over ``.scf/policy.yaml``."""
 
     def load(self, repo_root: str | Path) -> Policy:
         from scf_policy.loader import load_policy

@@ -19,7 +19,7 @@
     "id": "10400",
     "items": [
       {"field": "status", "fieldtype": "jira", "fieldId": "status", "from": "10000", "fromString": "To Do", "to": "3", "toString": "In Progress"},
-      {"field": "labels", "fieldtype": "jira", "fieldId": "labels", "from": null, "fromString": "bug", "to": null, "toString": "bug forge:run"}
+      {"field": "labels", "fieldtype": "jira", "fieldId": "labels", "from": null, "fromString": "bug", "to": null, "toString": "bug scf:run"}
     ]
   }
 }

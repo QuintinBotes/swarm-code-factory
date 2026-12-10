@@ -2,12 +2,12 @@
 
 Serves the repo-policy surface over HTTP:
 
-* ``GET  /policy``                 — load the effective ``.forge/policy.yaml``.
+* ``GET  /policy``                 — load the effective ``.scf/policy.yaml``.
 * ``POST /policy/evaluate``        — evaluate a :class:`~scf_contracts.ToolCall`
   against a policy (optionally with an F29 :class:`PolicyContext`).
 * ``POST /policy/simulate``        — F29 dry-run: the composed decision + a
   per-rule trace (no persistence). Privileged (admin/member/agent-runner).
-* ``POST /policy/test``            — F29 run a ``.forge/policy.tests.yaml`` suite.
+* ``POST /policy/test``            — F29 run a ``.scf/policy.tests.yaml`` suite.
 * ``GET  /policy/rule-evaluations`` — F29 workspace-scoped conditional audit query.
 
 Handlers delegate to a process-wide :class:`ConditionalPolicyEvaluator` /
@@ -49,7 +49,7 @@ from scf_policy import (
     scan_forbidden_shortcuts,
     suite_path_for,
 )
-from scf_policy.loader import POLICY_RELATIVE_PATH, PolicyFileRefused
+from scf_policy.loader import PolicyFileRefused, resolve_policy_path
 from scf_policy.tests_runner import load_test_suite
 
 router = APIRouter(
@@ -192,7 +192,7 @@ def load(
         Query(description="Repository directory, inside the workspace's directory."),
     ],
 ) -> Policy:
-    """Load the effective repo policy from ``<repo_root>/.forge/policy.yaml``."""
+    """Load the effective repo policy from ``<repo_root>/.scf/policy.yaml``."""
     return _load_policy(evaluator, _repo_dir(settings, principal, repo_root))
 
 
@@ -231,7 +231,7 @@ def test(
     request: PolicyTestRequest,
     principal: TestDep,
 ) -> PolicyTestResponse:
-    """Run a ``.forge/policy.tests.yaml`` assertion suite against the policy."""
+    """Run a ``.scf/policy.tests.yaml`` assertion suite against the policy."""
     policy = _resolve_policy(evaluator, request.policy, request.repo_root, settings, principal)
     suite = request.suite
     if suite is None:
@@ -242,7 +242,7 @@ def test(
             )
         root = _repo_dir(settings, principal, request.repo_root)
         # Resolved again: the suite may be a link out of the directory.
-        suite_file = root / suite_path_for(POLICY_RELATIVE_PATH)
+        suite_file = suite_path_for(resolve_policy_path(root))
         suite_path = Path(_workspace_root(settings, principal.workspace_id, str(suite_file)))
         if not suite_path.is_file():
             raise HTTPException(

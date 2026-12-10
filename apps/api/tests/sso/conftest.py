@@ -330,7 +330,7 @@ def client_factory(
                 user_id=user_id,
                 workspace_id=workspace_id,
                 role=role,
-                email="sso-test@forge.local",
+                email="sso-test@scf.local",
                 auth_method="test",
                 scopes=["*"],
             )

@@ -113,7 +113,7 @@ def test_agent_repo_workspace_roundtrip_and_unique(factory: sessionmaker[Session
                 repo_id="github.com/org/api",
                 role=RepoRole.PRIMARY,
                 worktree_path="/wt/api",
-                branch_name="forge/TASK-401",
+                branch_name="scf/TASK-401",
                 base_branch="main",
                 base_commit_sha="a" * 40,
             )
@@ -128,7 +128,7 @@ def test_agent_repo_workspace_roundtrip_and_unique(factory: sessionmaker[Session
                 repo_id="github.com/org/web",
                 role=RepoRole.SECONDARY,
                 worktree_path="/wt/web",
-                branch_name="forge/TASK-401",
+                branch_name="scf/TASK-401",
                 base_branch="main",
                 base_commit_sha="b" * 40,
             )
@@ -144,7 +144,7 @@ def test_agent_repo_workspace_roundtrip_and_unique(factory: sessionmaker[Session
                     repo_id="github.com/org/api",
                     role=RepoRole.PRIMARY,
                     worktree_path="/wt/api2",
-                    branch_name="forge/TASK-401",
+                    branch_name="scf/TASK-401",
                     base_branch="main",
                     base_commit_sha="c" * 40,
                 )
