@@ -12,6 +12,7 @@ from celery import Celery
 from celery.exceptions import SoftTimeLimitExceeded
 
 import scf_worker.reliability as reliability
+from scf_contracts import env as scf_env
 from scf_worker.agent_runner import run_agent_task
 from scf_worker.indexer import index_source_task
 from scf_worker.reliability import (
@@ -103,9 +104,8 @@ _PROVIDER_ENV = (
 
 @pytest.fixture
 def no_provider_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
-    for name in _PROVIDER_ENV:
+    for name in scf_env.aliases(_PROVIDER_ENV):  # the old-prefix fallbacks too
         monkeypatch.delenv(name, raising=False)
-        monkeypatch.delenv(name.replace("FORGE_", "SCF_", 1), raising=False)
     return monkeypatch
 
 
