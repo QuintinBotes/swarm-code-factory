@@ -10,9 +10,9 @@ time-skipping ``WorkflowEnvironment``) can drive the engine without a nested loo
 
 * ``start`` writes the ``workflow_run`` projection (``engine_backend=temporal``,
   ``temporal_workflow_id=wf-<id>``), rejects a duplicate active run for the task,
-  **commits it**, then starts ``forge.FeatureWorkflow`` with ``REJECT_DUPLICATE``
+  **commits it**, then starts ``scf.FeatureWorkflow`` with ``REJECT_DUPLICATE``
   (the worker's ``persist_transition`` must find the row; spec K §4.11). Given a
-  line's revision text (``dsl_yaml``), it starts ``forge.StationWorkflow`` instead,
+  line's revision text (``dsl_yaml``), it starts ``scf.StationWorkflow`` instead,
   on a row in the line's initial state marked ``context.dsl_version = "2"``. A start
   that fails marks the committed row ``failed`` and terminates ``wf-<id>`` in case
   the server started it anyway (the projection then refuses to move that row).
@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from scf_contracts import RunStatus, WorkflowDefinition, WorkflowRun, WorkflowState
+from scf_contracts.legacy_names import warn_once
 from scf_workflow.default_workflow import default_feature_definition
 from scf_workflow.dsl import load_definition as _load_definition
 from scf_workflow.engine import DEFINITION_REVISION_KEY
@@ -92,6 +93,7 @@ class TemporalWorkflowEngine:
         store: WorkflowStore | None = None,
         client: Client | None = None,
         client_factory: ClientFactory | None = None,
+        legacy_client_factory: ClientFactory | None = None,
         task_queue: str = DEFAULT_TASK_QUEUE,
         definitions: list[WorkflowDefinition] | None = None,
         runner: Callable[[Awaitable[Any]], Any] | None = None,
@@ -105,6 +107,8 @@ class TemporalWorkflowEngine:
         self._commit = commit or (lambda: None)
         self._client = client
         self._client_factory = client_factory
+        #: The pre-rename namespace, where runs started before the upgrade live (until 0.2.0).
+        self._legacy_client_factory = legacy_client_factory
         self._task_queue = task_queue
         self._default = default_feature_definition()
         self._definitions = {self._default.name: self._default}
@@ -133,6 +137,19 @@ class TemporalWorkflowEngine:
         if self._client_factory is not None:
             return await self._client_factory()
         raise WorkflowError("TemporalWorkflowEngine has no client or client_factory")
+
+    async def _client_for(self, run: WorkflowRun) -> Client:
+        """The client for the namespace ``run``'s workflow lives in.
+
+        A run started before the rename recorded no namespace (or the old one): its
+        workflow is in the old namespace, which the worker drains until 0.2.0.
+        """
+        client = await self._get_client()
+        recorded = run.context.get("temporal_namespace")
+        if recorded == client.namespace or self._legacy_client_factory is None:
+            return client
+        warn_once("a run in the pre-rename Temporal namespace", f"{client.namespace!r}")
+        return await self._legacy_client_factory()
 
     # ------------------------------------------------------------------ #
     # Async core                                                          #
@@ -178,12 +195,17 @@ class TemporalWorkflowEngine:
             run_id, definition_name = active.id, active.workflow_name
             wf_id = workflow_id(run_id)
             started_by = str(active.context.get("started_by", "system"))  # absent: system
+            if active.context.get("temporal_namespace") != client.namespace:
+                active.context["temporal_namespace"] = client.namespace
+                self._store.update(active)
         else:
             run_id = uuid.uuid4()
             wf_id = workflow_id(run_id)
             context: dict[str, Any] = {
                 "engine_backend": "temporal",
                 "temporal_workflow_id": wf_id,
+                # Where it runs; a run without it predates the rename (``_client_for``).
+                "temporal_namespace": client.namespace,
                 "retry_count": 0,
                 "transitions": [],
             }
@@ -271,7 +293,7 @@ class TemporalWorkflowEngine:
     ) -> WorkflowState | str:
         run = self._store.get(run_id)
         wf_id = run.context.get("temporal_workflow_id") or workflow_id(run_id)
-        client = await self._get_client()
+        client = await self._client_for(run)
         handle = client.get_workflow_handle(wf_id)
         # A line run's states are its own (spec K §4.9); both workflows share these names.
         state_cast: Any = str if run.context.get("dsl_version") == "2" else WorkflowState
@@ -296,7 +318,7 @@ class TemporalWorkflowEngine:
         """Hint a line run that a human station's gate changed; it re-reads the gate."""
         run = self._store.get(run_id)  # a run outside this workspace is not found
         wf_id = run.context.get("temporal_workflow_id") or workflow_id(run_id)
-        client = await self._get_client()
+        client = await self._client_for(run)
         await client.get_workflow_handle(wf_id).signal(
             StationWorkflow.station_gate_changed, str(approval_request_id)
         )

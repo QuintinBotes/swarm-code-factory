@@ -102,6 +102,12 @@ export function formatValidBound(
   }
 }
 
+/** What a fact says, marked when it is a plan, a requirement or a condition. */
+export function factPhrase(fact: FactOut): string {
+  const phrase = fact.phrase || fact.predicate_key || "—";
+  return fact.mood ? `${fact.mood}: ${phrase}` : phrase;
+}
+
 /** A fact's valid time as `from – to` ("unknown" start, "open" end). */
 export function formatValidRange(fact: FactOut): string {
   const from =

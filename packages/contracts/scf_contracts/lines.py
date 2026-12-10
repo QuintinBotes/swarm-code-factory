@@ -18,6 +18,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -28,10 +29,12 @@ from pydantic import (
     model_validator,
 )
 
+from scf_contracts.autonomy import carries_gate_signal
 from scf_contracts.constants import DEFAULT_CONFIDENCE_THRESHOLD
 from scf_contracts.coordinator import ROLE_TOOLS
 from scf_contracts.dtos import WorkflowDefinition, WorkflowTransition
 from scf_contracts.enums import ApprovalGate, SubAgentRole
+from scf_contracts.legacy_names import warn_once
 
 _NAME = r"[a-z][a-z0-9_]{0,63}"
 STATE_NAME_PATTERN = rf"^{_NAME}$"
@@ -184,7 +187,9 @@ class ServiceRetry(_Strict):
 
 class ServiceStation(_StationBase):
     kind: Literal["service"]
-    service: str
+    #: A ``SERVICE_CATALOG`` name; a line saved before the rename may name the service
+    #: ``forge.<x>``, read as ``scf.<x>`` until 0.2.0 (:func:`canonical_service`).
+    service: Annotated[str, AfterValidator(lambda name: canonical_service(name))]
     inputs: dict[str, str] = Field(default_factory=dict)
     params: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
     timeout_seconds: int | None = Field(default=None, ge=1)
@@ -309,11 +314,20 @@ class ServiceEntry:
     merges: bool = False
 
 
+def canonical_service(name: str) -> str:
+    """``name``, or ``scf.<x>`` for a catalog service named ``forge.<x>`` before the rename."""
+    old, new = "forge.", "scf."
+    if name.startswith(old) and (renamed := new + name.removeprefix(old)) in SERVICE_CATALOG:
+        warn_once(name, renamed)
+        return renamed
+    return name
+
+
 SERVICE_CATALOG: dict[str, ServiceEntry] = {
     entry.name: entry
     for entry in (
         ServiceEntry(
-            name="forge.prepare_worktree",
+            name="scf.prepare_worktree",
             effect="read",
             idempotent=True,
             max_timeout_seconds=900,
@@ -322,7 +336,7 @@ SERVICE_CATALOG: dict[str, ServiceEntry] = {
             credential="repo_host",
         ),
         ServiceEntry(
-            name="forge.confirm_red",
+            name="scf.confirm_red",
             effect="read",
             idempotent=True,
             max_timeout_seconds=1800,
@@ -331,7 +345,7 @@ SERVICE_CATALOG: dict[str, ServiceEntry] = {
             failure_outcomes=frozenset({"not_red"}),
         ),
         ServiceEntry(
-            name="forge.run_checks",
+            name="scf.run_checks",
             effect="read",
             idempotent=True,
             max_timeout_seconds=1800,
@@ -341,7 +355,7 @@ SERVICE_CATALOG: dict[str, ServiceEntry] = {
             failure_outcomes=frozenset({"checks_failed"}),
         ),
         ServiceEntry(
-            name="forge.open_pr",
+            name="scf.open_pr",
             effect="write_external",
             idempotent=False,
             max_timeout_seconds=300,
@@ -352,7 +366,7 @@ SERVICE_CATALOG: dict[str, ServiceEntry] = {
             credential="repo_host",
         ),
         ServiceEntry(
-            name="forge.push_branch",
+            name="scf.push_branch",
             effect="write_external",
             idempotent=True,
             max_timeout_seconds=300,
@@ -361,7 +375,7 @@ SERVICE_CATALOG: dict[str, ServiceEntry] = {
             credential="repo_host",
         ),
         ServiceEntry(
-            name="forge.await_ci",
+            name="scf.await_ci",
             effect="read",
             idempotent=True,
             max_timeout_seconds=7200,
@@ -373,7 +387,7 @@ SERVICE_CATALOG: dict[str, ServiceEntry] = {
             credential="repo_host",
         ),
         ServiceEntry(
-            name="forge.mark_pr_ready",
+            name="scf.mark_pr_ready",
             effect="write_external",
             idempotent=True,
             max_timeout_seconds=300,
@@ -382,7 +396,7 @@ SERVICE_CATALOG: dict[str, ServiceEntry] = {
             credential="repo_host",
         ),
         ServiceEntry(
-            name="forge.tracker_comment",
+            name="scf.tracker_comment",
             effect="write_external",
             idempotent=False,
             max_timeout_seconds=300,
@@ -393,7 +407,7 @@ SERVICE_CATALOG: dict[str, ServiceEntry] = {
         # #183: parallel runs on one repository. Neither writes outside SCF's own
         # tables and the run's local branch; branch delivery stays with push_branch.
         ServiceEntry(
-            name="forge.claim_paths",
+            name="scf.claim_paths",
             effect="read",
             idempotent=True,
             max_timeout_seconds=300,
@@ -403,7 +417,7 @@ SERVICE_CATALOG: dict[str, ServiceEntry] = {
             failure_outcomes=frozenset({"claim_conflict"}),
         ),
         ServiceEntry(
-            name="forge.update_branch",
+            name="scf.update_branch",
             effect="read",
             idempotent=True,
             max_timeout_seconds=3600,
@@ -830,7 +844,7 @@ def validate_line(defn: LineDefinition) -> list[LineError]:
                 invariant=inv.id,
             )
         for i, t in matching:
-            if t.when != inv.required_signal:
+            if not carries_gate_signal({t.when}, inv.required_signal, defn.autonomy_policy):
                 err(
                     LineErrorCode.PROTECTED_INVARIANT_VIOLATION,
                     f"{inv.description} ({_edge(i, t)} is missing {inv.required_signal!r})",

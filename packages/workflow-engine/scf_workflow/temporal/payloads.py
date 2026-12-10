@@ -100,7 +100,7 @@ class StationParams:
 
 @dataclass
 class ServiceStationInput:
-    """Argument to ``forge.run_service_station``: one service station visit."""
+    """Argument to ``scf.run_service_station``: one service station visit."""
 
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -120,7 +120,7 @@ class ServiceStationResult:
 
 @dataclass
 class StationGateInput:
-    """Argument to ``forge.open_station_gate`` and ``forge.read_station_gate`` (spec K §4.2).
+    """Argument to ``scf.open_station_gate`` and ``scf.read_station_gate`` (spec K §4.2).
 
     It names the visit; the activities find its gate by the visit, never by an id
     a Signal carried.

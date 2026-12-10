@@ -15,14 +15,20 @@ from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import StaticPool, create_engine
+from sqlalchemy.orm import Session
 
+from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
-from scf_api.routers.incidents import IncidentServiceRegistry, get_incident_registry
 from scf_api.routers.observability import get_observability_analytics_service
+from scf_api.services.incident_service import IncidentService
 from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
+from scf_board import InMemoryBoardService
 from scf_contracts import UserRole
 from scf_contracts.enums import IncidentSeverity
+from scf_db.base import Base
+from scf_db.models import Project, Workspace
 from scf_obs.analytics.budgets import Budget, SqlBudgetReader
 from scf_obs.analytics.coverage import CoverageSnapshotDTO, CoverageTrendPoint
 from scf_obs.analytics.dora import DoraMetrics
@@ -35,16 +41,30 @@ NOW = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)
 
 
 # --------------------------------------------------------------------------- #
-# IncidentService.reliability_metrics (in-memory seam, F17 timestamps)         #
+# IncidentService.reliability_metrics (F17 timestamps)                        #
 # --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
-def registry() -> IncidentServiceRegistry:
-    return IncidentServiceRegistry()
+def session() -> Iterator[Session]:
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(Workspace(id=WS_ID, name="W", slug="w"))
+        session.flush()
+        session.add(Project(id=PROJECT_ID, workspace_id=WS_ID, name="P", key="P"))
+        session.commit()
+        yield session
+    engine.dispose()
 
 
-def _build_incident_client(registry: IncidentServiceRegistry) -> TestClient:
+def _service(session: Session) -> IncidentService:
+    return IncidentService(session, WS_ID, board=InMemoryBoardService())
+
+
+def _build_incident_client(session: Session) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_current_principal] = lambda: Principal(
         user_id=uuid.uuid4(),
@@ -54,14 +74,14 @@ def _build_incident_client(registry: IncidentServiceRegistry) -> TestClient:
         auth_method="test",
         scopes=["*"],
     )
-    app.dependency_overrides[get_incident_registry] = lambda: registry
+    app.dependency_overrides[get_db] = lambda: session
     return TestClient(app)
 
 
-def test_incident_service_reliability_metrics_aggregates_in_memory_records(
-    registry: IncidentServiceRegistry,
+def test_incident_service_reliability_metrics_aggregates_its_incidents(
+    session: Session,
 ) -> None:
-    service = registry.for_workspace(WS_ID)
+    service = _service(session)
     incident = service.declare(
         project_id=PROJECT_ID, title="db down", severity=IncidentSeverity.HIGH
     )
@@ -71,7 +91,10 @@ def test_incident_service_reliability_metrics_aggregates_in_memory_records(
         incident.id,
         steps=[],
     )
-    service.latest_plan(incident.id).status = "approved"
+    plan = service.latest_plan(incident.id)
+    assert plan is not None
+    plan.status = "approved"
+    session.commit()
 
     metrics = service.reliability_metrics(project_id=PROJECT_ID)
     assert metrics.sample_size == 1
@@ -83,9 +106,9 @@ def test_incident_service_reliability_metrics_aggregates_in_memory_records(
 
 
 def test_incident_reliability_endpoint_returns_zero_metrics_when_no_incidents(
-    registry: IncidentServiceRegistry,
+    session: Session,
 ) -> None:
-    with _build_incident_client(registry) as client:
+    with _build_incident_client(session) as client:
         resp = client.get("/incidents/reliability")
     assert resp.status_code == 200
     body = resp.json()
@@ -95,12 +118,12 @@ def test_incident_reliability_endpoint_returns_zero_metrics_when_no_incidents(
 
 
 def test_incident_reliability_endpoint_reflects_declared_incident(
-    registry: IncidentServiceRegistry,
+    session: Session,
 ) -> None:
-    service = registry.for_workspace(WS_ID)
+    service = _service(session)
     service.declare(project_id=PROJECT_ID, title="outage", severity=IncidentSeverity.CRITICAL)
 
-    with _build_incident_client(registry) as client:
+    with _build_incident_client(session) as client:
         resp = client.get("/incidents/reliability", params={"project_id": str(PROJECT_ID)})
     assert resp.status_code == 200
     assert resp.json()["sample_size"] == 1

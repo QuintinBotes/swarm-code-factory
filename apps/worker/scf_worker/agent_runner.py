@@ -591,7 +591,7 @@ def _maybe_persist_recording(runner: AgentRunner, objective: dict[str, Any]) -> 
 @celery_app.task(
     bind=True,
     base=ScfTask,
-    name="forge.agent.run",
+    name="scf.agent.run",
     # Its own limits, not every task's 300 s: a run makes many slow model calls (#635).
     soft_time_limit=RELIABILITY.agent_run_soft_time_limit,
     time_limit=RELIABILITY.agent_run_time_limit,
@@ -607,6 +607,7 @@ def run_agent_task(
     ``idempotency_key`` (defaulting to the objective's ``task_id``) guards against
     a re-delivered / retried enqueue starting a second run: the duplicate returns
     a ``{"deduplicated": True}`` marker instead of re-invoking the model loop.
+    A delivery after the run's worker died fails the run (#806).
     """
     from celery.exceptions import SoftTimeLimitExceeded
 
@@ -622,6 +623,9 @@ def run_agent_task(
         from scf_worker.launched_runs import launch_run
 
         return launch_run(AgentObjective.model_validate(objective), executor)
+    lost = _fail_lost_run(AgentObjective.model_validate(objective))
+    if lost is not None:
+        return lost.model_dump(mode="json")
     if objective.get("execution_mode") == ExecutionMode.SUPERVISED_MULTI_AGENT.value:
         # Task 17 (F27): a supervised-mode objective is driven by the
         # deterministic multi-agent Supervisor, never a single AgentRunner.
@@ -641,9 +645,7 @@ def run_agent_task(
     try:
         result, _ = run_agent_objective(AgentObjective.model_validate(objective))
     except SoftTimeLimitExceeded:
-        # The run is already recorded ESCALATED. ``acks_late`` means the message is
-        # not acked, so an operator can re-drive it (dedup-guarded) after raising
-        # the budget.
+        # The run is already recorded ESCALATED, so its message is done with.
         return {
             "escalated": True,
             "reason": "soft_time_limit_exceeded",
@@ -680,14 +682,52 @@ def _refuse_ungoverned_run(objective: AgentObjective) -> AgentRunResult | None:
     return None
 
 
+#: The error of a run whose message came again after its worker died (#806).
+WORKER_LOST = "worker_lost: the worker stopped before the run ended"
+
+
+def _fail_lost_run(objective: AgentObjective) -> AgentRunResult | None:
+    """Fail a run that an earlier delivery started and its worker died before ending (#806).
+
+    It isn't run again: a run that exhausts its worker's memory would do so each time,
+    and the first attempt may already have pushed its work.
+    """
+    run_id = _opt_uuid(objective.context.get("agent_run_id"))
+    workspace_id = _opt_uuid(objective.context.get("workspace_id"))
+    if run_id is None or workspace_id is None:
+        return None
+    try:
+        with create_session_factory()() as session:
+            row = session.get(AgentRun, run_id)
+            if row is None or row.workspace_id != workspace_id:
+                return None
+            if row.status is not DbRunStatus.RUNNING:
+                return None
+    except Exception:
+        logger.exception("could not check whether agent run %s was started before", run_id)
+        return None
+    failed = AgentRunResult(
+        run_id=run_id, task_id=objective.task_id, status=RunStatus.FAILED, error=WORKER_LOST
+    )
+    _record_terminal(
+        objective,
+        run_id,
+        workspace_id,
+        failed,
+        events=_event_sink(run_id, workspace_id),
+        persisted_row=True,
+    )
+    return failed
+
+
 def run_agent_objective(
     parsed: AgentObjective, *, deliver: bool = True
 ) -> tuple[AgentRunResult, AgentObjective]:
-    """Run one agent objective: the body the Celery task and ``forge.run_agent`` share.
+    """Run one agent objective: the body the Celery task and ``scf.run_agent`` share.
 
     The three phases in order (#238): :func:`prepare_run`, :func:`execute_run` and
     :func:`close_out_run`. ``deliver`` pushes the branch and opens the pull request;
-    a workflow run opens its own through ``forge.open_pr_with_spec_traceability``.
+    a workflow run opens its own through ``scf.open_pr_with_spec_traceability``.
     Returns the result and the objective with its repository resolved. A failure,
     or Celery's soft time limit, is recorded on the run and then re-raised.
     """

@@ -114,6 +114,7 @@
           "properties": {
             "enabled": {"type": "boolean"},
             "listName": {"type": "string"},
+            "legacyListName": {"type": "string", "description": "The queue from before the rename, drained until 0.2.0; empty: none."},
             "lagThreshold": {"type": "integer", "minimum": 1},
             "minReplicaCount": {"type": "integer", "minimum": 0},
             "maxReplicaCount": {"type": "integer", "minimum": 1}
@@ -281,6 +282,10 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "host": {"type": "string"},
+        "namespace": {"type": "string", "minLength": 1},
+        "taskQueue": {"type": "string", "minLength": 1},
+        "legacyNamespace": {"type": "string", "description": "The namespace from before the rename, drained until 0.2.0; empty stops the drain."},
+        "legacyTaskQueue": {"type": "string"},
         "dev": {
           "type": "object",
           "description": "Evaluation only (#377): temporal server start-dev in the release, SQLite on a PVC.",

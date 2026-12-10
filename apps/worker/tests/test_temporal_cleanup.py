@@ -1,4 +1,4 @@
-"""``forge.cleanup_worktree`` is bound in the worker (spec K §4.11).
+"""``scf.cleanup_worktree`` is bound in the worker (spec K §4.11).
 
 Before, it was unbound, so cancelling a production feature run failed the run
 with ``ActivityNotConfigured`` instead of reaching ``cancelled``.

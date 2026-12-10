@@ -6,7 +6,7 @@ project override precedence, RBAC, workspace isolation), the workspace-wide
 settings (auto-route, tier-model overrides, complexity thresholds, RBAC), the
 routing-preview endpoint (default sizing, custom thresholds, custom
 tier-model overrides, invalid provider), and the Self-Eval Gate surface
-(status read + the admin run trigger that enqueues ``forge.self_eval.run``).
+(status read + the admin run trigger that enqueues ``scf.self_eval.run``).
 """
 
 from __future__ import annotations
@@ -533,7 +533,7 @@ def test_admin_self_eval_run_enqueues_worker_task_and_audits(
     assert resp.status_code == 202
     body = resp.json()
     assert body["status"] == "queued"
-    assert body["task"] == "forge.self_eval.run"
+    assert body["task"] == "scf.self_eval.run"
     assert body["benchmark_suite_id"] == str(suite_id)
 
     assert len(calls) == 1

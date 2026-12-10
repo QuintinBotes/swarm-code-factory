@@ -1,4 +1,4 @@
-"""``forge.load_guard_inputs`` for the ``merge`` phase reads CI and the spec itself (#280).
+"""``scf.load_guard_inputs`` for the ``merge`` phase reads CI and the spec itself (#280).
 
 SCF, not a caller, decides whether the pull request's CI passed (spec FR-011): the
 check runs on the agent's head commit, read with a token for the one repository.

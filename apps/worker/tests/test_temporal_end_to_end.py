@@ -375,7 +375,7 @@ def _merge_phase_ci(factory: sessionmaker[Session], run_id: uuid.UUID) -> list[s
 def test_every_activity_but_resume_agent_is_bound(
     factory: sessionmaker[Session], remotes: Path
 ) -> None:
-    """Criterion 1: with fakes off, only ``forge.resume_agent`` still refuses."""
+    """Criterion 1: with fakes off, only ``scf.resume_agent`` still refuses."""
     activities = tm.build_activities(factory)
     services = {
         "load_guard_inputs": activities._guard_inputs_fn,
@@ -967,6 +967,12 @@ async def test_an_issue_delivery_reaches_the_pr_gate_and_the_issue_hears_of_it(
             assert spec.workflow_run_id == run_id
             with factory() as fresh:
                 assert fresh.scalars(select(AgentRun)).all() == [], "no agent before the gate"
+                # #723: the gate shows what the issue asked for, not its title alone.
+                shown = await approvals.get_context(spec.id, workspace_id=WS, session=fresh)
+            assert shown.details_missing is None
+            assert ("Acceptance criteria", "health() returns ok") in [
+                (row["section"], row["text"]) for row in shown.requirements
+            ]
             assert fake_tracker.comments == [], "a run waiting at its spec gate has not finished"
             await approvals.resolve(spec.id, approve, approver, workspace_id=WS)
             await _wait_awaiting(handle, "plan_approved_by_human")
@@ -987,6 +993,11 @@ async def test_an_issue_delivery_reaches_the_pr_gate_and_the_issue_hears_of_it(
             assert "health.py" in delivered.split()
             [pr] = await _pending(factory, GateType.PR)
             assert pr.workflow_run_id == run_id
+            with factory() as fresh:
+                shown = await approvals.get_context(pr.id, workspace_id=WS, session=fresh)
+            assert shown.details_missing is None and shown.diff is not None
+            assert {"path": "health.py"} in shown.diff["files"]
+            assert shown.verification is not None and shown.verification["tests"]["passed"]
 
     [(issue, comment)] = fake_tracker.comments
     assert issue == "42"

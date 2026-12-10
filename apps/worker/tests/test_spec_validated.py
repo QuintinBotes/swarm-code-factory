@@ -124,7 +124,7 @@ def _prove(
     head: str = HEAD,
     attempt: int = 0,
 ) -> None:
-    """The run records its proof, as ``forge.run_checks`` does (#384)."""
+    """The run records its proof, as ``scf.run_checks`` does (#384)."""
     inp = RunChecksInput(
         workflow_run_id=run_id, workspace_id=WS, attempt=attempt, idempotency_key=f"c{attempt}"
     )

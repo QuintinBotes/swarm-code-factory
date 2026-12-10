@@ -66,8 +66,8 @@ from scf_workflow.temporal.payloads import ChangeIntegrated
 
 logger = logging.getLogger(__name__)
 
-PROCESS_TASK = "forge.integration.process_queue"
-SWEEP_TASK = "forge.integration.sweep_queues"
+PROCESS_TASK = "scf.integration.process_queue"
+SWEEP_TASK = "scf.integration.sweep_queues"
 #: How long an entry waiting on the host (a branch update, pending checks) waits.
 RETRY_SECONDS = 60
 
