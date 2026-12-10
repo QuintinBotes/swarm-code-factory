@@ -655,6 +655,8 @@ export interface AcceptanceCriterion {
   text: string;
   req_refs?: string[];
   spec_ref?: string | null;
+  /** How it is proven; only a person can judge a `person` one (#615). */
+  kind?: "change" | "keep" | "check" | "person" | null;
 }
 
 export interface OpenQuestion {

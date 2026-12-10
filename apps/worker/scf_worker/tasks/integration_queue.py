@@ -34,6 +34,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.services.attestation_service import attestation_for
+from scf_api.services.auto_approver import pre_build_estimate
 from scf_api.services.automation_actions import standing_authorisation
 from scf_board.automation import ActionContext, MergeCheck
 from scf_contracts import AgentObjective, GatedChange, Policy, RiskClass, RiskRules
@@ -182,6 +183,48 @@ def eligibility_gaps(
     if not attested:
         missing.append("attestation_for_head")
     return missing
+
+
+def change_gaps(
+    session: Session,
+    workspace_id: uuid.UUID,
+    run: WorkflowRun | None,
+    *,
+    repo: str,
+    head: str,
+    rules: RiskRules | None,
+    checks_green: bool,
+) -> tuple[RiskClassification | None, list[str]]:
+    """The classification of ``head``, and what an automatic integration of it lacks.
+
+    ``run`` is the governed run that built, reviewed and attested it, if one did. A
+    change riskier than that run's estimate from before the build waits for a person (#615).
+    """
+    context = run.context if run is not None else {}
+    reviews = [r for r in context.get(REVIEWS_KEY) or [] if r.get("verdict")]
+    latest = max(reviews, key=lambda r: r.get("attempt", 0)) if reviews else {}
+    classification = RiskRepository(session).latest_for(
+        GatedChange(workspace_id=workspace_id, commit_sha=head)
+    )
+    attested = run is not None and (
+        attestation_for(session, workspace_id, run.id, repository=repo, head_commit=head)
+        is not None
+    )
+    missing = eligibility_gaps(
+        rules=rules,
+        classification=classification,
+        checks_green=checks_green,
+        review_passed=latest.get("verdict") == "approve",
+        attested=attested,
+    )
+    estimate = pre_build_estimate(session, workspace_id, run.id) if run is not None else None
+    if (
+        classification is not None
+        and estimate is not None
+        and RiskClass(classification.final_class) > estimate
+    ):
+        missing.append("risk_class_within_estimate")
+    return classification, missing
 
 
 # --------------------------------------------------------------------------- #
@@ -427,25 +470,17 @@ class AutoIntegrationDispatcher:
             green, _, _ = check_runs_verdict(host.check_runs_for_ref(repo, head))
         finally:
             host.close()
-        context = run.context if run is not None else {}
-        reviews = [r for r in context.get(REVIEWS_KEY) or [] if r.get("verdict")]
-        latest = max(reviews, key=lambda r: r.get("attempt", 0)) if reviews else {}
         with self._sf() as session:
-            classification = RiskRepository(session).latest_for(
-                GatedChange(workspace_id=workspace_id, commit_sha=head)
-            )
-            attested = run is not None and (
-                attestation_for(session, workspace_id, run.id, repository=repo, head_commit=head)
-                is not None
+            classification, missing = change_gaps(
+                session,
+                workspace_id,
+                run,
+                repo=repo,
+                head=head,
+                rules=self._rules,
+                checks_green=green,
             )
             authorisation = standing_authorisation(session, workspace_id, repo)
-        missing = eligibility_gaps(
-            rules=self._rules,
-            classification=classification,
-            checks_green=green,
-            review_passed=latest.get("verdict") == "approve",
-            attested=attested,
-        )
         change = {
             "repository": repo,
             "pull_request": number,
@@ -754,6 +789,7 @@ __all__ = [
     "NativeIntegrationQueue",
     "QueuedChange",
     "ScfIntegrationQueue",
+    "change_gaps",
     "eligibility_gaps",
     "github_host",
     "process_queue_step",
