@@ -1,7 +1,7 @@
 """API tests for the /world router (world model): happy paths, RBAC, 404s.
 
-Harness mirrors the attestation API tests: hermetic SQLite (StaticPool,
-``create_all``), principal injected via dependency overrides, and the world
+Harness mirrors the attestation API tests: SQLite and Postgres (the root
+``db_engine``), principal injected via dependency overrides, and the world
 service bound to the request session with a fake clock so record times are
 deterministic. Ingest injects a fake model client through the
 ``resolve_world_model_client`` dependency; the 503 test uses the real
@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, StaticPool, create_engine, select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_api.auth.service as auth_service_module
@@ -81,18 +81,16 @@ def clock() -> FakeClock:
 
 
 @pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    sf: sessionmaker[Session] = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+def factory(db_engine: Engine) -> sessionmaker[Session]:
+    sf: sessionmaker[Session] = sessionmaker(bind=db_engine, expire_on_commit=False, class_=Session)
     with sf() as session:
         session.add(Workspace(id=WS, name="Acme WS", slug="acme-ws"))
         session.add(Workspace(id=WS2, name="Other WS", slug="other-ws"))
+        session.flush()
+        for user in (MEMBER, MEMBER2, AGENT):  # who the audit record names
+            session.add(User(id=user, workspace_id=WS, email=f"{user}@test.local"))
         session.commit()
-    yield sf
-    engine.dispose()
+    return sf
 
 
 def _principal(

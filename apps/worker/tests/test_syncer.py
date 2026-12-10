@@ -51,6 +51,7 @@ from scf_worker.syncer import (
     ABANDONED,
     TRACKER_NOT_CONNECTED,
     TrackerNotConnectedError,
+    delete_source_task,
     github_tracker_client,
     sweep_abandoned_sync_runs,
     sync_files,
@@ -445,6 +446,58 @@ def test_the_worker_refuses_a_second_run_of_a_source_while_one_runs(
     assert refused.status == RunStatus.FAILED and refused.finished_at is not None
     assert refused.error == f"sync run {running} of this source is already running"
     assert _run(session_factory, running).status == RunStatus.RUNNING
+
+
+def test_a_deletion_that_fails_part_way_is_reported_and_a_second_one_finishes_it(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+) -> None:
+    """#673: the run shows the failure; the source keeps its remaining chunks."""
+    monkeypatch.setattr("scf_knowledge.stores._IN_PAGE", 1)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    sync_files(service, str(source_id), FILES)
+    before = _chunk_count(session_factory, source_id)
+    assert before > 1
+    run_id = _pending_run(session_factory, source_id)
+    store = service._require_store()
+    delete_in = store._delete_in
+    pages: list[int] = []
+
+    def fail_on_the_second_page(*args: Any) -> int:
+        if pages:
+            raise ConnectionError("the database went away")
+        pages.append(1)
+        return delete_in(*args)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "_delete_in", fail_on_the_second_page)
+        with pytest.raises(ConnectionError):
+            delete_source_task(str(source_id), sync_run_id=run_id)
+
+    run = _run(session_factory, run_id)
+    assert (run.status, run.chunks_deleted) == (RunStatus.FAILED, 1)
+    assert run.error == "ConnectionError"
+    assert _chunk_count(session_factory, source_id) == before - 1
+    # A redelivered copy of the failed task deletes nothing.
+    refused = {"refused": True, "sync_run_status": "failed"}
+    assert delete_source_task(str(source_id), sync_run_id=run_id) == refused
+
+    again = _pending_run(session_factory, source_id)
+    out = delete_source_task(str(source_id), sync_run_id=again)
+    assert out == {"source_id": str(source_id), "chunks_deleted": before - 1}
+    assert _chunk_count(session_factory, source_id) == 0
+    with session_factory() as session:
+        assert session.get(KnowledgeSource, source_id) is None
+
+
+def test_the_api_names_the_registered_deletion_task() -> None:
+    from scf_api.routers.knowledge import DELETE_SOURCE_TASK
+
+    assert delete_source_task.name == DELETE_SOURCE_TASK
+    assert DELETE_SOURCE_TASK in celery_app.tasks
+    assert delete_source_task.soft_time_limit == sync_source_task.soft_time_limit
 
 
 def test_sync_tasks_get_their_own_time_limit_far_above_the_worker_default() -> None:

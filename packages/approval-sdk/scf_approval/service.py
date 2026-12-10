@@ -53,6 +53,7 @@ from scf_approval.registry import (
     GateRegistry,
     GateResolutionHook,
     MissingProviderError,
+    bare_context,
     default_actions,
 )
 from scf_approval.repository import (
@@ -259,17 +260,20 @@ class ApprovalService:
     ) -> ApprovalContext:
         """The nine "must-show" items, built by the registered provider.
 
-        A gate whose provider is not registered degrades to a read-only
-        fallback context (never a crash) — slice risk #3.
+        A gate whose provider is not registered degrades to its request alone, with
+        ``details_missing`` saying so (never a crash) — slice risk #3.
         """
         request = await self.get(approval_id, workspace_id=workspace_id)
         try:
             provider = self._registry.provider(request.gate_type)
         except MissingProviderError:
-            context = self._fallback_context(request)
+            context = bare_context(request)
+            context.details_missing = (
+                "SCF has no details to show for this kind of gate: it recorded only a title."
+            )
         else:
             context = await provider.build_context(request, session=session)
-            context.gate_payload = self._redact(context.gate_payload)
+        context.gate_payload = self._redact(context.gate_payload)
         action_type = request.gate_payload.get("action_type")
         if request.gate_type is GateType.AUTOMATION_ACTION and isinstance(action_type, str):
             context.precedents = await self.precedents(
@@ -660,27 +664,6 @@ class ApprovalService:
         except AuthorizationError:
             return False
         return True
-
-    def _fallback_context(self, request: ApprovalRequest) -> ApprovalContext:
-        """Read-only degradation for gates whose provider is not registered."""
-        return ApprovalContext(
-            approval_id=request.id,
-            gate_type=request.gate_type,
-            goal=request.title or f"{request.gate_type.value} approval",
-            risk_flags=[],
-            run_trace_ref=(
-                {
-                    "workflow_run_id": str(request.workflow_run_id)
-                    if request.workflow_run_id
-                    else None,
-                    "agent_run_id": str(request.agent_run_id) if request.agent_run_id else None,
-                }
-                if (request.workflow_run_id or request.agent_run_id)
-                else None
-            ),
-            available_actions=default_actions(request.gate_type),
-            gate_payload=self._redact(request.gate_payload),
-        )
 
     async def _partial_approval(
         self,

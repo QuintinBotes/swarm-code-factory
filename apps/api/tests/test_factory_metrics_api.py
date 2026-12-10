@@ -254,6 +254,27 @@ def test_a_changes_requested_review_is_one_intervention(factory, client) -> None
     assert [(r.agent_run_id, r.kind) for r in rows] == [(run_id, "review_changes_requested")]
 
 
+def test_any_other_review_by_a_person_is_one_review_comment(factory, client) -> None:
+    """#611: a touch on the change, once; a bot's, or SCF's own, is none."""
+    run_id = _run(factory, number=7)
+    person, bot = {"login": "a-person", "type": "User"}, {"login": "ci[bot]", "type": "Bot"}
+    for review_id, state, user in (
+        (21, "commented", person),
+        (21, "commented", person),
+        (22, "approved", person),
+        (23, "commented", bot),
+        (24, "commented", {"login": BOT.upper()}),
+    ):
+        delivery = _review(7, state=state, review_id=review_id)
+        delivery["review"]["user"] = user
+        _deliver(client, "pull_request_review", delivery)
+    rows = _rows(factory, RunIntervention)
+    assert [(r.agent_run_id, r.kind, r.source_key) for r in rows] == [
+        (run_id, "review_comment", "review:21"),
+        (run_id, "review_comment", "review:22"),
+    ]
+
+
 def test_a_push_by_another_identity_is_one_intervention_and_scf_pushes_are_not(
     factory, client
 ) -> None:
@@ -343,7 +364,7 @@ def test_an_unmerged_revert_or_another_repository_marks_nothing(factory, client)
 # --- criterion 7: the route --------------------------------------------------- #
 
 
-def test_the_route_reports_five_metrics_for_the_callers_workspace_only(factory, client) -> None:
+def test_the_route_reports_the_metrics_for_the_callers_workspace_only(factory, client) -> None:
     _run(factory, number=7)
     _run(factory, number=8)
     _deliver(client, "pull_request", _closed(7, merged=True))
@@ -368,7 +389,7 @@ def test_the_route_reports_five_metrics_for_the_callers_workspace_only(factory, 
     body = resp.json()
     assert body["since"].startswith("2026-06-01") and body["until"].startswith("2026-07-01")
     metrics = [value for value in body.values() if isinstance(value, dict)]
-    assert len(metrics) == 5  # the five metrics, each with what it was computed from
+    assert len(metrics) == 7  # each with what it was computed from
     assert all({"value", "numerator", "denominator", "sample_size"} <= m.keys() for m in metrics)
     amr = body["autonomous_merge_rate"]
     assert (amr["value"], amr["numerator"], amr["denominator"]) == (0.5, 1, 2)

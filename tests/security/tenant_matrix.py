@@ -84,6 +84,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("MCPConnection", "POST /mcp/connections", {"id": "a-conn", "name": "a-conn"}),
     ("MarketplaceRegistry", "POST /marketplace/registries", {"name": "a-reg", "url": "x"}),
     ("WorldClass", "POST /world/ontology/classes", {"key": "a_class", "label": "A"}),
+    ("ClassKey", "=a_class", {}),
     ("WorldProposal", "POST /world/proposals", {"phrase": "a proposal"}),
     ("WorldDecision", "POST /world/decisions", {"title": "a-decision", "fact_ids": []}),
     (
@@ -193,6 +194,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     ),
     ("WorldRelation", "POST /world/ontology/relations", {"key": "a_rel", "label": "A"}),
+    ("RelationKey", "=a_rel", {}),
     ("WorkflowDefinition", "POST /workflow/editor/definitions#name", {"name": "a_flow"}),
     ("RegistrySlug", "=a-reg", {}),
     (
@@ -420,6 +422,10 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
+    "PUT /world/ontology/classes/{key}": ("ClassKey",),
+    "DELETE /world/ontology/classes/{key}": ("ClassKey",),
+    "PUT /world/ontology/relations/{key}": ("RelationKey",),
+    "DELETE /world/ontology/relations/{key}": ("RelationKey",),
     "GET /world/decisions/{decision_id}": ("WorldDecision",),
     "GET /world/decisions/{decision_id}/drift": ("WorldDecision",),
     **dict.fromkeys(
@@ -522,6 +528,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "GET /integration/repositories/{connection_id}",
             "PATCH /integration/repositories/{connection_id}",
             "DELETE /integration/repositories/{connection_id}",
+            "GET /repositories/{connection_id}/readiness",
         ],
         ("RepositoryConnection",),
     ),
@@ -665,6 +672,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /teams/{team_id}/members/{user_id}": ("Team", "User"),
     "DELETE /access/grants/{grant_id}": ("RoleGrant",),
     "GET /knowledge/sources/{source_id}/sync": ("KnowledgeSource",),
+    "DELETE /knowledge/sources/{source_id}": ("KnowledgeSource",),
     "PUT /ao/role-config/{role}": ("=coder",),
     "DELETE /ao/role-config/{role}": ("=coder",),
     **dict.fromkeys(
@@ -1271,6 +1279,13 @@ NOT_NAMED: dict[str, str] = {
         "Stored with the task or run and copied to its sub-runs; no retrieval reads it "
         "(POST /knowledge/search replaces it with the caller's workspace)",
     ),
+    **dict.fromkeys(
+        [
+            "POST /workflow/editor/definitions graph.autonomy_policy.id",
+            "PUT /workflow/editor/definitions/{name}/draft graph.autonomy_policy.id",
+        ],
+        "A policy's name kept in the caller's own definition (#608); nothing looks it up",
+    ),
     "POST /knowledge/search scope.workspace_id": "Replaced with the caller's workspace "
     "before the search (routers/knowledge.py)",
     **dict.fromkeys(
@@ -1479,6 +1494,7 @@ def tenants() -> Iterator[Tenants]:
         get_slack_notifier,
     )
     from scf_api.routers.mcp import get_mcp_manager
+    from scf_api.routers.repositories import get_readiness_check
     from scf_api.routers.scim import require_scim_token
     from scf_api.settings import Settings
     from scf_contracts import SlackDeliveryResult
@@ -1541,6 +1557,7 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
+                    app.dependency_overrides[get_readiness_check] = lambda: lambda *_: []
                     # The Slack approval routes resolve ids in this store.
                     world.stores = {"approvals": ApprovalStore()}
                     app.dependency_overrides[get_approval_store] = lambda: world.stores["approvals"]

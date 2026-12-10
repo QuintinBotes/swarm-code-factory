@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import Mapping
 
-from scf_agent.sandbox.base import ArtifactStore
+from scf_agent.sandbox.base import ArtifactStore, known_status
 from scf_agent.sandbox.output import cap_output
 from scf_contracts import CommandOutput, SandboxKind, SandboxSpec
 from scf_contracts import env as scf_env
@@ -105,7 +105,7 @@ class LocalSandboxSession:
                 stdout_b, stderr_b = b"", b""
         duration_ms = int((time.monotonic() - started) * 1000)
 
-        exit_code = 124 if timed_out else (proc.returncode or 0)
+        exit_code = 124 if timed_out else known_status(proc.returncode)
         stdout, stdout_ref = cap_output(
             stdout_b.decode("utf-8", errors="replace"),
             cap_bytes=self._output_cap_bytes,
