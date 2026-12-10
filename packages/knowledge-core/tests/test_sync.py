@@ -31,9 +31,9 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from scf_contracts.dtos import Chunk, KnowledgeScope
+from scf_contracts.dtos import Chunk, IndexResult, KnowledgeScope
 from scf_contracts.enums import ChunkType, SyncMode
-from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace
+from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace, WorldDocument
 from scf_db.session import create_session_factory
 from scf_knowledge import sync as sync_module
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
@@ -1867,3 +1867,124 @@ def test_resolve_sync_root_refuses_a_workspace_directory_linked_out_of_the_sync_
     (top / "ws").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     with pytest.raises(OutsideSyncRootError):
         resolve_sync_root(str(top), "ws", "repo")
+
+
+# --------------------------------------------------------------------------- #
+# Documents gone from their source (#761)                                      #
+# --------------------------------------------------------------------------- #
+
+
+class _GoneStore(PgVectorStore):
+    """Records the documents a sync says are gone, and what was in search at that time."""
+
+    def __init__(self, factory: sessionmaker[Session]) -> None:
+        super().__init__(factory, None)
+        self.gone: list[str] = []
+
+    def documents_gone(self, source_id: str, paths: Any) -> None:
+        assert set(paths) <= self.source_paths(source_id)  # before they are deleted
+        self.gone += sorted(paths)
+
+
+@pytest.fixture
+def gone_store(session_factory: sessionmaker[Session], source_id: uuid.UUID) -> _GoneStore:
+    store = _GoneStore(session_factory)
+    full_sync(store, str(source_id), {"a.md": "# A\n\nOne.\n", "b.md": "# B\n\nTwo.\n"})
+    return store
+
+
+@on_both_databases
+def test_a_sync_says_which_documents_are_gone(gone_store: _GoneStore, source_id: uuid.UUID) -> None:
+    full_sync(gone_store, str(source_id), {"a.md": "# A\n\nOne.\n"})
+    assert gone_store.gone == ["b.md"]
+    incremental_sync(gone_store, str(source_id), {}, ChangeSet(deleted=["a.md"]))
+    assert gone_store.gone == ["b.md", "a.md"]
+
+
+def test_a_failed_or_partial_sync_never_counts_as_a_deletion(
+    gone_store: _GoneStore, source_id: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    only_a = {"a.md": "# A\n\nChanged.\n"}
+    full_sync(gone_store, str(source_id), {})  # nothing was read at all
+    full_sync(gone_store, str(source_id), only_a, prune=False)
+    with monkeypatch.context() as patch:
+        failed = IndexResult(source_id=str(source_id), errors=["the database refused a batch"])
+        patch.setattr(gone_store, "index", lambda *_args: failed)
+        full_sync(gone_store, str(source_id), only_a)
+    assert gone_store.gone == []
+    assert gone_store.source_paths(str(source_id)) == {"a.md", "b.md"}
+
+
+def test_a_file_that_is_there_but_cannot_be_read_is_not_gone(
+    gone_store: _GoneStore,
+    source_id: uuid.UUID,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "a.md").write_text("# A\n\nOne.\n", encoding="utf-8")
+    (tmp_path / "b.md").write_bytes(b"\xff\x00 not text")
+    result = sync_source(gone_store, str(source_id), tmp_path, mode=SyncMode.FULL)
+    assert sum(result.files_skipped.values()) == 1
+    assert gone_store.gone == []
+
+    (tmp_path / "b.md").unlink()
+    (tmp_path / "c.md").write_text("# C\n\nThree.\n", encoding="utf-8")
+    full_sync(gone_store, str(source_id), {"b.md": "# B\n\nTwo.\n"}, prune=False)
+    read_at = sync_module._read_at
+
+    def refuse(dir_fd: int, name: str, max_bytes: int) -> Any:
+        if name == "c.md":
+            raise PermissionError(13, "denied", name)
+        return read_at(dir_fd, name, max_bytes)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_module, "_read_at", refuse)
+        result = sync_source(gone_store, str(source_id), tmp_path, mode=SyncMode.FULL)
+    assert result.files_skipped == {"unreadable": 1}
+    assert gone_store.gone == []  # not even b.md: what else could not be read is unknown
+
+
+@on_both_databases
+def test_a_document_is_marked_gone_once_and_one_a_person_deleted_stays_out(
+    session_factory: sessionmaker[Session],
+    store: PgVectorStore,
+    workspace_id: uuid.UUID,
+    source_id: uuid.UUID,
+) -> None:
+    files = {"a.md": "# A\n\nOne.\n", "b.md": "# B\n\nTwo.\n", "c.md": "# C\n\nThree.\n"}
+    full_sync(store, str(source_id), files)
+    with session_factory() as session:
+        for version, status in ((1, "done"), (2, "running")):
+            session.add(
+                WorldDocument(
+                    workspace_id=workspace_id,
+                    knowledge_source_id=source_id,
+                    source_ref="a",
+                    path="a.md",
+                    version=version,
+                    content_hash="x",
+                    status=status,
+                )
+            )
+        session.commit()
+
+    def documents() -> list[tuple[str, bool]]:
+        with session_factory() as session:
+            rows = session.scalars(select(WorldDocument).order_by(WorldDocument.version))
+            return [(row.status, row.deleted_at is not None) for row in rows]
+
+    full_sync(store, str(source_id), {"a.md": files["a.md"]})
+    assert documents() == [("done", False), ("running", False)]
+    full_sync(store, str(source_id), {"b.md": files["b.md"]})
+    assert documents() == [("done", True), ("cancelled", True)]
+    full_sync(store, str(source_id), files)
+    assert "a.md" in store.source_paths(str(source_id))  # back in its source, back in search
+
+    with session_factory() as session:
+        for row in session.scalars(select(WorldDocument)):
+            row.deleted_by = "user:1"
+        session.commit()
+    store.delete_source_paths(str(source_id), ["a.md"])
+    result = full_sync(store, str(source_id), files)
+    assert store.source_paths(str(source_id)) == {"b.md", "c.md"}
+    assert result.skipped == 3 and result.indexed == 0

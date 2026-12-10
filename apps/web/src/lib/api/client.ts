@@ -150,6 +150,7 @@ import type {
   WorldClassIn,
   WorldClassOut,
   WorldDocumentOut,
+  WorldDocumentPageOut,
   WorldEntityQuery,
   WorldProposalQuery,
   WorldRelationEditIn,
@@ -507,20 +508,51 @@ export class ScfApiClient {
     );
   }
 
-  /** Set how many pages of a source are read a day; 0 switches it off (admin). */
-  setSourceReading(sourceId: string, pagesPerDay: number): Promise<KnowledgeReading> {
+  /**
+   * Set how many pages of a source are read a day, 0 switching it off, and how many
+   * versions of each document are kept (admin).
+   */
+  setSourceReading(
+    sourceId: string,
+    pagesPerDay: number,
+    versionsKept: number,
+  ): Promise<KnowledgeReading> {
     return this.request<KnowledgeReading>(
       `/knowledge/sources/${encodeURIComponent(sourceId)}/reading`,
-      { method: "PUT", body: { pages_per_day: pagesPerDay } },
+      { method: "PUT", body: { pages_per_day: pagesPerDay, versions_kept: versionsKept } },
     );
   }
 
-  /** The documents read for facts, newest first. */
+  /** The documents read for facts, newest first; with `latest`, one version of each. */
   listWorldDocuments(query: {
     source?: string;
     status?: string;
+    latest?: boolean;
+    limit?: number;
   }): Promise<{ items: WorldDocumentOut[] }> {
     return this.request("/world/documents", { query });
+  }
+
+  /** One version of a document, with its text. */
+  getWorldDocument(id: string): Promise<WorldDocumentPageOut> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}`);
+  }
+
+  /** Every version of a document, newest first. */
+  listWorldDocumentVersions(id: string): Promise<{ items: WorldDocumentOut[] }> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}/versions`);
+  }
+
+  /** Take a document out of search, with the facts that only it states. */
+  deleteWorldDocument(id: string): Promise<unknown> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  /** Undo deleting a document. */
+  restoreWorldDocument(id: string): Promise<unknown> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}/restore`, {
+      method: "POST",
+    });
   }
 
   /** One document's chunks in order (`source` is a source id, uri or `kind:uri`). */

@@ -27,7 +27,13 @@ from scf_contracts.redaction import redact_secrets
 from scf_db.models.world import REMOVED_TEXT, WorldDocument
 from scf_world.conflicts import Conflict, functional_conflicts
 from scf_world.decisions import DriftReport, drift
-from scf_world.documents import content_hash, latest_version
+from scf_world.documents import (
+    VERSIONS_KEPT,
+    content_hash,
+    is_stated,
+    latest_version,
+    prune_versions,
+)
 from scf_world.extraction import DropReason
 from scf_world.governance import Precedent, Verdict, gate
 from scf_world.identity import (
@@ -38,6 +44,7 @@ from scf_world.identity import (
     types_compatible,
 )
 from scf_world.ledger import (
+    ALSO_ENTERED,
     KNOWN_AS_KEY,
     KNOWN_AS_RELATION,
     ClassDef,
@@ -215,6 +222,8 @@ class IngestResult:
     drops_by_reason: dict[str, int]
     fact_ids: tuple[uuid.UUID, ...]
     document_id: uuid.UUID
+    #: Facts that were only in the version before this one.
+    facts_withdrawn: int = 0
 
 
 @dataclass(frozen=True)
@@ -627,20 +636,30 @@ class WorldModelService:
                 now=now,
                 copied=True,
             )
-            for quote in quotes.get(fact.id, []):
-                self._repo.insert_evidence(
-                    workspace_id,
-                    fact_id=restated.id,
-                    source_ref=quote.source_ref,
-                    chunk_index=quote.chunk_index,
-                    quote=quote.quote,
-                    start_offset=quote.start_offset,
-                    end_offset=quote.end_offset,
-                    doc_time=quote.doc_time,
-                    document_id=quote.document_id,
-                    now=now,
-                )
+            self._copy_evidence(workspace_id, quotes.get(fact.id, []), restated, now=now)
         self._close_after(workspace_id, relation, now=now)
+
+    def _copy_evidence(
+        self,
+        workspace_id: uuid.UUID,
+        quotes: Sequence[EvidenceData],
+        to: FactData,
+        *,
+        now: datetime,
+    ) -> None:
+        for quote in quotes:
+            self._repo.insert_evidence(
+                workspace_id,
+                fact_id=to.id,
+                source_ref=quote.source_ref,
+                chunk_index=quote.chunk_index,
+                quote=quote.quote,
+                start_offset=quote.start_offset,
+                end_offset=quote.end_offset,
+                doc_time=quote.doc_time,
+                document_id=quote.document_id,
+                now=now,
+            )
 
     def check_vocabulary(self, workspace_id: uuid.UUID) -> list[VocabularyProblem]:
         """What is wrong with the vocabulary as it stands (:mod:`scf_world.vocabulary`)."""
@@ -1098,11 +1117,32 @@ class WorldModelService:
         if created:
             self._close_after(workspace_id, relation, now=now)
             fact = self._live_version(workspace_id, fact)
+        elif fact.source_kind is SourceKind.DOCUMENT:
+            self._stands_without(workspace_id, fact, source_kind, now=now)
         return AssertResult(
             fact=fact,
             created=created,
             created_entity_ids=created_ids,
             typed_entity_ids=typed_ids,
+        )
+
+    def _stands_without(
+        self, workspace_id: uuid.UUID, fact: FactData, source_kind: SourceKind, *, now: datetime
+    ) -> None:
+        """Record that someone states ``fact`` too, so it outlives the documents it is from."""
+        quotes = self._repo.evidence_for(workspace_id, [fact.id]).get(fact.id, [])
+        if any(quote.document_id is None for quote in quotes):
+            return
+        self._repo.insert_evidence(
+            workspace_id,
+            fact_id=fact.id,
+            source_ref=source_kind.value,
+            chunk_index=0,
+            quote=ALSO_ENTERED,
+            start_offset=0,
+            end_offset=0,
+            doc_time=None,
+            now=now,
         )
 
     def supersede(
@@ -1247,19 +1287,7 @@ class WorldModelService:
                 now=now,
                 copied=True,
             )
-            for quote in evidence.get(current.id, []):
-                self._repo.insert_evidence(
-                    workspace_id,
-                    fact_id=replacement.id,
-                    source_ref=quote.source_ref,
-                    chunk_index=quote.chunk_index,
-                    quote=quote.quote,
-                    start_offset=quote.start_offset,
-                    end_offset=quote.end_offset,
-                    doc_time=quote.doc_time,
-                    document_id=quote.document_id,
-                    now=now,
-                )
+            self._copy_evidence(workspace_id, evidence.get(current.id, []), replacement, now=now)
 
     # --- merges and resolution ------------------------------------------ #
 
@@ -2027,6 +2055,14 @@ class WorldModelService:
         now = self._now()
         for key in sorted(touched):
             self._close_after(workspace_id, relations.get(key), now=now)
+        if DropReason.CHUNK_UNEXTRACTED.value not in result.drops_by_reason:
+            result = self._withdraw_unstated(workspace_id, source_ref, result)
+        prune_versions(
+            session,
+            WorldDocument.workspace_id == workspace_id,
+            WorldDocument.source_ref == source_ref,
+            keep=VERSIONS_KEPT,
+        )
         return result
 
     def store_reading(
@@ -2038,15 +2074,99 @@ class WorldModelService:
         actor: str,
         document_id: uuid.UUID,
     ) -> IngestResult:
-        """Record what a document read in the background states.
+        """Record what a document read in the background states, once it is ``done``.
 
-        It only adds. Unlike :meth:`ingest`, nothing already recorded is ended by it:
-        nobody chose to read this document, so that is left for the rules and people.
+        Unlike :meth:`ingest`, it ends no fact that something new contradicts: nobody chose
+        to read this document, so that is left for the rules and people. It does withdraw
+        the facts that only its version before this one stated (#761).
         """
         result, _ = self._store_reading(
             workspace_id, reading, source_ref=source_ref, actor=actor, document_id=document_id
         )
-        return result
+        return self._withdraw_unstated(workspace_id, source_ref, result)
+
+    def _withdraw_unstated(
+        self, workspace_id: uuid.UUID, source_ref: str, result: IngestResult
+    ) -> IngestResult:
+        gone = self.withdraw_read_from(workspace_id, source_ref, reason=InvalidatedReason.UNSTATED)
+        return replace(result, facts_withdrawn=len(gone))
+
+    def withdraw_read_from(
+        self, workspace_id: uuid.UUID, source_ref: str, *, reason: InvalidatedReason
+    ) -> list[FactData]:
+        """Withdraw what was read from a document and no document states any more.
+
+        It asks whether a quote is still there, not whether a model repeats the fact. As
+        ``unstated``, a fact that has an end stays: that is history, not a mistake.
+        """
+        self._repo.lock_names(workspace_id)
+        now = self._now()
+        relations = self._relations_map(workspace_id)
+        withdrawn: list[FactData] = []
+        while True:
+            facts = self._repo.facts_read_from(workspace_id, source_ref)
+            if reason is InvalidatedReason.UNSTATED:
+                facts = [fact for fact in facts if fact.valid_to is None]
+            quotes = {
+                fact_id: {row.quote for row in rows}
+                for fact_id, rows in self._repo.evidence_for(
+                    workspace_id, [fact.id for fact in facts]
+                ).items()
+            }
+            stated = is_stated(
+                self._repo.session, workspace_id, {q for of in quotes.values() for q in of}
+            )
+            gone = [fact for fact in facts if stated.isdisjoint(quotes[fact.id])]
+            if not gone:
+                break
+            for fact in gone:
+                self._repo.invalidate_fact(workspace_id, fact.id, reason=reason, now=now)
+            withdrawn += gone
+            # May open a fact again that one of these had ended, so look once more.
+            for key in sorted({fact.predicate_key for fact in gone if fact.predicate_key}):
+                self._close_after(workspace_id, relations.get(key), now=now)
+        if withdrawn:
+            derived, *_ = self._consequences(workspace_id, now=now)
+            self._withdraw_unfounded(workspace_id, derived, now=now)
+        return withdrawn
+
+    def assert_again(
+        self, workspace_id: uuid.UUID, source_ref: str, *, since: datetime
+    ) -> list[FactData]:
+        """State again, as new facts, what was withdrawn when a document was deleted.
+
+        All but what has been removed for good since.
+        """
+        self._repo.lock_names(workspace_id)
+        now = self._now()
+        relations = self._relations_map(workspace_id)
+        old = self._repo.facts_withdrawn_with(workspace_id, source_ref, since=since)
+        quotes = self._repo.evidence_for(workspace_id, [fact.id for fact in old])
+        returned: list[FactData] = []
+        for fact in old:
+            statement = fact.to_statement()
+            if fact.end_derived:  # the rules decide anew
+                statement = replace(statement, valid_to=WorldBound.unknown(), end_derived=False)
+            if fact.predicate_key is not None and fact.predicate_key not in relations:
+                statement = replace(statement, predicate_key=None, layer=Layer.OPEN)
+            try:
+                again, created = self._repo.insert_fact(
+                    workspace_id,
+                    statement,
+                    source_kind=fact.source_kind,
+                    actor=fact.actor,
+                    proposal_id=fact.proposal_id,
+                    supersedes_id=fact.id,
+                    now=now,
+                )
+            except RemovedError:
+                continue
+            self._copy_evidence(workspace_id, quotes.get(fact.id, []), again, now=now)
+            if created:
+                returned.append(again)
+        for key in sorted({fact.predicate_key for fact in returned if fact.predicate_key}):
+            self._close_after(workspace_id, relations.get(key), now=now)
+        return returned
 
     def _store_reading(
         self,

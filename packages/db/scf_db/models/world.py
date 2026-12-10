@@ -274,7 +274,7 @@ class WorldFact(WorkspaceScopedModel):
             "OR (invalidated_at IS NOT NULL AND invalidated_reason IS NOT NULL "
             "AND invalidated_reason IN "
             "('superseded','retracted','underived','source_deleted','merged_away',"
-            "'removed'))",
+            "'removed','unstated'))",
             name="world_fact_tombstone_pair",
         ),
         Index(
@@ -326,7 +326,7 @@ class WorldFact(WorkspaceScopedModel):
     dedup_key: Mapped[str] = mapped_column(String(64), nullable=False)
     invalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: ``superseded`` | ``retracted`` | ``underived`` | ``source_deleted`` |
-    #: ``merged_away`` | ``removed``.
+    #: ``merged_away`` | ``removed`` | ``unstated``.
     invalidated_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     #: When its words were removed for good; ``world_removal`` says by whom and why.
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -376,6 +376,10 @@ class WorldExtractionDrop(WorkspaceScopedModel):
     item: Mapped[dict[str, Any] | None] = mapped_column(json_type(), nullable=True)
 
 
+#: ``WorldDocument.deleted_by`` of a document that is gone from its source.
+SYNC_ACTOR = "scf:sync"
+
+
 class WorldDocument(WorkspaceScopedModel):
     """One version of a document that SCF reads for facts (#760)."""
 
@@ -393,7 +397,7 @@ class WorldDocument(WorkspaceScopedModel):
     path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    #: The text as read, credentials masked; null for one too long to read.
+    #: The text as read, credentials masked; null for one too long to read, or no longer kept.
     text: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: ``pending`` | ``running`` | ``done`` | ``failed`` | ``cancelled`` | ``waiting``
     #: (for the daily limit).
@@ -411,6 +415,11 @@ class WorldDocument(WorkspaceScopedModel):
     input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(14, 8), default=Decimal(0), nullable=False)
+    #: Set on every version of a document that was deleted, or is gone from its source.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: The person who deleted it. For one gone from its source, null until its facts are
+    #: withdrawn and ``SYNC_ACTOR`` from then on.
+    deleted_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class WorldAllowance(WorkspaceScopedModel):

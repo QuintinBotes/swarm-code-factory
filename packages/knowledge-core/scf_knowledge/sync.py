@@ -264,6 +264,23 @@ def redactor(store: object, source_id: str) -> Redact:
     return store.redactor(source_id) if isinstance(store, RedactingStore) else redact_secrets
 
 
+@runtime_checkable
+class DocumentStore(Protocol):
+    """A store that also keeps the documents read for facts (#761)."""
+
+    def documents_gone(self, source_id: str, paths: Iterable[str]) -> None: ...
+
+
+def documents_gone(store: object, source_id: str, paths: Collection[str]) -> None:
+    """Note, if the store can, that ``source_id`` no longer has the documents at ``paths``.
+
+    Called before their chunks are deleted, so that a sync stopped between the two finds
+    them again.
+    """
+    if paths and isinstance(store, DocumentStore):
+        store.documents_gone(source_id, paths)
+
+
 # --------------------------------------------------------------------------- #
 # Change set                                                                   #
 # --------------------------------------------------------------------------- #
@@ -410,8 +427,8 @@ def iter_source_files(
     read through. ``root`` must not be a link, and one replaced during the walk raises
     ``ValueError`` (:data:`ROOT_REPLACED`) once the walk ends. Files over ``max_bytes``
     (``too_large``), binary files (``not_text``), text in another encoding (``encoding``)
-    and text holding a NUL (``nul``) are skipped and, given ``skipped``, recorded there
-    by reason. Output is deterministic (sorted) so repeated
+    text holding a NUL (``nul``) and what could not be opened (``unreadable``) are skipped
+    and, given ``skipped``, recorded there by reason. Output is deterministic (sorted) so repeated
     syncs are stable.
     """
     root_path = Path(root)
@@ -461,8 +478,12 @@ def _walk(
 
     # fwalk opens each directory from its parent's handle and skips one whose lstat and
     # opened handle differ (a link swapped in); git's listing above only filters names.
+    def unreadable(exc: OSError, path: str | None = None) -> None:
+        if skipped is not None and not isinstance(exc, FileNotFoundError):
+            skipped.setdefault("unreadable", []).append(path or str(exc.filename))
+
     for dirpath, dirnames, filenames, dir_fd in os.fwalk(
-        ".", dir_fd=root_fd, follow_symlinks=False
+        ".", dir_fd=root_fd, follow_symlinks=False, onerror=unreadable
     ):
         prefix = "" if dirpath == "." else f"{dirpath[2:]}/"
         kept = []
@@ -471,7 +492,8 @@ def _walk(
                 continue
             try:
                 mode = os.stat(d, dir_fd=dir_fd, follow_symlinks=False).st_mode
-            except OSError:
+            except OSError as exc:
+                unreadable(exc, prefix + d)
                 continue
             if not stat.S_ISDIR(mode):  # a link to a directory is never walked
                 if skipped is not None and (listed is None or prefix + d in listed):
@@ -508,7 +530,8 @@ def _walk(
                 continue
             try:
                 text, reason = _read_at(dir_fd, filename, max_bytes)
-            except OSError:
+            except OSError as exc:
+                unreadable(exc, rel_path)
                 continue
             if text is not None:
                 yield rel_path, text
@@ -891,6 +914,7 @@ def _reconcile(
     removed: Collection[str] = (),
     replaced_as_updated: bool = False,
     progress: SyncProgress | None = None,
+    skipped_files: Mapping[str, Collection[str]] | None = None,
 ) -> IndexResult:
     """Write each batch's chunks, then drop the stale chunks at its paths; at the end
     drop the chunks of ``expected`` paths no batch held, of ``removed`` paths and,
@@ -901,6 +925,9 @@ def _reconcile(
     holding the whole tree. Stale chunks of a rewritten path count as ``deleted``
     (``updated`` with ``replaced_as_updated``); chunks of removed and orphaned
     paths as ``deleted``.
+
+    A document whose path is dropped at the end is gone from the source, unless it is one
+    of ``skipped_files`` (filled while the batches are read): those are still there.
     """
     indexed = updated = skipped = replaced = deleted = files = 0
     seen: set[str] = set()
@@ -915,6 +942,14 @@ def _reconcile(
             skipped=skipped,
             errors=errors,
         )
+
+    def drop(paths: set[str]) -> int:
+        # shortcut: one unreadable file or directory hides what else is gone; name what is
+        # under it once that happens often.
+        skips = skipped_files or {}
+        if "unreadable" not in skips:
+            documents_gone(store, source_id, paths.difference(*skips.values()))
+        return store.delete_source_paths(source_id, paths)
 
     errors: list[str] = []
     try:
@@ -947,14 +982,14 @@ def _reconcile(
         if missing:
             replaced += store.delete_stale(source_id, dict.fromkeys(missing, ()))
         gone = set(removed) - seen - set(expected)
-        deleted = store.delete_source_paths(source_id, gone) if gone else 0
+        deleted = drop(gone) if gone else 0
         if prune:
             orphans = store.source_paths(source_id) - seen
             if orphans and not seen:
                 # An unmounted volume or a wrong root reads as empty: never wipe on that alone.
                 return totals([EMPTY_SYNC_REFUSED])
             if orphans:
-                deleted += store.delete_source_paths(source_id, orphans)
+                deleted += drop(orphans)
         # After pruning, so a vanished file's text is never sent to the provider.
         embedded, backlog_errors = embed_backlog(store, source_id)
         updated += embedded
@@ -995,6 +1030,7 @@ def _incremental(
     extra: Sequence[Chunk],
     progress: SyncProgress | None,
     redact: Redact,
+    skipped: Mapping[str, Collection[str]] | None = None,
 ) -> IndexResult:
     return _reconcile(
         store,
@@ -1005,6 +1041,7 @@ def _incremental(
         removed=changes.removed_paths,
         replaced_as_updated=True,
         progress=progress,
+        skipped_files=skipped,
     )
 
 
@@ -1045,7 +1082,9 @@ def sync_source(
         history = _history(root, "HEAD", max_commits, redact)
         files = iter_source_files(root, skipped=skipped, rules=rules)
         batches = _then(_file_batches(files, DEFAULT_MAX_CHARS, redact), history, redact)
-        result = _reconcile(store, source_id, batches, prune=prune, progress=progress)
+        result = _reconcile(
+            store, source_id, batches, prune=prune, progress=progress, skipped_files=skipped
+        )
         return _with_skipped(result, skipped)
 
     if mode == SyncMode.INCREMENTAL:
@@ -1056,7 +1095,7 @@ def sync_source(
         changed = changes.changed_paths
         files = iter_source_files(root, skipped=skipped, rules=rules, paths=changed)
         result = _incremental(
-            store, source_id, files, changes, DEFAULT_MAX_CHARS, history, progress, redact
+            store, source_id, files, changes, DEFAULT_MAX_CHARS, history, progress, redact, skipped
         )
         return _with_skipped(result, skipped, changed)
 

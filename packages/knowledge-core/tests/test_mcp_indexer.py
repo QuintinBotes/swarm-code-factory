@@ -181,6 +181,23 @@ def test_tombstone_removes_resource_chunks() -> None:
     assert provenance_uri(SLUG, "confluence://architecture/adr-7") not in h.store.by_path
 
 
+def test_a_resource_its_server_lists_no_more_is_gone_unless_it_lists_none() -> None:
+    fetcher = FakeMcpResourceFetcher(_resources())
+    h = _indexer(fetcher)
+    gone: list[str] = []
+    h.store.documents_gone = lambda _source_id, paths: gone.extend(paths)  # type: ignore[attr-defined]
+    _sync(h, SyncDirection.full)
+    assert gone == []
+
+    fetcher.remove("confluence://architecture/adr-7")
+    _sync(h, SyncDirection.incremental)
+    assert gone == [provenance_uri(SLUG, "confluence://architecture/adr-7")]
+    fetcher.remove("confluence://engineering/page-1")
+    fetcher.remove("confluence://engineering/page-2")
+    _sync(h, SyncDirection.incremental)
+    assert len(gone) == 1
+
+
 def test_sweep_skipped_on_partial_enumeration() -> None:
     h = _indexer(FakeMcpResourceFetcher(_resources()))
     _sync(h, SyncDirection.full)

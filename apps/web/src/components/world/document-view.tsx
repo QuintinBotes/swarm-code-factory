@@ -1,0 +1,178 @@
+"use client";
+
+/**
+ * One version of a document (#761): its text as it was read, scrolled to the
+ * quote named in the address, its other versions, and the facts read from it.
+ * The text is untrusted (ADR-0014), so it is only ever shown as plain text.
+ */
+
+import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
+import { useSyncExternalStore } from "react";
+
+import { ErrorState } from "@/components/ui/error-state";
+import { Loading, Skeleton } from "@/components/ui/skeleton";
+import { apiClient, type ScfApiClient } from "@/lib/api/client";
+import type { WorldDocumentOut } from "@/lib/api/types";
+
+import { DocumentActions } from "./document-actions";
+import { documentName, errorDetail, findQuote, formatTimestamp } from "./world-format";
+
+const onHashChange = (changed: () => void) => {
+  window.addEventListener("hashchange", changed);
+  return () => window.removeEventListener("hashchange", changed);
+};
+
+/** The quote in the address (`#quote=…`), which is never sent to the server. */
+function useQuote(): string {
+  const hash = useSyncExternalStore(
+    onHashChange,
+    () => window.location.hash,
+    () => "",
+  );
+  return new URLSearchParams(hash.slice(1)).get("quote") ?? "";
+}
+
+export function DocumentView({
+  id,
+  client = apiClient,
+}: {
+  id: string;
+  client?: ScfApiClient;
+}) {
+  const quote = useQuote();
+  const page = useQuery({
+    queryKey: ["world", "document", id],
+    queryFn: () => client.getWorldDocument(id),
+  });
+  const versions = useQuery({
+    queryKey: ["world", "document", id, "versions"],
+    queryFn: () => client.listWorldDocumentVersions(id),
+  });
+
+  if (page.isError) {
+    return (
+      <ErrorState
+        title="The document didn't load"
+        description={errorDetail(page.error)}
+        onRetry={() => void page.refetch()}
+      />
+    );
+  }
+  if (!page.data) {
+    return (
+      <Loading label="Loading document…">
+        <Skeleton className="h-64 w-full" />
+      </Loading>
+    );
+  }
+  const document = page.data;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="break-all font-display text-xl font-semibold tracking-tight text-foreground">
+            {documentName(document)}
+          </h1>
+          <p className="text-sm text-muted-foreground">{describe(document)}</p>
+        </div>
+        <DocumentActions document={document} client={client} />
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        <section aria-label="Text" className="flex min-w-0 flex-col gap-2">
+          <Text text={document.text} quote={quote} />
+        </section>
+        <div className="flex flex-col gap-6">
+          <section className="flex flex-col gap-2">
+            <h2 className="text-sm font-semibold text-foreground">Versions</h2>
+            {versions.isError ? (
+              <p role="alert" className="text-sm text-danger">
+                {errorDetail(versions.error)}
+              </p>
+            ) : null}
+            <ul className="flex flex-col gap-1 text-sm">
+              {versions.data?.items.map((version) => (
+                <li key={version.id}>
+                  {version.id === document.id ? (
+                    <span aria-current="page">{describe(version)}</span>
+                  ) : (
+                    <Link
+                      href={`/world/documents/${version.id}`}
+                      className="text-primary underline-offset-4 hover:underline"
+                    >
+                      {describe(version)}
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+          <section className="flex flex-col gap-2">
+            <h2 className="text-sm font-semibold text-foreground">Facts read from it</h2>
+            {document.read_facts.length === 0 ? (
+              <p className="text-sm text-muted-foreground">None.</p>
+            ) : (
+              <ul className="flex flex-col gap-1 text-sm">
+                {document.read_facts.map((fact) => (
+                  <li key={fact.id}>
+                    <Link
+                      href={`/world?entity=${encodeURIComponent(fact.subject_id)}`}
+                      className="text-primary underline-offset-4 hover:underline"
+                    >
+                      {fact.subject}
+                    </Link>{" "}
+                    {fact.phrase} {fact.target}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function describe(document: WorldDocumentOut): string {
+  const status = document.status === "done" ? "read" : document.status;
+  return `Version ${document.version}, ${status}, ${formatTimestamp(document.created_at)}`;
+}
+
+function Text({ text, quote }: { text: string | null; quote: string }) {
+  if (text === null) {
+    return (
+      <>
+        {quote ? <blockquote className="text-sm">“{quote}”</blockquote> : null}
+        <p className="text-sm text-muted-foreground">
+          The text of this version is not kept.
+        </p>
+      </>
+    );
+  }
+  const found = quote ? findQuote(text, quote) : null;
+  const [start, end] = found ?? [0, 0];
+  return (
+    <>
+      {quote && !found ? (
+        <p role="status" className="text-sm text-warning">
+          The quote is not in this text any more.
+        </p>
+      ) : null}
+      <pre className="whitespace-pre-wrap break-words rounded-lg border border-border bg-card p-4 font-sans text-sm text-foreground">
+        {text.slice(0, start)}
+        {found ? (
+          <mark
+            ref={(mark) => {
+              mark?.scrollIntoView?.({ block: "center" });
+            }}
+          >
+            {text.slice(start, end)}
+          </mark>
+        ) : null}
+        {text.slice(end)}
+      </pre>
+    </>
+  );
+}

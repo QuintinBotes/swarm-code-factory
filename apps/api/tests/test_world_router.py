@@ -37,10 +37,13 @@ from scf_api.services.world_service import (
 from scf_auth.tokens import encode_session_jwt
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent, UserRole
 from scf_contracts.auth import SessionClaims
+from scf_contracts.dtos import Chunk
 from scf_db.base import Base
-from scf_db.models import AuditLog, KnowledgeSource, User, Workspace
+from scf_db.models import AuditLog, KnowledgeSource, RetrievalChunk, User, Workspace
 from scf_db.models.world import WorldDocument
+from scf_knowledge.stores import PgVectorStore
 from scf_world import SourceKind, StatementInput, WorldModelService
+from scf_world.documents import document_ref
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000bb02")
@@ -1208,3 +1211,131 @@ def test_what_changed_since_the_preview_is_shown_before_anything_goes(clock, rec
     resp = _remove(client, fact, ticked, admin, also_fact_ids=[other["id"]])
     assert resp.status_code == 200, resp.text
     assert _facts(client) == []
+
+
+# --- versions of a document, and deleting it (#761) ----------------------------- #
+
+
+@pytest.fixture
+def library(factory, auth) -> tuple[TestClient, dict[str, str]]:
+    """A document with two versions in a synced source; the ids of both, and of a fact."""
+    now = FakeClock()
+    now.now = datetime.now(UTC)
+    with factory() as session:
+        source = KnowledgeSource(workspace_id=WS, kind="repo", name="docs", uri="docs")
+        session.add(source)
+        session.commit()
+        ref = document_ref(source.id, "guide.md")
+        PgVectorStore(factory, None).index(
+            str(source.id), [Chunk(content="guide.md\nOrion uses Postgres", path="guide.md")]
+        )
+        world = make_world_service(session, clock=now)
+        fact = world.assert_input(
+            WS,
+            StatementInput(subject_name="Orion", phrase="uses", value="Postgres"),
+            source_kind=SourceKind.DOCUMENT,
+            actor="scf:reading",
+        ).fact
+        ids = {"source": str(source.id), "fact": str(fact.id)}
+        for version in (1, 2):
+            row = WorldDocument(
+                workspace_id=WS,
+                knowledge_source_id=source.id,
+                source_ref=ref,
+                path="guide.md",
+                version=version,
+                content_hash=str(version),
+                text=f"# Guide {version}\n\nOrion uses Postgres.",
+                status="done",
+            )
+            session.add(row)
+            session.flush()
+            ids[f"v{version}"] = str(row.id)
+        world.repository.insert_evidence(
+            WS,
+            fact_id=fact.id,
+            source_ref=ref,
+            chunk_index=0,
+            quote="Orion uses Postgres",
+            start_offset=0,
+            end_offset=19,
+            doc_time=None,
+            document_id=uuid.UUID(ids["v1"]),
+            now=now(),
+        )
+        session.commit()
+    client = _client(factory, now, None)
+    client.headers.update(_bearer(_jwt()))
+    return client, ids
+
+
+def test_a_quote_names_the_version_it_was_read_from(library) -> None:
+    client, ids = library
+    [fact] = _facts(client)
+    assert [quote["document_id"] for quote in fact["evidence"]] == [ids["v1"]]
+
+    page = client.get(f"/world/documents/{ids['v1']}").json()
+    assert (page["version"], page["text"]) == (1, "# Guide 1\n\nOrion uses Postgres.")
+    assert page["read_facts"] == [
+        {
+            "id": ids["fact"],
+            "subject": "Orion",
+            "subject_id": fact["subject_id"],
+            "phrase": "uses",
+            "target": "Postgres",
+        }
+    ]
+    versions = client.get(f"/world/documents/{ids['v1']}/versions").json()["items"]
+    assert [item["version"] for item in versions] == [2, 1]
+    newest = client.get("/world/documents", params={"latest": True}).json()["items"]
+    assert [item["id"] for item in newest] == [ids["v2"]]
+
+    theirs = _bearer(_jwt(MEMBER2, WS2))
+    for path in ("", "/versions"):
+        got = client.get(f"/world/documents/{ids['v1']}{path}", headers=theirs)
+        assert got.status_code == 404
+    assert client.delete(f"/world/documents/{ids['v1']}", headers=theirs).status_code == 404
+
+
+def test_a_document_is_deleted_and_brought_back(factory, library) -> None:
+    client, ids = library
+    url = f"/world/documents/{ids['v2']}"
+
+    def paths() -> list[str | None]:
+        with factory() as session:
+            return list(session.scalars(select(RetrievalChunk.path)))
+
+    gone = client.delete(url)
+    assert gone.status_code == 200, gone.text
+    assert gone.json()["fact_ids"] == [ids["fact"]]
+    assert gone.json()["document"]["can_restore"] is True
+    assert (paths(), _facts(client)) == ([], [])
+    assert client.get(f"/world/documents/{ids['v1']}").json()["deleted_at"] is not None
+    assert client.delete(url).status_code == 409
+
+    back = client.post(f"{url}/restore")
+    assert back.status_code == 200, back.text
+    assert (back.json()["document"]["deleted_at"], len(back.json()["fact_ids"])) == (None, 1)
+    assert paths() == ["guide.md"]
+    assert [(f["phrase"], f["value"]) for f in _facts(client)] == [("uses", "Postgres")]
+    assert client.post(f"{url}/restore").status_code == 409
+    with factory() as session:
+        entries = session.scalars(select(AuditLog).where(AuditLog.target_type == "world_document"))
+        assert [(entry.action, entry.details) for entry in entries] == [
+            ("world.document_deleted", {"fact_ids": gone.json()["fact_ids"]}),
+            ("world.document_restored", {"fact_ids": back.json()["fact_ids"]}),
+        ]
+
+
+@pytest.mark.parametrize("who", ["viewer", "key", "agent"])
+def test_only_a_person_signed_in_with_write_access_deletes_a_document(library, auth, who) -> None:
+    client, ids = library
+    token = {
+        "viewer": lambda: _jwt(MEMBER2, role=UserRole.VIEWER),
+        "key": lambda: _key(auth, "person-bound"),
+        "agent": lambda: _key(auth, "agent"),
+    }[who]()
+    url = f"/world/documents/{ids['v1']}"
+    assert client.delete(url, headers=_bearer(token)).status_code == 403
+    assert client.post(f"{url}/restore", headers=_bearer(token)).status_code == 403
+    assert len(_facts(client)) == 1

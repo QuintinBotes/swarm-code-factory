@@ -9,6 +9,7 @@
  */
 
 import { ChevronDown, ChevronRight } from "lucide-react";
+import Link from "next/link";
 import { Fragment, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -24,7 +25,9 @@ import {
   formatRemoved,
   formatTimestamp,
   formatValidRange,
+  formatWithdrawn,
   shortId,
+  sourceName,
 } from "./world-format";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -211,7 +214,16 @@ function FactsTable({
                               “{evidence.quote}”
                             </blockquote>
                             <p className="font-mono text-xs text-muted-foreground">
-                              {evidence.source_ref.replace(/^knowledge:[^/]*\//, "")}
+                              {evidence.document_id ? (
+                                <Link
+                                  href={`/world/documents/${evidence.document_id}#${new URLSearchParams({ quote: evidence.quote })}`}
+                                  className="text-primary underline-offset-4 hover:underline"
+                                >
+                                  {sourceName(evidence.source_ref)}
+                                </Link>
+                              ) : (
+                                sourceName(evidence.source_ref)
+                              )}
                             </p>
                           </li>
                         ))}
@@ -341,7 +353,7 @@ export function EntityProfile({
                 </span>
                 {change.reason ? (
                   <span className={cn("block text-muted-foreground")}>
-                    {change.reason}
+                    {formatWithdrawn(change.reason)}
                   </span>
                 ) : null}
               </li>

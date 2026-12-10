@@ -10,14 +10,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import re
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, Text, cast, false, func, or_, select, true, update
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from scf_contracts.dtos import Chunk
@@ -39,8 +38,9 @@ from scf_db.models.world import (
 )
 from scf_knowledge.removed import Removals, strings, widened, words
 from scf_knowledge.stores import PgVectorStore
-from scf_world.documents import content_hash
+from scf_world.documents import content_hash, holds_any, needle
 from scf_world.ledger import (
+    ALSO_ENTERED,
     KNOWN_AS_KEY,
     ConflictError,
     FactData,
@@ -150,7 +150,7 @@ class _Planner:
             values=frozenset(
                 words(text) for fact in covered.values() for text in self._targets(fact, names)
             ),
-            needles=[_needle(row.quote) for row in own],
+            needles=[needle(row.quote) for row in own],
         )
         rows: dict[str, Iterable[uuid.UUID]] = {
             "world_fact": covered,
@@ -342,7 +342,7 @@ class _Planner:
         rows = self.session.scalars(
             select(WorldEvidence).where(
                 WorldEvidence.workspace_id == self.workspace_id,
-                WorldEvidence.quote != REMOVED_TEXT,
+                WorldEvidence.quote.not_in((REMOVED_TEXT, ALSO_ENTERED)),
                 *where,
             )
         )
@@ -372,14 +372,14 @@ class _Planner:
     # --- the rows that hold them --------------------------------------- #
 
     def _evidence(self, own: Sequence[WorldEvidence], match: _Match) -> list[uuid.UUID]:
-        others = self._live_evidence(_like(match.needles, WorldEvidence.quote)) if own else []
+        others = self._live_evidence(holds_any(match.needles, WorldEvidence.quote)) if own else []
         return [row.id for row in own] + [row.id for row in others if match.holds(row.quote)]
 
     def _drops(self, match: _Match) -> list[uuid.UUID]:
         rows = self.session.execute(
             select(WorldExtractionDrop.id, WorldExtractionDrop.item).where(
                 WorldExtractionDrop.workspace_id == self.workspace_id,
-                _like(match.all_needles, WorldExtractionDrop.item),
+                holds_any(match.all_needles, WorldExtractionDrop.item),
             )
         )
         return [
@@ -396,7 +396,7 @@ class _Planner:
                 or_(
                     WorldProposal.id.in_(made),
                     WorldProposal.fact_id.in_(list(covered)),
-                    _like(
+                    holds_any(
                         match.all_needles,
                         WorldProposal.payload,
                         WorldProposal.rationale,
@@ -465,7 +465,7 @@ class _Planner:
             select(WorldDocument.id, WorldDocument.text).where(
                 WorldDocument.workspace_id == self.workspace_id,
                 WorldDocument.text.is_not(None),
-                _like(match.needles, WorldDocument.text),
+                holds_any(match.needles, WorldDocument.text),
             )
         ).all()
         masked = {row_id: match.quotes.mask(text or "") for row_id, text in rows}
@@ -477,7 +477,7 @@ class _Planner:
             return {}
         of = RetrievalChunk
         hold = select(of.knowledge_source_id, of.path).where(
-            of.workspace_id == self.workspace_id, _like(match.needles, of.content)
+            of.workspace_id == self.workspace_id, holds_any(match.needles, of.content)
         )
         read_from = select(WorldDocument.knowledge_source_id, WorldDocument.path).where(
             WorldDocument.id.in_(documents)
@@ -519,7 +519,7 @@ class _Match(NamedTuple):
 
     @property
     def all_needles(self) -> list[str | None]:
-        return [*self.needles, *map(_needle, self.values)]
+        return [*self.needles, *map(needle, self.values)]
 
     def holds(self, item: object) -> bool:
         """Whether it repeats a quote."""
@@ -544,22 +544,6 @@ def _mapped(item: Any, change: Callable[[str], str]) -> Any:
     if isinstance(item, list):
         return [_mapped(value, change) for value in item]
     return item
-
-
-def _needle(text: str) -> str | None:
-    """The longest plain word of ``text``, in lower case; ``None`` when it has none."""
-    return max(re.findall(r"[a-z0-9]+", text.lower()), key=len, default=None)
-
-
-def _like(needles: Sequence[str | None], *columns: Any) -> ColumnElement[bool]:
-    """Rows that hold one of ``needles``: a first cut, to be looked at word by word."""
-    wanted = {needle for needle in needles if needle is not None}
-    if None in needles:
-        return true()
-    return or_(
-        false(),
-        *(func.lower(cast(column, Text)).contains(w) for column in columns for w in sorted(wanted)),
-    )
 
 
 # --- taking it away -------------------------------------------------------- #
@@ -676,15 +660,20 @@ def _blank_proposals(session: Session, plan: RemovalPlan, *, actor: str, now: da
             row.decision_reason = REMOVED_TEXT
 
 
+def passages(world: WorldModelService) -> PgVectorStore:
+    """The search passages, changed in ``world``'s own transaction."""
+    connection = world.session.connection()
+    return PgVectorStore(
+        lambda: Session(bind=connection, join_transaction_mode="create_savepoint"),
+        None,  # their vectors are made at the next sync: no model call in a transaction
+        removal_key=world.repository.removal_key,
+    )
+
+
 def _rewrite_passages(world: WorldModelService, plan: RemovalPlan) -> None:
     """Put each masked passage in the index and take the old one out, in this transaction."""
     session = world.session
-    connection = session.connection()
-    store = PgVectorStore(
-        lambda: Session(bind=connection, join_transaction_mode="create_savepoint"),
-        None,  # its vector is made at the next sync: no model call in a transaction
-        removal_key=world.repository.removal_key,
-    )
+    store = passages(world)
     by_source: dict[uuid.UUID, list[RetrievalChunk]] = {}
     for row in session.scalars(
         select(RetrievalChunk).where(RetrievalChunk.id.in_(plan.rows["retrieval_chunk"]))

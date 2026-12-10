@@ -75,6 +75,8 @@ class EvidenceOut(BaseModel):
     start_offset: int
     end_offset: int
     doc_time: datetime | None = None
+    #: The version of a document it was read from (``GET /world/documents/{id}``), if any.
+    document_id: uuid.UUID | None = None
 
 
 class FactOut(BaseModel):
@@ -259,6 +261,8 @@ class IngestOut(BaseModel):
     drops: int
     drops_by_reason: dict[str, int]
     fact_ids: list[uuid.UUID]
+    #: Facts that only the version of the document before this one stated.
+    facts_withdrawn: int
 
 
 class DocumentOut(BaseModel):
@@ -283,10 +287,35 @@ class DocumentOut(BaseModel):
     output_tokens: int
     cost_usd: float
     created_at: datetime
+    #: When the document was deleted, or was gone from its source.
+    deleted_at: datetime | None
+    #: Whether a person can bring it back: one deleted it, at most 30 days ago.
+    can_restore: bool = False
 
 
 class DocumentListOut(BaseModel):
     items: list[DocumentOut]
+
+
+class DocumentFactOut(RemovalFactOut):
+    """A fact read from a document, as a person reads it."""
+
+    subject_id: uuid.UUID
+
+
+class DocumentPageOut(DocumentOut):
+    """One version of a document, with its text and what SCF read in any version of it."""
+
+    #: Null when it is no longer kept.
+    text: str | None
+    read_facts: list[DocumentFactOut]
+
+
+class DocumentChangeOut(BaseModel):
+    """A document that was deleted or brought back, with the facts that went or came back."""
+
+    document: DocumentOut
+    fact_ids: list[uuid.UUID]
 
 
 class ProposalIn(StatementIn):

@@ -8,21 +8,35 @@ a document is read and a claim whose lease has passed can be taken again.
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, CursorResult, Update, and_, func, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    Text,
+    Update,
+    and_,
+    false,
+    func,
+    or_,
+    select,
+    true,
+    update,
+)
+from sqlalchemy import cast as cast_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from scf_contracts.redaction import redact_secrets
 from scf_db.models import KnowledgeSource, RetrievalChunk
 from scf_db.models.enums import ChunkType
-from scf_db.models.world import WorldAllowance, WorldDocument
+from scf_db.models.world import WorldAllowance, WorldDocument, WorldEvidence, WorldFact
 from scf_knowledge.removed import RemovalKey, Removals
 from scf_world.reading import split_pages
 
@@ -32,6 +46,9 @@ MAX_DOCUMENT_CHARS = 200_000
 RETRY_AFTER = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=25))
 #: How long a claimed document belongs to the reader that claimed it.
 LEASE = timedelta(minutes=35)
+
+#: How many versions of a document keep their text, where its source does not say.
+VERSIONS_KEPT = 5
 
 #: Read of what a source syncs; code and commits never are.
 _TEXT_SUFFIXES = (".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc")
@@ -43,6 +60,13 @@ def pages_per_day(config: Mapping[str, Any] | None) -> int:
     world = (config or {}).get("world")
     pages = world.get("pages_per_day") if isinstance(world, Mapping) else None
     return pages if type(pages) is int and pages > 0 else 0
+
+
+def versions_kept(config: Mapping[str, Any] | None) -> int:
+    """How many versions of each of a source's documents keep their text."""
+    world = (config or {}).get("world")
+    kept = world.get("versions_kept") if isinstance(world, Mapping) else None
+    return kept if type(kept) is int and kept > 0 else VERSIONS_KEPT
 
 
 def sources_read(session: Session) -> dict[uuid.UUID, int]:
@@ -157,21 +181,26 @@ def queue_documents(
         return 0
     source.config = {**source.config, "world": {**world, "queued_sync": synced}}
 
-    latest: dict[str, tuple[int, str]] = {}
-    for ref, version, known in session.execute(
-        select(WorldDocument.source_ref, WorldDocument.version, WorldDocument.content_hash)
+    latest: dict[str, tuple[int, str, datetime | None]] = {}
+    for ref, version, known, deleted in session.execute(
+        select(
+            WorldDocument.source_ref,
+            WorldDocument.version,
+            WorldDocument.content_hash,
+            WorldDocument.deleted_at,
+        )
         .where(WorldDocument.knowledge_source_id == source_id)
         .order_by(WorldDocument.version)
     ):
-        latest[ref] = (version, known)
+        latest[ref] = (version, known, deleted)
 
     removals = Removals.of(session, source.workspace_id, removal_key)
     queued = 0
     for path, stored in _source_documents(session, source_id):
         text = removals.mask(redact_secrets(stored))
         ref, digest = document_ref(source_id, path), content_hash(text)
-        version, known = latest.get(ref, (0, ""))
-        if digest == known:
+        version, known, deleted = latest.get(ref, (0, "", None))
+        if digest == known or deleted is not None:
             continue
         session.execute(
             update(WorldDocument)
@@ -259,10 +288,18 @@ def _changed(session: Session, statement: Update) -> bool:
     return bool(cast("CursorResult[Any]", result).rowcount)
 
 
+def _same_document(row: WorldDocument) -> tuple[ColumnElement[bool], ...]:
+    return (
+        WorldDocument.workspace_id == row.workspace_id,
+        WorldDocument.source_ref == row.source_ref,
+    )
+
+
 def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -> Claim | None:
     """Claim a due document and reserve its pages for today; ``None`` when it is not to be read.
 
-    Too many pages for what is left of today leave it ``waiting`` until tomorrow.
+    Its pages hold the paragraphs that are not in the version that was read last. Too many
+    for what is left of today leave it ``waiting`` until tomorrow.
     """
     row = session.get(WorldDocument, document_id)
     source = session.get(KnowledgeSource, row.knowledge_source_id) if row else None
@@ -283,7 +320,17 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
     ):
         return None
     session.refresh(row)
-    pages = tuple(split_pages(row.source_ref, row.text))
+    read_before = session.scalar(
+        select(WorldDocument.text)
+        .where(
+            *_same_document(row),
+            WorldDocument.status == "done",
+            WorldDocument.text.is_not(None),
+        )
+        .order_by(WorldDocument.version.desc())
+        .limit(1)
+    )
+    pages = tuple(split_pages(row.source_ref, row.text, read_before=read_before or ""))
     row.pages = len(pages)
     if row.attempts > len(RETRY_AFTER) + 1:
         row.status, row.error = "failed", "the reading was interrupted every time it was tried"
@@ -350,11 +397,21 @@ def used_today(session: Session, source_id: uuid.UUID, *, now: datetime) -> int:
 # --- switching on, and looking -------------------------------------------- #
 
 
-def set_pages_per_day(session: Session, source: KnowledgeSource, pages: int) -> None:
-    """Set a source's daily limit; what was waiting or had failed may then be read again."""
+def _configure(source: KnowledgeSource, **settings: int) -> None:
     world = (source.config or {}).get("world")
     kept = world if isinstance(world, Mapping) else {}
-    source.config = {**(source.config or {}), "world": {**kept, "pages_per_day": pages}}
+    source.config = {**(source.config or {}), "world": {**kept, **settings}}
+
+
+def set_versions_kept(session: Session, source: KnowledgeSource, versions: int) -> None:
+    """Set how many versions of a source's documents keep their text."""
+    _configure(source, versions_kept=versions)
+    prune_versions(session, WorldDocument.knowledge_source_id == source.id, keep=versions)
+
+
+def set_pages_per_day(session: Session, source: KnowledgeSource, pages: int) -> None:
+    """Set a source's daily limit; what was waiting or had failed may then be read again."""
+    _configure(source, pages_per_day=pages)
     if not pages:
         return
     session.execute(
@@ -374,15 +431,24 @@ def documents_of(
     *,
     source_id: uuid.UUID | None,
     status: str | None,
+    latest: bool = False,
     limit: int,
     offset: int,
 ) -> list[WorldDocument]:
-    """The workspace's documents, newest first."""
+    """The workspace's documents, newest first; with ``latest``, one version of each."""
     stmt = select(WorldDocument).where(WorldDocument.workspace_id == workspace_id)
     if source_id is not None:
         stmt = stmt.where(WorldDocument.knowledge_source_id == source_id)
     if status is not None:
         stmt = stmt.where(WorldDocument.status == status)
+    if latest:
+        other = aliased(WorldDocument)
+        newer = select(other.id).where(
+            other.workspace_id == WorldDocument.workspace_id,
+            other.source_ref == WorldDocument.source_ref,
+            other.version > WorldDocument.version,
+        )
+        stmt = stmt.where(~newer.exists())
     stmt = stmt.order_by(WorldDocument.created_at.desc(), WorldDocument.id)
     return list(session.scalars(stmt.limit(limit).offset(offset)))
 
@@ -418,3 +484,96 @@ def fail_document(session: Session, claim: Claim, reason: str, *, now: datetime)
         lease_until=None,
         error=redact_secrets(reason)[:500],
     )
+
+
+# --- versions --------------------------------------------------------------- #
+
+
+def prune_versions(session: Session, *of: ColumnElement[bool], keep: int) -> None:
+    """Blank the text of the versions of the documents ``of`` past the newest ``keep``.
+
+    The version that counts as current, the one read last, always keeps its text. So does
+    one that a live fact quotes, and one of a deleted document, for as long as it can return.
+    """
+    other = aliased(WorldDocument)
+    same = (
+        other.workspace_id == WorldDocument.workspace_id,
+        other.source_ref == WorldDocument.source_ref,
+    )
+    newer = select(func.count()).where(*same, other.version > WorldDocument.version)
+    current = select(func.max(other.version)).where(
+        *same, other.status == "done", other.text.is_not(None)
+    )
+    quoted = (
+        select(WorldEvidence.id)
+        .join(WorldFact, WorldFact.id == WorldEvidence.fact_id)
+        .where(WorldEvidence.document_id == WorldDocument.id, WorldFact.invalidated_at.is_(None))
+    )
+    session.execute(
+        update(WorldDocument)
+        .where(
+            *of,
+            WorldDocument.status.in_(("done", "failed", "cancelled")),
+            WorldDocument.text.is_not(None),
+            WorldDocument.deleted_at.is_(None),
+            newer.scalar_subquery() >= keep,
+            WorldDocument.version != func.coalesce(current.scalar_subquery(), 0),
+            ~quoted.exists(),
+        )
+        .values(text=None)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def is_stated(session: Session, workspace_id: uuid.UUID, quotes: Iterable[str]) -> set[str]:
+    """Those of ``quotes`` that a document still holds, ignoring how it is spaced.
+
+    Only the version of a document that was read last counts, and none of a deleted one.
+    """
+    looked_for = {quote: "".join(quote.split()) for quote in quotes}
+    newest = (
+        select(WorldDocument.source_ref, func.max(WorldDocument.version).label("version"))
+        .where(
+            WorldDocument.workspace_id == workspace_id,
+            WorldDocument.status == "done",
+            WorldDocument.text.is_not(None),
+            WorldDocument.deleted_at.is_(None),
+        )
+        .group_by(WorldDocument.source_ref)
+        .subquery()
+    )
+    # shortcut: reads every document that has a quote's longest word; keep the quotes'
+    # places once workspaces are too big for it.
+    texts = session.scalars(
+        select(WorldDocument.text)
+        .join(
+            newest,
+            and_(
+                WorldDocument.source_ref == newest.c.source_ref,
+                WorldDocument.version == newest.c.version,
+            ),
+        )
+        .where(
+            WorldDocument.workspace_id == workspace_id,
+            holds_any([needle(quote) for quote in looked_for], WorldDocument.text),
+        )
+    )
+    found: set[str] = set()
+    for text in texts:
+        page = "".join((text or "").split())
+        found |= {quote for quote, plain in looked_for.items() if plain in page}
+    return found
+
+
+def needle(text: str) -> str | None:
+    """The longest plain word of ``text``, in lower case; ``None`` when it has none."""
+    return max(re.findall(r"[a-z0-9]+", text.lower()), key=len, default=None)
+
+
+def holds_any(needles: Sequence[str | None], *columns: Any) -> ColumnElement[bool]:
+    """Rows that hold one of ``needles``: a first cut, to be looked at word by word."""
+    wanted = {word for word in needles if word is not None}
+    if None in needles:
+        return true()
+    texts = [func.lower(cast_(column, Text)) for column in columns]
+    return or_(false(), *(text.contains(word) for text in texts for word in sorted(wanted)))

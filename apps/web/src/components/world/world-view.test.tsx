@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, type ScfApiClient } from "@/lib/api/client";
 import type {
@@ -20,6 +20,7 @@ import type {
   WorldRelationOut,
 } from "@/lib/api/types";
 
+import { DocumentView } from "./document-view";
 import { WorldView } from "./world-view";
 
 let mockSearchParams = new URLSearchParams();
@@ -1034,5 +1035,110 @@ describe("Removing a fact for good", () => {
     expect(
       screen.queryByRole("button", { name: /Remove for good: \[removed/ }),
     ).not.toBeInTheDocument();
+  });
+});
+
+const memoir = {
+  id: "d1",
+  source_ref: "knowledge:s1/docs/memoir.md",
+  path: "docs/memoir.md",
+  version: 1,
+  status: "done",
+  error: null,
+  created_at: "2026-01-01T00:00:00Z",
+  deleted_at: null,
+  can_restore: false,
+};
+
+function renderDocument(over: Record<string, unknown> = {}) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = makeClient({
+    me: vi.fn(() => Promise.resolve({ role: "member" })),
+    getWorldDocument: vi.fn(() =>
+      Promise.resolve({
+        ...memoir,
+        text: "# Memoir\n\nAda  translated\nthe (first) memoir. <b>Ada</b>",
+        read_facts: [
+          { id: "f1", subject: "Ada", subject_id: "e1", phrase: "translated", target: "memoir" },
+        ],
+        ...over,
+      }),
+    ),
+    listWorldDocumentVersions: vi.fn(() =>
+      Promise.resolve({
+        items: [{ ...memoir, id: "d2", version: 2 }, memoir],
+      }),
+    ),
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <DocumentView id="d1" client={client} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("Versions of a document", () => {
+  const scrollIntoView = vi.fn();
+
+  beforeEach(() => {
+    scrollIntoView.mockClear();
+    Element.prototype.scrollIntoView = scrollIntoView;
+  });
+
+  afterEach(() => {
+    window.location.hash = "";
+  });
+
+  it("opens a quote's version from the evidence", async () => {
+    const quoted = fact();
+    quoted.evidence[0]!.document_id = "d1";
+    await selectAda(
+      makeClient({
+        getWorldEntity: vi.fn((id: string) =>
+          Promise.resolve(id === "e1" ? { ...profileFor("e1"), facts: [quoted] } : profileFor(id)),
+        ),
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Evidence for worked on: 1" }));
+    const link = screen.getByRole("link", { name: "doc:memoir" });
+    expect(link).toHaveAttribute(
+      "href",
+      "/world/documents/d1#quote=Ada+translated+the+memoir",
+    );
+  });
+
+  it("shows the text as it was read, scrolled to the quote, with versions and facts", async () => {
+    window.location.hash = `#${new URLSearchParams({ quote: "Ada translated the (first) memoir" })}`;
+    const { container } = renderDocument();
+
+    expect(await screen.findByRole("heading", { name: "docs/memoir.md" })).toBeInTheDocument();
+    const mark = container.querySelector("mark");
+    expect(mark?.textContent).toBe("Ada  translated\nthe (first) memoir");
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(container.querySelector("pre b")).toBeNull(); // never rendered as HTML
+    expect(await screen.findByRole("link", { name: /Version 2, read/ })).toHaveAttribute(
+      "href",
+      "/world/documents/d2",
+    );
+    expect(screen.getByRole("link", { name: "Ada" })).toHaveAttribute(
+      "href",
+      "/world?entity=e1",
+    );
+    expect(
+      await screen.findByRole("button", { name: "Delete docs/memoir.md" }),
+    ).toBeInTheDocument();
+  });
+
+  it("says when the quote, or the whole text, is there no longer", async () => {
+    window.location.hash = "#quote=Nobody+said+this";
+    const { unmount } = renderDocument();
+    expect(
+      await screen.findByText("The quote is not in this text any more."),
+    ).toBeInTheDocument();
+    unmount();
+
+    renderDocument({ text: null });
+    expect(await screen.findByText("The text of this version is not kept.")).toBeInTheDocument();
+    expect(screen.getByText("“Nobody said this”")).toBeInTheDocument();
   });
 });
