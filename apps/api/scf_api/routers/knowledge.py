@@ -790,8 +790,9 @@ def document(
 ) -> KnowledgeDocumentResponse:
     """A whole document's chunks in order, capped at ``max_tokens`` (READ).
 
-    Whole chunks only, never a cut one; ``truncated`` says the rest was left
-    out. Symbol summaries are index entries, not document text, so they are
+    Whole chunks only, never a cut one; each passage costs its serialized
+    size, metadata included, and ``truncated`` says the rest was left out.
+    Symbol summaries are index entries, not document text, so they are
     skipped. Workspace-scoped: another workspace's source is not found.
     """
     found = _workspace_source(session, principal.workspace_id, source)
@@ -815,25 +816,25 @@ def document(
     passages: list[KnowledgePassage] = []
     tokens = 0
     for row in rows:
-        cost = count_tokens(row.content)
+        passage = KnowledgePassage(
+            id=str(row.id),
+            content=row.content,
+            chunk_type=ContractChunkType(row.chunk_type.value),
+            path=row.path,
+            start_line=row.start_line,
+            end_line=row.end_line,
+            weight=row.weight,
+            source_id=str(found.id),
+            source_uri=uri,
+            metadata={**(row.chunk_metadata or {}), "source_kind": found.kind.value},
+            source=source_label(found.kind.value, uri, row.path),
+        )
+        # The whole serialized passage counts, metadata and labels too (#671).
+        cost = count_tokens(passage.model_dump_json())
         if tokens + cost > max_tokens:
             break
         tokens += cost
-        passages.append(
-            KnowledgePassage(
-                id=str(row.id),
-                content=row.content,
-                chunk_type=ContractChunkType(row.chunk_type.value),
-                path=row.path,
-                start_line=row.start_line,
-                end_line=row.end_line,
-                weight=row.weight,
-                source_id=str(found.id),
-                source_uri=uri,
-                metadata={**(row.chunk_metadata or {}), "source_kind": found.kind.value},
-                source=source_label(found.kind.value, uri, row.path),
-            )
-        )
+        passages.append(passage)
     return KnowledgeDocumentResponse(
         source_id=str(found.id),
         source=uri,

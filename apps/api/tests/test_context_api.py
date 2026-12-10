@@ -957,7 +957,9 @@ def test_knowledge_document_matches_rest_caps_tokens_and_is_workspace_scoped(
     assert mcp["isError"] is False
     assert mcp["structuredContent"]["passages"] == body["passages"]
 
-    cap = sum(math.ceil(len(c.content) / 4) for c in chunks[:2])
+    # Each passage costs its serialized size, metadata included (#671).
+    compact = {"separators": (",", ":"), "ensure_ascii": False}
+    cap = sum(math.ceil(len(json.dumps(p, **compact)) / 4) for p in body["passages"][:2])
     capped = _tool(member, "knowledge_document", {**params, "max_tokens": cap})["result"]
     capped_body = capped["structuredContent"]
     assert [p["content"] for p in capped_body["passages"]] == [c.content for c in chunks[:2]]
@@ -971,6 +973,45 @@ def test_knowledge_document_matches_rest_caps_tokens_and_is_workspace_scoped(
     assert "not found" in refused["structuredContent"]["error"]
     over = _tool(member, "knowledge_document", {**params, "max_tokens": 64_001})
     assert over["error"]["code"] == -32602
+
+
+def test_knowledge_document_counts_metadata_against_max_tokens(factory, clock, knowledge, engine):
+    """#671: per-passage metadata and labels count, so the response stays near the budget."""
+    member = _client(factory, clock, knowledge, engine, _principal())
+    meta = {"heading_path": "Guide > " + "Section > " * 60, "note": "x" * 600}
+    _index(
+        knowledge,
+        WS,
+        [
+            Chunk(content=f"line {i}", path="docs/big.md", start_line=i, end_line=i, metadata=meta)
+            for i in range(1, 201)
+        ],
+    )
+    params = {"source": str(_source_id(WS)), "path": "docs/big.md", "max_tokens": 2_000}
+
+    rest = member.get("/knowledge/document", params=params).json()
+    mcp = _tool(member, "knowledge_document", params)["result"]["structuredContent"]
+
+    for body in (rest, mcp):
+        assert body["truncated"] is True
+        assert 0 < len(body["passages"]) < 200
+        assert len(json.dumps(body["passages"], separators=(",", ":"))) <= 4 * 2_000
+        assert body["tokens"] <= 2_000
+
+
+def test_assemble_lists_a_few_dropped_items_per_kind_and_counts_them_all(client, knowledge):
+    """#671: a flood of instruction files no longer fills ``dropped``."""
+    _index(
+        knowledge,
+        WS,
+        [Chunk(content=f"Rules {i}. " + _FILLER, path=f"pkg{i}/AGENTS.md") for i in range(30)],
+    )
+    bundle = _assemble(client, task="rules", budget_tokens=1_000)
+
+    kinds = [d["kind"] for d in bundle["dropped"]]
+    assert kinds.count("instruction") == 5
+    assert all(kinds.count(kind) <= 5 for kind in kinds)
+    assert bundle["dropped_total"] >= 29 > len(bundle["dropped"])
 
 
 def test_knowledge_document_takes_the_source_name_the_sources_list_shows(
