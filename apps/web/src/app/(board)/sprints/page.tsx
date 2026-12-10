@@ -1,3 +1,6 @@
+"use client";
+
+import { ProjectScope } from "@/components/project-scope";
 import { SprintsView } from "@/components/sprints/sprints-view";
 
 /**
@@ -8,5 +11,5 @@ import { SprintsView } from "@/components/sprints/sprints-view";
  * routes plus the board's optimistic task-status mutation.
  */
 export default function SprintsPage() {
-  return <SprintsView />;
+  return <ProjectScope>{(projectId) => <SprintsView projectId={projectId} />}</ProjectScope>;
 }
