@@ -550,7 +550,7 @@ def resolve_tracker_ref(
         if connection is None or connection.workspace_id != workspace_id:
             raise TrackerRefNotFound(tracker_ref)
         return ResolvedTrackerRef(
-            connection=connection, external_id=link.external_id, task_id=link.forge_task_id
+            connection=connection, external_id=link.external_id, task_id=link.scf_task_id
         )
 
     if provider is DbPMProvider.GITHUB_ISSUES:

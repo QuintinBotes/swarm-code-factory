@@ -311,7 +311,7 @@ describe("PmIntegrationsView — detail", () => {
 describe("PmIntegrationsView — conflict inbox", () => {
   const CONFLICT: PmLink = {
     id: "link-1",
-    forge_task_id: "abcdef12-3456-7890-abcd-ef1234567890",
+    scf_task_id: "abcdef12-3456-7890-abcd-ef1234567890",
     provider: "jira",
     external_id: "10023",
     external_key: "ENG-42",

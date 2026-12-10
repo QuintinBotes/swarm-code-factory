@@ -120,7 +120,7 @@ class PMTaskLink(WorkspaceScopedModel):
     __tablename__ = "pm_task_link"
     __table_args__ = (
         UniqueConstraint("connection_id", "external_id", name="uq_pm_task_link_conn_extid"),
-        UniqueConstraint("connection_id", "forge_task_id", name="uq_pm_task_link_conn_task"),
+        UniqueConstraint("connection_id", "scf_task_id", name="uq_pm_task_link_conn_task"),
         Index("ix_pm_task_link_workspace_state", "workspace_id", "sync_state"),
         Index("ix_pm_task_link_conn_state", "connection_id", "sync_state"),
     )
@@ -130,7 +130,7 @@ class PMTaskLink(WorkspaceScopedModel):
         ForeignKey("pm_connection.id", ondelete="CASCADE"),
         nullable=False,
     )
-    forge_task_id: Mapped[uuid.UUID] = mapped_column(
+    scf_task_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("task.id", ondelete="CASCADE"), nullable=False
     )
     provider: Mapped[PMProvider] = mapped_column(enum_type(PMProvider), nullable=False)
@@ -138,7 +138,7 @@ class PMTaskLink(WorkspaceScopedModel):
     external_key: Mapped[str] = mapped_column(String(255), nullable=False)
     external_url: Mapped[str] = mapped_column(String(1024), nullable=False)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    forge_version_at_sync: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    scf_version_at_sync: Mapped[int | None] = mapped_column(Integer, nullable=True)
     external_updated_at_at_sync: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

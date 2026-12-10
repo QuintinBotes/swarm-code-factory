@@ -148,7 +148,7 @@ class BenchmarkSubmission(ScfModel):
     agent_mode: Mapped[str] = mapped_column(String(64), default="single_agent", nullable=False)
     #: Redacted run configuration — secrets are stripped at ingest, never stored.
     config: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
-    forge_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    scf_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     #: The leaderboard number (0..1); NULL until scored.
     composite_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     #: Serialized ``BenchmarkScore`` (per-metric + per-category breakdown).

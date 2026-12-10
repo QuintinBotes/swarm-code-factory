@@ -92,7 +92,7 @@ def _submission_dto(row: BenchmarkSubmission, suite: BenchmarkSuite) -> Submissi
         benchmark_version=suite.version,
         model_label=row.model_label,
         agent_mode=row.agent_mode,
-        forge_version=row.forge_version,
+        scf_version=row.scf_version,
         composite_score=float(row.composite_score) if row.composite_score is not None else None,
         scores=BenchmarkScore.model_validate(row.scores) if row.scores else None,
         status=SubmissionStatus(row.status),

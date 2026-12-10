@@ -302,7 +302,7 @@ function LeaderboardRow({ entry }: { entry: PublicLeaderboardEntry }) {
           <span className="text-foreground">{entry.model_label}</span>
           <span className="text-[11px] text-muted-foreground">
             {entry.agent_mode}
-            {entry.forge_version ? ` · SCF ${entry.forge_version}` : ""}
+            {entry.scf_version ? ` · SCF ${entry.scf_version}` : ""}
           </span>
         </div>
       </td>
