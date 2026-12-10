@@ -47,6 +47,7 @@ deploy/secrets/*
 
 # Docker / local data
 deploy/docker-compose.override.yml
+deploy/docker-compose.dev.local.yml
 .data/
 data/
 
