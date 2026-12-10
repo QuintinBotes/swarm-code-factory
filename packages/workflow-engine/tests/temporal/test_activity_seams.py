@@ -241,7 +241,7 @@ def _blocking_services(wait: float) -> dict[str, tuple[dict[str, Any], object, o
         ),
         "open_pr_with_spec_traceability": (
             {"open_pr_fn": blocking(pr)},
-            OpenPrInput(run_id, WS, "forge/run", idempotency_key="k"),
+            OpenPrInput(run_id, WS, "scf/run", idempotency_key="k"),
             pr,
         ),
         "pause_and_notify": (

@@ -22,7 +22,7 @@ from scf_worker import agent_runner as agent_runner_module
 from scf_worker.agent_runner import PreparedRun, close_out_run
 
 POLICY = 'repo_id: app\ntests_command: "sh"\n'
-BRANCH = "forge/run-444"
+BRANCH = "scf/run-444"
 CHANGE = {
     "slug.py": "def slugify(s):\n    return s.lower()\n",
     "tests/slug_ok.sh": "grep -q lower slug.py\n",  # fails before, passes after
@@ -60,8 +60,8 @@ def _repo(tmp_path: Path, policy: str | None) -> tuple[Path, str, str]:
     repo = tmp_path / "repo"
     repo.mkdir()
     if policy is not None:
-        (repo / ".forge").mkdir()
-        (repo / ".forge" / "policy.yaml").write_text(policy)
+        (repo / ".scf").mkdir()
+        (repo / ".scf" / "policy.yaml").write_text(policy)
     (repo / "README.md").write_text("app\n")
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "add", "-A")

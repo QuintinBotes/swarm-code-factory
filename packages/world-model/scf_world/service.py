@@ -917,6 +917,7 @@ class WorldModelService:
         now: datetime,
     ) -> None:
         by_id = {fact.id: fact for fact in facts}
+        evidence = self._repo.evidence_for(workspace_id, [c.fact_id for c in closures])
         for closure in closures:
             old = by_id.get(closure.fact_id)
             if old is None or old.invalidated_at is not None:
@@ -935,7 +936,7 @@ class WorldModelService:
                 reason=InvalidatedReason.SUPERSEDED,
                 now=now,
             )
-            self._repo.insert_fact(
+            replacement, _ = self._repo.insert_fact(
                 workspace_id,
                 statement,
                 source_kind=current.source_kind,
@@ -944,6 +945,18 @@ class WorldModelService:
                 supersedes_id=current.id,
                 now=now,
             )
+            for quote in evidence.get(current.id, []):
+                self._repo.insert_evidence(
+                    workspace_id,
+                    fact_id=replacement.id,
+                    source_ref=quote.source_ref,
+                    chunk_index=quote.chunk_index,
+                    quote=quote.quote,
+                    start_offset=quote.start_offset,
+                    end_offset=quote.end_offset,
+                    doc_time=quote.doc_time,
+                    now=now,
+                )
 
     # --- merges and resolution ------------------------------------------ #
 
