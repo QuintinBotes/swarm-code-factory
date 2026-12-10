@@ -534,6 +534,78 @@ export interface FactoryPauseScope {
   everywhere?: boolean;
 }
 
+// --- Autonomy per repository (#624) --------------------------------------- //
+
+export type AutonomyLevel = "supervised" | "exception_only" | "dark";
+
+export interface RepositoryAutonomy {
+  level: AutonomyLevel;
+  /** The raise the factory proposes, for an admin to confirm. */
+  proposed_level: AutonomyLevel | null;
+  /** What the next level needs; empty at the top one. */
+  conditions: {
+    name: string;
+    /** Null when nothing measured it, which is never met. */
+    value: string | null;
+    met: boolean;
+  }[];
+  /** The policy's rules that always ask a person. */
+  always_ask: string[];
+}
+
+// --- What shipped (#196, #618) -------------------------------------------- //
+
+export interface FactoryMetric {
+  value: number | null;
+  sample_size: number;
+  /** False over an empty window, where `value` is null. */
+  available: boolean;
+}
+
+/** `GET /observability/analytics/factory`: the five factory numbers. */
+export interface FactoryMetricsReport {
+  autonomous_merge_rate: FactoryMetric;
+  cost_per_merged_change: FactoryMetric & { unpriced_cost_events: number };
+  /** Provisional while the newest change is young enough to be reverted yet. */
+  revert_rate: FactoryMetric & { provisional: boolean };
+  human_intervention_rate: FactoryMetric;
+  /** In seconds; the value is the median. */
+  cycle_time: FactoryMetric;
+}
+
+export interface Change {
+  id: string;
+  agent_run_id: string;
+  repository: string;
+  pr_number: number;
+  outcome: "landed" | "closed";
+  outcome_at: string;
+  reverted: boolean;
+  reverted_by_pr_number: number | null;
+  incidents: { id: string; title: string }[];
+  /** Null for a closed change. */
+  verdict: "worked" | "failed" | "pending" | "unmeasured" | null;
+}
+
+export interface ChangeList {
+  /** How many landed in the window, whatever page `items` is. */
+  landed: number;
+  items: Change[];
+}
+
+/** A budget and what is spent of it. The amounts are decimals, as text. */
+export interface BudgetStatus {
+  budget_id: string;
+  spend_usd: string;
+  /** Null without an exchange rate. */
+  spend_in_budget_currency: string | null;
+  amount: string;
+  currency: string;
+  /** A fraction: 0.5 is half. */
+  pct_used: number | null;
+  over_budget: boolean;
+}
+
 // --- Repositories and board routes (/integration, #427 / #373) ------------ //
 
 /** One `GET /integration/repositories` row. */
