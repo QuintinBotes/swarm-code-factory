@@ -500,7 +500,7 @@ def _add_member(
     factory: sessionmaker[Session], user_id: uuid.UUID = MEMBER, workspace_id: uuid.UUID = WS
 ) -> None:
     with factory() as session:
-        session.add(
+        session.merge(
             User(id=user_id, workspace_id=workspace_id, email="ada@acme.test", name="Ada Lovelace")
         )
         session.commit()
