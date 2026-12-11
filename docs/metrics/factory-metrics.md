@@ -85,6 +85,8 @@ cost per merged change = sum(cost(a) for a in S) / |L|
 - Exclusions: infrastructure cost and human time; cost events tied to no agent run.
 - Not available when `|L| = 0`: "no landed change in the window". The numerator is still reported.
 
+Beside it, `cost_per_worked_change` divides the same cost by the changes in `L` whose current verdict is `worked` (#228): they reached production, stayed healthy for the observation window and nothing failed. It is not available while there are none: "no landed change in the window has worked". A change too new for a verdict is not counted yet, so the newest window reads high until its changes are old enough.
+
 ### 3. Revert rate
 
 ```

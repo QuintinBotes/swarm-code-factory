@@ -73,6 +73,8 @@ SERVER_OWNED_CONTEXT = frozenset(
         "workflow_run_id",
         "failing_checks",
         "held_out_failed",
+        # Set on a run no person started (#626).
+        "automatic",
         # A revision's pull request branch and the review it answers (#387).
         "revision_branch",
         "requested_changes",
@@ -262,13 +264,17 @@ def refuse_spent_caps(
     *,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None,
+    repository: str | None = None,
+    task_id: uuid.UUID | None = None,
     audit: AuditLog | None = None,
 ) -> None:
     """Raise ``SpendCapRefused`` when a hard cap covering the run is spent (#230).
 
     The refusal is audited with the cap's identity, its spend and its limit.
     """
-    refusal = caps.hard_cap_refusal(workspace_id=workspace_id, project_id=project_id)
+    refusal = caps.hard_cap_refusal(
+        workspace_id=workspace_id, project_id=project_id, repository=repository, task_id=task_id
+    )
     if refusal is None:
         return
     budget, spent = refusal.budget, refusal.status
@@ -332,6 +338,8 @@ def create_and_enqueue_run(
         caps or session_analytics(session),
         workspace_id=workspace_id,
         project_id=project_id,
+        repository=target.repo if (target := objective.primary_repo_target) else None,
+        task_id=objective.task_id,
         audit=audit,
     )
     run_id = uuid.uuid4()

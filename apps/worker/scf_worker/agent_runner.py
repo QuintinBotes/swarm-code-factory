@@ -245,10 +245,12 @@ def spend_cap_guard(
     *,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None,
+    repository: str | None = None,
+    task_id: uuid.UUID | None = None,
     ttl: float = SPEND_CAP_TTL_SECONDS,
     clock: Callable[[], float] = time.monotonic,
 ) -> Callable[[], str | None]:
-    """A check of the hard caps over a run's workspace and project, cached for ``ttl``.
+    """A check of the hard caps that cover a run, cached for ``ttl``.
 
     A known hard cap whose ledger cannot be read stops the run; a budget store that
     cannot be read shows no cap, so a workspace with no hard cap never fails a run here
@@ -257,7 +259,11 @@ def spend_cap_guard(
 
     def read() -> str | None:
         refusal = caps.hard_cap_refusal(
-            workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+            workspace_id=workspace_id,
+            project_id=project_id,
+            repository=repository,
+            task_id=task_id,
+            refuse_unreadable_store=False,
         )
         return refusal.reason if refusal is not None else None
 
@@ -304,7 +310,11 @@ def _run_spend_cap(run: PreparedRun) -> Callable[[], str | None]:
         except Exception:  # an unreadable store holds no cap to enforce; admission checked
             logger.exception("could not read the task of run %s for its spend caps", run.run_id)
     return spend_cap_guard(
-        build_analytics_service(factory), workspace_id=run.workspace_id, project_id=project_id
+        build_analytics_service(factory),
+        workspace_id=run.workspace_id,
+        project_id=project_id,
+        repository=run.objective.context.get("repo_full_name"),
+        task_id=run.objective.task_id,
     )
 
 

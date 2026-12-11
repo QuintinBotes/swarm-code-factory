@@ -58,6 +58,7 @@ REVIEW_COMMENT = "review_comment"
 NO_SETTLED = "no settled attempt in the window"
 NO_LANDED = "no landed change in the window"
 NOT_KNOWN = "not known for any landed change in the window"
+NO_WORKED = "no landed change in the window has worked"
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,8 @@ class Attempt:
     #: When the change's run started: its workflow run's creation, when it has one.
     started_at: datetime | None = None
     repository: str | None = None
+    #: The landed change worked in production (#228's verdict).
+    worked: bool = False
 
     @property
     def settled_at(self) -> datetime | None:
@@ -118,7 +121,7 @@ class FactoryMetric(BaseModel):
 
 
 class CostMetric(FactoryMetric):
-    """Cost per merged change, in USD, with the cost events it summed."""
+    """Cost per merged or worked change, in USD, with the cost events it summed."""
 
     cost_events: int = 0
     #: Events with no price: counted here, their cost is unknown, never dropped.
@@ -173,6 +176,7 @@ class FactoryMetricsReport(BaseModel):
     source: str | None = None
     autonomous_merge_rate: FactoryMetric
     cost_per_merged_change: CostMetric
+    cost_per_worked_change: CostMetric
     revert_rate: RevertMetric
     human_intervention_rate: FactoryMetric
     cycle_time: CycleTimeMetric
@@ -218,11 +222,18 @@ def compute_factory_metrics(
     cycle = [(at - a.created_at).total_seconds() for a, at in landed]
     newest = max((at for _, at in landed), default=None)
 
-    cost = _ratio(0, len(landed), sample=len(settled), reason=NO_LANDED)
-    cost |= {
-        "numerator": float(total_cost),
-        "value": float(total_cost / len(landed)) if landed else None,
-    }
+    def cost_per(changes: int, reason: str) -> CostMetric:
+        cost = _ratio(0, changes, sample=len(settled), reason=reason)
+        cost |= {
+            "numerator": float(total_cost),
+            "value": float(total_cost / changes) if changes else None,
+        }
+        return CostMetric(
+            **cost,
+            cost_events=sum(a.cost_events for a in settled),
+            unpriced_cost_events=sum(a.unpriced_cost_events for a in settled),
+        )
+
     median = statistics.median(cycle) if cycle else None
     p90 = _p90(cycle) if cycle else None
     by_repository: dict[str, list[Attempt]] = defaultdict(list)
@@ -235,11 +246,8 @@ def compute_factory_metrics(
         autonomous_merge_rate=FactoryMetric(
             **_ratio(autonomous, len(settled), sample=len(settled), reason=NO_SETTLED)
         ),
-        cost_per_merged_change=CostMetric(
-            **cost,
-            cost_events=sum(a.cost_events for a in settled),
-            unpriced_cost_events=sum(a.unpriced_cost_events for a in settled),
-        ),
+        cost_per_merged_change=cost_per(len(landed), NO_LANDED),
+        cost_per_worked_change=cost_per(sum(a.worked for a, _ in landed), NO_WORKED),
         revert_rate=RevertMetric(
             **_ratio(reverted, len(landed), sample=len(landed), reason=NO_LANDED),
             observation_days=observation_days,
@@ -372,6 +380,7 @@ class SqlFactoryMetricsReader:
             ApprovalRequest,
             ApprovalStatus,
             ChangeOutcome,
+            ChangeVerdict,
             CostEvent,
             RunIntervention,
             RunStatus,
@@ -424,6 +433,17 @@ class SqlFactoryMetricsReader:
                 and _matches(run.inputs, outcome, repository=repository, source=source)
             ]
             ids = {run.id for run, _, _ in rows}
+            worked = set(
+                session.scalars(
+                    select(ChangeVerdict.change_outcome_id).where(
+                        ChangeVerdict.workspace_id == workspace_id,
+                        ChangeVerdict.verdict == "worked",
+                        ChangeVerdict.change_outcome_id.in_(
+                            {outcome.id for _, outcome, _ in rows if outcome is not None}
+                        ),
+                    )
+                )
+            )
             # The workflow delivers its newest builder run's branch (``_latest_agent_run``).
             newest = dict(
                 session.execute(
@@ -532,6 +552,7 @@ class SqlFactoryMetricsReader:
                     unpriced_tokens=tokens,
                     task_id=run.task_id or _task_of(run.inputs),
                     workflow_run_id=run.workflow_run_id,
+                    worked=outcome is not None and outcome.id in worked,
                 )
             )
         return attempts

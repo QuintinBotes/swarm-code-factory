@@ -66,11 +66,12 @@ from scf_api.services.agent_dispatch import (
     repo_connected,
 )
 from scf_api.services.board_routes import NotRouted, routed_target
+from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus, WorkflowRun
 from scf_contracts.pm import ExternalTask, StatusCategory, TriggerHint
 from scf_contracts.run_context import PULL_REQUEST_KEY, PULL_REQUESTS_KEY
-from scf_db.models import AgentRun
+from scf_db.models import AgentRun, Task
 from scf_db.models.enums import PMConnectionStatus, PMProvider, PMSyncDirection
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.pm import (
@@ -416,6 +417,20 @@ def maybe_dispatch(
         rank = REPOSITORY_PERMISSIONS.index
         if rank(permission) < rank(config.min_sender_permission):
             return skipped("sender_permission_insufficient")
+    # An app that added the label is no person: the run starts by itself (#626).
+    automatic = payload.get("sender_type") == "Bot"
+    if automatic:
+        with session_factory() as session:
+            board_task = session.get(Task, task_id) if task_id is not None else None
+            project_id = board_task.project_id if board_task is not None else None
+        hold = build_analytics_service(session_factory).automatic_start_hold(
+            workspace_id=connection.workspace_id,
+            project_id=project_id,
+            repository=repo_target.repo,
+            task_id=task_id,
+        )
+        if hold is not None:
+            return skipped(hold.reason)
     if open_dependency is not None:
         with session_factory() as session:
             session.execute(
@@ -441,6 +456,8 @@ def maybe_dispatch(
         payload_hash=delivery.payload_hash,
         task_id=task_id,
     )
+    if automatic:
+        server_context["automatic"] = True
     if _durable_engine_selected():
         return _dispatch_governed(
             session_factory,
@@ -650,7 +667,6 @@ def _give_task_the_repository(
     already names another repository is refused rather than run against two.
     """
     from scf_api.services.agent_dispatch import claim_task_repository, with_default_branches
-    from scf_db.models import Task
 
     if objective.primary_repo_target is None:
         return None
@@ -710,6 +726,7 @@ def _dispatch_governed(
         "tracker": server_context["tracker"],
         # The agent renders the issue's text as untrusted data under this label.
         "source_label": server_context.get("source"),
+        "automatic": server_context.get("automatic", False),
         "objective": objective.model_copy(update={"task_id": task_id}).model_dump(mode="json"),
     }
     with session_factory() as session:

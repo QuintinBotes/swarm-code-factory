@@ -605,6 +605,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ("DeclaredIncident",),
     ),
     "GET /observability/analytics/budgets/{budget_id}/status": ("Budget",),
+    "PUT /observability/analytics/budgets/{budget_id}": ("Budget",),
+    "DELETE /observability/analytics/budgets/{budget_id}": ("Budget",),
     **dict.fromkeys(
         [
             "GET /integrations/pm/connections/{connection_id}",
@@ -800,6 +802,8 @@ NAMED: dict[str, str] = {
     "GET /approvals project_id": "Project",
     "GET /attestations agent_run_id": "AgentRun",
     "GET /attestations workflow_run_id": "WorkflowRun",
+    "POST /observability/analytics/budgets project_id": "Project",
+    "PUT /observability/analytics/budgets/{budget_id} project_id": "Project",
     "GET /cost/summary scope_id": "Project",
     "GET /cost/timeseries scope_id": "Project",
     "GET /cost/changes project_id": "Project",
@@ -905,6 +909,17 @@ LISTS: dict[str, tuple[str, ...]] = {
 #: A key ``"METHOD /path param"`` gives the body for naming ``param`` there.
 BODIES: dict[str, Any] = {
     "POST /board/tasks/bulk": [{"task_id": "{Task}"}],
+    "PUT /observability/analytics/budgets/{budget_id}": {"name": "x", "amount": 1},
+    "POST /observability/analytics/budgets project_id": {
+        "name": "x",
+        "amount": 1,
+        "scope": "project",
+    },
+    "PUT /observability/analytics/budgets/{budget_id} project_id": {
+        "name": "x",
+        "amount": 1,
+        "scope": "project",
+    },
     **dict.fromkeys(
         ["POST /integration/routes pm_connection_id", "POST /integration/routes project_id"],
         _ROUTE,
@@ -1040,6 +1055,7 @@ B_SEEDS = {
     "RepositoryConnection",
     "PMConnection",
     "BoardRoute",
+    "Budget",
 }
 
 #: Models the API serves only under a parent's identifier (swept in :data:`ROUTES`) or for

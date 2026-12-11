@@ -437,6 +437,8 @@ def run_supervised_objective(
                 build_analytics_service(cast(Any, session_factory)),
                 workspace_id=workspace_id,
                 project_id=cost_scope.project_id,
+                repository=objective.context.get("repo_full_name"),
+                task_id=objective.task_id,
             )
     # The Supervisor is a deterministic graph: an ``invoke_workflow`` span over the roles.
     with agent_span(
