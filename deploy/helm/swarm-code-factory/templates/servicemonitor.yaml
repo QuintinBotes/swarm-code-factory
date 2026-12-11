@@ -1,6 +1,7 @@
 {{- if .Values.metrics.serviceMonitor.enabled }}
 # Prometheus Operator ServiceMonitor (F38). Scrapes the api + mcp-gateway
-# /metrics endpoints. Requires the Prometheus Operator CRDs in the cluster.
+# /metrics endpoints: only their Services have a `metrics` port. Requires the
+# Prometheus Operator CRDs in the cluster.
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -18,7 +19,7 @@ spec:
     matchNames:
       - {{ .Release.Namespace }}
   endpoints:
-    - port: http
+    - port: metrics
       path: /metrics
       interval: {{ .Values.metrics.serviceMonitor.interval }}
 {{- end }}

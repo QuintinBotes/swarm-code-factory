@@ -145,7 +145,8 @@ def test_production_profile_runs_the_engine_from_the_operator_secret() -> None:
         # and the datastore passwords (#405).
         env = _container(deployments[name]).get("env")
         assert _codec_key_ref("scf-external") in env, f"{name} env: {env}"
-        assert {e["valueFrom"]["secretKeyRef"]["name"] for e in env} == {"scf-external"}
+        refs = [e["valueFrom"]["secretKeyRef"]["name"] for e in env if "valueFrom" in e]
+        assert set(refs) == {"scf-external"}
     cm = next(d for d in docs if d.get("kind") == "ConfigMap")["data"]
     assert cm["WORKFLOW_ENGINE_BACKEND"] == "temporal"
     assert cm["TEMPORAL_HOST"]

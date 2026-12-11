@@ -212,13 +212,17 @@ operator Secret that still carries full URLs, which win, keeps working.
 
 {{/*
 The env block of a pod that talks to the datastores: datastoreEnv, plus the codec
-key when engine is true and temporal.enabled. Call with (dict "ctx" . "engine"
-true). Renders nothing when there is nothing to set.
+key when engine is true and temporal.enabled, plus the /metrics port when metrics is
+true and the ServiceMonitor is on. Call with (dict "ctx" . "engine" true). Renders
+nothing when there is nothing to set.
 */}}
 {{- define "swarm-code-factory.podEnv" -}}
 {{- $items := include "swarm-code-factory.datastoreEnv" .ctx -}}
 {{- if and .engine .ctx.Values.temporal.enabled -}}
 {{- $items = printf "%s\n%s" $items (include "swarm-code-factory.codecKeyEnv" .ctx) -}}
+{{- end -}}
+{{- if and .metrics .ctx.Values.metrics.serviceMonitor.enabled -}}
+{{- $items = printf "%s\n%s" $items "- name: OBS_ENABLED\n  value: \"true\"\n- name: SCF_METRICS_PORT\n  value: \"9100\"" -}}
 {{- end -}}
 {{- with trim $items }}
 env:

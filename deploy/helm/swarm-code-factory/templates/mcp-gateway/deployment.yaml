@@ -60,9 +60,13 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.mcpGateway.service.port }}
+            {{- if .Values.metrics.serviceMonitor.enabled }}
+            - name: metrics
+              containerPort: 9100
+            {{- end }}
           envFrom:
             {{- include "swarm-code-factory.envFrom" . | nindent 12 }}
-          {{- include "swarm-code-factory.podEnv" (dict "ctx" . "engine" false) | nindent 10 }}
+          {{- include "swarm-code-factory.podEnv" (dict "ctx" . "engine" false "metrics" true) | nindent 10 }}
           livenessProbe:
             httpGet:
               path: {{ .Values.mcpGateway.probes.liveness }}
