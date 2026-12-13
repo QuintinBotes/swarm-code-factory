@@ -91,6 +91,16 @@ def test_every_setting_a_service_gets_is_one_the_code_reads(file: Path) -> None:
     assert not unread
 
 
+def test_the_api_gets_every_rate_limit_setting() -> None:
+    """#905 — the limit, its burst and the per-route overrides could not be set."""
+    from scf_api.settings import Settings
+
+    env = _service("api")["environment"]
+    for field in Settings.model_fields:
+        if field.startswith("ratelimit_"):
+            assert f"SCF_{field.upper()}" in env, field
+
+
 def test_docker_proxy_is_sole_socket_holder_and_readonly() -> None:
     """AC15 — only docker-proxy mounts the socket, read-only (besides autoheal)."""
     compose = _compose()
