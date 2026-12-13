@@ -17,7 +17,7 @@ spec's WS-auth contract requires.
 
 Non-browser clients (tervin, spec L §6a) send ``Authorization: Bearer`` or
 ``X-API-Key`` instead. A browser that signed in through SSO is authenticated by
-its ``forge_session`` cookie alone, and only when the handshake comes from SCF's
+its ``scf_session`` cookie alone, and only when the handshake comes from SCF's
 own origin: a browser attaches the cookie to a socket any page opens. A socket
 opened with a narrowed key, with a key sent in a header, or with the session
 cookie (whose key sign-out revokes) closes after a bounded lifetime (never past
@@ -47,7 +47,7 @@ from scf_api.auth.service import (
     is_own_origin,
 )
 from scf_api.db import get_db
-from scf_api.deps import SESSION_COOKIE, Principal
+from scf_api.deps import Principal, session_cookie_of
 from scf_api.realtime.manager import ConnectionManager, get_connection_manager
 from scf_api.realtime.spec_room import SpecRoomRegistry, get_spec_room_registry
 from scf_contracts.env import getenv
@@ -103,7 +103,7 @@ def _extract_ws_token(websocket: WebSocket) -> tuple[str | None, str]:
         if candidate:
             return candidate, "url"
     if is_own_origin(headers.get("origin"), headers.get("sec-fetch-site")):
-        return _extract_token(None, None, websocket.cookies.get(SESSION_COOKIE)), "cookie"
+        return _extract_token(None, None, session_cookie_of(websocket.cookies)), "cookie"
     return None, "cookie"
 
 

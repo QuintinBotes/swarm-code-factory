@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from scf_agent.interrupts import raise_if_out_of_time
 from scf_agent.providers.config import ModelClientConfig, ProviderName
 from scf_contracts import ModelClient, ModelMessage, ModelRequest
 from scf_orchestration_policy import ComplexitySizing, Tier, candidate_tiers
@@ -164,7 +165,8 @@ def classify_tier(
     )
     try:
         response = client.complete(request)
-    except Exception:
+    except Exception as exc:
+        raise_if_out_of_time(exc)
         return fallback
     return _parse_tier(getattr(response, "content", "") or "", candidates, fallback)
 
