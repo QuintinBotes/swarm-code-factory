@@ -308,6 +308,32 @@ def test_webhook_creates_then_dedup_attaches_then_idempotent(client: TestClient)
     assert len(listed) == 1
 
 
+def test_a_resolved_alert_opens_nothing_and_notes_an_open_incident(client: TestClient) -> None:
+    # #901: Grafana's resolved webhook opened a new incident.
+    def send(status: str, delivery: str) -> dict:
+        body = (
+            b'{"status":"%s","alerts":[{"status":"%s","fingerprint":"fp-901",'
+            b'"labels":{"alertname":"Disk"}}]}' % (status.encode(), status.encode())
+        )
+        headers = {**_signed(AlertProvider.GRAFANA, body, "gf-secret"), "X-Request-Id": delivery}
+        resp = client.post(_webhook_url("grafana"), content=body, headers=headers)
+        assert resp.status_code == 202, resp.text
+        return resp.json()
+
+    assert send("resolved", "r-0") == {
+        "status": "resolved",
+        "incident_id": None,
+        "incident_key": None,
+    }
+    assert client.get("/incidents").json() == []
+    opened = send("firing", "f-1")
+    assert opened["status"] == "created_incident"
+    assert send("resolved", "r-1")["incident_id"] == opened["incident_id"]
+    timeline = client.get(f"/incidents/{opened['incident_id']}/timeline").json()
+    assert any("alert resolved" in str(event) for event in timeline)
+    assert len(client.get("/incidents").json()) == 1
+
+
 def test_manual_alert_creates_incident(client: TestClient) -> None:
     resp = client.post(
         "/integrations/alerts/manual",
