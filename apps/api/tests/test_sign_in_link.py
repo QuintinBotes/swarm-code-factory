@@ -320,7 +320,7 @@ def test_redeeming_signs_the_administrator_in_with_the_sso_session_cookie(
     assert {"httponly", "path", "samesite"} <= attributes and "secure" not in attributes
     assert "samesite=lax" in resp.headers["set-cookie"].lower()
     assert f"max-age={int(SESSION_TTL.total_seconds())}" in resp.headers["set-cookie"].lower()
-    principal = auth.authenticate(resp.cookies["forge_session"])
+    principal = auth.authenticate(resp.cookies["scf_session"])
     assert (principal.user_id, principal.workspace_id, principal.role) == (
         admin,
         WS,
@@ -648,8 +648,8 @@ def test_the_cookie_the_link_set_alone_gets_200_from_auth_me(
     cli: Callable[..., tuple[int, str, str]], client: TestClient
 ) -> None:
     token = issue(cli)
-    cookie = redeem(client, token).cookies["forge_session"]
+    cookie = redeem(client, token).cookies["scf_session"]
     client.cookies.clear()
-    resp = client.get("/auth/me", headers={"cookie": f"forge_session={cookie}"})
+    resp = client.get("/auth/me", headers={"cookie": f"scf_session={cookie}"})
     assert resp.status_code == 200, resp.text
     assert (resp.json()["workspace_id"], resp.json()["role"]) == (str(WS), "admin")

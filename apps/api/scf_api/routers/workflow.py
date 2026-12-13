@@ -59,8 +59,14 @@ from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaste
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.red_team import RedTeamGateOut, RedTeamRecordOut, RedTeamTriggerOut
 from scf_api.schemas.workflow_runs import WorkflowRunPage
-from scf_api.services.agent_dispatch import repo_connected
+from scf_api.services.agent_dispatch import (
+    SpendCapRefused,
+    refuse_spent_caps,
+    repo_connected,
+    session_analytics,
+)
 from scf_api.services.approval_service import get_approval_service, to_approval_principal
+from scf_api.services.factory_pause import FactoryPaused, refuse_paused
 from scf_api.services.run_evidence import RunEvidence, run_evidence
 from scf_api.services.run_plan import record_plan
 from scf_api.services.workflow_gate_hook import (
@@ -76,8 +82,15 @@ from scf_api.services.workflow_gate_hook import (
 from scf_api.services.workflow_runs import list_workflow_runs, parse_cursor
 from scf_approval import ApprovalService
 from scf_approval.models import GateStatus, GateType
-from scf_contracts import LineDefinition, WorkflowDefinition, WorkflowRun, WorkflowState
+from scf_contracts import (
+    AgentObjective,
+    LineDefinition,
+    WorkflowDefinition,
+    WorkflowRun,
+    WorkflowState,
+)
 from scf_contracts.lines import PLACEHOLDER_RE, AgentStation, validate_line
+from scf_db.factory_pause import target_repos
 from scf_db.line_claims import active_claims
 from scf_db.models import Task, WorkflowStationVisit
 from scf_db.redteam import RedTeamRepository
@@ -487,6 +500,24 @@ def start_run(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"no task {request.task_id}"
         )
+    targets = AgentObjective(objective="start", repo_targets=task.repo_targets or [])
+    try:  # as a direct run is, before any gate runs (#898)
+        refuse_spent_caps(
+            session_analytics(session),
+            workspace_id=principal.workspace_id,
+            project_id=task.project_id,
+            repository=target.repo if (target := targets.primary_repo_target) else None,
+            task_id=task.id,
+        )
+    except SpendCapRefused as exc:
+        # 402, as POST /agent/runs: retrying before the cap's period rolls over cannot succeed.
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=exc.reason
+        ) from exc
+    try:
+        refuse_paused(session, principal.workspace_id, target_repos(task.repo_targets))
+    except FactoryPaused as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     trigger = request.trigger.model_dump(exclude_none=True) if request.trigger else None
     admitted: uuid.UUID | None = None
     definition: WorkflowDefinition | None = None

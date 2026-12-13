@@ -220,9 +220,9 @@ describe("useCreateScimToken", () => {
     const created: ScimTokenCreated = {
       id: "t1",
       name: "okta",
-      token_prefix: "forge_sc",
+      token_prefix: "scf_scim",
       created_at: "2026-07-05T00:00:00Z",
-      token: "forge_scim_secret",
+      token: "scf_scim_secret",
     };
     const client = {
       createScimToken: vi.fn(() => Promise.resolve(created)),

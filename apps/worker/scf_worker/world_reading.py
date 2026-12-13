@@ -1,0 +1,259 @@
+"""Read the documents of switched-on knowledge sources for facts, in the background (#760).
+
+Once a minute the sweep queues what each source's last sync brought in and starts the
+next readings. It looks at the sources themselves rather than being called by a sync,
+so every kind of sync is covered and none waits for a reading.
+
+A document is untrusted (ADR-0014): the model gets no tools, and its reply can only
+become facts and thrown-out items. A reading never ends or changes a fact that is
+already recorded; only the rules and people do that.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+from scf_agent.providers import ModelClientConfig, build_model_client
+from scf_agent.providers.router import ModelRouter
+from scf_api.observability.redaction import redact_text
+from scf_api.services.world_service import make_world_service
+from scf_contracts import ModelClient, ModelRequest, ModelResponse
+from scf_contracts.audit import AuditEvent
+from scf_db.audit.writer import SqlAuditWriter
+from scf_db.models.world import WorldDocument
+from scf_obs.cost.meter import UsageMeter
+from scf_obs.cost.models import ModelUsage
+from scf_obs.cost.pricing import DbPriceBook
+from scf_obs.cost.repository import SqlCostLedger
+from scf_worker.beat import WORLD_SWEEP_TASK
+from scf_worker.celery_app import celery_app
+from scf_world.documents import (
+    Claim,
+    claim_document,
+    due_documents,
+    fail_document,
+    queue_documents,
+    sources_read,
+    update_claimed,
+    used_today,
+)
+from scf_world.reading import read_pages
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session, sessionmaker
+
+logger = logging.getLogger(__name__)
+
+READ_DOCUMENT_TASK = "scf.world.read_document"
+ACTOR = "scf:reading"
+PHASE = "world_read"
+#: How many documents are read at once, so that readings never fill the worker.
+MAX_READINGS = 2
+#: Seconds a reading may take; the lease on its document is five minutes longer.
+TIME_LIMIT = 1_800
+_MAX_TOKENS = 4_096
+
+#: A model client, its cheap tier model and its provider.
+Reader = tuple[ModelClient, str, str]
+
+
+class _NoLongerHeldError(Exception):
+    """The document was taken away from this reading while it read."""
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _default_reader() -> Reader | None:  # pragma: no cover - prod seam
+    config = ModelClientConfig.from_env()
+    if config is None:
+        return None
+    model = ModelRouter(provider=config.provider, default_model=config.model).resolve("junior")
+    client = build_model_client(replace(config, effort="low"), redactor=redact_text)
+    return client, model, config.provider.value
+
+
+def sweep(
+    factory: sessionmaker[Session],
+    start: Callable[[str], object],
+    *,
+    reader_configured: bool,
+    now: datetime,
+) -> list[str]:
+    """Queue what was synced, then ``start`` the next readings; the ids started."""
+    with factory() as session:
+        sources = sources_read(session)
+    for source_id in sources:
+        try:
+            with factory() as session:
+                queue_documents(session, source_id, now=now)
+                session.commit()
+        except Exception:  # one source's trouble leaves the others alone
+            logger.exception("could not queue the documents of knowledge source %s", source_id)
+    if not reader_configured:
+        return []
+    with factory() as session:
+        open_today = [
+            source_id
+            for source_id, limit in sources.items()
+            if used_today(session, source_id, now=now) < limit
+        ]
+        due = due_documents(session, open_today, now=now, limit=MAX_READINGS)
+    for document_id in due:
+        start(str(document_id))
+    return [str(document_id) for document_id in due]
+
+
+def read_document(
+    factory: sessionmaker[Session],
+    document_id: uuid.UUID,
+    reader: Reader,
+    *,
+    meter: UsageMeter | None = None,
+    clock: Callable[[], datetime] = _utc_now,
+) -> str:
+    """Read one document: ``not_due``, ``done``, ``failed`` or ``dropped``; never raises.
+
+    Nothing is stored until every page is read: one transaction then writes all the facts
+    and marks the document done.
+    """
+    with factory() as session:
+        claim = claim_document(session, document_id, now=clock())
+        session.commit()
+    if claim is None:
+        return "not_due"
+    try:
+        _read(factory, claim, reader, meter, clock)
+    except _NoLongerHeldError:
+        return "dropped"
+    except Exception as exc:  # the soft time limit too
+        logger.warning("reading document %s failed", document_id, exc_info=True)
+        with factory() as session:
+            fail_document(session, claim, f"{type(exc).__name__}: {exc}", now=clock())
+            session.commit()
+        return "failed"
+    return "done"
+
+
+def _read(
+    factory: sessionmaker[Session],
+    claim: Claim,
+    reader: Reader,
+    meter: UsageMeter | None,
+    clock: Callable[[], datetime],
+) -> None:
+    client, model, provider = reader
+    meter = meter or UsageMeter(ledger=SqlCostLedger(factory), price_book=DbPriceBook(factory))
+    # Not the attempt: those start again when a person has a failed document retried.
+    started, calls = int(clock().timestamp()), 0
+
+    def complete(request: ModelRequest) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        response = client.complete(request.model_copy(update={"max_tokens": _MAX_TOKENS}))
+        usage = response.usage
+        tokens_in = usage.input_tokens if usage else 0
+        tokens_out = usage.output_tokens if usage else 0
+        cost = meter.record(
+            ModelUsage(
+                workspace_id=claim.workspace_id,
+                request_id=f"{PHASE}:{claim.document_id}:{started}:{calls}",
+                provider=provider,
+                model=model,
+                prompt_tokens=tokens_in,
+                completion_tokens=tokens_out,
+                occurred_at=clock(),
+                phase=PHASE,
+            )
+        ).cost_usd
+        with factory() as session:
+            held = update_claimed(
+                session,
+                claim,
+                model=model,
+                input_tokens=WorldDocument.input_tokens + tokens_in,
+                output_tokens=WorldDocument.output_tokens + tokens_out,
+                cost_usd=WorldDocument.cost_usd + cost,
+            )
+            session.commit()
+        if not held:
+            raise _NoLongerHeldError
+        return response
+
+    reading = read_pages(
+        claim.pages,
+        title=claim.path,
+        doc_head=claim.text[:1500],
+        complete=complete,
+        model=model,
+        strict=True,
+    )
+    with factory() as session:
+        # First, so that a reading started again in the meantime stores nothing.
+        if not update_claimed(
+            session,
+            claim,
+            status="done",
+            lease_until=None,
+            facts=len(reading.statements),
+            drops=len(reading.drops),
+        ):
+            raise _NoLongerHeldError
+        result = make_world_service(session, clock=clock).store_reading(
+            claim.workspace_id,
+            reading,
+            source_ref=claim.source_ref,
+            actor=ACTOR,
+            document_id=claim.document_id,
+        )
+        SqlAuditWriter(session).emit(
+            AuditEvent(
+                workspace_id=claim.workspace_id,
+                action="world.document_read",
+                actor_type="system",
+                target_type="world_document",
+                target_id=claim.document_id,
+                details={
+                    "pages": reading.pages,
+                    "facts_created": result.facts_created,
+                    "duplicates": result.duplicates,
+                    "drops_by_reason": result.drops_by_reason,
+                },
+            )
+        )
+        session.commit()
+
+
+def _sweep_task() -> list[str]:  # pragma: no cover - prod seam
+    from scf_worker.tasks.pm_dispatch import _session_factory
+
+    return sweep(
+        _session_factory(),
+        # A worker too busy to start one in ten minutes is asked again by a later sweep.
+        lambda document_id: celery_app.send_task(
+            READ_DOCUMENT_TASK, args=[document_id], expires=600
+        ),
+        reader_configured=ModelClientConfig.from_env() is not None,
+        now=_utc_now(),
+    )
+
+
+def _read_document_task(document_id: str) -> str:  # pragma: no cover - prod seam
+    from scf_worker.tasks.pm_dispatch import _session_factory
+
+    reader = _default_reader()
+    if reader is None:
+        return "no_model"
+    return read_document(_session_factory(), uuid.UUID(document_id), reader)
+
+
+celery_app.task(name=WORLD_SWEEP_TASK)(_sweep_task)
+celery_app.task(name=READ_DOCUMENT_TASK, soft_time_limit=TIME_LIMIT, time_limit=TIME_LIMIT + 60)(
+    _read_document_task
+)

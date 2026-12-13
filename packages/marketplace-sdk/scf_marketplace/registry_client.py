@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import urllib.error
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+from scf_contracts.legacy_names import warn_once
 from scf_marketplace.errors import RegistryFetchError, SsrfBlocked
 from scf_marketplace.index import parse_index
 from scf_marketplace.manifest import load_manifest
@@ -93,6 +95,17 @@ def guard_url(
             )
 
 
+#: File name of a package manifest, and its name before the rename.
+MANIFEST_NAME = "scf-package.yaml"
+LEGACY_MANIFEST_NAME = "forge-package.yaml"
+
+
+def _missing(exc: Exception) -> bool:
+    return isinstance(exc, FileNotFoundError) or (
+        isinstance(exc, urllib.error.HTTPError) and exc.code == 404
+    )
+
+
 def _read_capped(url: str, *, timeout: float, max_bytes: int) -> bytes:
     """Fetch a URL body with a hard size cap and timeout. ``file://`` supported."""
     parsed = urlparse(url)
@@ -106,7 +119,7 @@ def _read_capped(url: str, *, timeout: float, max_bytes: int) -> bytes:
 
     import urllib.request
 
-    req = urllib.request.Request(url, headers={"User-Agent": "forge-marketplace/1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "scf-marketplace/1"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = resp.read(max_bytes + 1)
     if len(data) > max_bytes:
@@ -145,7 +158,20 @@ class HttpIndexRegistryClient:
     async def fetch_manifest(self, manifest_uri: str) -> tuple[PackageManifest, bytes]:
         url = manifest_uri if "://" in manifest_uri else self._base_url + manifest_uri
         guard_url(url, allowed_hosts=self._allowed, resolver=self._resolver)
-        raw = _read_capped(url, timeout=self._timeout, max_bytes=self._max_manifest_bytes)
+        try:
+            raw = _read_capped(url, timeout=self._timeout, max_bytes=self._max_manifest_bytes)
+        except Exception as exc:
+            # A registry from before the rename serves forge-package.yaml: until 0.2.0.
+            if not (url.endswith("/" + MANIFEST_NAME) and _missing(exc)):
+                raise
+            legacy = url.removesuffix(MANIFEST_NAME) + LEGACY_MANIFEST_NAME
+            try:
+                raw = _read_capped(
+                    legacy, timeout=self._timeout, max_bytes=self._max_manifest_bytes
+                )
+            except Exception:
+                raise exc from None
+            warn_once(LEGACY_MANIFEST_NAME, MANIFEST_NAME)
         return load_manifest(raw.decode("utf-8")), raw
 
 

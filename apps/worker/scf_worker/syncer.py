@@ -45,6 +45,7 @@ from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
 from scf_db.session import create_session_factory
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient, RetryPolicy
 from scf_knowledge import KnowledgeService, full_sync, sync_source
+from scf_knowledge.interrupts import SyncStopped
 from scf_knowledge.sync import (
     PageClient,
     SyncProgress,
@@ -105,7 +106,7 @@ class TrackerNotConnectedError(LookupError):
     code = TRACKER_NOT_CONNECTED
 
 
-class _WorkerStopping(Exception):
+class _WorkerStopping(SyncStopped):
     """Raised in a sync or deletion whose worker was told to stop."""
 
 
