@@ -69,11 +69,18 @@ def test_filter_masks_platform_keys_but_not_identifiers_that_share_the_prefix() 
     api_key = generate_api_token(APIKeyKind.SYSTEM)
     sdk_key = generate_api_key(PlatformKeyKind.SERVICE)[0]
     renamed = "scf_" + api_key.split("_", 1)[1]  # the same key once its prefix is renamed
-    logger, stream = _capturing_logger("scf.test.redaction.platform_keys")
-    install_log_redaction(extra_loggers=["scf.test.redaction.platform_keys"])
-    logger.info("keys %s %s %s in scf_api and forge_test", api_key, sdk_key, renamed)
-    out = stream.getvalue()
+    # The filter is applied to a record directly, so no logging call ever holds a key.
+    record = logging.LogRecord(
+        "scf.test.redaction.platform_keys",
+        logging.INFO,
+        __file__,
+        0,
+        "keys %s %s %s in scf_api and forge_test",
+        (api_key, sdk_key, renamed),
+        None,
+    )
+    assert RedactingLogFilter().filter(record)
+    out = record.getMessage()
     for key in (api_key, sdk_key, renamed):
         assert key not in out
-    assert out.count("[REDACTED]") == 3
-    assert "in scf_api and forge_test" in out
+    assert out == "keys [REDACTED] [REDACTED] [REDACTED] in scf_api and forge_test"
