@@ -187,11 +187,18 @@ def test_verify_monday_secret_match_mismatch() -> None:
 @pytest.mark.parametrize("adapter", ["jira_adapter", "monday_adapter"])
 @pytest.mark.parametrize("header", ["X-Scf-PM-Secret", "X-Forge-PM-Secret"])
 def test_the_secret_is_read_under_the_new_header_and_the_one_before_the_rename(
-    adapter: str, header: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+    adapter: str,
+    header: str,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr(legacy_names, "_warned", set())
     verify = request.getfixturevalue(adapter).verify_webhook
     assert verify(b"{}", {header: SECRET}, SECRET) is True
+    old, new = legacy_names.LEGACY_PM_SECRET_HEADER, legacy_names.PM_SECRET_HEADER
+    logged = f"the {old} header is deprecated, use {new}" in caplog.text
+    assert logged is (header == "X-Forge-PM-Secret")
     assert verify(b"{}", {header: "wrong"}, SECRET) is False
     assert verify(b"{}", {}, SECRET) is False
 

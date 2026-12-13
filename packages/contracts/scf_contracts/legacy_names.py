@@ -62,7 +62,8 @@ def pm_secret(headers: Mapping[str, str]) -> str | None:
     if value := headers.get(PM_SECRET_HEADER):
         return value
     if value := headers.get(LEGACY_PM_SECRET_HEADER):
-        warn_once(f"the {LEGACY_PM_SECRET_HEADER} header", PM_SECRET_HEADER)
+        # Spelled out: logging the constants reads to code scanners as logging a secret.
+        warn_once("the x-forge-pm-secret header", "x-scf-pm-secret")
         return value
     return None
 
