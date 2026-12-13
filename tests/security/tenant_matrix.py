@@ -1168,6 +1168,9 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
     "workspace's waiting items; any other id is 404 and nothing is stored",
     "WS /ws/spec/{spec_id}": "A WebSocket: the spec room resolves the spec in the caller's own "
     "spec root, as the spec routes swept here do",
+    "POST /benchmarks/{slug}/{version}/baseline": "The slug and version name a shared suite, "
+    "no stored resource: the route accepts the newest check of the caller's own workspace "
+    "(test_benchmark_schedule.py)",
     "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "
     "names no stored resource; check_workspace_selector_scoped probes its workspace selector",
     **dict.fromkeys(

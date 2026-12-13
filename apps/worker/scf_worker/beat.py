@@ -61,6 +61,8 @@ SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
 DEPLOYMENT_RESUME_TASK = "scf.deployments.resume_waiting"
 # #615: judge each decided pr gate again, now that its checks have run (every 5m).
 AUTONOMY_JUDGE_TASK = "scf.autonomy.judge_decided_gates"
+# #627: queue the benchmark checks now due in workspaces that have them on (hourly).
+BENCHMARK_CHECK_TASK = "scf.benchmark.check"
 
 
 def reap_interval_seconds() -> float:
@@ -238,6 +240,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": AUTONOMY_JUDGE_TASK,
             "schedule": 300.0,
         },
+        "benchmark-check": {
+            "task": BENCHMARK_CHECK_TASK,
+            "schedule": 3600.0,
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
@@ -259,6 +265,7 @@ __all__ = [
     "AUTOMATION_SCHEDULED_TASK",
     "AUTONOMY_JUDGE_TASK",
     "BEAT_SCHEDULE",
+    "BENCHMARK_CHECK_TASK",
     "DEPLOYMENT_RESUME_TASK",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",

@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.enqueue import celery_app
-from scf_db.models.benchmark import SelfEvalBaseline
+from scf_db.models.benchmark import BenchmarkSuite, SelfEvalBaseline
 
 #: Must match ``apps/worker/scf_worker/tasks/self_eval_run.py``'s task name —
 #: duplicated (not imported) because ``forge-api`` cannot depend on
@@ -82,7 +82,11 @@ class SelfEvalService:
         with self._session_factory() as session:
             stmt = (
                 select(SelfEvalBaseline.baseline_rate)
-                .where(SelfEvalBaseline.workspace_id == workspace_id)
+                # A private suite's: scheduled benchmarks (#627) keep theirs here too.
+                .join(BenchmarkSuite, BenchmarkSuite.id == SelfEvalBaseline.benchmark_suite_id)
+                .where(
+                    SelfEvalBaseline.workspace_id == workspace_id, BenchmarkSuite.private.is_(True)
+                )
                 .order_by(SelfEvalBaseline.updated_at.desc())
             )
             return session.scalars(stmt).first()

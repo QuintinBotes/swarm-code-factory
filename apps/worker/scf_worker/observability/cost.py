@@ -32,7 +32,8 @@ class RunCostScope:
 
     meter: UsageSink
     workspace_id: uuid.UUID
-    agent_run_id: uuid.UUID
+    #: ``None`` for model calls no run row stands for (a scheduled benchmark case, #627).
+    agent_run_id: uuid.UUID | None
     task_id: uuid.UUID | None = None
     project_id: uuid.UUID | None = None
 
