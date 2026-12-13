@@ -26,6 +26,7 @@ from scf_policy.loader import load_policy
 from scf_worker.held_out_check import run_scenario
 from scf_worker.report_run import report_workspace
 from scf_worker.run_workspace import (
+    SetupFailed,
     prepared_workspace,
     resolve_sandbox,
     run_declared_checks,
@@ -367,16 +368,19 @@ def test_a_pnpm_workspace_installs_then_runs_its_tests_with_no_network(
         subprocess.run([*git, *args], cwd=repo, check=True, capture_output=True)
 
     # The agent's session finds the dependencies installed.
-    with prepared_workspace(
-        AgentObjective(objective="x", context={"repo_path": str(repo)}),
-        run_id=uuid.uuid4(),
-        workspace_id=uuid.uuid4(),
-        settings=settings,
-    ) as run:
-        assert run is not None and run.setup is not None
-        assert "10.32.1" in run.setup.output_tail.splitlines()
-        tested = run.tools.get("run_tests").run({})  # type: ignore[union-attr]
-        assert tested.data["exit_code"] == 0, tested.output
+    try:
+        with prepared_workspace(
+            AgentObjective(objective="x", context={"repo_path": str(repo)}),
+            run_id=uuid.uuid4(),
+            workspace_id=uuid.uuid4(),
+            settings=settings,
+        ) as run:
+            assert run is not None and run.setup is not None
+            assert "10.32.1" in run.setup.output_tail.splitlines()
+            tested = run.tools.get("run_tests").run({})  # type: ignore[union-attr]
+            assert tested.data["exit_code"] == 0, tested.output
+    except SetupFailed as failed:  # the exit code alone does not say why
+        pytest.fail(f"{failed}\n{failed.run.output_tail}")
 
     # So do the checks, in a fresh sandbox with no network.
     setup, test, network = run_declared_checks(
