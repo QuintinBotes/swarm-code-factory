@@ -6,6 +6,7 @@ import json
 import uuid
 from datetime import UTC, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 from scf_integrations.pm.linear.webhooks import sign_linear
@@ -81,7 +82,9 @@ def test_webhook_linear_bad_signature_401(client, project_id) -> None:
 # --- Jira secret (AC16) ----------------------------------------------------- #
 
 
-def test_webhook_jira_secret_202(client, project_id, pm_service, vault) -> None:
+# The header before the rename is still accepted until 0.2.0.
+@pytest.mark.parametrize("header", ["X-Scf-PM-Secret", "X-Forge-PM-Secret"])
+def test_webhook_jira_secret_202(client, project_id, pm_service, vault, header) -> None:
     conn = _create(client, project_id, "jira", external_base_url="https://acme.atlassian.net")
     secret = _webhook_secret(pm_service, uuid.UUID(conn["id"]), vault)
     body = json.dumps(
@@ -94,7 +97,7 @@ def test_webhook_jira_secret_202(client, project_id, pm_service, vault) -> None:
     resp = client.post(
         f"/integrations/pm/webhooks/jira/{conn['id']}",
         content=body,
-        headers={"X-Forge-PM-Secret": secret, "Content-Type": "application/json"},
+        headers={header: secret, "Content-Type": "application/json"},
     )
     assert resp.status_code == 202, resp.text
 
@@ -105,7 +108,7 @@ def test_webhook_jira_wrong_secret_401(client, project_id) -> None:
     resp = client.post(
         f"/integrations/pm/webhooks/jira/{conn['id']}",
         content=body,
-        headers={"X-Forge-PM-Secret": "wrong", "Content-Type": "application/json"},
+        headers={"X-Scf-PM-Secret": "wrong", "Content-Type": "application/json"},
     )
     assert resp.status_code == 401
 

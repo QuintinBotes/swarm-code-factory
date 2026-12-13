@@ -82,6 +82,7 @@ from scf_db.models import (
 )
 from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
+from scf_knowledge.interrupts import INTERRUPTS
 from scf_knowledge.redaction import redact_secrets
 from scf_knowledge.removed import RemovalKey, Removals, redacted_chunks
 from scf_knowledge.text import (
@@ -741,6 +742,8 @@ class PgVectorStore:
         try:
             vectors = self._embedding.embed([row.content for row in batch])
             return {row.id: list(v) for row, v in zip(batch, vectors, strict=True)}
+        except INTERRUPTS:
+            raise
         except Exception as exc:
             if len(batch) == 1:
                 errors.append(f"chunk {batch[0].id}: {type(exc).__name__}")

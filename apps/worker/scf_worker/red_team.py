@@ -32,6 +32,7 @@ from scf_db.role_config import SqlRoleConfigStore
 from scf_orchestration_policy.role_config import resolve_effective_config
 from scf_worker.review import _TIERS, DIFF_CAP_CHARS, ReviewerRefused
 from scf_worker.run_workspace import (
+    SetupFailed,
     _git_out,
     detached_worktree,
     instructions_at,
@@ -138,6 +139,9 @@ def attack_change(
             )
     except HomogeneousAdversaryError as exc:
         return _not_run("red_team_same_family", str(exc), builder_model=builder_model)
+    except SetupFailed as exc:  # the end of the install's output says why (#913)
+        detail = f"{exc}\n{redact_text(exc.run.output_tail)}"
+        return _not_run("red_team_failed", detail, builder_model=builder_model)
     except (RedTeamError, SandboxError) as exc:  # unknown family, unfinished run, sandbox fault
         return _not_run("red_team_failed", str(exc), builder_model=builder_model)
     evidence: dict[str, Any] = {"output": redact_text(found.evidence), "truncated": truncated}

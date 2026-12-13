@@ -126,3 +126,52 @@ def test_an_unreadable_budget_store_never_fails_a_running_run() -> None:
     caps._budgets = _Unreadable()  # type: ignore[assignment]
     guard = spend_cap_guard(caps, workspace_id=WS, project_id=None)
     assert guard() is None
+
+
+def test_a_runs_checks_record_their_calls_and_stop_at_a_spent_cap(monkeypatch: Any) -> None:
+    # #899: the reviewer, red team, verifier and drafter called models unrecorded and uncapped.
+    from types import SimpleNamespace
+
+    import scf_api.services.observability_analytics_service as analytics
+    from scf_worker import review
+    from scf_worker.review import ReviewerRefused, metered_check_client
+
+    recorded: list[Any] = []
+    refusal: list[CapRefusal] = []
+    monkeypatch.setattr(
+        analytics,
+        "build_analytics_service",
+        lambda factory: SimpleNamespace(
+            hard_cap_refusal=lambda **_: refusal[0] if refusal else None
+        ),
+    )
+    monkeypatch.setattr(
+        review, "build_usage_meter", lambda factory: SimpleNamespace(record=recorded.append)
+    )
+    task = SimpleNamespace(id=uuid.uuid4(), project_id=uuid.uuid4())
+    workflow_run_id = uuid.uuid4()
+    make = metered_check_client(
+        lambda model: Model(Clock(), seconds=0),
+        None,  # type: ignore[arg-type]
+        workspace_id=WS,
+        workflow_run_id=workflow_run_id,
+        task=task,  # type: ignore[arg-type]
+        repository="example/app",
+    )
+
+    make("gpt-4o").complete(ModelRequest(model="gpt-4o"))
+    [usage] = recorded
+    assert (usage.workflow_run_id, usage.task_id, usage.agent_run_id) == (
+        workflow_run_id,
+        task.id,
+        None,
+    )
+    assert (usage.prompt_tokens, usage.completion_tokens) == (1, 1)
+
+    refusal.append(CapRefusal(reason=REASON))
+    try:
+        make("gpt-4o")
+    except ReviewerRefused as refused:
+        assert refused.reason == REASON
+    else:
+        raise AssertionError("a spent cap must refuse the check's model")
