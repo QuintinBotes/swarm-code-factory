@@ -482,3 +482,19 @@ def test_platform_keys_are_masked_and_words_sharing_their_prefix_are_not() -> No
     words = "scf_api forge_test scf_system_prompt forge_svc_short"
     out = redact_secrets(" ".join([*keys, words]))
     assert out == " ".join([REDACTED] * len(keys) + [words])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "eyJa.b.c",
+        "x eyJhbGci.eyJzdWIi.sig-_1 y",
+        "aeyJa.b.c eyJ.b.c eyJa.b eyJa..c",
+        "eyJeyJa.b.c.d.e",
+        "-eyJa.b.c é eyJa.b.c",
+        "eyJa.b.c" * 3,
+        "eyJ" * 50 + ".a.b",
+    ],
+)
+def test_jwts_masked_at_each_start_match_the_pattern(text: str) -> None:
+    assert redaction._sub_jwts(text) == redaction._JWT_RE.sub(redaction.REDACTED, text)

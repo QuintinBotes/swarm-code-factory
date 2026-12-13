@@ -59,6 +59,8 @@ _AUTH_SCHEME_RE = re.compile(
 )
 # Not after a ``-``, so a run of ``eyJ-eyJ-...`` is scanned once.
 _JWT_RE = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
+_JWT_BEFORE_RE = re.compile(r"[\w-]")
+_JWT_SEGMENT_RE = re.compile(r"[A-Za-z0-9_\-]+")
 #: SCF's own credentials: ``scf_<kind>_<random>`` as the API (``generate_api_token``, the
 #: SCIM and run tokens) and ``scf_auth.keys`` mint them, and ``scf_auth.tokens``' service
 #: token; keys minted before the rename carry the old prefix and still match. The kind is
@@ -338,20 +340,37 @@ def _sub_kv_secrets(text: str) -> str:
     return "".join(parts)
 
 
-def _sub_jwts(text: str) -> str:
-    """``_JWT_RE.sub(REDACTED, text)``, tried only at each ``eyJ``.
+def _jwt_end(text: str, start: int) -> int | None:
+    """Where ``_JWT_RE`` matching at ``start`` would end, or ``None``.
 
-    Anchored there, a try fails at once inside a ``[\\w-]`` run (the lookbehind) and
-    otherwise stops at the second ``.``, so a long run of ``eyJ`` costs linear time.
+    Three single-class runs joined by ``.``, which the class never holds, so nothing
+    backtracks and a try costs the length of the token.
     """
+    if start and _JWT_BEFORE_RE.match(text, start - 1):
+        return None
+    pos = start
+    for n in range(3):
+        run = _JWT_SEGMENT_RE.match(text, pos)
+        if run is None or (n == 0 and run.end() - start < 4):  # ``eyJ`` and one more
+            return None
+        pos = run.end()
+        if n < 2:
+            if not text.startswith(".", pos):
+                return None
+            pos += 1
+    return pos
+
+
+def _sub_jwts(text: str) -> str:
+    """``_JWT_RE.sub(REDACTED, text)``, tried only at each ``eyJ``, in linear time."""
     parts: list[str] = []
     done = 0
     start = text.find("eyJ")
     while start != -1:
-        match = _JWT_RE.match(text, start)
-        if match:
+        end = _jwt_end(text, start)
+        if end is not None:
             parts += (text[done:start], REDACTED)
-            done = match.end()
+            done = end
         start = text.find("eyJ", max(start + 1, done))
     if not parts:
         return text
