@@ -18,7 +18,7 @@ class HealthResponse(BaseModel):
     """Liveness payload returned by ``/health``."""
 
     status: str = "ok"
-    service: str = "forge-api"
+    service: str = "scf-api"
     version: str = __version__
 
 
@@ -26,7 +26,7 @@ class ReadinessResponse(BaseModel):
     """Readiness payload. Phase 1 wires real dependency checks (db/redis)."""
 
     status: str = "ok"
-    service: str = "forge-api"
+    service: str = "scf-api"
     checks: dict[str, str] = {}
 
 
