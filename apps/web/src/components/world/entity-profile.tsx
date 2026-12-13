@@ -26,6 +26,7 @@ import {
   errorDetail,
   factPhrase,
   formatConfidence,
+  formatRemoved,
   formatTimestamp,
   formatUnknown,
   formatValidRange,
@@ -53,6 +54,8 @@ export interface EntityProfileProps {
   changesIsLoading?: boolean;
   changesError?: unknown;
   onRetryChanges?: () => void;
+  /** Remove a fact for good; given to an admin only. */
+  onRemove?: (fact: FactOut) => void;
 }
 
 function FactValue({
@@ -117,6 +120,7 @@ function FactsTable({
   onFocusEntity,
   expanded,
   onToggleEvidence,
+  onRemove,
 }: {
   facts: FactOut[];
   disputes: Map<string, WorldFactText[]>;
@@ -125,6 +129,7 @@ function FactsTable({
   onFocusEntity: (entityId: string) => void;
   expanded: Set<string>;
   onToggleEvidence: (factId: string) => void;
+  onRemove?: (fact: FactOut) => void;
 }) {
   if (facts.length === 0) {
     return (
@@ -157,10 +162,27 @@ function FactsTable({
             <th scope="col" className="py-2 font-medium">
               Evidence
             </th>
+            {onRemove ? (
+              <th scope="col" className="py-2 pl-3">
+                <span className="sr-only">Remove</span>
+              </th>
+            ) : null}
           </tr>
         </thead>
         <tbody>
           {facts.map((fact) => {
+            if (fact.removed_at) {
+              return (
+                <tr key={fact.id} className="border-b border-border">
+                  <td
+                    colSpan={onRemove ? 8 : 7}
+                    className="py-2 italic text-muted-foreground"
+                  >
+                    {formatRemoved(fact)}
+                  </td>
+                </tr>
+              );
+            }
             const isExpanded = expanded.has(fact.id);
             const relation = factPhrase(fact, disputes.has(fact.id));
             const stored = formatConfidence(fact.confidence);
@@ -237,13 +259,26 @@ function FactsTable({
                       {fact.why ? "Why" : fact.evidence.length}
                     </Button>
                   </td>
+                  {onRemove ? (
+                    <td className="py-2 pl-3 whitespace-nowrap">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onRemove(fact)}
+                      >
+                        Remove for good
+                        <span className="sr-only">: {relation}</span>
+                      </Button>
+                    </td>
+                  ) : null}
                 </tr>
                 {isExpanded ? (
                   <tr
                     key={`${fact.id}-evidence`}
                     className="border-b border-border"
                   >
-                    <td colSpan={7} className="py-2">
+                    <td colSpan={onRemove ? 8 : 7} className="py-2">
                       {fact.why ? (
                         <div className="flex flex-col gap-1">
                           <p className="text-sm text-foreground">
@@ -304,6 +339,7 @@ export function EntityProfile({
   changesIsLoading = false,
   changesError,
   onRetryChanges,
+  onRemove,
 }: EntityProfileProps) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const { entity, names, facts, object_of: objectOf } = profile;
@@ -351,6 +387,7 @@ export function EntityProfile({
           onFocusEntity={onFocusEntity}
           expanded={expanded}
           onToggleEvidence={toggleEvidence}
+          onRemove={onRemove}
         />
       </Section>
 
@@ -364,6 +401,7 @@ export function EntityProfile({
             onFocusEntity={onFocusEntity}
             expanded={expanded}
             onToggleEvidence={toggleEvidence}
+            onRemove={onRemove}
           />
         </Section>
       ) : null}

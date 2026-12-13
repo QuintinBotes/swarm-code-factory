@@ -11,6 +11,7 @@ import type {
   ProposalOut,
   WorldFactText,
   WorldPrecision,
+  WorldRemovalReason,
 } from "@/lib/api/types";
 
 /**
@@ -25,6 +26,9 @@ export function errorDetail(error: unknown): string {
       const detail = (body as { detail?: unknown }).detail;
       if (typeof detail === "string" && detail !== "") {
         return detail;
+      }
+      if (detail && typeof detail === "object" && "message" in detail) {
+        return String(detail.message);
       }
       if (Array.isArray(detail)) {
         const messages = detail
@@ -153,6 +157,21 @@ export function formatValidRange(fact: FactOut): string {
 export function formatTimestamp(iso: string): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+}
+
+/** The kinds of reason a fact is removed for. */
+export const REMOVAL_REASONS: Record<WorldRemovalReason, string> = {
+  personal_data: "Personal data",
+  agreement_ended: "An agreement ended",
+  added_by_mistake: "Added by mistake",
+  other: "Another reason",
+};
+
+/** What is left to say of a fact that was removed for good. */
+export function formatRemoved(fact: FactOut): string {
+  const reason = REMOVAL_REASONS[fact.removed_reason as WorldRemovalReason];
+  const on = fact.removed_at ? ` on ${formatTimestamp(fact.removed_at)}` : "";
+  return `Removed${on}${reason ? `: ${reason.toLowerCase()}` : ""}`;
 }
 
 /** Confidence as a whole-number percentage (`0.92` → `92%`). */

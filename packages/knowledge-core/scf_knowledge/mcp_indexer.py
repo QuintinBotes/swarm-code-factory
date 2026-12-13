@@ -33,7 +33,7 @@ from scf_knowledge.mcp_chunking import (
     provenance_uri,
 )
 from scf_knowledge.redaction import redact_secrets
-from scf_knowledge.sync import embed_backlog, refresh_counts
+from scf_knowledge.sync import embed_backlog, redactor, refresh_counts
 
 _logger = logging.getLogger("scf_knowledge.mcp_indexer")
 
@@ -281,7 +281,7 @@ class McpSyncIndexer:
             return
 
         snapshot = self._fetcher.read_resource(ref.uri)
-        redacted = redact_secrets(snapshot.content)
+        redacted = redactor(self._indexer, source_id_str)(snapshot.content)
         content_hash = _content_hash(connection_slug, ref.uri, redacted)
 
         # Fallback change detection: unchanged content -> no re-chunk / re-embed.

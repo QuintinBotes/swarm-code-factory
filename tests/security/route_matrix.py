@@ -498,6 +498,8 @@ DECLARED: dict[str, Permission] = {
             "DELETE /ao/role-config/{role}",
             "PUT /ao/settings",
             "PUT /world/settings/run-lessons",
+            "GET /world/facts/{fact_id}/removal",
+            "POST /world/facts/{fact_id}/removal",
             "PUT /approvals/settings",
             "PUT /knowledge/sources/{source_id}/reading",
             "POST /ao/self-eval/runs",
