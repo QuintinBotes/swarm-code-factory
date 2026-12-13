@@ -346,3 +346,26 @@ async def test_execute_records_via_real_service() -> None:
         record_baseline=service.record_baseline,
     )
     assert service.workspace_baseline(ws) == 0.75
+
+
+def test_self_eval_sandbox_refuses_worktree_outside_development(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside development the self-eval run refuses the host-process tier, as agent runs do."""
+    from scf_agent.sandbox.base import SandboxTierNotAllowed
+    from scf_worker.tasks.self_eval_run import _sandbox_provider
+
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "production")
+    with pytest.raises(SandboxTierNotAllowed):
+        _sandbox_provider()
+
+
+def test_self_eval_sandbox_uses_configured_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The self-eval run gets the configured sandbox tier, not a host-process one."""
+    from scf_agent.sandbox import ContainerSandboxProvider
+    from scf_worker.tasks.self_eval_run import _sandbox_provider
+
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "container")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "production")
+    assert isinstance(_sandbox_provider(), ContainerSandboxProvider)
