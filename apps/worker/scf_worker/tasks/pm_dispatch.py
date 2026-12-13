@@ -65,7 +65,9 @@ from scf_api.services.agent_dispatch import (
     UngovernedRunRefused,
     build_tracker_objective,
     create_and_enqueue_run,
+    refuse_spent_caps,
     repo_connected,
+    session_analytics,
 )
 from scf_api.services.board_routes import NotRouted, routed_target
 from scf_api.services.factory_pause import FACTORY_PAUSED
@@ -766,6 +768,18 @@ def _dispatch_governed(
             )
         if guard is not None:
             return skipped(guard)
+        board_task = session.get(Task, task_id)
+        try:  # as the direct path does, before any gate runs (#898)
+            refuse_spent_caps(
+                session_analytics(session),
+                workspace_id=connection.workspace_id,
+                project_id=board_task.project_id if board_task is not None else None,
+                repository=target.repo if (target := objective.primary_repo_target) else None,
+                task_id=task_id,
+                audit=audit,
+            )
+        except SpendCapRefused as exc:
+            return skipped(exc.reason)
         engine = select_workflow_engine(session=session, workspace_id=connection.workspace_id)
         assert isinstance(engine, TemporalWorkflowEngine)  # the durable engine is selected
         try:

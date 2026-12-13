@@ -12,6 +12,7 @@ import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from decimal import Decimal
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, CursorResult, Update, and_, func, or_, select, update
@@ -173,7 +174,7 @@ def queue_documents(session: Session, source_id: uuid.UUID, *, now: datetime) ->
             .where(
                 WorldDocument.workspace_id == source.workspace_id,
                 WorldDocument.source_ref == ref,
-                WorldDocument.status.in_(("pending", "waiting")),
+                WorldDocument.status.in_(("pending", "waiting", "failed")),
             )
             .values(status="cancelled", error="a newer version was synced")
         )
@@ -340,6 +341,58 @@ def used_today(session: Session, source_id: uuid.UUID, *, now: datetime) -> int:
         )
     )
     return used or 0
+
+
+# --- switching on, and looking -------------------------------------------- #
+
+
+def set_pages_per_day(session: Session, source: KnowledgeSource, pages: int) -> None:
+    """Set a source's daily limit; what was waiting or had failed may then be read again."""
+    world = (source.config or {}).get("world")
+    kept = world if isinstance(world, Mapping) else {}
+    source.config = {**(source.config or {}), "world": {**kept, "pages_per_day": pages}}
+    if not pages:
+        return
+    session.execute(
+        update(WorldDocument)
+        .where(
+            WorldDocument.knowledge_source_id == source.id,
+            WorldDocument.status.in_(("waiting", "failed")),
+            WorldDocument.text.is_not(None),
+        )
+        .values(status="pending", attempts=0, next_attempt_at=None, error=None)
+    )
+
+
+def documents_of(
+    session: Session,
+    workspace_id: uuid.UUID,
+    *,
+    source_id: uuid.UUID | None,
+    status: str | None,
+    limit: int,
+    offset: int,
+) -> list[WorldDocument]:
+    """The workspace's documents, newest first."""
+    stmt = select(WorldDocument).where(WorldDocument.workspace_id == workspace_id)
+    if source_id is not None:
+        stmt = stmt.where(WorldDocument.knowledge_source_id == source_id)
+    if status is not None:
+        stmt = stmt.where(WorldDocument.status == status)
+    stmt = stmt.order_by(WorldDocument.created_at.desc(), WorldDocument.id)
+    return list(session.scalars(stmt.limit(limit).offset(offset)))
+
+
+def document_counts(session: Session, source_id: uuid.UUID) -> tuple[dict[str, int], Decimal]:
+    """How many documents a source has in each state, and what reading them all has cost."""
+    rows = session.execute(
+        select(WorldDocument.status, func.count(), func.sum(WorldDocument.cost_usd))
+        .where(WorldDocument.knowledge_source_id == source_id)
+        .group_by(WorldDocument.status)
+    ).all()
+    return {status: count for status, count, _ in rows}, sum(
+        (Decimal(cost or 0) for *_, cost in rows), Decimal(0)
+    )
 
 
 # --- while and after reading ----------------------------------------------- #

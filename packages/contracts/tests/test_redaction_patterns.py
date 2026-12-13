@@ -391,3 +391,18 @@ def test_one_key_before_a_long_run_costs_linear_time() -> None:
             started = time.process_time()
             redact_secrets(text)
             assert time.process_time() - started < 2.0, (head, run)
+
+
+def test_platform_keys_are_masked_and_words_sharing_their_prefix_are_not() -> None:
+    import secrets
+
+    random = secrets.token_urlsafe(32)  # what generate_api_token puts after the kind
+    keys = [
+        "forge_system_" + random,
+        "forge_svc_a1b2c3d4_" + random,
+        "scf_mcp_token_" + random,
+        "scf_pat_a1b2c3d4_" + random,
+    ]
+    words = "scf_api forge_test scf_system_prompt forge_svc_short"
+    out = redact_secrets(" ".join([*keys, words]))
+    assert out == " ".join([REDACTED] * len(keys) + [words])

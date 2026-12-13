@@ -230,20 +230,20 @@ variable "enable_bootstrap" {
   default     = true
 }
 
-variable "forge_repo_url" {
+variable "scf_repo_url" {
   description = "Git URL cloud-init clones to obtain deploy/docker-compose.yml. Empty string skips the clone/up step (Docker is still installed)."
   type        = string
   default     = ""
 }
 
-variable "forge_repo_ref" {
-  description = "Git ref (branch/tag/sha) cloud-init checks out from forge_repo_url."
+variable "scf_repo_ref" {
+  description = "Git ref (branch/tag/sha) cloud-init checks out from scf_repo_url."
   type        = string
   default     = "main"
 
   validation {
-    condition     = length(var.forge_repo_ref) > 0
-    error_message = "forge_repo_ref must not be empty."
+    condition     = length(var.scf_repo_ref) > 0
+    error_message = "scf_repo_ref must not be empty."
   }
 }
 
@@ -254,7 +254,7 @@ variable "compose_file" {
 }
 
 variable "compose_autostart" {
-  description = "If true and forge_repo_url is set, cloud-init runs `docker compose up -d` on first boot. If false it only clones + installs, leaving `up` to the operator (safer for first-run secret injection)."
+  description = "If true and scf_repo_url is set, cloud-init runs `docker compose up -d` on first boot. If false it only clones + installs, leaving `up` to the operator (safer for first-run secret injection)."
   type        = bool
   default     = false
 }

@@ -13,6 +13,7 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
+import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { AttestationPanel } from "@/components/attestations/attestation-panel";
@@ -28,7 +29,7 @@ import type {
 import { cn } from "@/lib/utils";
 
 import { ACTION_META, riskBadgeClass, riskLabel } from "./approval-meta";
-import { humanizeKey } from "./format";
+import { actorLabel, humanizeKey } from "./format";
 import { RedTeamBadge } from "./red-team-badge";
 
 // --- small `unknown` narrowing helpers ------------------------------------ //
@@ -620,7 +621,7 @@ function Precedents({ precedents }: { precedents: ApprovalPrecedent[] }) {
               {ACTION_META[p.decision].label}
             </span>
             <span>
-              by <span className="font-mono">{p.decider_id}</span>
+              by <span title={p.decider_id}>{actorLabel(`user:${p.decider_id}`)}</span>
             </span>
             {p.decided_at ? (
               <time dateTime={p.decided_at}>
@@ -670,7 +671,15 @@ function RunTrace({
           <div key={key} className="flex items-center justify-between gap-3">
             <dt className="text-xs text-muted-foreground">{humanizeKey(key)}</dt>
             <dd className="truncate font-mono text-xs text-foreground">
-              {scalar(value)}
+              {key === "agent_run_id" && typeof value === "string" ? (
+                <Link className="underline" href={`/runs/${encodeURIComponent(value)}`}>
+                  Open the trace
+                </Link>
+              ) : key.endsWith("_id") && typeof value === "string" ? (
+                <span title={value}>{value.slice(0, 8)}</span>
+              ) : (
+                scalar(value)
+              )}
             </dd>
           </div>
         ))}

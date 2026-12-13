@@ -218,6 +218,19 @@ describe("InboxScreen", () => {
     expect(rows()).toHaveLength(3);
   });
 
+  it("says why the server refused a decision (#903)", async () => {
+    const client = makeClient();
+    client.decideApproval.mockRejectedValueOnce(
+      new ApiError(403, "no", { detail: "you cannot approve your own request" }),
+    );
+    await renderScreen(client);
+    press("a");
+    await settle(UNDO_MS);
+    expect(screen.getByTestId("toast")).toHaveTextContent(
+      "“Merge auth”: You can't decide this gate: you cannot approve your own request.",
+    );
+  });
+
   it("says when held-out scenarios need a decision first (#822)", async () => {
     const client = makeClient();
     client.decideApproval.mockRejectedValueOnce(
