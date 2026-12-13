@@ -40,6 +40,7 @@ celery_app = Celery(
         "scf_worker.auto_approver",
         "scf_worker.launched_runs",
         "scf_worker.run_lessons",
+        "scf_worker.world_reading",
         "scf_worker.tasks.incident",
         "scf_worker.tasks.sandbox",
         "scf_worker.tasks.knowledge_mcp",

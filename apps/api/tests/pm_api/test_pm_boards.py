@@ -87,7 +87,7 @@ def test_one_webhook_route_serves_every_signing_provider(
     resp = client.post(
         f"/integrations/pm/webhooks/{provider.value}/{conn['id']}",
         content=b"{}",
-        headers={_SIGNATURE_HEADERS[provider]: "sig"},
+        headers={_SIGNATURE_HEADERS[provider][0]: "sig"},
     )
     assert resp.status_code == 202, resp.text
     assert received == [provider.value]
@@ -100,7 +100,7 @@ def test_webhook_path_provider_must_match_the_connection(
     resp = client.post(
         f"/integrations/pm/webhooks/jira/{conn['id']}",
         content=b"{}",
-        headers={"x-forge-pm-secret": "sig"},
+        headers={"x-scf-pm-secret": "sig"},
     )
     assert resp.status_code == 404
 

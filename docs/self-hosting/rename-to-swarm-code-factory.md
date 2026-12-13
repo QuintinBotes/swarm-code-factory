@@ -80,16 +80,19 @@ kept, and a later change will need a migration or a staged rollout.
 - Database tables, columns, indexes, constraints and enum values, including columns such as
   `forge_task_id`. Alembic revision identifiers and existing migrations: only their first-party
   import lines changed, and the revision chain is the same.
-- Prefixes of issued credentials (`forge_system_`, `forge_svc_`, `forge_pat_`, `forge_scim_`, ...)
-  and the key-derivation labels behind stored secrets.
-- Marketplace manifest fields (`min_forge_version`) and the `forge-package.yaml` file name
-  inside signed packages. The `forge-swe` benchmark suite and the `forge-official` registry slug.
+- The key-derivation and MAC labels behind stored secrets and issued tokens
+  (`forge-secret-enc-v1`, `forge-internal-service-token-v1`, ...). Credentials are now issued
+  with `scf_` prefixes, and those issued before still work: see
+  [Wire names and credentials](#wire-names-and-credentials).
+- Marketplace manifest fields (`min_forge_version`). The `forge-swe` benchmark suite and the
+  `forge-official` registry slug. The manifest file name changed later: see
+  [Wire names and credentials](#wire-names-and-credentials).
 - Fields that are persisted or on the wire, and the Python attributes that carry them (none has
   a serialisation alias): `forge_task_id`, `forge_version`, `min_forge_version`,
   `forge_version_at_sync`, the `forge_version_incompatible` error code, the `forge_wins`
   conflict policy, the `forge_run_marker` webhook payload key.
-- Terraform variables (`forge_repo_url`, `forge_repo_ref`), and database trigger and function
-  names.
+- Database trigger and function names. The Terraform variables changed later: see
+  [Wire names and credentials](#wire-names-and-credentials).
 
 **Signed and hashed material**
 
@@ -101,8 +104,8 @@ kept, and a later change will need a migration or a staged rollout.
 
 **Wire names**
 
-- HTTP routes, the `X-Forge-Signature` and `X-Forge-PM-Secret` headers, the `forge_session`
-  cookie and the `forge.*` browser storage keys.
+- HTTP routes. The headers, the session cookie, credential prefixes and browser storage keys
+  changed later: see [Wire names and credentials](#wire-names-and-credentials).
 - MCP tool names and the MCP server and client names.
 - Webhook payload fields and the `/forge` Slack command.
 - ctxbench: the `forge` arm (`--arms none,forge`), the MCP server name `forge` and the
@@ -367,6 +370,36 @@ under an old name logs `<old> is deprecated, use <new> (removed in 0.2.0)` once 
 | Commit trailer, commit author | `Forge-Run:`, `forge-agent <agent@forge.local>` | `Scf-Run:`, `scf-agent <agent@scf.local>` |
 | Demo admin the seed creates | `admin@forge.local` | `admin@scf.local`; an existing `admin@forge.local` stays the admin and is not duplicated |
 
+## Wire names and credentials
+
+Headers, the session cookie, credential prefixes and the Vault path changed from `forge` to
+`scf`. SCF writes the new names and still accepts the old ones until 0.2.0, so signed-in
+browsers, issued keys and configured webhooks keep working through the upgrade.
+
+| What | Before | Now | Until 0.2.0 |
+|---|---|---|---|
+| Browser session cookie | `forge_session` | `scf_session` | a browser that signed in before stays signed in; sign-out clears both |
+| Jira and monday.com webhook secret header | `X-Forge-PM-Secret` | `X-Scf-PM-Secret` | both are accepted; the new one wins |
+| Deploy webhook secret header (no `secret_header` configured) | `X-Forge-Signature` | `X-Scf-Signature` | SCF sends both |
+| API key, personal, service and agent key prefixes | `forge_<kind>_`, `forge_pat_`, `forge_svc_`, `forge_agt_` | `scf_...` | keys issued before keep working; they are looked up by their stored prefix |
+| SCIM token prefix | `forge_scim_` | `scf_scim_` | tokens issued before keep working |
+| Internal service token prefix | `forge_int_` | `scf_int_` | a service not yet upgraded is still let in |
+| Vault KV path (`SCF_VAULT_PATH` unset) | `forge` | `scf` | `forge` is read when `scf` cannot be |
+| Browser storage keys (saved board views, theme, walkthrough, dev banner) | `forge.board.savedViews`, `forge-theme`, ... | `scf.board.savedViews`, `scf-theme`, ... | a value under the old key moves to the new one when first read |
+| Marketplace manifest file | `forge-package.yaml` | `scf-package.yaml` (`scf-cli marketplace package` writes it) | a manifest URI naming `scf-package.yaml` that the registry does not have is fetched as `forge-package.yaml`; an index naming the old file still works |
+| Terraform variables in `infra/envs/*` | `forge_repo_url`, `forge_repo_ref` | `scf_repo_url`, `scf_repo_ref` | the old ones are read when set, and win; `plan` warns (check `legacy_repo_variables`) |
+| Paths on hosts the Hetzner module provisions | `/opt/forge`, `/mnt/forge/*`, `/etc/forge/bootstrap.env` | `/opt/scf`, `/mnt/scf/*`, `/etc/scf/bootstrap.env` | new hosts only: the module ignores `user_data` changes, so existing hosts keep their paths |
+
+No Terraform resource or module address contains `forge`, so no state moves and no `moved`
+blocks are needed. The module's own inputs were renamed outright, as only `infra/envs/*` call it.
+
+**What to do.** Change the header in your Jira automation or monday.com integration to
+`X-Scf-PM-Secret`, and a deploy receiver to check `X-Scf-Signature`. Rename `forge_repo_url` and
+`forge_repo_ref` in your `*.auto.tfvars`. Move your Vault secrets
+to `secret/scf`, or set `SCF_VAULT_PATH=forge`. Keys and tokens need nothing: rotate them
+when you would anyway. The key-derivation labels did not change, so nothing stored is
+re-encrypted.
+
 ## Queue and workflow names
 
 Celery tasks, the worker queue and the Temporal namespace, task queue, workflow and activity
@@ -408,6 +441,24 @@ its database.
 3. Set `TEMPORAL_LEGACY_NAMESPACE=` (empty) on the api and the Temporal worker (Helm:
    `temporal.legacyNamespace=""`) to stop polling. The namespace can then be deleted.
 
+## What stays forge and why
+
+These names keep `forge` for good. Each would break something that cannot be migrated, or
+names a thing that is not ours to rename. `tests/rename_allowlist.toml` lists each with its
+reason, and the rename check fails on any other use.
+
+| Name | Why it stays |
+|---|---|
+| Key-derivation and MAC labels (`forge-secret-enc-v1`, `forge-cipher`, `forge-apikey`, `forge-internal-service-token-v1`, `forge-vault-dek`, ...) | They are inputs to the derivation: a new label makes every stored ciphertext and issued token unreadable. |
+| The attestation predicate type (`https://github.com/QuintinBotes/forge/attestations/changeset-provenance/v1`) | It is inside every signed in-toto statement and the `attestation.predicate_type` column, and outside verifiers match it. |
+| Values in hashed audit and run-event payloads (`"authority": "forge_policy"`, ...) | The audit chain hashes them: a new value breaks verification of every exported chain. |
+| The frozen benchmark suites and golden sets (`forge-swe`, `forge-golden-retrieval-v1`, `forge-factory-bench`), and the ctxbench `forge` arm, MCP server name and manifest keys (`forge_sha`, `forge_dirty`) | Their slugs and keys are stored with leaderboard submissions and run manifests; results stay comparable only under the same names. |
+| Real cloud names: the Terraform `project` default (`forge`, so `forge-<env>-*` resources), the `forge-tfstate` bucket and `forge/<env>/terraform.tfstate` keys, the Fly apps `forge-agents-<env>` | They name live resources and state. A new name means destroying and recreating them. |
+| Grafana dashboard uids (`forge-cost`, ...) | Grafana's file provisioning cannot change the uid of a dashboard it already has: see [Observability names](#observability-names). |
+| The `forge-official` registry slug, and Semgrep rule ids (`forge-no-*`) | Stored in installs, waivers, `nosemgrep` comments and code-scanning alerts. |
+| `TERVIN_FORGE_TOKEN` | It belongs to the tervin client. |
+| `CHANGELOG.md`, the ADRs, `docs/superpowers/`, recorded scanner output and SBOM snapshots, the triage fixture | History and recorded data, as they were written. SBOMs change at the next release. |
+
 ## Compatibility aliases due for removal
 
 | Alias | Read since | Removed in | What to do |
@@ -425,6 +476,12 @@ its database.
 | The `/srv/forge` link to `/srv/scf` in the images, and the `/var/lib/forge/mirrors` default while only it exists | 0.1.0 | 0.2.0 | Set paths under `/srv/scf`; move the mirrors directory |
 | The `/etc/forge` link to `/etc/scf` in the api and worker images | 0.1.0 | 0.2.0 | Set `config.githubAppPrivateKeyPath` and other paths under `/etc/scf` |
 | The Helm `forge:` values block, read when set | 0.1.0 | 0.2.0 | Rename it to `scf:` |
+| The `forge_session` cookie, the `X-Forge-PM-Secret` header, and `X-Forge-Signature` sent next to `X-Scf-Signature` | 0.1.0 | 0.2.0 | Change the header in your trackers and deploy receivers; browsers sign in again |
+| Credentials issued with `forge_` prefixes | 0.1.0 | 0.2.0 | Rotate keys and SCIM tokens issued before the rename |
+| The `forge` Vault path, read when `scf` cannot be | 0.1.0 | 0.2.0 | Move the secrets to `secret/scf`, or set `SCF_VAULT_PATH=forge` |
+| Browser storage keys `forge.*` / `forge-theme`, moved when first read | 0.1.0 | 0.2.0 | Nothing; a browser that has not opened SCF since the upgrade loses its saved views and theme |
+| `forge-package.yaml`, fetched when a registry has no `scf-package.yaml` | 0.1.0 | 0.2.0 | Publish manifests as `scf-package.yaml` |
+| Terraform variables `forge_repo_url` and `forge_repo_ref` | 0.1.0 | 0.2.0 | Rename them in your tfvars to `scf_repo_url` and `scf_repo_ref` |
 | The `forge-sandbox` namespace and `forge-gvisor` / `forge-kata-fc` RuntimeClasses, used while only they exist, and the `forge.dev/sandbox-runtime` toleration | 0.1.0 | 0.2.0 | Create the `scf-*` objects, label nodes `scf.dev/sandbox-runtime`, and retaint them |
 
 **`FORGE_*` environment variables (#595).** Every setting is read as `SCF_X` first, then as
@@ -459,13 +516,13 @@ The code, the Compose files, the Helm chart, the example env files and the docs 
    variable.
 4. **Shell, systemd units and CI.** Rename exported variables. The repository's scripts accept
    either name until 0.2.0.
-5. **Hosts provisioned by the Hetzner module.** The `/etc/forge/bootstrap.env` marker on new
-   hosts uses `SCF_REPO_URL`, `SCF_REPO_REF`, `SCF_COMPOSE_FILE` and `SCF_BOOTSTRAP_AT`.
+5. **Hosts provisioned by the Hetzner module.** The bootstrap marker on new hosts is
+   `/etc/scf/bootstrap.env` (`/etc/forge/bootstrap.env` on older hosts) and uses `SCF_REPO_URL`, `SCF_REPO_REF`, `SCF_COMPOSE_FILE` and `SCF_BOOTSTRAP_AT`.
    Existing hosts keep their file (the module ignores `user_data` changes); update any tooling
    of yours that reads it.
 
 **Names that stay.** `TERVIN_FORGE_TOKEN` belongs to the tervin client and is not renamed;
-`scf-cli --token-env TERVIN_FORGE_TOKEN` still reads it. Lower-case Terraform variables
-(`forge_repo_url`, ...) are not environment names and are unchanged.
+`scf-cli --token-env TERVIN_FORGE_TOKEN` still reads it. Lower-case Terraform variables are
+not environment names: see [Wire names and credentials](#wire-names-and-credentials).
 
 Release 0.2.0 stops reading the old names. Migrate before upgrading to it.

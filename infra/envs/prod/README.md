@@ -16,7 +16,7 @@ only covers what's specific to `prod`.
 | `enable_delete_protection`   | `true` (enforced)       | A stray destroy must never wipe prod data           |
 | `enable_floating_ip`         | `true`                  | Zero-downtime replacement of the primary node        |
 | `admin_ssh_cidrs`            | required, no default    | Must be set explicitly; `0.0.0.0/0` is rejected      |
-| `forge_repo_ref`             | `main` (override before apply) | Pin to a release tag/sha for a real deploy   |
+| `scf_repo_ref`               | `main` (override before apply) | Pin to a release tag/sha for a real deploy   |
 | `enable_tunnel` (Cloudflare) | `true`                  | No public 80/443 listener                            |
 
 ## HONEST CEILING — what "HA-leaning" means here
@@ -38,7 +38,7 @@ cd infra/envs/prod
 tofu init \
   -backend-config=../../backend.hcl \
   -backend-config="key=forge/prod/terraform.tfstate"
-cp terraform.tfvars.example prod.auto.tfvars   # edit non-secret values, pin forge_repo_ref
+cp terraform.tfvars.example prod.auto.tfvars   # edit non-secret values, pin scf_repo_ref
 export TF_VAR_hcloud_token=...
 export TF_VAR_cloudflare_api_token=...
 tofu plan -out tfplan

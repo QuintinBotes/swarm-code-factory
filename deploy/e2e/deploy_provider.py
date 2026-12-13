@@ -51,7 +51,7 @@ class App(BaseHTTPRequestHandler):
         if self.path == "/rules":
             App.rules = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["rules"]
             return self._answer(200, {})
-        if self.headers.get("X-Forge-Signature") != HOOK_SECRET:
+        if self.headers.get("X-Scf-Signature") != HOOK_SECRET:
             return self._answer(403, {})
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         deploy_id = str(uuid.uuid4())
@@ -196,7 +196,7 @@ def app_key() -> str:
     from cryptography.hazmat.primitives.asymmetric import rsa
 
     return (
-        rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        rsa.generate_private_key(public_exponent=65537, key_size=3072)
         .private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,

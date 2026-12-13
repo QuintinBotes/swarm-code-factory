@@ -45,9 +45,9 @@ describe("ScfApiClient credentials in the browser", () => {
 
   it("still sends a token pinned at construction (tests, server-side callers)", async () => {
     const fetchImpl = stub();
-    await new ScfApiClient({ fetch: fetchImpl, token: "forge_system_pinned" }).health();
+    await new ScfApiClient({ fetch: fetchImpl, token: "scf_system_pinned" }).health();
 
-    expect(authHeader(fetchImpl)).toBe("Bearer forge_system_pinned");
+    expect(authHeader(fetchImpl)).toBe("Bearer scf_system_pinned");
   });
 
   it("announces the end of the session when a request is answered 401", async () => {

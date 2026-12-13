@@ -40,5 +40,5 @@ networks:
   sandbox_egress:
     name: ${COMPOSE_PROJECT_NAME}_sandbox_egress
 volumes:
-  forge_repos:
+  scf_repos:
     name: ${COMPOSE_PROJECT_NAME}_repos
