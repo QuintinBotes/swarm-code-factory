@@ -479,6 +479,13 @@ def start_governed_run(
         problems.append("task_repository_mismatch")
     if problems or task is None:
         raise GovernedRunRefused("; ".join(problems))
+    refuse_spent_caps(  # as the direct path does, before any gate runs (#898)
+        session_analytics(session),
+        workspace_id=workspace_id,
+        project_id=task.project_id,
+        repository=target.repo if (target := objective.primary_repo_target) else None,
+        task_id=task.id,
+    )
     objective = _with_task_spec(objective, task)
     own = {k: v for k, v in objective.context.items() if k not in STRIPPED_CONTEXT}
     trigger: dict[str, object] = {

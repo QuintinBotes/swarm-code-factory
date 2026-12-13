@@ -130,7 +130,7 @@ function makeClient(overrides: Partial<ScfApiClient> = {}): ScfApiClient {
   } as unknown as ScfApiClient;
 }
 
-function renderView(client: ScfApiClient) {
+function renderView(client: ScfApiClient, workspaceId: string | null = WORKSPACE) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -142,7 +142,7 @@ function renderView(client: ScfApiClient) {
     );
   }
   return render(
-    <SsoSettingsView workspaceId={WORKSPACE} client={client} />,
+    <SsoSettingsView workspaceId={workspaceId ?? undefined} client={client} />,
     { wrapper: Wrapper },
   );
 }
@@ -155,6 +155,15 @@ beforeEach(() => {
 });
 
 describe("SsoSettingsView", () => {
+  it("loads the signed-in user's workspace when given none (#904)", async () => {
+    const client = makeClient({
+      me: vi.fn(() => Promise.resolve({ user_id: "u1", workspace_id: WORKSPACE })),
+    });
+    renderView(client, null);
+    await waitFor(() => expect(client.getSsoConfig).toHaveBeenCalledWith(WORKSPACE));
+    expect(client.getSsoConfig).not.toHaveBeenCalledWith("default");
+  });
+
   it("renders the loading skeleton while the config loads", () => {
     renderView(
       makeClient({ getSsoConfig: vi.fn(() => new Promise<SsoConfig>(() => {})) }),
