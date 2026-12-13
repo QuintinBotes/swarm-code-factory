@@ -328,6 +328,27 @@ def _sub_kv_secrets(text: str) -> str:
     return "".join(parts)
 
 
+def _sub_jwts(text: str) -> str:
+    """``_JWT_RE.sub(REDACTED, text)``, tried only at each ``eyJ``.
+
+    Anchored there, a try fails at once inside a ``[\\w-]`` run (the lookbehind) and
+    otherwise stops at the second ``.``, so a long run of ``eyJ`` costs linear time.
+    """
+    parts: list[str] = []
+    done = 0
+    start = text.find("eyJ")
+    while start != -1:
+        match = _JWT_RE.match(text, start)
+        if match:
+            parts += (text[done:start], REDACTED)
+            done = match.end()
+        start = text.find("eyJ", max(start + 1, done))
+    if not parts:
+        return text
+    parts.append(text[done:])
+    return "".join(parts)
+
+
 def redact_secrets(text: str) -> str:
     """Return ``text`` with secrets masked. Idempotent and never raises.
 
@@ -360,6 +381,6 @@ def redact_secrets(text: str) -> str:
         text = _NAMED_SECRET_RE.sub(_masked_value, text)
         text = _sub_kv_secrets(text)
     if "eyJ" in text:
-        text = _JWT_RE.sub(REDACTED, text)
+        text = _sub_jwts(text)
     text = _AWS_KEY_RE.sub(REDACTED, text)
     return text
