@@ -235,12 +235,18 @@ EXPECTED_MODELS = [
     # J outcome feedback (spec J §2.5): one append-only reinforced/weakened
     # row per (run, fact) a closed PR produced.
     "WorldFactFeedback",
+    # #760: the documents read for facts, and what a daily limit has used.
+    "WorldDocument",
+    "WorldAllowance",
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",
     # #625: the outbox of pages to a person, and where a workspace's go.
     "Page",
     "PagingSetting",
+    # #610: who stopped the factory, and who resumed it.
+    "FactoryPause",
+    "FactoryStop",
 ]
 
 # Tables that are NOT the tenant root and therefore must carry a workspace FK.
@@ -273,6 +279,8 @@ NON_WORKSPACE_SCOPED = {
     # observability-analytics): rates are not tenant data, mirroring
     # F38's ``model_price``.
     "fx_rate",
+    # #610: the kill switch stops every workspace.
+    "factory_stop",
 }
 
 

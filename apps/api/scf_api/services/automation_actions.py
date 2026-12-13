@@ -67,6 +67,7 @@ from scf_board.sql_service import SqlAlchemyBoardService
 from scf_contracts.automation import AutomationActionType
 from scf_contracts.enums import IncidentSeverity, SprintState
 from scf_contracts.pm import PMAdapter, ScfPriority, ScfTask, StatusCategory
+from scf_db.factory_pause import autonomy_disabled
 from scf_db.models import ApprovalRequest as ApprovalRequestRow
 from scf_db.models import AutomationRule, HeldAutomationAction
 from scf_db.models.enums import ApprovalStatus as DbApprovalStatus
@@ -445,8 +446,10 @@ def standing_authorisation(
 
     The newest request a person decided for the repository decides (#195): approved,
     it stands; a later one they reject revokes it. Undecided or expired ones count
-    for nothing.
+    for nothing. ``SCF_AUTONOMY_DISABLED`` overrides them all: a person decides (#610).
     """
+    if autonomy_disabled():
+        return None
     rows = session.scalars(
         select(ApprovalRequestRow)
         .where(

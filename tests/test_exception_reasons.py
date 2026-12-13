@@ -58,6 +58,7 @@ PASSED_ON = {
     "pause",
     "proof_pause",
     "refused.reason",
+    "refusal.reason",
     "result.error",
     "result.status.value",
     "result.stop_detail",
@@ -276,3 +277,8 @@ def test_an_agent_run_outside_a_workflow_names_its_own_reason() -> None:
     assert agent_run_reason({"error": "boom", "stop_reason": "time_limit"}) == "run_limit"
     assert agent_run_reason(None) is ExceptionReason.RUN_FAILED
     assert reason_for(None, "never heard of it") is ExceptionReason.NEEDS_HUMAN_INPUT
+
+
+@pytest.mark.parametrize("refusal", ["spend_cap_reached: budget 'a'", "spend_cap_unavailable: x"])
+def test_a_hard_cap_refusal_is_a_spend_cap(refusal: str) -> None:
+    assert reason_for(refusal) is ExceptionReason.SPEND_CAP

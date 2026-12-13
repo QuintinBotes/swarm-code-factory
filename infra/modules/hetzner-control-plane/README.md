@@ -50,8 +50,8 @@ module "control_plane" {
 
   # Bootstrap: install Docker + clone the stack, but DON'T auto-start
   # (inject secrets first, then `docker compose up -d`).
-  forge_repo_url    = "https://github.com/your-org/swarm-code-factory.git"
-  forge_repo_ref    = "main"
+  scf_repo_url    = "https://github.com/your-org/swarm-code-factory.git"
+  scf_repo_ref    = "main"
   compose_autostart = false
 }
 ```
@@ -81,7 +81,7 @@ touch the data. Set `enable_delete_protection = true` in prod so a stray
 clearing protection.
 
 cloud-init mounts them by their stable `/dev/disk/by-id/scsi-0HC_Volume_<id>`
-path under `/mnt/forge/postgres` and `/mnt/forge/minio` (see
+path under `/mnt/scf/postgres` and `/mnt/scf/minio` (`/mnt/forge/...` on hosts provisioned before the rename) (see
 `volume_devices` output). Point the compose named-volume bind targets at these
 mount paths in production.
 
@@ -91,7 +91,7 @@ mount paths in production.
 
 1. Installs Docker Engine + the compose plugin from Docker's apt repo.
 2. Mounts the attached data volumes (`nofail`, added to `/etc/fstab`).
-3. If `forge_repo_url` is set, clones it at `forge_repo_ref` to `/opt/forge`.
+3. If `scf_repo_url` is set, clones it at `scf_repo_ref` to `/opt/scf` (`/opt/forge` on hosts provisioned before the rename).
 4. If `compose_autostart = true`, runs `docker compose -f <compose_file> up -d`.
 
 **Secrets are never baked into user_data.** Keep `compose_autostart = false`

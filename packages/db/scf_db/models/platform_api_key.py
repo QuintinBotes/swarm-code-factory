@@ -55,7 +55,7 @@ class PlatformAPIKey(WorkspaceScopedModel):
     key_id: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     #: Hex HMAC-SHA256(pepper, secret) — one-way, never the token itself.
     key_hash: Mapped[str] = mapped_column(String(128), nullable=False)
-    #: Masked display form, e.g. ``forge_svc_a1b2c3d4…wxyz``.
+    #: Masked display form, e.g. ``scf_svc_a1b2c3d4…wxyz``.
     key_prefix: Mapped[str] = mapped_column(String(40), nullable=False)
     kind: Mapped[PlatformKeyKind] = mapped_column(enum_type(PlatformKeyKind), nullable=False)
     #: Role this key authenticates as; capped at the creator's role (AC8).

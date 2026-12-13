@@ -192,8 +192,9 @@ def audit_criteria(
             model = reviewer_model(session, workspace_id=inp.workspace_id, project_id=project_id)
         ensure_heterogeneous(builder.model, model)
         client = verifier(model)  # no key for its provider: not configured
-    except ReviewerRefused:
-        return None, VERIFIER_NOT_CONFIGURED
+    except ReviewerRefused as refused:
+        spent = refused.reason.startswith("spend_cap")  # a spent hard cap (#899)
+        return None, refused.reason if spent else VERIFIER_NOT_CONFIGURED
     texts = {
         str(c.get("id")): f"{c.get('id')}: {c.get('text')}"
         for c in (builder.inputs or {}).get("acceptance_criteria") or []

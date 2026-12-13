@@ -32,9 +32,11 @@ class RunCostScope:
 
     meter: UsageSink
     workspace_id: uuid.UUID
-    agent_run_id: uuid.UUID
+    #: None for a run's checks: their verifier and reviewer runs are recorded after the calls.
+    agent_run_id: uuid.UUID | None
     task_id: uuid.UUID | None = None
     project_id: uuid.UUID | None = None
+    workflow_run_id: uuid.UUID | None = None
 
 
 class MeteredModelClient:
@@ -64,6 +66,7 @@ class MeteredModelClient:
                 completion_tokens=usage.output_tokens if usage else 0,
                 occurred_at=datetime.now(UTC),
                 agent_run_id=scope.agent_run_id,
+                workflow_run_id=scope.workflow_run_id,
                 task_id=scope.task_id,
                 project_id=scope.project_id,
             )

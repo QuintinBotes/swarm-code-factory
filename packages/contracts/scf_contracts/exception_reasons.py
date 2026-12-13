@@ -30,6 +30,8 @@ class ExceptionReason(enum.StrEnum):
     """What a person is needed for."""
 
     # A decision a person makes.
+    #: A person paused the factory; whether to resume is theirs to decide (#610).
+    FACTORY_PAUSED = "factory_paused"
     APPROVAL = "approval"
     DEPLOY_APPROVAL = "deploy_approval"
     HELD_ACTION = "held_action"
@@ -142,6 +144,9 @@ REASON_BY_CODE: dict[str, ExceptionReason] = {
     "subagents_not_permitted": _R.POLICY_DENIED,
     # A launched run's.
     "wall_clock_limit_exceeded": _R.RUN_LIMIT,
+    # A spent or unreadable hard budget cap (#626).
+    "spend_cap_reached": _R.SPEND_CAP,
+    "spend_cap_unavailable": _R.SPEND_CAP,
     # ``RunStopReason``.
     "budget": _R.SPEND_CAP,
     "confidence_gate": _R.NEEDS_HUMAN_INPUT,
