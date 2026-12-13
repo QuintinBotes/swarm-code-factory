@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Iterator
 
+from scf_agent.interrupts import raise_if_out_of_time
 from scf_agent.providers import translate
 from scf_agent.providers.local_cli.backends import CliResult, add_usage, backend_for, run_cli
 from scf_agent.providers.local_cli.detect import CliName
@@ -212,6 +213,7 @@ class LocalCliModelClient:
                 env=self._backend.env(work_dir),
             )
         except Exception as exc:
+            raise_if_out_of_time(exc)
             # Mirrors run_cli's own "never raises" contract: anything that can go
             # wrong building/writing the schema file or constructing argv must
             # fold into a CliResult, not escape complete(). 1 is the same

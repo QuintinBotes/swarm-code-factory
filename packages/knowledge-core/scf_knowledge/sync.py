@@ -55,6 +55,7 @@ from scf_contracts.dtos import Chunk, IndexResult, KnowledgeRules
 from scf_contracts.enums import KnowledgeSourceKind, SyncMode
 from scf_db.models import KnowledgeSource
 from scf_knowledge.chunking import DEFAULT_MAX_CHARS, chunk_file
+from scf_knowledge.interrupts import INTERRUPTS
 from scf_knowledge.redaction import redact_secrets
 from scf_knowledge.symbols import symbol_chunks
 from scf_knowledge.tracker import CommitRecord, commit_chunks, issue_chunks, pull_chunks
@@ -221,6 +222,8 @@ def embed_backlog(store: object, source_id: str) -> tuple[int, list[str]]:
         return 0, []
     try:
         return store.embed_missing(source_id)
+    except INTERRUPTS:
+        raise
     except Exception as exc:  # the backlog retries on the next sync
         return 0, [f"embedding backlog: {type(exc).__name__}"]
 
