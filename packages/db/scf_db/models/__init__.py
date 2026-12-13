@@ -205,9 +205,11 @@ from scf_db.models.workflow_editor import (
 )
 from scf_db.models.workspace import APIKey, DeviceAuthorization, SignInLink, User, Workspace
 from scf_db.models.world import (
+    WorldAllowance,
     WorldClass,
     WorldDecision,
     WorldDerivation,
+    WorldDocument,
     WorldEntity,
     WorldEntityMerge,
     WorldEvidence,
@@ -412,9 +414,11 @@ __all__ = [
     "WorkflowState",
     "WorkflowStationVisit",
     "Workspace",
+    "WorldAllowance",
     "WorldClass",
     "WorldDecision",
     "WorldDerivation",
+    "WorldDocument",
     "WorldEntity",
     "WorldEntityMerge",
     "WorldEvidence",
