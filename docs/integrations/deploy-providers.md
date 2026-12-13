@@ -75,7 +75,7 @@ pipeline too.
 
 | Check | Refuses unless |
 |---|---|
-| `policy_allows` (always) | the pipeline is enabled, the repository's `.forge/policy.yaml` can be read, and its `deploy_rules` declare the environment or declare none |
+| `policy_allows` (always) | the pipeline is enabled, the repository's `.scf/policy.yaml` (or, until 0.2.0, `.forge/policy.yaml`) can be read, and its `deploy_rules` declare the environment or declare none |
 | `ci_green` (the default) | the commit, given by its full hash, has check runs, and every one completed and passed |
 | `spec_validated` | the merge gate recorded that the change met its spec, on this commit or on the pull request merged as it; a change with no spec has no such record |
 | `security_clean` | never yet: SCF does not count a commit's security findings, so leave it out of `required_checks` |
