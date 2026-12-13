@@ -10,7 +10,8 @@ from __future__ import annotations
 import importlib.util
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
 from itertools import product
 from pathlib import Path
@@ -20,13 +21,20 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from conftest import T0, FakeClock
-from sqlalchemy import Engine, inspect, text
+from sqlalchemy import Engine, inspect, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_db.models  # noqa: F401
 from scf_db.base import Base
-from scf_db.models import AgentRun, Workspace, WorldFact
+from scf_db.models import (
+    AgentRun,
+    KnowledgeSource,
+    Workspace,
+    WorldAllowance,
+    WorldDocument,
+    WorldFact,
+)
 from scf_world import (
     ConflictError,
     FeedbackOutcome,
@@ -41,6 +49,7 @@ from scf_world import (
     held_at,
     holds_at,
 )
+from scf_world.documents import claim_document, reserve
 
 WORLD_TABLES = [
     "world_class",
@@ -369,6 +378,131 @@ def test_sql_and_python_agree_on_what_is_true_and_known(
             assert {fact.id for fact in found} == believed & true, (at, as_of)
             seen |= believed & true
         assert 0 < len(seen) < len(facts)  # some were found, and not all of them
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "world_fact",
+        "world_evidence",
+        "world_extraction_drop",
+        "world_derivation",
+        "world_decision",
+        "world_fact_feedback",
+    ],
+)
+def test_an_append_only_table_cannot_be_emptied(
+    pg_factory: sessionmaker[Session], table: str
+) -> None:
+    with pg_factory() as session, pytest.raises(DBAPIError, match="append-only"):
+        session.execute(text(f"TRUNCATE {table} CASCADE"))
+
+
+def _at_once[T](work: Callable[[int], T], times: int) -> list[T]:
+    """``work`` on ``times`` threads that start together."""
+    barrier = threading.Barrier(times)
+
+    def start(number: int) -> T:
+        barrier.wait(timeout=60)
+        return work(number)
+
+    with ThreadPoolExecutor(times) as pool:
+        return list(pool.map(start, range(times)))
+
+
+def test_workers_racing_for_the_last_pages_never_pass_the_daily_limit(
+    pg_factory: sessionmaker[Session],
+) -> None:
+    workspace_id = _workspace(pg_factory)
+
+    def worker(_number: int) -> bool:
+        with pg_factory() as session:
+            took = reserve(session, workspace_id, "source:x", 3, limit=10, now=T0)
+            session.commit()
+            return took
+
+    assert sorted(_at_once(worker, 8)) == [False] * 5 + [True] * 3
+    with pg_factory() as session:
+        used = session.scalars(
+            select(WorldAllowance.used).where(WorldAllowance.workspace_id == workspace_id)
+        ).all()
+    assert used == [9]
+
+
+def test_two_workers_share_a_source_and_its_daily_limit(
+    pg_factory: sessionmaker[Session],
+) -> None:
+    workspace_id = _workspace(pg_factory)
+    with pg_factory() as session:
+        source = KnowledgeSource(
+            workspace_id=workspace_id,
+            kind="repo",
+            name="docs",
+            uri="docs",
+            config={"world": {"pages_per_day": 1}},
+        )
+        session.add(source)
+        session.flush()
+        documents = [
+            WorldDocument(
+                workspace_id=workspace_id,
+                knowledge_source_id=source.id,
+                source_ref=f"{name}.md",
+                version=1,
+                content_hash=name,
+                text="One page.",
+            )
+            for name in "ab"
+        ]
+        session.add_all(documents)
+        session.commit()
+        first, second = (document.id for document in documents)
+
+    def claim(document_id: uuid.UUID) -> bool:
+        with pg_factory() as session:
+            claimed = claim_document(session, document_id, now=T0)
+            session.commit()
+            return claimed is not None
+
+    # One document is one worker's; and of two documents only one fits in the day.
+    assert sorted(_at_once(lambda _n: claim(first), 2)) == [False, True]
+    assert sorted(_at_once(lambda n: claim((first, second)[n]), 2)) == [False, False]
+    with pg_factory() as session:
+        assert [
+            session.get_one(WorldDocument, document_id).status for document_id in (first, second)
+        ] == ["running", "waiting"]
+
+
+def test_a_place_in_a_document_is_quoted_once(pg_factory: sessionmaker[Session]) -> None:
+    workspace_id = _workspace(pg_factory)
+    with pg_factory() as session:
+        repo = WorldRepository(session)
+        fact_id, _ = _insert_fact(repo, workspace_id)
+        document = WorldDocument(
+            workspace_id=workspace_id, source_ref="a.md", version=1, content_hash="x"
+        )
+        session.add(document)
+        session.commit()
+        document_id = document.id
+
+    def quote(_number: int) -> uuid.UUID:
+        with pg_factory() as session:
+            evidence = WorldRepository(session).insert_evidence(
+                workspace_id,
+                fact_id=fact_id,
+                source_ref="a.md",
+                chunk_index=0,
+                quote="Acme",
+                start_offset=0,
+                end_offset=4,
+                doc_time=None,
+                document_id=document_id,
+                now=T0,
+            )
+            session.commit()
+            return evidence.id
+
+    assert len(set(_at_once(quote, 4))) == 1
 
 
 def test_a_closed_and_a_reopened_fact_keep_their_quotes(pg_factory: sessionmaker[Session]) -> None:

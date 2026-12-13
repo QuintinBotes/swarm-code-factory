@@ -11,10 +11,10 @@ from __future__ import annotations
 import os
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_agent.providers import (
     LocalCliBridgeClient,
@@ -31,14 +31,18 @@ from scf_contracts import AgentObjective, AgentRunResult, ModelClient, RunStatus
 from scf_contracts import env as scf_env
 from scf_contracts.orchestration_config import AgentRole
 from scf_contracts.review import ReviewVerdict
+from scf_db.models import Task
 from scf_db.role_config import SqlRoleConfigStore
 from scf_orchestration_policy.role_config import resolve_effective_config
 from scf_worker.agent_runner import (
     _default_redactor,
     _run_token_budget,
     build_agent_runner,
+    metered_model_client,
     run_objective,
 )
+from scf_worker.observability import build_usage_meter
+from scf_worker.observability.cost import RunCostScope
 from scf_worker.run_workspace import _git_out, detached_worktree, instructions_at
 
 __all__ = [
@@ -49,6 +53,7 @@ __all__ = [
     "ReviewerRefused",
     "builder_that_runs",
     "ensure_heterogeneous",
+    "metered_check_client",
     "parse_verdict",
     "refuse_silent_cli",
     "review_change",
@@ -216,6 +221,46 @@ def reviewer_client(model: str) -> ModelClient:
         return build_model_client(config, redactor=_default_redactor())
     except ModelClientError as exc:
         raise ReviewerRefused("reviewer_not_configured", str(exc)) from exc
+
+
+def metered_check_client(
+    make: Callable[[str], ModelClient],
+    factory: sessionmaker[Session],
+    *,
+    workspace_id: uuid.UUID,
+    workflow_run_id: uuid.UUID,
+    task: Task,
+    repository: str | None,
+) -> Callable[[str], ModelClient]:
+    """``make``'s clients for a run's checks, each call in the cost ledger (#899).
+
+    The calls are keyed on the workflow run and its task, never on an agent run: a check's
+    verifier or reviewer run is recorded after its calls. A spent hard cap over the task
+    refuses the client, so the check pauses for a person as with no model configured.
+    """
+    from scf_api.services.observability_analytics_service import build_analytics_service
+
+    def build(model: str) -> ModelClient:
+        refusal = build_analytics_service(factory).hard_cap_refusal(
+            workspace_id=workspace_id,
+            project_id=task.project_id,
+            repository=repository,
+            task_id=task.id,
+            refuse_unreadable_store=False,  # the run was admitted
+        )
+        if refusal is not None:
+            raise ReviewerRefused(refusal.reason, refusal.reason)
+        scope = RunCostScope(
+            build_usage_meter(factory),
+            workspace_id=workspace_id,
+            agent_run_id=None,
+            workflow_run_id=workflow_run_id,
+            task_id=task.id,
+            project_id=task.project_id,
+        )
+        return metered_model_client(make(model), scope)
+
+    return build
 
 
 def reviewer_tools(root: Path) -> ToolRegistry:

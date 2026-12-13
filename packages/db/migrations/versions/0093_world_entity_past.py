@@ -3,7 +3,7 @@
 Idempotent like 0044: creates the table only where it is missing.
 
 Revision ID: 0093_world_entity_past
-Revises: 0088_factory_pause
+Revises: 0089_world_reading
 Create Date: 2026-12-10
 """
 
@@ -18,7 +18,7 @@ from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
 revision: str = "0093_world_entity_past"
-down_revision: str | None = "0088_factory_pause"
+down_revision: str | None = "0089_world_reading"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
