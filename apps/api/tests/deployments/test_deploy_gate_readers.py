@@ -331,7 +331,7 @@ def test_a_pipeline_shows_no_credential(
         dev = s.scalars(select(Environment).where(Environment.name == "dev")).one()
         dev.provider_config = {"secret": "v", "headers": {"X-Api-Key": "v", "X-Team": "web"}}
         s.commit()
-    shown = client_factory(UserRole.VIEWER).get(f"/projects/{project_id}/pipeline").json()
+    shown = admin.get(f"/projects/{project_id}/pipeline").json()
     assert shown["environments"][0]["provider_config"] == {
         "secret": "***",
         "headers": {"X-Api-Key": "***", "X-Team": "web"},

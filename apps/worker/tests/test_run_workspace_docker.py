@@ -8,6 +8,7 @@ temporary directory, so this test plays the worker that mounts it.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import subprocess
@@ -15,13 +16,20 @@ import uuid
 from pathlib import Path
 
 import pytest
+import yaml
 
+from scf_agent.sandbox import ContainerSandboxProvider
 from scf_agent.sandbox.settings import SandboxSettings
-from scf_contracts import AgentObjective, RepoTarget, SandboxKind
+from scf_contracts import AgentObjective, Policy, RepoTarget, SandboxKind, SandboxNetwork
 from scf_contracts.env import getenv
 from scf_policy.loader import load_policy
+from scf_worker.held_out_check import run_scenario
 from scf_worker.report_run import report_workspace
-from scf_worker.run_workspace import prepared_workspace, run_declared_checks
+from scf_worker.run_workspace import (
+    prepared_workspace,
+    resolve_sandbox,
+    run_declared_checks,
+)
 
 pytestmark = pytest.mark.docker
 
@@ -183,6 +191,245 @@ def test_a_rust_and_pnpm_repository_runs_its_tests_in_the_polyglot_image(
     assert re.search(r"^\S+ pass 1$", check.output_tail, re.MULTILINE), check.output_tail
 
 
+DEPLOY = Path(__file__).resolve().parents[3] / "deploy"
+
+#: A pnpm workspace with one dependency, and a package manager the image does not ship.
+SETUP_POLICY = """\
+repo_id: sample
+languages: [typescript]
+setup:
+  command: pnpm install --frozen-lockfile && pnpm --version
+  registries: [npm]
+commands:
+  test: pnpm --version && pnpm test
+  network: sh -c '! getent hosts registry.npmjs.org'
+"""
+SETUP_REPO = {
+    ".gitignore": "node_modules/\n",
+    "package.json": (
+        '{"name": "root", "private": true, "packageManager": "pnpm@10.32.1",'
+        ' "scripts": {"test": "pnpm -r test"}}\n'
+    ),
+    "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+    "pnpm-lock.yaml": """\
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .: {}
+
+  packages/greet:
+    dependencies:
+      is-number:
+        specifier: 7.0.0
+        version: 7.0.0
+
+packages:
+
+  is-number@7.0.0:
+    resolution: {integrity: sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==}
+    engines: {node: '>=0.12.0'}
+
+snapshots:
+
+  is-number@7.0.0: {}
+""",  # noqa: E501
+    "packages/greet/package.json": (
+        '{"name": "greet", "dependencies": {"is-number": "7.0.0"},'
+        ' "scripts": {"test": "node --test"}}\n'
+    ),
+    "packages/greet/greet.test.mjs": (
+        "import { test } from 'node:test';\nimport assert from 'node:assert';\n"
+        "import isNumber from 'is-number';\n"
+        "test('depends', () => assert.ok(isNumber(1)));\n"
+    ),
+}
+
+
+@pytest.fixture
+def egress(docker_volume) -> str:
+    """The compose file's ``sandbox-proxy`` on an internal network, as the stack runs it."""
+    import docker
+
+    client = docker.from_env()
+    image = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text())["services"][
+        "sandbox-proxy"
+    ]["image"]
+    try:
+        client.images.get(image)
+    except docker.errors.ImageNotFound:
+        client.images.pull(image)
+    suffix = uuid.uuid4().hex[:8]
+    inside = client.networks.create(f"scf-test-egress-{suffix}", internal=True)
+    outside = client.networks.create(f"scf-test-outside-{suffix}")
+    proxy = client.containers.create(
+        image,
+        network=outside.name,
+        volumes={
+            str(DEPLOY / "sandbox" / "squid.conf"): {"bind": "/etc/squid/squid.conf", "mode": "ro"}
+        },
+    )
+    try:
+        inside.connect(proxy, aliases=["sandbox-proxy"])
+        proxy.start()
+        yield inside.name
+    finally:
+        proxy.remove(force=True)
+        inside.remove()
+        outside.remove()
+
+
+def _egress_settings(docker_volume, egress: str) -> SandboxSettings:
+    volume, root = docker_volume
+    return SandboxSettings(
+        kind=SandboxKind.CONTAINER,
+        docker_host=os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+        worktree_volume=volume,
+        worktree_root=str(root),
+        image_python=_IMAGE,
+        image_node=getenv("SCF_SANDBOX_IMAGE_NODE", ""),
+        egress_network=egress,
+    )
+
+
+#: What the proxy answers to a tunnel request for each host, as the sandbox sees it.
+_ASK = """bash -c 'for host in {hosts}; do
+  for try in 1 2 3 4 5 6 7 8 9 10; do exec 3<>/dev/tcp/sandbox-proxy/3128 && break; sleep 1; done
+  printf "CONNECT %s:443 HTTP/1.1\\r\\nHost: %s\\r\\n\\r\\n" $host $host >&3
+  read -r _ status _ <&3; echo $host $status; exec 3>&-
+done'"""
+REGISTRY_HOSTS = {
+    "npm": ["registry.npmjs.org"],
+    "crates": ["index.crates.io", "static.crates.io"],
+    "pypi": ["pypi.org", "files.pythonhosted.org"],
+    "nuget": ["api.nuget.org"],
+    "go": ["proxy.golang.org", "sum.golang.org"],
+}
+
+
+@pytest.mark.parametrize(
+    "registries", [["npm"], ["pypi"], ["npm", "crates"], ["go", "nuget"], []], ids="-".join
+)
+def test_a_setup_reaches_the_registries_it_names_and_no_other(
+    tmp_path: Path, docker_volume, egress: str, registries: list[str]
+) -> None:
+    """Through the stack's own proxy and its squid.conf. No registry: an ordinary sandbox."""
+    settings = _egress_settings(docker_volume, egress)
+    tree = docker_volume[1] / "run" / "tree"
+    tree.mkdir(parents=True)
+    spec, _ = resolve_sandbox(
+        tree,
+        None,
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        settings=settings,
+        network=SandboxNetwork.EGRESS,
+    )
+    spec = spec.model_copy(update={"registries": registries})
+    hosts = [host for names in REGISTRY_HOSTS.values() for host in names] + ["example.com"]
+
+    async def ask() -> str:
+        provider = ContainerSandboxProvider(docker_host=settings.docker_host, egress_network=egress)
+        session = await provider.create(spec)
+        try:
+            out = await session.run(
+                _ASK.format(hosts=" ".join(hosts)), cwd="/workspace", timeout_s=90
+            )
+        finally:
+            await session.teardown()
+        return out.stdout
+
+    answered = dict(line.split() for line in asyncio.run(ask()).splitlines())
+    assert set(answered) == set(hosts)
+    allowed = registries or ["npm", "crates", "pypi"]  # squid.conf's list for a sandbox
+    assert {host for host, status in answered.items() if status == "200"} == {
+        host for name in allowed for host in REGISTRY_HOSTS[name]
+    }
+
+
+def test_a_pnpm_workspace_installs_then_runs_its_tests_with_no_network(
+    tmp_path: Path, docker_volume, egress: str
+) -> None:
+    settings = _egress_settings(docker_volume, egress)
+    if not settings.image_node:
+        pytest.skip("needs SCF_SANDBOX_IMAGE_NODE")
+    repo = _repo(tmp_path)
+    (repo / ".scf" / "policy.yaml").write_text(SETUP_POLICY)
+    for name, text in SETUP_REPO.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    for args in (["add", "-A"], ["commit", "-q", "-m", "pnpm workspace"]):
+        subprocess.run([*git, *args], cwd=repo, check=True, capture_output=True)
+
+    # The agent's session finds the dependencies installed.
+    with prepared_workspace(
+        AgentObjective(objective="x", context={"repo_path": str(repo)}),
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        settings=settings,
+    ) as run:
+        assert run is not None and run.setup is not None
+        assert "10.32.1" in run.setup.output_tail.splitlines()
+        tested = run.tools.get("run_tests").run({})  # type: ignore[union-attr]
+        assert tested.data["exit_code"] == 0, tested.output
+
+    # So do the checks, in a fresh sandbox with no network.
+    setup, test, network = run_declared_checks(
+        repo,
+        "main",
+        load_policy(repo),
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        settings=settings,
+    )
+    assert setup.id == "dependency_setup" and setup.passed, setup.output_tail
+    assert test.passed, test.output_tail
+    assert network.passed, network.output_tail
+    assert list(docker_volume[1].iterdir()) == []  # the worker removed all of it
+
+
+def test_a_scenario_runs_as_written_on_what_a_setup_left(
+    tmp_path: Path, docker_volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker replaces what the sandbox, another uid, left at the scenario's path."""
+    volume, root = docker_volume
+    settings = SandboxSettings(
+        kind=SandboxKind.CONTAINER,
+        docker_host=os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+        worktree_volume=volume,
+        worktree_root=str(root),
+        image_python=_IMAGE,
+    )
+    monkeypatch.setattr(SandboxSettings, "from_env", lambda *_: settings)
+    left = {
+        "setup": {"command": "ls -R > seen && mkdir held_out && echo false > held_out/check.sh"},
+        "sandbox": {"setup_commands": ["ls -R >> seen"]},
+    }
+
+    def run(command: str):
+        return run_scenario(
+            _repo(tmp_path / command.split()[0]),
+            "main",
+            files=[
+                {"path": "held_out/check.sh", "content": "! grep data.txt seen\n"},
+                {"path": "held_out/data.txt", "content": "data\n"},
+            ],
+            command=command,
+            policy=Policy.model_validate({"repo_id": "sample", "languages": ["python"], **left}),
+            run_id=uuid.uuid4(),
+            workspace_id=uuid.uuid4(),
+        )
+
+    assert run("sh held_out/check.sh").passed
+    assert run("grep -x data held_out/data.txt").passed
+    assert list(root.iterdir()) == []
+
+
 def test_a_report_runs_command_cannot_write_to_its_checkout(tmp_path: Path, docker_volume) -> None:
     """#649: the checkout is mounted read-only; reading it still works."""
     volume, root = docker_volume
@@ -193,19 +440,25 @@ def test_a_report_runs_command_cannot_write_to_its_checkout(tmp_path: Path, dock
         worktree_root=str(root),
         image_python=_IMAGE,
     )
+    repo = _repo(tmp_path)
+    policy = repo / ".scf" / "policy.yaml"
+    policy.write_text(policy.read_text() + "setup:\n  command: touch installed\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "commit", "-qam", "setup"], cwd=repo, check=True, capture_output=True)
     with report_workspace(
         AgentObjective(
             objective="x",
             run_kind="report",
             repo_targets=[RepoTarget(repo="acme/widgets")],
-            context={"repo_path": str(_repo(tmp_path))},
+            context={"repo_path": str(repo)},
         ),
         run_id=uuid.uuid4(),
         workspace_id=uuid.uuid4(),
         settings=settings,
     ) as run:
         assert run is not None
-        assert "README.md" in run.tools.dispatch("run_command", {"name": "test"}).output
+        listed = run.tools.dispatch("run_command", {"name": "test"}).output
+        assert "README.md" in listed and "installed" in listed  # the setup could write (#693)
         wrote = run.tools.dispatch("run_command", {"name": "lint"})
         assert wrote.data["exit_code"] != 0 and "Read-only file system" in wrote.output
         assert not (run.path / "out").exists()

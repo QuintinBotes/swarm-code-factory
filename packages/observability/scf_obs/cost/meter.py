@@ -7,7 +7,7 @@ replay never double-counts), and returns the :class:`CostRecord` that F06's
 step sink stamps onto the per-step trace. One emission, three sinks.
 
 Guarded emission (spec AC7): a metric-export failure never raises; a
-ledger-write failure increments ``forge_cost_emit_failures_total`` and
+ledger-write failure increments ``scf_cost_emit_failures_total`` and
 re-raises only in strict mode — cost/observability must never crash a run.
 """
 
@@ -73,7 +73,7 @@ class UsageMeter:
             record = self._ledger.upsert_event(usage, cost=cost, price_id=price_id)
         except Exception:
             # The ledger is the authoritative billing record: a gap must be
-            # alertable (forge_cost_emit_failures_total), never silent — but it
+            # alertable (scf_cost_emit_failures_total), never silent — but it
             # must not crash the calling run outside strict mode.
             self._safe(lambda m: m.record_cost_emit_failure(reason="ledger"))
             if self._strict:

@@ -52,7 +52,7 @@ def test_install_otel_wires_all_three_providers() -> None:
 
 def test_setup_telemetry_with_endpoint_is_exporting() -> None:
     handle = setup_telemetry(
-        "forge-api", ObsSettings(enabled=True, otlp_endpoint=ENDPOINT, version="9.9.9")
+        "scf-api", ObsSettings(enabled=True, otlp_endpoint=ENDPOINT, version="9.9.9")
     )
     assert handle.enabled is True
     assert handle.exporting is True
@@ -61,14 +61,14 @@ def test_setup_telemetry_with_endpoint_is_exporting() -> None:
 
 
 def test_setup_telemetry_enabled_without_endpoint_records_but_does_not_export() -> None:
-    handle = setup_telemetry("forge-worker", ObsSettings(enabled=True, otlp_endpoint=None))
+    handle = setup_telemetry("scf-worker", ObsSettings(enabled=True, otlp_endpoint=None))
     assert handle.enabled is True
     assert handle.exporting is False  # recorder only; no OTLP push attempted
     assert isinstance(handle.metrics, RecordingMetrics)
 
 
 def test_setup_telemetry_disabled_is_noop_and_not_exporting() -> None:
-    handle = setup_telemetry("forge-api", ObsSettings(enabled=False, otlp_endpoint=ENDPOINT))
+    handle = setup_telemetry("scf-api", ObsSettings(enabled=False, otlp_endpoint=ENDPOINT))
     assert handle.enabled is False
     assert handle.exporting is False
     assert isinstance(handle.metrics, NoopMetrics)
@@ -76,13 +76,13 @@ def test_setup_telemetry_disabled_is_noop_and_not_exporting() -> None:
 
 def test_setup_telemetry_idempotent_does_not_reinstall() -> None:
     cfg = ObsSettings(enabled=True, otlp_endpoint=ENDPOINT)
-    first = setup_telemetry("forge-api", cfg)
-    second = setup_telemetry("forge-api", cfg)
+    first = setup_telemetry("scf-api", cfg)
+    second = setup_telemetry("scf-api", cfg)
     assert second is first  # same handle -> no duplicated providers/exporters
 
 
 def test_shutdown_clears_exporting_state() -> None:
-    handle = setup_telemetry("forge-api", ObsSettings(enabled=True, otlp_endpoint=ENDPOINT))
+    handle = setup_telemetry("scf-api", ObsSettings(enabled=True, otlp_endpoint=ENDPOINT))
     assert handle.exporting is True
     handle.shutdown()
     assert handle.exporting is False

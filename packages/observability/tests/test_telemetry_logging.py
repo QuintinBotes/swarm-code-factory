@@ -23,14 +23,14 @@ def _isolate():
 
 
 def test_setup_disabled_installs_noop_and_attempts_no_export() -> None:
-    handle = setup_telemetry("forge-api", ObsSettings(enabled=False))
+    handle = setup_telemetry("scf-api", ObsSettings(enabled=False))
     assert isinstance(handle.metrics, NoopMetrics)
     assert isinstance(get_metrics(), NoopMetrics)
     assert handle.enabled is False
 
 
 def test_setup_enabled_installs_recording_metrics() -> None:
-    handle = setup_telemetry("forge-api", ObsSettings(enabled=True))
+    handle = setup_telemetry("scf-api", ObsSettings(enabled=True))
     assert isinstance(handle.metrics, RecordingMetrics)
     assert get_metrics() is handle.metrics
     assert handle.enabled is True
@@ -38,25 +38,25 @@ def test_setup_enabled_installs_recording_metrics() -> None:
 
 def test_setup_is_idempotent_same_settings_same_handle() -> None:
     cfg = ObsSettings(enabled=True)
-    first = setup_telemetry("forge-api", cfg)
-    second = setup_telemetry("forge-api", cfg)
+    first = setup_telemetry("scf-api", cfg)
+    second = setup_telemetry("scf-api", cfg)
     assert second is first  # no duplicated instruments (AC1)
 
 
 def test_settings_from_env_defaults_off(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in ("OBS_ENABLED", "OTEL_EXPORTER_OTLP_ENDPOINT"):
         monkeypatch.delenv(var, raising=False)
-    cfg = ObsSettings.from_env("forge-worker")
+    cfg = ObsSettings.from_env("scf-worker")
     assert cfg.enabled is False
     assert cfg.otlp_endpoint is None
     monkeypatch.setenv("OBS_ENABLED", "true")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4317")
-    cfg2 = ObsSettings.from_env("forge-worker")
+    cfg2 = ObsSettings.from_env("scf-worker")
     assert cfg2.enabled is True and cfg2.otlp_endpoint == "http://otel-collector:4317"
 
 
 def _fmt(record: logging.LogRecord) -> dict:
-    return json.loads(JsonLogFormatter("forge-api").format(record))
+    return json.loads(JsonLogFormatter("scf-api").format(record))
 
 
 def _record(msg: str, **extra) -> logging.LogRecord:
@@ -69,7 +69,7 @@ def _record(msg: str, **extra) -> logging.LogRecord:
 def test_json_log_shape_and_context() -> None:
     bind_context(workspace_id="00000000-0000-0000-0000-0000000000a1")
     payload = _fmt(_record("hello world"))
-    assert payload["service"] == "forge-api"
+    assert payload["service"] == "scf-api"
     assert payload["level"] == "info"
     assert payload["msg"] == "hello world"
     assert payload["workspace_id"] == "00000000-0000-0000-0000-0000000000a1"
@@ -121,8 +121,8 @@ def test_structural_trace_fields_survive_redaction(monkeypatch: pytest.MonkeyPat
 def test_configure_logging_idempotent() -> None:
     root = logging.getLogger()
     before = list(root.handlers)
-    configure_logging(service_name="forge-api")
-    configure_logging(service_name="forge-api")
+    configure_logging(service_name="scf-api")
+    configure_logging(service_name="scf-api")
     added = [h for h in root.handlers if h not in before]
     assert len(added) <= 1
     for handler in added:

@@ -22,6 +22,7 @@ from scf_api.settings import get_settings
 from scf_deploy.errors import (
     HealthCheckDeferredError,
     HealthCheckNotConfiguredError,
+    ProviderError,
     ProviderNotConfiguredError,
 )
 from scf_deploy.health import (
@@ -135,7 +136,8 @@ class _Webhook:
 
     def _answer(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
         resp = _send(method, url, timeout=_WEBHOOK_TIMEOUT_S, **kwargs)
-        resp.raise_for_status()
+        if not resp.is_success:  # every reader is shown the reason, so it carries no URL
+            raise ProviderError(f"it answered {resp.status_code}")
         try:
             body = resp.json()
         except ValueError:  # an empty or text answer says nothing
