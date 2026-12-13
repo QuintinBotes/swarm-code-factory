@@ -52,6 +52,14 @@ TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 TEST_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 
 
+@pytest.fixture(autouse=True)
+def _whole_rate_limit() -> None:
+    """The shared app's whole rate limit, however many tests called it before this one (#908)."""
+    from scf_api.main import app
+
+    app.middleware_stack = None  # rebuilt at the next request, with no one counted yet
+
+
 def make_test_principal(
     *,
     role: UserRole = UserRole.ADMIN,
