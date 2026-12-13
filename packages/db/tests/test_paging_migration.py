@@ -1,4 +1,4 @@
-"""Migration 0086: where a workspace's pages go, and the pages it raised (#625)."""
+"""Migration 0092: where a workspace's pages go, and the pages it raised (#625)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-REVISION = "0086_paging"
+REVISION = "0092_paging"
 TABLES = {"page", "paging_setting"}
 
 
-def test_migration_0086_creates_and_drops_the_paging_tables(tmp_path: Path) -> None:
+def test_migration_0092_creates_and_drops_the_paging_tables(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"

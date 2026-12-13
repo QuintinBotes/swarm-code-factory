@@ -203,15 +203,15 @@ def test_run_refresh_freshness_sets_gauge_per_connection(factory, workspace_id) 
         )
         session.commit()
 
-    metrics = RecordingMetrics(service="forge-worker")
+    metrics = RecordingMetrics(service="scf-worker")
     lags = run_refresh_freshness(factory, metrics=metrics, now=NOW)
     assert lags == {"github": pytest.approx(120.0)}
     assert metrics.gauge_value(
-        "forge_mcp_freshness_lag_seconds", connection="github"
+        "scf_mcp_freshness_lag_seconds", connection="github"
     ) == pytest.approx(120.0)
 
 
 def test_run_refresh_freshness_empty_is_noop(factory, workspace_id) -> None:
-    metrics = RecordingMetrics(service="forge-worker")
+    metrics = RecordingMetrics(service="scf-worker")
     assert run_refresh_freshness(factory, metrics=metrics, now=NOW) == {}
-    assert metrics.gauges.get("forge_mcp_freshness_lag_seconds") is None
+    assert metrics.gauges.get("scf_mcp_freshness_lag_seconds") is None

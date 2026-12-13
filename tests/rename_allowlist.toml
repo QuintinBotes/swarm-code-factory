@@ -38,6 +38,11 @@ category = "compatibility"
 reason = "The data migration from the names before the rename: it names each old volume, role and database it copies or renames."
 
 [[paths]]
+path = "deploy/observability/prometheus/rules/legacy-names.rules.yml"
+category = "compatibility"
+reason = "Records every metric and recording rule under its name before the rename, for dashboards and alerts outside the repository, until 0.2.0."
+
+[[paths]]
 path = "tests/test_migrate_names.py"
 category = "compatibility"
 reason = "The migration's tests, which create volumes under the old names."
@@ -153,22 +158,6 @@ category = "compatibility"
 reason = "The attestation predicate type: written into every signed in-toto statement, the attestation.predicate_type column and the audit chain, and matched by outside verifiers."
 
 [[spans]]
-pattern = '\bforge_[a-z0-9_]+_(total|seconds|ratio|delta|confidence|completeness)(_bucket|_sum|_count)?\b|\bforge_mcp_\*'
-category = "compatibility"
-reason = "Prometheus metric names that dashboards and alert rules read."
-
-[[spans]]
-pattern = '\bforge:[a-z0-9_]+:(rate\d+[mh]|p\d+)\b'
-category = "compatibility"
-reason = "Prometheus recording-rule names."
-
-[[spans]]
-pattern = 'name: forge_[a-z_]+|forge\.(rules|alerts)\.yml|\bforge-(prometheus|loki|tempo|cost|agent-quality|retrieval-quality|workflow-quality|observability|critical|default)\b'
-paths = '^deploy/|^docs/self-hosting/observability|^docs/runbooks/'
-category = "compatibility"
-reason = "Prometheus rule group names and rule file names, Grafana datasource and dashboard uids, Alertmanager receivers."
-
-[[spans]]
 pattern = '\bforge_(system|svc|pat|scim|agt|int|sc|sy|mc|xxx|zz|x|not|secret|mig|drift|bm25)(_[A-Za-z0-9_-]*)?\b'
 category = "compatibility"
 reason = "Prefixes of issued credentials and stored keys (API keys, service tokens, SCIM tokens, advisory-lock and index names); existing values are recognised by prefix."
@@ -281,11 +270,6 @@ pattern = 'forge (repo|tracker)'
 paths = 'knowledge-view\.test\.tsx$'
 category = "compatibility"
 reason = "Test fixture: knowledge sources named after the repository github.com/o/forge; the assertions find them by those names."
-
-[[spans]]
-pattern = '\bForge[A-Za-z0-9]+(Down|High|Failures|Spend)\b'
-category = "compatibility"
-reason = "Prometheus alert names that routing rules and runbooks key on."
 
 # --------------------------------------------------------------------------- #
 # Spans: third-party names and ordinary English

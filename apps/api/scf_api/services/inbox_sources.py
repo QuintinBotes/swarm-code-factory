@@ -83,7 +83,7 @@ def _deploy_gates(
     for deployment, environment in session.execute(waiting).all():
         if principal is not None:
             try:
-                authorize_approver(deployment, environment, principal)
+                authorize_approver(session, deployment, environment, principal)
             except (SelfApprovalError, UnauthorizedApproverError):
                 continue
         items.append(
@@ -211,8 +211,8 @@ def _budgets(
                 exception=ExceptionReason.SPEND_CAP,
                 title=f"Budget {budget.name}",
                 reason=reason,
-                # A hard cap refuses every run under it.
-                urgency=_urgency(budget.hard_cap),
+                # A hard cap refuses every run under it; ``ask`` wants a person (#626).
+                urgency=_urgency(budget.hard_cap or budget.on_breach == "ask"),
                 # When it went over is not recorded: its last spend is the nearest time.
                 waiting_since=_utc(session.scalar(spent)),
                 link="/observability",

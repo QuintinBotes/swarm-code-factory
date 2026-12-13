@@ -32,7 +32,12 @@ from scf_deploy.health import ScriptedHealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
 from scf_deploy.providers import NullDeployProvider
 from scf_deploy.schemas import DeployStatus, HealthCheckResult, HealthCheckSpec
-from scf_deploy.states import DeploymentKind, DeploymentState
+from scf_deploy.states import (
+    DeploymentEvent,
+    DeploymentEventType,
+    DeploymentKind,
+    DeploymentState,
+)
 
 PENDING = DeployStatus(state="in_progress", finished=False)
 SUCCESS = DeployStatus(state="success", finished=True)
@@ -241,6 +246,21 @@ def test_a_rollback_waits_for_its_own_deployment_and_is_made_once(
         if d.kind == DeploymentKind.ROLLBACK
     ]
     assert [(d.commit_sha, d.state) for d in rollbacks] == [("old111", DeploymentState.SUCCEEDED)]
+
+
+def test_a_rollback_waits_for_a_person_where_the_environment_says_so(
+    session: Session, env: Environment
+) -> None:
+    env.gate_config = {**env.gate_config, "rollback_requires_approval": True}
+    dep = approved(session, env)
+    orch = orchestrator(session, health=ScriptedHealthChecker([False, True]))
+
+    assert orch.advance(dep.id) is DeploymentState.ROLLING_BACK
+    rollback = orch.repo.rollback_for(dep.id)
+    assert rollback is not None and rollback.state is DeploymentState.AWAITING_APPROVAL
+
+    orch.engine.transition(rollback.id, DeploymentEvent(type=DeploymentEventType.REJECT))
+    assert orch.advance(dep.id) is DeploymentState.FAILED
 
 
 def test_a_rollback_that_fails_its_check_fails_and_rolls_back_no_further(

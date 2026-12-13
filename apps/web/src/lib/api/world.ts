@@ -5,10 +5,9 @@
  *
  * Every read is keyed by the two time-travel clocks it was taken on — `at`
  * (world time) and `as_of` (system time) — so travelling in time is just a
- * new query key, and "Now" falls back to the cached present. Neighbour
- * labels are not part of a profile, so the graph resolves them with one
- * profile query per neighbour via `useQueries`, sharing the profile cache
- * with the focal entity: clicking a neighbour refocuses onto data that is
+ * new query key, and "Now" falls back to the cached present. The graph
+ * reads the profile of everything it draws, sharing the cache with the focal
+ * entity: clicking a neighbour, or stepping out from it, uses data that is
  * already warm.
  *
  * Deciding a proposal invalidates, on success, the proposal queue, every
@@ -18,10 +17,13 @@
  */
 
 import {
+  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
   useQueryClient,
+  type InfiniteData,
+  type UseInfiniteQueryResult,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -31,12 +33,12 @@ import type {
   ChangesOut,
   ConflictsOut,
   EntityListOut,
-  EntityOut,
   EntityProfileOut,
   ProposalDecisionOut,
   ProposalListOut,
   WorldChangeQuery,
   WorldClassOut,
+  WorldDropsOut,
   WorldEntityQuery,
   WorldProposalQuery,
   WorldRelationOut,
@@ -55,6 +57,7 @@ export const worldKeys = {
   changes: (entityId: string, query?: WorldChangeQuery) =>
     ["world", "changes", entityId, query ?? {}] as const,
   conflicts: (at?: string) => ["world", "conflicts", { at }] as const,
+  drops: () => ["world", "drops"] as const,
   proposalLists: () => ["world", "proposals"] as const,
   proposalList: (query?: WorldProposalQuery) =>
     ["world", "proposals", query ?? {}] as const,
@@ -85,39 +88,29 @@ export function useWorldEntityProfile(
   });
 }
 
-export interface WorldNeighbourEntities {
-  /** Resolved neighbour entities by id (absent while loading or on error). */
-  entities: Map<string, EntityOut>;
-  /** True while any neighbour profile is still loading. */
-  isLoading: boolean;
-}
-
 /**
- * Resolve neighbour entities (for graph labels) with one profile query per
- * id. Callers cap `entityIds` before calling; each query shares the
- * `worldKeys.profile` cache, so refocusing on a neighbour is instant.
+ * The profiles of several things, by the id asked for (absent while loading or on
+ * error), with one query each on the `worldKeys.profile` cache. Callers cap
+ * `entityIds`.
  */
-export function useWorldNeighbourEntities(
+export function useWorldProfiles(
   entityIds: string[],
   time?: WorldTimeQuery,
   client: ScfApiClient = apiClient,
-): WorldNeighbourEntities {
+): Map<string, EntityProfileOut> {
   const results = useQueries({
     queries: entityIds.map((entityId) => ({
       queryKey: worldKeys.profile(entityId, time),
       queryFn: () => client.getWorldEntity(entityId, time),
     })),
   });
-  const entities = new Map<string, EntityOut>();
+  const profiles = new Map<string, EntityProfileOut>();
   results.forEach((result, index) => {
     if (result.data) {
-      entities.set(entityIds[index], result.data.entity);
+      profiles.set(entityIds[index], result.data);
     }
   });
-  return {
-    entities,
-    isLoading: results.some((result) => result.isLoading),
-  };
+  return profiles;
 }
 
 /** An entity's record-axis change timeline (asserted / invalidated). */
@@ -130,6 +123,18 @@ export function useWorldEntityChanges(
     queryKey: worldKeys.changes(entityId ?? "", query),
     queryFn: () => client.getWorldEntityChanges(entityId as string, query),
     enabled: Boolean(entityId),
+  });
+}
+
+/** What was read and thrown out, newest first, a page at a time. */
+export function useWorldDrops(
+  client: ScfApiClient = apiClient,
+): UseInfiniteQueryResult<InfiniteData<WorldDropsOut>> {
+  return useInfiniteQuery({
+    queryKey: worldKeys.drops(),
+    queryFn: ({ pageParam }) => client.listWorldDrops({ offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_cursor,
   });
 }
 

@@ -55,8 +55,10 @@ binds every activity except `scf.resume_agent`:
   rerun is `flaky`, with every attempt's exit status and duration recorded; it
   counts as failed and reaches the builder marked flaky, unless the policy sets
   `allow_flaky_pass: true`, when it counts as passed and the pull request body
-  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (30 minutes
-  by default).
+  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (two hours
+  by default). A policy's `setup` installs the repository's dependencies first
+  (#693): it is recorded as the check `dependency_setup`, and when it fails no
+  command runs ([dependencies](self-hosting/security.md#dependencies)).
 - **The diff gates** (#187, #316) run beside the declared checks, in the worker, on
   the diff from the merge base to the head commit
   (`apps/worker/scf_worker/diff_gates.py` over `scf_policy`'s `secret_gate`,
@@ -283,15 +285,17 @@ binds every activity except `scf.resume_agent`:
   repository: it starts a governed run for the objective's `task_id`, and the
   agent works from the objective's text after the gates. An objective that names
   no repository is still run directly. The 202 names the run (`workflow_run_id`)
-  and the agent run its first agent step will create (`run_id`); that agent run
-  reads as not found until a person approves the spec and the agent starts. The
-  request is refused with 409 when it:
+  and the agent run its first agent step will create (`run_id`). Until a person
+  approves the spec and the agent starts, `GET /agent/runs/{run_id}` answers
+  `pending`, with the run's state and `workflow_run_id` under `artifacts`. The
+  request is refused with a 409 that names every problem it has, when it:
   - has no `task_id` (`governed_run_requires_task`);
   - names a task already on another repository (`task_repository_mismatch`);
   - names a task with an active run (`governed_run_active`);
   - sets anything the governed agent would not apply, such as instructions, a
     model, a skill profile, actions or a second repository
-    (`governed_run_unsupported: <fields>`). The task sets those.
+    (`governed_run_unsupported: <fields>`, each with where it goes instead).
+    Instructions go in the task's description, and the task sets the others.
 - **An ungoverned run** is an agent run with no workflow run: one on the direct
   path, or a supervised multi-agent run (ADR-0007). Owner decision, 2026-11-15
   (spec FR-005): when the durable engine is unavailable, a production deployment
@@ -569,8 +573,9 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   of the head commit. Only the exit status is read. Any other outcome leaves the
   criterion unproven with its reason: `passed_before`, `failed_before` (a `keep`
   test), `failed_after` or `could_not_run` (a timeout, an exit of `126` or `127`,
-  a sandbox or overlay failure, more than 10 tests, or the time budget
-  `SCF_CRITERION_PROOF_BUDGET_SECONDS`, 900 s by default, ran out).
+  a sandbox or overlay failure, more than 10 tests, or the time budget,
+  the policy's `proof_timeout_seconds` or else
+  `SCF_CRITERION_PROOF_BUDGET_SECONDS` (900 s by default), ran out).
 - **Pauses:** a task with criteria on a repository whose default branch declares
   no `tests_command` pauses for a person with `no_tests_command`; the builder is
   not retried. When the map would run a `change` or `keep` test, a change to a

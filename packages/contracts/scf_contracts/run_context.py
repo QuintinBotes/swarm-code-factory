@@ -14,6 +14,7 @@ __all__ = [
     "HELD_OUT_KEY",
     "INDEPENDENT_REVIEW_CHECK",
     "INSTRUCTION_FILES_KEY",
+    "KNOWLEDGE_FAILED_KEY",
     "MERGE_GUARD_KEY",
     "PLAN_KEY",
     "POLICY_HELD_KEY",
@@ -39,6 +40,8 @@ PLAN_KEY = "plan"
 POLICY_HELD_KEY = "policy_not_loaded"
 #: The preconditions that keep an agent from running, as last read (#793).
 PRECONDITIONS_UNMET_KEY = "preconditions_unmet"
+#: The names of the knowledge sources that have never synced because their syncs fail (#830).
+KNOWLEDGE_FAILED_KEY = "knowledge_failed"
 #: The pull request the run opened, ``{"number", "url"}``; its issue is told of it (#278).
 PULL_REQUEST_KEY = "pull_request"
 #: Every pull request a run opened when it opened more than one, a list shaped

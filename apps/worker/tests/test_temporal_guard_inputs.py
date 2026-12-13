@@ -31,6 +31,7 @@ from temporalio.testing import ActivityEnvironment
 
 from scf_db.models import (
     KnowledgeSource,
+    KnowledgeSyncRun,
     Project,
     RepositoryConnection,
     SkillProfile,
@@ -38,7 +39,7 @@ from scf_db.models import (
     WorkflowRun,
     Workspace,
 )
-from scf_db.models.enums import KnowledgeSourceKind
+from scf_db.models.enums import KnowledgeSourceKind, RunStatus
 from scf_worker import temporal_services
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import guard_inputs_service
@@ -338,6 +339,41 @@ async def test_configured_knowledge_must_have_synced(
         s.commit()
 
     assert (await _load(factory, run_id)).preconditions["knowledge_synced"] is True
+
+
+async def test_a_source_whose_syncs_fail_is_a_warning_and_holds_nothing(
+    factory: sessionmaker[Session], mirrors: Path, tmp_path: Path
+) -> None:
+    """#830: one source that cannot sync stopped every run of the workspace."""
+    _mirror(mirrors, tmp_path, VALID_POLICY)
+    run_id = _seed(factory)
+
+    def sync(source: KnowledgeSource, status: RunStatus) -> KnowledgeSyncRun:
+        sync_run = KnowledgeSyncRun(workspace_id=WS, knowledge_source_id=source.id, status=status)
+        s.add(sync_run)
+        s.commit()
+        return sync_run
+
+    with factory() as s:
+        broken, fresh = (
+            KnowledgeSource(workspace_id=WS, kind=KnowledgeSourceKind.REPO, name=name, uri=name)
+            for name in ("broken", "fresh")
+        )
+        s.add_all([broken, fresh])
+        s.commit()
+        sync(broken, RunStatus.FAILED)
+        first = sync(fresh, RunStatus.RUNNING)
+        sync(fresh, RunStatus.FAILED)  # refused: the first one still runs
+
+        assert (await _load(factory, run_id)).preconditions["knowledge_synced"] is False
+        assert _context(factory, run_id, "knowledge_failed") == ["broken"]
+
+        first.status = RunStatus.SUCCEEDED
+        fresh.last_synced_at = datetime.now(UTC)
+        s.commit()
+
+    assert (await _load(factory, run_id)).preconditions["knowledge_synced"] is True
+    assert _context(factory, run_id, "knowledge_failed") == ["broken"]
 
 
 async def test_the_plan_phase_requires_the_plan_gate(

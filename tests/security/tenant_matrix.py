@@ -179,6 +179,11 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("WorldEntity", "WorldEntity", {"label": "a-entity"}),
     ("WorldEntity2", "WorldEntity", {"label": "a-entity-2"}),
     (
+        "WorldExtractionDrop",
+        "WorldExtractionDrop",
+        {"source_ref": "a.md", "chunk_index": 0, "reason": "malformed_item"},
+    ),
+    (
         "WorldFact",
         "POST /world/facts",
         {"subject_id": "{WorldEntity}", "phrase": "is", "value": "x"},
@@ -433,6 +438,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/entities/{entity_id}": ("WorldEntity",),
     "GET /world/entities/{entity_id}/changes": ("WorldEntity",),
     "GET /world/facts/{fact_id}/feedback": ("WorldFact",),
+    "GET /world/facts/{fact_id}/why": ("WorldFact",),
     "POST /world/facts/{fact_id}/supersede": ("WorldFact",),
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
@@ -599,6 +605,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ("DeclaredIncident",),
     ),
     "GET /observability/analytics/budgets/{budget_id}/status": ("Budget",),
+    "PUT /observability/analytics/budgets/{budget_id}": ("Budget",),
+    "DELETE /observability/analytics/budgets/{budget_id}": ("Budget",),
     **dict.fromkeys(
         [
             "GET /integrations/pm/connections/{connection_id}",
@@ -794,6 +802,8 @@ NAMED: dict[str, str] = {
     "GET /approvals project_id": "Project",
     "GET /attestations agent_run_id": "AgentRun",
     "GET /attestations workflow_run_id": "WorkflowRun",
+    "POST /observability/analytics/budgets project_id": "Project",
+    "PUT /observability/analytics/budgets/{budget_id} project_id": "Project",
     "GET /cost/summary scope_id": "Project",
     "GET /cost/timeseries scope_id": "Project",
     "GET /cost/changes project_id": "Project",
@@ -855,6 +865,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /knowledge/sources": ("KnowledgeSource",),
     "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
+    "GET /world/drops": ("WorldExtractionDrop",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
@@ -898,6 +909,17 @@ LISTS: dict[str, tuple[str, ...]] = {
 #: A key ``"METHOD /path param"`` gives the body for naming ``param`` there.
 BODIES: dict[str, Any] = {
     "POST /board/tasks/bulk": [{"task_id": "{Task}"}],
+    "PUT /observability/analytics/budgets/{budget_id}": {"name": "x", "amount": 1},
+    "POST /observability/analytics/budgets project_id": {
+        "name": "x",
+        "amount": 1,
+        "scope": "project",
+    },
+    "PUT /observability/analytics/budgets/{budget_id} project_id": {
+        "name": "x",
+        "amount": 1,
+        "scope": "project",
+    },
     **dict.fromkeys(
         ["POST /integration/routes pm_connection_id", "POST /integration/routes project_id"],
         _ROUTE,
@@ -1033,6 +1055,7 @@ B_SEEDS = {
     "RepositoryConnection",
     "PMConnection",
     "BoardRoute",
+    "Budget",
 }
 
 #: Models the API serves only under a parent's identifier (swept in :data:`ROUTES`) or for
@@ -1966,6 +1989,7 @@ MCP_TOOLS: dict[str, str] = {
     "world_entity entity_id": "WorldEntity",
     "world_facts subject_id": "WorldEntity",
     "world_facts object_id": "WorldEntity",
+    "world_timeline entity_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
     "world_paths from_id": "WorldEntity",

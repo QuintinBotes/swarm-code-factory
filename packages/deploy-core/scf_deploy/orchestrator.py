@@ -397,7 +397,7 @@ class DeploymentOrchestrator:
 
     def _do_rollback(self, dep: Deployment) -> bool:
         """Restore the last good version; ``False`` while its deployment is still going."""
-        rollback = self.repo.rollback_for(dep.id) or self._start_rollback(dep)
+        rollback = self.repo.rollback_for(dep.id) or self.start_rollback(dep)
         if rollback is None:
             self._fail_rollback(dep, "no last-good artifact to roll back to")
             return True
@@ -428,10 +428,21 @@ class DeploymentOrchestrator:
             link="/deployments",
         )
 
-    def _start_rollback(self, dep: Deployment) -> Deployment | None:
+    def start_rollback(
+        self, dep: Deployment, *, initiated_by: str = "system:rollback"
+    ) -> Deployment | None:
+        """A deployment of the last good version, which :meth:`advance` then drives.
+
+        It deploys at once, unless the environment's ``rollback_requires_approval`` has it
+        wait for a person. ``None`` when there is no good version.
+        """
         target = self.repo.last_good(dep.environment_id, exclude_id=dep.id)
         if target is None:
             return None
+        env = self._env_for(dep)
+        gate = GateConfig.model_validate((env.gate_config if env else {}) or {})
+        waits = gate.rollback_requires_approval
+        state = DeploymentState.AWAITING_APPROVAL if waits else DeploymentState.APPROVED
         rollback = self.repo.create_deployment(
             project_id=dep.project_id,
             pipeline_id=dep.pipeline_id,
@@ -443,18 +454,18 @@ class DeploymentOrchestrator:
             from_environment_name=dep.from_environment_name,
             kind=DeploymentKind.ROLLBACK,
             rollback_of=dep.id,
-            state=DeploymentState.APPROVED,
+            state=state,
             trigger=DeploymentTrigger.ROLLBACK,
-            initiated_by="system:rollback",
+            initiated_by=initiated_by,
         )
         # Record the rollback start as its first transition (audit).
         self.repo.append_transition(
             rollback,
             from_state=DeploymentState.REQUESTED.value,
-            to_state=DeploymentState.APPROVED.value,
+            to_state=state.value,
             event="rollback_initiated",
-            actor="system",
-            effects=["trigger_deploy"],
+            actor=initiated_by,
+            effects=[] if waits else ["trigger_deploy"],
         )
         return rollback
 

@@ -9,7 +9,7 @@ ledger is Postgres, not the metrics stack.
 ## What ships today
 
 - **`scf_obs`** (`packages/observability`): one `setup_telemetry()` init per
-  service (`forge-api`, `forge-worker`, `forge-mcp-gateway`), the typed
+  service (`scf-api`, `scf-worker`, `scf-mcp-gateway`), the typed
   `ScfMetrics` Key-Metric facade with a frozen instrument catalog and bounded
   label cardinality, secret-redacted JSON logging with `trace_id`/`span_id`
   correlation, and the single `UsageMeter` cost-emission path.
@@ -28,7 +28,7 @@ ledger is Postgres, not the metrics stack.
   that port. The worker's metrics are not scraped: they live in its pool's child
   processes.
 - **Worker**: `cost.reprice` task + the `obs.refresh_freshness_gauges` beat
-  entry (samples `forge_mcp_freshness_lag_seconds` per MCP connection, 60s).
+  entry (samples `scf_mcp_freshness_lag_seconds` per MCP connection, 60s).
 - **CLI**: `scf cost compute | price-set | reprice | summary`.
 
 ## GenAI spans for agent runs
@@ -73,10 +73,41 @@ redactor. Spans always land in the worker's in-memory span store (the newest
 log line written inside a span carries that exported span's `trace_id` and
 `span_id`. A telemetry failure is logged and never fails the run.
 
+## Spend budgets
+
+A workspace admin sets budgets (#626), and each change to one is in the audit log:
+
+```bash
+curl -X POST https://<host>/api/observability/analytics/budgets \
+  -H "Authorization: Bearer <admin key>" -H "Content-Type: application/json" \
+  -d '{"name": "Night shift", "amount": "50.00", "period": "weekly",
+       "scope": "repository", "repository": "acme/app",
+       "automatic_only": true, "on_breach": "pause"}'
+```
+
+`PUT /observability/analytics/budgets/{id}` replaces a budget's settings, and
+`DELETE` removes it.
+
+| Field | Values |
+| --- | --- |
+| `scope` | `workspace` (default), `project` (with `project_id`), `repository` (with `repository`, an `owner/name`), or `change`, which caps each board task on its own |
+| `period` | `daily`, `weekly` (from Monday) or `monthly` (default): a calendar period in UTC, after which the spend starts from nothing |
+| `automatic_only` | `true` counts only what runs no person started have spent, and stops only those |
+| `on_breach` | what becomes of a run that would start by itself: with `pause` none starts until the next period, with `ask` it is left for a person to start |
+| `hard_cap` | `true` stops every run, a person's too (below); not with `automatic_only` |
+
+Before a run starts by itself, SCF adds what it is expected to cost, and what is left
+of the runs still going, to the period's spend. The expected cost is the mean of the
+runs that finished in the last 30 days under the same budget. When the sum exceeds a
+budget that covers the run, it does not start. Such a budget, or one that is spent,
+is in the admins' inbox. A budget that cannot be read or compared holds the run too.
+Today the only run that starts by itself is one whose label a GitHub App added; a run
+a person labelled or started is never held this way.
+
 ## Spend caps
 
-A budget marked `hard_cap` stops spending under its workspace or project. When
-its spend for the current period reaches its amount, `POST /agent/runs` refuses
+A budget marked `hard_cap` stops spending under its workspace, project,
+repository or change. When its spend for the current period reaches its amount, `POST /agent/runs` refuses
 new runs with `402 Payment Required` and a detail naming the budget, a tracker
 label records a skipped dispatch with the same reason, and the refusal is written
 to the audit log with the budget's id, its spend and its limit. A run already
@@ -119,6 +150,68 @@ supervised multi-agent run checks them before each role's model calls.
 | `OTEL_TRACES_SAMPLER_ARG` | `0.1` | Trace sampling ratio (reserved) |
 | `OBS_METRIC_WORKSPACE_LABEL` | `false` | Cardinality guard: never label series with workspace ids unless opted in |
 | `SCF_OBS_FRESHNESS_INTERVAL_SECONDS` | `60` | Beat cadence of the MCP freshness gauge |
+
+## Sending alerts to SCF
+
+With the `observability` Compose profile up, Prometheus alerts open incidents in one
+project of one workspace. Until the two files below exist, Alertmanager logs that it
+cannot read them and sends nothing. It reads them on each delivery, so it needs no
+restart. On Linux, make the directory before the first start, or Docker makes it as root.
+
+```bash
+mkdir -p deploy/secrets/alertmanager
+secret=$(openssl rand -hex 32)
+curl -X PUT "$SCF_API/integrations/alerts/alertmanager/webhook-secret" \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  --data "{\"secret\": \"$secret\"}"
+printf '%s' "$secret" > deploy/secrets/alertmanager/webhook-secret
+printf '%s' "http://api:8000/integrations/alerts/alertmanager/webhook?workspace_id=$WORKSPACE_ID&project_id=$PROJECT_ID" \
+  > deploy/secrets/alertmanager/webhook-url
+chmod -R a+rX deploy/secrets/alertmanager   # Alertmanager runs as nobody
+```
+
+An alert that repeats while its incident is open adds no second one. SCF is not told
+when an alert resolves: a person closes the incident.
+
+## Alert runbooks
+
+Each alert in `deploy/observability/prometheus/rules/` links to its heading here.
+
+### OTLP exporter down
+
+Prometheus cannot scrape the OpenTelemetry collector. Check
+`docker compose ps otel-collector` and its logs, and restart it.
+
+### App scrape down
+
+Prometheus cannot scrape the API's metrics. Check that `api` is up and that
+`OBS_ENABLED=true` is set.
+
+### Cost emit failures
+
+Model calls ran whose cost was not written to the ledger, so spend and budgets read too
+low. Search the `api` and `worker` logs for the ledger's error, usually the database.
+
+### Unpriced model
+
+A model ran that has no price, so its calls count as free and no currency budget stops
+them. Add the price with `scf cost price-set`, then run `scf cost reprice`.
+
+### Agent failure rate
+
+More than a quarter of agent runs fail. Open the failed runs and read their errors: one
+cause shared by all is usually the model provider (its key, quota or an outage), the
+sandbox, or a repository SCF can no longer read.
+
+### Retrieval latency
+
+A knowledge search takes over two seconds. Check the load on `db` and, when they are
+configured, how fast the embedder and the reranker answer.
+
+### MCP freshness
+
+A knowledge source has not synced for a day. Open it in the app for its last sync error,
+correct that, and sync it.
 
 ## Parked (documented deviation)
 

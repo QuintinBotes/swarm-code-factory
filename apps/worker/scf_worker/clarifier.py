@@ -149,6 +149,8 @@ def clarify_service(
                     build_analytics_service(factory),
                     workspace_id=inp.workspace_id,
                     project_id=project_id,
+                    repository=builder.context.get("repo_full_name"),
+                    task_id=builder.task_id,
                 ),
             )
         except Exception:  # whatever stopped it, the question still goes to a person

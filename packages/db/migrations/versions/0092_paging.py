@@ -5,8 +5,8 @@ Adds ``paging_setting`` and ``page``.
 Idempotent like 0071: the baseline is metadata-driven, so on a fresh chain the tables
 already exist and ``upgrade`` changes nothing.
 
-Revision ID: 0086_paging
-Revises: 0082_incident_persistence
+Revision ID: 0092_paging
+Revises: 0087_budget_scopes
 Create Date: 2026-12-10
 """
 
@@ -21,8 +21,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0086_paging"
-down_revision: str | None = "0082_incident_persistence"
+revision: str = "0092_paging"
+down_revision: str | None = "0087_budget_scopes"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

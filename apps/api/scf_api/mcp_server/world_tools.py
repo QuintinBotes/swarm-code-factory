@@ -31,6 +31,8 @@ from scf_api.schemas.world import (
     ProposalOut,
     RelationOut,
     RulesOut,
+    TimelineFactOut,
+    TimelineOut,
 )
 from scf_api.services.world_service import make_world_service
 from scf_world import Layer, SourceKind
@@ -40,7 +42,11 @@ from scf_world.service import MAX_PATH_STEPS
 MAX_LIMIT = 100
 
 
-class WorldSearchIn(BaseModel):
+class _Page(BaseModel):
+    cursor: int = Field(default=0, ge=0, le=world_router._MAX_OFFSET, description="`next_cursor`")
+
+
+class WorldSearchIn(_Page):
     query: str | None = Field(default=None, description="Name to search for")
     type: str | None = Field(default=None, description="Ontology class key")
     without: str | None = Field(
@@ -49,7 +55,6 @@ class WorldSearchIn(BaseModel):
     at: datetime | None = Field(default=None, description="World time (default now)")
     as_of: datetime | None = Field(default=None, description="Record time (default now)")
     limit: int = Field(default=20, ge=1, le=MAX_LIMIT)
-    cursor: int = Field(default=0, ge=0, le=world_router._MAX_OFFSET, description="`next_cursor`")
 
 
 class WorldEntityIn(BaseModel):
@@ -58,7 +63,7 @@ class WorldEntityIn(BaseModel):
     as_of: datetime | None = None
 
 
-class WorldFactsIn(BaseModel):
+class WorldFactsIn(_Page):
     subject_id: uuid.UUID | None = None
     predicate: str | None = Field(default=None, description="Relation key")
     object_id: uuid.UUID | None = None
@@ -68,10 +73,16 @@ class WorldFactsIn(BaseModel):
     limit: int = Field(default=50, ge=1, le=MAX_LIMIT)
 
 
-class WorldChangesIn(BaseModel):
+class WorldTimelineIn(_Page):
     entity_id: uuid.UUID
+    limit: int = Field(default=50, ge=1, le=MAX_LIMIT)
+
+
+class WorldChangesIn(_Page):
+    entity_id: uuid.UUID | None = Field(default=None, description="Only facts about this entity")
     since: datetime | None = None
     until: datetime | None = None
+    limit: int = Field(default=50, ge=1, le=MAX_LIMIT)
 
 
 class WorldConflictsIn(BaseModel):
@@ -160,22 +171,59 @@ def _facts(ctx: ToolContext, args: WorldFactsIn) -> BaseModel:
             at=args.at,
             as_of=args.as_of,
             limit=args.limit,
-            offset=0,
+            offset=args.cursor,
         )
     )
+
+
+def _timeline(ctx: ToolContext, args: WorldTimelineIn) -> BaseModel:
+    service, workspace_id = make_world_service(ctx.session), ctx.principal.workspace_id
+
+    def find() -> TimelineOut:
+        with world_router._world_errors():
+            found = service.timeline(
+                workspace_id, args.entity_id, limit=args.limit + 1, offset=args.cursor
+            )
+        page = found[: args.limit]
+        facts = [fact for fact, _ in page]
+        out = world_router._facts_out(service, workspace_id, facts)
+        return TimelineOut(
+            items=[
+                TimelineFactOut(
+                    **out[fact.id].model_dump(),
+                    state=state,
+                    dated=(fact.valid_from or fact.valid_to) is not None,
+                )
+                for fact, state in page
+            ],
+            things=world_router._things_out(service.things_in(workspace_id, facts)),
+            next_cursor=args.cursor + args.limit if len(found) > args.limit else None,
+        )
+
+    return _call(find)
 
 
 def _changes(ctx: ToolContext, args: WorldChangesIn) -> BaseModel:
-    service = make_world_service(ctx.session)
-    return _call(
-        lambda: world_router.get_entity_changes(
-            principal=ctx.principal,
-            service=service,
-            entity_id=args.entity_id,
-            since=args.since,
-            until=args.until,
+    service, workspace_id = make_world_service(ctx.session), ctx.principal.workspace_id
+
+    def find() -> BaseModel:
+        with world_router._world_errors():
+            events = service.changes(
+                workspace_id,
+                args.entity_id,
+                since=args.since,
+                until=args.until,
+                limit=args.limit + 1,
+                offset=args.cursor,
+            )
+        return world_router._changes_out(
+            service,
+            workspace_id,
+            events[: args.limit],
+            next_cursor=args.cursor + args.limit if len(events) > args.limit else None,
         )
-    )
+
+    return _call(find)
 
 
 def _conflicts(ctx: ToolContext, args: WorldConflictsIn) -> BaseModel:
@@ -311,13 +359,23 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
     ),
     McpTool(
         "world_facts",
-        "Facts filtered by subject, relation, object or layer, on both clocks, with evidence.",
+        "Facts filtered by subject, relation, object or layer, on both clocks, with evidence, a "
+        "page at a time. `mood` marks a plan, and `why` how a fact was worked out from others.",
         WorldFactsIn,
         _facts,
     ),
     McpTool(
+        "world_timeline",
+        "An entity's history, a page at a time: every fact about it in date order, with its "
+        "`state` and evidence; ended, replaced and withdrawn ones too. Those without a date "
+        "(`dated` is false) come last.",
+        WorldTimelineIn,
+        _timeline,
+    ),
+    McpTool(
         "world_changes",
-        "What SCF recorded or retracted about an entity between two record times.",
+        "What SCF recorded or invalidated between two record times, about one entity or all, "
+        "newest first, a page at a time: the old and new value, the reason and the evidence.",
         WorldChangesIn,
         _changes,
     ),

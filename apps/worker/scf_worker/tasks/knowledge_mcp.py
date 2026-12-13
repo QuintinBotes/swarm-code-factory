@@ -1,4 +1,4 @@
-"""F20 MCP sync-and-index Celery tasks (queue ``knowledge``).
+"""F20 MCP sync-and-index Celery tasks.
 
 * ``scf.knowledge.mcp_full_sync`` — full enumerate + reconcile.
 * ``scf.knowledge.mcp_incremental_sync`` — skip unchanged by change-token/hash,
@@ -234,16 +234,16 @@ def refresh_stale_mcp_sources(
 # --------------------------------------------------------------------------- #
 
 
-@celery_app.task(name="scf.knowledge.mcp_full_sync", queue="knowledge")
+@celery_app.task(name="scf.knowledge.mcp_full_sync")
 def mcp_full_sync_task(source_id: str) -> dict[str, Any]:
     return mcp_full_sync(source_id).model_dump(mode="json")
 
 
-@celery_app.task(name="scf.knowledge.mcp_incremental_sync", queue="knowledge")
+@celery_app.task(name="scf.knowledge.mcp_incremental_sync")
 def mcp_incremental_sync_task(source_id: str) -> dict[str, Any]:
     return mcp_incremental_sync(source_id).model_dump(mode="json")
 
 
-@celery_app.task(name="scf.knowledge.refresh_stale_mcp_sources", queue="knowledge")
+@celery_app.task(name="scf.knowledge.refresh_stale_mcp_sources")
 def refresh_stale_mcp_sources_task() -> dict[str, Any]:
     return refresh_stale_mcp_sources()

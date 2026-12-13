@@ -64,6 +64,7 @@ WORLD_TOOLS = {
     "world_search",
     "world_entity",
     "world_facts",
+    "world_timeline",
     "world_changes",
     "world_conflicts",
     "world_decision_drift",

@@ -18,11 +18,17 @@ from uuid import UUID
 from scf_api.services.cost_service import ScopeResolver, SqlScopeResolver
 from scf_obs.analytics.budgets import (
     Budget,
+    BudgetHold,
     BudgetStatus,
     CapRefusal,
+    RunSpend,
     SqlBudgetReader,
+    SqlRunSpendReader,
     evaluate_budget,
     hard_cap_reason,
+    next_period,
+    period_start,
+    projected_spend,
 )
 from scf_obs.analytics.coverage import (
     CoverageSnapshotDTO,
@@ -32,7 +38,6 @@ from scf_obs.analytics.coverage import (
 from scf_obs.analytics.dora import DoraMetrics, SqlDoraReader
 from scf_obs.analytics.fx import DbFxRateBook, FxRateBook
 from scf_obs.analytics.incidents import IncidentReliabilityMetrics, SqlIncidentReliabilityReader
-from scf_obs.cost.models import CostSummary
 from scf_obs.cost.repository import CostReader, SqlCostReader
 
 if TYPE_CHECKING:
@@ -40,10 +45,8 @@ if TYPE_CHECKING:
 
 __all__ = ["ObservabilityAnalyticsService", "ScopeNotFoundError", "build_analytics_service"]
 
-#: Approximate lookback window per budget period (a calendar-exact rolling
-#: period is a product decision left to a later slice; documented here rather
-#: than silently assumed).
-_PERIOD_DAYS: dict[str, int] = {"daily": 1, "weekly": 7, "monthly": 30}
+#: How far back the runs go that say what one more run is expected to cost (#626).
+_EXPECTED_COST_DAYS = 30
 
 
 class ScopeNotFoundError(LookupError):
@@ -63,6 +66,7 @@ class ObservabilityAnalyticsService:
         cost_reader: CostReader,
         fx: FxRateBook,
         scopes: ScopeResolver,
+        run_spend: SqlRunSpendReader | None = None,
     ) -> None:
         self._incidents = incidents
         self._dora = dora
@@ -71,6 +75,7 @@ class ObservabilityAnalyticsService:
         self._cost_reader = cost_reader
         self._fx = fx
         self._scopes = scopes
+        self._run_spend = run_spend
 
     def _check_project(self, workspace_id: UUID, project_id: UUID | None) -> None:
         if project_id is None:
@@ -115,7 +120,7 @@ class ObservabilityAnalyticsService:
         return [self._evaluate(b) for b in self._budgets.list(workspace_id=workspace_id)]
 
     def over_cap(self, *, workspace_id: UUID) -> list[tuple[Budget, str]]:
-        """Each budget whose amount is spent, or cannot be compared with the spend, and why."""
+        """Each budget that is spent, projected over or not comparable, and why."""
         found = []
         for budget in self._budgets.list(workspace_id=workspace_id):
             status = self._evaluate(budget)
@@ -127,6 +132,10 @@ class ObservabilityAnalyticsService:
                     f"over_budget: spent {status.spend_in_budget_currency:.2f} of "
                     f"{budget.amount:.2f} {budget.currency} this {budget.period} period"
                 )
+            if reason is None and budget.automatic_only and budget.scope != "change":
+                # Not spent, yet no more runs start by themselves under it.
+                held = self._automatic_hold(budget)
+                reason = held.reason if held is not None else None
             if reason is not None:
                 found.append((budget, reason))
         return found
@@ -134,10 +143,35 @@ class ObservabilityAnalyticsService:
     def _evaluate(self, budget: Budget) -> BudgetStatus:
         return self._evaluate_with_spend(budget)[0]
 
-    def _evaluate_with_spend(self, budget: Budget) -> tuple[BudgetStatus, CostSummary]:
-        now = datetime.now(UTC)
-        window_days = _PERIOD_DAYS.get(budget.period, 30)
-        since = now - timedelta(days=window_days)
+    def _runs(self, budget: Budget, since: datetime) -> list[RunSpend]:
+        assert self._run_spend is not None, "build_analytics_service sets it"
+        return self._run_spend.runs(
+            workspace_id=budget.workspace_id,
+            since=since,
+            project_id=budget.project_id,
+            repository=budget.repository,
+            automatic_only=budget.automatic_only,
+        )
+
+    def _spend(
+        self, budget: Budget, *, now: datetime, task_id: UUID | None = None
+    ) -> tuple[Decimal, bool]:
+        """The budget's spend this period, and whether it was used and all of it unpriced.
+
+        A ``change`` budget's is the task's, or the costliest one's without a task.
+        """
+        since = period_start(budget.period, now)
+        if budget.scope == "change":
+            spent: dict[UUID, Decimal] = {}
+            for run in self._runs(budget, since):
+                if run.task_id is not None and task_id in (None, run.task_id):
+                    spent[run.task_id] = spent.get(run.task_id, Decimal(0)) + run.cost_usd
+            most = max(spent.values(), default=Decimal(0))
+            return most, bool(spent) and most == 0
+        if budget.scope == "repository" or budget.automatic_only:
+            runs = self._runs(budget, since)
+            total = sum((run.cost_usd for run in runs), Decimal(0))
+            return total, bool(runs) and total == 0
         scope, scope_id = (
             ("project", budget.project_id)
             if budget.project_id
@@ -151,17 +185,98 @@ class ObservabilityAnalyticsService:
             frm=since,
             to=now,
         )
-        status = evaluate_budget(budget, Decimal(spend.total_cost_usd), fx=self._fx, at=now)
-        return status, spend
+        # shortcut: zero-cost ledger rows stand for unpriced usage; the summary
+        # carries no price ids. Read ``price_id`` if priced zero-cost calls appear.
+        unpriced_only = spend.total_cost_usd == 0 and any(
+            bucket.request_count for bucket in spend.buckets
+        )
+        return Decimal(spend.total_cost_usd), unpriced_only
+
+    def _evaluate_with_spend(
+        self, budget: Budget, *, task_id: UUID | None = None
+    ) -> tuple[BudgetStatus, bool]:
+        now = datetime.now(UTC)
+        spent, unpriced_only = self._spend(budget, now=now, task_id=task_id)
+        return evaluate_budget(budget, spent, fx=self._fx, at=now), unpriced_only
+
+    def automatic_start_hold(
+        self,
+        *,
+        workspace_id: UUID,
+        project_id: UUID | None = None,
+        repository: str | None = None,
+        task_id: UUID | None = None,
+    ) -> BudgetHold | None:
+        """Why no run may start here without a person, or ``None`` when one may (#626).
+
+        Every automatic starter asks this first. A run is held when the spend projected
+        for the period, with that run, is over a budget that covers it; the next period
+        starts from nothing. A budget that cannot be read or compared holds it too
+        (ADR-0007). A run a person starts is not asked about: only hard caps stop it.
+        """
+        try:
+            budgets = self._budgets.list(workspace_id=workspace_id)
+        except Exception:
+            return BudgetHold(
+                action="ask", reason="budget_unavailable: the budget store could not be read"
+            )
+        holds = []
+        for budget in budgets:
+            if not budget.covers(project_id=project_id, repository=repository, task_id=task_id):
+                continue
+            try:
+                hold = self._automatic_hold(budget, task_id=task_id)
+            except Exception:
+                reason = (
+                    f"budget_unavailable: budget {budget.name!r} ({budget.id}) could not "
+                    "be evaluated: the cost ledger could not be read"
+                )
+                hold = BudgetHold(action="ask", reason=reason, budget=budget)
+            if hold is not None:
+                holds.append(hold)
+        # A person asked about one budget decides for the paused ones too.
+        return min(holds, key=lambda hold: hold.action, default=None)
+
+    def _automatic_hold(self, budget: Budget, *, task_id: UUID | None = None) -> BudgetHold | None:
+        now = datetime.now(UTC)
+        spent, _ = self._spend(budget, now=now, task_id=task_id)
+        runs = [
+            run
+            for run in self._runs(budget, period_start(budget.period, now))
+            if budget.scope != "change" or run.task_id == task_id
+        ]
+        recent = self._runs(budget, now - timedelta(days=_EXPECTED_COST_DAYS))
+        status = evaluate_budget(budget, spent, fx=self._fx, at=now)
+        projected = evaluate_budget(
+            budget, projected_spend(spent, runs, recent), fx=self._fx, at=now
+        )
+        cap = f"budget {budget.name!r} ({budget.id})"
+        if status.spend_in_budget_currency is None or projected.spend_in_budget_currency is None:
+            reason = f"budget_unavailable: {cap} has no exchange rate for {budget.currency}"
+            return BudgetHold(action="ask", reason=reason, budget=budget)
+        if not projected.over_budget and status.spend_in_budget_currency < budget.amount:
+            return None
+        return BudgetHold(
+            action=budget.on_breach,
+            reason=(
+                f"budget_{budget.on_breach}: {cap} is projected to spend "
+                f"{projected.spend_in_budget_currency:.2f} of {budget.amount:.2f} "
+                f"{budget.currency} this {budget.period} period"
+            ),
+            budget=budget,
+            resumes_at=next_period(budget.period, now),
+        )
 
     def hard_cap_refusal(
         self,
         *,
         workspace_id: UUID,
         project_id: UUID | None,
+        repository: str | None = None,
+        task_id: UUID | None = None,
         refuse_unreadable_store: bool = True,
     ) -> CapRefusal | None:
-        """The first hard cap covering a run in this workspace/project that is spent (#230).
+        """The first spent hard cap covering a run on this project, repository and task (#230).
 
         Fails closed (ADR-0007): a ledger that cannot be read under a hard cap refuses,
         and so, by default, does a budget store that cannot be read. A run already
@@ -173,7 +288,10 @@ class ObservabilityAnalyticsService:
             caps = [
                 budget
                 for budget in self._budgets.list(workspace_id=workspace_id)
-                if budget.hard_cap and budget.project_id in (None, project_id)
+                if budget.hard_cap
+                # It stops no run in flight, and none a person starts (#626).
+                and not budget.automatic_only
+                and budget.covers(project_id=project_id, repository=repository, task_id=task_id)
             ]
         except Exception:
             if not refuse_unreadable_store:
@@ -181,18 +299,13 @@ class ObservabilityAnalyticsService:
             return CapRefusal(reason="spend_cap_unavailable: the budget store could not be read")
         for budget in caps:
             try:
-                status, spend = self._evaluate_with_spend(budget)
+                status, unpriced_only = self._evaluate_with_spend(budget, task_id=task_id)
             except Exception:
                 return CapRefusal(
                     reason=f"spend_cap_unavailable: budget {budget.name!r} ({budget.id}) "
                     "could not be evaluated: the cost ledger could not be read",
                     budget=budget,
                 )
-            # shortcut: zero-cost ledger rows stand for unpriced usage; the summary
-            # carries no price ids. Read ``price_id`` if priced zero-cost calls appear.
-            unpriced_only = spend.total_cost_usd == 0 and any(
-                bucket.request_count for bucket in spend.buckets
-            )
             reason = hard_cap_reason(budget, status, unpriced_only=unpriced_only)
             if reason is not None:
                 return CapRefusal(reason=reason, budget=budget, status=status)
@@ -226,4 +339,5 @@ def build_analytics_service(factory: sessionmaker[Session]) -> ObservabilityAnal
         cost_reader=SqlCostReader(factory),
         fx=DbFxRateBook(factory),
         scopes=SqlScopeResolver(factory),
+        run_spend=SqlRunSpendReader(factory),
     )
