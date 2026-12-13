@@ -251,8 +251,53 @@ def _masked_value(match: re.Match[str]) -> str:
     return f"{match['head']}{opening}{REDACTED}{lines}{closing}"
 
 
+# Every secret name (``_NAME``, ``_KV_SECRET_RE``, ``_NAMED_SECRET_RE``) holds one of
+# these, case-folded. A text without one skips the patterns that need a name.
+_NAME_HINT_RE = re.compile("token|secret|pass|pwd|auth|key")
+_WORD_RUN_RE = re.compile(r"[\w-]*")
+
+
+def _folded(text: str) -> str | None:
+    """``text`` case-folded, or None when folding changes its length (``ß``, ``İ``)."""
+    folded = text.casefold()
+    return folded if len(folded) == len(text) else None
+
+
+def _sub_kv_secrets(text: str) -> str:
+    """``_KV_SECRET_RE.sub(_masked_value, text)``, tried only where a key can start.
+
+    A key starts a run of ``[\\w-]`` that holds a name hint, so the pattern is matched at
+    the start of each such run instead of at every position, which is where its time went.
+    """
+    folded = _folded(text)
+    if folded is None:
+        return _KV_SECRET_RE.sub(_masked_value, text)
+    parts: list[str] = []
+    done = 0  # text before this is copied or masked
+    word_end = 0  # the run of the last hint, whose start was tried
+    for hint in _NAME_HINT_RE.finditer(folded):
+        start = hint.start()
+        if start < max(done, word_end):
+            continue
+        # ``\\w`` is ``isalnum()`` or ``_``; each character is stepped over once.
+        while start > done and (text[start - 1].isalnum() or text[start - 1] in "_-"):
+            start -= 1
+        word_end = _WORD_RUN_RE.match(text, hint.end()).end()  # type: ignore[union-attr]  # matches any text
+        match = _KV_SECRET_RE.match(text, start)
+        if match:
+            parts += (text[done:start], _masked_value(match))
+            done = match.end()
+    if not parts:
+        return text
+    parts.append(text[done:])
+    return "".join(parts)
+
+
 def redact_secrets(text: str) -> str:
-    """Return ``text`` with secrets masked. Idempotent and never raises."""
+    """Return ``text`` with secrets masked. Idempotent and never raises.
+
+    Each pattern only runs when a cheap substring check says it can match.
+    """
     if not text:
         return text
     text = _PEM_RE.sub(_pem, text)
@@ -261,13 +306,19 @@ def redact_secrets(text: str) -> str:
     text = _AUTH_SCHEME_RE.sub(r"\g<1>" + REDACTED, text)
     text = _BEARER_RE.sub("Bearer " + REDACTED, text)
     text = _TOKEN_RE.sub(REDACTED, text)
-    text = _WEBHOOK_RE.sub(r"\g<1>" + REDACTED, text)
-    text = _CURL_USER_RE.sub(r"\g<1>" + REDACTED, text)
-    text = _XML_TEXT_RE.sub(_masked_value, text)
-    text = _PAIR_RE.sub(_masked_value, text)
-    text = _ARGUMENT_RE.sub(_masked_value, text)
-    text = _NAMED_SECRET_RE.sub(_masked_value, text)
-    text = _KV_SECRET_RE.sub(_masked_value, text)
-    text = _JWT_RE.sub(REDACTED, text)
+    if "hook" in text:
+        text = _WEBHOOK_RE.sub(r"\g<1>" + REDACTED, text)
+    if "curl" in text:
+        text = _CURL_USER_RE.sub(r"\g<1>" + REDACTED, text)
+    folded = _folded(text)
+    if folded is None or _NAME_HINT_RE.search(folded):
+        if "<" in text:
+            text = _XML_TEXT_RE.sub(_masked_value, text)
+        text = _PAIR_RE.sub(_masked_value, text)
+        text = _ARGUMENT_RE.sub(_masked_value, text)
+        text = _NAMED_SECRET_RE.sub(_masked_value, text)
+        text = _sub_kv_secrets(text)
+    if "eyJ" in text:
+        text = _JWT_RE.sub(REDACTED, text)
     text = _AWS_KEY_RE.sub(REDACTED, text)
     return text

@@ -6,10 +6,13 @@ finds none in this file.
 
 from __future__ import annotations
 
+import re
 import time
+from collections.abc import Callable
 
 import pytest
 
+from scf_contracts import redaction
 from scf_contracts.redaction import REDACTED, redact_secrets
 
 #: Three double quotes, which a raw string literal cannot hold.
@@ -343,3 +346,75 @@ def test_one_key_before_a_long_run_costs_linear_time() -> None:
             started = time.process_time()
             redact_secrets(text)
             assert time.process_time() - started < 2.0, (head, run)
+
+
+def _source_corpus() -> list[str]:
+    """About 1 MB of made-up code and configuration in 40-line files, few secrets in it."""
+    words = [
+        "user",
+        "order",
+        "item",
+        "cache_key",
+        "token_count",
+        "auth_mode",
+        "sort_key",
+        "value",
+        "client",
+    ]
+    lines = [
+        "def {0}(self, {1}: int = 1) -> str:",
+        "    {0} = self.{1}.get('{2}', 12)",
+        "    var {0} = await _{1}.FetchAsync({2}, ct);",
+        "export const {0} = ({1}: string): number => {2}.length;",
+        '  "{0}": "{1}-{2}",',
+        '<add key="{0}" value="{1}" />',
+        "{0}:\n  - name: {1}\n    value: {2}",
+        "# the {0} and the {1} of a {2}",
+        'password = "{0}1"',
+    ]
+    files = []
+    for n in range(600):
+        rows = []
+        for i in range(40):
+            k = n * 40 + i
+            picks = (words[k % 9], words[k * 7 % 9], words[k * 3 % 9])
+            rows.append(lines[k * 5 % len(lines)].format(*picks))
+        files.append("\n".join(rows))
+    return files
+
+
+def test_redaction_throughput_stays_within_a_budget() -> None:
+    # Measured against a plain word scan of the same text, so a slower machine moves both.
+    # Redaction takes about 13 scans' time; before the name patterns were prefiltered it took
+    # about 20 (#926).
+    files = _source_corpus()
+    words = re.compile(r"[\w-]+")
+
+    def cost(work: Callable[[str], object]) -> float:
+        best = float("inf")
+        for _ in range(3):
+            started = time.process_time()
+            for text in files:
+                work(text)
+            best = min(best, time.process_time() - started)
+        return best
+
+    ratio = cost(redact_secrets) / cost(words.findall)
+    assert ratio < 16, ratio
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *MASKED,
+        *LEFT_ALONE,
+        "a password=x1 b_token: y1 cKey=z1 apiKey='w1'",
+        "x.password=a1;db_token=b1",
+        "\u017fecret=a1",  # a long s, which folds to ``secret``
+        "straße_password=a1",  # folding changes the length
+        "KEY_KEY_KEY=a1 token_token_token=b1",
+    ],
+)
+def test_matching_at_word_starts_finds_what_the_pattern_finds(text: str) -> None:
+    expected = redaction._KV_SECRET_RE.sub(redaction._masked_value, text)
+    assert redaction._sub_kv_secrets(text) == expected
