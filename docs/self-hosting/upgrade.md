@@ -43,7 +43,9 @@ Releases publish signed images to GHCR. Check the signature of the version you
 are moving to before you pull it (see
 [kubernetes.md](kubernetes.md#verify-signatures)); an air-gapped install mirrors the
 images listed in the release's `images.txt` first. A Helm install upgrades with
-`helm upgrade forge oci://ghcr.io/quintinbotes/charts/swarm-code-factory --version <x>`.
+`helm upgrade scf oci://ghcr.io/quintinbotes/charts/swarm-code-factory --version <x>`. A
+release installed before the rename to scf also takes `-f values-pre-rename.yaml`
+([the rename](rename-to-swarm-code-factory.md#helm)).
 
 ## Upgrade procedure
 
@@ -147,6 +149,18 @@ docker compose -f deploy/docker-compose.yml up -d --wait
 
 This path was tested with a workflow started on `auto-setup` 1.25.2. It was still
 there on 1.32.2.
+
+## Background work that never ran (#796)
+
+Before #796, some scheduled jobs went to queues no worker reads (`knowledge`, `auth` and
+`marketplace`), so they never ran. New ones now run. The old
+ones stay in Redis and are safe to delete: each job is sent again on its schedule.
+After upgrading, clear them once (skip this if other software uses the same Redis):
+
+```bash
+docker compose -f deploy/docker-compose.yml exec redis \
+  redis-cli DEL knowledge auth marketplace
+```
 
 ## Verify after upgrading
 

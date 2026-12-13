@@ -161,11 +161,13 @@ class DeploymentGateEvaluator:
             raise ValueError("deployment has no environment")
         gate_config = GateConfig.model_validate(env.gate_config or {})
         required = set(gate_config.required_checks)
-        rules, unreadable = self._deploy_rules(dep.repo_id)
+        rules, refusal = self._deploy_rules(dep.repo_id)
+        if not env.pipeline.enabled:
+            refusal = "the pipeline is disabled"
         restricted = _norm(env.name) in map(_norm, rules.restricted_environments)
 
         checks: list[GateCheckResult] = []
-        checks.append(self._check_policy(env.name, rules, unreadable))
+        checks.append(self._check_policy(env.name, rules, refusal))
         checks.append(self._check_predecessor(env, dep.commit_sha))
         if GateCheckName.CI_GREEN in required:
             checks.append(self._check_ci(dep.repo_id, dep.commit_sha))
@@ -238,13 +240,13 @@ class DeploymentGateEvaluator:
             return DeployRules(), str(exc) or "the repository's policy could not be read"
 
     def _check_policy(
-        self, env_name: str, rules: DeployRules, unreadable: str | None
+        self, env_name: str, rules: DeployRules, refusal: str | None
     ) -> GateCheckResult:
-        if unreadable:
+        if refusal:
             return GateCheckResult(
                 name=GateCheckName.POLICY_ALLOWS,
                 status=GateCheckStatus.FAILED,
-                detail=unreadable,
+                detail=refusal,
             )
         known = set(map(_norm, [*rules.environments, *rules.restricted_environments]))
         if known and _norm(env_name) not in known:

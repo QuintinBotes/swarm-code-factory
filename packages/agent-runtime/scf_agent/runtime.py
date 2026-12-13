@@ -244,10 +244,10 @@ class AgentRunner:
         for call in state.pending:
             if not self._tools.has(call.name):
                 state.missing_tools[call.name] = None
-            action = call.arguments.get("action") or self._tools.action_for(call.name)
+            action = self._tools.action_for(call.name)
             tool_call = ToolCall(
                 tool=call.name,
-                action=str(action),
+                action=action,
                 arguments=dict(call.arguments),
                 path=_opt_str(call.arguments.get("path")),
                 resource=_opt_str(call.arguments.get("resource")),

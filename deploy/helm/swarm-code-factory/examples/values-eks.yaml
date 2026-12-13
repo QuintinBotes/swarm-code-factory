@@ -1,7 +1,7 @@
 # Amazon EKS reference values. NOT tested on a live EKS cluster in CI; CI only
 # renders it and checks it with kubeconform. Replace every placeholder.
 #
-#   helm install forge deploy/helm/swarm-code-factory -n forge \
+#   helm install scf deploy/helm/swarm-code-factory -n scf \
 #     -f deploy/helm/swarm-code-factory/values-production.yaml \
 #     -f deploy/helm/swarm-code-factory/examples/values-eks.yaml
 #
@@ -11,8 +11,8 @@
 # driver with an `efs-sc` StorageClass; EKS Pod Identity or IRSA; RDS for
 # PostgreSQL with the `vector` extension and ElastiCache for Redis.
 
-forge:
-  domain: forge.example.com
+scf:
+  domain: scf.example.com
 
 # --- Edge: Gateway API (the AWS Load Balancer Controller's ALB Ingress cannot
 #     strip the /api prefix the web client relies on).
@@ -46,10 +46,10 @@ specs:
 #     service account instead and drop the annotation.
 serviceAccount:
   annotations:
-    eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/forge
+    eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/scf
 
 # --- Managed datastores (credentials stay in secrets.existingSecret).
 externalDatabase:
-  host: forge.abcdefghijkl.us-east-1.rds.amazonaws.com
+  host: scf.abcdefghijkl.us-east-1.rds.amazonaws.com
 externalRedis:
-  host: forge.abcdef.ng.0001.use1.cache.amazonaws.com
+  host: scf.abcdef.ng.0001.use1.cache.amazonaws.com

@@ -89,7 +89,7 @@ spec:
             - name: worktrees
               mountPath: /srv/scf/worktrees
             - name: github-app-key
-              mountPath: /etc/forge/secrets
+              mountPath: /etc/scf/secrets
               readOnly: true
       volumes:
         - name: tmp

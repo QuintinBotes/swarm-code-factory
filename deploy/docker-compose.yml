@@ -28,6 +28,10 @@
 # Each var is still overridable (``SCF_BOARD_BACKEND=memory docker compose up``)
 # for a deliberately ephemeral stack.
 x-persistence-env: &persistence-env
+  # Private hosts SCF may call, as a JSON list (docs/self-hosting/security.md, #813).
+  SCF_OUTBOUND_ALLOWLIST: ${SCF_OUTBOUND_ALLOWLIST:-[]}
+  # Every private host at once (#868).
+  SCF_SSRF_ALLOW_PRIVATE: ${SCF_SSRF_ALLOW_PRIVATE:-false}
   SCF_APIKEY_BACKEND: ${SCF_APIKEY_BACKEND:-${FORGE_APIKEY_BACKEND:-db}}
   SCF_APPROVAL_BACKEND: ${SCF_APPROVAL_BACKEND:-${FORGE_APPROVAL_BACKEND:-db}}
   SCF_AUDIT_BACKEND: ${SCF_AUDIT_BACKEND:-${FORGE_AUDIT_BACKEND:-db}}
@@ -196,7 +200,7 @@ services:
       SCF_REDIS_URL: redis://redis:6379/0
       # HARD-11 reliability primitives (defaults shown; tune per deployment).
       SCF_SHUTDOWN_DRAIN_SECONDS: ${SCF_SHUTDOWN_DRAIN_SECONDS:-${FORGE_SHUTDOWN_DRAIN_SECONDS:-30}}
-      SCF_RATE_LIMIT_ENABLED: ${SCF_RATE_LIMIT_ENABLED:-${FORGE_RATE_LIMIT_ENABLED:-true}}
+      SCF_RATELIMIT_ENABLED: ${SCF_RATELIMIT_ENABLED:-${FORGE_RATELIMIT_ENABLED:-true}}
       SCF_IDEMPOTENCY_ENABLED: ${SCF_IDEMPOTENCY_ENABLED:-${FORGE_IDEMPOTENCY_ENABLED:-true}}
       SCF_READINESS_REQUIRE_DEPS: ${SCF_READINESS_REQUIRE_DEPS:-${FORGE_READINESS_REQUIRE_DEPS:-true}}
       # Knowledge sync from checkouts on this host: a sync's `root` must lie in
@@ -331,9 +335,8 @@ services:
     # than being SIGKILLed mid-run.
     stop_grace_period: 120s
     stop_signal: SIGTERM
-    # Consume the default queue plus the dedicated F17 `incident` queue, so
-    # long-running incident diagnosis / recovery monitoring does not starve the
-    # feature/verification/indexing work on the default queue.
+    # Every task goes to the default queue, `scf`; `forge` and `incident` are read only
+    # for what was queued under them before an upgrade.
     # `-B` (#346): this single worker also runs the stack's one Celery beat
     # scheduler (approval SLA sweep, run reconciler, scheduled automations...).
     # Do not scale this service: every replica would schedule each job again.
@@ -735,6 +738,8 @@ services:
       start_period: 15s
     labels:
       - autoheal=true
+      # Squid reads its file only at start: change this with it, so an upgrade restarts it.
+      - scf.squid-conf=693
     deploy:
       resources:
         limits:
@@ -916,11 +921,14 @@ services:
       SCF_SANDBOX_WORKTREE_VOLUME: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-scf_repos}}
       SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
       SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
+      SCF_SANDBOX_EGRESS_NETWORK: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-scf_sandbox_egress}}
       # #175: the worker signs each pull request's attestation with the stored key,
       # which is encrypted under the same master KEK as the API's; fail-closed if unset.
       SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
     volumes:
       - scf_repos:/srv/scf/worktrees
+      # A governed run's checks and merge gate read its spec; they never write one.
+      - scf-specs:/srv/scf/specs:ro
     depends_on:
       db:
         condition: service_healthy
@@ -1139,9 +1147,12 @@ services:
       - "--storage.path=/alertmanager"
     volumes:
       - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      # Where its alerts go and with which secret (docs/self-hosting/observability.md).
+      - ./secrets/alertmanager:/run/secrets/alertmanager:ro
       - alertmanager-data:/alertmanager
     networks:
       - observability
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://localhost:9093/-/healthy || exit 1"]
       interval: 30s
@@ -1181,8 +1192,8 @@ networks:
     name: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-scf_sandbox_egress}}
     driver: bridge
     internal: true
-  # HARD-10 observability stack — no route to the internet; the collector and
-  # Prometheus are additionally dual-homed on `backend` to reach the apps.
+  # HARD-10 observability stack — no route to the internet; the collector,
+  # Prometheus and Alertmanager are also on `backend` to reach the apps.
   observability:
     driver: bridge
     internal: true

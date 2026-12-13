@@ -118,9 +118,13 @@ def test_a_run_that_finishes_in_time_keeps_its_own_summary() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _finished(*calls: ModelResponse, **finish: object) -> AgentRunResult:
+def _finished(
+    *calls: ModelResponse, restricted: tuple[str, ...] = (), **finish: object
+) -> AgentRunResult:
     model = ScriptedModelClient([*calls, finish_response("done", **finish)])
-    objective = _objective().model_copy(update={"handoff_rules": HandoffRules()})
+    objective = _objective().model_copy(
+        update={"handoff_rules": HandoffRules(), "restricted_actions": list(restricted)}
+    )
     return AgentRunner(model, tools=_tools()).run(objective)
 
 
@@ -145,6 +149,6 @@ def test_a_run_that_wanted_a_tool_it_does_not_have_names_it() -> None:
 
 
 def test_a_run_the_policy_stopped_says_so() -> None:
-    result = _finished(tool_response("read_file", {"action": "deploy"}), confidence=0.9)
+    result = _finished(tool_response("read_file", {}), restricted=("read_repo",), confidence=0.9)
     assert result.status is RunStatus.ESCALATED
     assert result.stop_reason is RunStopReason.POLICY_DENIED

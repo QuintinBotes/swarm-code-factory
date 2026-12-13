@@ -30,7 +30,7 @@ first, see [quickstart.md](quickstart.md).
 | `caddy` | `caddy:2.8-alpine` | TLS termination and reverse proxy |
 | `autoheal` | `willfarrell/autoheal` | Restarts containers that fail their healthcheck |
 | `docker-proxy` | `tecnativa/docker-socket-proxy:0.3.0` | Read-only-socket, verb-restricted Docker API proxy — the only component near the raw Docker socket, used by `worker` to create/exec/inspect per-task sandbox containers |
-| `sandbox-proxy` | `ubuntu/squid:6.6-24.04_edge` | Allow-listing forward proxy (squid) — the only egress route for sandboxed agent containers on the `network: egress` sandbox mode |
+| `sandbox-proxy` | `ubuntu/squid:6.6-24.04_edge` | Allow-listing forward proxy (squid) — the only egress route for sandboxed agent containers on the `network: egress` sandbox mode and for a policy's dependency `setup` |
 
 ## Hardening applied
 
@@ -68,7 +68,8 @@ The production file follows the spec's "Production Docker Compose Requirements":
 
   `minio-data`, `scf-specs`, `scf_repos`, `caddy-data`, `caddy-config`) —
   never bind mounts. `scf-specs` is the spec engine's document store, mounted
-  into `api`, `worker` and `mcp-gateway` so all three read the same specs;
+  into `api`, `worker`, `temporal-worker` (read-only: a governed run reads its
+  task's spec) and `mcp-gateway` so all four read the same specs;
   without it each container keeps its own copy on its writable layer and loses
   every spec on redeploy. It is a **separate store from Postgres** and must be
   in your backups — see [backup.md](backup.md).

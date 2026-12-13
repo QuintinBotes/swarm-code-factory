@@ -88,7 +88,7 @@ DEFERRED_TABLES = frozenset(
         "task_dependency",
         "world_fact_feedback",
         # #755 a thing's past names (FK -> world_entity, which 0041 drops on downgrade) — created
-        # by 0087_world_entity_past.
+        # by 0093_world_entity_past.
         "world_entity_past",
         # Spec K station visits — created by 0045_workflow_lines.
         "workflow_station_visit",

@@ -37,9 +37,27 @@ import type {
 
 export const specKeys = {
   all: () => ["specs"] as const,
+  list: () => ["specs", "list"] as const,
   overviews: () => ["specs", "overview"] as const,
   overview: (projectId: string) => ["specs", "overview", projectId] as const,
 } as const;
+
+/** Every spec of the workspace. */
+export function useSpecs(client: ScfApiClient = apiClient): UseQueryResult<SpecManifest[]> {
+  return useQuery({
+    queryKey: specKeys.list(),
+    queryFn: async () => {
+      const limit = 200;
+      const specs: SpecManifest[] = [];
+      let page: SpecManifest[];
+      do {
+        page = await client.listSpecs({ limit, offset: specs.length });
+        specs.push(...page);
+      } while (page.length === limit);
+      return specs;
+    },
+  });
+}
 
 /** The spec-validation dashboard payload for a project. */
 export function useSpecOverview(
@@ -128,6 +146,7 @@ export function useCreateSpec(
       return client.putSpecManifest(created.id, fullManifest);
     },
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: specKeys.list() });
       void queryClient.invalidateQueries({ queryKey: specKeys.overviews() });
     },
   });

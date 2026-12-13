@@ -148,7 +148,7 @@ def test_the_edge_proxies_the_realtime_sockets(caddyfile: str) -> None:
 # --- the spec engine's store is durable and shared (issue #110) ------------ #
 
 #: Services that resolve ``SCF_SPEC_ROOT`` and must see the same documents.
-SPEC_ENGINE_SERVICES = ("api", "worker", "mcp-gateway")
+SPEC_ENGINE_SERVICES = ("api", "worker", "temporal-worker", "mcp-gateway")
 
 
 @pytest.mark.parametrize("path", [PROD, DEV], ids=["production", "dev"])
