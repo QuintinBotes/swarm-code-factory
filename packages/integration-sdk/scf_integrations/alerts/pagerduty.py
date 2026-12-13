@@ -56,4 +56,5 @@ class PagerDutyAlertAdapter(BaseAlertAdapter):
             severity=severity,
             service=service,
             description=str(data.get("description") or "") or None,
+            resolved=event.get("event_type") == "incident.resolved",
         )

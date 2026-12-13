@@ -196,12 +196,16 @@ def test_a_sync_queues_new_and_changed_documents_and_search_does_not_wait(
     assert _documents(factory)[2].text == "# Guide\n\nWrite to us."
 
 
-def test_a_newer_version_replaces_the_one_still_waiting(
-    factory: sessionmaker[Session], knowledge: KnowledgeService
+@pytest.mark.parametrize("status", ["pending", "waiting", "failed"])
+def test_a_newer_version_replaces_one_that_was_not_read(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, status: str
 ) -> None:
     source_id = _source(factory)
     _sync(factory, knowledge, source_id, {"README.md": "# One\n\nFirst.\n"})
     _sweep(factory)
+    with factory() as s:
+        s.scalars(select(WorldDocument)).one().status = status
+        s.commit()
     _sync(factory, knowledge, source_id, {"README.md": "# Two\n\nSecond.\n"}, NOW + timedelta(1))
     _sweep(factory, NOW + timedelta(1))
     assert [(d.version, d.status) for d in _documents(factory)] == [

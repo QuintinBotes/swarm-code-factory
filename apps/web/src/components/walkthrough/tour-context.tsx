@@ -10,6 +10,7 @@
  * you left off, and a completed tour can be replayed from the Help menu.
  */
 
+import { adoptLegacyKey } from "@/lib/legacy-storage";
 import {
   createContext,
   useCallback,
@@ -58,11 +59,12 @@ export interface TourContextValue extends TourState {
 
 const TourContext = createContext<TourContextValue | null>(null);
 
-export const WALKTHROUGH_STORAGE_KEY = "forge.walkthrough.v1";
+export const WALKTHROUGH_STORAGE_KEY = "scf.walkthrough.v1";
 
 function readPersisted(storageKey: string): TourState | null {
   if (typeof window === "undefined") return null;
   try {
+    adoptLegacyKey(window.localStorage, storageKey);
     const raw = window.localStorage.getItem(storageKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<TourState>;

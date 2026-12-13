@@ -174,19 +174,38 @@ variable "admin_ssh_cidrs" {
   }
 }
 
-variable "forge_repo_url" {
+variable "scf_repo_url" {
   description = "Git URL cloud-init clones on first boot to obtain deploy/docker-compose.yml. Empty string skips the clone (Docker is still installed)."
   type        = string
   default     = "https://github.com/QuintinBotes/swarm-code-factory.git"
 }
 
-variable "forge_repo_ref" {
+variable "scf_repo_ref" {
   description = "Git ref (branch/tag/sha) cloud-init checks out. RECOMMENDED: override this in prod.auto.tfvars to a pinned release tag/sha before applying — the \"main\" default here is a moving branch, fine for a first plan/validate pass but not for a real prod apply."
   type        = string
   default     = "main"
 
   validation {
-    condition     = length(var.forge_repo_ref) > 0
+    condition     = length(var.scf_repo_ref) > 0
+    error_message = "scf_repo_ref must not be empty."
+  }
+}
+
+# The names of scf_repo_url and scf_repo_ref before the rename. Set, they win over the new
+# names, and plan warns (check "legacy_repo_variables" in main.tf). Removed in 0.2.0.
+variable "forge_repo_url" {
+  description = "Deprecated: use scf_repo_url (removed in 0.2.0)."
+  type        = string
+  default     = null
+}
+
+variable "forge_repo_ref" {
+  description = "Deprecated: use scf_repo_ref (removed in 0.2.0)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = length(var.forge_repo_ref == null ? "-" : var.forge_repo_ref) > 0
     error_message = "forge_repo_ref must not be empty."
   }
 }

@@ -1,4 +1,4 @@
-# Example forge-package.yaml for a skill profile (F32).
+# Example scf-package.yaml for a skill profile (F32).
 # Build with: scf marketplace package --kind skill_profile skill.yaml --out dist/
 # then sign `manifest_hash` with your Ed25519 key and open a PR to a registry repo.
 artifact:

@@ -20,6 +20,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from scf_api.deps import get_current_principal
 from scf_api.main import create_app
 from scf_api.observability.redaction import redact_mapping
 from scf_api.observability.service import ObservabilityService, get_observability_service
@@ -192,17 +193,23 @@ def approval_client(
         yield client, manager
 
 
-def _open_gate(client: TestClient) -> dict[str, Any]:
+def _open_gate(client: TestClient, *, by_another_member: bool = False) -> dict[str, Any]:
+    overrides = client.app.dependency_overrides  # type: ignore[attr-defined]
+    caller = overrides[get_current_principal]
+    if by_another_member:  # a person never decides a request they raised
+        overrides[get_current_principal] = lambda: caller().model_copy(
+            update={"user_id": uuid.uuid4()}
+        )
     resp = client.post(
         "/approvals",
         json={
             "gate_type": "pr",
             "subject_type": "changeset",
             "subject_id": str(uuid.uuid4()),
-            "requested_actor": f"agent:{uuid.uuid4()}",
             "title": "pr gate",
         },
     )
+    overrides[get_current_principal] = caller
     assert resp.status_code == 201, resp.text
     return resp.json()
 
@@ -234,7 +241,7 @@ def test_approval_decision_emits_decided_event(
     socket = _RecordingSocket()
     client.portal.call(manager.connect, WORKSPACE, socket)  # type: ignore[arg-type]
 
-    created = _open_gate(client)
+    created = _open_gate(client, by_another_member=True)
     socket.sent.clear()  # isolate the decision event from the requested one
 
     resp = client.post(

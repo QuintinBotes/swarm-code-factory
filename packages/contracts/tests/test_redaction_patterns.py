@@ -467,3 +467,18 @@ def test_redaction_throughput_stays_within_a_budget() -> None:
 def test_matching_at_word_starts_finds_what_the_pattern_finds(text: str) -> None:
     expected = redaction._KV_SECRET_RE.sub(redaction._masked_value, text)
     assert redaction._sub_kv_secrets(text) == expected
+
+
+def test_platform_keys_are_masked_and_words_sharing_their_prefix_are_not() -> None:
+    import secrets
+
+    random = secrets.token_urlsafe(32)  # what generate_api_token puts after the kind
+    keys = [
+        "forge_system_" + random,
+        "forge_svc_a1b2c3d4_" + random,
+        "scf_mcp_token_" + random,
+        "scf_pat_a1b2c3d4_" + random,
+    ]
+    words = "scf_api forge_test scf_system_prompt forge_svc_short"
+    out = redact_secrets(" ".join([*keys, words]))
+    assert out == " ".join([REDACTED] * len(keys) + [words])

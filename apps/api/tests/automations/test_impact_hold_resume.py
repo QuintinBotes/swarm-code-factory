@@ -121,7 +121,6 @@ class Stack:
         factory: sessionmaker[Session],
         *,
         repo: ApprovalRepository | None = None,
-        forbid_self_approval: bool = False,
         release: Any = None,  # the production ``release_executor`` instead of fake ports
     ) -> None:
         self.factory = factory
@@ -139,7 +138,7 @@ class Stack:
         self.approvals = ApprovalService(
             repo or SqlAlchemyApprovalRepository(factory),
             registry,
-            ApprovalAuthorizer(forbid_self_approval=forbid_self_approval),
+            ApprovalAuthorizer(),
             audit=self.approval_audit,
             redactor=redact_mapping,
         )
@@ -376,10 +375,10 @@ def test_a_hold_waits_for_every_required_approval(stack: Stack) -> None:
     assert len(stack.ports.calls) == 1
 
 
-def test_the_rules_author_cannot_approve_its_hold_when_self_approval_is_forbidden(
+def test_the_rules_author_cannot_approve_its_hold(
     factory: sessionmaker[Session],
 ) -> None:
-    stack = Stack(factory, forbid_self_approval=True)
+    stack = Stack(factory)
     approval_id = stack.hold()
 
     with pytest.raises(AuthorizationError):

@@ -89,6 +89,8 @@ class IncidentAlert(_Model):
     repo_id: str | None = None
     description: str | None = None
     received_at: datetime | None = None
+    #: The provider says the alert stopped firing: it opens no incident (#901).
+    resolved: bool = False
 
 
 # --------------------------------------------------------------------------- #
