@@ -345,7 +345,7 @@ def build_parser() -> argparse.ArgumentParser:
     sign.add_argument(
         "--key-file", required=True, help="Ed25519 private key: PEM or raw 32-byte base64"
     )
-    sign.add_argument("--manifest", required=True, help="forge-package manifest (YAML or JSON)")
+    sign.add_argument("--manifest", required=True, help="scf-package manifest (YAML or JSON)")
 
     admin = sub.add_parser(ADMIN_GROUP, help="Workspace administrator commands")
     asub = admin.add_subparsers(dest="command", required=True)
