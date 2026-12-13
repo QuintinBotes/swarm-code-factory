@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["REDACTED", "redact_secrets"]
+__all__ = ["PLATFORM_KEY_PATTERN", "REDACTED", "redact_secrets"]
 
 #: Placeholder substituted for any redacted secret (matches scf_mcp.security).
 REDACTED = "[redacted]"
@@ -55,6 +55,15 @@ _AUTH_SCHEME_RE = re.compile(
 )
 # Not after a ``-``, so a run of ``eyJ-eyJ-...`` is scanned once.
 _JWT_RE = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
+#: SCF's own credentials: ``scf_<kind>_<random>`` as the API (``generate_api_token``, the
+#: SCIM and run tokens) and ``scf_auth.keys`` mint them, and ``scf_auth.tokens``' service
+#: token; keys minted before the rename carry the old prefix and still match. The kind is
+#: required, so identifiers that share the prefix (``scf_api``) are left alone.
+#: One pattern, used here, by ``scf_auth.redaction`` and by the API's log filter.
+_PLATFORM_KEY_KINDS = "pat|svc|agt|int|scim|run|system|model_provider|integration_token|mcp_token"
+PLATFORM_KEY_PATTERN = (
+    rf"\b(?:scf_(?:{_PLATFORM_KEY_KINDS})|forge_(?:{_PLATFORM_KEY_KINDS}))_[A-Za-z0-9_\-]{{20,}}"
+)
 # Provider tokens, by prefix. The first lookahead skips short words before the list is tried.
 _TOKEN_RE = re.compile(
     r"\b(?=[\w.:/~-]{15})(?:"
@@ -89,6 +98,7 @@ _TOKEN_RE = re.compile(
     r"|pscale_(?:tkn|pw|oauth)_[\w.=-]{32,}|pul-[0-9a-f]{40}|ops_eyJ[\w-]{40,}"
     r"|AGE-SECRET-KEY-1[0-9A-Z]{58})"
 )
+_PLATFORM_KEY_RE = re.compile(PLATFORM_KEY_PATTERN)
 # The path of an incoming-webhook URL, which is its credential; the host is kept.
 _WEBHOOK_RE = re.compile(
     r"(\b(?:hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)"
@@ -260,6 +270,7 @@ def redact_secrets(text: str) -> str:
     text = _SIG_PARAM_RE.sub(r"\g<1>" + REDACTED, text)
     text = _AUTH_SCHEME_RE.sub(r"\g<1>" + REDACTED, text)
     text = _BEARER_RE.sub("Bearer " + REDACTED, text)
+    text = _PLATFORM_KEY_RE.sub(REDACTED, text)
     text = _TOKEN_RE.sub(REDACTED, text)
     text = _WEBHOOK_RE.sub(r"\g<1>" + REDACTED, text)
     text = _CURL_USER_RE.sub(r"\g<1>" + REDACTED, text)

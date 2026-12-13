@@ -17,6 +17,8 @@ Serves the hybrid-retrieval spine over HTTP:
   ``max_tokens`` (spec J §2.4.1, D-e; the ``knowledge_document`` MCP tool).
 * ``DELETE /knowledge/sources/{source_id}`` — delete a source and its chunks, in
   the worker (#673).
+* ``GET`` and ``PUT /knowledge/sources/{source_id}/reading`` — reading a source's
+  documents for facts, off until an admin sets a daily limit (#760).
 * ``GET /knowledge/sources`` — the workspace's sources with chunk counts,
   embedding coverage and freshness (the web knowledge page).
 
@@ -58,6 +60,8 @@ from scf_api.routers._rbac import require_permission
 from scf_api.schemas.knowledge import (
     KnowledgeDocumentResponse,
     KnowledgePassage,
+    KnowledgeReading,
+    KnowledgeReadingIn,
     KnowledgeSearchResponse,
     KnowledgeSourceSummary,
     KnowledgeSyncEnqueued,
@@ -105,6 +109,12 @@ from scf_knowledge.sync import (
     resolve_sync_root,
 )
 from scf_knowledge.text import strip_uri_credentials
+from scf_world.documents import (
+    document_counts,
+    pages_per_day,
+    set_pages_per_day,
+    used_today,
+)
 
 router = APIRouter(
     prefix="/knowledge",
@@ -120,6 +130,7 @@ router = APIRouter(
 # the source to the caller's workspace.
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
 ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
+AdminDep = Annotated[Principal, Depends(require_permission(Permission.ADMIN))]
 
 #: Largest ``max_tokens`` one ``GET /knowledge/document`` may ask for.
 MAX_DOCUMENT_TOKENS = 64_000
@@ -618,6 +629,61 @@ def source_sync(
         created_at=_utc(run.created_at),
         started_at=_utc(run.started_at),
         finished_at=_utc(run.finished_at),
+    )
+
+
+@router.get("/sources/{source_id}/reading", response_model=KnowledgeReading)
+def source_reading(
+    principal: ReaderDep, source_id: str, factory: KnowledgeSessionFactoryDep
+) -> KnowledgeReading:
+    """Whether a source's documents are read for facts, with today's use and the cost (READ)."""
+    source = _assert_source_in_workspace(factory, source_id, principal.workspace_id)
+    with factory() as session:
+        return _reading(session, source)
+
+
+@router.put("/sources/{source_id}/reading", response_model=KnowledgeReading)
+def set_source_reading(
+    principal: AdminDep,
+    source_id: str,
+    request: KnowledgeReadingIn,
+    factory: KnowledgeSessionFactoryDep,
+) -> KnowledgeReading:
+    """Set how many pages of a source are read for facts a day; 0 switches it off (ADMIN).
+
+    The worker queues the source's documents within a minute. Saving a limit also tries
+    the documents again that had failed or were waiting for the next day.
+    """
+    found = _assert_source_in_workspace(factory, source_id, principal.workspace_id)
+    with factory() as session:
+        source = session.get_one(KnowledgeSource, found.id, with_for_update=True)
+        before = pages_per_day(source.config)
+        set_pages_per_day(session, source, request.pages_per_day)
+        SqlAuditWriter(session).emit(
+            AuditEvent(
+                workspace_id=principal.workspace_id,
+                action="knowledge_source.reading_changed",
+                actor_id=principal.user_id,
+                target_type="knowledge_source",
+                target_id=source.id,
+                before={"pages_per_day": before},
+                after={"pages_per_day": request.pages_per_day},
+            )
+        )
+        session.commit()
+        return _reading(session, source)
+
+
+def _reading(session: Session, source: KnowledgeSource) -> KnowledgeReading:
+    from scf_agent.providers import ModelClientConfig
+
+    documents, cost = document_counts(session, source.id)
+    return KnowledgeReading(
+        pages_per_day=pages_per_day(source.config),
+        pages_today=used_today(session, source.id, now=datetime.now(UTC)),
+        cost_usd=float(cost),
+        documents=documents,
+        model_configured=ModelClientConfig.from_env() is not None,
     )
 
 
