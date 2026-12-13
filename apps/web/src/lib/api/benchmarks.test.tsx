@@ -43,7 +43,7 @@ const LEADERBOARD: PublicLeaderboard = {
       agent_mode: "single_agent",
       composite_score: 0.91,
       verified: true,
-      forge_version: "1.4.0",
+      scf_version: "1.4.0",
       submitter_name: "Acme Labs",
       submitter_org: "Acme",
       per_category: [

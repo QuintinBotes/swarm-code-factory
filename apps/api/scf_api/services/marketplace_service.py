@@ -236,13 +236,13 @@ class MarketplaceService:
         session_factory: sessionmaker[Session],
         gateway: RegistryGateway,
         audit: AuditLog | None = None,
-        forge_version: str = DEFAULT_SCF_VERSION,
+        scf_version: str = DEFAULT_SCF_VERSION,
         sync_enqueue: Callable[[uuid.UUID], None] | None = None,
     ) -> None:
         self._sf = session_factory
         self._gateway = gateway
         self._audit = audit or AuditLog()
-        self._scf_version = forge_version
+        self._scf_version = scf_version
         self._sync_enqueue = sync_enqueue
 
     # ---- registries ---- #
@@ -965,7 +965,7 @@ class MarketplaceService:
             manifest=manifest,
             version=version.version,
             verification=verification,
-            forge_version=self._scf_version,
+            scf_version=self._scf_version,
             registry_id=registry.id,
             override_name=request.override_name,
         )
@@ -977,7 +977,7 @@ class MarketplaceService:
         self, entry: RegistryIndexEntry, version: str | None
     ) -> RegistryIndexVersion:
         if version is None:
-            resolved = latest_compatible(entry.versions, forge_version=self._scf_version)
+            resolved = latest_compatible(entry.versions, scf_version=self._scf_version)
             if resolved is None:
                 raise InstallBlockedError(
                     "no compatible non-yanked version available",
@@ -1711,7 +1711,7 @@ class MarketplaceService:
                 newer = has_newer_compatible(
                     installed_version=inst.installed_version,
                     versions=versions,
-                    forge_version=self._scf_version,
+                    scf_version=self._scf_version,
                 )
                 if newer is not None:
                     inst.status = InstallStatus.update_available.value

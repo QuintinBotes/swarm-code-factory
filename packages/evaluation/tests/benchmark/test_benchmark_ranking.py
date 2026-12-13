@@ -24,7 +24,7 @@ def _row(
         agent_mode="single_agent",
         composite_score=composite,
         verified=verified,
-        forge_version="3.0.0",
+        scf_version="3.0.0",
         submitter_name="tester",
         per_category=[],
         submitted_at=T0 + timedelta(minutes=minutes),

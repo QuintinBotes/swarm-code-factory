@@ -867,7 +867,7 @@ function ConflictInbox({
                   <p className="mt-0.5 truncate text-xs text-muted-foreground">
                     SCF task{" "}
                     <span className="font-mono">
-                      {link.forge_task_id.slice(0, 8)}
+                      {link.scf_task_id.slice(0, 8)}
                     </span>
                     <span aria-hidden> · </span>
                     detected {relativeTime(link.last_synced_at)}

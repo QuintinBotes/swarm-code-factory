@@ -172,7 +172,7 @@ class LeaderboardRow(BaseModel):
     agent_mode: str
     composite_score: float
     verified: bool
-    forge_version: str | None = None
+    scf_version: str | None = None
     submitter_name: str
     submitter_org: str | None = None
     per_category: list[CategoryScore] = Field(default_factory=list)
