@@ -23,7 +23,7 @@ What exists today, verified in the code:
 
 - The API already implements OpenID Connect sign-in. `apps/api/scf_api/routers/oidc.py` serves
   `GET /auth/oidc/{slug}/login` and `/callback`, validates the ID token, provisions the user and
-  sets an HTTP-only `forge_session` cookie. Workspace OIDC settings are managed through
+  sets an HTTP-only `scf_session` cookie. Workspace OIDC settings are managed through
   `apps/api/scf_api/routers/sso_admin.py` and the web settings page
   `apps/web/src/app/(board)/settings/sso/page.tsx`.
 - Nothing reads that cookie. Request authentication accepts only an `Authorization: Bearer` or
@@ -222,7 +222,7 @@ commands exactly as written and time them.
 
 - **Browser session**: a time-limited credential issued after identity provider sign-in, bound to
   one user and one workspace, revocable on sign-out. Today it is a short-lived system API key
-  carried in the `forge_session` cookie.
+  carried in the `scf_session` cookie.
 - **Workspace identity provider configuration**: issuer, client and enabled flag for a workspace,
   addressed by the workspace slug. Exists today.
 - **Agent run**: one execution for an objective, with state, source tracker reference, events and

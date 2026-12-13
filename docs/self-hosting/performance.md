@@ -44,11 +44,11 @@ follow-up. Budgets (`[retrieval]` in `budgets.toml`): `total_p95_ms = 400`,
 
 ```bash
 # Full run (manual/nightly) against a running API with a workspace key:
-k6 run -e BASE_URL=http://localhost:8000 -e API_KEY=forge_xxx \
+k6 run -e BASE_URL=http://localhost:8000 -e API_KEY=scf_xxx \
   deploy/load/k6/api_hotpaths.js
 
 # Or Locust:
-SCF_LOAD_API_KEY=forge_xxx locust -f deploy/load/locustfile.py --headless \
+SCF_LOAD_API_KEY=scf_xxx locust -f deploy/load/locustfile.py --headless \
   -u 20 -r 5 -t 3m --host http://localhost:8000
 
 # CI non-blocking smoke (a few VUs, a few seconds; visible, not gating):

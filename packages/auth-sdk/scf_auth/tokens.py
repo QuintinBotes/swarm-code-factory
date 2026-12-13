@@ -32,7 +32,9 @@ __all__ = [
 
 _HEADER = {"alg": "HS256", "typ": "JWT"}
 _SERVICE_CONTEXT = b"forge-internal-service-token-v1"
-_SERVICE_PREFIX = "forge_int_"
+_SERVICE_PREFIX = "scf_int_"
+#: The prefix before the rename, still accepted so a service not yet upgraded is let in.
+_LEGACY_SERVICE_PREFIX = "forge_int_"
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -112,4 +114,7 @@ def make_service_token(*, secret: str) -> str:
 
 def verify_service_token(token: str, *, secret: str) -> bool:
     """Constant-time verification of an internal service token."""
-    return hmac.compare_digest(token, make_service_token(secret=secret))
+    expected = make_service_token(secret=secret)
+    if token.startswith(_LEGACY_SERVICE_PREFIX):
+        expected = _LEGACY_SERVICE_PREFIX + expected.removeprefix(_SERVICE_PREFIX)
+    return hmac.compare_digest(token, expected)
