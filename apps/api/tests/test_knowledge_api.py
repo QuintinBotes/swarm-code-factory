@@ -19,6 +19,8 @@ import os
 import subprocess
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +41,15 @@ from scf_api.settings import get_settings
 from scf_contracts import Chunk
 from scf_contracts.enums import SyncMode
 from scf_db.base import Base
-from scf_db.models import KnowledgeSource, KnowledgeSyncRun, RetrievalChunk, Workspace
+from scf_db.models import (
+    AuditLog,
+    KnowledgeSource,
+    KnowledgeSyncRun,
+    RetrievalChunk,
+    Workspace,
+)
 from scf_db.models.enums import RunStatus
+from scf_db.models.world import WorldAllowance, WorldDocument
 from scf_db.session import create_session_factory
 from scf_knowledge import (
     DeterministicEmbeddingClient,
@@ -1149,3 +1158,120 @@ def test_a_sync_that_reports_errors_does_not_record_freshness(
 
     assert resp.status_code == 200, resp.text
     assert _last_synced(session_factory, source_id) is None
+
+
+# --------------------------------------------------------------------------- #
+# /knowledge/sources/{id}/reading: reading a source for facts (#760)           #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("role", ["viewer", "member", "admin"])
+def test_every_source_starts_off_and_only_an_admin_switches_one_on(
+    client: TestClient,
+    source_id: uuid.UUID,
+    authenticate_app: Callable[..., FastAPI],
+    role: str,
+) -> None:
+    from scf_api.deps import Principal
+    from scf_contracts import UserRole
+
+    authenticate_app(
+        client.app,
+        Principal(
+            user_id=uuid.uuid4(),
+            workspace_id=uuid.UUID(WORKSPACE_ID),
+            role=UserRole(role),
+            auth_method="test",
+            scopes=["*"],
+        ),
+    )
+    url = f"/knowledge/sources/{source_id}/reading"
+    off = client.get(url)
+    assert off.status_code == 200, off.text
+    assert (off.json()["pages_per_day"], off.json()["pages_today"]) == (0, 0)
+
+    put = client.put(url, json={"pages_per_day": 25})
+
+    allowed = role == "admin"
+    assert put.status_code == (200 if allowed else 403), put.text
+    assert client.get(url).json()["pages_per_day"] == (25 if allowed else 0)
+
+
+def test_the_reading_is_audited_and_says_what_it_used_and_cost(
+    client: TestClient, session_factory: sessionmaker[Session], source_id: uuid.UUID
+) -> None:
+    url = f"/knowledge/sources/{source_id}/reading"
+    with session_factory() as session:
+        source = session.get_one(KnowledgeSource, source_id)
+        source.config = {"include_commits": True, "world": {"queued_sync": "then"}}
+        for version, (status, text, cost) in enumerate(
+            [
+                ("done", "a", "0.5"),
+                ("waiting", "a", "0"),
+                ("failed", "a", "0.25"),
+                ("failed", None, "0"),  # too long to read
+                ("cancelled", "a", "0"),
+            ]
+        ):
+            session.add(
+                WorldDocument(
+                    workspace_id=source.workspace_id,
+                    knowledge_source_id=source_id,
+                    source_ref="a",
+                    path="a.md",
+                    version=version,
+                    content_hash="a",
+                    text=text,
+                    status=status,
+                    attempts=4,
+                    error="why",
+                    cost_usd=Decimal(cost),
+                )
+            )
+        session.add(
+            WorldAllowance(
+                workspace_id=source.workspace_id,
+                bucket=f"source:{source_id}",
+                day=datetime.now(UTC).date(),
+                used=7,
+            )
+        )
+        session.commit()
+
+    seen = client.get(url).json()
+    assert (seen["pages_today"], seen["cost_usd"]) == (7, 0.75)
+    assert seen["documents"] == {"done": 1, "waiting": 1, "failed": 2, "cancelled": 1}
+
+    # Off, then on: what waited or failed is tried again, unless it cannot be read at all.
+    assert client.put(url, json={"pages_per_day": 0}).json()["documents"] == seen["documents"]
+    saved = client.put(url, json={"pages_per_day": 25}).json()
+    assert saved["documents"] == {"done": 1, "pending": 2, "failed": 1, "cancelled": 1}
+
+    with session_factory() as session:
+        assert session.get_one(KnowledgeSource, source_id).config == {
+            "include_commits": True,
+            "world": {"queued_sync": "then", "pages_per_day": 25},
+        }
+        entries = session.scalars(
+            select(AuditLog).where(AuditLog.action == "knowledge_source.reading_changed")
+        ).all()
+        changes = [(e.before, e.after) for e in entries]
+        assert ({"pages_per_day": 0}, {"pages_per_day": 25}) in changes
+
+
+@pytest.mark.parametrize("pages", [-1, 10_001, "x", None])
+def test_a_daily_limit_out_of_bounds_is_refused(
+    client: TestClient, source_id: uuid.UUID, pages: object
+) -> None:
+    url = f"/knowledge/sources/{source_id}/reading"
+    assert client.put(url, json={"pages_per_day": pages}).status_code == 422
+    assert client.get(url).json()["pages_per_day"] == 0
+
+
+def test_the_reading_of_another_workspaces_source_is_not_found(
+    client: TestClient, session_factory: sessionmaker[Session], source_id: uuid.UUID
+) -> None:
+    _, foreign = _seed_other_workspace(session_factory)
+    url = f"/knowledge/sources/{foreign}/reading"
+    assert client.get(url).status_code == 404
+    assert client.put(url, json={"pages_per_day": 5}).status_code == 404

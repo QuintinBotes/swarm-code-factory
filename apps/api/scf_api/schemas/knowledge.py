@@ -22,6 +22,8 @@ from scf_contracts import RetrievedChunk
 __all__ = [
     "KnowledgeDocumentResponse",
     "KnowledgePassage",
+    "KnowledgeReading",
+    "KnowledgeReadingIn",
     "KnowledgeSearchResponse",
     "KnowledgeSourceSummary",
     "KnowledgeSyncEnqueued",
@@ -125,3 +127,25 @@ class KnowledgeSourceSummary(BaseModel):
     embedded_chunk_count: int = 0
     file_count: int = 0
     newest_chunk_at: datetime | None = None
+
+
+class KnowledgeReadingIn(BaseModel):
+    """``PUT /knowledge/sources/{id}/reading``: how many pages a day are read for facts; 0 is off.
+
+    A page is one model call over at most 6,000 characters.
+    """
+
+    pages_per_day: int = Field(ge=0, le=10_000)
+
+
+class KnowledgeReading(KnowledgeReadingIn):
+    """Reading a source's documents for facts: its limit, today's use and the cost so far.
+
+    ``documents`` counts them by status. The day is UTC.
+    """
+
+    pages_today: int
+    cost_usd: float
+    documents: dict[str, int]
+    #: Whether there is a model to read with; without one nothing is read.
+    model_configured: bool
