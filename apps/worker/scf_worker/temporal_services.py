@@ -121,6 +121,7 @@ from scf_worker.review import (
     REVIEWER_ROLE,
     ReviewerRefused,
     ensure_heterogeneous,
+    metered_check_client,
     refuse_silent_cli,
     review_change,
     reviewer_client,
@@ -1139,6 +1140,17 @@ def run_checks_service(
             )
         target = AgentObjective(objective="checks", repo_targets=targets).primary_repo_target
         assert target is not None  # the agent run resolved this repository
+        reviewer_, adversary_, verifier_ = (
+            metered_check_client(
+                make,
+                factory,
+                workspace_id=inp.workspace_id,
+                workflow_run_id=inp.workflow_run_id,
+                task=task,
+                repository=target.repo,
+            )
+            for make in (reviewer, adversary, verifier)
+        )
         objective = AgentObjective(
             objective="checks",
             context={
@@ -1248,7 +1260,7 @@ def run_checks_service(
                 builder=agent_run,
                 project_id=task.project_id,
                 criteria=criteria,
-                verifier=verifier,
+                verifier=verifier_,
             )
             runs += [audit] if audit is not None else []
         if proof_pause is not None or not all(r.passed for r in runs):
@@ -1275,7 +1287,7 @@ def run_checks_service(
                 head=str(head),
                 builder=agent_run,
                 project_id=task.project_id,
-                reviewer=reviewer,
+                reviewer=reviewer_,
                 read_first=read_first,
             )
         except ReviewerRefused as refused:
@@ -1302,7 +1314,7 @@ def run_checks_service(
                 builder=agent_run,
                 task=task,
                 policy=policy,
-                adversary=adversary,
+                adversary=adversary_,
                 risk=risk,
             )
             runs += [scan] if scan is not None else []

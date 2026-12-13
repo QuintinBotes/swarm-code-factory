@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from scf_agent.interrupts import raise_if_out_of_time
 from scf_agent.sandbox.worktree import checkout_git, stage_all
 from scf_contracts import CommandOutput
 from scf_contracts.attestation import AssistanceIdentity
@@ -178,6 +179,7 @@ class ToolRegistry:
         try:
             return tool.run(arguments)
         except Exception as exc:
+            raise_if_out_of_time(exc)
             # Surface any handler failure as a structured result, not a crash.
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
 
