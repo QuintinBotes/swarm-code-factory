@@ -671,3 +671,18 @@ def test_every_service_that_uses_the_database_waits_for_the_migrations() -> None
         assert _service(name)["depends_on"]["migrate"] == {
             "condition": "service_completed_successfully"
         }, name
+
+
+def test_the_deploy_provider_e2e_names_every_fixed_name_volume_and_network_after_its_project() -> (
+    None
+):
+    # Its `down -v` must not remove the volumes and networks of another stack on the machine.
+    # Only the top-level volumes and networks: the services use Compose's own !override tag.
+    text = (DEPLOY / "e2e" / "deploy-provider.yml").read_text(encoding="utf-8")
+    e2e = yaml.safe_load(text[text.index("\nnetworks:") :])
+    compose = _compose()
+    for kind in ("volumes", "networks"):
+        fixed = {key for key, spec in compose[kind].items() if spec and "name" in spec}
+        assert fixed <= set(e2e[kind]), kind
+        for key in fixed:
+            assert e2e[kind][key]["name"].startswith("${COMPOSE_PROJECT_NAME}_"), key
