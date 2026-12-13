@@ -585,7 +585,7 @@ export interface FactoryMetric {
   available: boolean;
 }
 
-/** `GET /observability/analytics/factory`: the five factory numbers. */
+/** `GET /observability/analytics/factory`: the seven factory metrics. */
 export interface FactoryMetricsReport {
   autonomous_merge_rate: FactoryMetric;
   cost_per_merged_change: FactoryMetric & { unpriced_cost_events: number };
