@@ -10,7 +10,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-BEFORE = "0082_incident_persistence"
+BEFORE = "0088_factory_pause"
 
 
 def test_migration_0085_keeps_the_quotes_and_prices_each_model_once(tmp_path: Path) -> None:
