@@ -15,6 +15,8 @@ import type { InboxItem, InboxKind } from "@/lib/api/types";
 
 /** The kinds in the order the page groups them, with their headings. */
 export const INBOX_KINDS: { kind: InboxKind; label: string }[] = [
+  { kind: "factory_paused", label: "Factory paused" },
+  { kind: "factory_resumed", label: "Factory resumed" },
   { kind: "approval", label: "Approvals" },
   { kind: "deploy_gate", label: "Deployments" },
   { kind: "changes_requested", label: "Changes requested" },
