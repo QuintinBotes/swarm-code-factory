@@ -307,10 +307,10 @@ binds every activity except `scf.resume_agent`:
     Its pull request body says the run was ungoverned, and every run with no
     workflow run records `governance: none` in its artifacts.
   - Deployment: the production compose file passes `WORKFLOW_ENGINE_BACKEND`
-    (default `postgres_fsm`) and the `TEMPORAL_*` settings to the API and the
-    Celery worker. Set `WORKFLOW_ENGINE_BACKEND=temporal` and start the
-    `temporal` profile to run repository changes; without that, a production
-    stack refuses them. The Helm chart does the same with `temporal.enabled`
+    (default `temporal`) and the `TEMPORAL_*` settings to the API and the
+    Celery worker, and starts the Temporal server and worker without a profile;
+    only `temporal-ui` sits behind the `temporal` profile. A stack that sets
+    another engine refuses repository changes. The Helm chart does the same with `temporal.enabled`
     and `temporal.host` (an external Temporal frontend; the chart bundles no
     server) and `TEMPORAL_CODEC_KEY` in its Secret: it renders a Temporal worker
     and gives the API, the Celery worker and that worker the same settings
