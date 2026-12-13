@@ -83,7 +83,7 @@ jobs:
       # 3.13.0 is the newest and still affected by PYSEC-2026-4403 to 4406; it
       # comes in only through langsmith and langgraph-sdk, and SCF calls neither
       # langsmith's tracing client nor langgraph's remote client. Remove these
-      # flags when orjson ships a fix (the uv lock bump will pick it up).
+      # flags and waivers W-008 to W-011 when orjson ships a fix.
       - name: pip-audit
         run: >-
           uv export --frozen --format requirements-txt --no-emit-workspace
