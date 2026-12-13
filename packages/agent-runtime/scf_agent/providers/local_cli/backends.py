@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from scf_agent.interrupts import raise_if_out_of_time
 from scf_agent.providers.local_cli.detect import CliName
 from scf_contracts import TokenUsage
 
@@ -529,6 +530,7 @@ def run_cli(
             stdout="", stderr=str(exc), returncode=127, timed_out=False, binary_missing=True
         )
     except Exception as exc:
+        raise_if_out_of_time(exc)
         # detect.py): ``runner`` is caller-injectable, so any exception it can raise — a decoding
         # error from ``text=True``, a bug in a test double, anything — must fold into a CliResult
         # rather than propagate. 1 is a generic failure marker; it carries no sentinel meaning of

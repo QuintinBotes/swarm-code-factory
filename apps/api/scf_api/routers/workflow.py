@@ -66,6 +66,7 @@ from scf_api.services.agent_dispatch import (
     session_analytics,
 )
 from scf_api.services.approval_service import get_approval_service, to_approval_principal
+from scf_api.services.factory_pause import FactoryPaused, refuse_paused
 from scf_api.services.run_evidence import RunEvidence, run_evidence
 from scf_api.services.run_plan import record_plan
 from scf_api.services.workflow_gate_hook import (
@@ -89,6 +90,7 @@ from scf_contracts import (
     WorkflowState,
 )
 from scf_contracts.lines import PLACEHOLDER_RE, AgentStation, validate_line
+from scf_db.factory_pause import target_repos
 from scf_db.line_claims import active_claims
 from scf_db.models import Task, WorkflowStationVisit
 from scf_db.redteam import RedTeamRepository
@@ -512,6 +514,10 @@ def start_run(
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=exc.reason
         ) from exc
+    try:
+        refuse_paused(session, principal.workspace_id, target_repos(task.repo_targets))
+    except FactoryPaused as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     trigger = request.trigger.model_dump(exclude_none=True) if request.trigger else None
     admitted: uuid.UUID | None = None
     definition: WorkflowDefinition | None = None
