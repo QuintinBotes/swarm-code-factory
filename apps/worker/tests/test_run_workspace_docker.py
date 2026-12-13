@@ -277,6 +277,10 @@ def egress(docker_volume) -> str:
     try:
         inside.connect(proxy, aliases=["sandbox-proxy"])
         proxy.start()
+        # Squid takes a few seconds to listen; a setup sooner gets ECONNREFUSED, and
+        # corepack does not retry its download.
+        ready = "for i in $(seq 60); do echo >/dev/tcp/0/3128 && exit; sleep .5; done; exit 1"
+        assert proxy.exec_run(["bash", "-c", ready]).exit_code == 0, proxy.logs()
         yield inside.name
     finally:
         proxy.remove(force=True)
