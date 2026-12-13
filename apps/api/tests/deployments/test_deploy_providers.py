@@ -22,6 +22,7 @@ from scf_api.settings import get_settings
 from scf_contracts.deployment import DeploymentRequest, DeploymentState
 from scf_contracts.dtos import DeployRules
 from scf_contracts.enums import APIKeyKind
+from scf_db.models import RepositoryConnection
 from scf_deploy.errors import (
     HealthCheckDeferredError,
     HealthCheckNotConfiguredError,
@@ -184,11 +185,13 @@ def test_a_webhook_that_refuses_fails_and_one_that_answers_text_goes_on(
     config = {**WEBHOOK, "url": f"https://deploy.test/{path}", "method": "PUT"}
     provider = provider_resolver(WS_ID)(config)
     if path == "down":
-        with pytest.raises(ProviderError, match="503"):
+        with pytest.raises(ProviderError, match="503") as refused:
             provider.trigger(_request(config))
+        assert "deploy.test" not in str(refused.value)  # every reader is shown it
     else:
         request = _request(config)
-        assert provider.trigger(request).external_id == str(request.deployment_id)
+        handle = provider.trigger(request)
+        assert (handle.external_id, handle.url) == (str(request.deployment_id), None)
 
 
 def test_a_webhook_on_a_private_address_is_not_called() -> None:
@@ -254,6 +257,9 @@ def test_outside_development_the_service_refuses_what_is_not_configured(
     policy_rules: DeployRules,
 ) -> None:
     environment("staging")
+    with session_factory() as s:
+        s.add(RepositoryConnection(workspace_id=WS_ID, repo_id="1", name="org/api"))
+        s.commit()
     service = DeploymentService(
         session_factory=session_factory,
         audit=AuditLog(),

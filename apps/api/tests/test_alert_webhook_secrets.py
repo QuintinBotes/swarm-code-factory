@@ -199,6 +199,33 @@ def test_a_workspace_without_a_secret_refuses_every_delivery_outside_development
     assert _incidents(engine, WS_B) == 0
 
 
+def test_alertmanager_carries_the_secret_as_a_bearer_token(
+    service: AuthService, engine: Engine
+) -> None:
+    """#790: it cannot sign a body, and has no process-wide secret."""
+    client = _client(service, engine, environment="development")
+    route = "/integrations/alerts/alertmanager"
+    alert = {"fingerprint": "f1", "labels": {"alertname": "ScrapeDown", "severity": "critical"}}
+
+    def deliver(secret: str) -> int:
+        return client.post(
+            f"{route}/webhook",
+            params={"workspace_id": str(WS_A), "project_id": str(PROJECTS[WS_A])},
+            json={"status": "firing", "alerts": [alert]},
+            headers={"Authorization": f"Bearer {secret}"},
+        ).status_code
+
+    assert deliver(SECRET_A) == 401
+    assert client.put(f"{route}/webhook-secret", json={"secret": SECRET_A}).status_code == 204
+    assert deliver(SECRET_B) == 401
+    assert _incidents(engine, WS_A) == 0
+    assert deliver(SECRET_A) == 202
+    with Session(engine) as session:
+        [incident] = session.scalars(select(Incident)).all()
+    assert incident.workspace_id == WS_A
+    assert incident.title == "ScrapeDown"
+
+
 # --- 3. a delivery replayed to another workspace ----------------------------- #
 
 

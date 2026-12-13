@@ -192,7 +192,7 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": APPROVAL_EXPIRE_TASK,
             "schedule": approval_expire_seconds(),
         },
-        # F38: sample forge_mcp_freshness_lag_seconds per MCP connection.
+        # F38: sample scf_mcp_freshness_lag_seconds per MCP connection.
         "obs-refresh-freshness-gauges": {
             "task": OBS_FRESHNESS_TASK,
             "schedule": obs_freshness_seconds(),

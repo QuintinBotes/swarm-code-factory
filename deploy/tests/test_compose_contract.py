@@ -15,9 +15,12 @@ import shutil
 import subprocess
 import textwrap
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from rename_env_prefix import without_fallbacks
+
+from scf_contracts import PolicySetup
 
 yaml = pytest.importorskip("yaml")
 
@@ -127,6 +130,24 @@ def test_sandbox_proxy_hardened() -> None:
     assert proxy["logging"]["options"]["max-size"] == "100m"
     assert "limits" in proxy["deploy"]["resources"]
     assert "sandbox_egress" in proxy["networks"]
+
+
+def test_the_egress_proxy_holds_a_setup_to_its_registries() -> None:
+    """#693 — every registry a policy can name has its hosts in the proxy, and nothing else."""
+    lines = (DEPLOY / "sandbox" / "squid.conf").read_text(encoding="utf-8").splitlines()
+    access = [line for line in lines if line.startswith("http_access")]
+    registry = PolicySetup.model_fields["registries"].annotation
+    names = get_args(get_args(registry)[0])
+    for name in names:
+        assert f"http_access allow localnet setup_{name} {name}_hosts" in access
+        assert any(line.startswith(f"acl {name}_hosts dstdomain ") for line in lines)
+    # A setup its own rules refused is never judged by the sandboxes' wider list.
+    assert access[-3:] == [
+        "http_access deny setup",
+        "http_access allow localnet sandbox allowed_dstdomain",
+        "http_access deny all",
+    ]
+    assert len(access) == 2 + len(names) + 3
 
 
 def test_docker_proxy_hardened() -> None:

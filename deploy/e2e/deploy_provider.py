@@ -126,6 +126,7 @@ def seed() -> tuple[str, str, str]:
         AgentRun,
         ChangeOutcome,
         Project,
+        RepositoryConnection,
         RiskClassification,
         RunStatus,
         User,
@@ -144,6 +145,7 @@ def seed() -> tuple[str, str, str]:
             workspace_id=workspace, email="approver@scf.local", name="Approver", role="admin"
         )
         session.add(approver)
+        session.add(RepositoryConnection(workspace_id=workspace, repo_id="1", name=REPO))
         runs = [AgentRun(workspace_id=workspace, status=RunStatus.SUCCEEDED) for _ in range(2)]
         session.add_all(runs)
         session.flush()

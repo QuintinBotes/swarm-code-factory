@@ -339,6 +339,36 @@ def test_supervised_mode_single_runner_never_built(
     assert result["status"] == RunStatus.SUCCEEDED.value
 
 
+def test_a_supervised_run_out_of_time_is_recorded_escalated(
+    monkeypatch: pytest.MonkeyPatch, sqlite_engine: Engine
+) -> None:
+    """#869: its row ends with the run, not at the stale sweep."""
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
+    monkeypatch.setenv("MULTI_AGENT_ENABLED", "1")
+    _use_sqlite(monkeypatch, sqlite_engine)
+    monkeypatch.setattr(
+        agent_runner_module, "create_session_factory", multi_agent.create_session_factory
+    )
+
+    def out_of_time(*_args: Any) -> AgentRunResult:
+        raise SoftTimeLimitExceeded
+
+    monkeypatch.setattr(multi_agent.Supervisor, "run", out_of_time)
+    parent_id = uuid.uuid4()
+
+    payload = _supervised_payload(_seed_workspace(sqlite_engine), parent_id)
+    out = run_agent_task({**payload, "task_id": None})  # no dedup, so no Redis
+
+    assert out["reason"] == "soft_time_limit_exceeded"
+    with Session(sqlite_engine) as session:
+        parent = session.get(AgentRun, parent_id)
+        assert parent is not None and parent.status is DbRunStatus.ESCALATED
+        assert parent.completed_at is not None
+        assert parent.output["error"].startswith("soft_time_limit_exceeded")
+
+
 def test_supervised_mode_disabled_gate_escalates_without_db(
     monkeypatch: pytest.MonkeyPatch, redis_url: str
 ) -> None:
