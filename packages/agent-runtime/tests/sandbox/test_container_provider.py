@@ -43,7 +43,7 @@ async def test_create_args_hardening(fake_docker_client: FakeDockerClient, conta
     mounts = kwargs["mounts"]
     assert len(mounts) == 1
     assert mounts[0]["Target"] == "/workspace"
-    assert mounts[0]["Source"] == "forge_repos"
+    assert mounts[0]["Source"] == "scf_repos"
     assert mounts[0]["VolumeOptions"]["Subpath"] == "runA/tree"
 
     # The container was actually started.
@@ -62,6 +62,36 @@ async def test_every_tmpfs_is_writable_by_the_sandbox_user(
     assert f"uid={container_spec.run_as_uid}" in home
     assert f"gid={container_spec.run_as_gid}" in home
     assert tmpfs["/tmp"].startswith("size=")
+
+
+async def test_a_setup_sandbox_is_named_for_the_registries_it_may_reach(
+    fake_docker_client: FakeDockerClient, container_spec
+) -> None:
+    """#693: sandbox-proxy reads a setup's registries from its container's name."""
+    spec = container_spec.model_copy(
+        update={"network": SandboxNetwork.EGRESS, "registries": ["npm", "crates"]}
+    )
+    await ContainerSandboxProvider(client=fake_docker_client).create(spec)
+    name = f"scf-setup-{spec.agent_run_id.hex}.npm.crates"
+    assert fake_docker_client.create_kwargs["name"] == name
+
+
+async def test_a_sandbox_with_package_caches_mounts_them_beside_its_checkout(
+    fake_docker_client: FakeDockerClient, container_spec
+) -> None:
+    """#693: what a setup downloads is on the volume, where the checks' sandbox finds it."""
+    provider = ContainerSandboxProvider(client=fake_docker_client)
+    await provider.create(container_spec.model_copy(update={"deps_subpath": "runA/deps"}))
+    kwargs = fake_docker_client.create_kwargs
+    assert {m["Target"]: m["VolumeOptions"]["Subpath"] for m in kwargs["mounts"]} == {
+        "/workspace": "runA/tree",
+        "/deps": "runA/deps",
+    }
+    assert kwargs["environment"]["CARGO_HOME"] == "/deps/cargo"
+    assert kwargs["environment"]["npm_config_store_dir"] == "/deps/pnpm"
+
+    with pytest.raises(SandboxStartupError, match="refusing worktree subpath"):
+        await provider.create(container_spec.model_copy(update={"deps_subpath": "../other"}))
 
 
 async def test_an_empty_subpath_is_refused_before_any_container(
@@ -185,8 +215,31 @@ async def test_teardown_removes_container(
 ) -> None:
     """AC11 (unit) — teardown removes the container."""
     session = await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+    assert session.removed is False
     await session.teardown(reason="completed")
     assert fake_docker_client.created[0].removed is True
+    assert session.removed is True
+
+
+@pytest.mark.parametrize(("status", "gone"), [(404, True), (500, False), (None, False)])
+async def test_teardown_says_whether_the_container_is_gone(
+    fake_docker_client: FakeDockerClient,
+    container_spec,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int | None,
+    gone: bool,
+) -> None:
+    session = await ContainerSandboxProvider(client=fake_docker_client).create(container_spec)
+
+    class Refused(Exception):
+        status_code = status
+
+    def remove(*, force: bool = False) -> None:
+        raise Refused
+
+    monkeypatch.setattr(fake_docker_client.created[0], "remove", remove)
+    await session.teardown()
+    assert session.removed is gone
 
 
 async def test_env_carries_no_secrets(fake_docker_client: FakeDockerClient) -> None:
@@ -196,7 +249,7 @@ async def test_env_carries_no_secrets(fake_docker_client: FakeDockerClient) -> N
         workspace_id=uuid.uuid4(),
         kind=SandboxKind.CONTAINER,
         host_worktree_path="/wt/tree",
-        worktree_volume="forge_repos",
+        worktree_volume="scf_repos",
         worktree_subpath="runA/tree",
         image="ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
         env={"CI": "true", "LANG": "C.UTF-8"},
@@ -310,3 +363,12 @@ async def test_the_container_tiers_never_hand_a_command_the_github_app_variables
     ]
     assert fake_docker_client.exec_create_calls, "the command ran"
     assert not [name for env in environments for name in env if name.startswith("SCF_GITHUB_")]
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_the_checkout_is_mounted_read_only_when_the_spec_says_so(
+    fake_docker_client: FakeDockerClient, container_spec, read_only: bool
+) -> None:
+    spec = container_spec.model_copy(update={"read_only_workspace": read_only})
+    await ContainerSandboxProvider(client=fake_docker_client).create(spec)
+    assert fake_docker_client.create_kwargs["mounts"][0]["ReadOnly"] is read_only

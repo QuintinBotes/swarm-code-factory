@@ -66,7 +66,8 @@ def test_graph_runs_to_completion_on_scripted_model() -> None:
     assert StepKind.OUTPUT in kinds
 
 
-def test_restricted_tool_call_denied_by_policy_gate() -> None:
+@pytest.mark.parametrize("named", ["deploy_prod", "read_repo"])
+def test_restricted_tool_call_denied_by_policy_gate(named: str) -> None:
     registry = ToolRegistry()
     called = {"deploy": False}
 
@@ -78,7 +79,8 @@ def test_restricted_tool_call_denied_by_policy_gate() -> None:
 
     model = ScriptedModelClient(
         [
-            tool_response("deploy", {"action": "deploy_prod"}),
+            # An ``action`` argument is the model's own: it decides nothing.
+            tool_response("deploy", {"action": named}),
             finish_response("stopped", confidence=0.9),
         ]
     )

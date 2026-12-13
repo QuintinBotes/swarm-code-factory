@@ -143,3 +143,24 @@ def test_branch_prefix_is_refused_exactly_when_git_refuses_the_branch(prefix: st
     else:
         with pytest.raises(ValidationError, match="branch_prefix"):
             fc.RepoTarget(repo="r", branch_prefix=prefix)
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ({"repo_targets": []}, "exactly one repository"),
+        ({"repo_targets": [{"repo": "a/b"}, {"repo": "a/c"}]}, "exactly one repository"),
+        ({"execution_mode": "supervised_multi_agent"}, "single_agent"),
+        ({"task_id": str(uuid.uuid4())}, "task_id"),
+        ({"acceptance_criteria": [{"id": "AC1", "text": "t"}]}, "acceptance_criteria"),
+    ],
+)
+def test_a_report_run_takes_one_repository_and_nothing_to_change(
+    extra: dict[str, object], reason: str
+) -> None:
+    """#649: a setting that only makes sense for a change is refused, never ignored."""
+    report = {"objective": "x", "run_kind": "report", "repo_targets": [{"repo": "a/b"}]}
+    assert fc.AgentObjective.model_validate(report).run_kind == "report"
+    with pytest.raises(ValidationError, match=reason):
+        fc.AgentObjective.model_validate({**report, **extra})
+    assert fc.AgentObjective.model_validate({"objective": "x", **extra}).run_kind == "change"

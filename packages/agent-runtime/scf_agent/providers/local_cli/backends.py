@@ -15,9 +15,10 @@ import errno
 import json
 import os
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Protocol
+from pathlib import Path
+from typing import Any, Protocol
 
 from scf_agent.providers.local_cli.detect import CliName
 from scf_contracts import TokenUsage
@@ -40,15 +41,40 @@ _CLAUDE_TOOLS = "Bash,Edit,Write,Read,Glob,Grep,NotebookEdit,WebFetch,WebSearch,
 _CODEX_FEATURES_OFF = (
     "apps",
     "browser_use",
+    "code_mode_host",
     "computer_use",
     "goals",
     "hooks",
     "image_generation",
     "plugins",
     "shell_tool",
+    "sleep_tool",
     "unified_exec",
     "view_image",
 )
+
+#: Codex settings passed on every invocation, last so they win over a wrapper's.
+_CODEX_SETTINGS = (
+    'web_search="disabled"',
+    "agents.enabled=false",
+    "mcp_servers={}",
+    "project_doc_max_bytes=0",
+    "skills.include_instructions=false",
+    "skills.bundled.enabled=false",
+    'default_permissions="scf"',
+    'permissions.scf.filesystem={":minimal"="read"}',
+)
+
+
+def _events(stdout: str) -> Iterator[dict[str, Any]]:
+    """The JSONL events a CLI printed; a line that is not one is skipped."""
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            yield event
 
 
 def _count(raw: dict[str, object], key: str) -> int:
@@ -119,6 +145,14 @@ class CliBackend(Protocol):
 
     def prompt_file_text(self, *, system: str, user: str) -> str:
         """The text written to the prompt file when ``needs_prompt_file``."""
+        ...
+
+    def env(self, work_dir: str) -> dict[str, str] | None:
+        """The call's environment, or ``None`` for this process's own."""
+        ...
+
+    def error(self, stdout: str) -> str | None:
+        """The error the CLI reports on stdout, or ``None`` when that is on stderr."""
         ...
 
     def stdin_payload(self, *, system: str, user: str) -> str | None:
@@ -239,6 +273,12 @@ class ClaudeCliBackend:
     def prompt_file_text(self, *, system: str, user: str) -> str:
         return system
 
+    def env(self, work_dir: str) -> dict[str, str] | None:
+        return None
+
+    def error(self, stdout: str) -> str | None:
+        return None
+
     def final_text(self, stdout: str) -> str:
         return stdout
 
@@ -261,28 +301,23 @@ class ClaudeCliBackend:
 
 
 class CodexCliBackend:
-    """`codex exec` with a read-only sandbox and a schema-enforced result.
+    """`codex exec` as a text oracle: no tools and no host configuration.
 
-    It loads no user configuration or rules (the login is still used), leaves no
-    session file, and turns off the features that add tools, though a call can still
-    take more than one turn. ``--skip-git-repo-check``: it runs in an empty directory.
+    It runs in an empty directory (``--skip-git-repo-check``) with a fresh
+    ``CODEX_HOME`` (:meth:`env`), so it loads no user configuration, rules,
+    instructions or skills, and leaves no session file. The features that add or run
+    tools are off; a model that calls one gets an error and takes another turn. The
+    permission profile allows reading only the platform's own files.
+    ``--strict-config``: a Codex that does not know one of the settings refuses to run.
 
-    Like the claude backend, the prompt is sent on stdin rather than as an
-    argv positional (Fix round 1, CRITICAL — see ``ClaudeCliBackend``'s
-    docstring for the underlying argv-injection risk this closes). Confirmed
-    via ``codex exec --help`` (local help text only; no live model call was
-    made — the operator's codex quota was exhausted at the time of this fix):
-    the ``[PROMPT]`` argument's help text states verbatim "If not provided as
-    an argument (or if `-` is used), instructions are read from stdin. If
-    stdin is piped and a prompt is also provided, stdin is appended as a
-    `<stdin>` block" — so omitting the positional entirely (as done here) and
-    piping the prompt on stdin is a documented, first-class codex input mode,
-    not an inferred workaround. This is INFERRED-FROM-DOCS, not live-verified
-    against the real binary; see the Task 7 fix-round-1 report for the exact
-    ``--help`` transcript.
+    Checked on codex 0.172.0 by reading the requests it sends to a local server. No
+    ``--output-schema``: Codex sends it as a strict schema, which cannot describe a
+    tool call's free-form arguments.
+
+    Like the claude backend, the prompt is sent on stdin, never as an argv positional.
     """
 
-    needs_schema_file = True
+    needs_schema_file = False
     needs_prompt_file = False
 
     def argv(
@@ -294,15 +329,14 @@ class CodexCliBackend:
         model: str | None = None,
         prompt_path: str | None = None,
     ) -> list[str]:
-        argv = ["codex", "exec", "--json", "--sandbox", "read-only"]
+        argv = ["codex", "exec", "--json", "--strict-config"]
         argv += ["--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check"]
         for feature in _CODEX_FEATURES_OFF:
             argv += ["--disable", feature]
-        argv += ["-c", 'web_search="disabled"', "-c", "agents.enabled=false"]
+        for setting in _CODEX_SETTINGS:
+            argv += ["-c", setting]
         if model:
             argv += ["-m", model]
-        if schema_path:
-            argv += ["--output-schema", schema_path]
         return argv
 
     def stdin_payload(self, *, system: str, user: str) -> str | None:
@@ -311,8 +345,38 @@ class CodexCliBackend:
     def prompt_file_text(self, *, system: str, user: str) -> str:
         return f"{system}\n\n{user}"
 
+    def env(self, work_dir: str) -> dict[str, str] | None:
+        """A fresh ``CODEX_HOME`` that only links to the sign-in of the host's own.
+
+        Links, never copies: Codex saves a refreshed sign-in through the link, and the
+        locks stay shared with the host's other Codex processes.
+        """
+        host = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").absolute()
+        home = Path(work_dir, "codex-home")
+        home.mkdir(mode=0o700)
+        for name in ("auth.json", "auth.lock"):
+            (home / name).symlink_to(host / name)
+        return {**os.environ, "CODEX_HOME": str(home)}
+
     def final_text(self, stdout: str) -> str:
-        return stdout
+        """The last ``agent_message`` of the JSONL events, or ``""``."""
+        final = ""
+        for event in _events(stdout):
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                final = str(item.get("text") or "")
+        return final
+
+    def error(self, stdout: str) -> str | None:
+        """The message of the last ``error`` or ``turn.failed`` event: what went wrong."""
+        message = None
+        for event in _events(stdout):
+            failed = event.get("error") if event.get("type") == "turn.failed" else None
+            if event.get("type") == "error":
+                failed = event
+            if isinstance(failed, dict):
+                message = str(failed.get("message") or "") or message
+        return message
 
     def usage(self, stdout: str) -> TokenUsage | None:
         """The summed ``usage`` of the ``turn.completed`` events (#653).
@@ -320,12 +384,8 @@ class CodexCliBackend:
         Its ``input_tokens`` already include ``cached_input_tokens``.
         """
         total: TokenUsage | None = None
-        for line in stdout.splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(event, dict) or event.get("type") != "turn.completed":
+        for event in _events(stdout):
+            if event.get("type") != "turn.completed":
                 continue
             turn = _token_usage(event.get("usage"), ("input_tokens",))
             if turn is not None:
@@ -391,15 +451,17 @@ class MuseCliBackend:
     def prompt_file_text(self, *, system: str, user: str) -> str:
         return f"{system}\n\n{user}"
 
+    def env(self, work_dir: str) -> dict[str, str] | None:
+        return None
+
+    def error(self, stdout: str) -> str | None:
+        return None
+
     def final_text(self, stdout: str) -> str:
         """The ``text`` of the last ``run.terminal.completed`` event, or ``""``."""
         final = ""
-        for line in stdout.splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(event, dict) and event.get("payload_type") == "run.terminal.completed":
+        for event in _events(stdout):
+            if event.get("payload_type") == "run.terminal.completed":
                 text = (event.get("payload") or {}).get("text")
                 final = text if isinstance(text, str) else ""
         return final
@@ -427,6 +489,7 @@ def run_cli(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     input: str | None = None,
     cwd: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> CliResult:
     """Execute ``argv`` in ``cwd``. Never raises; failures come back as a ``CliResult``.
 
@@ -448,6 +511,7 @@ def run_cli(
             check=False,
             input=input,
             cwd=cwd,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return CliResult(stdout="", stderr="timed out", returncode=124, timed_out=True)

@@ -67,6 +67,7 @@ class UsageAccumulator:
             output_tokens=self.output_tokens - self._estimated_output,
         )
         return {
+            "model": model,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "cost_usd": cost_usd(model, reported, cache_read_tokens=self.cache_read_input_tokens),

@@ -44,6 +44,24 @@ class ProviderError(DeployError):
     """A deploy provider failed to trigger or report status."""
 
 
+class ProviderNotConfiguredError(ProviderError):
+    """The environment names no deploy provider that can deploy (#612)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"deploy_provider_not_configured: {reason}")
+
+
+class HealthCheckNotConfiguredError(DeployError):
+    """The environment has no health check, where one is required (#612)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"health_check_not_configured: {reason}")
+
+
+class HealthCheckDeferredError(DeployError):
+    """This process may not run the health check; the worker runs it (#612)."""
+
+
 class DeploymentConflictError(DeployError):
     """An active deployment already holds the environment's single slot."""
 
@@ -84,10 +102,13 @@ __all__ = [
     "FreezeOverrideNotAllowedError",
     "FreezeWindowError",
     "GateBlockedError",
+    "HealthCheckDeferredError",
+    "HealthCheckNotConfiguredError",
     "InvalidTransitionError",
     "PipelineNotFoundError",
     "PredecessorNotReadyError",
     "ProviderError",
+    "ProviderNotConfiguredError",
     "RuleValidationError",
     "SelfApprovalError",
     "UnauthorizedApproverError",

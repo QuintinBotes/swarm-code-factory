@@ -45,12 +45,15 @@ from scf_api.schemas.world import (
     DocumentOut,
     DriftItemOut,
     DriftOut,
+    DropListOut,
+    DropOut,
     EntityListOut,
     EntityOut,
     EntityProfileOut,
     EvidenceOut,
     FactListOut,
     FactOut,
+    FactTextOut,
     FactWriteOut,
     FeedbackListOut,
     FeedbackOut,
@@ -74,6 +77,7 @@ from scf_api.schemas.world import (
     ViolationOut,
     VocabularyCheckOut,
     VocabularyProblemOut,
+    WhyOut,
 )
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.world_service import (
@@ -85,9 +89,11 @@ from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
 from scf_db.models import User, Workspace
 from scf_world import (
+    ChangeEvent,
     ClassDef,
     ConflictError,
     DecisionData,
+    DropData,
     EntityData,
     EvidenceData,
     FactData,
@@ -261,6 +267,7 @@ def _fact_out(
     evidence: Mapping[uuid.UUID, Sequence[EvidenceData]] | None = None,
     *,
     effective_confidence: float,
+    why: WhyOut | None = None,
 ) -> FactOut:
     return FactOut(
         id=fact.id,
@@ -290,6 +297,85 @@ def _fact_out(
             fact.invalidated_reason.value if fact.invalidated_reason is not None else None
         ),
         evidence=[_evidence_out(item) for item in (evidence or {}).get(fact.id, [])],
+        why=why,
+    )
+
+
+def _value(fact: FactData, things: Mapping[uuid.UUID, EntityData]) -> str | None:
+    """What a fact says of its subject; a thing by its name."""
+    return things[fact.object_id].label if fact.object_id is not None else fact.value
+
+
+def _fact_text(fact: FactData, things: Mapping[uuid.UUID, EntityData]) -> FactTextOut:
+    subject = things[fact.subject_id].label
+    return FactTextOut(
+        fact_id=fact.id,
+        subject_id=fact.subject_id,
+        text=f"{subject} {fact.phrase} {_value(fact, things)}",
+    )
+
+
+def _whys_out(
+    service: WorldModelService, workspace_id: uuid.UUID, facts: Sequence[FactData]
+) -> dict[uuid.UUID, WhyOut]:
+    whys = service.why(workspace_id, facts)
+    things = service.things_in(
+        workspace_id, [premise for why in whys.values() for premise in why.premises]
+    )
+    return {
+        fact_id: WhyOut(
+            rule=why.rule,
+            premises=[_fact_text(premise, things) for premise in why.premises],
+        )
+        for fact_id, why in whys.items()
+    }
+
+
+def _facts_out(
+    service: WorldModelService, workspace_id: uuid.UUID, facts: Sequence[FactData]
+) -> dict[uuid.UUID, FactOut]:
+    """Facts by id, with their quotes and how they were worked out."""
+    evidence = service.evidence_for(workspace_id, [fact.id for fact in facts])
+    effective = _effective(service, workspace_id, facts)
+    whys = _whys_out(service, workspace_id, facts)
+    return {
+        fact.id: _fact_out(
+            fact, evidence, effective_confidence=effective[fact.id], why=whys.get(fact.id)
+        )
+        for fact in facts
+    }
+
+
+def _things_out(things: Mapping[uuid.UUID, EntityData]) -> dict[uuid.UUID, NeighbourOut]:
+    return {entity_id: _neighbour_out(entity) for entity_id, entity in things.items()}
+
+
+def _changes_out(
+    service: WorldModelService,
+    workspace_id: uuid.UUID,
+    events: Sequence[ChangeEvent],
+    *,
+    next_cursor: int | None = None,
+) -> ChangesOut:
+    things = service.things_in(
+        workspace_id, [fact for event in events for fact in (event.old, event.new) if fact]
+    )
+    facts = _facts_out(service, workspace_id, [event.fact for event in events])
+    return ChangesOut(
+        items=[
+            ChangeOut(
+                kind=event.kind,
+                fact_id=event.fact.id,
+                occurred_at=event.occurred_at,
+                reason=event.reason,
+                old_value=_value(event.old, things) if event.old is not None else None,
+                new_value=_value(event.new, things) if event.new is not None else None,
+                fact=facts[event.fact.id],
+            )
+            for event in events
+        ],
+        things=_things_out(things),
+        next_cursor=next_cursor,
     )
 
 
@@ -486,26 +572,14 @@ def get_entity(
     """One entity profile: resolved id, names, and facts on both clocks."""
     with _world_errors():
         profile = service.get_entity_profile(principal.workspace_id, entity_id, at=at, as_of=as_of)
-        evidence = service.evidence_for(
-            principal.workspace_id,
-            [fact.id for fact in (*profile.facts, *profile.object_of)],
-        )
-    effective = _effective(service, principal.workspace_id, [*profile.facts, *profile.object_of])
+    facts = _facts_out(service, principal.workspace_id, [*profile.facts, *profile.object_of])
     return EntityProfileOut(
         entity=_entity_out(profile.entity),
         resolved_id=profile.resolved_id,
         names=list(profile.names),
-        facts=[
-            _fact_out(fact, evidence, effective_confidence=effective[fact.id])
-            for fact in profile.facts
-        ],
-        object_of=[
-            _fact_out(fact, evidence, effective_confidence=effective[fact.id])
-            for fact in profile.object_of
-        ],
-        neighbours={
-            entity_id: _neighbour_out(entity) for entity_id, entity in profile.neighbours.items()
-        },
+        facts=[facts[fact.id] for fact in profile.facts],
+        object_of=[facts[fact.id] for fact in profile.object_of],
+        neighbours=_things_out(profile.neighbours),
     )
 
 
@@ -517,20 +591,10 @@ def get_entity_changes(
     since: Annotated[datetime | None, Query()] = None,
     until: Annotated[datetime | None, Query()] = None,
 ) -> ChangesOut:
-    """Record-axis events for an entity: asserted / invalidated(reason)."""
+    """Facts about an entity recorded or invalidated, newest first."""
     with _world_errors():
-        events = service.entity_changes(principal.workspace_id, entity_id, since=since, until=until)
-    return ChangesOut(
-        items=[
-            ChangeOut(
-                kind=event.kind,
-                fact_id=event.fact_id,
-                occurred_at=event.occurred_at,
-                reason=event.reason,
-            )
-            for event in events
-        ]
-    )
+        events = service.changes(principal.workspace_id, entity_id, since=since, until=until)
+    return _changes_out(service, principal.workspace_id, events)
 
 
 @router.get("/facts", response_model=FactListOut)
@@ -556,14 +620,23 @@ def query_facts(
             layer=layer,
             at=at,
             as_of=as_of,
-            limit=limit,
+            limit=limit + 1,
             offset=offset,
         )
-        evidence = service.evidence_for(principal.workspace_id, [fact.id for fact in facts])
-    effective = _effective(service, principal.workspace_id, facts)
+    page = _facts_out(service, principal.workspace_id, facts[:limit])
     return FactListOut(
-        items=[_fact_out(fact, evidence, effective_confidence=effective[fact.id]) for fact in facts]
+        items=list(page.values()),
+        next_cursor=offset + limit if len(facts) > limit else None,
     )
+
+
+@router.get("/facts/{fact_id}/why", response_model=WhyOut)
+def get_fact_why(principal: ReaderDep, service: ServiceDep, fact_id: uuid.UUID) -> WhyOut:
+    """Which rule worked a fact out, and from which facts."""
+    with _world_errors():
+        fact = service.get_fact(principal.workspace_id, fact_id)
+    whys = _whys_out(service, principal.workspace_id, [fact])
+    return whys.get(fact_id, WhyOut(rule=None, premises=[]))
 
 
 @router.get("/facts/{fact_id}/feedback", response_model=FeedbackListOut)
@@ -740,6 +813,35 @@ def list_documents(
         offset=offset,
     )
     return DocumentListOut(items=[DocumentOut.model_validate(row) for row in rows])
+
+
+def _drop_out(drop: DropData) -> DropOut:
+    item = drop.item or {}
+    said = [item.get("subject"), item.get("phrase"), item.get("object") or item.get("value")]
+    keys = ("quote", "text", "item", "error", "stop_reason")
+    return DropOut(
+        id=drop.id,
+        source_ref=drop.source_ref,
+        reason=drop.reason,
+        text=next((str(item[key]) for key in keys if item.get(key)), ""),
+        statement=" ".join(map(str, said)) if all(said) else None,
+        created_at=drop.created_at,
+    )
+
+
+@router.get("/drops", response_model=DropListOut)
+def list_drops(
+    principal: ReaderDep,
+    service: ServiceDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
+) -> DropListOut:
+    """What was read in documents and thrown out, newest first."""
+    drops = service.repository.list_drops(principal.workspace_id, limit=limit + 1, offset=offset)
+    return DropListOut(
+        items=[_drop_out(drop) for drop in drops[:limit]],
+        next_cursor=offset + limit if len(drops) > limit else None,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -964,6 +1066,10 @@ def list_conflicts(
     """Functional conflicts, unordered successions, reasoning violations."""
     with _world_errors():
         conflicts = service.conflicts(principal.workspace_id, at=at)
+    facts = service.repository.facts_by_ids(
+        principal.workspace_id, [fact_id for conflict in conflicts for fact_id in conflict.fact_ids]
+    )
+    things = service.things_in(principal.workspace_id, facts.values())
     return ConflictsOut(
         items=[
             ConflictOut(
@@ -972,6 +1078,7 @@ def list_conflicts(
                 subject_id=conflict.subject_id,
                 object_id=conflict.object_id,
                 fact_ids=list(conflict.fact_ids),
+                facts=[_fact_text(facts[fact_id], things) for fact_id in conflict.fact_ids],
                 detail=conflict.detail,
             )
             for conflict in conflicts

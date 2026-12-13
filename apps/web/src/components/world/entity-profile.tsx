@@ -4,8 +4,8 @@
  * The focused entity's profile: its label, type and other names; the facts
  * stated about it (and the facts that reference it) as a table with valid
  * time on the world clock, recorded time on the system clock, confidence
- * and source; each fact's evidence quotes behind an expander; and the
- * entity's record-axis change timeline below.
+ * and source; each fact's evidence quotes, or how it was worked out, behind
+ * an expander; and the entity's record-axis change timeline below.
  */
 
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -14,7 +14,12 @@ import { Fragment, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
-import type { ChangeOut, EntityProfileOut, FactOut } from "@/lib/api/types";
+import type {
+  ChangeOut,
+  EntityProfileOut,
+  FactOut,
+  WorldFactText,
+} from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
 import {
@@ -22,14 +27,25 @@ import {
   factPhrase,
   formatConfidence,
   formatTimestamp,
+  formatUnknown,
   formatValidRange,
   shortId,
 } from "./world-format";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Why a fact follows from others, by the rule that says so. */
+const RULES: Record<string, string> = {
+  symmetric: "the relation works both ways",
+  inverse: "one relation is the inverse of the other",
+  sub_property: "one relation implies the other",
+  transitive: "the relation carries on from thing to thing",
+};
+
 export interface EntityProfileProps {
   profile: EntityProfileOut;
+  /** The facts each disputed fact disagrees with, by its id. */
+  disputes: Map<string, WorldFactText[]>;
   /** Best known label for an entity id (neighbour labels, search results). */
   resolveLabel: (entityId: string) => string;
   onFocusEntity: (entityId: string) => void;
@@ -67,8 +83,35 @@ function FactValue({
   return <span>{fact.value ?? "—"}</span>;
 }
 
+/** A link to another fact: to its row, or to the thing it is about. */
+function FactLink({
+  fact,
+  onFocusEntity,
+}: {
+  fact: WorldFactText;
+  onFocusEntity: (entityId: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        const row = document.getElementById(`fact-${fact.fact_id}`);
+        if (row) {
+          row.focus();
+        } else {
+          onFocusEntity(fact.subject_id);
+        }
+      }}
+      className="rounded-sm text-left text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {fact.text}
+    </button>
+  );
+}
+
 function FactsTable({
   facts,
+  disputes,
   linkEntityIdFor,
   resolveLabel,
   onFocusEntity,
@@ -76,6 +119,7 @@ function FactsTable({
   onToggleEvidence,
 }: {
   facts: FactOut[];
+  disputes: Map<string, WorldFactText[]>;
   linkEntityIdFor: (fact: FactOut) => string | null;
   resolveLabel: (entityId: string) => string;
   onFocusEntity: (entityId: string) => void;
@@ -118,10 +162,16 @@ function FactsTable({
         <tbody>
           {facts.map((fact) => {
             const isExpanded = expanded.has(fact.id);
-            const relation = factPhrase(fact);
+            const relation = factPhrase(fact, disputes.has(fact.id));
+            const stored = formatConfidence(fact.confidence);
+            const now = formatConfidence(fact.effective_confidence);
             return (
               <Fragment key={fact.id}>
-                <tr className="border-b border-border align-top">
+                <tr
+                  id={`fact-${fact.id}`}
+                  tabIndex={-1}
+                  className="border-b border-border align-top focus:bg-accent focus:outline-none"
+                >
                   <td className="py-2 pr-3">{relation}</td>
                   <td className="py-2 pr-3">
                     <FactValue
@@ -130,6 +180,22 @@ function FactsTable({
                       resolveLabel={resolveLabel}
                       onFocusEntity={onFocusEntity}
                     />
+                    <div className="text-xs text-muted-foreground">
+                      {Object.entries(fact.qualifiers).map(([name, value]) => (
+                        <p key={name}>
+                          {name}: {formatUnknown(value)}
+                        </p>
+                      ))}
+                      {disputes.get(fact.id)?.map((other) => (
+                        <p key={other.fact_id}>
+                          Disagrees with{" "}
+                          <FactLink
+                            fact={other}
+                            onFocusEntity={onFocusEntity}
+                          />
+                        </p>
+                      ))}
+                    </div>
                   </td>
                   <td className="py-2 pr-3 whitespace-nowrap">
                     {formatValidRange(fact)}
@@ -138,7 +204,12 @@ function FactsTable({
                     {formatTimestamp(fact.recorded_at)}
                   </td>
                   <td className="py-2 pr-3">
-                    {formatConfidence(fact.confidence)}
+                    {now}
+                    {now === stored ? null : (
+                      <span className="block text-xs text-muted-foreground">
+                        {stored} when recorded
+                      </span>
+                    )}
                   </td>
                   <td className="py-2 pr-3" title={fact.actor}>
                     {fact.source_kind} ·{" "}
@@ -149,9 +220,13 @@ function FactsTable({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      disabled={fact.evidence.length === 0}
+                      disabled={!fact.why && fact.evidence.length === 0}
                       aria-expanded={isExpanded}
-                      aria-label={`Evidence for ${relation}: ${fact.evidence.length}`}
+                      aria-label={
+                        fact.why
+                          ? `Why ${relation}`
+                          : `Evidence for ${relation}: ${fact.evidence.length}`
+                      }
                       onClick={() => onToggleEvidence(fact.id)}
                     >
                       {isExpanded ? (
@@ -159,7 +234,7 @@ function FactsTable({
                       ) : (
                         <ChevronRight aria-hidden />
                       )}
-                      {fact.evidence.length}
+                      {fact.why ? "Why" : fact.evidence.length}
                     </Button>
                   </td>
                 </tr>
@@ -169,6 +244,24 @@ function FactsTable({
                     className="border-b border-border"
                   >
                     <td colSpan={7} className="py-2">
+                      {fact.why ? (
+                        <div className="flex flex-col gap-1">
+                          <p className="text-sm text-foreground">
+                            SCF worked this out, because{" "}
+                            {RULES[fact.why.rule ?? ""] ?? fact.why.rule}, from:
+                          </p>
+                          <ul className="flex flex-col gap-1">
+                            {fact.why.premises.map((premise) => (
+                              <li key={premise.fact_id}>
+                                <FactLink
+                                  fact={premise}
+                                  onFocusEntity={onFocusEntity}
+                                />
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
                       <ul className="flex flex-col gap-2">
                         {fact.evidence.map((evidence) => (
                           <li key={evidence.id}>
@@ -204,6 +297,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 export function EntityProfile({
   profile,
+  disputes,
   resolveLabel,
   onFocusEntity,
   changes,
@@ -251,6 +345,7 @@ export function EntityProfile({
       <Section title="Facts">
         <FactsTable
           facts={facts}
+          disputes={disputes}
           linkEntityIdFor={(fact) => fact.object_id}
           resolveLabel={resolveLabel}
           onFocusEntity={onFocusEntity}
@@ -263,6 +358,7 @@ export function EntityProfile({
         <Section title="Referenced by">
           <FactsTable
             facts={objectOf}
+            disputes={disputes}
             linkEntityIdFor={(fact) => fact.subject_id}
             resolveLabel={resolveLabel}
             onFocusEntity={onFocusEntity}

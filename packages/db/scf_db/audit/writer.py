@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from scf_contracts.audit import (
@@ -76,17 +77,19 @@ class SqlAuditWriter:
         details = redact_metadata(event.details or {}, self._redactor)
         reason = redact_metadata(event.reason, self._redactor)
 
-        head = session.execute(
+        lock_head = (
             select(AuditChainHead)
             .where(AuditChainHead.workspace_id == event.workspace_id)
             .with_for_update()
-        ).scalar_one_or_none()
-        if head is None:
-            head = AuditChainHead(
-                workspace_id=event.workspace_id, last_seq=0, last_hash=GENESIS_HASH
+        )
+        head = session.scalars(lock_head).one_or_none()
+        if head is None:  # another first append may be inserting it too (#836)
+            session.execute(
+                pg_insert(AuditChainHead)
+                .values(workspace_id=event.workspace_id, last_seq=0, last_hash=GENESIS_HASH)
+                .on_conflict_do_nothing()
             )
-            session.add(head)
-            session.flush()
+            head = session.scalars(lock_head).one()
 
         seq = head.last_seq + 1
         prev_hash = head.last_hash

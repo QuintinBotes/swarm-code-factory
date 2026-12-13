@@ -9,7 +9,7 @@ import uuid
 from datetime import time
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from scf_deploy.states import (
     GateCheckName,
@@ -69,10 +69,43 @@ class GateConfig(BaseModel):
     canary: CanaryConfig = Field(default_factory=CanaryConfig)
 
 
+_CREDENTIAL_WORDS = ("authorization", "cookie", "token", "secret", "key", "password")
+
+
+def _holds_credential(header: str) -> bool:
+    return any(word in header.lower() for word in _CREDENTIAL_WORDS)
+
+
 class DeployProviderConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     provider: str = "null"
+
+    @model_validator(mode="after")
+    def _no_secret(self) -> DeployProviderConfig:
+        # Every reader of the pipeline sees this config, so it names a secret only.
+        extra = self.model_extra or {}
+        if "secret" in extra:
+            raise ValueError("store the secret in the workspace vault and give its 'secret_name'")
+        headers = extra.get("headers") or {}
+        if not isinstance(headers, dict):
+            raise ValueError("'headers' must map each header's name to its value")
+        for name in filter(_holds_credential, headers):
+            raise ValueError(
+                f"store the value of the header {name!r} in the workspace vault and give its "
+                "'secret_name', with the header's name as 'secret_header'"
+            )
+        return self
+
+
+def masked_provider_config(config: dict[str, Any]) -> dict[str, Any]:
+    """A stored ``provider_config`` as a reader of the pipeline sees it."""
+    shown = dict(config)
+    if "secret" in shown:
+        shown["secret"] = "***"
+    if isinstance(headers := shown.get("headers"), dict):
+        shown["headers"] = {k: "***" if _holds_credential(k) else v for k, v in headers.items()}
+    return shown
 
 
 class HealthCheckSpec(BaseModel):
@@ -154,6 +187,8 @@ class DeployHandle(BaseModel):
     provider: str
     external_id: str
     url: str | None = None
+    #: The repository deployed, which a host's status endpoints are under.
+    repo_id: str = ""
 
 
 #: The lifecycle states a provider can report for a deployment.
@@ -189,4 +224,5 @@ __all__ = [
     "HealthCheckSpec",
     "PipelineSpec",
     "RolloutStrategy",
+    "masked_provider_config",
 ]

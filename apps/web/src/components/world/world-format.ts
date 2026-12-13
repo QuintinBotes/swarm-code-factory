@@ -5,7 +5,13 @@
  */
 
 import { ApiError } from "@/lib/api/client";
-import type { FactOut, ProposalOut, WorldPrecision } from "@/lib/api/types";
+import type {
+  ConflictOut,
+  FactOut,
+  ProposalOut,
+  WorldFactText,
+  WorldPrecision,
+} from "@/lib/api/types";
 
 /**
  * The human-readable failure for an error: the API's `detail` string when
@@ -102,10 +108,37 @@ export function formatValidBound(
   }
 }
 
-/** What a fact says, marked when it is a plan, a requirement or a condition. */
-export function factPhrase(fact: FactOut): string {
+/**
+ * What a fact says, marked when it is a plan, a requirement or a condition, when
+ * SCF worked it out, and when another fact disagrees with it.
+ */
+export function factPhrase(fact: FactOut, disputed = false): string {
   const phrase = fact.phrase || fact.predicate_key || "—";
-  return fact.mood ? `${fact.mood}: ${phrase}` : phrase;
+  const marks = [
+    fact.mood,
+    fact.layer === "derived" && "worked out",
+    disputed && "disputed",
+  ].filter(Boolean);
+  return marks.length > 0 ? `${marks.join(", ")}: ${phrase}` : phrase;
+}
+
+/** The facts each disputed fact disagrees with, by its id. */
+export function disputedFacts(
+  conflicts: ConflictOut[],
+): Map<string, WorldFactText[]> {
+  const disputes = new Map<string, WorldFactText[]>();
+  for (const { facts } of conflicts) {
+    for (const { fact_id } of facts) {
+      const known = disputes.get(fact_id) ?? [];
+      const others = facts.filter(
+        (other) =>
+          other.fact_id !== fact_id &&
+          known.every((one) => one.fact_id !== other.fact_id),
+      );
+      disputes.set(fact_id, [...known, ...others]);
+    }
+  }
+  return disputes;
 }
 
 /** A fact's valid time as `from – to` ("unknown" start, "open" end). */

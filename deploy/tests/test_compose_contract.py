@@ -15,9 +15,12 @@ import shutil
 import subprocess
 import textwrap
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from rename_env_prefix import without_fallbacks
+
+from scf_contracts import PolicySetup
 
 yaml = pytest.importorskip("yaml")
 
@@ -63,6 +66,31 @@ def test_workers_default_to_the_container_tier() -> None:
         assert env["SCF_SANDBOX_KIND"] == "${SCF_SANDBOX_KIND:-container}", name
 
 
+@pytest.mark.parametrize("file", sorted(DEPLOY.glob("docker-compose*.yml")), ids=lambda f: f.name)
+def test_every_setting_a_service_gets_is_one_the_code_reads(file: Path) -> None:
+    """#867 — a name nothing reads is a switch that does nothing."""
+    from scf_api.settings import Settings
+
+    code = "\n".join(
+        path.read_text(encoding="utf-8")
+        for pattern in ("apps/*/scf_*/**/*.py", "packages/*/scf_*/**/*.py")
+        for path in DEPLOY.parent.glob(pattern)
+    )
+    environments = [
+        s.get("environment") for s in yaml.safe_load(file.read_text())["services"].values()
+    ]
+    names = {
+        n for env in environments if isinstance(env, dict) for n in env if n.startswith("SCF_")
+    }
+    unread = {
+        name
+        for name in names
+        if name.removeprefix("SCF_").lower() not in Settings.model_fields
+        and not re.search(rf"\b{name}\b", code)
+    }
+    assert not unread
+
+
 def test_docker_proxy_is_sole_socket_holder_and_readonly() -> None:
     """AC15 — only docker-proxy mounts the socket, read-only (besides autoheal)."""
     compose = _compose()
@@ -104,6 +132,24 @@ def test_sandbox_proxy_hardened() -> None:
     assert "sandbox_egress" in proxy["networks"]
 
 
+def test_the_egress_proxy_holds_a_setup_to_its_registries() -> None:
+    """#693 — every registry a policy can name has its hosts in the proxy, and nothing else."""
+    lines = (DEPLOY / "sandbox" / "squid.conf").read_text(encoding="utf-8").splitlines()
+    access = [line for line in lines if line.startswith("http_access")]
+    registry = PolicySetup.model_fields["registries"].annotation
+    names = get_args(get_args(registry)[0])
+    for name in names:
+        assert f"http_access allow localnet setup_{name} {name}_hosts" in access
+        assert any(line.startswith(f"acl {name}_hosts dstdomain ") for line in lines)
+    # A setup its own rules refused is never judged by the sandboxes' wider list.
+    assert access[-3:] == [
+        "http_access deny setup",
+        "http_access allow localnet sandbox allowed_dstdomain",
+        "http_access deny all",
+    ]
+    assert len(access) == 2 + len(names) + 3
+
+
 def test_docker_proxy_hardened() -> None:
     """AC17 — socket-proxy: no published ports, healthcheck, capped logs, limits."""
     proxy = _service("docker-proxy")
@@ -116,13 +162,13 @@ def test_docker_proxy_hardened() -> None:
 def test_worktree_volume_declared_and_mounted() -> None:
     """The worktree named volume exists and the worker mounts it."""
     compose = _compose()
-    assert "forge_repos" in compose["volumes"]
-    assert any("forge_repos" in m for m in _volume_mounts(_service("worker")))
+    assert "scf_repos" in compose["volumes"]
+    assert any("scf_repos" in m for m in _volume_mounts(_service("worker")))
 
 
 def test_worktree_volume_has_the_name_the_workers_pass_to_the_daemon() -> None:
     """A sandbox mounts the volume by name; Compose would otherwise prefix the project."""
-    name = _compose()["volumes"]["forge_repos"]["name"]
+    name = _compose()["volumes"]["scf_repos"]["name"]
     for service in ("worker", "temporal-worker"):
         assert _service(service)["environment"]["SCF_SANDBOX_WORKTREE_VOLUME"] == name, service
 
@@ -131,7 +177,7 @@ def test_run_checkouts_and_mirrors_live_on_the_worktree_volume() -> None:
     """#237: a container sandbox can mount a run's checkout only from that volume."""
     for name in ("worker", "temporal-worker"):
         service = _service(name)
-        [mount] = [v for v in service["volumes"] if v.startswith("forge_repos:")]
+        [mount] = [v for v in service["volumes"] if v.startswith("scf_repos:")]
         target = mount.split(":")[1]
         env = service["environment"]
         assert env["SCF_SANDBOX_WORKTREE_ROOT"] == target

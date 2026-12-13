@@ -8,8 +8,8 @@ that what a reading costs is counted. No existing fact or quote is rewritten.
 Idempotent like 0081: ``upgrade`` creates only what is missing (a fresh chain's
 metadata-driven baseline already has the tables, the column and the triggers).
 
-Revision ID: 0085_world_reading
-Revises: 0082_incident_persistence
+Revision ID: 0089_world_reading
+Revises: 0088_factory_pause
 Create Date: 2026-12-10
 """
 
@@ -27,8 +27,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base, truncate_trigger_sql
 
 # revision identifiers, used by Alembic.
-revision: str = "0085_world_reading"
-down_revision: str | None = "0082_incident_persistence"
+revision: str = "0089_world_reading"
+down_revision: str | None = "0088_factory_pause"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

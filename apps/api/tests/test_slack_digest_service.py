@@ -323,3 +323,24 @@ def test_a_pull_request_with_an_outcome_is_not_listed_as_open(
     snapshot = collect_snapshot(factory, workspace_id=WS, until=NOW)
     assert snapshot.opened == []
     assert build_digest(snapshot) == EMPTY_DAY
+
+
+@pytest.mark.parametrize("state", ["merged", "closed"])
+def test_a_completed_run_s_pull_request_is_not_listed_as_open(
+    factory: sessionmaker[Session], state: str
+) -> None:
+    """#614: the integration queue can complete a run no delivery gave an outcome."""
+    with factory() as session:
+        session.add(
+            WorkflowRun(
+                workspace_id=WS,
+                task_id=_task(session, WS, "governed").id,
+                status=RunStatus.SUCCEEDED,
+                current_state=state,
+                context={"pull_request": {"number": 9}},
+                updated_at=TODAY,
+            )
+        )
+        session.commit()
+
+    assert collect_snapshot(factory, workspace_id=WS, until=NOW).opened == []

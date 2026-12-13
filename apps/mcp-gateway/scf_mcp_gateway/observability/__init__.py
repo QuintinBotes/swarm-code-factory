@@ -3,7 +3,7 @@
 One telemetry init per gateway process (real OTLP export when enabled, a no-op
 otherwise) that accepts inbound W3C trace context so an ``api``-started trace
 continues through a gateway tool call, and the per-call metric emission
-(``forge_mcp_calls_total`` + ``forge_mcp_call_latency_seconds``).
+(``scf_mcp_calls_total`` + ``scf_mcp_call_latency_seconds``).
 """
 
 from __future__ import annotations

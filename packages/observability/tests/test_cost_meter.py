@@ -42,7 +42,7 @@ def ledger() -> InMemoryCostLedger:
 
 @pytest.fixture
 def metrics() -> RecordingMetrics:
-    return RecordingMetrics(service="forge-worker")
+    return RecordingMetrics(service="scf-worker")
 
 
 @pytest.fixture
@@ -70,9 +70,9 @@ def test_record_inserts_event_and_increments_counters(meter, ledger, metrics) ->
     assert record.priced is True
     assert record.cost_event_id is not None
     assert len(ledger.rows()) == 1
-    assert metrics.counter_value("forge_model_tokens_total", token_kind="prompt") == 2000
-    assert metrics.counter_value("forge_model_tokens_total", token_kind="completion") == 500
-    assert metrics.counter_value("forge_model_cost_usd_total") == pytest.approx(0.0135)
+    assert metrics.counter_value("scf_model_tokens_total", token_kind="prompt") == 2000
+    assert metrics.counter_value("scf_model_tokens_total", token_kind="completion") == 500
+    assert metrics.counter_value("scf_model_cost_usd_total") == pytest.approx(0.0135)
 
 
 def test_record_idempotent_on_request_id(meter, ledger, metrics) -> None:
@@ -83,8 +83,8 @@ def test_record_idempotent_on_request_id(meter, ledger, metrics) -> None:
     assert second.cost_event_id == first.cost_event_id
     assert second.cost_usd == first.cost_usd
     assert len(ledger.rows()) == 1
-    assert metrics.counter_value("forge_model_cost_usd_total") == pytest.approx(0.0135)
-    assert metrics.counter_value("forge_model_tokens_total", token_kind="prompt") == 2000
+    assert metrics.counter_value("scf_model_cost_usd_total") == pytest.approx(0.0135)
+    assert metrics.counter_value("scf_model_tokens_total", token_kind="prompt") == 2000
 
 
 def test_unpriced_model_records_zero_and_warns(meter, ledger, metrics) -> None:
@@ -95,7 +95,7 @@ def test_unpriced_model_records_zero_and_warns(meter, ledger, metrics) -> None:
     assert len(ledger.rows()) == 1
     assert (
         metrics.counter_value(
-            "forge_unpriced_model_total", provider="anthropic", model="mystery-model"
+            "scf_unpriced_model_total", provider="anthropic", model="mystery-model"
         )
         == 1
     )
@@ -124,7 +124,7 @@ def test_ledger_failure_increments_failure_counter_non_strict(price_book, metric
     record = meter.record(_usage())
     assert record.cost_event_id is None
     assert record.cost_usd == Decimal("0.0135")  # cost still computed for the step stamp
-    assert metrics.counter_value("forge_cost_emit_failures_total", reason="ledger") == 1
+    assert metrics.counter_value("scf_cost_emit_failures_total", reason="ledger") == 1
 
 
 def test_ledger_failure_raises_in_strict_mode(price_book, metrics) -> None:
@@ -133,7 +133,7 @@ def test_ledger_failure_raises_in_strict_mode(price_book, metrics) -> None:
     )
     with pytest.raises(RuntimeError, match="db down"):
         meter.record(_usage())
-    assert metrics.counter_value("forge_cost_emit_failures_total", reason="ledger") == 1
+    assert metrics.counter_value("scf_cost_emit_failures_total", reason="ledger") == 1
 
 
 class _ExplodingPriceBook(InMemoryPriceBook):
@@ -147,7 +147,7 @@ def test_price_book_failure_is_counted_and_never_raises(ledger, metrics) -> None
     record = meter.record(_usage())
     assert record.cost_event_id is None
     assert ledger.rows() == []
-    assert metrics.counter_value("forge_cost_emit_failures_total", reason="price_book") == 1
+    assert metrics.counter_value("scf_cost_emit_failures_total", reason="price_book") == 1
 
 
 def test_unknown_kind_rejected(meter) -> None:

@@ -92,6 +92,10 @@ class RiskMark(BaseModel):
 
 class RunEvidence(BaseModel):
     workflow_run_id: uuid.UUID
+    #: The title of the run's task.
+    title: str
+    #: The run's newest builder attempt, whose trace shows its steps; ``None`` before one.
+    agent_run_id: uuid.UUID | None
     #: The commit the marks are about; ``None`` before the run has made one.
     head_commit: str | None
     criteria: CriteriaMark
@@ -209,7 +213,7 @@ def run_evidence(
         select(AgentRun)
         .where(AgentRun.workflow_run_id == run.id, AgentRun.role == PRIMARY_ROLE)
         .order_by(AgentRun.created_at.desc())
-    )
+    ).all()
     heads = [
         (str(head), builder.model)
         for builder in builders
@@ -237,6 +241,8 @@ def run_evidence(
     )
     return RunEvidence(
         workflow_run_id=run.id,
+        title=task.title,
+        agent_run_id=builders[0].id if builders else None,
         head_commit=head,
         criteria=_criteria(attempt, len(task.acceptance_criteria or [])),
         checks=_checks(attempt, guard if head and guard.get("head_commit") == head else {}),

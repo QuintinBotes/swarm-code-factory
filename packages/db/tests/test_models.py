@@ -241,6 +241,9 @@ EXPECTED_MODELS = [
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",
+    # #610: who stopped the factory, and who resumed it.
+    "FactoryPause",
+    "FactoryStop",
 ]
 
 # Tables that are NOT the tenant root and therefore must carry a workspace FK.
@@ -273,6 +276,8 @@ NON_WORKSPACE_SCOPED = {
     # observability-analytics): rates are not tenant data, mirroring
     # F38's ``model_price``.
     "fx_rate",
+    # #610: the kill switch stops every workspace.
+    "factory_stop",
 }
 
 

@@ -443,6 +443,18 @@ class BudgetScope(enum.StrEnum):
 
     WORKSPACE = "workspace"
     PROJECT = "project"
+    REPOSITORY = "repository"
+    #: Each change (board task) on its own.
+    CHANGE = "change"
+
+
+class BudgetBreach(enum.StrEnum):
+    """What a budget does to automatically started runs once it is spent (#626)."""
+
+    #: None starts until the next period.
+    PAUSE = "pause"
+    #: None starts; a person is asked to start the work.
+    ASK = "ask"
 
 
 class BudgetPeriod(enum.StrEnum):

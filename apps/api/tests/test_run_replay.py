@@ -32,7 +32,7 @@ WS2 = uuid.UUID("00000000-0000-0000-0000-0000000000c2")
 
 
 def _objective(text: str = "edit main") -> AgentObjective:
-    return AgentObjective(objective=text, allowed_actions=["read_repo"])
+    return AgentObjective(objective=text, allowed_actions=["read_file"])
 
 
 def _record() -> RunCassette:
@@ -48,7 +48,7 @@ def _record() -> RunCassette:
     model = RecordingModelClient(
         ScriptedModelClient(
             [
-                tool_response("read_file", {"path": "app/main.py", "action": "read_repo"}),
+                tool_response("read_file", {"path": "app/main.py"}),
                 finish_response("done", confidence=0.9),
             ]
         ),

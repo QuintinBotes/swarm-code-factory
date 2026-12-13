@@ -8,6 +8,7 @@ entry point always gets an explicit environment mapping: the root conftest sets
 from __future__ import annotations
 
 import logging
+import signal
 import subprocess
 import threading
 import time
@@ -548,6 +549,9 @@ def test_the_wall_clock_limit_hands_off_an_escalated_run(
 ) -> None:
     def runaway(runner: Any, *_a: Any) -> Any:
         runner._on_step(Step(thought="read the repository first"))
+        # The limit passes only now: a busy machine can take long to get here (#823).
+        assert 0 < signal.getitimer(signal.ITIMER_REAL)[0] <= 600
+        signal.setitimer(signal.ITIMER_REAL, 0.1)
         try:
             time.sleep(30)
         except Exception:  # the loop's own handlers must not swallow the limit
@@ -555,15 +559,13 @@ def test_the_wall_clock_limit_hands_off_an_escalated_run(
 
     monkeypatch.setattr(agent_runner_module, "run_objective", runaway)
     run_id, _ = _seed(factory)
-    started = time.monotonic()
 
-    assert _run_process(factory, run_id, env={RUN_TIME_LIMIT_ENV: "0.3"}) == 0
+    assert _run_process(factory, run_id, env={RUN_TIME_LIMIT_ENV: "600"}) == 0
 
-    assert time.monotonic() - started < 10
     handoff = _handoff(factory, run_id)
     assert handoff.status is RunStatus.ESCALATED
     assert handoff.error == (
-        "soft_time_limit_exceeded: the run had 0.3 s; raise SCF_RUN_TIME_LIMIT to give it longer"
+        "soft_time_limit_exceeded: the run had 600 s; raise SCF_RUN_TIME_LIMIT to give it longer"
     )
     assert [step.thought for step in handoff.steps] == ["read the repository first"]  # #635
     row = _row(factory, run_id)

@@ -15,7 +15,9 @@ from scf_db.base import Base
 from scf_db.models import Project, RiskClassification, User, Workspace
 from scf_db.models.deployment import Environment, EnvironmentPipeline
 from scf_deploy.errors import GateBlockedError
+from scf_deploy.health import NullHealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
+from scf_deploy.providers import NullDeployProvider
 from scf_deploy.repository import DeploymentRepository
 from scf_deploy.schemas import GateConfig
 from scf_worker.celery_app import celery_app
@@ -23,6 +25,7 @@ from scf_worker.tasks import deployments as deployments_task
 from scf_worker.tasks.deployments import (
     CeleryDeploymentRequester,
     request_deployment_sync,
+    resume_waiting_sync,
 )
 
 WS_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -92,6 +95,7 @@ def test_request_deployment_sync_drives_to_succeeded(seeded) -> None:
         initiated_by="system:auto_promote",
         policy=_Policy(),
         ci=_CI(),
+        health_resolver=lambda config: NullHealthChecker(),
     )
     assert dto is not None
     assert dto.state == DeploymentState.SUCCEEDED
@@ -279,3 +283,66 @@ def test_advance_task_drives_orchestrator_advance(seeded, monkeypatch) -> None:
     assert dep_id in advanced
     # REQUESTED -> gate-evaluate -> no CI -> GATE_REJECTED (fail-closed).
     assert result == DeploymentState.GATE_REJECTED.value
+
+
+# ------------------------------------------------------- waiting deployments (#612)
+def _set_state(factory: sessionmaker[Session], dep_id: uuid.UUID, state: DeploymentState) -> None:
+    with factory() as s:
+        DeploymentRepository(s, workspace_id=WS_ID).get_or_404(dep_id).state = state
+        s.commit()
+
+
+def _state(factory: sessionmaker[Session], dep_id: uuid.UUID) -> DeploymentState:
+    with factory() as s:
+        return DeploymentRepository(s, workspace_id=WS_ID).get_or_404(dep_id).state
+
+
+@pytest.mark.parametrize(
+    ("state", "after"),
+    [
+        (DeploymentState.DEPLOYING, DeploymentState.SUCCEEDED),
+        (DeploymentState.CANARY, DeploymentState.SUCCEEDED),
+        (DeploymentState.AWAITING_APPROVAL, DeploymentState.AWAITING_APPROVAL),
+    ],
+)
+def test_resuming_advances_a_deployment_that_waits_for_its_deploy_or_health(
+    seeded, state: DeploymentState, after: DeploymentState
+) -> None:
+    factory, project_id = seeded
+    dep_id = _seed_requested_deployment(factory, project_id)
+    _set_state(factory, dep_id, state)
+
+    advanced = resume_waiting_sync(
+        factory,
+        provider_resolver=lambda config: NullDeployProvider(),
+        health_resolver=lambda config: NullHealthChecker(),
+    )
+
+    assert advanced == (state != after)
+    assert _state(factory, dep_id) == after
+
+
+def test_a_deployment_that_cannot_be_advanced_stays_and_is_tried_again(seeded) -> None:
+    factory, project_id = seeded
+    dep_id = _seed_requested_deployment(factory, project_id)
+    _set_state(factory, dep_id, DeploymentState.VERIFYING)
+
+    def broken(config: dict) -> NullHealthChecker:
+        raise RuntimeError("boom")
+
+    assert resume_waiting_sync(factory, health_resolver=broken) == 0
+    assert _state(factory, dep_id) == DeploymentState.VERIFYING
+    assert resume_waiting_sync(factory, health_resolver=lambda config: NullHealthChecker()) == 1
+    assert _state(factory, dep_id) == DeploymentState.SUCCEEDED
+
+
+@pytest.mark.parametrize(("command", "exit_code"), [("exit 0", 0), ("exit 3", 3), ("sleep 5", 124)])
+def test_a_command_check_runs_in_a_sandbox(
+    command: str, exit_code: int, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_SANDBOX_WORKTREE_ROOT", str(tmp_path))
+
+    assert deployments_task._run_in_sandbox(WS_ID, command, 1) == exit_code
+
+    assert list(tmp_path.iterdir()) == []

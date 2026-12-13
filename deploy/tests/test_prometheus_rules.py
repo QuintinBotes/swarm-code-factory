@@ -18,15 +18,19 @@ from pathlib import Path
 
 import pytest
 
+from scf_api.main import create_app
 from scf_obs.metrics import INSTRUMENT_CATALOG
 
 yaml = pytest.importorskip("yaml")
 
 DEPLOY = Path(__file__).resolve().parent.parent
 RULES_DIR = DEPLOY / "observability" / "prometheus" / "rules"
-RULES_FILE = RULES_DIR / "forge.rules.yml"
-ALERTS_FILE = RULES_DIR / "forge.alerts.yml"
+RULES_FILE = RULES_DIR / "scf.rules.yml"
+ALERTS_FILE = RULES_DIR / "scf.alerts.yml"
+LEGACY_FILE = RULES_DIR / "legacy-names.rules.yml"
 ALERTMANAGER_FILE = DEPLOY / "observability" / "alertmanager" / "alertmanager.yml"
+PROMETHEUS_FILE = DEPLOY / "observability" / "prometheus" / "prometheus.yml"
+GUIDE = DEPLOY.parent / "docs" / "self-hosting" / "observability.md"
 
 #: PromQL aggregation operators + keywords that are not metric selectors.
 _PROMQL_KEYWORDS = frozenset(
@@ -142,6 +146,31 @@ def test_every_expr_references_known_metrics() -> None:
     assert not unknown, "expressions reference unknown metrics/series:\n" + "\n".join(unknown)
 
 
+def _legacy_records() -> dict[str, str]:
+    return {
+        rule["record"]: rule["expr"]
+        for group in _load(LEGACY_FILE)["groups"]
+        for rule in group["rules"]
+    }
+
+
+def test_every_series_is_also_recorded_under_its_name_before_the_rename() -> None:
+    """Outside dashboards and alerts on the names before the rename keep working until 0.2.0."""
+    expected: dict[str, str] = {}
+    for name, instrument in INSTRUMENT_CATALOG.items():
+        assert name.startswith("scf_"), name
+        series = [f"{name}{s}" for s in _SUFFIXES] if instrument.kind == "histogram" else [name]
+        expected |= {f"forge_{s.removeprefix('scf_')}": s for s in series}
+    for record in _defined_record_names():
+        expected[f"forge:{record.removeprefix('scf:')}"] = record
+    assert _legacy_records() == expected
+
+
+def test_prometheus_loads_every_rule_file() -> None:
+    loaded = {Path(p).name for p in _load(PROMETHEUS_FILE)["rule_files"]}
+    assert loaded == {p.name for p in RULES_DIR.glob("*.yml")}
+
+
 def test_every_alert_has_runbook_and_severity() -> None:
     doc = _load(ALERTS_FILE)
     for group in doc["groups"]:
@@ -154,6 +183,20 @@ def test_every_alert_has_runbook_and_severity() -> None:
             assert rule.get("annotations", {}).get("summary"), f"{name} missing summary"
 
 
+def test_every_runbook_link_is_a_heading_of_the_guide() -> None:
+    """#790"""
+    headings = {
+        line.lstrip("# ").strip().lower().replace(" ", "-")
+        for line in GUIDE.read_text(encoding="utf-8").splitlines()
+        if line.startswith("#")
+    }
+    for group in _load(ALERTS_FILE)["groups"]:
+        for rule in group["rules"]:
+            page, _, anchor = rule["annotations"]["runbook"].partition("#")
+            assert page == "docs/self-hosting/observability.md"
+            assert anchor in headings, rule["alert"]
+
+
 def test_expected_alerts_present() -> None:
     names = {
         rule["alert"]
@@ -161,7 +204,7 @@ def test_expected_alerts_present() -> None:
         for rule in group.get("rules", [])
         if "alert" in rule
     }
-    for expected in ("ForgeOtlpExporterDown", "ForgeCostEmitFailures", "ForgeAgentFailureRateHigh"):
+    for expected in ("ScfOtlpExporterDown", "ScfCostEmitFailures", "ScfAgentFailureRateHigh"):
         assert expected in names, f"missing expected alert {expected}"
 
 
@@ -177,11 +220,30 @@ def test_alertmanager_config_valid() -> None:
         assert r.get("webhook_configs"), f"receiver {r['name']} has no delivery config"
 
 
+def test_the_webhook_is_one_the_api_serves_and_alertmanager_reaches() -> None:
+    """#790: the address is the operator's, written as the guide says."""
+    [(host, path)] = re.findall(
+        r"http://(\w+):8000(/[^?\s]+)\?workspace_id=", GUIDE.read_text(encoding="utf-8")
+    )
+    served = create_app().openapi()["paths"]
+    assert "post" in served[path.replace("/alertmanager/", "/{provider}/")]
+
+    services = _load(DEPLOY / "docker-compose.yml")["services"]
+    alertmanager = services["alertmanager"]
+    assert set(alertmanager["networks"]) & set(services[host]["networks"])
+    mounts = [v.split(":")[1] for v in alertmanager["volumes"]]
+    for receiver in _load(ALERTMANAGER_FILE)["receivers"]:
+        [webhook] = receiver["webhook_configs"]
+        secret = webhook["http_config"]["authorization"]["credentials_file"]
+        for file in (webhook["url_file"], secret):
+            assert str(Path(file).parent) in mounts, file
+
+
 @pytest.mark.docker
 def test_promtool_check_rules() -> None:
     if shutil.which("promtool") is None:
         pytest.skip("promtool not on PATH")
-    for path in (RULES_FILE, ALERTS_FILE):
+    for path in (RULES_FILE, ALERTS_FILE, LEGACY_FILE):
         proc = subprocess.run(
             ["promtool", "check", "rules", str(path)], capture_output=True, text=True
         )
