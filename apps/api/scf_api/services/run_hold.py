@@ -83,6 +83,8 @@ def not_started(
         run_id=run_id,
         task_id=run.task_id,
         needs_human=held is not None,
+        # Where to follow the run until its agent starts (#724).
+        artifacts={"workflow_run_id": str(run.id), "workflow_state": run.current_state},
         summary=" ".join(
             [f"No agent has started on this run: it is at {state}.", *([held] if held else [])]
         ),

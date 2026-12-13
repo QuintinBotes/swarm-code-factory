@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.orm import Session
 
 from scf_api.services.run_record import (
@@ -125,6 +126,8 @@ class InProcessRunRecord:
     def record_usage(self, usage: ModelUsage) -> bool:
         try:
             return record_usage(self._factory, self._run_id, self._workspace_id, usage)
+        except SoftTimeLimitExceeded:
+            raise  # the run is out of time, so it must stop and escalate
         except Exception:
             logger.exception("could not record a model call of run %s", self._run_id)
             return False
@@ -132,6 +135,8 @@ class InProcessRunRecord:
     def spend_cap(self) -> str | None:
         try:
             return spend_cap_reason(self._factory, self._run_id, self._workspace_id)
+        except SoftTimeLimitExceeded:
+            raise
         except Exception:
             logger.exception("could not read the spend caps of run %s", self._run_id)
             return None

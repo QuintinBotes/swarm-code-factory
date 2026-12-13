@@ -16,7 +16,7 @@ import {
   useWorldConflicts,
   useWorldEntities,
   useWorldEntityProfile,
-  useWorldNeighbourEntities,
+  useWorldProfiles,
   useWorldProposals,
 } from "./world";
 
@@ -53,6 +53,7 @@ function profile(id: string, label: string): EntityProfileOut {
     names: [label],
     facts: [],
     object_of: [],
+    neighbours: {},
   };
 }
 
@@ -121,20 +122,20 @@ describe("useWorldEntityProfile", () => {
   });
 });
 
-describe("useWorldNeighbourEntities", () => {
-  it("resolves one profile per neighbour id, keyed by id", async () => {
+describe("useWorldProfiles", () => {
+  it("reads one profile for each id, keyed by id", async () => {
     const getWorldEntity = vi.fn((id: string) =>
       Promise.resolve(profile(id, `Label ${id}`)),
     );
     const client = { getWorldEntity } as unknown as ScfApiClient;
 
     const { result } = renderHook(
-      () => useWorldNeighbourEntities(["e2", "e3"], { at: AT }, client),
+      () => useWorldProfiles(["e2", "e3"], { at: AT }, client),
       { wrapper: makeWrapper(newClient()) },
     );
 
-    await waitFor(() => expect(result.current.entities.size).toBe(2));
-    expect(result.current.entities.get("e2")?.label).toBe("Label e2");
+    await waitFor(() => expect(result.current.size).toBe(2));
+    expect(result.current.get("e2")?.entity.label).toBe("Label e2");
     expect(getWorldEntity).toHaveBeenCalledWith("e3", { at: AT });
   });
 });
@@ -326,6 +327,19 @@ describe("ScfApiClient — world model", () => {
     expect(url.pathname).toBe("/world/entities/e1/changes");
     expect(url.searchParams.get("since")).toBe(AT);
     expect(url.searchParams.get("until")).toBe(AS_OF);
+    expect(calledInit(fetchImpl).method).toBe("GET");
+  });
+
+  it("lists a page of what was thrown out", async () => {
+    const { client, fetchImpl } = makeFetchClient(
+      jsonResponse(200, { items: [], next_cursor: null }),
+    );
+
+    await client.listWorldDrops({ offset: 50 });
+
+    const url = calledUrl(fetchImpl);
+    expect(url.pathname).toBe("/world/drops");
+    expect(url.searchParams.get("offset")).toBe("50");
     expect(calledInit(fetchImpl).method).toBe("GET");
   });
 

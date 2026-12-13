@@ -16,7 +16,7 @@ from fastapi.responses import PlainTextResponse
 
 from scf_api.auth.rbac import Permission
 from scf_api.db import get_session_factory
-from scf_api.deps import CurrentPrincipal, Principal, get_current_principal
+from scf_api.deps import CurrentPrincipal, DbSession, Principal, get_current_principal
 from scf_api.observability.audit import AuditCategory, AuditEntry
 from scf_api.observability.service import (
     ObservabilityService,
@@ -27,14 +27,20 @@ from scf_api.observability.service import (
 from scf_api.observability.trace import RunTrace
 from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaster
 from scf_api.routers._rbac import require_permission
-from scf_api.schemas.observability import RecordRunRequest
+from scf_api.schemas.observability import BudgetIn, RecordRunRequest
+from scf_api.services.agent_dispatch import repo_connected
+from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.observability_analytics_service import (
     ObservabilityAnalyticsService,
     ScopeNotFoundError,
     build_analytics_service,
 )
 from scf_contracts import RealtimeEvent
-from scf_obs.analytics.budgets import BudgetStatus
+from scf_contracts.audit import AuditEvent
+from scf_db.base import in_workspace
+from scf_db.models import Budget as BudgetRow
+from scf_db.models import Project
+from scf_obs.analytics.budgets import Budget, BudgetStatus, budget_dto
 from scf_obs.analytics.coverage import (
     CoverageSnapshotDTO,
     CoverageTrendPoint,
@@ -54,6 +60,7 @@ router = APIRouter(
 
 ServiceDep = Annotated[ObservabilityService, Depends(get_observability_service)]
 ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
+AdminDep = Annotated[Principal, Depends(require_permission(Permission.ADMIN))]
 
 
 def get_observability_analytics_service() -> ObservabilityAnalyticsService:
@@ -338,6 +345,87 @@ def budget_status(
 )
 def list_budget_statuses(principal: ReaderDep, service: AnalyticsDep) -> list[BudgetStatus]:
     return service.list_budget_statuses(workspace_id=principal.workspace_id)
+
+
+def _check_budget(session: DbSession, principal: Principal, body: BudgetIn) -> None:
+    """A budget covers only what its workspace holds."""
+    workspace_id = principal.workspace_id
+    project = body.project_id
+    if project is not None and in_workspace(session, Project, project, workspace_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="scope not found")
+    if body.repository is not None and not repo_connected(session, workspace_id, body.repository):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"repository {body.repository!r} is not connected to this workspace",
+        )
+
+
+def _own_budget(session: DbSession, principal: Principal, budget_id: uuid.UUID) -> BudgetRow:
+    row = in_workspace(session, BudgetRow, budget_id, principal.workspace_id)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="budget not found")
+    return row
+
+
+def _audit_budget(session: DbSession, principal: Principal, change: str, budget: Budget) -> None:
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action=f"budget.{change}",
+            actor_id=principal.user_id,
+            target_type="budget",
+            target_id=budget.id,
+            details=budget.model_dump(mode="json", exclude={"id", "workspace_id"}),
+        )
+    )
+
+
+@router.post(
+    "/analytics/budgets",
+    response_model=Budget,
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a spend budget (admin).",
+)
+def create_budget(principal: AdminDep, session: DbSession, body: BudgetIn) -> Budget:
+    _check_budget(session, principal, body)
+    row = BudgetRow(workspace_id=principal.workspace_id, **body.model_dump())
+    session.add(row)
+    session.flush()
+    budget = budget_dto(row)
+    _audit_budget(session, principal, "created", budget)
+    session.commit()
+    return budget
+
+
+@router.put(
+    "/analytics/budgets/{budget_id}",
+    response_model=Budget,
+    summary="Replace a spend budget's settings (admin).",
+)
+def update_budget(
+    budget_id: uuid.UUID, principal: AdminDep, session: DbSession, body: BudgetIn
+) -> Budget:
+    row = _own_budget(session, principal, budget_id)
+    _check_budget(session, principal, body)
+    for name, value in body.model_dump().items():
+        setattr(row, name, value)
+    session.flush()
+    budget = budget_dto(row)
+    _audit_budget(session, principal, "updated", budget)
+    session.commit()
+    return budget
+
+
+@router.delete(
+    "/analytics/budgets/{budget_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a spend budget (admin).",
+)
+def delete_budget(budget_id: uuid.UUID, principal: AdminDep, session: DbSession) -> None:
+    row = _own_budget(session, principal, budget_id)
+    _audit_budget(session, principal, "deleted", budget_dto(row))
+    session.delete(row)
+    session.commit()
 
 
 @router.get(

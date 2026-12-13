@@ -31,7 +31,7 @@ from scf_obs.telemetry import Telemetry, setup_telemetry
 
 __all__ = ["build_usage_meter", "process_usage_meter", "setup_worker_telemetry"]
 
-_SERVICE = "forge-worker"
+_SERVICE = "scf-worker"
 
 
 def setup_worker_telemetry(settings: ObsSettings | None = None) -> Telemetry:

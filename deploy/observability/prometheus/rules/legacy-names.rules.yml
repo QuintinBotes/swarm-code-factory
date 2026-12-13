@@ -1,0 +1,116 @@
+# Every metric and recording rule under its name before the rename to scf, recorded
+# from the new name until 0.2.0, so dashboards, alerts and queries outside this
+# repository that read forge_* or forge:* keep working. Remove it in 0.2.0, once they
+# read scf_* (docs/self-hosting/rename-to-swarm-code-factory.md, Observability names).
+# deploy/tests/test_prometheus_rules.py checks it names every instrument and rule.
+
+groups:
+  - name: legacy_metric_names
+    interval: 30s
+    rules:
+      - record: forge_model_tokens_total
+        expr: scf_model_tokens_total
+      - record: forge_model_cost_usd_total
+        expr: scf_model_cost_usd_total
+      - record: forge_cost_emit_failures_total
+        expr: scf_cost_emit_failures_total
+      - record: forge_unpriced_model_total
+        expr: scf_unpriced_model_total
+      - record: forge_workflow_runs_total
+        expr: scf_workflow_runs_total
+      - record: forge_task_completions_total
+        expr: scf_task_completions_total
+      - record: forge_approval_decisions_total
+        expr: scf_approval_decisions_total
+      - record: forge_pr_outcomes_total
+        expr: scf_pr_outcomes_total
+      - record: forge_time_to_merge_seconds_bucket
+        expr: scf_time_to_merge_seconds_bucket
+      - record: forge_time_to_merge_seconds_sum
+        expr: scf_time_to_merge_seconds_sum
+      - record: forge_time_to_merge_seconds_count
+        expr: scf_time_to_merge_seconds_count
+      - record: forge_task_duration_seconds_bucket
+        expr: scf_task_duration_seconds_bucket
+      - record: forge_task_duration_seconds_sum
+        expr: scf_task_duration_seconds_sum
+      - record: forge_task_duration_seconds_count
+        expr: scf_task_duration_seconds_count
+      - record: forge_spec_completeness_bucket
+        expr: scf_spec_completeness_bucket
+      - record: forge_spec_completeness_sum
+        expr: scf_spec_completeness_sum
+      - record: forge_spec_completeness_count
+        expr: scf_spec_completeness_count
+      - record: forge_agent_runs_total
+        expr: scf_agent_runs_total
+      - record: forge_agent_retries_total
+        expr: scf_agent_retries_total
+      - record: forge_agent_confidence_bucket
+        expr: scf_agent_confidence_bucket
+      - record: forge_agent_confidence_sum
+        expr: scf_agent_confidence_sum
+      - record: forge_agent_confidence_count
+        expr: scf_agent_confidence_count
+      - record: forge_requirement_satisfaction_ratio_bucket
+        expr: scf_requirement_satisfaction_ratio_bucket
+      - record: forge_requirement_satisfaction_ratio_sum
+        expr: scf_requirement_satisfaction_ratio_sum
+      - record: forge_requirement_satisfaction_ratio_count
+        expr: scf_requirement_satisfaction_ratio_count
+      - record: forge_retrieval_requests_total
+        expr: scf_retrieval_requests_total
+      - record: forge_retrieval_latency_seconds_bucket
+        expr: scf_retrieval_latency_seconds_bucket
+      - record: forge_retrieval_latency_seconds_sum
+        expr: scf_retrieval_latency_seconds_sum
+      - record: forge_retrieval_latency_seconds_count
+        expr: scf_retrieval_latency_seconds_count
+      - record: forge_reranker_delta_bucket
+        expr: scf_reranker_delta_bucket
+      - record: forge_reranker_delta_sum
+        expr: scf_reranker_delta_sum
+      - record: forge_reranker_delta_count
+        expr: scf_reranker_delta_count
+      - record: forge_mcp_calls_total
+        expr: scf_mcp_calls_total
+      - record: forge_mcp_call_latency_seconds_bucket
+        expr: scf_mcp_call_latency_seconds_bucket
+      - record: forge_mcp_call_latency_seconds_sum
+        expr: scf_mcp_call_latency_seconds_sum
+      - record: forge_mcp_call_latency_seconds_count
+        expr: scf_mcp_call_latency_seconds_count
+      - record: forge_mcp_freshness_lag_seconds
+        expr: scf_mcp_freshness_lag_seconds
+
+  - name: legacy_recording_rule_names
+    interval: 30s
+    rules:
+      - record: forge:model_cost_usd:rate5m
+        expr: scf:model_cost_usd:rate5m
+      - record: forge:model_tokens:rate5m
+        expr: scf:model_tokens:rate5m
+      - record: forge:cost_emit_failures:rate5m
+        expr: scf:cost_emit_failures:rate5m
+      - record: forge:unpriced_model:rate1h
+        expr: scf:unpriced_model:rate1h
+      - record: forge:retrieval_latency_seconds:p50
+        expr: scf:retrieval_latency_seconds:p50
+      - record: forge:retrieval_latency_seconds:p95
+        expr: scf:retrieval_latency_seconds:p95
+      - record: forge:retrieval_latency_seconds:p99
+        expr: scf:retrieval_latency_seconds:p99
+      - record: forge:retrieval_hit_ratio:rate5m
+        expr: scf:retrieval_hit_ratio:rate5m
+      - record: forge:agent_runs:rate5m
+        expr: scf:agent_runs:rate5m
+      - record: forge:agent_failure_ratio:rate5m
+        expr: scf:agent_failure_ratio:rate5m
+      - record: forge:agent_confidence_seconds:p50
+        expr: scf:agent_confidence_seconds:p50
+      - record: forge:workflow_runs:rate5m
+        expr: scf:workflow_runs:rate5m
+      - record: forge:task_completions:rate5m
+        expr: scf:task_completions:rate5m
+      - record: forge:mcp_call_latency_seconds:p99
+        expr: scf:mcp_call_latency_seconds:p99
