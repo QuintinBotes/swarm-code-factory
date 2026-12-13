@@ -480,3 +480,40 @@ def test_the_heads_tests_join_the_base_once_it_is_set_up(
     on_base, on_head = seen[:2], seen[2:]
     assert on_base == [("pnpm install --frozen-lockfile", False), ("sh tests/new.sh", True)]
     assert on_head == [("pnpm install --frozen-lockfile", True), ("sh tests/new.sh", True)]
+
+
+def test_a_red_team_scan_whose_setup_failed_keeps_its_output(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #913: the scan said only the exit code, not why the install failed.
+    from scf_worker import red_team
+    from scf_worker.run_workspace import CheckRun
+
+    run = CheckRun(
+        id="dependency_setup",
+        exit_code=1,
+        timed_out=False,
+        started_at=datetime.now(UTC),
+        duration_ms=10,
+        output_tail=f"ERR_PNPM_OUTDATED_LOCKFILE {TOKEN}",
+    )
+
+    def failed(*_: Any, **__: Any) -> Any:
+        raise SetupFailed(run)
+
+    monkeypatch.setattr(red_team, "prepared_sandbox", failed)
+    result = red_team.attack_change(
+        repo,
+        base="main",
+        head="main",
+        criteria=[],
+        builder_model="claude-opus-4-8",
+        adversary="gpt-4o",
+        client=lambda model: SimpleNamespace(),  # type: ignore[arg-type,return-value]
+        policy=_policy(),
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+    )
+    assert result.evidence["reason"] == "red_team_failed"
+    assert "ERR_PNPM_OUTDATED_LOCKFILE" in result.evidence["detail"]
+    assert TOKEN not in result.evidence["detail"]

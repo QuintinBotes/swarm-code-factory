@@ -151,6 +151,15 @@ def test_webhook_posts_with_secret_header_and_reads_the_status_url() -> None:
     assert client.calls[0]["headers"] == {"X-Sig": "s3cr3t"}
 
 
+def test_webhook_sends_the_secret_under_the_new_header_and_the_one_before_the_rename() -> None:
+    client = _FakeWebhook()
+    config = {"url": "https://hooks/deploy", "status_url": "https://hooks/deploys/{id}"}
+    provider = WebhookCommandProvider(client, config=config, secret="s3cr3t")
+    provider.get_status(provider.trigger(_req(config=config)))
+    both = {"X-Scf-Signature": "s3cr3t", "X-Forge-Signature": "s3cr3t"}
+    assert [call["headers"] for call in client.calls] == [both, both]
+
+
 @pytest.mark.parametrize(
     ("config", "restores"),
     [({}, False), ({"can_restore": "yes"}, False), ({"can_restore": True}, True)],
