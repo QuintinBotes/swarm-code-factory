@@ -536,7 +536,7 @@ def test_the_session_a_browser_sign_in_sets_decides(factory, clock, auth) -> Non
     # OIDC, SAML and the sign-in link all put a key on the ``web`` surface in the cookie.
     client = _client(factory, clock, None)
     proposal = _suggest(client, _jwt(MEMBER2))
-    client.cookies.set("forge_session", _key(auth, "web-session"))
+    client.cookies.set("scf_session", _key(auth, "web-session"))
     resp = client.post(
         f"/world/proposals/{proposal['id']}/decision",
         json={"accept": True},

@@ -26,7 +26,8 @@ from scf_contracts.enums import APIKeyKind, UserRole
 
 #: Number of random bytes of entropy in a minted token (256 bits).
 _TOKEN_BYTES = 32
-#: Leading characters retained for display (``forge_<kind>_<8 chars>…``).
+#: Leading characters retained for display, and the lookup index (``scf_<kind>_…``). Keys
+#: issued before the rename start ``forge_<kind>_``; their stored prefix still matches.
 _PREFIX_VISIBLE = 8
 
 #: The scope that lets a key bound to a person decide approvals (spec L §6a).
@@ -50,8 +51,8 @@ KEY_SURFACES = frozenset({"tervin", "cli", "web", AGENT_SURFACE})
 
 
 def generate_api_token(kind: APIKeyKind) -> str:
-    """Return a fresh opaque API token of the form ``forge_<kind>_<random>``."""
-    return f"forge_{kind.value}_{secrets.token_urlsafe(_TOKEN_BYTES)}"
+    """Return a fresh opaque API token of the form ``scf_<kind>_<random>``."""
+    return f"scf_{kind.value}_{secrets.token_urlsafe(_TOKEN_BYTES)}"
 
 
 def _token_prefix(token: str) -> str:

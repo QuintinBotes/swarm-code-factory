@@ -21,7 +21,7 @@ function token(over: Partial<ScimTokenInfo> = {}): ScimTokenInfo {
   return {
     id: "t1",
     name: "okta",
-    token_prefix: "forge_sc",
+    token_prefix: "scf_scim",
     created_at: "2026-07-01T00:00:00Z",
     ...over,
   };

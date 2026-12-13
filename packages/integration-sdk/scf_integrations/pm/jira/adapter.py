@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from scf_contracts.enums import Direction
-from scf_contracts.legacy_names import RUN_LABEL
+from scf_contracts.legacy_names import PM_SECRET_HEADER, RUN_LABEL, pm_secret
 from scf_contracts.pm import (
     AdapterContext,
     ExternalTask,
@@ -29,7 +29,7 @@ from scf_integrations.pm.jira.webhooks import (
     verify_jira,
 )
 
-WEBHOOK_SECRET_HEADER = "x-forge-pm-secret"
+WEBHOOK_SECRET_HEADER = PM_SECRET_HEADER
 
 
 def _parse_dt(value: Any) -> datetime:
@@ -221,13 +221,12 @@ class JiraAdapter(BaseAdapter):
 
     def verify_webhook(self, body: bytes, headers: dict[str, str], secret: str) -> bool:
         lowered = {k.lower(): v for k, v in headers.items()}
-        provided = lowered.get(WEBHOOK_SECRET_HEADER)
-        return verify_jira(secret, provided)
+        return verify_jira(secret, pm_secret(lowered))
 
     async def register_webhook(self, callback_url: str, secret: str) -> str:
         jql = f"project = {self.ctx.external_project_key}"
         payload = {
-            "name": f"forge-pm-{self.ctx.connection_id}",
+            "name": f"scf-pm-{self.ctx.connection_id}",
             "url": callback_url,
             "events": ["jira:issue_created", "jira:issue_updated", "jira:issue_deleted"],
             "filters": {"issue-related-events-section": jql},
