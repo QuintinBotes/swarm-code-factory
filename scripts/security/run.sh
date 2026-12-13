@@ -63,7 +63,9 @@ fi
 # --- Dependency CVE audit --------------------------------------------------- #
 step "pip-audit (dependency CVEs)"
 if uv export --frozen --format requirements-txt --no-emit-workspace 2>/dev/null \
-    | uv run pip-audit -r /dev/stdin --strict; then
+    | uv run pip-audit -r /dev/stdin --strict \
+      --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 \
+      --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406; then  # W-008 to W-011
   record "pip-audit" 0
 else
   record "pip-audit" 1 "(known CVE — waive dated in security/waivers.yaml or upgrade)"

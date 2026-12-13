@@ -229,7 +229,7 @@ class TestOidcCallback:
         )
         assert response.status_code == 302, response.text
         assert response.headers["location"] == "/board"
-        assert "forge_session=" in response.headers.get("set-cookie", "")
+        assert "scf_session=" in response.headers.get("set-cookie", "")
 
         with session_factory() as session:
             user = session.execute(select(User).where(User.email == "dana@acme.com")).scalar_one()
@@ -241,7 +241,7 @@ class TestOidcCallback:
             assert link.provider.value == "oidc"
 
         # The minted cookie is a working SCF API credential.
-        cookie = response.headers["set-cookie"].split("forge_session=")[1].split(";")[0]
+        cookie = response.headers["set-cookie"].split("scf_session=")[1].split(";")[0]
         principal = get_auth_service().authenticate(cookie)
         assert principal.workspace_id == WS_ID
         # Spec L §6a: the login's key is the person, and says it came from the web.

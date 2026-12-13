@@ -190,9 +190,14 @@ class WebhookCommandProvider:
         self._client = client
         self._status_url = str(config.get("status_url") or "")
         self._can_restore = config.get("can_restore") is True
-        self._secret_headers = (
-            {config.get("secret_header", "X-Forge-Signature"): secret} if secret else {}
+        # Without a "secret_header", also under the header's name before the rename, for
+        # receivers that check that one, until 0.2.0.
+        names = (
+            [config["secret_header"]]
+            if config.get("secret_header")
+            else ["X-Scf-Signature", "X-Forge-Signature"]
         )
+        self._secret_headers = dict.fromkeys(names, secret) if secret else {}
 
     def trigger(self, req: DeployRequest) -> DeployHandle:
         cfg = req.config
