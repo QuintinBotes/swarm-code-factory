@@ -497,9 +497,8 @@ def test_the_runs_agent_identity_cannot_approve_its_own_gate(
     h: Harness, member: TestClient, decider: TestClient
 ) -> None:
     """The gate is requested by ``agent:<run id>``, so the authorizer's
-    agent-author rule refuses that identity even as a member. (The opt-in
-    ``forbid_self_approval`` rule keys on ``user:<id>`` requesters and cannot
-    match an engine-opened gate.)"""
+    agent-author rule refuses that identity even as a member. (The requester
+    rule keys on ``user:<id>`` requesters and cannot match an engine-opened gate.)"""
     run_id = _to_gate(h, member, decider, "spec")
     request = _the_pending(h, run_id, "spec")
     as_run_agent = h.client(_principal(user_id=uuid.UUID(run_id)))
