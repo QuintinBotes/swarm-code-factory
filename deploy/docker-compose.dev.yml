@@ -62,6 +62,8 @@ x-python-env: &python-env
   # Every private host at once (#868).
   SCF_SSRF_ALLOW_PRIVATE: ${SCF_SSRF_ALLOW_PRIVATE:-false}
   <<: *persistence-env
+  # Set it to force supervised mode everywhere, whatever the database says (#610).
+  SCF_AUTONOMY_DISABLED: ${SCF_AUTONOMY_DISABLED:-}
   SCF_ENV: development
   SCF_ENVIRONMENT: development
   SCF_DEBUG: "true"
