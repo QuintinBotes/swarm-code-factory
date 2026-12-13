@@ -140,6 +140,21 @@ def test_list_specs_pages_the_workspace_specs(client: TestClient) -> None:
     assert client.get("/spec/specs", params={"limit": 0}).status_code == 422
 
 
+def test_a_malformed_spec_is_named_and_leaves_the_others_readable(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """#829."""
+    bad, good = (_create_spec(client)["id"] for _ in range(2))
+    [manifest] = (tmp_path / "specs").rglob(f"{bad}-*/manifest.yaml")
+    manifest.write_text("{", encoding="utf-8")
+
+    assert [m["id"] for m in client.get("/spec/specs").json()] == [good]
+    assert client.get(f"/spec/specs/{good}").status_code == 200
+    refused = client.get(f"/spec/specs/{bad}")
+    assert refused.status_code == 422
+    assert manifest.parent.name in refused.json()["detail"]
+
+
 def test_list_specs_never_shows_another_workspaces_specs(
     tmp_path: Path, authenticate_app: Callable[..., FastAPI]
 ) -> None:

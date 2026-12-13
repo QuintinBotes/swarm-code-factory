@@ -7,7 +7,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { ApprovalAction } from "@/lib/api/types";
@@ -52,7 +52,7 @@ export interface DecisionBarProps {
   disabled?: boolean;
   /** The gate's details are not shown: Approve says so and is no longer the primary. */
   detailsMissing?: boolean;
-  errorMessage?: string | null;
+  errorMessage?: ReactNode;
   onTrigger: (action: ApprovalAction) => void;
   onConfirm: () => void;
   onCancel: () => void;

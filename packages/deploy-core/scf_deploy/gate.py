@@ -3,9 +3,11 @@
 Composes repo policy ``deploy_rules``, predecessor-success ordering, automated
 checks (CI green, spec validated, security clean), and freeze-window state into a
 :class:`GateEvaluation`. **Deterministic, total, and never raises** — every input
-combination yields a ``GateEvaluation``. Restricted environments **always**
-require human approval; no input can relax that. A classified change's risk class
-may gate a deploy too, when its repository enforces risk (#194); it never ungates one.
+combination yields a ``GateEvaluation``. A required check with no reader or no result
+fails, and so does a policy that cannot be read (ADR-0007). An environment that the
+pipeline or the policy restricts **always** requires human approval; no input can relax
+that. A classified change's risk class may gate a deploy too, when its repository
+enforces risk (#194); it never ungates one.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from scf_contracts import (
     tighten_deploy,
 )
 from scf_contracts.dtos import DeployRules
+from scf_db.factory_pause import autonomy_stopped
 from scf_db.models.deployment import Environment
 from scf_deploy.errors import GateBlockedError
 from scf_deploy.freeze import Clock, SystemClock, is_frozen
@@ -63,14 +66,14 @@ class CommitResolver(Protocol):
 
 @runtime_checkable
 class CIReader(Protocol):
-    """F08's ``GitHubAdapter.get_combined_status`` consumer view."""
+    """CI on a commit: ``success``, or why it is not."""
 
     def get_combined_status(self, repo_id: str, commit_sha: str) -> str | None: ...
 
 
 @runtime_checkable
 class ValidationReader(Protocol):
-    """F02 ValidationReport reader, pinned to ``head_sha == commit_sha``."""
+    """Whether the commit's change met its spec: ``pass``, ``fail``, or ``None`` when unknown."""
 
     def validation_status(self, repo_id: str, commit_sha: str) -> str | None: ...
 
@@ -98,29 +101,6 @@ class _SeenRisk:
         self._inner.observe(risk, gate=gate, actual=actual, risk_decision=risk_decision)
 
 
-class _NullPolicyReader:
-    def deploy_rules(self, repo_id: str) -> DeployRules:
-        return DeployRules()
-
-    def risk_rules(self, repo_id: str) -> RiskRules | None:
-        return None
-
-
-class _NullCIReader:
-    def get_combined_status(self, repo_id: str, commit_sha: str) -> str | None:
-        return None
-
-
-class _NullValidationReader:
-    def validation_status(self, repo_id: str, commit_sha: str) -> str | None:
-        return None
-
-
-class _NullSecurityReader:
-    def critical_findings(self, repo_id: str, commit_sha: str) -> int | None:
-        return None
-
-
 def resolve_commit(
     repo_id: str, ref: str, *, commits: CommitResolver | None, policy: PolicyReader | None
 ) -> str:
@@ -131,7 +111,8 @@ def resolve_commit(
     decides as for an unclassified change, unless the repository enforces risk.
 
     Raises:
-        GateBlockedError: the ref is unresolved and the repository enforces risk.
+        GateBlockedError: the ref is unresolved and the repository enforces risk, or its
+            policy cannot be read.
     """
     if _FULL_SHA.fullmatch(ref):
         return ref
@@ -150,6 +131,18 @@ def resolve_commit(
     return ref
 
 
+#: Deployments no person asked for.
+_POLICY_TRIGGERS = (
+    DeploymentTrigger.AUTO_PROMOTE,
+    DeploymentTrigger.AGENT,
+    DeploymentTrigger.AUTOMATION,
+)
+
+
+def _norm(environment: str) -> str:
+    return environment.strip().lower()
+
+
 class DeploymentGateEvaluator:
     def __init__(
         self,
@@ -164,10 +157,10 @@ class DeploymentGateEvaluator:
     ) -> None:
         self.repo = repo
         self.risk = risk
-        self.policy = policy or _NullPolicyReader()
-        self.ci = ci or _NullCIReader()
-        self.validation = validation or _NullValidationReader()
-        self.security = security or _NullSecurityReader()
+        self.policy = policy
+        self.ci = ci
+        self.validation = validation
+        self.security = security
         self.clock = clock or SystemClock()
 
     def evaluate(self, deployment_id: uuid.UUID, *, persist: bool = False) -> GateEvaluation:
@@ -177,10 +170,13 @@ class DeploymentGateEvaluator:
             raise ValueError("deployment has no environment")
         gate_config = GateConfig.model_validate(env.gate_config or {})
         required = set(gate_config.required_checks)
-        rules = self._safe_deploy_rules(dep.repo_id)
+        rules, refusal = self._deploy_rules(dep.repo_id)
+        if not env.pipeline.enabled:
+            refusal = "the pipeline is disabled"
+        restricted = _norm(env.name) in map(_norm, rules.restricted_environments)
 
         checks: list[GateCheckResult] = []
-        checks.append(self._check_policy(env.name, rules))
+        checks.append(self._check_policy(env.name, rules, refusal))
         checks.append(self._check_predecessor(env, dep.commit_sha))
         if GateCheckName.CI_GREEN in required:
             checks.append(self._check_ci(dep.repo_id, dep.commit_sha))
@@ -193,7 +189,18 @@ class DeploymentGateEvaluator:
         )
 
         agent_blocked = dep.trigger == DeploymentTrigger.AGENT and not rules.allow_agent_deploy
-        requires_human_approval = bool(env.is_restricted or env.requires_approval or agent_blocked)
+        # #610: what no person asked for waits for one while the factory is stopped; a
+        # rollback never does.
+        policy_released = dep.trigger in _POLICY_TRIGGERS and autonomy_stopped(
+            self.repo.session, dep.workspace_id, [dep.repo_id]
+        )
+        requires_human_approval = bool(
+            env.is_restricted
+            or env.requires_approval
+            or restricted
+            or agent_blocked
+            or policy_released
+        )
         change = GatedChange(
             workspace_id=dep.workspace_id,
             commit_sha=dep.commit_sha,
@@ -240,17 +247,27 @@ class DeploymentGateEvaluator:
         )
 
     # ----------------------------------------------------------- check impls
-    def _safe_deploy_rules(self, repo_id: str) -> DeployRules:
+    def _deploy_rules(self, repo_id: str) -> tuple[DeployRules, str | None]:
+        """The policy's ``deploy_rules``, and why they cannot be read when they cannot."""
+        if self.policy is None:
+            return DeployRules(), "nothing reads the repository's policy"
         try:
-            return self.policy.deploy_rules(repo_id)
-        except Exception:
-            return DeployRules()
+            return self.policy.deploy_rules(repo_id), None
+        except Exception as exc:
+            logger.warning("could not read the policy of %s", repo_id, exc_info=True)
+            return DeployRules(), str(exc) or "the repository's policy could not be read"
 
-    def _check_policy(self, env_name: str, rules: DeployRules) -> GateCheckResult:
-        known = {e.lower() for e in rules.environments} | {
-            e.lower() for e in rules.restricted_environments
-        }
-        if known and env_name.lower() not in known:
+    def _check_policy(
+        self, env_name: str, rules: DeployRules, refusal: str | None
+    ) -> GateCheckResult:
+        if refusal:
+            return GateCheckResult(
+                name=GateCheckName.POLICY_ALLOWS,
+                status=GateCheckStatus.FAILED,
+                detail=refusal,
+            )
+        known = set(map(_norm, [*rules.environments, *rules.restricted_environments]))
+        if known and _norm(env_name) not in known:
             return GateCheckResult(
                 name=GateCheckName.POLICY_ALLOWS,
                 status=GateCheckStatus.FAILED,
@@ -290,9 +307,10 @@ class DeploymentGateEvaluator:
 
     def _check_ci(self, repo_id: str, commit_sha: str) -> GateCheckResult:
         try:
-            status = self.ci.get_combined_status(repo_id, commit_sha)
-        except Exception:
-            status = None
+            status = self.ci.get_combined_status(repo_id, commit_sha) if self.ci else None
+        except Exception as exc:
+            logger.warning("could not read CI on %s in %s", commit_sha, repo_id, exc_info=True)
+            status = f"unknown: {exc}"
         if status == "success":
             return GateCheckResult(
                 name=GateCheckName.CI_GREEN,
@@ -309,14 +327,17 @@ class DeploymentGateEvaluator:
 
     def _check_spec(self, repo_id: str, commit_sha: str) -> GateCheckResult:
         try:
-            status = self.validation.validation_status(repo_id, commit_sha)
+            status = (
+                self.validation.validation_status(repo_id, commit_sha) if self.validation else None
+            )
         except Exception:
+            logger.warning("could not read the validation of %s", commit_sha, exc_info=True)
             status = None
         if status is None:
             return GateCheckResult(
                 name=GateCheckName.SPEC_VALIDATED,
-                status=GateCheckStatus.SKIPPED,
-                detail="no validation report linked to this commit",
+                status=GateCheckStatus.FAILED,
+                detail="SCF has no record of whether this commit's change met its spec",
             )
         if status == "pass":
             return GateCheckResult(
@@ -332,14 +353,17 @@ class DeploymentGateEvaluator:
 
     def _check_security(self, repo_id: str, commit_sha: str) -> GateCheckResult:
         try:
-            findings = self.security.critical_findings(repo_id, commit_sha)
+            findings = (
+                self.security.critical_findings(repo_id, commit_sha) if self.security else None
+            )
         except Exception:
+            logger.warning("could not read the security of %s", commit_sha, exc_info=True)
             findings = None
         if findings is None:
             return GateCheckResult(
                 name=GateCheckName.SECURITY_CLEAN,
-                status=GateCheckStatus.SKIPPED,
-                detail="no security-review report available",
+                status=GateCheckStatus.FAILED,
+                detail="SCF has no record of security findings for this commit",
             )
         if findings == 0:
             return GateCheckResult(

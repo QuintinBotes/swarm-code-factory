@@ -3,10 +3,10 @@
 Adds ``world_document.deleted_at`` and ``deleted_by``, and the reason ``unstated``. No
 existing row is rewritten.
 
-Idempotent like 0086: a fresh chain's metadata-driven baseline already has them.
+Idempotent like 0090: a fresh chain's metadata-driven baseline already has them.
 
-Revision ID: 0087_world_document_versions
-Revises: 0086_world_removal
+Revision ID: 0091_world_document_versions
+Revises: 0090_world_removal
 Create Date: 2026-12-10
 """
 
@@ -18,8 +18,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0087_world_document_versions"
-down_revision: str | None = "0086_world_removal"
+revision: str = "0091_world_document_versions"
+down_revision: str | None = "0090_world_removal"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -54,7 +54,7 @@ from scf_db.base import (
     enum_type,
     json_type,
 )
-from scf_db.models.enums import BudgetPeriod, BudgetScope
+from scf_db.models.enums import BudgetBreach, BudgetPeriod, BudgetScope
 
 __all__ = ["Budget", "CoverageSnapshot", "FxRate", "SkillProfileSnapshot"]
 
@@ -108,7 +108,7 @@ class CoverageSnapshot(WorkspaceScopedModel):
 
 
 class Budget(WorkspaceScopedModel):
-    """A recurring spend cap over a workspace or project scope."""
+    """A recurring spend cap over a workspace, project, repository or change."""
 
     __tablename__ = "budget"
     __table_args__ = (Index("ix_budget_workspace_scope", "workspace_id", "scope", "project_id"),)
@@ -131,6 +131,15 @@ class Budget(WorkspaceScopedModel):
     )
     hard_cap: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=text("true"), nullable=False
+    )
+    #: The ``owner/name`` of a ``repository`` budget.
+    repository: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    #: Counts and stops only the runs no person started (#626).
+    automatic_only: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    on_breach: Mapped[BudgetBreach] = mapped_column(
+        enum_type(BudgetBreach), default=BudgetBreach.PAUSE, server_default="pause", nullable=False
     )
 
 

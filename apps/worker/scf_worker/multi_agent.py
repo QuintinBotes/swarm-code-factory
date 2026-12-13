@@ -102,7 +102,7 @@ def _as_uuid(value: Any) -> uuid.UUID | None:
         return None
 
 
-def _with_parent_run_id(objective: AgentObjective) -> AgentObjective:
+def with_parent_run_id(objective: AgentObjective) -> AgentObjective:
     """Pin ``context.parent_agent_run_id`` so persisted rows and the returned
     ``result.run_id`` share one identity (the Supervisor would otherwise mint an
     id internally that this adapter could not have created the parent row for)."""
@@ -400,7 +400,7 @@ def run_supervised_objective(
     objective = (
         payload if isinstance(payload, AgentObjective) else AgentObjective.model_validate(payload)
     )
-    objective = _with_parent_run_id(objective)
+    objective = with_parent_run_id(objective)
     try:
         objective = pin_policy_commit((resolve_repository or resolve_run_repository)(objective))
     except RepositoryUnavailable as exc:
@@ -437,6 +437,8 @@ def run_supervised_objective(
                 build_analytics_service(cast(Any, session_factory)),
                 workspace_id=workspace_id,
                 project_id=cost_scope.project_id,
+                repository=objective.context.get("repo_full_name"),
+                task_id=objective.task_id,
             )
     # The Supervisor is a deterministic graph: an ``invoke_workflow`` span over the roles.
     with agent_span(

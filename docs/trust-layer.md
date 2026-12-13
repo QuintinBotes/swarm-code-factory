@@ -47,8 +47,10 @@ binds every activity except `scf.resume_agent`:
   rerun is `flaky`, with every attempt's exit status and duration recorded; it
   counts as failed and reaches the builder marked flaky, unless the policy sets
   `allow_flaky_pass: true`, when it counts as passed and the pull request body
-  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (30 minutes
-  by default).
+  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (two hours
+  by default). A policy's `setup` installs the repository's dependencies first
+  (#693): it is recorded as the check `dependency_setup`, and when it fails no
+  command runs ([dependencies](self-hosting/security.md#dependencies)).
 - **The diff gates** (#187, #316) run beside the declared checks, in the worker, on
   the diff from the merge base to the head commit
   (`apps/worker/scf_worker/diff_gates.py` over `scf_policy`'s `secret_gate`,
@@ -173,7 +175,9 @@ binds every activity except `scf.resume_agent`:
   - **Its model** is the `reviewer` role's model in the workspace's or project's
     role configuration. The built-in default and a tier name count as not
     configured, and the provider's key comes from the worker's environment
-    (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`).
+    (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). `local-cli:codex` runs the Codex CLI
+    through the [CLI bridge](self-hosting/local-cli-provider.md#review-with-the-codex-cli)
+    instead, with no key.
   - **Its family** must differ from the builder's model, which the builder's run
     records; the red-team harness uses the same family comparison
     (`scf_agent.providers.family`).
@@ -183,8 +187,9 @@ binds every activity except `scf.resume_agent`:
     not succeed, as `reviewer_run_failed`) fails the checks, so the
     builder's next attempt sees the findings within the retry budget.
   - **Without a usable reviewer**, the run moves to `needs_human_input` with
-    the reason: `reviewer_not_configured`, `reviewer_same_family` or
-    `reviewer_family_unknown`.
+    the reason: `reviewer_not_configured`, `reviewer_same_family`,
+    `reviewer_family_unknown`, or `reviewer_unavailable` when its local CLI gave no
+    answer.
   - **Each verdict**, its findings and both model ids are on the run's context
     under `reviews`.
 - **The red-team adversary** (#283) attacks a change the reviewer approved,
@@ -237,22 +242,20 @@ binds every activity except `scf.resume_agent`:
   green, and so is CI that cannot be read. The GitHub App needs the **Checks:
   Read-only** permission for this read. `spec_validated` comes from the gate's
   own criterion proof (#384, #392):
-  - **A task with a spec:** each time a run records its proof, the worker
-    rebuilds the spec's traceability rows (`traceability_criterion_link`,
-    `traceability_spec_rollup`), recording the spec version the proof was made
-    against. A criterion is `validated` only by a passing proof at the current
-    spec version, `failed` when its latest proof failed, `stale` when the spec
-    version changed after the proof, and `claimed` when only a test reference
-    links it. `spec_validated` is true only when every criterion of the spec is
-    `validated` by a proof on the run's head commit (reason `spec_rollup`); the
-    reason names the others (`not validated`, `stale`, `proven on another
-    commit`, `waiting for a person`).
+  - **A task with a spec:** the spec is read from the workspace's spec engine
+    (#820), and each run records the spec version its proof was made against.
+    `spec_validated` is true only when the spec is approved and every one of its
+    criteria has a passing proof, at the spec's current version, on the run's head
+    commit (reason `spec_rollup`); the reason names the others (`not approved`,
+    `not validated`, `stale`, `proven on another commit`, `waiting for a person`).
+    A spec that cannot be read also fails the run's checks, as `spec_readable`.
   - **A task with no spec but with acceptance criteria:** the run's own proof on
     its head commit decides (reason `task_criteria`). Only a task with neither is
     true with `no_spec`.
   - **A `person` criterion** counts once a person has approved the run's `pr`
     gate through the approvals service; until then the reason names it.
-  - **A store error** leaves `spec_validated` false (`spec_unreadable: <error>`).
+  - **A spec or store that cannot be read** leaves `spec_validated` false
+    (`spec_unreadable: <error>`).
 
   A caller's `ci_status_green` or `spec_validated` is ignored. The run's
   `merge_guard` context records the head commit, the reason (`ci_green`,
@@ -274,15 +277,17 @@ binds every activity except `scf.resume_agent`:
   repository: it starts a governed run for the objective's `task_id`, and the
   agent works from the objective's text after the gates. An objective that names
   no repository is still run directly. The 202 names the run (`workflow_run_id`)
-  and the agent run its first agent step will create (`run_id`); that agent run
-  reads as not found until a person approves the spec and the agent starts. The
-  request is refused with 409 when it:
+  and the agent run its first agent step will create (`run_id`). Until a person
+  approves the spec and the agent starts, `GET /agent/runs/{run_id}` answers
+  `pending`, with the run's state and `workflow_run_id` under `artifacts`. The
+  request is refused with a 409 that names every problem it has, when it:
   - has no `task_id` (`governed_run_requires_task`);
   - names a task already on another repository (`task_repository_mismatch`);
   - names a task with an active run (`governed_run_active`);
   - sets anything the governed agent would not apply, such as instructions, a
     model, a skill profile, actions or a second repository
-    (`governed_run_unsupported: <fields>`). The task sets those.
+    (`governed_run_unsupported: <fields>`, each with where it goes instead).
+    Instructions go in the task's description, and the task sets the others.
 - **An ungoverned run** is an agent run with no workflow run: one on the direct
   path, or a supervised multi-agent run (ADR-0007). Owner decision, 2026-11-15
   (spec FR-005): when the durable engine is unavailable, a production deployment
@@ -314,6 +319,9 @@ binds every activity except `scf.resume_agent`:
     runs are ungoverned; set `COMPOSE_PROFILES=temporal` and
     `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` to start a dev
     Temporal and the Temporal worker and take the governed path (#638).
+  - A report run (`run_kind: report`, #649) changes no repository, so it takes the
+    direct path on every stack. Its checkout is mounted read-only and the agent has no
+    tool that writes, commits or pushes; its report is in `artifacts.report`.
   - A repository target's `delivery` (#638) says how the direct path delivers:
     `pull_request` (the default) pushes the run branch and opens a pull
     request; `branch` pushes the branch with a `contents:write` token and opens
@@ -345,10 +353,10 @@ binds every activity except `scf.resume_agent`:
   image with the SDK on `sandbox-base`, list it in
   `SCF_SANDBOX_ALLOWED_IMAGES` and name it in the policy's `sandbox.image`.
 - **Some builders cannot be reviewed.** A scripted builder records no model,
-  and a local CLI other than Claude's (`local-cli:codex`, for example) names no
-  family the reviewer can be shown to differ from, so their runs pause with
+  and a local CLI other than Claude's or Codex's (`local-cli:muse`, for example) names
+  no family the reviewer can be shown to differ from, so their runs pause with
   `reviewer_family_unknown` once their checks pass. A `local-cli:claude`
-  builder is of Anthropic's family.
+  builder is of Anthropic's family, and a `local-cli:codex` one of OpenAI's.
 - **The review shares the check stage's time limit.** It runs in
   `scf.run_checks` after the declared checks, within `CHECKS_ACTIVITY_TIMEOUT`;
   an attempt that runs out of time runs the checks again.
@@ -557,8 +565,9 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   of the head commit. Only the exit status is read. Any other outcome leaves the
   criterion unproven with its reason: `passed_before`, `failed_before` (a `keep`
   test), `failed_after` or `could_not_run` (a timeout, an exit of `126` or `127`,
-  a sandbox or overlay failure, more than 10 tests, or the time budget
-  `SCF_CRITERION_PROOF_BUDGET_SECONDS`, 900 s by default, ran out).
+  a sandbox or overlay failure, more than 10 tests, or the time budget,
+  the policy's `proof_timeout_seconds` or else
+  `SCF_CRITERION_PROOF_BUDGET_SECONDS` (900 s by default), ran out).
 - **Pauses:** a task with criteria on a repository whose default branch declares
   no `tests_command` pauses for a person with `no_tests_command`; the builder is
   not retried. When the map would run a `change` or `keep` test, a change to a

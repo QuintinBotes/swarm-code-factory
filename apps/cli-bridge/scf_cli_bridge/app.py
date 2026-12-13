@@ -125,10 +125,11 @@ def create_app(settings: BridgeSettings) -> FastAPI:
             # not a substitute for checking the actual listening socket
             # (e.g. `lsof -i :8099`) when running via the ASGI-import path.
             "non_loopback_override_set": settings.allow_non_loopback,
+            # This bridge has ``/v1/complete/{cli}``; an older one does not say so.
+            "cli_by_name": True,
         }
 
-    @app.post("/v1/complete", dependencies=[Depends(_authorize)])
-    async def complete(request: ModelRequest) -> ModelResponse:
+    async def _complete(request: ModelRequest, cli: CliName | None = None) -> ModelResponse:
         # Fix wave (final review, I3): `settings.preference` --
         # `SCF_LOCAL_CLI_PREFERENCE` from the *bridge's* own environment --
         # is honoured here, not just used for the run's label on the worker
@@ -139,14 +140,20 @@ def create_app(settings: BridgeSettings) -> FastAPI:
         # operator who names only a CLI that is not installed gets
         # `provider_unavailable` rather than a silent substitution.
         detected = detect_clis(preference=settings.preference, which=app.state.which)
-        if not detected:
+        chosen = next((d.name for d in detected if cli in (None, d.name)), None)
+        if chosen is None:
             # Namespaced even here, where no CLI was chosen: `model` is what
             # the caller meters the run under, and it must never fall back to
             # a priced API model id (spec F §5).
-            return ModelResponse(content="", model="local-cli", stop_reason="provider_unavailable")
+            return ModelResponse(
+                content=f"the CLI bridge has no {cli or 'agent'} CLI to run",
+                model=f"local-cli:{cli}" if cli else "local-cli",
+                stop_reason="provider_unavailable",
+            )
         client = LocalCliModelClient(
-            cli_name=CliName(detected[0].name),
-            model=settings.cli_model,
+            cli_name=chosen,
+            # The configured model is the preferred CLI's; another one runs its own.
+            model=settings.cli_model if chosen is detected[0].name else None,
             timeout_s=settings.timeout_s,
             redactor=app.state.redactor,
             runner=app.state.runner,
@@ -158,6 +165,15 @@ def create_app(settings: BridgeSettings) -> FastAPI:
         # The semaphore bounds how many such threads run at once.
         async with app.state.completion_semaphore:
             return await asyncio.to_thread(client.complete, request)
+
+    @app.post("/v1/complete", dependencies=[Depends(_authorize)])
+    async def complete(request: ModelRequest) -> ModelResponse:
+        return await _complete(request)
+
+    @app.post("/v1/complete/{cli}", dependencies=[Depends(_authorize)])
+    async def complete_by_name(cli: CliName, request: ModelRequest) -> ModelResponse:
+        """Run the named CLI, or none: never another one in its place."""
+        return await _complete(request, cli)
 
     if settings.allow_non_loopback:
         _logger.warning(

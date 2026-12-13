@@ -27,6 +27,7 @@ from scf_contracts.dtos import DeployRules
 from scf_db.base import Base
 from scf_db.models import Project, User, Workspace
 from scf_deploy.freeze import FakeClock
+from scf_deploy.health import NullHealthChecker
 
 WS_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 OTHER_WS_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c3")
@@ -118,6 +119,7 @@ def service(
         policy_reader=FakePolicy(policy_rules),
         ci_reader=FakeGitHub("success"),
         clock=clock,
+        health_resolver=lambda config: NullHealthChecker(),
     )
 
 

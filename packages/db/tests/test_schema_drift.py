@@ -134,7 +134,7 @@ KNOWN_UNREPRESENTABLE: frozenset[str] = frozenset(
         "fk_incident_deployment_id_deployment",
         "fk_change_verdict_change_outcome_id_change_outcome",
         # Postgres-only FK ``world_evidence.document_id -> world_document.id``
-        # (CASCADE), added by migration ``0085_world_reading`` for the same reason.
+        # (CASCADE), added by migration ``0089_world_reading`` for the same reason.
         "fk_world_evidence_document_id_world_document",
     }
 )

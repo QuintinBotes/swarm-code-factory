@@ -132,6 +132,30 @@ credentials.
 5. **Run an agent objective.** A run that previously returned `503 no model
    provider is configured` now proceeds through the bridge instead.
 
+## Review with the Codex CLI
+
+The reviewer and the adversary must be of another model family than the builder.
+With Claude building through the bridge, a signed-in Codex CLI on the same host can
+be both, without an API key:
+
+1. Update and restart the bridge. `GET /health` must list `codex` in `clis`, after
+   `claude` (the builder runs on the first one), and say `"cli_by_name":true`.
+2. In Settings > Models, set the model of the reviewer and the adversary to
+   `local-cli:codex`.
+
+This is never a fallback: a role with an API model and no key is still refused.
+
+- Codex counts as OpenAI's family. The bridge runs Codex or nothing, and an answer
+  from another CLI is refused.
+- Codex must be signed in with `codex login`, with its sign-in in a file
+  (`auth.json` in its home directory) rather than the system keyring.
+- `SCF_LOCAL_CLI_MODEL` applies to the builder's CLI only; Codex runs its own
+  default model.
+- `GET /repositories/{id}/readiness` reports `reviewer_not_configured` when the bridge
+  is down, too old or has no Codex. When Codex then gives no answer (not signed in, its
+  quota used up), the run pauses with `reviewer_unavailable` and its own message, and
+  you can retry it once that is fixed.
+
 ## Verification status
 
 `claude` and `codex` are **not equally proven**, and the difference matters
@@ -143,9 +167,9 @@ verification.
 | | `claude` | `codex` | `muse` |
 | --- | --- | --- | --- |
 | Implemented + unit-tested | Yes | Yes | Yes |
-| Tool suppression *configured* | Yes — `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, `--disable-slash-commands`, `--safe-mode`, empty `--allowedTools`, an explicit `--disallowedTools` deny-list, `--permission-mode dontAsk`, `--permission-prompts none` | Yes — `--sandbox read-only`, `--ignore-user-config`, `--ignore-rules`, the tool features disabled | Yes — `--preset empty`, `--no-foreign-personal-context`, `--disable-shell`, `--disable-write`, `--disable-web-tools`, `--disable-request-user-input`, `--approval-mode untrusted`, and a fresh empty `--workspace` |
+| Tool suppression *configured* | Yes — `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, `--disable-slash-commands`, `--safe-mode`, empty `--allowedTools`, an explicit `--disallowedTools` deny-list, `--permission-mode dontAsk`, `--permission-prompts none` | Yes — `--ignore-user-config`, `--ignore-rules`, the tool features disabled, a permission profile that reads no file of yours, and a fresh `CODEX_HOME` that holds only a link to your sign-in | Yes — `--preset empty`, `--no-foreign-personal-context`, `--disable-shell`, `--disable-write`, `--disable-web-tools`, `--disable-request-user-input`, `--approval-mode untrusted`, and a fresh empty `--workspace` |
 | Tool suppression *enforced end to end* | **Yes** — the opt-in `live_local_cli` test makes one real call and checks that it has no tools and takes one turn | **Not yet exercised by a test** (see "Security posture" below) | **Not yet exercised by a test** (same caveat) |
-| Run against the real binary at all | **Yes** — this task's own end-to-end verification drove a real `claude` subprocess through the bridge in a real agent run | **No.** Argv construction, `--output-schema` handling, and stdin behavior are inferred from `codex exec --help` text, not from a live invocation | **Offline only.** The exact argv was run against the real binary with muse's offline `echo` provider: it is accepted, and the answer arrives as the `run.terminal.completed` event. `muse exec` cannot read stdin, so the prompt goes in a private (0600) temp file passed with `--prompt-file`. No live `meta` model call yet |
+| Run against the real binary at all | **Yes** — this task's own end-to-end verification drove a real `claude` subprocess through the bridge in a real agent run | **Offline only.** The exact argv was run against the real binary (0.172.0) with a local server in place of the model: it is accepted, and the answer, the errors and the token counts are read from its events. No live model call yet | **Offline only.** The exact argv was run against the real binary with muse's offline `echo` provider: it is accepted, and the answer arrives as the `run.terminal.completed` event. `muse exec` cannot read stdin, so the prompt goes in a private (0600) temp file passed with `--prompt-file`. No live `meta` model call yet |
 | Why | — | The operator's `codex` subscription quota has been exhausted since before this sub-project started; every live verification across every task used `claude` only | — |
 
 **`claude` permission mode (#432).** The backend used to pass

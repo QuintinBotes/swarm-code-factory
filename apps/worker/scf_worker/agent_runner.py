@@ -72,7 +72,9 @@ from scf_contracts import (
     RunEventDraft,
     RunEventType,
     RunStatus,
+    RunStopReason,
     Step,
+    UnmetCriterion,
 )
 from scf_contracts.env import getenv
 from scf_contracts.run_context import CRITERIA_KEY
@@ -102,7 +104,9 @@ from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
 from scf_worker.run_workspace import (
+    CheckRun,
     RunWorkspace,
+    SetupFailed,
     ToolchainMissing,
     prepared_workspace,
     run_declared_checks,
@@ -241,10 +245,12 @@ def spend_cap_guard(
     *,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None,
+    repository: str | None = None,
+    task_id: uuid.UUID | None = None,
     ttl: float = SPEND_CAP_TTL_SECONDS,
     clock: Callable[[], float] = time.monotonic,
 ) -> Callable[[], str | None]:
-    """A check of the hard caps over a run's workspace and project, cached for ``ttl``.
+    """A check of the hard caps that cover a run, cached for ``ttl``.
 
     A known hard cap whose ledger cannot be read stops the run; a budget store that
     cannot be read shows no cap, so a workspace with no hard cap never fails a run here
@@ -253,7 +259,11 @@ def spend_cap_guard(
 
     def read() -> str | None:
         refusal = caps.hard_cap_refusal(
-            workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+            workspace_id=workspace_id,
+            project_id=project_id,
+            repository=repository,
+            task_id=task_id,
+            refuse_unreadable_store=False,
         )
         return refusal.reason if refusal is not None else None
 
@@ -300,7 +310,11 @@ def _run_spend_cap(run: PreparedRun) -> Callable[[], str | None]:
         except Exception:  # an unreadable store holds no cap to enforce; admission checked
             logger.exception("could not read the task of run %s for its spend caps", run.run_id)
     return spend_cap_guard(
-        build_analytics_service(factory), workspace_id=run.workspace_id, project_id=project_id
+        build_analytics_service(factory),
+        workspace_id=run.workspace_id,
+        project_id=project_id,
+        repository=run.objective.context.get("repo_full_name"),
+        task_id=run.objective.task_id,
     )
 
 
@@ -632,10 +646,20 @@ def run_agent_task(
         # deterministic multi-agent Supervisor, never a single AgentRunner.
         # SCF_RECORD_RUNS is a documented no-op on this branch (see the
         # scf_worker.multi_agent module docstring).
-        from scf_worker.multi_agent import run_supervised_objective
+        from scf_worker.multi_agent import run_supervised_objective, with_parent_run_id
 
+        parsed = with_parent_run_id(AgentObjective.model_validate(objective))
+        workspace_id = _opt_uuid(parsed.context.get("workspace_id"))
+        supervised = PreparedRun(
+            parsed,
+            uuid.UUID(str(parsed.context["parent_agent_run_id"])),
+            workspace_id or uuid.UUID(int=0),
+            persisted_row=workspace_id is not None,
+            events=None,
+        )
         try:
-            result = run_supervised_objective(objective)
+            with _closed_out_on_failure(supervised):  # else its row stays running (#869)
+                result = run_supervised_objective(parsed)
         except SoftTimeLimitExceeded:
             return {
                 "escalated": True,
@@ -825,12 +849,18 @@ def execute_run(
     parsed, events = pin_policy_commit(run.objective), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
-    with prepared_workspace(
-        parsed,
-        run_id=run.run_id,
-        workspace_id=run.workspace_id,
-        model=assisted_model(client, parsed.model),
-    ) as workspace:
+    if parsed.run_kind == "report":
+        from scf_worker.report_run import finish_report, report_workspace
+
+        workspaces = report_workspace(parsed, run_id=run.run_id, workspace_id=run.workspace_id)
+    else:
+        workspaces = prepared_workspace(
+            parsed,
+            run_id=run.run_id,
+            workspace_id=run.workspace_id,
+            model=assisted_model(client, parsed.model),
+        )
+    with workspaces as workspace:
         if events is not None:
             events.emit(
                 RunEventDraft(
@@ -838,7 +868,7 @@ def execute_run(
                     summary=parsed.objective[:120],
                     payload={
                         "repo": parsed.context.get("repo_full_name"),
-                        "branch": workspace.branch if workspace else None,
+                        "branch": (workspace.branch or None) if workspace else None,
                     },
                 )
             )
@@ -860,7 +890,9 @@ def execute_run(
             except Exception:  # a time limit too: the worktree goes with the run
                 keep_unfinished_work(workspace, "interrupted")
                 raise
-        if workspace is not None:
+        if parsed.run_kind == "report":
+            finish_report(result, workspace)
+        elif workspace is not None:
             if result.status is not RunStatus.SUCCEEDED:
                 wip = keep_unfinished_work(workspace, result.status.value)
                 if wip:
@@ -899,11 +931,23 @@ def execute_run(
             ).stdout.split()
             if authored:
                 result.artifacts["first_commit_at"] = authored[0]
+            if workspace.setup is not None:
+                result.artifacts["setup"] = _setup_record(workspace.setup)
             if workspace.sandbox_kind is not None:  # recorded on the run's row (#184)
                 result.artifacts["sandbox_kind"] = workspace.sandbox_kind.value
     if persist_recording:
         _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
     return result
+
+
+def _setup_record(setup: CheckRun) -> dict[str, Any]:
+    """What a run keeps of its policy's setup (#693)."""
+    return {
+        "exit_code": setup.exit_code,
+        "timed_out": setup.timed_out,
+        "duration_ms": setup.duration_ms,
+        "output_tail": SecretRedactor().redact(_default_redactor()(setup.output_tail)),
+    }
 
 
 def _keep_step(run: PreparedRun, step: Step) -> None:
@@ -966,9 +1010,10 @@ def close_out_run(
     close-out that may be a retry.
     """
     if deliver:  # a workflow run (deliver=False) is judged by its own gates
-        _prove_criteria_on_candidate(run, result)
-        _escalate_unproven_work(run.objective, result)
-        _check_claimed_criteria(run, result)
+        with _closed_out_on_failure(run):  # checks that outlast the run's time limit too (#693)
+            _prove_criteria_on_candidate(run, result)
+            _escalate_unproven_work(run.objective, result)
+            _check_claimed_criteria(run, result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -1020,6 +1065,8 @@ def _escalate(result: AgentRunResult, reason: str) -> None:
     result.status = RunStatus.ESCALATED
     result.needs_human = True
     result.error = reason
+    if result.stop_reason is None:
+        result.stop_reason, result.stop_detail = RunStopReason.UNPROVEN, reason
 
 
 def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> None:
@@ -1128,9 +1175,7 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
             note += f"{', '.join(claimed)}."
         result.summary = f"{result.summary}\n\n{note}" if result.summary else note
     if failed:
-        result.status = RunStatus.ESCALATED
-        result.needs_human = True
-        result.error = f"declared checks failed: {', '.join(failed)}"
+        _escalate(result, f"declared checks failed: {', '.join(failed)}")
 
 
 def failure_result(
@@ -1152,19 +1197,38 @@ def failure_result(
 
     if isinstance(exc, SoftTimeLimitExceeded):
         seconds, setting = time_limit or _task_soft_time_limit()
+        error = (
+            f"soft_time_limit_exceeded: the run had {seconds:g} s; raise {setting}"
+            " to give it longer"
+        )
         return AgentRunResult(
             run_id=run_id,
             task_id=task_id,
             status=RunStatus.ESCALATED,
             steps=steps or [],
-            error=f"soft_time_limit_exceeded: the run had {seconds:g} s; raise {setting}"
-            " to give it longer",
+            error=error,
+            stop_reason=RunStopReason.TIME_LIMIT,
+            stop_detail=error,
         )
     error = (
-        exc.reason if isinstance(exc, ModelCreditExhausted | ToolchainMissing) else _error_text(exc)
+        exc.reason
+        if isinstance(exc, ModelCreditExhausted | SetupFailed | ToolchainMissing)
+        else _error_text(exc)
     )
+    stop = RunStopReason.ERROR
+    if isinstance(exc, ModelCreditExhausted):
+        stop = RunStopReason.PROVIDER_FAILURE
+    elif isinstance(exc, ToolchainMissing):
+        stop = RunStopReason.MISSING_TOOL
     return AgentRunResult(
-        run_id=run_id, task_id=task_id, status=RunStatus.FAILED, steps=steps or [], error=error
+        run_id=run_id,
+        task_id=task_id,
+        status=RunStatus.FAILED,
+        steps=steps or [],
+        error=error,
+        artifacts={"setup": _setup_record(exc.run)} if isinstance(exc, SetupFailed) else {},
+        stop_reason=stop,
+        stop_detail=error,
     )
 
 
@@ -1229,10 +1293,48 @@ def _record_terminal(
     """
     if objective.context.get("workflow_run_id") is None:
         result.artifacts["governance"] = "none"
+    _explain_stop(objective, result)
     _emit_terminal(events, result)
     if persisted_row:
         _record_run_outcome(run_id, workspace_id, result)
         _maybe_tracker_writeback(objective, run_id, workspace_id, result)
+
+
+#: The stop reasons of a run whose model ended it by finishing.
+_MODEL_FINISHED = frozenset(
+    {
+        RunStopReason.CONFIDENCE_GATE,
+        RunStopReason.POLICY_DENIED,
+        RunStopReason.TOOL_FAILED,
+        RunStopReason.UNPROVEN,
+    }
+)
+
+
+def _explain_stop(objective: AgentObjective, result: AgentRunResult) -> None:
+    """Say why the run stopped short, and name each criterion it left unmet with why (#639)."""
+    if result.stop_reason is None and result.status is not RunStatus.SUCCEEDED:
+        result.stop_reason, result.stop_detail = RunStopReason.ERROR, result.error
+    why = result.stop_detail or result.error or "the run did not claim it"
+    if result.stop_reason in _MODEL_FINISHED:
+        why = f"The model finished the run without claiming it. {why}"
+    proofs = result.artifacts.get(CRITERIA_KEY)
+    unproven: dict[str, str] = {}
+    if isinstance(proofs, list):  # each criterion's own tests (#444)
+        unproven = {
+            str(p.get("id")): f"not proven by its tests: {p.get('reason') or p.get('verdict')}"
+            for p in proofs
+            if isinstance(p, dict)
+        }
+    elif isinstance(proofs, dict):  # the declared checks (#527)
+        claimed = [str(c) for c in proofs.get("claimed") or ()]
+        unproven = dict.fromkeys(claimed, "claimed by the agent, but no check proved it")
+    met = result.acceptance_criteria_satisfied
+    result.unmet_criteria = [
+        UnmetCriterion(id=ac.id, text=ac.text, reason=unproven.get(ac.id, why))
+        for ac in objective.acceptance_criteria
+        if ac.id not in met
+    ]
 
 
 def _mark_started(run_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
@@ -1262,10 +1364,15 @@ def _event_sink(run_id: uuid.UUID, workspace_id: uuid.UUID) -> RunRecord:
 
 
 def _emit_terminal(events: RunRecord | None, result: AgentRunResult) -> None:
+    from celery.exceptions import SoftTimeLimitExceeded
+
     if events is None:
         return
-    for draft in terminal_drafts(result):
-        events.emit(draft)
+    try:
+        for draft in terminal_drafts(result):
+            events.emit(draft)
+    except SoftTimeLimitExceeded:  # the run is over: what is left is to record its outcome
+        logger.warning("the time limit was reached as the run's last events were recorded")
 
 
 def _record_run_outcome(
@@ -1320,6 +1427,9 @@ def _write_run_outcome(
         row.output = result.model_dump(mode="json") | {
             key: previous[key] for key in ("tracker_writeback", EXECUTOR_KEY) if previous.get(key)
         }
+        ran = (result.artifacts.get("model_usage") or {}).get("model") or ""
+        if ran.startswith("local-cli"):  # the CLI that answered; the row has the setting's label
+            row.model = ran
         row.confidence = result.confidence
         # The tier the run's commands ran in (#184); an unknown value never fails the record.
         sandbox_kind = result.artifacts.get("sandbox_kind")

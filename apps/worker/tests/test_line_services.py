@@ -16,7 +16,8 @@ import re
 import subprocess
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,7 +27,7 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from sqlalchemy import StaticPool, create_engine, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 
@@ -40,7 +41,6 @@ from scf_contracts.lines import (
     AgentStation,
     station_tools,
 )
-from scf_db.base import Base
 from scf_db.line_claims import CLAIM_LEASE, active_claims, claim_paths, release_slot, take_slot
 from scf_db.models import (
     Project,
@@ -61,7 +61,7 @@ from scf_worker.line_services import (
     line_services,
     run_worktree,
 )
-from scf_worker.run_workspace import run_branch
+from scf_worker.run_workspace import CheckRun, run_branch
 from scf_workflow.editor.store import bundled_line_text, start_bundled_loader
 from scf_workflow.store import SqlAlchemyWorkflowStore
 from scf_workflow.temporal.engine import TemporalWorkflowEngine
@@ -110,16 +110,6 @@ def pem() -> str:
     return key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     ).decode()
-
-
-@pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-    engine.dispose()
 
 
 @pytest.fixture
@@ -456,6 +446,24 @@ def test_confirm_red_succeeds_only_when_new_tests_fail_on_a_green_base(
     assert result.outcome == outcome
     if outcome == "failed":
         assert result.error_code == "base_not_green"
+
+
+def test_confirm_red_fails_when_the_setup_fails_on_the_branch(
+    factory: sessionmaker[Session],
+    make_repo: Callable[..., Path],
+    bind: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#693: tests that never ran are not a failing test."""
+    mirror, run_id, services = make_repo(), _seed(factory), bind()
+    _commit(_prepared(services, run_id, mirror), RED)
+    passed = CheckRun("test", 0, False, datetime.now(UTC), 1, "")
+    setup = replace(passed, id="dependency_setup", exit_code=1, output_tail="no such package")
+    answers = iter([[replace(setup, exit_code=0), passed], [setup]])
+    monkeypatch.setattr(ls, "run_declared_checks", lambda *a, **k: next(answers))
+    result = services["scf.confirm_red"](_inp("scf.confirm_red", run_id))
+    assert (result.outcome, result.error_code) == ("failed", "dependency_setup")
+    assert result.error_message == "no such package"
 
 
 # --------------------------------------------------------------------------- #

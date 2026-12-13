@@ -376,6 +376,8 @@ export interface ApprovalContext {
   gate_payload?: Record<string, unknown>;
   /** Why the gate's details are not here, when they are not (#723). */
   details_missing?: string | null;
+  /** Why no agent could run even once this is approved, and what changes that (#793). */
+  run_held?: string | null;
   /** A held action's earlier decisions of the same type, newest first (#191). */
   precedents?: ApprovalPrecedent[] | null;
 }
@@ -389,6 +391,17 @@ export interface ApprovalPrecedent {
   decider_id: string;
   decided_at?: string | null;
   reason?: string | null;
+}
+
+/** One held-out acceptance scenario (GET /tasks/{id}/held-out-scenarios). */
+export interface HeldOutScenario {
+  id: string;
+  task_id: string;
+  title: string;
+  files: { path: string; content: string }[];
+  command: string;
+  /** `draft` until a person approves or rejects it. */
+  state: string;
 }
 
 /** One immutable per-approver decision row (GET /approvals/{id}/decisions). */
@@ -434,6 +447,8 @@ export type InboxKind =
   | "run_failed"
   | "run_needs_input"
   | "changes_requested"
+  | "factory_paused"
+  | "factory_resumed"
   | "deploy_gate"
   | "spec_question"
   | "incident"
@@ -466,6 +481,75 @@ export interface InboxCount {
   count: number;
 }
 
+// --- Governed runs (/workflow/runs, #616 and #619) ------------------------- //
+
+/** One governed run. */
+export interface WorkflowRunSummary {
+  id: string;
+  task_id: string;
+  title: string;
+  repository: string | null;
+  state: string;
+  status: RunStatus;
+  /** `spec`, `plan`, `build`, `verify`, `review` or `done`; a line run's own station; or
+   *  `null` when a stopped run's was not recorded. */
+  station: string | null;
+  station_since: string | null;
+  waiting_on_person: boolean;
+  started_at: string;
+  updated_at: string;
+  /** Builder runs started for it; each after the first is a repair. */
+  attempts: number;
+  /** Its priced cost so far; `null` when none of its calls has a price. */
+  cost_usd: number | null;
+  /** Calls without a price, which `cost_usd` leaves out. */
+  unpriced_calls: number;
+}
+
+export interface WorkflowRunPage {
+  items: WorkflowRunSummary[];
+  next_cursor: string | null;
+}
+
+/** A run's five trust marks. What was not recorded reads `unknown`, never a pass. */
+export interface RunEvidence {
+  workflow_run_id: string;
+  title: string;
+  /** The newest builder attempt, whose trace shows its steps. */
+  agent_run_id: string | null;
+  /** The commit the marks are about. */
+  head_commit: string | null;
+  criteria: { verdict: string; proven: number | null; total: number | null };
+  checks: {
+    verdict: string;
+    passed: number | null;
+    total: number | null;
+    checks: { name: string; passed: boolean }[];
+    ci: string;
+  };
+  review: {
+    verdict: string;
+    reason: string | null;
+    builder_family: string;
+    reviewer_family: string;
+  };
+  red_team: { verdict: string; reason: string | null };
+  risk: { risk_class: string; reasons: string[] };
+  attestation_id: string | null;
+}
+
+/** One visit of a line run to a station. */
+export interface StationVisit {
+  id: string;
+  state: string;
+  visit: number;
+  status: "running" | "waiting" | "succeeded" | "failed" | "parked" | "cancelled";
+  outcome: string | null;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
 // --- Factory pause (/factory, #610) ---------------------------------------- //
 
 /** One pause in force over the workspace. */
@@ -492,6 +576,78 @@ export interface FactoryStatus {
 export interface FactoryPauseScope {
   repository_id?: string;
   everywhere?: boolean;
+}
+
+// --- Autonomy per repository (#624) --------------------------------------- //
+
+export type AutonomyLevel = "supervised" | "exception_only" | "dark";
+
+export interface RepositoryAutonomy {
+  level: AutonomyLevel;
+  /** The raise the factory proposes, for an admin to confirm. */
+  proposed_level: AutonomyLevel | null;
+  /** What the next level needs; empty at the top one. */
+  conditions: {
+    name: string;
+    /** Null when nothing measured it, which is never met. */
+    value: string | null;
+    met: boolean;
+  }[];
+  /** The policy's rules that always ask a person. */
+  always_ask: string[];
+}
+
+// --- What shipped (#196, #618) -------------------------------------------- //
+
+export interface FactoryMetric {
+  value: number | null;
+  sample_size: number;
+  /** False over an empty window, where `value` is null. */
+  available: boolean;
+}
+
+/** `GET /observability/analytics/factory`: the five factory numbers. */
+export interface FactoryMetricsReport {
+  autonomous_merge_rate: FactoryMetric;
+  cost_per_merged_change: FactoryMetric & { unpriced_cost_events: number };
+  /** Provisional while the newest change is young enough to be reverted yet. */
+  revert_rate: FactoryMetric & { provisional: boolean };
+  human_intervention_rate: FactoryMetric;
+  /** In seconds; the value is the median. */
+  cycle_time: FactoryMetric;
+}
+
+export interface Change {
+  id: string;
+  agent_run_id: string;
+  repository: string;
+  pr_number: number;
+  outcome: "landed" | "closed";
+  outcome_at: string;
+  reverted: boolean;
+  reverted_by_pr_number: number | null;
+  incidents: { id: string; title: string }[];
+  /** Null for a closed change. */
+  verdict: "worked" | "failed" | "pending" | "unmeasured" | null;
+}
+
+export interface ChangeList {
+  /** How many landed in the window, whatever page `items` is. */
+  landed: number;
+  items: Change[];
+}
+
+/** A budget and what is spent of it. The amounts are decimals, as text. */
+export interface BudgetStatus {
+  budget_id: string;
+  spend_usd: string;
+  /** Null without an exchange rate. */
+  spend_in_budget_currency: string | null;
+  amount: string;
+  currency: string;
+  /** A fraction: 0.5 is half. */
+  pct_used: number | null;
+  over_budget: boolean;
 }
 
 // --- Repositories and board routes (/integration, #427 / #373) ------------ //
@@ -998,6 +1154,14 @@ export interface AgentRunSummary {
   tracker_ref?: string | null;
   created_at: string;
   finished_at?: string | null;
+}
+
+/** `GET /agent/runs/{id}`: `pending`, with why, for a run whose agent has not started (#793). */
+export interface AgentRunResult {
+  status: RunStatus;
+  summary?: string | null;
+  /** Whether a person has to act before the run goes on. */
+  needs_human: boolean;
 }
 
 /** `POST /agent/runs` answer: the agent run, and the workflow run it runs in. */
@@ -2249,6 +2413,17 @@ export interface ProjectVisibilityInput {
   owner_team_id?: string | null;
 }
 
+/** One project the caller can see (`GET /projects`). */
+export interface ProjectSummary {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  status: string;
+  visibility: ProjectVisibility;
+  owner_team_id: string | null;
+}
+
 /** The visibility + per-team access for one project (`GET /projects/{id}/access`). */
 export interface ProjectAccess {
   project_id: string;
@@ -2868,6 +3043,13 @@ export interface EvidenceOut {
 export type WorldPrecision =
   "year" | "month" | "day" | "hour" | "minute" | "second" | "unknown";
 
+/** What a fact says, in words. */
+export interface WorldFactText {
+  fact_id: string;
+  subject_id: string;
+  text: string;
+}
+
 /** One statement in the graph, with its evidence and both clocks. */
 export interface FactOut {
   id: string;
@@ -2879,7 +3061,10 @@ export interface FactOut {
   layer: string;
   mood: string | null;
   qualifiers: Record<string, unknown>;
+  /** As recorded. */
   confidence: number;
+  /** Now, with its age and the results of the runs that used it. */
+  effective_confidence: number;
   valid_from: string | null;
   valid_from_precision: WorldPrecision;
   valid_to: string | null;
@@ -2897,6 +3082,8 @@ export interface FactOut {
   removed_at?: string | null;
   removed_reason?: string | null;
   evidence: EvidenceOut[];
+  /** How it was worked out from other facts (null for one that was stated). */
+  why: { rule: string | null; premises: WorldFactText[] } | null;
 }
 
 /** A fact as the person removing it reads it. */
@@ -2967,6 +3154,14 @@ export interface EntityProfileOut {
   names: string[];
   facts: FactOut[];
   object_of: FactOut[];
+  /**
+   * The other things in the facts, by the id the fact gives. A merged thing is
+   * given as the one it became.
+   */
+  neighbours: Record<
+    string,
+    { id: string; label: string; type_key: string | null }
+  >;
 }
 
 /** One record-axis event for an entity (asserted / invalidated). */
@@ -2989,12 +3184,32 @@ export interface ConflictOut {
   subject_id: string | null;
   object_id: string | null;
   fact_ids: string[];
+  facts: WorldFactText[];
   detail: string;
 }
 
 /** The workspace's conflicts at a world time (GET /world/conflicts). */
 export interface ConflictsOut {
   items: ConflictOut[];
+}
+
+/** Something read in a document and thrown out. */
+export interface WorldDropOut {
+  id: string;
+  source_ref: string;
+  reason: string;
+  /** The words it was read from, or else what went wrong. */
+  text: string;
+  /** What was made of them, when that much could be read. */
+  statement: string | null;
+  created_at: string;
+}
+
+/** One page of GET /world/drops, newest first. */
+export interface WorldDropsOut {
+  items: WorldDropOut[];
+  /** The `offset` of the next page; null on the last one. */
+  next_cursor: number | null;
 }
 
 /** The proposal review queue (GET /world/proposals), newest first. */

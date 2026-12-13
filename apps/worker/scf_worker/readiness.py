@@ -30,6 +30,7 @@ from scf_worker.dispatch import RepositoryUnavailable, run_mirror
 from scf_worker.red_team import ADVERSARY_OFF, adversary_model
 from scf_worker.review import (
     ReviewerRefused,
+    builder_that_runs,
     ensure_heterogeneous,
     reviewer_client,
     reviewer_model,
@@ -112,12 +113,12 @@ def _toolchain_gaps(
             detached_worktree(mirror, base) as worktree,
             _sandbox_commands(
                 worktree,
-                policy,
+                policy.model_copy(update={"setup": None}),  # the images alone hold the programs
                 run_id=run_id,
                 workspace_id=workspace_id,
                 settings=None,
                 network=SandboxNetwork.NONE,
-            ) as (_, run_command),
+            ) as (_, run_command, _),
         ):
             check_toolchains(policy, run_command)
     except ToolchainMissing as exc:
@@ -131,7 +132,7 @@ def _role_gaps(
     factory: sessionmaker[Session], workspace_id: uuid.UUID, project_id: uuid.UUID | None
 ) -> list[Gap]:
     """What is missing for the independent reviewer and the red-team adversary."""
-    builder = configured_model()
+    builder = builder_that_runs(configured_model())
     gaps: list[Gap] = []
 
     def check(model: str) -> None:

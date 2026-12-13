@@ -48,6 +48,7 @@ class AlertProvider(enum.StrEnum):
     DATADOG = "datadog"
     SENTRY = "sentry"
     GRAFANA = "grafana"
+    ALERTMANAGER = "alertmanager"
     MANUAL = "manual"
     WEBHOOK = "webhook"
 

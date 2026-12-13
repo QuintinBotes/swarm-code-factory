@@ -8,6 +8,7 @@ transitions:
   - {from: awaiting_approval, "on": approve,                to: approved,          guards: ["approval_granted:deploy", gate_clear], effects: [trigger_deploy], record: approval_event}
   - {from: awaiting_approval, "on": reject,                 to: gate_rejected,     record: approval_event, effects: [notify_rejected]}
   - {from: approved,          "on": deploy_started,         to: deploying}
+  - {from: approved,          "on": gate_failed,            to: gate_rejected,     effects: [notify_gate_failed]}
   - {from: deploying,         "on": deploy_succeeded,       to: canary,            guards: [canary_rollout], effects: [run_health_check], priority: 1}
   - {from: deploying,         "on": deploy_succeeded,       to: verifying,         effects: [run_health_check]}
   - {from: deploying,         "on": deploy_failed,          to: failed,            effects: [maybe_rollback, notify_failed]}

@@ -21,7 +21,7 @@ class HealthChecker(Protocol):
 
 
 class NullHealthChecker:
-    """Always-passing checker (used when ``health_check.kind == 'none'``)."""
+    """Always-passing checker: for tests, and in development without a health check."""
 
     def check(self, spec: HealthCheckSpec, *, deployment_id: uuid.UUID) -> HealthCheckResult:
         return HealthCheckResult(
@@ -46,14 +46,22 @@ class ScriptedHealthChecker:
         )
 
 
+def _no_wait(seconds: float) -> None:
+    """Between attempts, unless the caller passes a real wait."""
+
+
 class HttpHealthChecker:
     """Polls an HTTP endpoint, retrying up to ``spec.retries`` times.
 
-    ``getter`` is an injected ``(url) -> status_code`` callable.
+    ``getter`` is an injected ``(url) -> status_code`` callable; ``wait`` is called with
+    ``spec.interval_s`` between attempts.
     """
 
-    def __init__(self, getter: Callable[[str], int]) -> None:
+    def __init__(
+        self, getter: Callable[[str], int], *, wait: Callable[[float], object] = _no_wait
+    ) -> None:
         self._getter = getter
+        self._wait = wait
 
     def check(self, spec: HealthCheckSpec, *, deployment_id: uuid.UUID) -> HealthCheckResult:
         if not spec.url:
@@ -63,6 +71,8 @@ class HttpHealthChecker:
         attempts = 0
         last = "no attempts"
         for _ in range(max(1, spec.retries)):
+            if attempts:
+                self._wait(spec.interval_s)
             attempts += 1
             try:
                 code = self._getter(spec.url)
@@ -85,8 +95,11 @@ class CommandHealthChecker:
     ``runner`` is an injected ``(command) -> exit_code`` callable.
     """
 
-    def __init__(self, runner: Callable[[str], int]) -> None:
+    def __init__(
+        self, runner: Callable[[str], int], *, wait: Callable[[float], object] = _no_wait
+    ) -> None:
         self._runner = runner
+        self._wait = wait
 
     def check(self, spec: HealthCheckSpec, *, deployment_id: uuid.UUID) -> HealthCheckResult:
         if not spec.command:
@@ -96,6 +109,8 @@ class CommandHealthChecker:
         attempts = 0
         last = "no attempts"
         for _ in range(max(1, spec.retries)):
+            if attempts:
+                self._wait(spec.interval_s)
             attempts += 1
             try:
                 code = self._runner(spec.command)

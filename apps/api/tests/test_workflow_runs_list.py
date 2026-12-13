@@ -15,7 +15,15 @@ from fastapi.testclient import TestClient
 from scf_api.deps import Principal
 from scf_api.main import create_app
 from scf_contracts import UserRole
-from scf_db.models import AgentRun, CostEvent, ModelPrice, SubAgentRun, Task, WorkflowRun
+from scf_db.models import (
+    AgentRun,
+    CostEvent,
+    ModelPrice,
+    SubAgentRun,
+    Task,
+    WorkflowRun,
+    WorkflowStationVisit,
+)
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000006a1")
 OTHER_WS = uuid.UUID("00000000-0000-0000-0000-0000000006a2")
@@ -190,6 +198,92 @@ def test_a_run_names_its_station(
     _seed(workflow_db, current_state=state, context=context)
     (item,) = client.get("/workflow/runs").json()["items"]
     assert (item["state"], item["station"]) == (state, station)
+
+
+def _moved(to_state: str, minute: int | None) -> dict[str, Any]:
+    at = {} if minute is None else {"at": (T0 + timedelta(minutes=minute)).isoformat()}
+    return {"to_state": to_state, **at}
+
+
+LINE: dict[str, Any] = {"dsl_version": "2"}
+
+
+@pytest.mark.parametrize(
+    ("state", "context", "minute"),
+    [
+        ("created", {}, 0),
+        ("spec_review", {"transitions": [_moved("spec_review", 5)]}, 0),
+        ("verifying", {"transitions": [_moved("executing", 5), _moved("verifying", 9)]}, 9),
+        # Sent back to build: the time is of its second stay there.
+        (
+            "executing",
+            {
+                "transitions": [_moved(s, m) for m, s in ((5, "executing"), (6, "verifying"))]
+                + [_moved("executing", 8)]
+            },
+            8,
+        ),
+        # A pause leaves it at the station it paused in.
+        (
+            "needs_human_input",
+            {
+                "transitions": [
+                    _moved("executing", 5),
+                    {**_moved("needs_human_input", 7), "from_state": "executing"},
+                ]
+            },
+            5,
+        ),
+        ("executing", {}, None),  # it moved on, and no one recorded when
+        ("executing", {"transitions": [_moved("executing", None)]}, None),
+        ("triage", LINE, 0),
+        ("fix", {**LINE, "transitions": [_moved("triage", 1), _moved("fix", 4)]}, 4),
+    ],
+)
+def test_a_run_says_since_when_it_is_at_its_station(
+    client: TestClient, workflow_db, state: str, context: dict[str, Any], minute: int | None
+) -> None:
+    _seed(workflow_db, current_state=state, context=context)
+    (item,) = client.get("/workflow/runs").json()["items"]
+    expected = None if minute is None else f"2026-12-01T09:{minute:02}:00Z"
+    assert item["station_since"] == expected
+
+
+@pytest.mark.parametrize(
+    ("state", "status", "visit", "waiting"),
+    [
+        ("executing", "running", None, False),
+        ("spec_review", "running", None, True),
+        ("plan_review", "running", None, True),
+        ("awaiting_review", "running", None, True),
+        ("needs_human_input", "escalated", None, True),
+        ("triage", "running", "running", False),
+        ("sign_off", "running", "waiting", True),
+        ("sign_off", "cancelled", "waiting", False),
+        ("failed", "failed", None, False),
+    ],
+)
+def test_a_run_says_when_it_waits_on_a_person(
+    client: TestClient, workflow_db, state: str, status: str, visit: str | None, waiting: bool
+) -> None:
+    run_id = _seed(workflow_db, current_state=state, status=status)
+    if visit is not None:
+        with workflow_db.factory() as session:
+            session.add(
+                WorkflowStationVisit(
+                    workspace_id=WS,
+                    workflow_run_id=run_id,
+                    definition_revision_id=uuid.uuid4(),
+                    state=state,
+                    visit=1,
+                    kind="human",
+                    status=visit,
+                    started_at=T0,
+                )
+            )
+            session.commit()
+    (item,) = client.get("/workflow/runs").json()["items"]
+    assert item["waiting_on_person"] is waiting
 
 
 def test_another_workspaces_run_never_appears(client: TestClient, workflow_db) -> None:

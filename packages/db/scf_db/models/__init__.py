@@ -36,6 +36,7 @@ from scf_db.models.enums import (
     AutomationExecutionStatus,
     AutomationTriggerSource,
     AutomationTriggerType,
+    BudgetBreach,
     BudgetPeriod,
     BudgetScope,
     ChunkType,
@@ -89,6 +90,7 @@ from scf_db.models.enums import (
     WorkflowState,
 )
 from scf_db.models.factory_metrics import ChangeOutcome, ChangeVerdict, RunIntervention
+from scf_db.models.factory_pause import FactoryPause, FactoryStop
 from scf_db.models.feature_flag import FeatureFlag
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
@@ -252,6 +254,7 @@ __all__ = [
     "BoardRoute",
     "BoardRouteTarget",
     "Budget",
+    "BudgetBreach",
     "BudgetPeriod",
     "BudgetScope",
     "ChangeAudit",
@@ -280,6 +283,8 @@ __all__ = [
     "ExecutionMode",
     "ExternalIdentity",
     "ExternalIdentityProvider",
+    "FactoryPause",
+    "FactoryStop",
     "FeatureFlag",
     "FxRate",
     "GateCheckName",

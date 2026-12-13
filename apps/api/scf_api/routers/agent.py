@@ -47,6 +47,7 @@ from scf_api.services.agent_dispatch import (
     SERVER_OWNED_CONTEXT,  # noqa: F401  (re-export: historical import path)
     AgentEnqueueFailed,
     DurableEngineUnavailable,
+    FactoryPaused,
     GovernedRunRefused,
     RepoNotConnected,
     SpendCapRefused,
@@ -72,6 +73,7 @@ from scf_api.services.pull_request_status import (
     workspace_github_client,
 )
 from scf_api.services.replay_service import replay_recording
+from scf_api.services.run_hold import not_started
 from scf_api.services.workflow_engine import resolve_backend
 from scf_api.settings import Settings, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
@@ -498,6 +500,11 @@ def run(
     402 and a detail naming the cap (#230).
     """
     server_context: dict | None = None
+    if body.tracker_ref and body.run_kind == "report":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="a report run takes an objective, not a tracker_ref",
+        )
     if body.tracker_ref:
         objective, server_context = _objective_from_tracker_ref(
             principal, store, tracker_adapters, body
@@ -523,6 +530,8 @@ def run(
         objective.primary_repo_target is not None
         # A supervised run stays on its direct path (ADR-0007), governed nowhere (#277).
         and objective.execution_mode != ExecutionMode.SUPERVISED_MULTI_AGENT
+        # A report run changes nothing, so no workflow gate applies to it (#649).
+        and objective.run_kind != "report"
     )
     try:
         if governable and resolve_backend() == "temporal":
@@ -557,6 +566,8 @@ def run(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task not found") from exc
     except GovernedRunRefused as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.reason) from exc
+    except FactoryPaused as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except SpendCapRefused as exc:
         # 402, not 429 or 503: the refusal holds until the cap's period rolls over or
         # an owner raises it; retrying sooner cannot succeed.
@@ -615,8 +626,13 @@ def list_runs(
 
 @router.get("/runs/{run_id}", response_model=AgentRunResult)
 def get_run(store: StoreDep, principal: ReaderDep, run_id: uuid.UUID) -> AgentRunResult:
-    """Fetch a recorded agent run result with its steps (own workspace only)."""
-    result = store.get(run_id, workspace_id=principal.workspace_id)
+    """Fetch a recorded agent run result with its steps (own workspace only).
+
+    A governed run whose agent has not started answers ``pending``, with why (#793).
+    """
+    result = store.get(run_id, workspace_id=principal.workspace_id) or not_started(
+        store.session, workspace_id=principal.workspace_id, run_id=run_id
+    )
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no agent run {run_id}")
     return result

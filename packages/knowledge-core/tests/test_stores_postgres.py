@@ -332,6 +332,22 @@ def test_parity_dotted_names_and_identifiers(
     )
 
 
+def test_parity_accented_words(pg_session_factory: sessionmaker[Session]) -> None:
+    # #835: "café" was searched as "caf", "İ" lower-cases to two characters.
+    corpus = [
+        Chunk(content="le café est ouvert", path="cafe.md"),
+        Chunk(content="caf naming of the r sum module", path="caf.md"),
+        Chunk(content="İstanbul office", path="office.md"),
+    ]
+    workspace_id, source_id = _seed(pg_session_factory)
+    PgVectorStore(pg_session_factory, DeterministicEmbeddingClient()).index(
+        source_id=str(source_id), chunks=corpus
+    )
+    hits = Bm25Store(pg_session_factory).search("café", KnowledgeScope(workspace_id=workspace_id))
+    assert [hit.path for hit in hits] == ["cafe.md"]
+    _assert_parity(pg_session_factory, corpus, [("café", True), ("İstanbul", True)])
+
+
 def test_parity_symbol_definition_outranks_its_users(
     pg_session_factory: sessionmaker[Session],
 ) -> None:

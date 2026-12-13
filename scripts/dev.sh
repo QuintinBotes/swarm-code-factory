@@ -26,7 +26,9 @@ COMPOSE_FILE="deploy/docker-compose.dev.yml"
 # Your own settings on top of it, when the file exists (gitignored, #601).
 LOCAL_COMPOSE_FILE="deploy/docker-compose.dev.local.yml"
 ENV_FILE="deploy/.env.dev"
-PROJECT="forge-dev"
+PROJECT="scf-dev"
+# The project before the rename; its volumes are copied once (migrate_names).
+LEGACY_PROJECT="forge-dev"
 
 # The local CLI bridge's token, from the file `make cli-bridge` reads too, so the
 # stack and the bridge always agree (#603). An exported SCF_CLI_BRIDGE_TOKEN wins.
@@ -159,9 +161,34 @@ EOF
   echo
 }
 
+# Move a dev stack from before the rename to the new names, once: its volumes
+# (forge-dev_* -> scf-dev_*, forge-specs -> scf-specs) and its database role and
+# name (-> scf). Each step skips what is already done.
+migrate_names() {
+  deploy/scripts/migrate-names.sh volumes "${PROJECT}" "${LEGACY_PROJECT}"
+  local user
+  user="$(compose config --format json | python3 -c \
+    'import json, sys; print(json.load(sys.stdin)["services"]["db"]["environment"]["POSTGRES_USER"])')"
+  # An env file that pins the old user keeps it: nothing to rename.
+  [ "${user}" = "scf" ] || return 0
+  compose up -d --wait db
+  local db
+  db="$(compose ps -q db)"
+  if docker exec "${db}" psql -U scf -d postgres -Atc 'select 1' >/dev/null 2>&1; then
+    return 0
+  fi
+  # The rename needs the database to itself.
+  compose stop
+  compose up -d --wait db
+  POSTGRES_PASSWORD="$(compose config --format json | python3 -c \
+    'import json, sys; print(json.load(sys.stdin)["services"]["db"]["environment"]["POSTGRES_PASSWORD"])')" \
+    deploy/scripts/migrate-names.sh postgres "${db}"
+}
+
 cmd="${1:-up}"
 case "${cmd}" in
   up)
+    migrate_names
     # Build and start everything, including the one-shot `migrate` and `seed`.
     compose up -d --build
 

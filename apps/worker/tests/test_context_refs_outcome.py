@@ -58,3 +58,26 @@ def test_no_context_refs_leaves_artifacts_alone(
     result = AgentRunResult(run_id=run_id, status=RunStatus.SUCCEEDED, output="ok")
     _record_run_outcome(run_id, WS, result, session_factory=session_factory)
     assert "context_refs" not in result.artifacts
+
+
+@pytest.mark.parametrize(
+    ("ran", "recorded"),
+    [("local-cli:codex", "local-cli:codex"), ("claude-opus-5-5-20261001", "local-cli")],
+)
+def test_the_row_names_the_local_cli_that_ran(
+    session_factory: Callable[[], Session], ran: str, recorded: str
+) -> None:
+    """#840: the reviewer's family is compared with the CLI that built the change."""
+    run_id = uuid.uuid4()
+    with session_factory() as session:
+        session.add(
+            AgentRun(id=run_id, workspace_id=WS, status=DbRunStatus.PENDING, model="local-cli")
+        )
+        session.commit()
+    result = AgentRunResult(
+        run_id=run_id, status=RunStatus.SUCCEEDED, artifacts={"model_usage": {"model": ran}}
+    )
+    _record_run_outcome(run_id, WS, result, session_factory=session_factory)
+    with session_factory() as session:
+        row = session.get(AgentRun, run_id)
+        assert row is not None and row.model == recorded

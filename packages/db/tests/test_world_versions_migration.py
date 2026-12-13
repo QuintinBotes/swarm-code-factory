@@ -1,4 +1,4 @@
-"""Migration 0087: a document can be deleted, and a fact withdrawn as unstated (#761)."""
+"""Migration 0091: a document can be deleted, and a fact withdrawn as unstated (#761)."""
 
 from __future__ import annotations
 
@@ -14,13 +14,13 @@ from sqlalchemy.exc import IntegrityError
 DB_ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_migration_0087_adds_deletion_and_the_reason_unstated_and_back(tmp_path: Path) -> None:
+def test_migration_0091_adds_deletion_and_the_reason_unstated_and_back(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
-    command.upgrade(cfg, "0087_world_document_versions")
-    command.downgrade(cfg, "0086_world_removal")
+    command.upgrade(cfg, "0091_world_document_versions")
+    command.downgrade(cfg, "0090_world_removal")
 
     withdraw = text(
         "UPDATE world_fact SET invalidated_reason = 'unstated', invalidated_at = '2026-01-01'"
@@ -47,12 +47,12 @@ def test_migration_0087_adds_deletion_and_the_reason_unstated_and_back(tmp_path:
         with pytest.raises(IntegrityError), engine.begin() as conn:
             conn.execute(withdraw)
 
-        command.upgrade(cfg, "0087_world_document_versions")
+        command.upgrade(cfg, "0091_world_document_versions")
         assert {"deleted_at", "deleted_by"} <= columns()
         with engine.begin() as conn:
             conn.execute(withdraw)
 
-        command.downgrade(cfg, "0086_world_removal")
+        command.downgrade(cfg, "0090_world_removal")
         with engine.connect() as conn:
             row = conn.execute(text("SELECT value, invalidated_reason FROM world_fact")).one()
         assert tuple(row) == ("40", "retracted")

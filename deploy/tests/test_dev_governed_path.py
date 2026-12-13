@@ -41,8 +41,25 @@ def test_the_temporal_worker_runs_activities_on_the_workers_mirrors() -> None:
     assert governed["environment"]["WORKFLOW_ENGINE_BACKEND"] == "temporal"
     for key in ("SCF_SANDBOX_WORKTREE_ROOT", "SCF_REPO_MIRRORS_DIR"):
         assert governed["environment"][key] == worker["environment"][key]
-    assert "dev-worktrees:/srv/forge/worktrees" in governed["volumes"]
+    assert "dev-worktrees:/srv/scf/worktrees" in governed["volumes"]
     assert governed["depends_on"]["temporal"]["condition"] == "service_healthy"
+
+
+def test_both_workers_use_the_container_tier_and_its_proxies() -> None:
+    """#598, #693: a governed run's agent and checks get the worker's sandboxes."""
+    compose = yaml.safe_load(DEV.read_text(encoding="utf-8"))
+    services = compose["services"]
+    environments = [services[n]["environment"] for n in ("worker", "temporal-worker")]
+    sandbox, governed = (
+        {k: v for k, v in env.items() if k.startswith("SCF_SANDBOX_")} for env in environments
+    )
+    assert sandbox == governed
+    assert sandbox["SCF_SANDBOX_EGRESS_NETWORK"] == "${COMPOSE_PROJECT_NAME}_sandbox_egress"
+    for name in ("worker", "temporal-worker"):
+        assert "sandbox_ctl" in services[name]["networks"]
+        assert "docker-proxy" in services[name]["depends_on"]
+    assert "sandbox_egress" in services["sandbox-proxy"]["networks"]
+    assert compose["networks"]["sandbox_egress"]["internal"] is True
 
 
 def test_the_dev_temporal_is_the_charts_evaluation_image() -> None:

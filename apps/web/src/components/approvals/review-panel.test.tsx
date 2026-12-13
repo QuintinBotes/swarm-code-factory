@@ -160,6 +160,14 @@ describe("ReviewPanel — nine must-show items", () => {
     );
   });
 
+  it("warns when no agent could run even once the gate is approved", () => {
+    renderPanel({ ...fullContext, run_held: "The base branch declares no checks." });
+    expect(screen.getByTestId("run-held")).toHaveTextContent(
+      "Approving this starts no agent yet. When this gate opened: " +
+        "The base branch declares no checks.",
+    );
+  });
+
   it("renders verification checks with pass/fail detail", () => {
     renderPanel(fullContext);
     const grid = screen.getByTestId("verification-grid");

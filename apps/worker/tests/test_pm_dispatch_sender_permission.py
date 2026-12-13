@@ -16,6 +16,8 @@ Hermetic: the fixtures of ``test_pm_dispatch`` and a fake GitHub client.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -27,7 +29,8 @@ from scf_api.observability.audit import AuditLog
 from scf_api.schemas.pm import PMDispatchConfig
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective
-from scf_db.models.enums import PMDeliveryStatus
+from scf_db.models import AgentRun, Budget, CostEvent
+from scf_db.models.enums import BudgetScope, CostEventKind, PMDeliveryStatus, RunStatus
 from scf_integrations.errors import GitHubError
 from scf_worker.reliability import TransientError
 from scf_worker.tasks import pm_dispatch as pm_dispatch_module
@@ -226,3 +229,72 @@ def test_an_empty_allow_list_still_allows_nobody_unless_permission_decides() -> 
     listed = PMDispatchConfig(allowed_senders=["OctoCat"])
     assert listed.sender_allowed("octocat", empty_allows=True) is True
     assert listed.sender_allowed("mallory", empty_allows=True) is False
+
+
+@pytest.mark.parametrize(
+    ("sender_type", "spent", "outcome"),
+    [("Bot", "10", "held"), ("Bot", "1", "automatic"), ("User", "10", "person")],
+)
+def test_a_label_an_app_added_starts_a_run_only_within_the_budget(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    sender_type: str,
+    spent: str,
+    outcome: str,
+) -> None:
+    """#626: no person started it, so the budgets are asked first; a person is not."""
+    _github(monkeypatch, "write")
+    connection_id = _base._seed_connection(
+        factory, project_id, dispatch=_base._dispatch_config(allowed_senders=[])
+    )
+    row_id = _base._seed_delivery(factory, connection_id)
+    with factory() as session:
+        session.add(
+            Budget(
+                workspace_id=_base.WS_ID,
+                name="night",
+                scope=BudgetScope.REPOSITORY,
+                repository="acme/widgets",
+                amount=Decimal("10"),
+                automatic_only=True,
+                hard_cap=False,
+            )
+        )
+        earlier = AgentRun(
+            workspace_id=_base.WS_ID,
+            status=RunStatus.SUCCEEDED,
+            inputs={"context": {"repo_full_name": "acme/widgets", "automatic": True}},
+        )
+        session.add(earlier)
+        session.flush()
+        session.add(
+            CostEvent(
+                workspace_id=_base.WS_ID,
+                agent_run_id=earlier.id,
+                kind=CostEventKind.COMPLETION,
+                provider="anthropic",
+                model="m",
+                cost_usd=Decimal(spent),
+                request_id="earlier",
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+    enqueued: list[AgentObjective] = []
+    result = process_webhook(
+        factory,
+        row_id,
+        connections=connections,
+        payload=_base._payload(sender_type=sender_type),
+        enqueue_run=enqueued.append,
+    )
+
+    if outcome == "held":
+        assert result["dispatch_reason"].startswith("budget_pause: budget 'night'")
+        assert enqueued == []
+    else:
+        assert result["dispatch_action"] == "dispatched"
+        assert enqueued[0].context.get("automatic", False) is (outcome == "automatic")

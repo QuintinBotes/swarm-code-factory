@@ -16,8 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "dev.sh"
 
 FAKE_DOCKER = """#!/usr/bin/env bash
+[ -n "${DOCKER_LOG:-}" ] && echo "$*" >>"$DOCKER_LOG"
 case "$*" in
   *" logs "*) echo "forge_pat_abcdefghijklmnopqrstuvwxyz" ;;
+  *" config "*) echo '{"services": {"db": {"environment": {"POSTGRES_USER": "scf"}}}}' ;;
 esac
 exit 0
 """
@@ -40,7 +42,8 @@ Seed complete: workspace slug='demo' admin='admin@forge.local' project='DEMO'
 def _repo(tmp_path: Path) -> Path:
     """A copy of the scripts, so a run writes its token file there, not in this checkout."""
     repo = tmp_path / "repo"
-    shutil.copytree(ROOT / "scripts", repo / "scripts")
+    for scripts in ("scripts", "deploy/scripts"):
+        shutil.copytree(ROOT / scripts, repo / scripts)
     return repo
 
 
@@ -140,11 +143,24 @@ def test_an_exported_token_overrides_the_file(tmp_path: Path) -> None:
 def test_a_token_in_env_dev_is_called_out_as_unused(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     env_dev = repo / "deploy" / ".env.dev"
-    env_dev.parent.mkdir(parents=True)
+    env_dev.parent.mkdir(parents=True, exist_ok=True)
     env_dev.write_text("SCF_CLI_BRIDGE_TOKEN=pasted-by-hand\n")
     result = _run(tmp_path)
     assert "sets the CLI bridge token, which is not used" in result.stderr
     assert "pasted-by-hand" not in result.stderr
+
+
+def test_up_moves_a_dev_stack_from_before_the_rename_first(tmp_path: Path) -> None:
+    """The project is scf-dev; forge-dev's volumes are copied, and the database role
+    is checked, before anything starts (deploy/scripts/migrate-names.sh)."""
+    log = tmp_path / "docker.log"
+    _up(tmp_path, DOCKER_LOG=str(log))
+    calls = log.read_text().splitlines()
+    assert any("volume ls -q --filter name=^forge-dev_" in c for c in calls)
+    assert any(c.startswith("compose -p scf-dev ") for c in calls)
+    first_build = next(i for i, c in enumerate(calls) if "--build" in c)
+    role_check = next(i for i, c in enumerate(calls) if "psql -U scf" in c)
+    assert role_check < first_build
 
 
 def test_the_seed_key_is_read_back_from_a_real_seed_log(tmp_path: Path) -> None:
@@ -153,6 +169,7 @@ case "$*" in
   *" logs "*) cat <<'LOG'
 {SEED_LOG}LOG
   ;;
+  *" config "*) echo '{{"services": {{"db": {{"environment": {{"POSTGRES_USER": "scf"}}}}}}}}' ;;
 esac
 exit 0
 """

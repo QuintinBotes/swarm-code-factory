@@ -30,7 +30,7 @@ def compute_cost(usage: ModelUsage, price: ModelPrice | None) -> Decimal:
     """``(prompt/1k)*prompt_usd_per_1k + (completion/1k)*completion_usd_per_1k``.
 
     ``price=None`` -> ``Decimal(0)`` (the caller marks ``priced=False`` and
-    increments ``forge_unpriced_model_total`` — a gap is visible, never silent).
+    increments ``scf_unpriced_model_total`` — a gap is visible, never silent).
     """
     if price is None:
         return Decimal(0)

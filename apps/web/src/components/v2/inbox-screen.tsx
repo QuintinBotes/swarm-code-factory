@@ -22,6 +22,7 @@ import { inboxKeys, useInbox } from "@/lib/api/inbox";
 import type { ApprovalAction, InboxItem, InboxKind } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
+import { changeHref } from "./change-drawer";
 import { holdDecision, useHeldDecisions } from "./held-decisions";
 import { useHotkeys } from "./use-hotkeys";
 
@@ -177,10 +178,13 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
             {selected.kind === "approval" ? (
               <ApprovalDetail key={selected.id} item={selected} client={client} />
             ) : (
-              <div className="px-6 py-5">
+              <div className="flex gap-2 px-6 py-5">
                 <Button asChild size="sm">
                   <Link href={selected.link}>Open</Link>
                 </Button>
+                {selected.id.startsWith("run:") ? (
+                  <ChangeLink runId={selected.id.split(":")[1]} />
+                ) : null}
               </div>
             )}
           </section>
@@ -220,6 +224,16 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
   );
 }
 
+function ChangeLink({ runId }: { runId: string }) {
+  return (
+    <Button asChild size="sm" variant="outline">
+      <Link href={changeHref(runId)} scroll={false}>
+        Show the change
+      </Link>
+    </Button>
+  );
+}
+
 /** The gate behind an approval item, and the decision on it. */
 function ApprovalDetail({ item, client }: { item: InboxItem; client: ScfApiClient }) {
   const approvalId = item.id.slice("approval:".length);
@@ -233,6 +247,8 @@ function ApprovalDetail({ item, client }: { item: InboxItem; client: ScfApiClien
   const actions = context.data?.available_actions?.length
     ? context.data.available_actions
     : DEFAULT_ACTIONS;
+
+  const runId = context.data?.run_trace_ref?.workflow_run_id;
 
   const submit = (decision: ApprovalAction) =>
     holdDecision(
@@ -278,6 +294,11 @@ function ApprovalDetail({ item, client }: { item: InboxItem; client: ScfApiClien
         onRetry={() => void context.refetch()}
         client={client}
       />
+      {typeof runId === "string" ? (
+        <div className="px-6 pb-5">
+          <ChangeLink runId={runId} />
+        </div>
+      ) : null}
       <DecisionBar
         actions={actions}
         activeNote={composing}

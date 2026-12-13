@@ -41,7 +41,7 @@ def _spec(kind: SandboxKind, runtime: str) -> SandboxSpec:
         workspace_id=uuid.uuid4(),
         kind=kind,
         host_worktree_path="/srv/worktrees/runA/tree",
-        worktree_volume="forge_repos",
+        worktree_volume="scf_repos",
         worktree_subpath="runA/tree",
         image="ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
         limits=SandboxResourceLimits(cpus=2.0, memory_mb=4096, pids_limit=512, tmpfs_mb=1024),

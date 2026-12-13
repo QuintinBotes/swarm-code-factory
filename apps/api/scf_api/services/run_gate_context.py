@@ -16,6 +16,7 @@ from typing import Any, ClassVar
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from scf_api.services.run_hold import held_because
 from scf_api.services.spec_version_service import list_versions
 from scf_approval.models import (
     ApprovalAction,
@@ -29,6 +30,7 @@ from scf_contracts import RiskClass, SpecManifest
 from scf_contracts.run_context import (
     CHECKS_KEY,
     CRITERIA_KEY,
+    KNOWLEDGE_FAILED_KEY,
     PLAN_KEY,
     PULL_REQUEST_KEY,
     PULL_REQUESTS_KEY,
@@ -135,6 +137,18 @@ class _RunGateProvider:
                 "SCF found no run or task behind this gate: all it has is a title."
             )
             return context
+        if run is not None and request.gate_type is not GateType.PR:
+            context.run_held = held_because(run.context)
+        for name in (run.context.get(KNOWLEDGE_FAILED_KEY) or []) if run is not None else []:
+            context.risk_flags.append(
+                RiskFlag(
+                    severity="warning",
+                    category="knowledge",
+                    message=f"The knowledge source {name} has never synced: its last sync failed. "
+                    "Agents find nothing from it.",
+                    source="knowledge_sync",
+                )
+            )
         kept = _kept_objective(run)
         spec = _spec(session, task)
         context.goal = kept.get("objective") or task.title

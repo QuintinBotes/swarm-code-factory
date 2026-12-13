@@ -59,7 +59,9 @@ Optional variables, read from the same file:
 | `SCF_MODEL_PROVIDER`, `SCF_MODEL_NAME` | unset | `anthropic` or `openai`. Unset, the API refuses agent runs (HTTP 503) |
 | `SCF_MODEL_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | unset | The model key (BYOK) |
 | `SCF_EMBEDDING_PROVIDER`, `SCF_EMBEDDING_MODEL`, `SCF_EMBEDDING_BASE_URL`, `SCF_EMBEDDING_DIMENSION`, `SCF_EMBEDDING_API_KEY` | unset | The embedder. Unset, knowledge search is keyword (BM25) only |
-| `POSTGRES_USER`, `POSTGRES_DB` | `forge` | Database user and name |
+| `SCF_OUTBOUND_ALLOWLIST` | `[]` | JSON list of private hostnames SCF may call, such as a code host or an embedder on your own network: `["embedder"]` ([security.md](security.md)) |
+| `SCF_SSRF_ALLOW_PRIVATE` | `false` | Let SCF call every private host on your network, not only listed ones ([security.md](security.md)) |
+| `POSTGRES_USER`, `POSTGRES_DB` | `scf` | Database user and name. An install from before the rename keeps `forge`: set both, or rename them ([the rename](rename-to-swarm-code-factory.md#data-names)) |
 | `SCF_VERSION` | `0.1.0` | Tag of the locally built `api` and `worker` images |
 | `SCF_SANDBOX_KIND` | `container` | The sandbox tier agent commands run in: `container`, `gvisor` or `microvm` ([Sandbox tier](#sandbox-tier)) |
 
@@ -155,7 +157,7 @@ Docker Engine (26.1 or newer, for volume subpath mounts) and the curated sandbox
 images ([security.md](security.md#container-sandboxing-f19)).
 
 There is no egress proxy here, so a repository policy that asks for
-`network: egress` fails the run. `gvisor` and `microvm` work when the host
+`network: egress`, or declares a `setup` with `registries`, fails the run. `gvisor` and `microvm` work when the host
 daemon has those runtimes registered. Set `SCF_SANDBOX_KIND` in
 `deploy/.env.single-user` to choose one.
 

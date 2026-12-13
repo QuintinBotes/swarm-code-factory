@@ -4,11 +4,11 @@ Adds the record of what was removed, ``world_fact.removed_at`` with the reason
 ``removed``, and the guards that let the database blank a world row once, when such a
 record names it. No existing fact is rewritten.
 
-Idempotent like 0085: a fresh chain's metadata-driven baseline already has the column,
+Idempotent like 0089: a fresh chain's metadata-driven baseline already has the column,
 the reason and the guards.
 
-Revision ID: 0086_world_removal
-Revises: 0085_world_reading
+Revision ID: 0090_world_removal
+Revises: 0089_world_reading
 Create Date: 2026-12-10
 """
 
@@ -29,8 +29,8 @@ from scf_db.models.world import (
 )
 
 # revision identifiers, used by Alembic.
-revision: str = "0086_world_removal"
-down_revision: str | None = "0085_world_reading"
+revision: str = "0090_world_removal"
+down_revision: str | None = "0089_world_reading"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

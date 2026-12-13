@@ -7,7 +7,7 @@ writes one immutable ``cost.repriced`` audit row (the worker writes
 :class:`AuditLog` rows directly — it must not import ``scf_api``; same
 precedent as the F30 authz purge task).
 
-``obs.refresh_freshness_gauges`` samples ``forge_mcp_freshness_lag_seconds``
+``obs.refresh_freshness_gauges`` samples ``scf_mcp_freshness_lag_seconds``
 per MCP connection from each MCP-backed knowledge source's last sync timestamp
 (freshness lag is a sampled gauge, not an event). Runs on Celery beat.
 
@@ -116,7 +116,7 @@ def run_refresh_freshness(
     metrics: ScfMetrics | None = None,
     now: datetime | None = None,
 ) -> dict[str, float]:
-    """Set ``forge_mcp_freshness_lag_seconds{connection}`` per MCP connection.
+    """Set ``scf_mcp_freshness_lag_seconds{connection}`` per MCP connection.
 
     A connection's lag is measured from the most-recent ``last_synced_at``
     across its MCP-backed knowledge sources; never-synced sources are skipped

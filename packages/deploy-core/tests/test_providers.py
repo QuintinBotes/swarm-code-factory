@@ -14,7 +14,13 @@ from scf_deploy.providers import (
     NullDeployProvider,
     WebhookCommandProvider,
 )
-from scf_deploy.schemas import DeployHandle, DeployRequest, DeployStatus
+from scf_deploy.schemas import (
+    DeployHandle,
+    DeployProviderConfig,
+    DeployRequest,
+    DeployStatus,
+    masked_provider_config,
+)
 
 
 def _req(**kw: Any) -> DeployRequest:
@@ -56,7 +62,7 @@ class _FakeGHClient:
 
     def dispatch_workflow(self, repo_id, *, workflow_file, ref, inputs):
         self.dispatched.append(
-            {"repo_id": repo_id, "workflow_file": workflow_file, "inputs": inputs}
+            {"repo_id": repo_id, "workflow_file": workflow_file, "ref": ref, "inputs": inputs}
         )
         return {"id": "run-1", "html_url": "https://gh/run/1"}
 
@@ -65,17 +71,42 @@ class _FakeGHClient:
         return {"id": "dep-9", "url": "https://gh/dep/9"}
 
     def get_deployment_status(self, repo_id, external_id):
+        assert (repo_id, external_id) == ("github.com/org/api", "dep-9")
         return {"state": "success", "description": "ok"}
 
+    def get_workflow_run(self, repo_id, external_id):
+        assert (repo_id, external_id) == ("github.com/org/api", "run-1")
+        return self.run
 
-def test_github_actions_dispatches_once_and_maps_status() -> None:
+
+@pytest.mark.parametrize(
+    ("run", "state", "finished"),
+    [
+        ({"status": "queued", "conclusion": None}, "in_progress", False),
+        ({"status": "completed", "conclusion": "success"}, "success", True),
+        ({"status": "completed", "conclusion": "cancelled"}, "failure", True),
+    ],
+)
+def test_github_actions_dispatches_once_and_maps_status(
+    run: dict[str, Any], state: str, finished: bool
+) -> None:
     client = _FakeGHClient()
+    client.run = run
     provider = GitHubActionsProvider(client)
-    handle = provider.trigger(_req(config={"workflow_file": "deploy.yml", "ref": "main"}))
-    assert len(client.dispatched) == 1
+    handle = provider.trigger(_req(config={"workflow_file": "deploy.yml"}))
+    [dispatched] = client.dispatched
+    assert dispatched["ref"] is None  # a commit is not a ref GitHub dispatches
+    assert dispatched["inputs"] == {"environment": "staging", "commit_sha": "abc123"}
     assert handle.external_id == "run-1"
     status = provider.get_status(handle)
-    assert status.state == "success" and status.finished is True
+    assert (status.state, status.finished) == (state, finished)
+
+
+def test_github_actions_without_a_run_id_is_an_error() -> None:
+    client = _FakeGHClient()
+    client.dispatch_workflow = lambda *a, **k: {"id": None}
+    with pytest.raises(ProviderError, match="which run"):
+        GitHubActionsProvider(client).trigger(_req())
 
 
 def test_github_deployments_creates_and_supports_rollback() -> None:
@@ -84,6 +115,7 @@ def test_github_deployments_creates_and_supports_rollback() -> None:
     handle = provider.trigger(_req(config={"environment": "production"}))
     assert client.created[0]["environment"] == "production"
     assert handle.external_id == "dep-9"
+    assert provider.get_status(handle).state == "success"
     assert provider.supports_native_rollback() is True
 
 
@@ -93,20 +125,73 @@ class _FakeWebhook:
 
     def post(self, url, *, method, headers, json):
         self.calls.append({"url": url, "headers": headers, "json": json})
-        return {"id": "wh-1", "url": url}
+        return {"id": "a/b", "url": url}
+
+    def get(self, url, *, headers):
+        self.calls.append({"url": url, "headers": headers})
+        return {"state": "failure", "description": "no disk"}
 
 
-def test_webhook_posts_with_secret_header() -> None:
+def test_webhook_posts_with_secret_header_and_reads_the_status_url() -> None:
     client = _FakeWebhook()
-    provider = WebhookCommandProvider(client)
-    provider.trigger(
-        _req(config={"url": "https://hooks/deploy", "secret": "s3cr3t", "secret_header": "X-Sig"})
+    config = {
+        "url": "https://hooks/deploy",
+        "status_url": "https://hooks/deploys/{id}",
+        "secret_header": "X-Sig",
+    }
+    provider = WebhookCommandProvider(client, config=config, secret="s3cr3t")
+    handle = provider.trigger(_req(config=config))
+    assert provider.get_status(handle) == DeployStatus(
+        state="failure", detail="no disk", finished=True
     )
-    assert client.calls[0]["headers"]["X-Sig"] == "s3cr3t"
+    assert client.calls[1] == {
+        "url": "https://hooks/deploys/a%2Fb",
+        "headers": {"X-Sig": "s3cr3t"},
+    }
+    assert client.calls[0]["headers"] == {"X-Sig": "s3cr3t"}
+
+
+@pytest.mark.parametrize(
+    ("config", "restores"),
+    [({}, False), ({"can_restore": "yes"}, False), ({"can_restore": True}, True)],
+)
+def test_webhook_restores_only_when_its_config_says_so(
+    config: dict[str, Any], restores: bool
+) -> None:
+    provider = WebhookCommandProvider(_FakeWebhook(), config=config)
+    assert provider.supports_native_rollback() is restores
+
+
+def test_a_provider_config_holds_no_secret() -> None:
+    with pytest.raises(ValueError, match="secret_name"):
+        DeployProviderConfig.model_validate({"provider": "webhook", "secret": "s3cr3t"})
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["Authorization", "Cookie", "X-Auth-Token", "X-Client-Secret", "x-api-key", "X-Password"],
+)
+def test_a_credential_is_named_not_put_in_the_headers(header: str) -> None:
+    with pytest.raises(ValueError, match="secret_name"):
+        DeployProviderConfig.model_validate({"headers": {"X-Team": "web", header: "v"}})
+
+    stored = {"provider": "webhook", "secret": "v", "headers": {header: "v", "X-Team": "web"}}
+    assert masked_provider_config(stored) == {
+        "provider": "webhook",
+        "secret": "***",
+        "headers": {header: "***", "X-Team": "web"},
+    }
+    assert stored["secret"] == "v"
+
+
+def test_headers_map_names_to_values() -> None:
+    DeployProviderConfig.model_validate({"headers": {"X-Team": "web"}})
+    with pytest.raises(ValueError, match="headers"):
+        DeployProviderConfig.model_validate({"headers": [["X-Team", "web"]]})
 
 
 def test_webhook_requires_url() -> None:
-    provider = WebhookCommandProvider(_FakeWebhook())
+    provider = WebhookCommandProvider(_FakeWebhook(), config={})
     with pytest.raises(ProviderError):
         provider.trigger(_req(config={}))
 
