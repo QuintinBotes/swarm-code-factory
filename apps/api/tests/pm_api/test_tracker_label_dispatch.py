@@ -47,7 +47,7 @@ def _secret(pm_service, vault, connection_id: str) -> str:
 def _delivery(provider: str, secret: str) -> tuple[bytes, dict[str, str]]:
     if provider == "jira":
         body = (SDK_FIXTURES / "jira/webhooks/labels_added_with_status.json").read_bytes()
-        return body, {"X-Forge-PM-Secret": secret}
+        return body, {"X-Scf-PM-Secret": secret}
     if provider == "gitlab":
         body = (SDK_FIXTURES / "gitlab/webhooks/issue_label_added.json").read_bytes()
         return body, {"X-Gitlab-Token": secret}
@@ -148,7 +148,7 @@ def test_scf_own_comment_echo_is_suppressed_at_intake(
     }[provider]
     body = json.dumps(data).encode()
     headers = {
-        "jira": {"X-Forge-PM-Secret": secret},
+        "jira": {"X-Scf-PM-Secret": secret},
         "linear": {"Linear-Signature": sign_linear(secret, body)},
         "gitlab": {"X-Gitlab-Token": secret},
     }[provider]

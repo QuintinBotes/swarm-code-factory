@@ -32,11 +32,19 @@ from sqlalchemy import select
 
 from scf_api.observability.redaction import redact_text
 from scf_api.services.approval_repository_db import SqlAlchemyApprovalRepository
-from scf_api.services.inbox import run_items
+from scf_api.services.factory_pause import recent
+from scf_api.services.inbox import factory_items, run_items
 from scf_api.services.inbox_sources import workspace_source_items
 from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_approval.models import GateStatus
-from scf_db.models import AgentRun, ChangeOutcome, Task, WorkflowRun
+from scf_db.models import (
+    AgentRun,
+    ChangeOutcome,
+    FactoryPause,
+    FactoryStop,
+    Task,
+    WorkflowRun,
+)
 from scf_db.models.enums import RunStatus
 from scf_db.models.factory_metrics import CHANGE_LANDED
 from scf_obs.analytics.factory import PRIMARY_ROLE, SqlFactoryMetricsReader
@@ -160,6 +168,8 @@ class DigestSnapshot:
     approvals: list[DigestPendingApproval] = field(default_factory=list)
     #: What else waits on a person: how many, by reason (#625).
     waiting: dict[str, int] = field(default_factory=dict)
+    #: Each factory pause in force or lifted in the window, as one line (#610).
+    pauses: list[str] = field(default_factory=list)
     spend_usd: Decimal = Decimal(0)
     unpriced_cost_events: int = 0
 
@@ -188,6 +198,9 @@ def _waited(since: datetime, until: datetime) -> str:
 def build_digest(snapshot: DigestSnapshot) -> str:
     """The digest message: one section per non-empty kind, or one line for an empty day."""
     sections: list[str] = []
+    if snapshot.pauses:
+        lines = [f"• {_clean(line, _REASON_MAX)}" for line in snapshot.pauses]
+        sections.append("*Factory pauses*\n" + "\n".join(lines))
     if snapshot.merged:
         lines = [_change_line(c) for c in snapshot.merged]
         sections.append(f"*Merged ({len(lines)})*\n" + "\n".join(lines))
@@ -242,6 +255,14 @@ def _url(value: Any) -> str | None:
     return value if isinstance(value, str) and value.startswith("https://") else None
 
 
+def _pause_line(row: FactoryPause | FactoryStop, covers: str) -> str:
+    by = f"{row.reason} ({row.paused_by})"
+    if row.resumed_at is None:
+        return f"paused for {covers}: {by}"
+    why = f": {row.resume_reason}" if row.resume_reason else ""
+    return f"paused for {covers}: {by}, resumed by {row.resumed_by}{why}"
+
+
 def collect_snapshot(
     session_factory: sessionmaker[Session], *, workspace_id: uuid.UUID, until: datetime
 ) -> DigestSnapshot:
@@ -263,6 +284,7 @@ def collect_snapshot(
             item.exception.value
             for item in [
                 *run_items(session, workspace_id),
+                *factory_items(session, workspace_id),
                 *workspace_source_items(session, workspace_id=workspace_id, analytics=analytics),
             ]
             # A run that failed long ago holds nothing up: it is not repeated every day.
@@ -371,9 +393,14 @@ def collect_snapshot(
                 fallback = f"Pull request #{pr['number']}"
                 opened.append(DigestChange(title(flow.task_id, fallback), _url(pr.get("url"))))
 
+        pauses = [
+            _pause_line(row, covers) for row, covers in recent(session, workspace_id, since=since)
+        ]
+
     return DigestSnapshot(
         workspace_id=workspace_id,
         until=until,
+        pauses=pauses,
         merged=merged,
         opened=opened,
         stopped=stopped,

@@ -12,9 +12,11 @@ from scf_api.auth.providers import (
     ChainSecretProvider,
     EnvSecretProvider,
     FileSecretProvider,
+    VaultSecretProvider,
     resolve_secret,
     set_default_provider,
 )
+from scf_contracts import legacy_names
 
 
 def test_env_provider_reads_plain_value() -> None:
@@ -104,3 +106,47 @@ def _reset_default_provider() -> Iterator[None]:
     # Guard against a leaked default provider from any test above.
     yield
     providers.set_default_provider(None)
+
+
+class _FakeKV:
+    """A Vault KV-v2 client that holds secrets at the given paths and refuses any other."""
+
+    def __init__(self, paths: dict[str, dict[str, str]]) -> None:
+        self.paths = paths
+        self.secrets = self
+        self.kv = self
+        self.v2 = self
+
+    def read_secret_version(self, *, path: str, mount_point: str) -> dict:
+        if path not in self.paths:
+            raise LookupError(f"no secret at {mount_point}/{path}")
+        return {"data": {"data": self.paths[path]}}
+
+
+def _vault(paths: dict[str, dict[str, str]], **kwargs: str) -> VaultSecretProvider:
+    return VaultSecretProvider(
+        addr="http://vault", token="t", mount="secret", client=_FakeKV(paths), **kwargs
+    )
+
+
+def test_vault_reads_the_new_path_first() -> None:
+    paths = {"scf": {"K": "new"}, "forge": {"K": "old"}}
+    assert _vault(paths, path="scf", legacy_path="forge").get("K") == "new"
+
+
+def test_vault_falls_back_to_the_path_before_the_rename(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(legacy_names, "_warned", set())
+    assert _vault({"forge": {"K": "old"}}, path="scf", legacy_path="forge").get("K") == "old"
+    assert "the Vault path 'forge' is deprecated, use 'scf'" in caplog.text
+
+
+def test_vault_without_either_path_raises_the_new_paths_error() -> None:
+    with pytest.raises(LookupError, match="secret/scf"):
+        _vault({}, path="scf", legacy_path="forge").get("K")
+
+
+def test_a_configured_vault_path_has_no_fallback() -> None:
+    with pytest.raises(LookupError, match="secret/mine"):
+        _vault({"forge": {"K": "old"}}, path="mine").get("K")

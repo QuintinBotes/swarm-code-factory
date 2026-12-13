@@ -6,16 +6,9 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from scf_agent.interrupts import SoftTimeLimitExceeded
 from scf_agent.providers.usage import UsageAccumulator
 from scf_contracts import AgentObjective, ModelMessage, ModelToolCall, RunStopReason, Step
-
-try:  # Celery's soft time limit is an Exception: a step listener must not swallow it (#635)
-    from celery.exceptions import SoftTimeLimitExceeded
-except ImportError:  # pragma: no cover - the runtime without Celery
-
-    class SoftTimeLimitExceeded(Exception):  # type: ignore[no-redef]
-        """Never raised: stands in when Celery is not installed."""
-
 
 __all__ = ["AgentState"]
 

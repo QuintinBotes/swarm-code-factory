@@ -6,7 +6,7 @@ Idempotent like 0071: the baseline is metadata-driven, so on a fresh chain the t
 already exist and ``upgrade`` changes nothing.
 
 Revision ID: 0092_paging
-Revises: 0087_budget_scopes
+Revises: 0089_world_reading
 Create Date: 2026-12-10
 """
 
@@ -22,7 +22,7 @@ from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
 revision: str = "0092_paging"
-down_revision: str | None = "0087_budget_scopes"
+down_revision: str | None = "0089_world_reading"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

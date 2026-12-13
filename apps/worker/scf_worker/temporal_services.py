@@ -68,6 +68,7 @@ from scf_contracts.run_context import (
 )
 from scf_contracts.run_events import RunEventDraft, RunEventType
 from scf_db.default_branch import resolve_task_bases
+from scf_db.factory_pause import pauses_in_force, target_repos
 from scf_db.models import (
     AgentRun,
     AgentRunEvent,
@@ -121,6 +122,7 @@ from scf_worker.review import (
     REVIEWER_ROLE,
     ReviewerRefused,
     ensure_heterogeneous,
+    metered_check_client,
     refuse_silent_cli,
     review_change,
     reviewer_client,
@@ -151,6 +153,7 @@ from scf_workflow.red_team_gate import (
 )
 from scf_workflow.temporal.activities import (
     ApprovalFn,
+    FactoryPausedFn,
     GuardInputsFn,
     NotifyFn,
     OpenPrFn,
@@ -165,6 +168,7 @@ from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ApprovalInput,
     ChecksResult,
+    FactoryGateInput,
     GuardInputs,
     GuardInputsRequest,
     NotifyInput,
@@ -1010,6 +1014,19 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
     return run
 
 
+def factory_gate_service(factory: sessionmaker[Session]) -> FactoryPausedFn:
+    """``scf.factory_gate``: whether a run must wait where it is (#610)."""
+
+    def paused(inp: FactoryGateInput) -> bool:
+        with factory() as session:
+            run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            task = session.get(Task, run.task_id)
+            repos = target_repos(task.repo_targets) if task is not None else []
+            return bool(pauses_in_force(session, inp.workspace_id, repos))
+
+    return paused
+
+
 def notify_service(factory: sessionmaker[Session]) -> NotifyFn:
     """Record that the workflow paused the run for a person (#250).
 
@@ -1140,6 +1157,17 @@ def run_checks_service(
             )
         target = AgentObjective(objective="checks", repo_targets=targets).primary_repo_target
         assert target is not None  # the agent run resolved this repository
+        reviewer_, adversary_, verifier_ = (
+            metered_check_client(
+                make,
+                factory,
+                workspace_id=inp.workspace_id,
+                workflow_run_id=inp.workflow_run_id,
+                task=task,
+                repository=target.repo,
+            )
+            for make in (reviewer, adversary, verifier)
+        )
         objective = AgentObjective(
             objective="checks",
             context={
@@ -1249,7 +1277,7 @@ def run_checks_service(
                 builder=agent_run,
                 project_id=task.project_id,
                 criteria=criteria,
-                verifier=verifier,
+                verifier=verifier_,
             )
             runs += [audit] if audit is not None else []
         if proof_pause is not None or not all(r.passed for r in runs):
@@ -1276,7 +1304,7 @@ def run_checks_service(
                 head=str(head),
                 builder=agent_run,
                 project_id=task.project_id,
-                reviewer=reviewer,
+                reviewer=reviewer_,
                 read_first=read_first,
             )
         except ReviewerRefused as refused:
@@ -1303,7 +1331,7 @@ def run_checks_service(
                 builder=agent_run,
                 task=task,
                 policy=policy,
-                adversary=adversary,
+                adversary=adversary_,
                 risk=risk,
             )
             runs += [scan] if scan is not None else []

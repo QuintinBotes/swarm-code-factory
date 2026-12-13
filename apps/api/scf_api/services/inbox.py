@@ -12,6 +12,8 @@ Items are read from where each waiting state is already recorded, never copied:
   failed agent run outside any workflow;
 * ``changes_requested``: a review that requested changes on a run's pull request,
   until a new commit is pushed, a new attempt starts or the pull request closes;
+* ``factory_paused``: a pause in force over the workspace, and for a day after it ends
+  ``factory_resumed`` (#610);
 * ``deploy_gate``, ``spec_question``, ``incident``, ``budget_over_cap`` and ``page``: see
   :mod:`scf_api.services.inbox_sources` (#617).
 
@@ -19,7 +21,7 @@ Each names its :class:`ExceptionReason`, which the inbox groups by (#625).
 
 A caller gets only what they may act on: a run or a review takes the write permission,
 which moves runs. An item with work waiting on it is ``blocking``; here that is all of
-them but a failed run.
+them but a failed run and a pause that has ended.
 
 An item leaves on its own when its source resolves. A member's ``done`` or
 ``dismissed`` mark hides an item from that member only; a mark whose item is gone
@@ -30,7 +32,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -39,6 +41,7 @@ from sqlalchemy.orm import Session
 from scf_api.auth.rbac import Permission, can
 from scf_api.deps import Principal
 from scf_api.schemas.inbox import InboxItem, InboxKind
+from scf_api.services.factory_pause import recent
 from scf_api.services.run_hold import held_because
 from scf_approval.models import ApprovalSummary, GateType
 from scf_contracts.exception_reasons import (
@@ -54,7 +57,7 @@ from scf_db.models.inbox import InboxItemState
 from scf_obs.analytics.factory import FOREIGN_COMMIT, REVIEW_CHANGES_REQUESTED
 from scf_workflow.temporal.ids import agent_run_id
 
-__all__ = ["inbox_items", "run_items", "set_item_state", "sort_key"]
+__all__ = ["factory_items", "inbox_items", "run_items", "set_item_state", "sort_key"]
 
 _EPOCH = datetime.min.replace(tzinfo=UTC)
 _NOT_BUILDERS = ("reviewer", "verifier")
@@ -63,6 +66,8 @@ _GATE_REASONS = {
     GateType.AUTOMATION_ACTION: ExceptionReason.HELD_ACTION,
     GateType.DEPLOY: ExceptionReason.DEPLOY_APPROVAL,
 }
+#: How long a lifted factory pause stays in the inbox as news.
+RESUMED_SHOWN_FOR = timedelta(days=1)
 
 
 def _utc(value: datetime | None) -> datetime:
@@ -236,6 +241,28 @@ def _review_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
     return items
 
 
+def factory_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
+    """A pause over the workspace, and one lifted in the last day; neither pages."""
+    items: list[InboxItem] = []
+    for row, covers in recent(session, workspace_id, since=datetime.now(UTC) - RESUMED_SHOWN_FOR):
+        resumed = row.resumed_at is not None
+        items.append(
+            InboxItem(
+                id=f"factory:{row.id}:{'resumed' if resumed else 'paused'}",
+                kind="factory_resumed" if resumed else "factory_paused",
+                exception=ExceptionReason.FACTORY_PAUSED,
+                title=f"The factory is {'running again' if resumed else 'paused'} for {covers}",
+                reason=(row.resume_reason or f"resumed by {row.resumed_by}")
+                if resumed
+                else row.reason,
+                urgency="normal" if resumed else "blocking",
+                waiting_since=_utc(row.resumed_at or row.paused_at),
+                link="/runs",
+            )
+        )
+    return items
+
+
 def sort_key(item: InboxItem) -> tuple[bool, datetime, str]:
     return item.urgency != "blocking", item.waiting_since, item.id
 
@@ -265,6 +292,7 @@ def inbox_items(
     items += sources
     if can(principal.role, Permission.WRITE):
         items += run_items(session, workspace_id)
+    items += factory_items(session, workspace_id)
     states: dict[str, Any] = dict(
         session.execute(
             select(InboxItemState.item_id, InboxItemState.state).where(

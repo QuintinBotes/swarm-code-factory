@@ -30,6 +30,8 @@ class ExceptionReason(enum.StrEnum):
     """What a person is needed for."""
 
     # A decision a person makes.
+    #: A person paused the factory; whether to resume is theirs to decide (#610).
+    FACTORY_PAUSED = "factory_paused"
     APPROVAL = "approval"
     DEPLOY_APPROVAL = "deploy_approval"
     HELD_ACTION = "held_action"

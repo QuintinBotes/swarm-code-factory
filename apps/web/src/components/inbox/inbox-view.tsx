@@ -19,6 +19,7 @@ const REASON_LABELS: Record<ExceptionReason, string> = {
   fuse_tripped: "Autonomy withdrawn",
   canary_restore_failed: "Failed canary restores",
   security_finding: "Security findings",
+  factory_paused: "Factory paused",
   approval: "Approvals",
   deploy_approval: "Deployments",
   held_action: "Held actions",
