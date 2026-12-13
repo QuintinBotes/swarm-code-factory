@@ -240,7 +240,7 @@ def test_a_session_decision_records_the_web_surface(stack: Stack) -> None:
 
 def test_a_surface_header_is_ignored(stack: Stack) -> None:
     approval_id = open_gate(stack.client, session_jwt(ADMIN, UserRole.ADMIN))
-    headers = {**bearer(session_jwt(MEMBER, UserRole.MEMBER)), "X-Forge-Surface": "tervin"}
+    headers = {**bearer(session_jwt(MEMBER, UserRole.MEMBER)), "X-Scf-Surface": "tervin"}
     resp = stack.client.post(
         f"/approvals/{approval_id}/decision", headers=headers, json={"decision": "approve"}
     )

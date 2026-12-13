@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from scf_contracts.enums import Direction
+from scf_contracts.legacy_names import pm_secret
 from scf_contracts.pm import (
     AdapterContext,
     ExternalTask,
@@ -38,7 +39,7 @@ from scf_integrations.pm.base import BaseAdapter
 from scf_integrations.pm.errors import MappingError, PMAuthError, ProviderError
 from scf_integrations.pm.monday import mapping
 from scf_integrations.pm.monday.client import MondayClient
-from scf_integrations.pm.monday.webhooks import SECRET_HEADER, parse_monday, verify_monday
+from scf_integrations.pm.monday.webhooks import parse_monday, verify_monday
 
 
 def _parse_dt(value: Any) -> datetime:
@@ -200,8 +201,7 @@ class MondayAdapter(BaseAdapter):
 
     def verify_webhook(self, body: bytes, headers: dict[str, str], secret: str) -> bool:
         lowered = {k.lower(): v for k, v in headers.items()}
-        provided = lowered.get(SECRET_HEADER)
-        return verify_monday(secret, provided)
+        return verify_monday(secret, pm_secret(lowered))
 
     async def register_webhook(self, callback_url: str, secret: str) -> str:
         result = await self.client.create_webhook(self.ctx.external_project_id, callback_url)

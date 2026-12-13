@@ -74,8 +74,21 @@ def enum_type[E: enum.Enum](enum_cls: type[E], *, length: int | None = None) -> 
     )
 
 
-#: Name of the shared plpgsql function that raises on UPDATE/DELETE.
+#: Name of the shared plpgsql function that raises on UPDATE/DELETE (and TRUNCATE).
 _IMMUTABILITY_FN = "forge_block_mutation"
+
+
+def _immutability_fn_ddl() -> DDL:
+    return DDL(
+        f"""
+        CREATE OR REPLACE FUNCTION {_IMMUTABILITY_FN}() RETURNS trigger AS $$
+        BEGIN
+            RAISE EXCEPTION 'table %% is append-only and cannot be modified',
+                TG_TABLE_NAME;
+        END;
+        $$ LANGUAGE plpgsql;
+        """
+    )
 
 
 def attach_immutability_trigger(table: FromClause) -> None:
@@ -93,16 +106,6 @@ def attach_immutability_trigger(table: FromClause) -> None:
     if not isinstance(table, Table):  # pragma: no cover - defensive, never hit
         raise TypeError("attach_immutability_trigger requires a mapped Table")
 
-    create_fn = DDL(
-        f"""
-        CREATE OR REPLACE FUNCTION {_IMMUTABILITY_FN}() RETURNS trigger AS $$
-        BEGIN
-            RAISE EXCEPTION 'table %% is append-only and cannot be modified',
-                TG_TABLE_NAME;
-        END;
-        $$ LANGUAGE plpgsql;
-        """
-    )
     trigger_name = f"{table.name}_immutable"
     create_trigger = DDL(
         f"""
@@ -113,9 +116,27 @@ def attach_immutability_trigger(table: FromClause) -> None:
     )
     drop_trigger = DDL(f"DROP TRIGGER IF EXISTS {trigger_name} ON {table.name};")
 
-    event.listen(table, "after_create", create_fn.execute_if(dialect="postgresql"))
+    fn = _immutability_fn_ddl()
+    event.listen(table, "after_create", fn.execute_if(dialect="postgresql"))
     event.listen(table, "after_create", create_trigger.execute_if(dialect="postgresql"))
     event.listen(table, "before_drop", drop_trigger.execute_if(dialect="postgresql"))
+
+
+def truncate_trigger_sql(table_name: str) -> str:
+    """The trigger that refuses a TRUNCATE, which a row trigger never sees."""
+    return f"""
+        CREATE TRIGGER {table_name}_no_truncate
+        BEFORE TRUNCATE ON {table_name}
+        FOR EACH STATEMENT EXECUTE FUNCTION {_IMMUTABILITY_FN}();
+        """
+
+
+def attach_truncate_trigger(table: FromClause) -> None:
+    """Refuse TRUNCATE on ``table`` too, on Postgres; it goes when the table does."""
+    if not isinstance(table, Table):  # pragma: no cover - defensive, never hit
+        raise TypeError("attach_truncate_trigger requires a mapped Table")
+    for ddl in (_immutability_fn_ddl(), DDL(truncate_trigger_sql(table.name))):
+        event.listen(table, "after_create", ddl.execute_if(dialect="postgresql"))
 
 
 class Base(DeclarativeBase):

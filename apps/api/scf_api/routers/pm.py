@@ -41,6 +41,7 @@ from scf_api.services.pm_service import (
     PMConnectionNotFound,
     PMConnectionService,
 )
+from scf_contracts.legacy_names import LEGACY_PM_SECRET_HEADER, PM_SECRET_HEADER
 from scf_contracts.pm import PMConnectionConfig, PMProvider
 from scf_db.models.enums import PMSyncState
 from scf_db.models.pm import PMConnection
@@ -264,16 +265,18 @@ def resume_dispatch(principal: WorkspaceAdminDep, service: PMServiceDep) -> PMDi
 # lacking it is rejected up-front (cheap, no DB) as unsigned: both correct
 # security behaviour and what keeps a bare/unsigned probe from reaching storage.
 # ``generic`` is absent: its signature scheme lives in a per-connection config.
-_SIGNATURE_HEADERS: dict[PMProvider, str] = {
-    PMProvider.jira: "x-forge-pm-secret",
-    PMProvider.linear: "linear-signature",
-    PMProvider.asana: "x-hook-signature",
-    PMProvider.monday: "x-forge-pm-secret",
-    PMProvider.github_projects: "x-hub-signature-256",
-    PMProvider.github_issues: "x-hub-signature-256",
-    PMProvider.clickup: "x-signature",
-    PMProvider.trello: "x-trello-webhook",
-    PMProvider.gitlab: "x-gitlab-token",
+# Jira and monday.com send the shared secret under either name until 0.2.0.
+_PM_SECRET = (PM_SECRET_HEADER, LEGACY_PM_SECRET_HEADER)
+_SIGNATURE_HEADERS: dict[PMProvider, tuple[str, ...]] = {
+    PMProvider.jira: _PM_SECRET,
+    PMProvider.linear: ("linear-signature",),
+    PMProvider.asana: ("x-hook-signature",),
+    PMProvider.monday: _PM_SECRET,
+    PMProvider.github_projects: ("x-hub-signature-256",),
+    PMProvider.github_issues: ("x-hub-signature-256",),
+    PMProvider.clickup: ("x-signature",),
+    PMProvider.trello: ("x-trello-webhook",),
+    PMProvider.gitlab: ("x-gitlab-token",),
 }
 
 
@@ -281,10 +284,10 @@ _SIGNATURE_HEADERS: dict[PMProvider, str] = {
 async def webhook(
     provider: PMProvider, connection_id: uuid.UUID, request: Request, service: PMServiceDep
 ) -> Response:
-    header = _SIGNATURE_HEADERS.get(provider)
-    if header is None:
+    names = _SIGNATURE_HEADERS.get(provider)
+    if names is None:
         raise HTTPException(status_code=404, detail="no webhook intake for this provider")
-    if not request.headers.get(header):
+    if not any(request.headers.get(name) for name in names):
         raise HTTPException(status_code=401, detail="missing webhook signature")
     connection = service.get_connection_any_workspace(connection_id)
     if connection is None or connection.provider.value != provider.value:

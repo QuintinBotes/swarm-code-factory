@@ -45,8 +45,8 @@ module "control_plane" {
 
   enable_floating_ip = var.enable_floating_ip
 
-  forge_repo_url    = var.forge_repo_url
-  forge_repo_ref    = var.forge_repo_ref
+  scf_repo_url      = var.forge_repo_url != null ? var.forge_repo_url : var.scf_repo_url
+  scf_repo_ref      = var.forge_repo_ref != null ? var.forge_repo_ref : var.scf_repo_ref
   compose_autostart = var.compose_autostart
 }
 
@@ -66,4 +66,12 @@ module "cloudflare" {
   # Prefer the floating IP (stable across primary replacement) as the
   # non-tunnel origin fallback; otherwise fall back to the primary's IP.
   origin_ipv4 = var.enable_tunnel ? null : coalesce(module.control_plane.floating_ip, module.control_plane.primary_ipv4)
+}
+
+# Variables named before the rename are still read until 0.2.0; plan warns while one is set.
+check "legacy_repo_variables" {
+  assert {
+    condition     = var.forge_repo_url == null && var.forge_repo_ref == null
+    error_message = "forge_repo_url and forge_repo_ref are deprecated, use scf_repo_url and scf_repo_ref (removed in 0.2.0)."
+  }
 }

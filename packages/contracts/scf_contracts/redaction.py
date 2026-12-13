@@ -55,12 +55,12 @@ _AUTH_SCHEME_RE = re.compile(
 )
 # Not after a ``-``, so a run of ``eyJ-eyJ-...`` is scanned once.
 _JWT_RE = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
-#: SCF's own credentials: ``<prefix>_<kind>_<random>`` as the API (``generate_api_token``)
-#: and ``scf_auth.keys`` mint them, and ``scf_auth.tokens``' service token. The kind is
-#: required, so identifiers that share the prefix (``scf_api``) are left alone. ``scf_`` is
-#: matched beside the prefix keys carry today, so keys still match once it is renamed.
+#: SCF's own credentials: ``scf_<kind>_<random>`` as the API (``generate_api_token``, the
+#: SCIM and run tokens) and ``scf_auth.keys`` mint them, and ``scf_auth.tokens``' service
+#: token; keys minted before the rename carry the old prefix and still match. The kind is
+#: required, so identifiers that share the prefix (``scf_api``) are left alone.
 #: One pattern, used here, by ``scf_auth.redaction`` and by the API's log filter.
-_PLATFORM_KEY_KINDS = "pat|svc|agt|int|system|model_provider|integration_token|mcp_token"
+_PLATFORM_KEY_KINDS = "pat|svc|agt|int|scim|run|system|model_provider|integration_token|mcp_token"
 PLATFORM_KEY_PATTERN = (
     rf"\b(?:scf_(?:{_PLATFORM_KEY_KINDS})|forge_(?:{_PLATFORM_KEY_KINDS}))_[A-Za-z0-9_\-]{{20,}}"
 )

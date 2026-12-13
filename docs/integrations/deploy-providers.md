@@ -55,9 +55,10 @@ environment's `deploy_timeout_s` (30 minutes) fails.
 
 To send a secret, store it in the workspace vault (`POST /auth/secrets`) under a name that
 starts with `deploy_`, and give that name as `secret_name`. Both requests carry it in the
-`X-Forge-Signature` header, or in `secret_header`. `headers` are for everything else: a name
-that suggests a credential (`Authorization`, `Cookie`, or one with `token`, `secret`, `key`
-or `password` in it) is refused, and its value is masked when a pipeline is read.
+`X-Scf-Signature` header (and, until 0.2.0, under its earlier name `X-Forge-Signature`), or
+in `secret_header` alone. `headers` are for everything else: a name that suggests a
+credential (`Authorization`, `Cookie`, or one with `token`, `secret`, `key` or `password`
+in it) is refused, and its value is masked when a pipeline is read.
 
 Set `can_restore` when the webhook deploys whichever commit it is sent. SCF can then put
 the previous version back when a canary is aborted; otherwise a person has to.
