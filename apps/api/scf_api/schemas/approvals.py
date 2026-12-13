@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from scf_approval.models import GateType, RiskLevel
 
@@ -16,6 +16,7 @@ class CreateApprovalRequest(BaseModel):
 
     There is deliberately no ``status``/decision field: gates open pending and
     are only ever resolved through the decision endpoint's authorization path.
+    Nor is there a requester field: the caller is the requester.
     """
 
     gate_type: GateType
@@ -25,7 +26,6 @@ class CreateApprovalRequest(BaseModel):
     agent_run_id: uuid.UUID | None = None
     task_id: uuid.UUID | None = None
     project_id: uuid.UUID | None = None
-    requested_actor: str = "system"
     required_approvals: int = 1
     risk_level: RiskLevel = "info"
     title: str | None = None
@@ -40,3 +40,16 @@ class ApprovalCount(BaseModel):
 
 
 __all__ = ["ApprovalCount", "CreateApprovalRequest"]
+
+
+#: Where :class:`ApprovalSettings` lives in ``workspace.settings``.
+APPROVAL_SETTINGS = "approvals"
+
+
+class ApprovalSettings(BaseModel):
+    """Workspace approval settings: ``GET``/``PUT /approvals/settings``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Let a person decide a request they raised. For one-person installs; off by default.
+    requester_may_decide: bool = False
