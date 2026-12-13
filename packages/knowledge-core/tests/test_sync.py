@@ -1653,7 +1653,7 @@ def test_a_value_over_several_lines_is_masked_wherever_the_chunks_are_cut(
     path: str, shape: str, pad: int
 ) -> None:
     text = "# a line of text\n" * pad + shape + "# a line of text\n" * 12
-    chunks = sync_module._chunk_files({path: text}, [path], 60)
+    chunks = sync_module._chunk_files({path: text}, [path], 60, sync_module.redact_secrets)
     assert len(chunks) > 2
     assert not any("hunter2" in chunk.content for chunk in chunks)
 
