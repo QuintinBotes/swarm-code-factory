@@ -33,12 +33,12 @@ from __future__ import annotations
 
 import argparse
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scf_contracts.dtos import KnowledgeScope
+from scf_contracts.dtos import KnowledgeScope, Ranked
 from scf_contracts.env import getenv
 from scf_contracts.protocols import EmbeddingClient, RerankerClient
 from scf_eval.golden import GoldenCase, load_golden_set
@@ -175,6 +175,24 @@ class EvalContext:
     reranker_name: str
 
 
+def _remembered(
+    search: Callable[[str, KnowledgeScope, int], list[Ranked]],
+) -> Callable[[str, KnowledgeScope, int], list[Ranked]]:
+    """``search``, done once per question.
+
+    On SQLite each search reads the whole corpus, which takes seconds, and every
+    scorecard asks the same questions. Copies go out, so no caller changes another's.
+    """
+    seen: dict[tuple[str, int], list[Ranked]] = {}
+
+    def once(query: str, scope: KnowledgeScope, k: int) -> list[Ranked]:
+        if (query, k) not in seen:
+            seen[query, k] = search(query, scope, k)
+        return [hit.model_copy(deep=True) for hit in seen[query, k]]
+
+    return once
+
+
 def build_eval_context(
     *,
     embedder: EmbeddingClient,
@@ -192,6 +210,8 @@ def build_eval_context(
     )
     corpus = build_repo_corpus(root)
     service, scope = build_real_indexed_service(corpus, embedder, reranker)
+    for leg in ("semantic", "keyword"):
+        setattr(service.retriever, leg, _remembered(getattr(service.retriever, leg)))
     cases = load_golden_set(golden_path or GOLDEN_REAL_PATH)
     return EvalContext(
         cases=cases,
@@ -224,6 +244,8 @@ def _leg_retrieve(context: EvalContext, leg: str, search_k: int) -> RetrieveFn:
     """
     service = context.service
     scope = context.scope
+    # A single leg is the top of the search fusion does, so it is done once for both.
+    depth = max(search_k, _FUSE_CANDIDATE_K)
 
     def retrieve(case: GoldenCase) -> Sequence[str]:
         if leg == "full":
@@ -235,10 +257,10 @@ def _leg_retrieve(context: EvalContext, leg: str, search_k: int) -> RetrieveFn:
             fused = service.retriever.fuse([semantic, keyword])
             hits = [(r.chunk.path or "") for r in fused if r.chunk is not None]
         elif leg == "vector_only":
-            ranked = service.retriever.semantic(case.query, scope, search_k)
+            ranked = service.retriever.semantic(case.query, scope, depth)[:search_k]
             hits = [(r.chunk.path or "") for r in ranked if r.chunk is not None]
         elif leg == "keyword_only":
-            ranked = service.retriever.keyword(case.query, scope, search_k)
+            ranked = service.retriever.keyword(case.query, scope, depth)[:search_k]
             hits = [(r.chunk.path or "") for r in ranked if r.chunk is not None]
         else:  # pragma: no cover - guarded by callers
             raise ValueError(f"unknown leg: {leg!r}")
@@ -526,7 +548,8 @@ def _git_commit(root: Path) -> str | None:
         return None
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, context: EvalContext | None = None) -> int:
+    """Score the corpus and gate on the floors; ``context`` is one already indexed."""
     parser = argparse.ArgumentParser(prog="scf_eval.corpus_eval", description=__doc__)
     parser.add_argument("--embedder", default=None, help="local|http")
     parser.add_argument("--reranker", default=None, help="fixture|jina|cohere")
@@ -555,18 +578,16 @@ def main(argv: list[str] | None = None) -> int:
 
     embedder_name = (args.embedder or getenv("SCF_EVAL_EMBEDDER", "local")).lower()
     reranker_name = (args.reranker or getenv("SCF_EVAL_RERANKER", "fixture")).lower()
-    embedder = resolve_embedder(args.embedder)
-    reranker = resolve_reranker(args.reranker)
-
     root = Path(args.corpus_root) if args.corpus_root else repo_root()
-    context = build_eval_context(
-        embedder=embedder,
-        reranker=reranker,
-        corpus_root=root,
-        golden_path=args.golden,
-        embedder_name=embedder_name,
-        reranker_name=reranker_name,
-    )
+    if context is None:
+        context = build_eval_context(
+            embedder=resolve_embedder(args.embedder),
+            reranker=resolve_reranker(args.reranker),
+            corpus_root=root,
+            golden_path=args.golden,
+            embedder_name=embedder_name,
+            reranker_name=reranker_name,
+        )
 
     hybrid = run_real_retrieval_eval(
         context=context,

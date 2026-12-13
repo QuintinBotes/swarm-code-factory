@@ -12,6 +12,7 @@ import { resolveApiBaseUrl, toAbsoluteApiBase } from "./api-url";
 import { deriveOnboardingProgress } from "./onboarding-progress";
 import type {
   AgentRole,
+  AgentRunResult,
   AgentRunSummary,
   AoSettingsOut,
   AoSettingsUpdateRequest,
@@ -22,6 +23,7 @@ import type {
   InboxPage,
   BoardMap,
   BoardRouteOut,
+  RepositoryAutonomy,
   RepositoryConnection,
   RepositoryCreate,
   ResolveOut,
@@ -38,7 +40,10 @@ import type {
   AuditListResponse,
   AuditQuery,
   AuditVocabulary,
+  AutonomyLevel,
+  BudgetStatus,
   BulkUpdate,
+  ChangeList,
   CapacityReport,
   CFDSeries,
   ChainVerifyResult,
@@ -56,10 +61,12 @@ import type {
   CostTimeseries,
   CostTimeseriesQuery,
   EpicDTO,
+  FactoryMetricsReport,
   FactoryPauseScope,
   FactoryStatus,
   GoalAlignment,
   HealthResponse,
+  HeldOutScenario,
   IncidentDeclareRequest,
   IncidentDetailView,
   IncidentDTO,
@@ -94,6 +101,7 @@ import type {
   PortfolioVelocity,
   Principal,
   ProjectAccess,
+  ProjectSummary,
   ProjectTeamAccess,
   ProjectTeamAccessInput,
   ProjectVisibilityInput,
@@ -116,6 +124,8 @@ import type {
   RoutingPreviewRequest,
   RoutingPreviewResponse,
   RunTrace,
+  RunEvidence,
+  StationVisit,
   StartRunResult,
   SelfEvalRunAccepted,
   SelfEvalStatusOut,
@@ -150,6 +160,7 @@ import type {
   WorldClassIn,
   WorldClassOut,
   WorldDocumentOut,
+  WorldDropsOut,
   WorldEntityQuery,
   WorldProposalQuery,
   WorldRelationEditIn,
@@ -174,6 +185,7 @@ import type {
   WorkflowDefinitionSummary,
   WorkflowRevisionDetail,
   WorkflowRevisionSummary,
+  WorkflowRunPage,
   WorkflowValidationIssue,
   WorldRemovalIn,
   WorldRemovalPreviewOut,
@@ -569,6 +581,27 @@ export class ScfApiClient {
     );
   }
 
+  // --- Governed runs (#616, #619) ------------------------------------------ //
+
+  /** The workspace's governed runs, newest first. */
+  listWorkflowRuns(query?: RequestOptions["query"]): Promise<WorkflowRunPage> {
+    return this.request<WorkflowRunPage>("/workflow/runs", { query });
+  }
+
+  /** The trust marks of one governed run's change. */
+  getRunEvidence(workflowRunId: string): Promise<RunEvidence> {
+    return this.request<RunEvidence>(
+      `/workflow/runs/${encodeURIComponent(workflowRunId)}/evidence`,
+    );
+  }
+
+  /** The stations a line run visited, in order; none for any other run. */
+  listRunStations(workflowRunId: string): Promise<StationVisit[]> {
+    return this.request<StationVisit[]>(
+      `/workflow/runs/${encodeURIComponent(workflowRunId)}/stations`,
+    );
+  }
+
   // --- Factory pause (#610) ------------------------------------------------ //
 
   /** Whether the factory runs for the caller's workspace, and what is paused. */
@@ -643,6 +676,23 @@ export class ScfApiClient {
     return this.request<ApprovalContext>(`/approvals/${approvalId}/context`);
   }
 
+  /** A task's held-out scenarios, for people with write access. */
+  listHeldOutScenarios(taskId: string): Promise<HeldOutScenario[]> {
+    return this.request<HeldOutScenario[]>(`/tasks/${taskId}/held-out-scenarios`);
+  }
+
+  /** Approve or reject a drafted held-out scenario. */
+  decideHeldOutScenario(
+    taskId: string,
+    scenarioId: string,
+    decision: "approve" | "reject",
+  ): Promise<HeldOutScenario> {
+    return this.request<HeldOutScenario>(
+      `/tasks/${taskId}/held-out-scenarios/${scenarioId}/${decision}`,
+      { method: "POST" },
+    );
+  }
+
   /** The immutable per-approver decision trail. */
   listApprovalDecisions(approvalId: string): Promise<ApprovalDecisionRecord[]> {
     return this.request<ApprovalDecisionRecord[]>(
@@ -712,7 +762,31 @@ export class ScfApiClient {
     }
   }
 
+  // --- Autonomy per repository (#624) -------------------------------------- //
+
+  getRepositoryAutonomy(repositoryId: string): Promise<RepositoryAutonomy> {
+    return this.request<RepositoryAutonomy>(
+      `/repositories/${encodeURIComponent(repositoryId)}/autonomy`,
+    );
+  }
+
+  /** Lower the level, or confirm the raise the factory proposes (admin). */
+  setRepositoryAutonomy(
+    repositoryId: string,
+    level: AutonomyLevel,
+  ): Promise<RepositoryAutonomy> {
+    return this.request<RepositoryAutonomy>(
+      `/repositories/${encodeURIComponent(repositoryId)}/autonomy`,
+      { method: "PUT", body: { level } },
+    );
+  }
+
   // --- Spec engine / SDD lifecycle (F02 /spec + F23 dashboard) ------------ //
+
+  /** One page of the workspace's specs. */
+  listSpecs(query?: RequestOptions["query"]): Promise<SpecManifest[]> {
+    return this.request<SpecManifest[]>("/spec/specs", { query });
+  }
 
   /**
    * The spec-validation dashboard projection for a project: the constitution
@@ -962,6 +1036,10 @@ export class ScfApiClient {
   // --- Agent runs ---------------------------------------------------------- //
 
   /** The workspace's runs, newest first. */
+  getAgentRun(runId: string): Promise<AgentRunResult> {
+    return this.request<AgentRunResult>(`/agent/runs/${encodeURIComponent(runId)}`);
+  }
+
   listAgentRuns(query?: { limit?: number; offset?: number }): Promise<AgentRunSummary[]> {
     return this.request<AgentRunSummary[]>("/agent/runs", { query });
   }
@@ -1079,6 +1157,21 @@ export class ScfApiClient {
    */
   getMetricsExposition(): Promise<string> {
     return this.request<string>("/observability/metrics");
+  }
+
+  /** The factory metrics, over the last 30 days unless the query says otherwise (#196). */
+  getFactoryMetrics(): Promise<FactoryMetricsReport> {
+    return this.request<FactoryMetricsReport>("/observability/analytics/factory");
+  }
+
+  /** The workspace's budgets and what is spent of each. */
+  listBudgets(): Promise<BudgetStatus[]> {
+    return this.request<BudgetStatus[]>("/observability/analytics/budgets");
+  }
+
+  /** The landed and closed changes of the last 30 days, newest first (#618). */
+  listChanges(query?: RequestOptions["query"]): Promise<ChangeList> {
+    return this.request<ChangeList>("/changes", { query });
   }
 
   // --- Marketplace (F32 integration marketplace) -------------------------- //
@@ -1605,6 +1698,11 @@ export class ScfApiClient {
     );
   }
 
+  /** The projects the caller can see, oldest first. */
+  listProjects(): Promise<ProjectSummary[]> {
+    return this.request<ProjectSummary[]>("/projects");
+  }
+
   /** A project's visibility + per-team access (404 when invisible/foreign). */
   getProjectAccess(projectId: string): Promise<ProjectAccess> {
     return this.request<ProjectAccess>(
@@ -1755,6 +1853,13 @@ export class ScfApiClient {
       `/world/entities/${encodeURIComponent(entityId)}/changes`,
       { query: query as RequestOptions["query"] },
     );
+  }
+
+  /** What was read in documents and thrown out, newest first. */
+  listWorldDrops(query?: { offset?: number }): Promise<WorldDropsOut> {
+    return this.request<WorldDropsOut>("/world/drops", {
+      query: { ...query },
+    });
   }
 
   /** Functional conflicts and reasoning violations at a world time. */

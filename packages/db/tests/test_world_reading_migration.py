@@ -10,7 +10,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-BEFORE = "0082_incident_persistence"
+BEFORE = "0088_factory_pause"
 
 
 def test_migration_0085_keeps_the_quotes_and_prices_each_model_once(tmp_path: Path) -> None:
@@ -18,7 +18,7 @@ def test_migration_0085_keeps_the_quotes_and_prices_each_model_once(tmp_path: Pa
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
-    command.upgrade(cfg, "0085_world_reading")
+    command.upgrade(cfg, "0089_world_reading")
     command.downgrade(cfg, BEFORE)
 
     engine = create_engine(url)
@@ -36,7 +36,7 @@ def test_migration_0085_keeps_the_quotes_and_prices_each_model_once(tmp_path: Pa
                     {"id": uuid.UUID(int=number).hex, "ws": "a" * 32, "fact": "b" * 32},
                 )
 
-        command.upgrade(cfg, "0085_world_reading")
+        command.upgrade(cfg, "0089_world_reading")
         with engine.connect() as conn:
             quotes = conn.execute(text("SELECT quote, document_id FROM world_evidence")).all()
             assert [tuple(row) for row in quotes] == [("Acme", None)] * 2

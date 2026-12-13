@@ -10,17 +10,21 @@ import pytest
 from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_agent.providers import LocalCliBridgeClient, ModelClientError
 from scf_agent.providers.family import provider_family, same_family
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
 from scf_db.models import Project, Workspace
 from scf_db.models.role_config import AgentRoleConfig
+from scf_worker import review
 from scf_worker.agent_runner import configured_model
 from scf_worker.review import (
     HomogeneousReviewerError,
     ReviewerRefused,
+    builder_that_runs,
     ensure_heterogeneous,
     parse_verdict,
+    reviewer_client,
     reviewer_model,
     reviewer_tools,
 )
@@ -158,3 +162,98 @@ def test_the_builders_model_is_the_one_its_environment_names(
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("SCF_MODEL_NAME", "gpt-6-astra")
     assert configured_model() == "gpt-6-astra"
+
+
+# --------------------------------------------------------------------------- #
+# #840: the Codex CLI, through the CLI bridge                                  #
+# --------------------------------------------------------------------------- #
+
+CODEX = "local-cli:codex"
+
+
+@pytest.fixture
+def bridge(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    """What the bridge says of itself; the builder runs on Claude through it."""
+    health: dict[str, object] = {"clis": ["claude", "codex"], "cli_by_name": True}
+    for name in ("SCF_MODEL_PROVIDER", "SCF_LOCAL_CLI_PREFERENCE", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SCF_LOCAL_CLI_ENABLED", "1")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_URL", "http://bridge.test")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.setattr(review, "bridge_health", lambda _url: health)
+    return health
+
+
+def test_the_codex_cli_reviews_through_the_bridge(bridge: dict[str, object]) -> None:
+    client = reviewer_client(CODEX)
+
+    assert isinstance(client, LocalCliBridgeClient)
+    assert (client._model_id, client._path) == (CODEX, "/v1/complete/codex")
+
+
+def test_the_codex_cli_is_never_a_fallback_for_a_missing_key(bridge: dict[str, object]) -> None:
+    with pytest.raises(ReviewerRefused, match="no API key") as refused:
+        reviewer_client("gpt-6-astra")
+    assert refused.value.reason == "reviewer_not_configured"
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"cli_by_name": None}, "too old"),
+        ({"clis": ["claude"]}, "codex CLI is not installed"),
+        ({"clis": []}, "codex CLI is not installed"),
+    ],
+)
+def test_a_bridge_that_would_not_run_codex_is_refused(
+    bridge: dict[str, object], change: dict[str, object], said: str
+) -> None:
+    bridge.update(change)
+    with pytest.raises(ReviewerRefused, match=said) as refused:
+        reviewer_client(CODEX)
+    assert refused.value.reason == "reviewer_not_configured"
+
+
+@pytest.mark.parametrize(
+    ("name", "said"),
+    [
+        ("SCF_CLI_BRIDGE_URL", "SCF_CLI_BRIDGE_URL"),
+        ("SCF_CLI_BRIDGE_TOKEN", "non-blank token"),
+    ],
+)
+def test_the_codex_cli_needs_the_bridge(
+    bridge: dict[str, object], monkeypatch: pytest.MonkeyPatch, name: str, said: str
+) -> None:
+    monkeypatch.delenv(name)
+    with pytest.raises(ReviewerRefused, match=said):
+        reviewer_client(CODEX)
+
+
+def test_a_bridge_that_is_down_is_refused(
+    bridge: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def down(_url: str) -> dict[str, object]:
+        raise ModelClientError("the CLI bridge did not answer: ConnectError")
+
+    monkeypatch.setattr(review, "bridge_health", down)
+    with pytest.raises(ReviewerRefused, match="did not answer"):
+        reviewer_client(CODEX)
+    assert builder_that_runs("local-cli:claude") == "local-cli:claude"
+
+
+def test_codex_counts_as_openai() -> None:
+    assert provider_family(CODEX).value == "openai"
+    ensure_heterogeneous("local-cli:claude", CODEX)
+    for builder in (CODEX, "gpt-6-astra"):
+        with pytest.raises(HomogeneousReviewerError):
+            ensure_heterogeneous(builder, CODEX)
+
+
+def test_the_builder_is_the_cli_the_bridge_runs(bridge: dict[str, object]) -> None:
+    """The worker's own preference is a label; the bridge picks the CLI."""
+    assert configured_model() == "local-cli"
+    assert builder_that_runs(configured_model()) == "local-cli:claude"
+    bridge["clis"] = ["codex", "claude"]
+    assert builder_that_runs("local-cli:claude") == CODEX
+    assert builder_that_runs("claude-opus-5-5") == "claude-opus-5-5"
+    assert builder_that_runs(None) is None

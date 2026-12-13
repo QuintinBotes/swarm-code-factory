@@ -14,7 +14,7 @@ __all__ = ["UnknownModelFamily", "provider_family", "same_family"]
 #: Exact ``model -> provider`` map derived from the router's default tier tables.
 _MODEL_PROVIDER: dict[str, ProviderName] = {
     model: provider for provider, tiers in DEFAULT_TIER_MODELS.items() for model in tiers.values()
-}
+} | {"local-cli:codex": ProviderName.openai}  # the Codex CLI runs OpenAI's models
 
 
 class UnknownModelFamily(ValueError):

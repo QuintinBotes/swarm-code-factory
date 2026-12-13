@@ -17,21 +17,21 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import subprocess
+import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
-from scf_db.base import Base
 from scf_db.models import (
     KnowledgeSource,
+    KnowledgeSyncRun,
     Project,
     RepositoryConnection,
     SkillProfile,
@@ -39,13 +39,19 @@ from scf_db.models import (
     WorkflowRun,
     Workspace,
 )
-from scf_db.models.enums import KnowledgeSourceKind
+from scf_db.models.enums import KnowledgeSourceKind, RunStatus
+from scf_worker import temporal_services
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import guard_inputs_service
 from scf_workflow.store import InMemoryWorkflowStore
 from scf_workflow.temporal.activities import WorkflowActivities
 from scf_workflow.temporal.engine import TemporalWorkflowEngine
-from scf_workflow.temporal.payloads import AgentRunResultDTO, GuardInputs, GuardInputsRequest
+from scf_workflow.temporal.payloads import (
+    AgentRunResultDTO,
+    ApprovalInput,
+    GuardInputs,
+    GuardInputsRequest,
+)
 from scf_workflow.temporal.worker import build_temporal_worker
 from scf_workflow.temporal.workflows import FeatureWorkflow
 
@@ -61,16 +67,6 @@ ALL_MET = {
     "skill_profile_set": True,
     "knowledge_synced": True,
 }
-
-
-@pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-    engine.dispose()
 
 
 @pytest.fixture
@@ -150,6 +146,22 @@ async def _load(
     return result
 
 
+async def _open_gate(factory: sessionmaker[Session], run_id: uuid.UUID, gate: str) -> str:
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        task_id = run.task_id
+    request = ApprovalInput(
+        workflow_run_id=run_id,
+        workspace_id=WS,
+        task_id=task_id,
+        gate=gate,
+        summary=f"{gate} approval",
+        idempotency_key=f"{run_id}:approval:{gate}",
+    )
+    return await ActivityEnvironment().run(build_activities(factory).create_approval, request)
+
+
 def _context(factory: sessionmaker[Session], run_id: uuid.UUID, key: str) -> object:
     with factory() as s:
         run = s.get(WorkflowRun, run_id)
@@ -190,6 +202,48 @@ async def test_a_default_branch_declaring_no_check_command_holds_the_run(
 
     assert guard.preconditions == ALL_MET | {"policy_loaded": False}
     assert _policy_held(factory, run_id) == "no_checks_declared"
+
+
+@pytest.mark.parametrize("gate", ["spec", "plan"])
+async def test_a_gate_opens_with_what_would_hold_the_run_recorded(
+    factory: sessionmaker[Session], mirrors: Path, tmp_path: Path, gate: str
+) -> None:
+    """#793: the person at the first gate can be told, not only the run after its last."""
+    _mirror(mirrors, tmp_path, NO_CHECKS_POLICY)
+    run_id = _seed(factory)
+
+    await _open_gate(factory, run_id, gate)
+
+    assert _policy_held(factory, run_id) == "no_checks_declared"
+    assert _context(factory, run_id, "preconditions_unmet") == ["policy_loaded"]
+
+
+@pytest.mark.parametrize("seconds", [0, 15], ids=["too_slow", "failing"])
+async def test_a_gate_opens_when_what_would_hold_the_run_cannot_be_read(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, seconds: int
+) -> None:
+    def read(*_: object) -> None:
+        time.sleep(0.05)
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(temporal_services, "_read_preconditions", read)
+    monkeypatch.setattr(temporal_services, "_PRECONDITIONS_READ_SECONDS", seconds)
+    run_id = _seed(factory)
+
+    assert await _open_gate(factory, run_id, "spec")
+
+    assert _context(factory, run_id, "preconditions_unmet") is None
+
+
+async def test_the_pr_gate_reads_no_preconditions(
+    factory: sessionmaker[Session], mirrors: Path, tmp_path: Path
+) -> None:
+    _mirror(mirrors, tmp_path, NO_CHECKS_POLICY)
+    run_id = _seed(factory)
+
+    await _open_gate(factory, run_id, "pr")
+
+    assert _context(factory, run_id, "preconditions_unmet") is None
 
 
 async def test_a_policy_file_that_does_not_parse_is_not_loaded(
@@ -287,6 +341,41 @@ async def test_configured_knowledge_must_have_synced(
     assert (await _load(factory, run_id)).preconditions["knowledge_synced"] is True
 
 
+async def test_a_source_whose_syncs_fail_is_a_warning_and_holds_nothing(
+    factory: sessionmaker[Session], mirrors: Path, tmp_path: Path
+) -> None:
+    """#830: one source that cannot sync stopped every run of the workspace."""
+    _mirror(mirrors, tmp_path, VALID_POLICY)
+    run_id = _seed(factory)
+
+    def sync(source: KnowledgeSource, status: RunStatus) -> KnowledgeSyncRun:
+        sync_run = KnowledgeSyncRun(workspace_id=WS, knowledge_source_id=source.id, status=status)
+        s.add(sync_run)
+        s.commit()
+        return sync_run
+
+    with factory() as s:
+        broken, fresh = (
+            KnowledgeSource(workspace_id=WS, kind=KnowledgeSourceKind.REPO, name=name, uri=name)
+            for name in ("broken", "fresh")
+        )
+        s.add_all([broken, fresh])
+        s.commit()
+        sync(broken, RunStatus.FAILED)
+        first = sync(fresh, RunStatus.RUNNING)
+        sync(fresh, RunStatus.FAILED)  # refused: the first one still runs
+
+        assert (await _load(factory, run_id)).preconditions["knowledge_synced"] is False
+        assert _context(factory, run_id, "knowledge_failed") == ["broken"]
+
+        first.status = RunStatus.SUCCEEDED
+        fresh.last_synced_at = datetime.now(UTC)
+        s.commit()
+
+    assert (await _load(factory, run_id)).preconditions["knowledge_synced"] is True
+    assert _context(factory, run_id, "knowledge_failed") == ["broken"]
+
+
 async def test_the_plan_phase_requires_the_plan_gate(
     factory: sessionmaker[Session], mirrors: Path
 ) -> None:
@@ -330,7 +419,7 @@ async def time_skip_env() -> AsyncIterator[Any]:
 
 async def _wait_awaiting(handle: Any, event: str) -> None:
     last: list[str] = []
-    for _ in range(300):
+    for _ in range(3000):
         last = await handle.query(FeatureWorkflow.awaiting)
         if event in last:
             return
@@ -379,7 +468,7 @@ async def test_a_run_with_no_check_command_declared_waits_at_the_guard_and_runs_
         await _wait_awaiting(handle, "plan_approved_by_human")
         await engine.atransition(run.id, "plan_approved_by_human")
         await time_skip_env.sleep(3600)  # an hour of durable re-polls at the guard
-        for _ in range(300):
+        for _ in range(3000):
             if len(executes) >= 2:
                 break
             await asyncio.sleep(0.02)

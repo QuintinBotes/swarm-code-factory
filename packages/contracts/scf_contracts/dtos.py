@@ -35,6 +35,7 @@ from scf_contracts.enums import (
     RepoProvider,
     RuleEffect,
     RunStatus,
+    RunStopReason,
     SpecStatus,
     StepKind,
     SyncMode,
@@ -354,6 +355,9 @@ class AgentObjective(_Model):
     description: str | None = None
     instructions: str | None = None
     execution_mode: ExecutionMode = ExecutionMode.SINGLE_AGENT
+    #: ``report`` reads and measures a repository and writes a report; it changes
+    #: nothing, so it has no branch, commit or pull request (#649).
+    run_kind: Literal["change", "report"] = "change"
     skill_profile: SkillProfile | None = None
     repo_targets: list[RepoTarget] = Field(default_factory=list)
     knowledge_scope: KnowledgeScope | None = None
@@ -367,6 +371,20 @@ class AgentObjective(_Model):
     max_retries: int = DEFAULT_MAX_RETRIES
     model: str | None = None
     context: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _valid_report_run(self) -> AgentObjective:
+        if self.run_kind == "change":
+            return self
+        if len(self.repo_targets) != 1:
+            raise ValueError("a report run reads exactly one repository: name it in repo_targets")
+        if self.execution_mode != ExecutionMode.SINGLE_AGENT:
+            raise ValueError("a report run is a single_agent run")
+        if self.task_id is not None or self.acceptance_criteria:
+            raise ValueError(
+                "a report run changes nothing, so it takes no task_id or acceptance_criteria"
+            )
+        return self
 
     @property
     def primary_repo_target(self) -> RepoTarget | None:
@@ -405,6 +423,14 @@ class RepoChangeSet(_Model):
     has_changes: bool = False
 
 
+class UnmetCriterion(_Model):
+    """An acceptance criterion a run ended without meeting, and why (#639)."""
+
+    id: str
+    text: str
+    reason: str
+
+
 class AgentRunResult(_Model):
     """Structured output of ``AgentRuntime.run`` (spec: AgentRun ``steps``/output)."""
 
@@ -419,6 +445,11 @@ class AgentRunResult(_Model):
     acceptance_criteria_satisfied: list[str] = Field(default_factory=list)
     artifacts: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
+    #: Why the run stopped before it finished its instructions; ``None`` when it did not (#639).
+    stop_reason: RunStopReason | None = None
+    #: The same in a sentence, naming the setting that raises a limit.
+    stop_detail: str | None = None
+    unmet_criteria: list[UnmetCriterion] = Field(default_factory=list)
     # F22: one change set per repo target (empty on the V1 single-repo path).
     repo_change_sets: list[RepoChangeSet] = Field(default_factory=list)
 
@@ -721,6 +752,22 @@ class E2ECheck(_Model):
     timeout_seconds: int = Field(default=1800, gt=0)
 
 
+class PolicySetup(_Model):
+    """The ``setup`` block: installs the repository's dependencies before its checks (#693).
+
+    ``command`` runs in a sandbox of its own, before the sandbox a run's agent, checks or
+    criterion tests get, over the same checkout. It reaches the package ``registries``
+    named here and nothing else; what runs after it has the network it always had.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1)
+    #: Their hosts are fixed in ``deploy/sandbox/squid.conf``: a policy cannot add one.
+    registries: list[Literal["npm", "crates", "pypi", "nuget", "go"]] = Field(default_factory=list)
+    timeout_seconds: int = Field(default=1800, gt=0)
+
+
 class CommitIdentity(_Model):
     """The ``commit_identity`` block: the git author and committer of agent commits (#640)."""
 
@@ -753,6 +800,11 @@ class Policy(_Model):
     commands: dict[str, str] = Field(default_factory=dict)
     #: Runs one test: the criterion-proof gate appends one test path or node id (#384).
     tests_command: str | None = None
+    #: The criterion proof's time limit, setup included; ``None`` keeps the worker's
+    #: ``SCF_CRITERION_PROOF_BUDGET_SECONDS`` (#693).
+    proof_timeout_seconds: int | None = Field(default=None, gt=0)
+    #: #693: absent means nothing is installed before the checks.
+    setup: PolicySetup | None = None
     #: How many times a failing command reruns on the same commit, to tell a flaky
     #: check from a failing one (#402). A check that passes only on a rerun is flaky.
     flaky_reruns: int = Field(default=1, ge=0, le=3)

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from scf_agent.providers.usage import UsageAccumulator
-from scf_contracts import AgentObjective, ModelMessage, ModelToolCall, Step
+from scf_contracts import AgentObjective, ModelMessage, ModelToolCall, RunStopReason, Step
 
 try:  # Celery's soft time limit is an Exception: a step listener must not swallow it (#635)
     from celery.exceptions import SoftTimeLimitExceeded
@@ -44,7 +44,12 @@ class AgentState:
     acceptance_satisfied: list[str] = field(default_factory=list)
     risks: list[str] = field(default_factory=list)
     error: str | None = None
+    #: Why the run stopped short, and the same in a sentence (#639).
+    stop_reason: RunStopReason | None = None
+    stop_detail: str | None = None
     policy_denied: bool = False
+    #: Tools the model called that the run does not have.
+    missing_tools: dict[str, None] = field(default_factory=dict)
     tool_failures: dict[str, int] = field(default_factory=dict)
     artifacts: dict[str, object] = field(default_factory=dict)
 
@@ -58,6 +63,11 @@ class AgentState:
     #: listener that raises is logged and ignored: observing never fails a run.
     #: A time limit (Celery's soft limit, or any ``BaseException``) still stops it.
     on_step: Callable[[Step], None] | None = None
+
+    def stop(self, reason: RunStopReason, detail: str) -> None:
+        """Record why the run stopped short; the first reason stands."""
+        if self.stop_reason is None:
+            self.stop_reason, self.stop_detail = reason, detail
 
     def add_step(self, step: Step) -> Step:
         step.index = len(self.steps)

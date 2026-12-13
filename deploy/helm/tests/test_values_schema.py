@@ -71,7 +71,7 @@ def test_schema_accepts_the_platform_examples(platform: str) -> None:
 
 def test_schema_rejects_missing_domain() -> None:
     values = _load_yaml(BASE_VALUES)
-    del values["forge"]["domain"]
+    del values["scf"]["domain"]
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(instance=values, schema=_schema())
 
@@ -85,6 +85,6 @@ def test_schema_rejects_bad_digest() -> None:
 
 def test_schema_rejects_bad_loglevel() -> None:
     values = _load_yaml(BASE_VALUES)
-    values["forge"]["logLevel"] = "verbose"
+    values["scf"]["logLevel"] = "verbose"
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(instance=values, schema=_schema())

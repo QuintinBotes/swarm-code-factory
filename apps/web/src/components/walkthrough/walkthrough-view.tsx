@@ -12,6 +12,7 @@
  * deployments) so the tour reflects what they've genuinely accomplished.
  */
 
+import type { UseQueryResult } from "@tanstack/react-query";
 import {
   Bot,
   Check,
@@ -39,6 +40,7 @@ import { useRegisterCommands } from "@/components/command-palette";
 import { Button } from "@/components/ui/button";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useOnboardingProgress } from "@/lib/api/onboarding";
+import { useCurrentProject } from "@/lib/api/projects";
 import type { OnboardingProgress, OnboardingStepKey } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
@@ -49,9 +51,6 @@ import {
   WALKTHROUGH_STORAGE_KEY,
 } from "./tour-context";
 import { TourOverlay } from "./tour-overlay";
-
-/** Placeholder project until project routing lands (mirrors the spec dashboard). */
-export const DEFAULT_PROJECT_ID = "default";
 
 interface StopMeta {
   key: OnboardingStepKey;
@@ -117,9 +116,11 @@ const STOPS: readonly StopMeta[] = [
   },
 ];
 
+/** The part of a query the progress panel and chips show. */
+type LoadState = Pick<UseQueryResult, "isLoading" | "isError">;
+
 export interface WalkthroughViewProps {
   client?: ScfApiClient;
-  projectId?: string;
   /** Auto-open the tour on a first-ever visit. Defaults to true. */
   autoStart?: boolean;
   /** Override the persistence key (test isolation). */
@@ -128,28 +129,24 @@ export interface WalkthroughViewProps {
 
 export function WalkthroughView({
   client = apiClient,
-  projectId = DEFAULT_PROJECT_ID,
   autoStart = true,
   storageKey = WALKTHROUGH_STORAGE_KEY,
 }: WalkthroughViewProps) {
   return (
     <TourProvider autoStart={autoStart} storageKey={storageKey}>
-      <WalkthroughInner client={client} projectId={projectId} />
+      <WalkthroughInner client={client} />
       <TourOverlay />
     </TourProvider>
   );
 }
 
-function WalkthroughInner({
-  client,
-  projectId,
-}: {
-  client: ScfApiClient;
-  projectId: string;
-}) {
+function WalkthroughInner({ client }: { client: ScfApiClient }) {
   const tour = useTour();
-  const progressQuery = useOnboardingProgress(projectId, client);
-  const progress = progressQuery.data ?? null;
+  // No ProjectScope here: the tour also works before there is a project.
+  const { query: projectsQuery, project } = useCurrentProject(client);
+  const onboardingQuery = useOnboardingProgress(project?.id ?? "", client);
+  const progressQuery = project ? onboardingQuery : projectsQuery;
+  const progress = onboardingQuery.data ?? null;
   const loopActive = useTourTarget("loop");
 
   // ⌘K: start / restart the walkthrough from anywhere (the app's help surface).
@@ -401,7 +398,7 @@ function ProgressPanel({
   query,
   progress,
 }: {
-  query: ReturnType<typeof useOnboardingProgress>;
+  query: LoadState;
   progress: OnboardingProgress | null;
 }) {
   if (query.isLoading) {
@@ -439,7 +436,7 @@ function ProgressPanel({
       </div>
     );
   }
-  if (progress && progress.completedCount === 0) {
+  if (!progress || progress.completedCount === 0) {
     return (
       <div
         data-testid="progress-empty"
@@ -457,8 +454,8 @@ function ProgressPanel({
       className="flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground"
     >
       <Compass className="h-4 w-4 shrink-0 text-primary" aria-hidden />
-      You&apos;re on your way — {progress?.completedCount} of{" "}
-      {progress?.totalCount} stages done. Pick up the tour any time.
+      You&apos;re on your way — {progress.completedCount} of{" "}
+      {progress.totalCount} stages done. Pick up the tour any time.
     </div>
   );
 }
@@ -472,7 +469,7 @@ function StopCard({
 }: {
   stop: StopMeta;
   progress: OnboardingProgress | null;
-  query: ReturnType<typeof useOnboardingProgress>;
+  query: LoadState;
 }) {
   const active = useTourTarget(stop.target);
   const Icon = stop.icon;
@@ -536,7 +533,7 @@ function StatusChip({
 }: {
   stop: StopMeta;
   progress: OnboardingProgress["steps"][number] | null;
-  query: ReturnType<typeof useOnboardingProgress>;
+  query: LoadState;
 }) {
   if (query.isLoading) {
     return (

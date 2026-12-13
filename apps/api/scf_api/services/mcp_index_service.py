@@ -17,14 +17,14 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.enqueue import celery_app
 from scf_api.schemas.mcp import McpIndexStatus
 from scf_contracts import MCPConnection
 from scf_contracts.enums import MCPIndexStrategy
-from scf_db.models import KnowledgeSource, RetrievalChunk
+from scf_db.models import KnowledgeSource
 from scf_db.models.enums import KnowledgeSourceKind, SyncMode
 from scf_knowledge import PgVectorStore, index_status_counts, latest_run, purge_index
 from scf_knowledge.sync import (
@@ -121,13 +121,10 @@ def teardown_indexed_source(
         return
     source_id = source.id
     if purge:
-        with factory() as session:
-            session.execute(
-                delete(RetrievalChunk).where(RetrievalChunk.knowledge_source_id == source_id)
-            )
-            session.commit()
+        store = PgVectorStore(factory, None)
+        store.delete_chunks(str(source_id))
         purge_index(factory, source_id)
-        refresh_counts(PgVectorStore(factory, None), str(source_id))
+        refresh_counts(store, str(source_id))
     with factory() as session:
         live = session.get(KnowledgeSource, source_id)
         if live is not None:

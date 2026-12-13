@@ -54,6 +54,7 @@ from scf_worker.tasks.pm_dispatch import post_workflow_writeback
 from scf_worker.temporal_services import (
     agent_run_service,
     approval_service,
+    factory_gate_service,
     guard_inputs_service,
     notify_service,
     open_pr_service,
@@ -61,6 +62,7 @@ from scf_worker.temporal_services import (
     read_station_gate_service,
     red_team_service,
     run_checks_service,
+    withdraw_gate_service,
 )
 from scf_workflow import WorkflowRunNotFoundError
 from scf_workflow.store import SqlAlchemyWorkflowStore
@@ -217,12 +219,14 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
     return WorkflowActivities(
         store=SessionPerCallStore(factory),
         guard_inputs_fn=guard_inputs_service(factory),
+        factory_paused_fn=factory_gate_service(factory),
         run_agent_fn=agent_run_service(factory),
         notify_fn=notify_service(factory),
         run_checks_fn=run_checks_service(factory, risk=DbRiskReader(factory)),
         open_pr_fn=open_pr_service(factory),
         service_bodies=line_services(factory),
         approval_fn=with_shadow_opinion(factory, approval_service(factory)),
+        withdraw_gate_fn=withdraw_gate_service(factory),
         red_team_fn=red_team_service(factory),
         draft_scenarios_fn=draft_scenarios_service(factory),
         cleanup_fn=make_cleanup_fn(factory),

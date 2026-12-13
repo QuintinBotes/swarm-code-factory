@@ -12,6 +12,7 @@ __all__ = [
     "DEFAULT_PREFERENCE",
     "CliName",
     "DetectedCli",
+    "cli_named",
     "detect_clis",
     "parse_cli_model",
     "parse_preference",
@@ -50,6 +51,12 @@ def detect_clis(
         if path:
             found.append(DetectedCli(name=name, path=path))
     return found
+
+
+def cli_named(model: str) -> CliName | None:
+    """The CLI a ``local-cli:<cli>`` model id names; ``None`` for any other model id."""
+    prefix, _, name = model.strip().lower().partition(":")
+    return CliName(name) if prefix == "local-cli" and name in CliName else None
 
 
 #: A CLI model id becomes an argv value, so it may not look like a flag.

@@ -179,6 +179,11 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("WorldEntity", "WorldEntity", {"label": "a-entity"}),
     ("WorldEntity2", "WorldEntity", {"label": "a-entity-2"}),
     (
+        "WorldExtractionDrop",
+        "WorldExtractionDrop",
+        {"source_ref": "a.md", "chunk_index": 0, "reason": "malformed_item"},
+    ),
+    (
         "WorldFact",
         "POST /world/facts",
         {"subject_id": "{WorldEntity}", "phrase": "is", "value": "x"},
@@ -388,6 +393,17 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("AgentRoleConfig", "PUT /ao/role-config/coder", {}),
+    (
+        "FactoryPause",
+        "FactoryPause",
+        {
+            "repository_connection_id": "{RepositoryConnection}",
+            "reason": "a",
+            "paused_by": "a",
+            "paused_at": NOW,
+            "cancel_in_flight": False,
+        },
+    ),
 ]
 
 #: Every route that takes a resource's identifier in its path, and the resource types
@@ -443,6 +459,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/entities/{entity_id}": ("WorldEntity",),
     "GET /world/entities/{entity_id}/changes": ("WorldEntity",),
     "GET /world/facts/{fact_id}/feedback": ("WorldFact",),
+    "GET /world/facts/{fact_id}/why": ("WorldFact",),
     "POST /world/facts/{fact_id}/supersede": ("WorldFact",),
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
     "GET /world/facts/{fact_id}/removal": ("WorldFact",),
@@ -611,6 +628,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ("DeclaredIncident",),
     ),
     "GET /observability/analytics/budgets/{budget_id}/status": ("Budget",),
+    "PUT /observability/analytics/budgets/{budget_id}": ("Budget",),
+    "DELETE /observability/analytics/budgets/{budget_id}": ("Budget",),
     **dict.fromkeys(
         [
             "GET /integrations/pm/connections/{connection_id}",
@@ -789,6 +808,8 @@ NAMED: dict[str, str] = {
     "POST /approvals subject_id": "Task",
     "POST /incidents commander_id": "User",
     "POST /incidents repo_id": "RepositoryConnection",
+    "POST /factory/pause repository_id": "RepositoryConnection",
+    "POST /factory/resume repository_id": "RepositoryConnection",
     "POST /incidents deployment_id": "Deployment",
     "PUT /incidents/{incident_id}/deployment deployment_id": "Deployment",
     "POST /integrations/alerts/manual deployment_id": "Deployment",
@@ -811,6 +832,8 @@ NAMED: dict[str, str] = {
     "GET /approvals project_id": "Project",
     "GET /attestations agent_run_id": "AgentRun",
     "GET /attestations workflow_run_id": "WorkflowRun",
+    "POST /observability/analytics/budgets project_id": "Project",
+    "PUT /observability/analytics/budgets/{budget_id} project_id": "Project",
     "GET /cost/summary scope_id": "Project",
     "GET /cost/timeseries scope_id": "Project",
     "GET /cost/changes project_id": "Project",
@@ -873,6 +896,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
     "GET /world/documents": ("WorldDocument",),
+    "GET /world/drops": ("WorldExtractionDrop",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
@@ -916,6 +940,17 @@ LISTS: dict[str, tuple[str, ...]] = {
 #: A key ``"METHOD /path param"`` gives the body for naming ``param`` there.
 BODIES: dict[str, Any] = {
     "POST /board/tasks/bulk": [{"task_id": "{Task}"}],
+    "PUT /observability/analytics/budgets/{budget_id}": {"name": "x", "amount": 1},
+    "POST /observability/analytics/budgets project_id": {
+        "name": "x",
+        "amount": 1,
+        "scope": "project",
+    },
+    "PUT /observability/analytics/budgets/{budget_id} project_id": {
+        "name": "x",
+        "amount": 1,
+        "scope": "project",
+    },
     **dict.fromkeys(
         ["POST /integration/routes pm_connection_id", "POST /integration/routes project_id"],
         _ROUTE,
@@ -1051,6 +1086,7 @@ B_SEEDS = {
     "RepositoryConnection",
     "PMConnection",
     "BoardRoute",
+    "Budget",
 }
 
 #: Models the API serves only under a parent's identifier (swept in :data:`ROUTES`) or for
@@ -1089,6 +1125,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "PMDispatchQueueEntry": ("GET /integrations/pm/connections/{connection_id}/queue",),
     # The caller's own workspace's pause, no identifier taken.
     "PMDispatchPause": ("GET /integrations/pm/dispatch", "POST /integrations/pm/dispatch/resume"),
+    "FactoryPause": ("GET /factory/status", "POST /factory/pause", "POST /factory/resume"),
     "ProjectTeamAccess": ("GET /projects/{project_id}/team-access",),
     "RedTeamRecord": ("GET /workflow/runs/{run_id}/red-team",),
     "SkillProfile": ("GET /marketplace/installations",),
@@ -1278,6 +1315,7 @@ NOT_NAMED: dict[str, str] = {
             "POST /agent/runs acceptance_criteria[].id",
             "POST /agent/runs/{run_id}/replay objective.acceptance_criteria[].id",
             "POST /agent/runs/{run_id}/fork objective.acceptance_criteria[].id",
+            "POST /agent/runs/{run_id}/record/handoff unmet_criteria[].id",
             "POST /spec/specs requirements[].id",
             *(
                 f"PUT /spec/specs/{{spec_id}} {part}[].id"
@@ -1530,6 +1568,7 @@ def tenants() -> Iterator[Tenants]:
     from scf_api.deps import get_current_principal
     from scf_api.main import create_app
     from scf_api.routers.agent import get_agent_enqueue
+    from scf_api.routers.factory import get_wake_worker
     from scf_api.routers.integration import (
         ApprovalStore,
         get_approval_store,
@@ -1600,6 +1639,7 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
+                    app.dependency_overrides[get_wake_worker] = lambda: lambda _resumed: None
                     app.dependency_overrides[get_readiness_check] = lambda: lambda *_: []
                     # The Slack approval routes resolve ids in this store.
                     world.stores = {"approvals": ApprovalStore()}
@@ -1982,6 +2022,7 @@ MCP_TOOLS: dict[str, str] = {
     "world_entity entity_id": "WorldEntity",
     "world_facts subject_id": "WorldEntity",
     "world_facts object_id": "WorldEntity",
+    "world_timeline entity_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
     "world_paths from_id": "WorldEntity",

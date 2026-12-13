@@ -66,7 +66,7 @@ minutes). Print a new one with step 8 of the [quickstart](quickstart.md).
 
   ```bash
   docker compose -f deploy/docker-compose.yml exec db \
-    pg_isready -U forge -d forge
+    pg_isready -U scf -d scf
   ```
 
 - **`relation "..." does not exist`:** migrations have not been applied. Run:
@@ -106,7 +106,7 @@ Either align the running database with what the stack passes:
 
 ```bash
 docker compose -p forge-dev -f deploy/docker-compose.dev.yml up -d db
-docker exec forge-dev-db-1 psql -U forge -d forge \
+docker exec scf-dev-db-1 psql -U scf -d scf \
   -c "ALTER USER forge PASSWORD '<the password the stack passes>'"
 ```
 
@@ -151,7 +151,7 @@ Back up first if the data matters — see [backup.md](backup.md).
 
 - Confirm the indexer worker ran: `docker compose -f deploy/docker-compose.yml logs worker`.
 - Confirm chunks exist:
-  `psql -U forge -d forge -c "select count(*) from retrieval_chunks;"`.
+  `psql -U scf -d scf -c "select count(*) from retrieval_chunks;"`.
 - Blank `EMBEDDING_*` config means no live embeddings are produced; set it to
   enable real retrieval. Separately, with no `SCF_MODEL_PROVIDER` + BYOK key
   (`SCF_MODEL_API_KEY`, or `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) the worker runs

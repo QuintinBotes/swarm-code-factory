@@ -70,6 +70,7 @@ from scf_spec.errors import (
     SpecKeyError,
     SpecNotFoundError,
     SpecReconcileWarning,
+    SpecUnreadableError,
 )
 from scf_spec.gates import IMPLEMENTABLE_STATUSES, check_implementation_gate
 from scf_spec.ids import (
@@ -137,6 +138,7 @@ __all__ = [
     "SpecReconcileWarning",
     "SpecSourcePort",
     "SpecTraceabilityMatrix",
+    "SpecUnreadableError",
     "SpecValidationRow",
     "TextDiffLine",
     "TraceCell",

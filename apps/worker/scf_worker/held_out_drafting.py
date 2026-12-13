@@ -38,6 +38,7 @@ from scf_worker.agent_runner import (
 from scf_worker.review import (
     HomogeneousReviewerError,
     ReviewerRefused,
+    builder_that_runs,
     ensure_heterogeneous,
     reviewer_client,
     reviewer_model,
@@ -138,7 +139,7 @@ def draft_scenarios_service(
                 model = reviewer_model(
                     session, workspace_id=inp.workspace_id, project_id=task.project_id
                 )
-                builder = configured_model()
+                builder = builder_that_runs(configured_model())
                 try:
                     ensure_heterogeneous(builder, model)
                 except HomogeneousReviewerError as exc:

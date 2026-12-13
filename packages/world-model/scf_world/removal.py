@@ -707,7 +707,7 @@ def _rewrite_passages(world: WorldModelService, plan: RemovalPlan) -> None:
         written = store.index(str(source_id), chunks)
         if written.errors:
             raise RuntimeError("the search passages could not be rewritten")
-        store.delete_chunks(str(source_id), [row.id for row in rows])
+        store.delete_chunk_ids(str(source_id), [row.id for row in rows])
         store.refresh_counts(str(source_id))
     session.expire_all()
 

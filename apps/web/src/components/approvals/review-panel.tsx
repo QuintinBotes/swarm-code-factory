@@ -108,6 +108,21 @@ export function ReviewPanel({
       data-testid="review-panel"
       className="flex flex-col gap-5 px-6 py-5"
     >
+      {context.run_held ? (
+        <div
+          data-testid="run-held"
+          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground"
+        >
+          <TriangleAlert aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <p>
+            <strong className="font-semibold">
+              Approving this starts no agent yet.
+            </strong>{" "}
+            When this gate opened: {context.run_held}
+          </p>
+        </div>
+      ) : null}
+
       {context.details_missing ? (
         <div
           data-testid="details-missing"

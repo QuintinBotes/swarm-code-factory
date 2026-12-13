@@ -18,7 +18,8 @@ Two halves, both driven from data SCF already persists:
   ``max_active_runs`` is queued instead (#386); :func:`start_next_queued` starts
   the next one, by priority then age and only once its dependencies are closed,
   when a dispatched run ends. While dispatch is paused for the workspace (a run
-  found the model provider out of credit, #393) every allowed issue is queued;
+  found the model provider out of credit, #393), or the factory is paused (#610),
+  every allowed issue is queued;
   :func:`resume_dispatch_queue` starts them once a person resumes.
 
 * :func:`post_run_writeback` — when a run that carries a tracker ref reaches a
@@ -56,6 +57,7 @@ from scf_api.observability.audit import AuditCategory, AuditEntry, AuditLog
 from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig
 from scf_api.services.agent_dispatch import (
     AgentEnqueueFailed,
+    FactoryPaused,
     RepoNotConnected,
     SpendCapRefused,
     TaskBlocked,
@@ -66,11 +68,14 @@ from scf_api.services.agent_dispatch import (
     repo_connected,
 )
 from scf_api.services.board_routes import NotRouted, routed_target
+from scf_api.services.factory_pause import FACTORY_PAUSED
+from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus, WorkflowRun
 from scf_contracts.pm import ExternalTask, StatusCategory, TriggerHint
 from scf_contracts.run_context import PULL_REQUEST_KEY, PULL_REQUESTS_KEY
-from scf_db.models import AgentRun
+from scf_db.factory_pause import pauses_in_force
+from scf_db.models import AgentRun, Task
 from scf_db.models.enums import PMConnectionStatus, PMProvider, PMSyncDirection
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.pm import (
@@ -416,6 +421,20 @@ def maybe_dispatch(
         rank = REPOSITORY_PERMISSIONS.index
         if rank(permission) < rank(config.min_sender_permission):
             return skipped("sender_permission_insufficient")
+    # An app that added the label is no person: the run starts by itself (#626).
+    automatic = payload.get("sender_type") == "Bot"
+    if automatic:
+        with session_factory() as session:
+            board_task = session.get(Task, task_id) if task_id is not None else None
+            project_id = board_task.project_id if board_task is not None else None
+        hold = build_analytics_service(session_factory).automatic_start_hold(
+            workspace_id=connection.workspace_id,
+            project_id=project_id,
+            repository=repo_target.repo,
+            task_id=task_id,
+        )
+        if hold is not None:
+            return skipped(hold.reason)
     if open_dependency is not None:
         with session_factory() as session:
             session.execute(
@@ -441,6 +460,8 @@ def maybe_dispatch(
         payload_hash=delivery.payload_hash,
         task_id=task_id,
     )
+    if automatic:
+        server_context["automatic"] = True
     if _durable_engine_selected():
         return _dispatch_governed(
             session_factory,
@@ -476,9 +497,9 @@ def maybe_dispatch(
             payload_hash=delivery.payload_hash,
             max_active_runs=config.max_active_runs,
         )
-        if guard in (None, "max_active_runs_reached") and _paused(session, connection.workspace_id):
-            guard = "dispatch_paused"
-        if guard in ("max_active_runs_reached", "dispatch_paused"):
+        if guard in (None, "max_active_runs_reached"):
+            guard = _pause_reason(session, connection.workspace_id, repo_target.repo) or guard
+        if guard in _QUEUED_GUARDS:
             return _queue(
                 session,
                 connection=connection,
@@ -502,6 +523,8 @@ def maybe_dispatch(
             )
         except SpendCapRefused as exc:
             return skipped(exc.reason)
+        except FactoryPaused as exc:  # paused since the guard above
+            return skipped(str(exc))
         except RepoNotConnected:
             return skipped("repository_not_connected")
         except TaskNotFound:
@@ -650,7 +673,6 @@ def _give_task_the_repository(
     already names another repository is refused rather than run against two.
     """
     from scf_api.services.agent_dispatch import claim_task_repository, with_default_branches
-    from scf_db.models import Task
 
     if objective.primary_repo_target is None:
         return None
@@ -702,6 +724,8 @@ def _dispatch_governed(
     mismatch = _give_task_the_repository(session_factory, task_id, objective)
     if mismatch is not None:
         return skipped(mismatch)
+    target = objective.primary_repo_target
+    repo = target.repo if target is not None else None
     prefix = "github" if connection.provider == PMProvider.GITHUB_ISSUES else connection.provider
     starter = f"{prefix}:{sender_login}" if sender_login else f"pm:{connection.id}"
     trigger: dict[str, object] = {
@@ -710,6 +734,7 @@ def _dispatch_governed(
         "tracker": server_context["tracker"],
         # The agent renders the issue's text as untrusted data under this label.
         "source_label": server_context.get("source"),
+        "automatic": server_context.get("automatic", False),
         "objective": objective.model_copy(update={"task_id": task_id}).model_dump(mode="json"),
     }
     with session_factory() as session:
@@ -726,9 +751,9 @@ def _dispatch_governed(
             payload_hash=delivery.payload_hash,
             max_active_runs=config.max_active_runs,
         )
-        if guard in (None, "max_active_runs_reached") and _paused(session, connection.workspace_id):
-            guard = "dispatch_paused"
-        if guard in ("max_active_runs_reached", "dispatch_paused"):
+        if guard in (None, "max_active_runs_reached"):
+            guard = _pause_reason(session, connection.workspace_id, repo) or guard
+        if guard in _QUEUED_GUARDS:
             return _queue(
                 session,
                 connection=connection,
@@ -857,6 +882,17 @@ def _paused(session: Session, workspace_id: uuid.UUID) -> bool:
     )
 
 
+#: Guards that queue a labelled issue instead of refusing it.
+_QUEUED_GUARDS = ("max_active_runs_reached", "dispatch_paused", FACTORY_PAUSED)
+
+
+def _pause_reason(session: Session, workspace_id: uuid.UUID, repo: str | None) -> str | None:
+    """Why no new run may start now: the factory is paused (#610), or out of credit (#393)."""
+    if pauses_in_force(session, workspace_id, [repo] if repo else []):
+        return FACTORY_PAUSED
+    return "dispatch_paused" if _paused(session, workspace_id) else None
+
+
 def pause_dispatch(
     session_factory: sessionmaker[Session], workspace_id: uuid.UUID, *, run_id: uuid.UUID
 ) -> bool:
@@ -977,8 +1013,8 @@ def start_next_queued(
                 session.delete(entry)
             elif outcome.action == "queued":
                 entry.reason = outcome.reason or entry.reason
-                if entry.reason.startswith("dependency #"):
-                    continue  # it waits on another issue: try the next one
+                if entry.reason.startswith("dependency #") or entry.reason == FACTORY_PAUSED:
+                    continue  # its issue or its repository waits: try the next one
             else:
                 _drop(entry, outcome.reason or outcome.action)
                 continue

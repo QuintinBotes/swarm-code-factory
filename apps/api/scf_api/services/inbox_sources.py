@@ -16,7 +16,6 @@ import logging
 from datetime import UTC, datetime
 from typing import Literal
 
-import yaml
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -32,7 +31,7 @@ from scf_db.models.deployment import Deployment, DeploymentApproval, Environment
 from scf_db.models.enums import DeploymentState, IncidentState
 from scf_db.models.planning import Incident
 from scf_deploy.errors import SelfApprovalError, UnauthorizedApproverError
-from scf_spec import FileSpecEngine, SpecParseError
+from scf_spec import FileSpecEngine
 
 __all__ = ["source_items"]
 
@@ -74,7 +73,7 @@ def _deploy_gates(session: Session, principal: Principal) -> list[InboxItem]:
     items = []
     for deployment, environment in rows:
         try:
-            authorize_approver(deployment, environment, principal)
+            authorize_approver(session, deployment, environment, principal)
         except (SelfApprovalError, UnauthorizedApproverError):
             continue
         items.append(
@@ -96,9 +95,8 @@ def _spec_questions(
 ) -> list[InboxItem]:
     try:
         manifests = specs.list_specs()
-    except (SpecParseError, yaml.YAMLError, ValueError, OSError):
-        # A spec the engine cannot read fails ``GET /spec/specs``; it must not also
-        # take every other waiting item, and the badge, with it.
+    except OSError:
+        # It must not take every other waiting item, and the badge, with it.
         logger.exception("the inbox could not read workspace %s's specs", principal.workspace_id)
         return []
     open_questions = {
@@ -175,8 +173,8 @@ def _budgets(
                 kind="budget_over_cap",
                 title=f"Budget {budget.name}",
                 reason=reason,
-                # A hard cap refuses every run under it.
-                urgency=_urgency(budget.hard_cap),
+                # A hard cap refuses every run under it; ``ask`` wants a person (#626).
+                urgency=_urgency(budget.hard_cap or budget.on_breach == "ask"),
                 # When it went over is not recorded: its last spend is the nearest time.
                 waiting_since=_utc(session.scalar(spent)),
                 link="/observability",

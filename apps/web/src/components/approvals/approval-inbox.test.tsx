@@ -9,10 +9,11 @@ import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { CommandPaletteProvider } from "@/components/command-palette";
-import type { ScfApiClient } from "@/lib/api/client";
+import { ApiError, type ScfApiClient } from "@/lib/api/client";
 import type {
   ApprovalContext,
   ApprovalSummary,
+  HeldOutScenario,
 } from "@/lib/api/types";
 
 import { ApprovalInbox } from "./approval-inbox";
@@ -235,6 +236,73 @@ describe("ApprovalInbox", () => {
         note: null,
       }),
     );
+  });
+
+  it.each(["approval a1 is already approved", "this approver has already voted on this gate"])(
+    "says why the server refused a decision: %s (#870)",
+    async (detail) => {
+      const client = makeClient({
+        decideApproval: vi.fn(() => Promise.reject(new ApiError(409, "conflict", { detail }))),
+      });
+      renderInbox(client);
+      await screen.findByTestId("review-panel");
+      fireEvent.click(screen.getByTestId("decision-approve"));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(`Couldn't record the decision: ${detail}.`);
+    },
+  );
+
+  it("links a gate's undecided held-out scenarios, and decides them", async () => {
+    const draft: HeldOutScenario = {
+      id: "s1",
+      task_id: "t1",
+      title: "Refuses a reused sign-in link",
+      files: [{ path: "tests/test_reuse.py", content: "def test_reuse(): ..." }],
+      command: "pytest tests/test_reuse.py",
+      state: "draft",
+    };
+    let state = "draft";
+    const client = makeClient({
+      decideApproval: vi.fn(() =>
+        Promise.reject(
+          new ApiError(409, "conflict", {
+            detail: { error: "held_out_scenarios_undecided", scenario_ids: ["s1"] },
+          }),
+        ),
+      ),
+      getApproval: vi.fn(() => Promise.resolve({ ...gates[0], workspace_id: "w1", task_id: "t1" })),
+      listHeldOutScenarios: vi.fn(() =>
+        Promise.resolve([
+          { ...draft, state },
+          { ...draft, id: "s2", title: "Another run's" },
+        ]),
+      ),
+      decideHeldOutScenario: vi.fn(() => {
+        state = "approved";
+        return Promise.resolve({ ...draft, state });
+      }),
+    } as Partial<ScfApiClient>);
+    renderInbox(client);
+    await screen.findByTestId("review-panel");
+    fireEvent.click(screen.getByTestId("decision-approve"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("held-out scenarios need a decision first");
+    expect(alert).not.toHaveTextContent("already resolved");
+    const section = await screen.findByRole("region", { name: "Held-out scenarios" });
+    expect(screen.getByRole("link", { name: "Decide them" })).toHaveAttribute(
+      "href",
+      `#${section.id}`,
+    );
+    expect(await screen.findByText("pytest tests/test_reuse.py")).toBeInTheDocument();
+    expect(screen.queryByText("Another run's")).not.toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Approve scenario: Refuses a reused sign-in link" }),
+    );
+    expect(await screen.findByText(/all of them are decided/i)).toBeInTheDocument();
+    expect(client.decideHeldOutScenario).toHaveBeenCalledWith("t1", "s1", "approve");
   });
 
   it("opens the reason composer on 'x' and rejects with a note", async () => {

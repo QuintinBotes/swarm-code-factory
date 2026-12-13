@@ -61,35 +61,35 @@ INSTRUMENT_CATALOG: dict[str, Instrument] = {
     for i in (
         # --- Cost ---
         Instrument(
-            "forge_model_tokens_total",
+            "scf_model_tokens_total",
             "counter",
             ("service", "provider", "model", "phase", "token_kind"),
         ),
         Instrument(
-            "forge_model_cost_usd_total", "counter", ("service", "provider", "model", "phase")
+            "scf_model_cost_usd_total", "counter", ("service", "provider", "model", "phase")
         ),
-        Instrument("forge_cost_emit_failures_total", "counter", ("service", "reason")),
-        Instrument("forge_unpriced_model_total", "counter", ("provider", "model")),
+        Instrument("scf_cost_emit_failures_total", "counter", ("service", "reason")),
+        Instrument("scf_unpriced_model_total", "counter", ("provider", "model")),
         # --- Workflow quality ---
-        Instrument("forge_workflow_runs_total", "counter", ("workflow", "terminal_state")),
-        Instrument("forge_task_completions_total", "counter", ("status",)),
-        Instrument("forge_approval_decisions_total", "counter", ("gate", "decision")),
-        Instrument("forge_pr_outcomes_total", "counter", ("outcome",)),
-        Instrument("forge_time_to_merge_seconds", "histogram", ("workflow",)),
-        Instrument("forge_task_duration_seconds", "histogram", ("workflow",)),
-        Instrument("forge_spec_completeness", "histogram", ()),
+        Instrument("scf_workflow_runs_total", "counter", ("workflow", "terminal_state")),
+        Instrument("scf_task_completions_total", "counter", ("status",)),
+        Instrument("scf_approval_decisions_total", "counter", ("gate", "decision")),
+        Instrument("scf_pr_outcomes_total", "counter", ("outcome",)),
+        Instrument("scf_time_to_merge_seconds", "histogram", ("workflow",)),
+        Instrument("scf_task_duration_seconds", "histogram", ("workflow",)),
+        Instrument("scf_spec_completeness", "histogram", ()),
         # --- Agent quality ---
-        Instrument("forge_agent_runs_total", "counter", ("status", "skill_profile")),
-        Instrument("forge_agent_retries_total", "counter", ("skill_profile",)),
-        Instrument("forge_agent_confidence", "histogram", ("skill_profile",)),
-        Instrument("forge_requirement_satisfaction_ratio", "histogram", ()),
+        Instrument("scf_agent_runs_total", "counter", ("status", "skill_profile")),
+        Instrument("scf_agent_retries_total", "counter", ("skill_profile",)),
+        Instrument("scf_agent_confidence", "histogram", ("skill_profile",)),
+        Instrument("scf_requirement_satisfaction_ratio", "histogram", ()),
         # --- Retrieval quality ---
-        Instrument("forge_retrieval_requests_total", "counter", ("hit",)),
-        Instrument("forge_retrieval_latency_seconds", "histogram", ("stage",)),
-        Instrument("forge_reranker_delta", "histogram", ()),
-        Instrument("forge_mcp_calls_total", "counter", ("connection", "status")),
-        Instrument("forge_mcp_call_latency_seconds", "histogram", ("connection",)),
-        Instrument("forge_mcp_freshness_lag_seconds", "gauge", ("connection",)),
+        Instrument("scf_retrieval_requests_total", "counter", ("hit",)),
+        Instrument("scf_retrieval_latency_seconds", "histogram", ("stage",)),
+        Instrument("scf_reranker_delta", "histogram", ()),
+        Instrument("scf_mcp_calls_total", "counter", ("connection", "status")),
+        Instrument("scf_mcp_call_latency_seconds", "histogram", ("connection",)),
+        Instrument("scf_mcp_freshness_lag_seconds", "gauge", ("connection",)),
     )
 }
 
@@ -220,7 +220,7 @@ class RecordingMetrics:
     def __init__(
         self,
         *,
-        service: str = "forge",
+        service: str = "scf",
         allowed_values: Mapping[str, frozenset[str]] | None = None,
     ) -> None:
         self._service = service
@@ -322,51 +322,51 @@ class RecordingMetrics:
         cost_usd: float,
     ) -> None:
         common = {"provider": provider, "model": model, "phase": phase or "unknown"}
-        self._inc("forge_model_tokens_total", prompt_tokens, token_kind="prompt", **common)
-        self._inc("forge_model_tokens_total", completion_tokens, token_kind="completion", **common)
-        self._inc("forge_model_cost_usd_total", cost_usd, **common)
+        self._inc("scf_model_tokens_total", prompt_tokens, token_kind="prompt", **common)  # nosec B106  # a label value
+        self._inc("scf_model_tokens_total", completion_tokens, token_kind="completion", **common)  # nosec B106  # a label value
+        self._inc("scf_model_cost_usd_total", cost_usd, **common)
 
     def record_unpriced_model(self, *, provider: str, model: str) -> None:
-        self._inc("forge_unpriced_model_total", 1, provider=provider, model=model)
+        self._inc("scf_unpriced_model_total", 1, provider=provider, model=model)
 
     def record_cost_emit_failure(self, *, reason: str) -> None:
-        self._inc("forge_cost_emit_failures_total", 1, reason=reason)
+        self._inc("scf_cost_emit_failures_total", 1, reason=reason)
 
     def record_workflow_terminal(
         self, *, workflow: str, terminal_state: str, duration_seconds: float
     ) -> None:
-        self._inc("forge_workflow_runs_total", 1, workflow=workflow, terminal_state=terminal_state)
-        self._observe("forge_task_duration_seconds", duration_seconds, workflow=workflow)
+        self._inc("scf_workflow_runs_total", 1, workflow=workflow, terminal_state=terminal_state)
+        self._observe("scf_task_duration_seconds", duration_seconds, workflow=workflow)
 
     def record_task_completion(self, *, status: str, duration_seconds: float | None) -> None:
-        self._inc("forge_task_completions_total", 1, status=status)
+        self._inc("scf_task_completions_total", 1, status=status)
         if duration_seconds is not None:
-            self._observe("forge_task_duration_seconds", duration_seconds, workflow="task")
+            self._observe("scf_task_duration_seconds", duration_seconds, workflow="task")
 
     def record_approval_decision(self, *, gate: str, decision: str) -> None:
-        self._inc("forge_approval_decisions_total", 1, gate=gate, decision=decision)
+        self._inc("scf_approval_decisions_total", 1, gate=gate, decision=decision)
 
     def record_pr_outcome(self, *, outcome: str, time_to_merge_seconds: float | None) -> None:
-        self._inc("forge_pr_outcomes_total", 1, outcome=outcome)
+        self._inc("scf_pr_outcomes_total", 1, outcome=outcome)
         if time_to_merge_seconds is not None:
             self._observe(
-                "forge_time_to_merge_seconds", time_to_merge_seconds, workflow="default_feature"
+                "scf_time_to_merge_seconds", time_to_merge_seconds, workflow="default_feature"
             )
 
     def observe_spec_completeness(self, *, score: float) -> None:
-        self._observe("forge_spec_completeness", score)
+        self._observe("scf_spec_completeness", score)
 
     def record_agent_run(
         self, *, status: str, skill_profile: str, retries: int, confidence: float | None
     ) -> None:
-        self._inc("forge_agent_runs_total", 1, status=status, skill_profile=skill_profile)
+        self._inc("scf_agent_runs_total", 1, status=status, skill_profile=skill_profile)
         if retries:
-            self._inc("forge_agent_retries_total", retries, skill_profile=skill_profile)
+            self._inc("scf_agent_retries_total", retries, skill_profile=skill_profile)
         if confidence is not None:
-            self._observe("forge_agent_confidence", confidence, skill_profile=skill_profile)
+            self._observe("scf_agent_confidence", confidence, skill_profile=skill_profile)
 
     def observe_requirement_satisfaction(self, *, ratio: float) -> None:
-        self._observe("forge_requirement_satisfaction_ratio", ratio)
+        self._observe("scf_requirement_satisfaction_ratio", ratio)
 
     def record_retrieval(
         self,
@@ -376,20 +376,20 @@ class RecordingMetrics:
         stage_latencies: Mapping[str, float],
         reranker_delta: float | None,
     ) -> None:
-        self._inc("forge_retrieval_requests_total", 1, hit="true" if hit else "false")
-        self._observe("forge_retrieval_latency_seconds", total_latency_seconds, stage="total")
+        self._inc("scf_retrieval_requests_total", 1, hit="true" if hit else "false")
+        self._observe("scf_retrieval_latency_seconds", total_latency_seconds, stage="total")
         for stage, latency in stage_latencies.items():
             bounded = stage if stage in RETRIEVAL_STAGES else _OTHER
-            self._observe("forge_retrieval_latency_seconds", latency, stage=bounded)
+            self._observe("scf_retrieval_latency_seconds", latency, stage=bounded)
         if reranker_delta is not None:
-            self._observe("forge_reranker_delta", reranker_delta)
+            self._observe("scf_reranker_delta", reranker_delta)
 
     def record_mcp_call(self, *, connection: str, status: str, latency_seconds: float) -> None:
-        self._inc("forge_mcp_calls_total", 1, connection=connection, status=status)
-        self._observe("forge_mcp_call_latency_seconds", latency_seconds, connection=connection)
+        self._inc("scf_mcp_calls_total", 1, connection=connection, status=status)
+        self._observe("scf_mcp_call_latency_seconds", latency_seconds, connection=connection)
 
     def set_mcp_freshness_lag(self, *, connection: str, lag_seconds: float) -> None:
-        self._set("forge_mcp_freshness_lag_seconds", lag_seconds, connection=connection)
+        self._set("scf_mcp_freshness_lag_seconds", lag_seconds, connection=connection)
 
 
 # --------------------------------------------------------------------------- #

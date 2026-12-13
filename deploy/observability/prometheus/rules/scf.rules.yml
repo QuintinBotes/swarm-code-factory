@@ -1,0 +1,56 @@
+# SCF Prometheus recording rules (HARD-10 §3.5).
+#
+# Pre-aggregate the load-bearing rollups the Grafana dashboards read so panels
+# stay cheap and percentiles are computed once. Every expression references only
+# instruments from the frozen §4 catalog (asserted by deploy/tests).
+
+groups:
+  - name: scf_cost
+    interval: 30s
+    rules:
+      - record: scf:model_cost_usd:rate5m
+        expr: sum by (provider, model, phase) (rate(scf_model_cost_usd_total[5m]))
+      - record: scf:model_tokens:rate5m
+        expr: sum by (provider, model, token_kind) (rate(scf_model_tokens_total[5m]))
+      - record: scf:cost_emit_failures:rate5m
+        expr: sum by (service, reason) (rate(scf_cost_emit_failures_total[5m]))
+      - record: scf:unpriced_model:rate1h
+        expr: sum by (provider, model) (rate(scf_unpriced_model_total[1h]))
+
+  - name: scf_retrieval
+    interval: 30s
+    rules:
+      - record: scf:retrieval_latency_seconds:p50
+        expr: histogram_quantile(0.50, sum by (le, stage) (rate(scf_retrieval_latency_seconds_bucket[5m])))
+      - record: scf:retrieval_latency_seconds:p95
+        expr: histogram_quantile(0.95, sum by (le, stage) (rate(scf_retrieval_latency_seconds_bucket[5m])))
+      - record: scf:retrieval_latency_seconds:p99
+        expr: histogram_quantile(0.99, sum by (le, stage) (rate(scf_retrieval_latency_seconds_bucket[5m])))
+      - record: scf:retrieval_hit_ratio:rate5m
+        expr: |
+          sum(rate(scf_retrieval_requests_total{hit="true"}[5m]))
+          /
+          clamp_min(sum(rate(scf_retrieval_requests_total[5m])), 1)
+
+  - name: scf_agent
+    interval: 30s
+    rules:
+      - record: scf:agent_runs:rate5m
+        expr: sum by (status, skill_profile) (rate(scf_agent_runs_total[5m]))
+      - record: scf:agent_failure_ratio:rate5m
+        expr: |
+          sum(rate(scf_agent_runs_total{status="failed"}[5m]))
+          /
+          clamp_min(sum(rate(scf_agent_runs_total[5m])), 1)
+      - record: scf:agent_confidence_seconds:p50
+        expr: histogram_quantile(0.50, sum by (le, skill_profile) (rate(scf_agent_confidence_bucket[5m])))
+
+  - name: scf_workflow
+    interval: 30s
+    rules:
+      - record: scf:workflow_runs:rate5m
+        expr: sum by (workflow, terminal_state) (rate(scf_workflow_runs_total[5m]))
+      - record: scf:task_completions:rate5m
+        expr: sum by (status) (rate(scf_task_completions_total[5m]))
+      - record: scf:mcp_call_latency_seconds:p99
+        expr: histogram_quantile(0.99, sum by (le, connection) (rate(scf_mcp_call_latency_seconds_bucket[5m])))

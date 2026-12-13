@@ -39,6 +39,8 @@ EVENT_REVIEW_APPROVED = "review_approved_by_human"
 EVENT_CHANGES_REQUESTED = "changes_requested"
 EVENT_RESUME = "resume"
 EVENT_CANCEL = "cancel"
+#: The control event of a run whose pull request was integrated outside its gate (#614).
+EVENT_CHANGE_INTEGRATED = "change_integrated"
 
 
 @dataclass
@@ -71,7 +73,7 @@ class WorkflowParams:
     # names them. Defaulted, so histories recorded before it replay unchanged.
     started_by: str = "system"
     # The check activity's time limit (#172); defaulted so recorded histories replay.
-    checks_timeout_seconds: int = 1_800
+    checks_timeout_seconds: int = 7_200
     # How many times a reviewer's requested changes send the run back to work (#387).
     max_revisions: int = 2
 
@@ -234,6 +236,14 @@ class StationCarry:
 
 
 @dataclass
+class FactoryGateInput:
+    """Ask whether the factory lets this run enter its next station (#610)."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+
+
+@dataclass
 class GuardInputsRequest:
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -351,6 +361,26 @@ class ApprovalInput:
     idempotency_key: str = ""
 
 
+@dataclass
+class WithdrawGateInput:
+    """A gate request the run no longer waits for, and why (#614)."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    gate: str
+    reason: str
+    actor: str = "system"
+
+
+@dataclass
+class ChangeIntegrated:
+    """A run's pull request was integrated outside its ``pr`` gate (#614)."""
+
+    reason: str  # integrated_by_policy | integrated_by_person | integrated_on_host
+    actor: str = "system"
+    details: dict[str, Any] = field(default_factory=dict)
+
+
 # (RedTeamInput / RedTeamResult / REDTEAM_* are re-exported from the
 # engine-agnostic ``scf_workflow.red_team_gate`` — see the import block.)
 
@@ -398,6 +428,7 @@ class CleanupInput:
 __all__ = [
     "EVENT_CANCEL",
     "EVENT_CHANGES_REQUESTED",
+    "EVENT_CHANGE_INTEGRATED",
     "EVENT_PLAN_APPROVED",
     "EVENT_RESUME",
     "EVENT_REVIEW_APPROVED",
@@ -408,11 +439,13 @@ __all__ = [
     "REDTEAM_SURVIVED",
     "AgentRunResultDTO",
     "ApprovalInput",
+    "ChangeIntegrated",
     "ChecksResult",
     "CleanupInput",
     "DraftScenariosInput",
     "DraftScenariosResult",
     "EscalationPolicyDTO",
+    "FactoryGateInput",
     "GuardInputs",
     "GuardInputsRequest",
     "NotifyInput",
@@ -432,6 +465,7 @@ __all__ = [
     "StationParams",
     "StationVisitRecord",
     "TransitionRecord",
+    "WithdrawGateInput",
     "WorkflowEventPayload",
     "WorkflowParams",
     "WorkflowResult",

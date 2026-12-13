@@ -11,7 +11,14 @@ from sqlalchemy.orm import Session
 
 from scf_api.schemas.workflow_runs import WorkflowRunPage, WorkflowRunSummary
 from scf_contracts import WorkflowState
-from scf_db.models import AgentRun, CostEvent, SubAgentRun, Task, WorkflowRun
+from scf_db.models import (
+    AgentRun,
+    CostEvent,
+    SubAgentRun,
+    Task,
+    WorkflowRun,
+    WorkflowStationVisit,
+)
 from scf_db.models.enums import RunStatus
 from scf_obs.analytics.factory import PRIMARY_ROLE
 
@@ -44,6 +51,8 @@ _STATIONS: dict[str, str] = {
     **dict.fromkeys((WorkflowState.PR_OPENED, WorkflowState.AWAITING_REVIEW), "review"),
     **dict.fromkeys((WorkflowState.MERGED, WorkflowState.CLOSED), "done"),
 }
+#: The feature states a person moves a run on from.
+_WAITS = (WorkflowState.SPEC_REVIEW, WorkflowState.PLAN_REVIEW, WorkflowState.AWAITING_REVIEW)
 
 
 def _utc(value: datetime) -> datetime:
@@ -71,6 +80,22 @@ def _station(run: WorkflowRun) -> str | None:
         if state in _STATIONS:
             return _STATIONS[state]
     return None
+
+
+def _station_since(run: WorkflowRun, station: str | None) -> datetime | None:
+    """When the run last came to ``station``, where it is now."""
+    line = run.context.get("dsl_version") == "2"
+    here: str | None = None if line else _STATIONS[WorkflowState.CREATED]
+    since: str | None = _utc(run.started_at or run.created_at).isoformat()
+    for transition in run.context.get("transitions") or []:
+        state = transition.get("to_state")
+        came_to = state if line else _STATIONS.get(state)
+        # A state without a station, such as a pause, leaves the run at its last one.
+        if came_to is not None and came_to != here:
+            here, since = came_to, transition.get("at")
+    if here is None:
+        here = station  # a line run still at its first station
+    return _utc(datetime.fromisoformat(since)) if since and here == station else None
 
 
 def _costs(
@@ -166,6 +191,14 @@ def list_workflow_runs(
         ).all()
     )
     costs = _costs(session, workspace_id, ids)
+    at_gate = set(
+        session.scalars(
+            select(WorkflowStationVisit.workflow_run_id).where(
+                WorkflowStationVisit.workflow_run_id.in_(ids),
+                WorkflowStationVisit.status == "waiting",
+            )
+        )
+    )
     last = rows[-1][0] if len(found) > limit else None
     return WorkflowRunPage(
         items=[
@@ -177,6 +210,13 @@ def list_workflow_runs(
                 state=run.current_state,
                 status=run.status.value,
                 station=_station(run),
+                station_since=_station_since(run, _station(run)),
+                waiting_on_person=run.status not in _FINISHED
+                and (
+                    run.status == RunStatus.ESCALATED
+                    or run.current_state in _WAITS
+                    or run.id in at_gate
+                ),
                 started_at=_utc(run.started_at or run.created_at),
                 updated_at=_utc(run.updated_at),
                 attempts=attempts.get(run.id, 0),

@@ -77,6 +77,21 @@ class EvidenceOut(BaseModel):
     doc_time: datetime | None = None
 
 
+class FactTextOut(BaseModel):
+    """What a fact says, in words."""
+
+    fact_id: uuid.UUID
+    subject_id: uuid.UUID
+    text: str
+
+
+class WhyOut(BaseModel):
+    #: ``symmetric``, ``inverse``, ``sub_property`` or ``transitive``; null when the fact was
+    #: stated, not worked out.
+    rule: str | None
+    premises: list[FactTextOut]
+
+
 class FactOut(BaseModel):
     id: uuid.UUID
     subject_id: uuid.UUID
@@ -108,6 +123,8 @@ class FactOut(BaseModel):
     removed_at: datetime | None = None
     removed_reason: str | None = None
     evidence: list[EvidenceOut] = Field(default_factory=list)
+    #: How it was worked out from other facts (reads only).
+    why: WhyOut | None = None
 
 
 class FactWriteOut(FactOut):
@@ -116,6 +133,8 @@ class FactWriteOut(FactOut):
 
 class FactListOut(BaseModel):
     items: list[FactOut]
+    #: The ``offset`` (over MCP, the ``cursor``) of the next page; null on the last one.
+    next_cursor: int | None
 
 
 class RemovalFactOut(BaseModel):
@@ -236,10 +255,33 @@ class ChangeOut(BaseModel):
     fact_id: uuid.UUID
     occurred_at: datetime
     reason: str | None = None
+    #: The value before and after; a thing is given by its name.
+    old_value: str | None
+    new_value: str | None
+    fact: FactOut
 
 
 class ChangesOut(BaseModel):
     items: list[ChangeOut]
+    #: The things in the facts, by the id the fact gives. A merged thing is given as the
+    #: one it became.
+    things: dict[uuid.UUID, NeighbourOut]
+    #: The ``cursor`` of the next page; null on the last one.
+    next_cursor: int | None
+
+
+class TimelineFactOut(FactOut):
+    #: ``replaced`` or ``withdrawn`` when it no longer stands; ``plan``, ``requirement`` or
+    #: ``condition`` when that is what it is; or else ``current``, ``upcoming`` or ``ended``.
+    state: str
+    #: False when SCF doesn't know when it was so.
+    dated: bool
+
+
+class TimelineOut(BaseModel):
+    items: list[TimelineFactOut]
+    things: dict[uuid.UUID, NeighbourOut]
+    next_cursor: int | None
 
 
 class IngestIn(BaseModel):
@@ -287,6 +329,23 @@ class DocumentOut(BaseModel):
 
 class DocumentListOut(BaseModel):
     items: list[DocumentOut]
+
+
+class DropOut(BaseModel):
+    id: uuid.UUID
+    source_ref: str
+    reason: str
+    #: The words it was read from, or else what went wrong.
+    text: str
+    #: What was made of them, when that much could be read.
+    statement: str | None
+    created_at: datetime
+
+
+class DropListOut(BaseModel):
+    items: list[DropOut]
+    #: The ``offset`` of the next page; null on the last one.
+    next_cursor: int | None
 
 
 class ProposalIn(StatementIn):
@@ -378,6 +437,7 @@ class ConflictOut(BaseModel):
     subject_id: uuid.UUID | None
     object_id: uuid.UUID | None
     fact_ids: list[uuid.UUID]
+    facts: list[FactTextOut]
     detail: str
 
 

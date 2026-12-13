@@ -1,0 +1,345 @@
+"""The shapes :mod:`scf_contracts.redaction` masks, the ones it leaves, and its cost.
+
+Every value is made up, and token-shaped ones are built from parts, so a secret scanner
+finds none in this file.
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from scf_contracts.redaction import REDACTED, redact_secrets
+
+#: Three double quotes, which a raw string literal cannot hold.
+RAW = '"' * 3
+
+MASKED = [
+    # XML elements and key/value configuration
+    "<Password>hunter2</Password>",
+    '<ns:ClientSecret id="1">hunter2</ns:ClientSecret>',
+    "<Password>\n  hunter2\n</Password>",
+    "<Password><![CDATA[hunter2]]></Password>",
+    '<add key="ApiKey" value="hunter2"/>',
+    '<add key="Smtp:Password"\n     value="hunter2" />',
+    '<add key="ApiKey" xdt:Transform="Replace" value="hunter2"/>',
+    "<property name='spring.datasource.password' value='hunter2'/>",
+    '<env name="API_TOKEN" value="hunter2"/>',
+    '<entry key="password">hunter2</entry>',
+    '<property name="hibernate.connection.password">hunter2</property>',
+    '<setting name="ApiKey" serializeAs="String">\n  <value>hunter2</value>\n</setting>',
+    '<machineKey decryptionKey="hunter2"/>',
+    # strings with a prefix, and raw strings
+    'password = @"hunter2";',
+    'password = $@"a""hunter2";',
+    'apiKey = $"hunter2";',
+    f"password = {RAW}hunter2{RAW};",
+    f"password = {RAW}\n    hunter2\n    {RAW};",
+    f'password = {RAW}"hunter2"{RAW};',
+    "password = '''hunter2'''",
+    'password = b"hunter2"',
+    "password = r'hunter2'",
+    'password = f"hunter2"',
+    "password := `hunter2`",
+    'password = "a\\"hunter2"',
+    # the value on the line after its key
+    "password: |\n  hunter2\nport: 1",
+    "password: |-  # note\n    hunter2\n",
+    "signing_key: >\n  abc\n\n  hunter2\nport: 1",
+    "password: |\r\n  hunter2\r\nport: 1\r\n",
+    "password:\n  hunter2\n",
+    'password:\n  "hunter2"\n',
+    "- name: API_TOKEN\n  value: hunter2\n",
+    "  - name: db-password\n    value: 'hunter2'\n",
+    '{"name": "API_TOKEN", "value": "hunter2"}',
+    '{\n  "Key": "ApiKey",\n  "Type": "String",\n  "Value": "hunter2"\n}',
+    '{ name = "API_TOKEN", value = "hunter2" }',
+    'api_key = (\n    "hunter2"\n)',
+    'const string ApiKey =\n    "hunter2";',
+    "const clientSecret =\n  'hunter2';",
+    # fallback values
+    'const apiKey = process.env.API_KEY || "hunter2";',
+    "process.env['API_KEY'] || 'hunter2'",
+    'var key = config["ApiKey"] ?? "hunter2";',
+    'Environment.GetEnvironmentVariable("API_KEY")\n    ?? "hunter2";',
+    "process.env.API_KEY?.trim() || 'hunter2'",
+    "options.password ??= 'hunter2'",
+    "options.token ?? `hunter2`",
+    'os.getenv("API_KEY", "hunter2")',
+    'env("SECRET_KEY", default="hunter2")',
+    # command-line flags
+    "mysql --password hunter2 -h db",
+    '--password "hunter2 and more"',
+    "cmd \\\n  --api-key hunter2 \\\n  --verbose",
+    "New-Login -Password 'hunter2'",
+    '["--password", "hunter2"]',
+    "- --password\n- hunter2\n",
+    '  - "--client-secret"\n  - "hunter2"\n',
+    "curl -s " + "-u admin:hunter2 https://example.net",
+    # signing, encryption and other key names
+    'signingKey: "hunter2"',
+    '"EncryptionKey": "hunter2"',
+    'IssuerSigningKey = "hunter2"',
+    "jwt_key = 'hunter2'",
+    "hmac-key: hunter2",
+    'masterKey = "hunter2"',
+    'decryption_key="hunter2"',
+    'sharedKey: "hunter2"',
+    "secret_key_base: hunter2",
+    "Ocp-Apim-Subscription-Key: hunter2",
+    'passphrase: "hunter2"',
+    "GPG_PASSPHRASE=hunter2",
+    "SMTP_PASS=hunter2",
+]
+
+
+@pytest.mark.parametrize("shape", MASKED)
+def test_masks_the_value_and_keeps_the_rest(shape: str) -> None:
+    out = redact_secrets(shape)
+    assert "hunter2" not in out
+    assert REDACTED in out
+    assert redact_secrets(out) == out
+    assert out.count("\n") == shape.count("\n")  # line numbers hold
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<Password>word</Password>", f"<Password>{REDACTED}</Password>"),
+        ('<add key="ApiKey" value="word"/>', f'<add key="ApiKey" value="{REDACTED}"/>'),
+        ('password = @"a""b";', f'password = @"{REDACTED}";'),
+        ('password = "a\\"b";', f'password = "{REDACTED}";'),
+        (
+            f"password = {RAW}\n  a\n  {RAW};\nnext",
+            f"password = {RAW}{REDACTED}\n\n{RAW};\nnext",
+        ),
+        ("token: |\n  a1\n  b1\nport: 1", f"token: |\n  {REDACTED}\n\nport: 1"),
+        ("- name: API_TOKEN\n  value: word", f"- name: API_TOKEN\n  value: {REDACTED}"),
+        ("x.password || 'word'", f"x.password || '{REDACTED}'"),
+        ("tool --token abc123 --x", f"tool --token {REDACTED} --x"),
+        ('["--password", "word", "--x"]', f'["--password", "{REDACTED}", "--x"]'),
+    ],
+)
+def test_loses_only_the_value(text: str, expected: str) -> None:
+    assert redact_secrets(text) == expected
+    assert redact_secrets(expected) == expected
+
+
+HEX = "0123456789abcdef"
+TOKENS = {
+    "gitlab": "glpat" + "-" + "a1" * 12,
+    "atlassian": "ATATT" + "3x" + "a" * 40,
+    "linear": "lin" + "_api_" + "a" * 40,
+    "slack-app": "xapp" + "-1-" + "a" * 20,
+    "slack-cookie": "xoxd" + "-" + "a" * 20,
+    "discord-bot": "M" + "a1" * 12 + "." + "a" * 6 + "." + "a1" * 14,
+    "telegram": "123456789" + ":AA" + "a" * 33,
+    "stripe-test": "sk" + "_test_" + "a" * 24,
+    "stripe-webhook": "whsec" + "_" + "a" * 32,
+    "shopify": "shpat" + "_" + HEX * 2,
+    "square": "sq0atp" + "-" + "a" * 22,
+    "google-oauth": "ya29" + "." + "a" * 40,
+    "google-client": "GOCSPX" + "-" + "a" * 28,
+    "azure-ad": "abc" + "8Q~" + "a" * 34,
+    "digitalocean": "dop" + "_v1_" + HEX * 4,
+    "databricks": "dapi" + HEX * 2,
+    "vault": "hvs" + "." + "a" * 30,
+    "terraform": "a" * 14 + "." + "atlasv1" + "." + "a" * 60,
+    "huggingface": "hf" + "_" + "a" * 34,
+    "groq": "gsk" + "_" + "a" * 52,
+    "xai": "xai" + "-" + "a" * 80,
+    "replicate": "r8" + "_" + "a" * 37,
+    "perplexity": "pplx" + "-" + "a" * 48,
+    "sendgrid": "SG" + "." + "a" * 22 + "." + "a" * 43,
+    "mailgun": "key" + "-" + HEX * 2,
+    "mailchimp": HEX * 2 + "-us12",
+    "twilio": "SK" + HEX * 2,
+    "npm": "npm" + "_" + "a" * 36,
+    "pypi": "pypi" + "-" + "a" * 60,
+    "nuget": "oy2" + "a" * 43,
+    "rubygems": "rubygems" + "_" + HEX * 3,
+    "docker": "dckr" + "_pat_" + "a" * 27,
+    "notion": "ntn" + "_" + "a" * 46,
+    "figma": "figd" + "_" + "a" * 40,
+    "airtable": "pat" + "a" * 14 + "." + HEX * 4,
+    "postman": "PMAK" + "-" + "a" * 24 + "-" + "b" * 34,
+    "newrelic": "NRAK" + "-" + "A" * 27,
+    "sentry": "sntrys" + "_" + "a" * 60,
+    "grafana": "glsa" + "_" + "a" * 32 + "_" + "a" * 8,
+    "doppler": "dp" + ".pt." + "a" * 43,
+    "supabase": "sbp" + "_" + "a" * 40,
+    "planetscale": "pscale" + "_tkn_" + "a" * 43,
+    "pulumi": "pul" + "-" + "a" * 40,
+    "age": "AGE-SECRET" + "-KEY-1" + "Q" * 58,
+}
+
+
+@pytest.mark.parametrize("token", TOKENS.values(), ids=TOKENS)
+def test_masks_a_provider_token(token: str) -> None:
+    assert redact_secrets(f"use {token} here") == f"use {REDACTED} here"
+    # Too short to be one.
+    assert redact_secrets(f"use {token[:10]} here") == f"use {token[:10]} here"
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "https://hooks.slack.com" + "/services/",
+        "https://discord.com" + "/api/webhooks/",
+        "https://acme.webhook.office.com" + "/webhookb2/",
+        "https://hooks.zapier.com" + "/hooks/catch/",
+    ],
+)
+def test_masks_the_path_of_a_webhook_url(prefix: str) -> None:
+    assert redact_secrets(f'"{prefix}T1/B2/abcdefgh"') == f'"{prefix}{REDACTED}"'
+    assert redact_secrets(f"{prefix}<your path>") == f"{prefix}<your path>"
+
+
+LEFT_ALONE = [
+    # XML: empty, placeholder, label, markup, generics
+    "<Password></Password>",
+    "<Password>  </Password>",
+    "<Password>{value}</Password>",
+    "<Password>${DB_PASSWORD}</Password>",
+    "<Password>$(DbPassword)</Password>",
+    "<Password>%DB_PASSWORD%</Password>",
+    "<Password><Input/></Password>",
+    "<password>Password</password>",
+    "<password>Enter your password</password>",
+    "<Token>string</Token>",
+    "<TokenList>a1</TokenList>",
+    "Task<Token> Read(List<Secret> all1);",
+    '<string name="password">Passwort</string>',
+    '<data name="Password"><value>Enter 1 word</value></data>',
+    '<span class="token">abc1</span>',
+    '<input type="password" name="password" value="" />',
+    '<input type="password" name="password" value={value1} />',
+    '<add key="ApiKey" value=""/>',
+    '<add key="ApiKey" value="${API_KEY}"/>',
+    '<add key="ApiKey" value="<your key>"/>',
+    '<add key="PasswordMinLength" value="12"/>',
+    '<add key="Theme" value="dark1"/>',
+    # strings: empty, interpolated code, types, docstrings
+    'password = @"";',
+    'password = $"{value}";',
+    'token = $"Bearer {accessToken}";',
+    'token = f"{user}-{day1}"',
+    "token = `${user}-1`",
+    "token: `string`",
+    "`token`: `abc1` is the first one",
+    f"password = {RAW}{RAW};",
+    f"token = {RAW}${{value}}{RAW}",
+    f"FORMAT_KEY = {RAW}\nUnknown format 1 in a string.\n{RAW}",
+    f"class Token:\n    {RAW}A token.{RAW}",
+    # the next line: empty, placeholder, prose, a mapping, a list, code
+    "password: |\nport: 1",
+    "password: |\n  {{ .Values.password }}\n",
+    "password: >-\n  ${DB_PASSWORD}\n",
+    "token: |\n  Use this token to sign in.\n",
+    "token:\n  required: true",
+    "secret:\n  - name1",
+    "token:\n  string\n",
+    "if token:\n    return x1",
+    "rotate-token:\n\t./rotate1.sh",
+    "password:\n    'Your password is 1 word'",
+    "token =\n    get_token1()",
+    "- name: API_TOKEN\n  valueFrom:\n    secretKeyRef: x1",
+    "- name: API_TOKEN\n  value: $(API_TOKEN)",
+    "- name: API_TOKEN\n  value: ''",
+    "- name: API_TOKEN\n- name: LEVEL\n  value: debug1",
+    "- name: LEVEL\n  value: debug1",
+    '{"name": "API_TOKEN", "value": 5}',
+    '{"type": "Token", "value": "("}',
+    "def find(token, value=1): ...",
+    # fallbacks: empty, code, prose, types
+    'process.env.API_KEY || ""',
+    "token || other1",
+    "token ?? null",
+    'config["ApiKey"] ?? throw new Missing("key1")',
+    'password || "Password is required"',
+    "token?: 'a1' | 'b1'",
+    'os.getenv("API_KEY")',
+    'os.getenv("API_KEY", "")',
+    'os.getenv("LOG_LEVEL", "info1")',
+    'form.get("token", default1)',
+    # flags: prose, placeholders, other flags, option declarations
+    "use --password to set it",
+    "--password and --user x1",
+    "--token <token>",
+    "--token $TOKEN",
+    '--token "$TOKEN"',
+    "--password-stdin x1",
+    "--max-tokens 4096",
+    "--token-file x1",
+    "| --token | x1 |",
+    '.option("--token <t>", "The token 1")',
+    '@click.option("--api-key", "api_key", default=1)',
+    'add_argument("--token", "-t1")',
+    'add_argument("--token", help="The 1 token")',
+    '["--password", password1]',
+    "- --password\n- --verbose1",
+    'command = "--token " + value1 + " --verbose"',
+    '{"command": "login --password", "cwd": "/tmp1"}',
+    "['(-token', ')-token', '[-token']",
+    "docker run -u 1000:1000 image1",
+    "curl -u $USER:$PASS https://example.net",
+    "curl -u user:password https://example.net",
+    "<PublicKeyToken>0123456789abcdef</PublicKeyToken>",
+    "Example, Version=1.0.0.0, PublicKeyToken=0123456789abcdef",
+    # names
+    "signingKey: CryptoKey;",
+    "encryptionKey = loadKey()",
+    "signingKey = signingKey",
+    "const encryptionKey = await derive(x1)",
+    "the signing key and the encryption key",
+    "signing_key_id: abc1",
+    "cache_key = 'x1'",
+    "primaryKey: 'id1'",
+    "storageKey: 'theme1'",
+    "session_key = 'cart1'",
+    "publicKey = 'abc1'",
+    "STENCIL_PASS_DEPTH_PASS: 0x0B96;",
+    # near a provider token
+    "npm_config_registry_and_more_words_here",
+    "hf_hub_download_and_more_words_here_1",
+    "key-value-store-with-a-long-name1",
+    "Example.Module1.AnotherVeryLongNamespaceName1",
+]
+
+
+@pytest.mark.parametrize("text", LEFT_ALONE)
+def test_leaves_code_prose_and_placeholders_alone(text: str) -> None:
+    assert redact_secrets(text) == text
+
+
+#: Runs that a pattern with nested or unanchored repeats takes quadratic time on.
+ADVERSARIAL = [
+    "a", "-", "a-", "A_", "aB", ".", " ", "\n ", '"', "\\", "<", "_KEY",
+    "password", "password ", "password=", 'password="', f"password={RAW}", 'password=@"a',
+    'password="a\\"', "password=`a", "password:\n ", "password: |\n", "password: |\n  x\n",
+    "password: |\n\n", "--password ", '"--password",', "- --password\n", "--a-", "MA.-",
+    "<password>", "<a ", "<password a", '<a name="', "<password>\n ", "<password><![CDATA[",
+    'name="password" ', 'name="password" x="y" ', 'name="a.', "token\n value",
+    "token || ", "token ?? \n", "token      ", "token.a()", 'getenv("token",',
+    "eyJ-", "eyJa.", "glpat-a ", "SG.", "123456789:", "8Q~", "curl -u ",
+    "hooks.slack.com/services/", "M-", "Ma-", "name:a.", 'token || "',
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("run", ADVERSARIAL)
+def test_a_long_run_costs_linear_time(run: str) -> None:
+    text = (run * (200_000 // len(run) + 1))[:200_000]
+    started = time.process_time()
+    redact_secrets(text)
+    # About 0.1 s; a quadratic pattern takes several seconds to minutes.
+    assert time.process_time() - started < 2.0
+
+
+def test_one_key_before_a_long_run_costs_linear_time() -> None:
+    for head in ("password", "password=", "password: |\n", 'password="', "<password>", "--token"):
+        for run in (" ", " \n", 'a"', "\\a", '""', "  x\n"):
+            text = head + run * (200_000 // len(run))
+            started = time.process_time()
+            redact_secrets(text)
+            assert time.process_time() - started < 2.0, (head, run)
