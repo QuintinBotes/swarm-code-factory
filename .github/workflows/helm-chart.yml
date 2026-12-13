@@ -6,12 +6,14 @@ on:
     paths:
       - "deploy/helm/**"
       - "deploy/docker/**"
+      - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
       - ".github/workflows/helm-chart.yml"
   pull_request:
     paths:
       - "deploy/helm/**"
       - "deploy/docker/**"
+      - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
       - ".github/workflows/helm-chart.yml"
   workflow_dispatch:
@@ -67,9 +69,9 @@ jobs:
 
       - name: helm template (three profiles)
         run: |
-          helm template forge ${CHART} > /dev/null
-          helm template forge ${CHART} -f ${CHART}/values.example.yaml > /dev/null
-          helm template forge ${CHART} -f ${CHART}/values-production.yaml > /dev/null
+          helm template scf ${CHART} > /dev/null
+          helm template scf ${CHART} -f ${CHART}/values.example.yaml > /dev/null
+          helm template scf ${CHART} -f ${CHART}/values-production.yaml > /dev/null
 
       - name: helm unittest
         run: helm unittest ${CHART}
@@ -77,7 +79,7 @@ jobs:
       - name: kubeconform (three profiles)
         run: |
           for profile in "" "-f ${CHART}/values.example.yaml" "-f ${CHART}/values-production.yaml"; do
-            helm template forge ${CHART} $profile | \
+            helm template scf ${CHART} $profile | \
               kubeconform -strict -ignore-missing-schemas \
                 -kubernetes-version 1.28.0 -schema-location default -summary
           done
@@ -138,9 +140,9 @@ jobs:
         run: |
           mkdir -p kind-diagnostics
           kubectl get all,events -A > kind-diagnostics/get-all-events.txt 2>&1 || true
-          helm status forge -n forge > kind-diagnostics/helm-status.txt 2>&1 || true
-          for pod in $(kubectl get pods -n forge -o name); do
-            kubectl logs -n forge "$pod" --all-containers --prefix \
+          helm status scf -n scf > kind-diagnostics/helm-status.txt 2>&1 || true
+          for pod in $(kubectl get pods -n scf -o name); do
+            kubectl logs -n scf "$pod" --all-containers --prefix \
               > "kind-diagnostics/${pod#pod/}.log" 2>&1 || true
           done
 

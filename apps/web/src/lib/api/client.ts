@@ -12,6 +12,7 @@ import { resolveApiBaseUrl, toAbsoluteApiBase } from "./api-url";
 import { deriveOnboardingProgress } from "./onboarding-progress";
 import type {
   AgentRole,
+  AgentRunResult,
   AgentRunSummary,
   AoSettingsOut,
   AoSettingsUpdateRequest,
@@ -22,6 +23,7 @@ import type {
   InboxPage,
   BoardMap,
   BoardRouteOut,
+  RepositoryAutonomy,
   RepositoryConnection,
   RepositoryCreate,
   ResolveOut,
@@ -38,7 +40,10 @@ import type {
   AuditListResponse,
   AuditQuery,
   AuditVocabulary,
+  AutonomyLevel,
+  BudgetStatus,
   BulkUpdate,
+  ChangeList,
   CapacityReport,
   CFDSeries,
   ChainVerifyResult,
@@ -56,6 +61,7 @@ import type {
   CostTimeseries,
   CostTimeseriesQuery,
   EpicDTO,
+  FactoryMetricsReport,
   FactoryPauseScope,
   FactoryStatus,
   GoalAlignment,
@@ -152,6 +158,7 @@ import type {
   WorldClassEditIn,
   WorldClassIn,
   WorldClassOut,
+  WorldDropsOut,
   WorldEntityQuery,
   WorldProposalQuery,
   WorldRelationEditIn,
@@ -728,7 +735,31 @@ export class ScfApiClient {
     }
   }
 
+  // --- Autonomy per repository (#624) -------------------------------------- //
+
+  getRepositoryAutonomy(repositoryId: string): Promise<RepositoryAutonomy> {
+    return this.request<RepositoryAutonomy>(
+      `/repositories/${encodeURIComponent(repositoryId)}/autonomy`,
+    );
+  }
+
+  /** Lower the level, or confirm the raise the factory proposes (admin). */
+  setRepositoryAutonomy(
+    repositoryId: string,
+    level: AutonomyLevel,
+  ): Promise<RepositoryAutonomy> {
+    return this.request<RepositoryAutonomy>(
+      `/repositories/${encodeURIComponent(repositoryId)}/autonomy`,
+      { method: "PUT", body: { level } },
+    );
+  }
+
   // --- Spec engine / SDD lifecycle (F02 /spec + F23 dashboard) ------------ //
+
+  /** One page of the workspace's specs. */
+  listSpecs(query?: RequestOptions["query"]): Promise<SpecManifest[]> {
+    return this.request<SpecManifest[]>("/spec/specs", { query });
+  }
 
   /**
    * The spec-validation dashboard projection for a project: the constitution
@@ -978,6 +1009,10 @@ export class ScfApiClient {
   // --- Agent runs ---------------------------------------------------------- //
 
   /** The workspace's runs, newest first. */
+  getAgentRun(runId: string): Promise<AgentRunResult> {
+    return this.request<AgentRunResult>(`/agent/runs/${encodeURIComponent(runId)}`);
+  }
+
   listAgentRuns(query?: { limit?: number; offset?: number }): Promise<AgentRunSummary[]> {
     return this.request<AgentRunSummary[]>("/agent/runs", { query });
   }
@@ -1095,6 +1130,21 @@ export class ScfApiClient {
    */
   getMetricsExposition(): Promise<string> {
     return this.request<string>("/observability/metrics");
+  }
+
+  /** The factory metrics, over the last 30 days unless the query says otherwise (#196). */
+  getFactoryMetrics(): Promise<FactoryMetricsReport> {
+    return this.request<FactoryMetricsReport>("/observability/analytics/factory");
+  }
+
+  /** The workspace's budgets and what is spent of each. */
+  listBudgets(): Promise<BudgetStatus[]> {
+    return this.request<BudgetStatus[]>("/observability/analytics/budgets");
+  }
+
+  /** The landed and closed changes of the last 30 days, newest first (#618). */
+  listChanges(query?: RequestOptions["query"]): Promise<ChangeList> {
+    return this.request<ChangeList>("/changes", { query });
   }
 
   // --- Marketplace (F32 integration marketplace) -------------------------- //
@@ -1776,6 +1826,13 @@ export class ScfApiClient {
       `/world/entities/${encodeURIComponent(entityId)}/changes`,
       { query: query as RequestOptions["query"] },
     );
+  }
+
+  /** What was read in documents and thrown out, newest first. */
+  listWorldDrops(query?: { offset?: number }): Promise<WorldDropsOut> {
+    return this.request<WorldDropsOut>("/world/drops", {
+      query: { ...query },
+    });
   }
 
   /** Functional conflicts and reasoning violations at a world time. */

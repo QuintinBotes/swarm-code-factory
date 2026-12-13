@@ -307,6 +307,7 @@ cross-workspace ids are `404`. Reads need `READ`. Times are ISO-8601 query param
 | GET | `/world/entities/{id}?at=&as_of=` | READ | Profile: resolved id, names, facts holding at `at` as known at `as_of` |
 | GET | `/world/entities/{id}/changes?since=&until=` | READ | Record-axis events: `asserted`, `invalidated(reason)` |
 | GET | `/world/facts?subject=&predicate=&object=&layer=&at=&as_of=` | READ | Fact query with evidence |
+| GET | `/world/facts/{id}/why` | READ | The rule that worked a fact out, and the facts it used |
 | POST | `/world/facts` | WRITE | Assert a fact as a person |
 | POST | `/world/facts/{id}/supersede` | WRITE | Correct a fact |
 | POST | `/world/facts/{id}/retract` | WRITE | Invalidate with reason `retracted` |
@@ -316,6 +317,7 @@ cross-workspace ids are `404`. Reads need `READ`. Times are ISO-8601 query param
 | POST | `/world/proposals/{id}/decision` | WRITE, not the proposer | Accept or reject |
 | POST | `/world/merges` / `/world/merges/{id}/revert` | WRITE | Merge / revert entities |
 | POST | `/world/derive` | WRITE | Run reasoning; returns counts, capped predicates, violations |
+| GET | `/world/drops?limit=&offset=` | READ | What was read and thrown out, newest first |
 | GET | `/world/conflicts?at=` | READ | Functional conflicts + unordered successions + violations |
 | GET/POST | `/world/ontology/classes`, `/world/ontology/relations` | READ / WRITE | Minimal ontology |
 | POST | `/world/decisions` | WRITE or RUN_AGENT | Record a decision and the facts it rested on |

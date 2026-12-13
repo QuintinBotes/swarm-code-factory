@@ -1,7 +1,7 @@
 suite: managed Postgres and Redis over TLS, passwords from operator secrets (#405)
 release:
-  name: forge
-  namespace: forge
+  name: scf
+  namespace: scf
 set:
   postgresql.enabled: false
   externalDatabase.host: db.example.com
@@ -24,7 +24,7 @@ tests:
     asserts:
       - equal:
           path: data.SCF_DATABASE_URL
-          value: postgresql+psycopg://forge@db.example.com:5432/forge
+          value: postgresql+psycopg://scf@db.example.com:5432/scf
       - equal: {path: data.PGSSLMODE, value: prefer}
       - isNull: {path: data.PGSSLROOTCERT}
   - it: leaves the external URLs out of the chart's Secret
@@ -64,7 +64,7 @@ tests:
           content:
             name: PGPASSWORD
             valueFrom:
-              secretKeyRef: {name: forge-secret, key: POSTGRES_PASSWORD, optional: true}
+              secretKeyRef: {name: scf-secret, key: POSTGRES_PASSWORD, optional: true}
   - it: keeps the codec key on the engine workloads alongside the passwords
     template: templates/api/deployment.yaml
     asserts:
@@ -73,7 +73,7 @@ tests:
           content:
             name: TEMPORAL_CODEC_KEY
             valueFrom:
-              secretKeyRef: {name: forge-secret, key: TEMPORAL_CODEC_KEY, optional: false}
+              secretKeyRef: {name: scf-secret, key: TEMPORAL_CODEC_KEY, optional: false}
   - it: sets no datastore env with the bundled datastores
     template: templates/mcp-gateway/deployment.yaml
     set:
@@ -93,7 +93,7 @@ tests:
       externalDatabase.caKey: global-bundle.pem
     asserts:
       - equal: {path: data.PGSSLMODE, value: verify-full}
-      - equal: {path: data.PGSSLROOTCERT, value: /etc/forge/db-ca/global-bundle.pem}
+      - equal: {path: data.PGSSLROOTCERT, value: /etc/scf/db-ca/global-bundle.pem}
   - it: mounts the CA bundle in every pod and hook that talks to Postgres
     templates:
       - templates/api/deployment.yaml
@@ -115,7 +115,7 @@ tests:
               items: [{key: global-bundle.pem, path: global-bundle.pem}]
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
-          content: {name: db-ca, mountPath: /etc/forge/db-ca, readOnly: true}
+          content: {name: db-ca, mountPath: /etc/scf/db-ca, readOnly: true}
   - it: rejects an unknown sslMode
     template: templates/configmap-env.yaml
     set:
@@ -149,8 +149,8 @@ tests:
 ---
 suite: the production profile reaches managed datastores without URLs in its Secret (#405)
 release:
-  name: forge
-  namespace: forge
+  name: scf
+  namespace: scf
 values:
   - ../values-production.yaml
 tests:
@@ -159,11 +159,11 @@ tests:
     asserts:
       - equal:
           path: data.SCF_DATABASE_URL
-          value: postgresql+psycopg://forge@forge-postgres.managed.example.com:5432/forge
+          value: postgresql+psycopg://scf@scf-postgres.managed.example.com:5432/scf
       - equal: {path: data.PGSSLMODE, value: require}
       - equal:
           path: data.SCF_REDIS_URL
-          value: "rediss://forge-redis.managed.example.com:6379/0?ssl_cert_reqs=required"
+          value: "rediss://scf-redis.managed.example.com:6379/0?ssl_cert_reqs=required"
   - it: production reads only the passwords from the operator secret, and lets its URLs win
     template: templates/api/deployment.yaml
     asserts:
@@ -175,15 +175,15 @@ tests:
           value:
             - name: PGPASSWORD
               valueFrom:
-                secretKeyRef: {name: forge-external, key: POSTGRES_PASSWORD, optional: true}
+                secretKeyRef: {name: scf-external, key: POSTGRES_PASSWORD, optional: true}
             - name: SCF_REDIS_PASSWORD
               valueFrom:
-                secretKeyRef: {name: forge-external, key: REDIS_PASSWORD, optional: true}
+                secretKeyRef: {name: scf-external, key: REDIS_PASSWORD, optional: true}
             - name: TEMPORAL_CODEC_KEY
               valueFrom:
-                secretKeyRef: {name: forge-external, key: TEMPORAL_CODEC_KEY, optional: false}
+                secretKeyRef: {name: scf-external, key: TEMPORAL_CODEC_KEY, optional: false}
       - equal:
           path: spec.template.spec.containers[0].envFrom
           value:
-            - configMapRef: {name: forge-env}
-            - secretRef: {name: forge-external}
+            - configMapRef: {name: scf-env}
+            - secretRef: {name: scf-external}

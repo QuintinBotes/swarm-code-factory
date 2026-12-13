@@ -31,6 +31,7 @@ from scf_approval.providers import InMemoryGrantStore
 from scf_contracts import UserRole
 from scf_db.models import AgentRun, ChangeOutcome, RunIntervention, WorkflowRun
 from scf_db.models.enums import RunStatus
+from scf_workflow.temporal.ids import agent_run_id
 
 # The tests dir is not an importable package: these mirror conftest.
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -346,3 +347,25 @@ def test_a_mark_hides_an_item_for_the_caller_only(
     assert item not in _ids(mine, include="dismissed")
     assert mine.put(f"/inbox/items/{item}/state", json={"state": "done"}).status_code == 404
     assert mine.put("/inbox/items/run:nope/state", json={"state": "hidden"}).status_code == 422
+
+
+def test_a_run_no_agent_can_run_on_is_in_the_inbox_until_it_is_released(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    """#793: the reason it is held, and a link to the page that says so too."""
+    client = make_client()
+    held = {"policy_not_loaded": "no_checks_declared", "preconditions_unmet": ["policy_loaded"]}
+    run_id = _run(workflow_db, status=RunStatus.RUNNING, state="task_ready", context=held)
+    _run(workflow_db, status=RunStatus.RUNNING, state="task_ready")  # not held
+    _run(workflow_db, status=RunStatus.RUNNING, state="spec_review", context=held)  # at its gate
+    _run(workflow_db, workspace_id=OTHER_WORKSPACE, state="task_ready", context=held)
+
+    [item] = client.get("/inbox").json()["items"]
+
+    assert item["kind"] == "run_needs_input"
+    assert "declares no checks" in item["reason"]
+    assert item["link"] == f"/runs/{agent_run_id(run_id)}"
+
+    released = {"policy_not_loaded": None, "preconditions_unmet": []}
+    _update(workflow_db, run_id, context=released)
+    assert client.get("/inbox").json()["items"] == []

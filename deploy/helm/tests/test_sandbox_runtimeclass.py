@@ -1,6 +1,6 @@
 """F34 — RuntimeClass render contract (the K8s analogue of daemon.json runtimes).
 
-``helm template`` must render the ``forge-gvisor`` / ``forge-kata-fc``
+``helm template`` must render the ``scf-gvisor`` / ``scf-kata-fc``
 RuntimeClasses when enabled and omit them when disabled (the default), and the
 worker env ConfigMap must reflect ``values.sandbox``.
 """
@@ -17,7 +17,7 @@ from helm_chart_lib import CHART_DIR, require_helm
 @cache
 def _render(*set_args: str) -> list[dict]:
     helm = require_helm()
-    args = [helm, "template", "forge", str(CHART_DIR)]
+    args = [helm, "template", "scf", str(CHART_DIR)]
     for pair in set_args:
         args += ["--set", pair]
     result = subprocess.run(args, capture_output=True, text=True, check=False)
@@ -45,21 +45,25 @@ def test_runtimeclasses_omitted_by_default() -> None:
 def test_gvisor_runtimeclass_renders_when_enabled() -> None:
     docs = _render("sandbox.runtimeClasses.gvisor.enabled=true")
     classes = _runtimeclasses(docs)
-    assert set(classes) == {"forge-gvisor"}
-    gvisor = classes["forge-gvisor"]
+    assert set(classes) == {"scf-gvisor"}
+    gvisor = classes["scf-gvisor"]
     assert gvisor["handler"] == "runsc"
     scheduling = gvisor["scheduling"]
-    assert scheduling["nodeSelector"] == {"forge.dev/sandbox-runtime": "gvisor"}
-    assert scheduling["tolerations"][0]["value"] == "gvisor"
+    assert scheduling["nodeSelector"] == {"scf.dev/sandbox-runtime": "gvisor"}
+    # Nodes tainted under the key from before the rename still take the pods.
+    assert {(t["key"], t["value"]) for t in scheduling["tolerations"]} == {
+        ("scf.dev/sandbox-runtime", "gvisor"),
+        ("forge.dev/sandbox-runtime", "gvisor"),
+    }
 
 
 def test_kata_fc_runtimeclass_renders_when_enabled() -> None:
     docs = _render("sandbox.runtimeClasses.kataFc.enabled=true")
     classes = _runtimeclasses(docs)
-    assert set(classes) == {"forge-kata-fc"}
-    kata = classes["forge-kata-fc"]
+    assert set(classes) == {"scf-kata-fc"}
+    kata = classes["scf-kata-fc"]
     assert kata["handler"] == "kata-fc"
-    assert kata["scheduling"]["nodeSelector"] == {"forge.dev/sandbox-runtime": "kata-fc"}
+    assert kata["scheduling"]["nodeSelector"] == {"scf.dev/sandbox-runtime": "kata-fc"}
 
 
 def test_worker_env_reflects_values_sandbox() -> None:

@@ -32,7 +32,7 @@ spec:
     - name: https
       protocol: HTTPS
       port: 443
-      hostname: {{ .Values.forge.domain | quote }}
+      hostname: {{ (include "swarm-code-factory.setting" (list . "domain")) | quote }}
       tls:
         mode: Terminate
         certificateRefs:
@@ -45,7 +45,7 @@ spec:
     - name: http
       protocol: HTTP
       port: 80
-      hostname: {{ .Values.forge.domain | quote }}
+      hostname: {{ (include "swarm-code-factory.setting" (list . "domain")) | quote }}
       allowedRoutes:
         namespaces:
           from: Same
@@ -66,7 +66,7 @@ spec:
     {{- toYaml $gw.parentRefs | nindent 4 }}
     {{- end }}
   hostnames:
-    - {{ .Values.forge.domain | quote }}
+    - {{ (include "swarm-code-factory.setting" (list . "domain")) | quote }}
   rules:
     {{- range .Values.ingress.routes }}
     - matches:

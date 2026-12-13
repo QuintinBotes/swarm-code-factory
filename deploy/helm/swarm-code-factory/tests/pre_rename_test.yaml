@@ -1,0 +1,101 @@
+suite: a release installed before the rename to scf
+release:
+  name: forge
+  namespace: forge
+tests:
+  - it: values-pre-rename.yaml keeps the object names and the immutable selector
+    template: templates/api/deployment.yaml
+    values: [../values-pre-rename.yaml]
+    asserts:
+      - equal: {path: metadata.name, value: forge-api}
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: forge
+            app.kubernetes.io/instance: forge
+            app.kubernetes.io/component: api
+  - it: values-pre-rename.yaml keeps the specs claim
+    template: templates/pvc-specs.yaml
+    values: [../values-pre-rename.yaml]
+    asserts:
+      - equal: {path: metadata.name, value: forge-specs}
+  - it: values-pre-rename.yaml keeps the bundled database role, name and Service
+    template: templates/secret.yaml
+    values: [../values-pre-rename.yaml]
+    asserts:
+      - equal:
+          path: stringData.SCF_DATABASE_URL
+          value: postgresql+psycopg://forge:forge@forge-postgresql:5432/forge
+  - it: the deprecated forge.* settings block is still read, over the defaults
+    template: templates/configmap-env.yaml
+    set:
+      forge.logLevel: debug
+      forge.modelProvider: openai
+      forge.modelName: gpt-test
+    asserts:
+      - equal: {path: data.LOG_LEVEL, value: debug}
+      - equal: {path: data.SCF_MODEL_PROVIDER, value: openai}
+      - equal: {path: data.SCF_MODEL_NAME, value: gpt-test}
+  - it: the old block's domain reaches the Ingress
+    template: templates/ingress.yaml
+    set:
+      forge.domain: old.example.com
+    documentIndex: 0
+    asserts:
+      - equal: {path: "spec.rules[0].host", value: old.example.com}
+  - it: refuses to upgrade a release from before the rename under the new name
+    template: templates/configmap-env.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr: {group: apps, version: v1, resource: deployments}
+          namespaced: true
+      objects:
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: forge-api
+            namespace: forge
+            labels:
+              app.kubernetes.io/name: forge
+              app.kubernetes.io/instance: forge
+    asserts:
+      - failedTemplate:
+          errorPattern: "installed before the rename.*values-pre-rename.yaml"
+  - it: upgrades it with values-pre-rename.yaml
+    template: templates/configmap-env.yaml
+    values: [../values-pre-rename.yaml]
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr: {group: apps, version: v1, resource: deployments}
+          namespaced: true
+      objects:
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: forge-api
+            namespace: forge
+            labels:
+              app.kubernetes.io/name: forge
+              app.kubernetes.io/instance: forge
+    asserts:
+      - notFailedTemplate: {}
+  - it: another release's objects in the namespace do not count
+    template: templates/configmap-env.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr: {group: apps, version: v1, resource: deployments}
+          namespaced: true
+      objects:
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: other-forge-api
+            namespace: forge
+            labels:
+              app.kubernetes.io/name: forge
+              app.kubernetes.io/instance: other
+    asserts:
+      - notFailedTemplate: {}

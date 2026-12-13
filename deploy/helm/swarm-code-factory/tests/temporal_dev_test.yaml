@@ -1,7 +1,7 @@
 suite: the evaluation Temporal engine (#377)
 release:
-  name: forge
-  namespace: forge
+  name: scf
+  namespace: scf
 set:
   temporal.enabled: true
   temporal.dev.enabled: true
@@ -44,7 +44,7 @@ tests:
         documentIndex: 1
       - contains:
           path: spec.template.spec.volumes
-          content: {name: data, persistentVolumeClaim: {claimName: forge-temporal-dev}}
+          content: {name: data, persistentVolumeClaim: {claimName: scf-temporal-dev}}
         documentIndex: 1
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
@@ -52,14 +52,14 @@ tests:
         documentIndex: 1
       - isKind: {of: Service}
         documentIndex: 2
-      - equal: {path: metadata.name, value: forge-temporal-dev}
+      - equal: {path: metadata.name, value: scf-temporal-dev}
         documentIndex: 2
       - equal: {path: "spec.ports[0].port", value: 7233}
         documentIndex: 2
   - it: points temporal.host at the dev engine's Service
     template: templates/configmap-env.yaml
     asserts:
-      - equal: {path: data.TEMPORAL_HOST, value: "forge-temporal-dev:7233"}
+      - equal: {path: data.TEMPORAL_HOST, value: "scf-temporal-dev:7233"}
       - equal: {path: data.WORKFLOW_ENGINE_BACKEND, value: temporal}
   - it: lets the engine's clients through the default-deny namespace
     template: templates/temporal-dev.yaml

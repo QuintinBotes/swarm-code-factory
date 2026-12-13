@@ -238,18 +238,20 @@ describe("ApprovalInbox", () => {
     );
   });
 
-  it("says a gate was already resolved when it was", async () => {
-    const client = makeClient({
-      decideApproval: vi.fn(() =>
-        Promise.reject(new ApiError(409, "conflict", { detail: "approval a1 is already approved" })),
-      ),
-    });
-    renderInbox(client);
-    await screen.findByTestId("review-panel");
-    fireEvent.click(screen.getByTestId("decision-approve"));
+  it.each(["approval a1 is already approved", "this approver has already voted on this gate"])(
+    "says why the server refused a decision: %s (#870)",
+    async (detail) => {
+      const client = makeClient({
+        decideApproval: vi.fn(() => Promise.reject(new ApiError(409, "conflict", { detail }))),
+      });
+      renderInbox(client);
+      await screen.findByTestId("review-panel");
+      fireEvent.click(screen.getByTestId("decision-approve"));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("already resolved");
-  });
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(`Couldn't record the decision: ${detail}.`);
+    },
+  );
 
   it("links a gate's undecided held-out scenarios, and decides them", async () => {
     const draft: HeldOutScenario = {

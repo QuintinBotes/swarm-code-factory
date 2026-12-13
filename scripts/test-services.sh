@@ -11,7 +11,8 @@
 #
 # Ports: SCF_TEST_PG_PORT (default 5432), SCF_TEST_REDIS_PORT (default 6379).
 # The test fixtures drop tables: point SCF_TEST_DATABASE_URL only at this
-# disposable database. The credentials are local test values, as in CI.
+# disposable database, which does not wait for the disk, so a crash can corrupt it.
+# The credentials are local test values, as in CI.
 set -euo pipefail
 
 PG_NAME="forge-test-pg"
@@ -93,7 +94,7 @@ case "${1:-}" in
     ensure "${PG_NAME}" "${PG_PORT}" SCF_TEST_PG_PORT \
       -p "127.0.0.1:${PG_PORT}:5432" \
       -e POSTGRES_USER=forge -e POSTGRES_PASSWORD=forge -e POSTGRES_DB=forge_test \
-      "${PG_IMAGE}"
+      "${PG_IMAGE}" postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
     ensure "${REDIS_NAME}" "${REDIS_PORT}" SCF_TEST_REDIS_PORT \
       -p "127.0.0.1:${REDIS_PORT}:6379" "${REDIS_IMAGE}"
     # Over TCP: during first-boot init Postgres listens on its socket only.
