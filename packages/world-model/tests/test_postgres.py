@@ -30,6 +30,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_db.models  # noqa: F401
+from scf_contracts import ModelRequest, ModelResponse
 from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
@@ -50,6 +51,7 @@ from scf_world import (
     FeedbackOutcome,
     InvalidatedReason,
     Layer,
+    Precision,
     RelationKind,
     RemovedError,
     SourceKind,
@@ -60,8 +62,11 @@ from scf_world import (
     held_at,
     holds_at,
 )
-from scf_world.documents import claim_document, document_ref, reserve
+from scf_world.documents import claim_document, document_ref, prune_versions, reserve
+from scf_world.reading import Reading
 from scf_world.removal import RemovalChangedError, plan_removal, remove_fact
+from scf_world.time import WorldBound
+from scf_world.versions import delete_document, forget_deleted, restore_document
 
 WORLD_TABLES = [
     "world_class",
@@ -926,3 +931,281 @@ def test_the_database_blanks_a_row_once_and_only_on_record(
         with pytest.raises(DBAPIError, match="append-only"):
             session.execute(text(sql))
         session.rollback()
+
+
+# --- versions of a document (#761) ------------------------------------------- #
+
+
+def _states(text_: str) -> str:
+    """The reply of a model that finds every "Subject verb Value." line of a page."""
+    said = (line.rstrip(".").split() for line in text_.splitlines() if line.endswith("."))
+    return json.dumps(
+        {
+            "statements": [
+                {"quote": " ".join(w), "subject": w[0], "phrase": w[1], "value": w[2]}
+                for w in said
+                if len(w) == 3
+            ]
+        }
+    )
+
+
+class Library:
+    """Documents being read, changed and deleted."""
+
+    def __init__(self, session: Session, clock: FakeClock) -> None:
+        self.session, self.clock = session, clock
+        self.world = WorldModelService(
+            WorldRepository(session, removal_key=lambda: KEY),
+            model_client=self.Reader(),
+            clock=clock,
+        )
+
+    class Reader(FakeModelClient):
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            page = request.messages[-1].content
+            page = page if isinstance(page, str) else repr(page)
+            return ModelResponse(content=_states(page))
+
+    def read(self, ref: str, *lines: str) -> WorldDocument:
+        self.clock.tick(days=1)
+        text_ = "\n\n".join(lines)
+        result = self.world.ingest(WS, source_ref=ref, title=ref, text=text_, actor="reader")
+        self.session.commit()
+        return self.session.get_one(WorldDocument, result.document_id)
+
+    def facts(self) -> dict[str, str | None]:
+        """Each statement but a name, and why it was withdrawn."""
+        self.session.expire_all()
+        rows = self.session.scalars(select(WorldFact).order_by(WorldFact.created_at))
+        return {
+            f"{row.phrase} {row.value}": row.invalidated_reason
+            for row in rows
+            if row.predicate_key != "known_as"
+        }
+
+
+@pytest.fixture
+def library(pg_database: Engine) -> Iterator[Library]:
+    with sessionmaker(bind=pg_database, expire_on_commit=False)() as session:
+        session.add(Workspace(id=WS, name="W", slug="w"))
+        session.add(
+            KnowledgeSource(
+                id=SOURCE, workspace_id=WS, name="docs", kind="repo", uri="docs", config={}
+            )
+        )
+        session.commit()
+        yield Library(session, FakeClock())
+
+
+def test_a_fact_goes_when_the_last_document_that_states_it_drops_it(library: Library) -> None:
+    library.read("a", "Orion uses Postgres.", "Orion costs 40.")
+    library.read("b", "Orion uses Postgres.", "Orion employs Ada.")
+
+    library.read("a", "Orion costs 40.")
+    assert library.facts() == {"uses Postgres": None, "costs 40": None, "employs Ada": None}
+
+    # Spaced anew, the same words are still there.
+    library.read("b", "Orion\nuses   Postgres.")
+    assert library.facts() == {"uses Postgres": None, "costs 40": None, "employs Ada": "unstated"}
+
+    library.read("b", "Nothing of it.")
+    assert library.facts()["uses Postgres"] == "unstated"
+
+
+def test_two_documents_that_drop_a_fact_at_once_leave_none_of_it(
+    library: Library, pg_database: Engine
+) -> None:
+    for ref in "ab":
+        library.read(ref, "Orion uses Postgres.")
+
+    def drop(number: int) -> int:
+        with Session(pg_database, expire_on_commit=False) as session:
+            document = WorldDocument(
+                workspace_id=WS,
+                source_ref="ab"[number],
+                version=2,
+                content_hash="x",
+                text="Gone.",
+                status="done",
+            )
+            session.add(document)
+            session.flush()
+            result = WorldModelService(WorldRepository(session)).store_reading(
+                WS,
+                Reading(0, (), ()),
+                source_ref=document.source_ref,
+                actor="reader",
+                document_id=document.id,
+            )
+            session.commit()
+            return result.facts_withdrawn
+
+    assert sum(_at_once(drop, 2)) >= 1
+    assert library.facts() == {"uses Postgres": "unstated"}
+
+
+def test_a_fact_with_a_person_behind_it_or_an_end_is_never_withdrawn(library: Library) -> None:
+    library.read(
+        "a", "Orion uses Postgres.", "Orion costs 40.", "Orion employs Ada.", "Orion runs Linux."
+    )
+    world = library.world
+
+    def said(phrase: str, value: str, **more: str) -> StatementInput:
+        return StatementInput(phrase=phrase, subject_name="Orion", value=value, **more)  # type: ignore[arg-type]
+
+    # One a person entered too, one they accepted, one they corrected, and one that ended.
+    by_person = {"source_kind": SourceKind.PERSON, "actor": "user:a"}
+    assert not world.assert_input(WS, said("uses", "Postgres"), **by_person).created  # type: ignore[arg-type]
+    proposal = world.create_proposal(
+        WS, said("costs", "40"), proposer_kind=SourceKind.AGENT, proposer="agent", rationale="r"
+    )
+    world.decide_proposal(WS, proposal.id, decider="user:a", accept=True)
+    facts = {fact.phrase: fact for fact in world.query_facts(WS)}
+    world.supersede(WS, facts["employs"].id, said("employs", "Ben"), **by_person)  # type: ignore[arg-type]
+    world.repository.invalidate_fact(
+        WS, facts["runs"].id, reason=InvalidatedReason.SUPERSEDED, now=library.clock.now
+    )
+    library.clock.tick(days=1)
+    ended, _ = world.repository.insert_fact(
+        WS,
+        replace(facts["runs"].to_statement(), valid_to=WorldBound(T0, Precision.DAY)),
+        source_kind=SourceKind.DOCUMENT,
+        actor="reader",
+        now=library.clock.now,
+    )
+    document = library.session.scalars(select(WorldDocument)).one()
+    world.repository.insert_evidence(
+        WS,
+        fact_id=ended.id,
+        source_ref="a",
+        chunk_index=9,
+        quote="Orion runs Linux",
+        start_offset=0,
+        end_offset=1,
+        doc_time=None,
+        document_id=document.id,
+        now=library.clock.now,
+    )
+    library.session.commit()
+
+    library.read("a", "Nothing of it.")
+    delete_document(world, document, actor="user:a")
+    library.session.commit()
+
+    library.session.expire_all()
+    live = {
+        (fact.phrase, fact.value)
+        for fact in library.session.scalars(select(WorldFact))
+        if fact.invalidated_at is None and fact.predicate_key != "known_as"
+    }
+    # Deleting the document takes the ended one: it was history of that document alone.
+    assert live == {("uses", "Postgres"), ("costs", "40"), ("employs", "Ben")}
+    assert library.facts()["runs Linux"] == "source_deleted"
+
+
+def test_a_failed_page_withdraws_nothing(library: Library) -> None:
+    library.read("a", "Orion uses Postgres.")
+    library.world._model_client = FakeModelClient([RuntimeError("down")])
+    library.read("a", "Orion uses SQLite.")
+    assert library.facts() == {"uses Postgres": None}
+
+
+def test_the_text_of_old_versions_goes_unless_a_fact_quotes_it(library: Library) -> None:
+    library.read("a", "Orion uses Postgres.", "First draft.")
+    for number in range(2, 9):
+        library.read("a", f"Orion costs {number}.", "Orion uses Postgres.")
+
+    def kept() -> list[int]:
+        library.session.expire_all()
+        rows = library.session.scalars(select(WorldDocument).order_by(WorldDocument.version))
+        return [row.version for row in rows if row.text is not None]
+
+    assert kept() == [1, 2, 3, 4, 5, 6, 7, 8]  # every one is quoted: "Orion uses Postgres"
+    fact = next(f for f in library.world.query_facts(WS) if f.phrase == "uses")
+    library.world.retract(WS, fact.id, actor="user:a")
+    library.read("a", "Orion costs 9.")
+    assert kept() == [5, 6, 7, 8, 9]
+    prune_versions(library.session, WorldDocument.workspace_id == WS, keep=2)
+    library.session.commit()
+    assert kept() == [8, 9]
+    # The one read last keeps its text, whatever came after it.
+    library.session.add(
+        WorldDocument(
+            workspace_id=WS, source_ref="a", version=10, content_hash="x", status="failed", text="!"
+        )
+    )
+    library.session.flush()
+    prune_versions(library.session, WorldDocument.workspace_id == WS, keep=1)
+    library.session.commit()
+    assert kept() == [9, 10]
+
+
+def test_a_deleted_document_comes_back_with_its_facts(
+    library: Library, pg_database: Engine
+) -> None:
+    store = PgVectorStore(
+        lambda: Session(pg_database, expire_on_commit=False), None, removal_key=lambda: KEY
+    )
+    files = {"a.md": "Orion uses Postgres.\n\nOrion costs 40.", "b.md": "Orion costs 40."}
+    full_sync(store, str(SOURCE), files)
+    for path, text_ in files.items():
+        row = library.read(document_ref(SOURCE, path), *text_.split("\n\n"))
+        row.knowledge_source_id, row.path = SOURCE, path
+    library.session.commit()
+    world, session = library.world, library.session
+    document = session.scalars(select(WorldDocument).where(WorldDocument.path == "a.md")).one()
+
+    withdrawn = delete_document(world, document, actor="user:a")
+    session.commit()
+    assert [fact.phrase for fact in withdrawn if fact.predicate_key is None] == ["uses"]
+    assert library.facts() == {"uses Postgres": "source_deleted", "costs 40": None}
+    assert store.source_paths(str(SOURCE)) == {"b.md"}
+    with pytest.raises(ConflictError, match="deleted already"):
+        delete_document(world, document, actor="user:a")
+    session.rollback()
+    full_sync(store, str(SOURCE), files)
+    assert store.source_paths(str(SOURCE)) == {"b.md"}  # a later sync leaves it out
+
+    library.clock.tick(days=30)
+    again = restore_document(world, document)
+    session.commit()
+    assert [fact.supersedes_id for fact in again] == [fact.id for fact in withdrawn]
+    live = [f for f in world.query_facts(WS) if f.phrase == "uses"]
+    assert [f.value for f in live] == ["Postgres"]
+    quotes = world.evidence_for(WS, [live[0].id])[live[0].id]
+    assert [(q.quote, q.document_id) for q in quotes] == [("Orion uses Postgres", document.id)]
+    assert store.source_paths(str(SOURCE)) == {"a.md", "b.md"}
+    with pytest.raises(ConflictError, match="not deleted"):
+        restore_document(world, document)
+    session.rollback()
+
+    delete_document(world, document, actor="user:a")
+    session.commit()
+    library.clock.tick(days=31)
+    with pytest.raises(ConflictError, match="30 days"):
+        restore_document(world, document)
+    session.rollback()
+    forget_deleted(session, now=library.clock.now)
+    session.commit()
+    session.expire_all()
+    assert session.get_one(WorldDocument, document.id).text is None
+
+
+def test_what_was_removed_for_good_stays_away_when_a_document_comes_back(
+    library: Library,
+) -> None:
+    document = library.read("a", "Orion uses Postgres.", "Orion costs 40.")
+    world, session = library.world, library.session
+    delete_document(world, document, actor="user:a")
+    session.commit()
+    library.clock.tick(days=1)
+    gone = session.scalars(select(WorldFact).where(WorldFact.phrase == "uses")).one()
+    plan = plan_removal(world, WS, gone.id)
+    remove_fact(world, WS, gone.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    session.commit()
+
+    restore_document(world, document)
+    session.commit()
+    live = [f for f in world.query_facts(WS) if f.predicate_key != "known_as"]
+    assert [(f.phrase, f.value) for f in live] == [("costs", "40")]

@@ -33,7 +33,7 @@ from scf_knowledge.mcp_chunking import (
     provenance_uri,
 )
 from scf_knowledge.redaction import redact_secrets
-from scf_knowledge.sync import embed_backlog, redactor, refresh_counts
+from scf_knowledge.sync import documents_gone, embed_backlog, redactor, refresh_counts
 
 _logger = logging.getLogger("scf_knowledge.mcp_indexer")
 
@@ -342,6 +342,8 @@ class McpSyncIndexer:
         purged_uris = self._ledger.tombstone_unseen(source_id, sync_run_id=run_id)
         for uri in purged_uris:
             full_path = provenance_uri(connection_slug, uri)
+            if report.resources_seen:  # a server that lists nothing at all is not to be trusted
+                documents_gone(self._indexer, source_id_str, [full_path])
             report.chunks_deleted += self._indexer.delete_source_paths(source_id_str, [full_path])
             report.resources_deleted += 1
 

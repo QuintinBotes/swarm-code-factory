@@ -38,6 +38,7 @@ function source(over: Partial<KnowledgeSourceSummary> = {}): KnowledgeSourceSumm
 function reading(over: Partial<KnowledgeReading> = {}): KnowledgeReading {
   return {
     pages_per_day: 0,
+    versions_kept: 5,
     pages_today: 0,
     cost_usd: 0,
     documents: {},
@@ -387,17 +388,17 @@ describe("KnowledgeView", () => {
     expect(toggle).toBeDisabled();
     await user.type(limit, "25");
     await user.click(toggle);
-    expect(setSourceReading).toHaveBeenCalledWith("s1", 25);
+    expect(setSourceReading).toHaveBeenCalledWith("s1", 25, 5);
     expect(await screen.findByText("0 of 25 pages read today")).toBeInTheDocument();
 
     await user.clear(limit);
     await user.type(limit, "40");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(setSourceReading).toHaveBeenLastCalledWith("s1", 40);
+    expect(setSourceReading).toHaveBeenLastCalledWith("s1", 40, 5);
     expect(await screen.findByText("0 of 40 pages read today")).toBeInTheDocument();
 
     await user.click(toggle);
-    expect(setSourceReading).toHaveBeenLastCalledWith("s1", 0);
+    expect(setSourceReading).toHaveBeenLastCalledWith("s1", 0, 5);
     expect(await screen.findByText("Not read for facts")).toBeInTheDocument();
   });
 
@@ -441,6 +442,126 @@ describe("KnowledgeView", () => {
     await user.click(screen.getByText("1 could not be read"));
     expect(await screen.findByText(/the model is down/)).toBeInTheDocument();
     expect(listWorldDocuments).toHaveBeenCalledWith({ source: "s1", status: "failed" });
+  });
+
+  it("lets an admin set how many versions of a document are kept", async () => {
+    const user = userEvent.setup();
+    const setSourceReading = vi.fn((_id: string, pages: number, versions: number) =>
+      Promise.resolve(reading({ pages_per_day: pages, versions_kept: versions })),
+    );
+    renderView(
+      makeClient({
+        me: asAdmin(),
+        listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+        setSourceReading,
+      }),
+    );
+    const kept = await screen.findByRole("spinbutton", {
+      name: "versions kept of each document of forge repo",
+    });
+    expect(kept).toHaveValue(5);
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+
+    await user.clear(kept);
+    await user.type(kept, "51");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.clear(kept);
+    await user.type(kept, "2");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    // Reading stays off.
+    expect(setSourceReading).toHaveBeenCalledWith("s1", 0, 2);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("deletes a document after asking, and brings it back with Undo", async () => {
+    const user = userEvent.setup();
+    let deletedAt: string | null = null;
+    const listWorldDocuments = vi.fn(() =>
+      Promise.resolve({
+        items: [
+          {
+            id: "d1",
+            path: "docs/a.md",
+            source_ref: "knowledge:s1/docs/a.md",
+            version: 2,
+            status: "done",
+            error: null,
+            created_at: "2026-12-01T00:00:00Z",
+            deleted_at: deletedAt,
+            can_restore: deletedAt !== null,
+          },
+        ],
+      }),
+    );
+    const client = makeClient({
+      listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+      getSourceReading: vi.fn(() => Promise.resolve(reading({ documents: { done: 1 } }))),
+      listWorldDocuments,
+      deleteWorldDocument: vi.fn(() => {
+        deletedAt = "2026-12-02T00:00:00Z";
+        return Promise.resolve({});
+      }),
+      restoreWorldDocument: vi.fn(() => {
+        deletedAt = null;
+        return Promise.resolve({});
+      }),
+    });
+    renderView(client);
+
+    await user.click(await screen.findByText("Documents"));
+    expect(await screen.findByRole("link", { name: "docs/a.md" })).toHaveAttribute(
+      "href",
+      "/world/documents/d1",
+    );
+    expect(listWorldDocuments).toHaveBeenCalledWith({ source: "s1", latest: true, limit: 200 });
+
+    await user.click(await screen.findByRole("button", { name: "Delete docs/a.md" }));
+    expect(client.deleteWorldDocument).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Confirm delete docs/a.md" }));
+    expect(client.deleteWorldDocument).toHaveBeenCalledWith("d1");
+
+    await user.click(await screen.findByRole("button", { name: "Undo deleting docs/a.md" }));
+    expect(client.restoreWorldDocument).toHaveBeenCalledWith("d1");
+    expect(await screen.findByRole("button", { name: "Delete docs/a.md" })).toBeInTheDocument();
+  });
+
+  it("offers a viewer no deleting, and no Undo for a document its source no longer has", async () => {
+    const user = userEvent.setup();
+    const listed = (role: string) =>
+      makeClient({
+        me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
+        listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+        getSourceReading: vi.fn(() => Promise.resolve(reading({ documents: { done: 1 } }))),
+        listWorldDocuments: vi.fn(() =>
+          Promise.resolve({
+            items: ["gone.md", "here.md"].map((path) => ({
+              id: path,
+              path,
+              source_ref: path,
+              version: 1,
+              status: "done",
+              error: null,
+              created_at: "2026-12-01T00:00:00Z",
+              deleted_at: path === "gone.md" ? "2026-12-02T00:00:00Z" : null,
+              can_restore: false,
+            })),
+          }),
+        ),
+      });
+    const { unmount } = renderView(listed("member"));
+    await user.click(await screen.findByText("Documents"));
+    expect(await screen.findByRole("button", { name: "Delete here.md" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Undo|Delete gone/ })).not.toBeInTheDocument();
+    unmount();
+
+    const viewer = listed("viewer");
+    renderView(viewer, <RoleProbe client={viewer} />);
+    await user.click(await screen.findByText("Documents"));
+    await screen.findByText("here.md");
+    await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("viewer"));
+    expect(screen.queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
   });
 
   it("says that no model is configured, and why a limit was not saved", async () => {

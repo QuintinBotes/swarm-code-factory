@@ -2,21 +2,29 @@
 
 /**
  * Reading one source's documents for facts (#760): an admin's switch with its
- * daily limit beside it, what today has used, and the cost so far.
+ * daily limit beside it, what today has used, and the cost so far. Below them
+ * its documents, and how many versions of each are kept (#761).
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
 import { useId, useState } from "react";
 
 import { SsoSwitch } from "@/components/sso/sso-switch";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { errorDetail } from "@/components/world/world-format";
+import { DocumentActions } from "@/components/world/document-actions";
+import { documentName, errorDetail } from "@/components/world/world-format";
 import type { ScfApiClient } from "@/lib/api/client";
 import type { KnowledgeReading, KnowledgeSourceSummary } from "@/lib/api/types";
 
 const SUGGESTED_PAGES = 100;
 const MAX_PAGES = 10_000;
+const MAX_VERSIONS = 50;
+/** The most documents one source lists. */
+const LISTED = 200;
+const NUMBER =
+  "w-20 rounded-md border border-input bg-background px-2 py-1 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 export function SourceReading({
   source,
@@ -30,15 +38,21 @@ export function SourceReading({
   const key = ["knowledge", "reading", source.id];
   const queryClient = useQueryClient();
   const limitId = useId();
+  const versionsId = useId();
   const [typed, setTyped] = useState<string | null>(null);
+  const [typedVersions, setTypedVersions] = useState<string | null>(null);
   const reading = useQuery({ queryKey: key, queryFn: () => client.getSourceReading(source.id) });
   const save = useMutation({
-    mutationFn: (pages: number) => client.setSourceReading(source.id, pages),
+    mutationFn: (pages: number) => client.setSourceReading(source.id, pages, versions),
     onSuccess: (saved) => {
       queryClient.setQueryData(key, saved);
       setTyped(null);
+      setTypedVersions(null);
     },
   });
+
+  const kept = reading.data?.versions_kept ?? 0;
+  const versions = Number(typedVersions ?? kept);
 
   if (reading.isError) {
     return (
@@ -53,7 +67,13 @@ export function SourceReading({
   const on = saved > 0;
   const limit = typed ?? String(on ? saved : SUGGESTED_PAGES);
   const pages = Number(limit);
-  const valid = Number.isInteger(pages) && pages >= 1 && pages <= MAX_PAGES;
+  const valid =
+    Number.isInteger(pages) &&
+    pages >= 1 &&
+    pages <= MAX_PAGES &&
+    Number.isInteger(versions) &&
+    versions >= 1 &&
+    versions <= MAX_VERSIONS;
 
   return (
     <div className="flex min-w-48 flex-col gap-2">
@@ -61,7 +81,7 @@ export function SourceReading({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (valid) save.mutate(pages);
+            if (valid) save.mutate(on ? pages : 0);
           }}
           className="flex flex-col gap-2"
         >
@@ -81,12 +101,27 @@ export function SourceReading({
               required
               value={limit}
               onChange={(event) => setTyped(event.target.value)}
-              className="w-20 rounded-md border border-input bg-background px-2 py-1 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={NUMBER}
             />
             <label htmlFor={limitId}>
               pages a day <span className="sr-only">for {source.name}</span>
             </label>
-            {on && pages !== saved ? (
+          </div>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <input
+              id={versionsId}
+              type="number"
+              min={1}
+              max={MAX_VERSIONS}
+              required
+              value={typedVersions ?? String(kept)}
+              onChange={(event) => setTypedVersions(event.target.value)}
+              className={NUMBER}
+            />
+            <label htmlFor={versionsId}>
+              versions kept <span className="sr-only">of each document of {source.name}</span>
+            </label>
+            {(on && pages !== saved) || versions !== kept ? (
               <Button type="submit" size="sm" variant="outline" disabled={!valid || save.isPending}>
                 Save
               </Button>
@@ -96,6 +131,7 @@ export function SourceReading({
       ) : null}
       <Progress reading={reading.data} />
       <Failures reading={reading.data} source={source} client={client} />
+      <Documents reading={reading.data} source={source} client={client} />
       <div aria-live="polite" className="text-xs">
         {save.isError ? (
           <span role="alert" className="text-danger">
@@ -163,6 +199,48 @@ function Failures({
           </li>
         ))}
       </ul>
+    </details>
+  );
+}
+
+/** The newest version of each document, to look at, delete or bring back. */
+function Documents({
+  reading,
+  source,
+  client,
+}: {
+  reading: KnowledgeReading;
+  source: KnowledgeSourceSummary;
+  client: ScfApiClient;
+}) {
+  const [open, setOpen] = useState(false);
+  const documents = useQuery({
+    queryKey: ["knowledge", "reading", source.id, "documents"],
+    queryFn: () =>
+      client.listWorldDocuments({ source: source.id, latest: true, limit: LISTED }),
+    enabled: open,
+  });
+  if (Object.keys(reading.documents).length === 0) return null;
+  return (
+    <details className="text-xs" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-foreground">Documents</summary>
+      {documents.isError ? <p role="alert">{errorDetail(documents.error)}</p> : null}
+      <ul className="mt-1 flex max-h-64 flex-col gap-2 overflow-y-auto">
+        {documents.data?.items.map((document) => (
+          <li key={document.id} className="flex flex-col">
+            <Link
+              href={`/world/documents/${document.id}`}
+              className="break-all font-mono text-primary underline-offset-4 hover:underline"
+            >
+              {documentName(document)}
+            </Link>
+            <DocumentActions document={document} client={client} />
+          </li>
+        ))}
+      </ul>
+      {documents.data?.items.length === LISTED ? (
+        <p className="mt-1 text-muted-foreground">The newest {LISTED} are listed.</p>
+      ) : null}
     </details>
   );
 }
