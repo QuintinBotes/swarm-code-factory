@@ -22,7 +22,7 @@ def test_migration_0094_adds_the_table_and_its_downgrade_removes_it(tmp_path: Pa
     columns = {c["name"] for c in inspect(engine).get_columns("repository_autonomy")}
     assert {"repository_connection_id", "path_area", "level", "level_since", "history"} <= columns
 
-    command.downgrade(cfg, "0090_world_removal")
+    command.downgrade(cfg, "0091_world_document_versions")
     assert "repository_autonomy" not in inspect(engine).get_table_names()
 
     command.upgrade(cfg, "0094_repository_autonomy")
