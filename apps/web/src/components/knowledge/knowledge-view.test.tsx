@@ -9,6 +9,7 @@ import { useCurrentUser } from "@/lib/api/hooks";
 import type {
   KnowledgeDocumentResponse,
   KnowledgePassage,
+  KnowledgeReading,
   KnowledgeSearchResponse,
   KnowledgeSourceSummary,
 } from "@/lib/api/types";
@@ -30,6 +31,18 @@ function source(over: Partial<KnowledgeSourceSummary> = {}): KnowledgeSourceSumm
     chunk_count: 340,
     embedded_chunk_count: 12,
     newest_chunk_at: "2026-11-01T00:00:00Z",
+    ...over,
+  };
+}
+
+function reading(over: Partial<KnowledgeReading> = {}): KnowledgeReading {
+  return {
+    pages_per_day: 0,
+    versions_kept: 5,
+    pages_today: 0,
+    cost_usd: 0,
+    documents: {},
+    model_configured: true,
     ...over,
   };
 }
@@ -111,6 +124,7 @@ function makeClient(over: Record<string, unknown> = {}): ScfApiClient {
     syncKnowledgeSource: vi.fn(() => Promise.resolve({ status: "enqueued", source_id: "s1" })),
     searchKnowledge: vi.fn(() => Promise.resolve(searchResponse)),
     getKnowledgeDocument: vi.fn(() => Promise.resolve(documentResponse)),
+    getSourceReading: vi.fn(() => Promise.resolve(reading())),
     ...over,
   } as unknown as ScfApiClient;
 }
@@ -350,6 +364,223 @@ describe("KnowledgeView", () => {
     expect(await within(trackerRow).findByRole("alert")).toHaveTextContent(
       "knowledge source not found",
     );
+  });
+
+  it("starts every source off, and lets an admin switch one on with its daily limit", async () => {
+    const user = userEvent.setup();
+    const setSourceReading = vi.fn((_id: string, pages: number) =>
+      Promise.resolve(reading({ pages_per_day: pages })),
+    );
+    renderView(
+      makeClient({
+        me: asAdmin(),
+        listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+        setSourceReading,
+      }),
+    );
+    const toggle = await screen.findByRole("switch", { name: "Read forge repo for facts" });
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText("Not read for facts")).toBeInTheDocument();
+    const limit = screen.getByRole("spinbutton", { name: "pages a day for forge repo" });
+    expect(limit).toHaveValue(100);
+
+    await user.clear(limit);
+    expect(toggle).toBeDisabled();
+    await user.type(limit, "25");
+    await user.click(toggle);
+    expect(setSourceReading).toHaveBeenCalledWith("s1", 25, 5);
+    expect(await screen.findByText("0 of 25 pages read today")).toBeInTheDocument();
+
+    await user.clear(limit);
+    await user.type(limit, "40");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(setSourceReading).toHaveBeenLastCalledWith("s1", 40, 5);
+    expect(await screen.findByText("0 of 40 pages read today")).toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(setSourceReading).toHaveBeenLastCalledWith("s1", 0, 5);
+    expect(await screen.findByText("Not read for facts")).toBeInTheDocument();
+  });
+
+  it("shows a member the reading without a switch", async () => {
+    const client = makeClient({
+      listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+      getSourceReading: vi.fn(() =>
+        Promise.resolve(reading({ pages_per_day: 100, pages_today: 7, cost_usd: 0.0123 })),
+      ),
+    });
+    renderView(client, <RoleProbe client={client} />);
+    await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("member"));
+    expect(await screen.findByText("7 of 100 pages read today")).toBeInTheDocument();
+    expect(screen.getByText("$0.0123 so far")).toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+  });
+
+  it("says when the daily limit stopped reading, and which documents failed and why", async () => {
+    const user = userEvent.setup();
+    const listWorldDocuments = vi.fn(() =>
+      Promise.resolve({
+        items: [{ id: "d1", path: "docs/a.md", status: "failed", error: "the model is down" }],
+      }),
+    );
+    renderView(
+      makeClient({
+        listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+        getSourceReading: vi.fn(() =>
+          Promise.resolve(
+            reading({ pages_per_day: 10, pages_today: 8, documents: { waiting: 3, failed: 1 } }),
+          ),
+        ),
+        listWorldDocuments,
+      }),
+    );
+    expect(
+      await screen.findByText("The daily limit is reached. Reading goes on tomorrow (UTC)."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Documents left to read: 3")).toBeInTheDocument();
+    await user.click(screen.getByText("1 could not be read"));
+    expect(await screen.findByText(/the model is down/)).toBeInTheDocument();
+    expect(listWorldDocuments).toHaveBeenCalledWith({ source: "s1", status: "failed" });
+  });
+
+  it("lets an admin set how many versions of a document are kept", async () => {
+    const user = userEvent.setup();
+    const setSourceReading = vi.fn((_id: string, pages: number, versions: number) =>
+      Promise.resolve(reading({ pages_per_day: pages, versions_kept: versions })),
+    );
+    renderView(
+      makeClient({
+        me: asAdmin(),
+        listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+        setSourceReading,
+      }),
+    );
+    const kept = await screen.findByRole("spinbutton", {
+      name: "versions kept of each document of forge repo",
+    });
+    expect(kept).toHaveValue(5);
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+
+    await user.clear(kept);
+    await user.type(kept, "51");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.clear(kept);
+    await user.type(kept, "2");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    // Reading stays off.
+    expect(setSourceReading).toHaveBeenCalledWith("s1", 0, 2);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("deletes a document after asking, and brings it back with Undo", async () => {
+    const user = userEvent.setup();
+    let deletedAt: string | null = null;
+    const listWorldDocuments = vi.fn(() =>
+      Promise.resolve({
+        items: [
+          {
+            id: "d1",
+            path: "docs/a.md",
+            source_ref: "knowledge:s1/docs/a.md",
+            version: 2,
+            status: "done",
+            error: null,
+            created_at: "2026-12-01T00:00:00Z",
+            deleted_at: deletedAt,
+            can_restore: deletedAt !== null,
+          },
+        ],
+      }),
+    );
+    const client = makeClient({
+      listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+      getSourceReading: vi.fn(() => Promise.resolve(reading({ documents: { done: 1 } }))),
+      listWorldDocuments,
+      deleteWorldDocument: vi.fn(() => {
+        deletedAt = "2026-12-02T00:00:00Z";
+        return Promise.resolve({});
+      }),
+      restoreWorldDocument: vi.fn(() => {
+        deletedAt = null;
+        return Promise.resolve({});
+      }),
+    });
+    renderView(client);
+
+    await user.click(await screen.findByText("Documents"));
+    expect(await screen.findByRole("link", { name: "docs/a.md" })).toHaveAttribute(
+      "href",
+      "/world/documents/d1",
+    );
+    expect(listWorldDocuments).toHaveBeenCalledWith({ source: "s1", latest: true, limit: 200 });
+
+    await user.click(await screen.findByRole("button", { name: "Delete docs/a.md" }));
+    expect(client.deleteWorldDocument).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Confirm delete docs/a.md" }));
+    expect(client.deleteWorldDocument).toHaveBeenCalledWith("d1");
+
+    await user.click(await screen.findByRole("button", { name: "Undo deleting docs/a.md" }));
+    expect(client.restoreWorldDocument).toHaveBeenCalledWith("d1");
+    expect(await screen.findByRole("button", { name: "Delete docs/a.md" })).toBeInTheDocument();
+  });
+
+  it("offers a viewer no deleting, and no Undo for a document its source no longer has", async () => {
+    const user = userEvent.setup();
+    const listed = (role: string) =>
+      makeClient({
+        me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
+        listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+        getSourceReading: vi.fn(() => Promise.resolve(reading({ documents: { done: 1 } }))),
+        listWorldDocuments: vi.fn(() =>
+          Promise.resolve({
+            items: ["gone.md", "here.md"].map((path) => ({
+              id: path,
+              path,
+              source_ref: path,
+              version: 1,
+              status: "done",
+              error: null,
+              created_at: "2026-12-01T00:00:00Z",
+              deleted_at: path === "gone.md" ? "2026-12-02T00:00:00Z" : null,
+              can_restore: false,
+            })),
+          }),
+        ),
+      });
+    const { unmount } = renderView(listed("member"));
+    await user.click(await screen.findByText("Documents"));
+    expect(await screen.findByRole("button", { name: "Delete here.md" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Undo|Delete gone/ })).not.toBeInTheDocument();
+    unmount();
+
+    const viewer = listed("viewer");
+    renderView(viewer, <RoleProbe client={viewer} />);
+    await user.click(await screen.findByText("Documents"));
+    await screen.findByText("here.md");
+    await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("viewer"));
+    expect(screen.queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
+  });
+
+  it("says that no model is configured, and why a limit was not saved", async () => {
+    const user = userEvent.setup();
+    renderView(
+      makeClient({
+        me: asAdmin(),
+        listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+        getSourceReading: vi.fn(() =>
+          Promise.resolve(reading({ pages_per_day: 10, model_configured: false })),
+        ),
+        setSourceReading: vi.fn(() => Promise.reject(new ApiError(403, "PUT failed with 403", { detail: "admins only" }))),
+      }),
+    );
+    expect(
+      await screen.findByText("No model is configured, so nothing is read."),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("switch"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("admins only");
   });
 
   it("states which legs ran, unconfigured included, and filters by kind", async () => {

@@ -359,6 +359,16 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("FeatureFlag", "POST /flags", {"key": "a_only_flag", "enabled": True}),
     ("KnowledgeSource", "KnowledgeSource", {"kind": "document", "name": "a", "uri": "a.md"}),
     (
+        "WorldDocument",
+        "WorldDocument",
+        {
+            "knowledge_source_id": "{KnowledgeSource}",
+            "source_ref": "a",
+            "version": 1,
+            "content_hash": "a",
+        },
+    ),
+    (
         "RetrievalChunk",
         "RetrievalChunk",
         {
@@ -452,6 +462,12 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/facts/{fact_id}/why": ("WorldFact",),
     "POST /world/facts/{fact_id}/supersede": ("WorldFact",),
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
+    "GET /world/facts/{fact_id}/removal": ("WorldFact",),
+    "POST /world/facts/{fact_id}/removal": ("WorldFact",),
+    "GET /world/documents/{document_id}": ("WorldDocument",),
+    "GET /world/documents/{document_id}/versions": ("WorldDocument",),
+    "DELETE /world/documents/{document_id}": ("WorldDocument",),
+    "POST /world/documents/{document_id}/restore": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
     "PUT /world/ontology/classes/{key}": ("ClassKey",),
@@ -706,6 +722,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /teams/{team_id}/members/{user_id}": ("Team", "User"),
     "DELETE /access/grants/{grant_id}": ("RoleGrant",),
     "GET /knowledge/sources/{source_id}/sync": ("KnowledgeSource",),
+    "GET /knowledge/sources/{source_id}/reading": ("KnowledgeSource",),
+    "PUT /knowledge/sources/{source_id}/reading": ("KnowledgeSource",),
     "DELETE /knowledge/sources/{source_id}": ("KnowledgeSource",),
     "PUT /ao/role-config/{role}": ("=coder",),
     "DELETE /ao/role-config/{role}": ("=coder",),
@@ -767,8 +785,11 @@ NAMED: dict[str, str] = {
     "POST /world/merges survivor_id": "WorldEntity",
     "POST /world/merges merged_id": "WorldEntity2",
     "POST /world/decisions fact_ids": "WorldFact",
+    "GET /world/documents source": "KnowledgeSource",
     "GET /world/facts subject": "WorldEntity",
     "GET /world/facts object": "WorldEntity",
+    "GET /world/facts/{fact_id}/removal also_fact_ids": "WorldFact",
+    "POST /world/facts/{fact_id}/removal also_fact_ids": "WorldFact",
     "GET /board/tasks assignee_id": "User",
     "GET /audit actor_id": "User",
     "GET /audit target_id": "Task",
@@ -878,6 +899,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /knowledge/sources": ("KnowledgeSource",),
     "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
+    "GET /world/documents": ("WorldDocument",),
     "GET /world/drops": ("WorldExtractionDrop",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/proposals": ("WorldProposal",),
@@ -1130,10 +1152,11 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorkflowDefinitionRevision": ("GET /workflow/editor/definitions/{name}/revisions",),
     "WorkflowStationVisit": ("GET /workflow/runs/{run_id}/stations",),
     "WorldDerivation": ("POST /world/derive",),
-    "WorldDocument": ("POST /world/ingest",),
+    "WorldAllowance": ("GET /knowledge/sources/{source_id}/reading",),
     "WorldEvidence": ("GET /world/entities/{entity_id}",),
     "WorldExtractionDrop": ("POST /world/ingest",),
     "WorldFactFeedback": ("GET /world/facts",),
+    "WorldRemoval": ("GET /world/facts", "POST /world/facts/{fact_id}/removal"),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
     "ChangeOutcome": (
@@ -1151,8 +1174,6 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 NO_API_SURFACE: dict[str, str] = {
     "LineIntegrationSlot": "Taken and given up only by a line run's update_branch service "
     "body, for its own run's repository; no route serves it",
-    "WorldAllowance": "Counted only by the worker that reads documents for facts (#760), "
-    "under the document's own workspace; no route serves it",
     "HeldAutomationAction": "Read only by the release hook of its approval request, in that "
     "request's workspace (swept as ApprovalRequest); no route serves it",
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "

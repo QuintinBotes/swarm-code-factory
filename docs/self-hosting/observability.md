@@ -213,15 +213,15 @@ configured, how fast the embedder and the reranker answer.
 A knowledge source has not synced for a day. Open it in the app for its last sync error,
 correct that, and sync it.
 
-## Parked (documented deviation)
+## Trace export and the trace backend
 
-The full self-hosted pipeline — the `observability` Compose profile
-(`otel-collector`, `prometheus`, `grafana`, `loki`, `tempo` with pinned
-digests + provisioned dashboards) and real OTLP export via the OpenTelemetry
-SDK — is **parked**: this build environment has no third-party network access,
-so SDK dependencies cannot be locked and image digests cannot be pinned
-honestly. The `scf_obs` facade is the frozen contract; when the OTel SDK
-lands it slots in behind `setup_telemetry()` without changing any caller.
+The `observability` Compose profile runs `otel-collector`, `prometheus`,
+`grafana`, `loki`, `tempo` and `alertmanager` on pinned digests, with the
+dashboards provisioned. With `OBS_ENABLED=true`, a service exports its traces
+over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT` (`scf_obs/otel_export.py`). The
+Compose file does not pass that endpoint to the services: set it in their
+environment, for example `http://otel-collector:4318`.
+
 Tempo remains the intended self-hosted trace backend (Grafana-native companion
 to Loki/Prometheus), with LangSmith as an optional additional sink via
 `LANGSMITH_*` env — the spec's stack list names no trace store, so this is the

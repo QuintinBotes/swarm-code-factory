@@ -224,6 +224,7 @@ EXPECTED_MODELS = [
     # append-only facts/evidence/drops/proofs, proposals, decisions.
     "WorldClass",
     "WorldRelation",
+    "WorldRemoval",
     "WorldEntity",
     "WorldFact",
     "WorldEvidence",

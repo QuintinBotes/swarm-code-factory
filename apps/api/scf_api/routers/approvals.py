@@ -10,6 +10,7 @@ One inbox + one decision path for every gate type (``spec | plan | pr | deploy
 * ``GET  /approvals/{id}/decisions``         — per-approver decision trail
 * ``POST /approvals/{id}/decision``          — approve / reject / request changes / escalate
 * ``POST /approvals``                        — open a gate (producers / synthetic triggers)
+* ``GET|PUT /approvals/settings``            — workspace approval settings (PUT: admin)
 
 Authorization for DECISIONS lives in exactly one place — the domain
 :class:`ApprovalAuthorizer` inside ``ApprovalService.resolve`` — so agents,
@@ -35,11 +36,18 @@ from scf_api.realtime import approval_events
 from scf_api.realtime.broadcaster import Broadcaster, emit_event, get_broadcaster
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.board import BoardServiceDep
-from scf_api.schemas.approvals import ApprovalCount, CreateApprovalRequest
+from scf_api.schemas.approvals import (
+    APPROVAL_SETTINGS,
+    ApprovalCount,
+    ApprovalSettings,
+    CreateApprovalRequest,
+)
 from scf_api.services.approval_service import (
+    approval_settings,
     get_approval_service,
     to_decider,
 )
+from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.held_out import ScenariosUndecided, ensure_scenarios_decided
 from scf_api.services.workflow_gate_hook import (
     APPROVED_EVENT_BY_GATE,
@@ -68,9 +76,10 @@ from scf_approval.models import (
     Principal as ApprovalPrincipal,
 )
 from scf_board.exceptions import EntityNotFoundError
-from scf_contracts import BoardService
+from scf_contracts import BoardService, UserRole
+from scf_contracts.audit import AuditEvent
 from scf_db.base import WorkspaceScopedModel, in_workspace
-from scf_db.models import AgentRun, Project, WorkflowRun
+from scf_db.models import AgentRun, Project, WorkflowRun, Workspace
 
 router = APIRouter(
     prefix="/approvals",
@@ -84,6 +93,7 @@ router = APIRouter(
 # from it, with a reason), so no surface can diverge from another.
 ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
+AdminDep = Annotated[Principal, Depends(require_permission(Permission.ADMIN))]
 
 ServiceDep = Annotated[ApprovalService, Depends(get_approval_service)]
 
@@ -181,7 +191,12 @@ async def create_approval(
         agent_run_id=body.agent_run_id,
         task_id=body.task_id,
         project_id=body.project_id,
-        requested_actor=body.requested_actor,
+        # The caller raised it, so the authorizer can keep them from deciding it.
+        requested_actor=(
+            f"agent:{principal.user_id}"
+            if principal.role is UserRole.AGENT_RUNNER
+            else f"user:{principal.user_id}"
+        ),
         required_approvals=body.required_approvals,
         risk_level=body.risk_level,
         title=body.title,
@@ -230,6 +245,36 @@ async def count_approvals(
         mine=mine,
     )
     return ApprovalCount(count=count)
+
+
+@router.get("/settings", response_model=ApprovalSettings)
+def get_approval_settings(principal: ReaderDep, session: DbSession) -> ApprovalSettings:
+    """The workspace's approval settings."""
+    return approval_settings(session, principal.workspace_id)
+
+
+@router.put("/settings", response_model=ApprovalSettings)
+def put_approval_settings(
+    principal: AdminDep, session: DbSession, body: ApprovalSettings
+) -> ApprovalSettings:
+    """Change the workspace's approval settings (admin, audited)."""
+    workspace = session.get(Workspace, principal.workspace_id)
+    if workspace is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="workspace not found")
+    workspace.settings = {**(workspace.settings or {}), APPROVAL_SETTINGS: body.model_dump()}
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="approvals.settings_updated",
+            actor_id=principal.user_id,
+            target_type="workspace",
+            target_id=workspace.id,
+            result="success",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    return body
 
 
 @router.get("/{approval_id}", response_model=ApprovalRequest)

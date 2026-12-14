@@ -210,7 +210,7 @@ Once a spec is `approved`, start a run against it. The **agent runtime** — a
 LangGraph plan → execute → verify loop — picks up the work inside a sandbox
 (a per-task Docker container by default; git-worktree host processes in development only), grounds itself in your codebase through
 the hybrid knowledge pipeline, and commits the change to a run branch,
-`<prefix>/run-<id>` (the prefix is `forge` unless the repository target sets
+`<prefix>/run-<id>` (the prefix is `scf` unless the repository target sets
 `branch_prefix`). The run's result names the branch (`artifacts.branch`) and its
 commit (`artifacts.head_commit`).
 

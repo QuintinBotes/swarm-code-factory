@@ -9,6 +9,7 @@
  */
 
 import { ChevronDown, ChevronRight } from "lucide-react";
+import Link from "next/link";
 import { Fragment, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -26,10 +27,13 @@ import {
   errorDetail,
   factPhrase,
   formatConfidence,
+  formatRemoved,
   formatTimestamp,
   formatUnknown,
   formatValidRange,
+  formatWithdrawn,
   shortId,
+  sourceName,
 } from "./world-format";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,6 +57,8 @@ export interface EntityProfileProps {
   changesIsLoading?: boolean;
   changesError?: unknown;
   onRetryChanges?: () => void;
+  /** Remove a fact for good; given to an admin only. */
+  onRemove?: (fact: FactOut) => void;
 }
 
 function FactValue({
@@ -117,6 +123,7 @@ function FactsTable({
   onFocusEntity,
   expanded,
   onToggleEvidence,
+  onRemove,
 }: {
   facts: FactOut[];
   disputes: Map<string, WorldFactText[]>;
@@ -125,6 +132,7 @@ function FactsTable({
   onFocusEntity: (entityId: string) => void;
   expanded: Set<string>;
   onToggleEvidence: (factId: string) => void;
+  onRemove?: (fact: FactOut) => void;
 }) {
   if (facts.length === 0) {
     return (
@@ -157,10 +165,27 @@ function FactsTable({
             <th scope="col" className="py-2 font-medium">
               Evidence
             </th>
+            {onRemove ? (
+              <th scope="col" className="py-2 pl-3">
+                <span className="sr-only">Remove</span>
+              </th>
+            ) : null}
           </tr>
         </thead>
         <tbody>
           {facts.map((fact) => {
+            if (fact.removed_at) {
+              return (
+                <tr key={fact.id} className="border-b border-border">
+                  <td
+                    colSpan={onRemove ? 8 : 7}
+                    className="py-2 italic text-muted-foreground"
+                  >
+                    {formatRemoved(fact)}
+                  </td>
+                </tr>
+              );
+            }
             const isExpanded = expanded.has(fact.id);
             const relation = factPhrase(fact, disputes.has(fact.id));
             const stored = formatConfidence(fact.confidence);
@@ -237,13 +262,26 @@ function FactsTable({
                       {fact.why ? "Why" : fact.evidence.length}
                     </Button>
                   </td>
+                  {onRemove ? (
+                    <td className="py-2 pl-3 whitespace-nowrap">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onRemove(fact)}
+                      >
+                        Remove for good
+                        <span className="sr-only">: {relation}</span>
+                      </Button>
+                    </td>
+                  ) : null}
                 </tr>
                 {isExpanded ? (
                   <tr
                     key={`${fact.id}-evidence`}
                     className="border-b border-border"
                   >
-                    <td colSpan={7} className="py-2">
+                    <td colSpan={onRemove ? 8 : 7} className="py-2">
                       {fact.why ? (
                         <div className="flex flex-col gap-1">
                           <p className="text-sm text-foreground">
@@ -269,7 +307,16 @@ function FactsTable({
                               “{evidence.quote}”
                             </blockquote>
                             <p className="font-mono text-xs text-muted-foreground">
-                              {evidence.source_ref}
+                              {evidence.document_id ? (
+                                <Link
+                                  href={`/world/documents/${evidence.document_id}#${new URLSearchParams({ quote: evidence.quote })}`}
+                                  className="text-primary underline-offset-4 hover:underline"
+                                >
+                                  {sourceName(evidence.source_ref)}
+                                </Link>
+                              ) : (
+                                sourceName(evidence.source_ref)
+                              )}
                             </p>
                           </li>
                         ))}
@@ -304,6 +351,7 @@ export function EntityProfile({
   changesIsLoading = false,
   changesError,
   onRetryChanges,
+  onRemove,
 }: EntityProfileProps) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const { entity, names, facts, object_of: objectOf } = profile;
@@ -351,6 +399,7 @@ export function EntityProfile({
           onFocusEntity={onFocusEntity}
           expanded={expanded}
           onToggleEvidence={toggleEvidence}
+          onRemove={onRemove}
         />
       </Section>
 
@@ -364,6 +413,7 @@ export function EntityProfile({
             onFocusEntity={onFocusEntity}
             expanded={expanded}
             onToggleEvidence={toggleEvidence}
+            onRemove={onRemove}
           />
         </Section>
       ) : null}
@@ -399,7 +449,7 @@ export function EntityProfile({
                 </span>
                 {change.reason ? (
                   <span className={cn("block text-muted-foreground")}>
-                    {change.reason}
+                    {formatWithdrawn(change.reason)}
                   </span>
                 ) : null}
               </li>
