@@ -59,6 +59,8 @@ _AUTH_SCHEME_RE = re.compile(
 )
 # Not after a ``-``, so a run of ``eyJ-eyJ-...`` is scanned once.
 _JWT_RE = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
+_JWT_BEFORE_RE = re.compile(r"[\w-]")
+_JWT_SEGMENT_RE = re.compile(r"[A-Za-z0-9_\-]+")
 #: SCF's own credentials: ``scf_<kind>_<random>`` as the API (``generate_api_token``, the
 #: SCIM and run tokens) and ``scf_auth.keys`` mint them, and ``scf_auth.tokens``' service
 #: token; keys minted before the rename carry the old prefix and still match. The kind is
@@ -296,8 +298,91 @@ def _masked_value(match: re.Match[str]) -> str:
     return f"{match['head']}{opening}{REDACTED}{lines}{closing}"
 
 
+# Every secret name (``_NAME``, ``_KV_SECRET_RE``, ``_NAMED_SECRET_RE``) holds one of
+# these, case-folded. A text without one skips the patterns that need a name.
+_NAME_HINT_RE = re.compile("token|secret|pass|pwd|auth|key")
+_WORD_RUN_RE = re.compile(r"[\w-]*")
+
+
+def _folded(text: str) -> str | None:
+    """``text`` case-folded, or None when folding changes its length (``ß``, ``İ``)."""
+    folded = text.casefold()
+    return folded if len(folded) == len(text) else None
+
+
+def _sub_kv_secrets(text: str) -> str:
+    """``_KV_SECRET_RE.sub(_masked_value, text)``, tried only where a key can start.
+
+    A key starts a run of ``[\\w-]`` that holds a name hint, so the pattern is matched at
+    the start of each such run instead of at every position, which is where its time went.
+    """
+    folded = _folded(text)
+    if folded is None:
+        return _KV_SECRET_RE.sub(_masked_value, text)
+    parts: list[str] = []
+    done = 0  # text before this is copied or masked
+    word_end = 0  # the run of the last hint, whose start was tried
+    for hint in _NAME_HINT_RE.finditer(folded):
+        start = hint.start()
+        if start < max(done, word_end):
+            continue
+        # ``\\w`` is ``isalnum()`` or ``_``; each character is stepped over once.
+        while start > done and (text[start - 1].isalnum() or text[start - 1] in "_-"):
+            start -= 1
+        word_end = _WORD_RUN_RE.match(text, hint.end()).end()  # type: ignore[union-attr]  # matches any text
+        match = _KV_SECRET_RE.match(text, start)
+        if match:
+            parts += (text[done:start], _masked_value(match))
+            done = match.end()
+    if not parts:
+        return text
+    parts.append(text[done:])
+    return "".join(parts)
+
+
+def _jwt_end(text: str, start: int) -> int | None:
+    """Where ``_JWT_RE`` matching at ``start`` would end, or ``None``.
+
+    Three single-class runs joined by ``.``, which the class never holds, so nothing
+    backtracks and a try costs the length of the token.
+    """
+    if start and _JWT_BEFORE_RE.match(text, start - 1):
+        return None
+    pos = start
+    for n in range(3):
+        run = _JWT_SEGMENT_RE.match(text, pos)
+        if run is None or (n == 0 and run.end() - start < 4):  # ``eyJ`` and one more
+            return None
+        pos = run.end()
+        if n < 2:
+            if not text.startswith(".", pos):
+                return None
+            pos += 1
+    return pos
+
+
+def _sub_jwts(text: str) -> str:
+    """``_JWT_RE.sub(REDACTED, text)``, tried only at each ``eyJ``, in linear time."""
+    parts: list[str] = []
+    done = 0
+    start = text.find("eyJ")
+    while start != -1:
+        end = _jwt_end(text, start)
+        if end is not None:
+            parts += (text[done:start], REDACTED)
+            done = end
+        start = text.find("eyJ", max(start + 1, done))
+    if not parts:
+        return text
+    parts.append(text[done:])
+    return "".join(parts)
+
+
 def redact_secrets(text: str) -> str:
-    """Return ``text`` with secrets masked. Idempotent and never raises."""
+    """Return ``text`` with secrets masked. Idempotent and never raises.
+
+    Each pattern only runs when a cheap substring check says it can match.
+    """
     if not text:
         return text
     text = _PEM_RE.sub(_pem, text)
@@ -307,15 +392,25 @@ def redact_secrets(text: str) -> str:
     text = _BEARER_RE.sub("Bearer " + REDACTED, text)
     text = _PLATFORM_KEY_RE.sub(REDACTED, text)
     text = _TOKEN_RE.sub(REDACTED, text)
-    text = _WEBHOOK_RE.sub(r"\g<1>" + REDACTED, text)
-    text = _CURL_USER_RE.sub(r"\g<1>" + REDACTED, text)
-    text = _XML_TEXT_RE.sub(_masked_value, text)
-    text = _PAIR_RE.sub(_masked_value, text)
-    text = _ARGUMENT_RE.sub(_masked_value, text)
-    text = _NETWORK_CREDENTIAL_RE.sub(_masked_value, text)
-    text = _DOCKER_AUTH_RE.sub(_docker_auth, text)
-    text = _NAMED_SECRET_RE.sub(_masked_value, text)
-    text = _KV_SECRET_RE.sub(_masked_value, text)
-    text = _JWT_RE.sub(REDACTED, text)
+    if "hook" in text:
+        text = _WEBHOOK_RE.sub(r"\g<1>" + REDACTED, text)
+    if "curl" in text:
+        text = _CURL_USER_RE.sub(r"\g<1>" + REDACTED, text)
+    folded = _folded(text)
+    # Masking only puts ``[redacted]`` in, so a text without a hint never gains one.
+    named = folded is None or _NAME_HINT_RE.search(folded) is not None
+    if named:
+        if "<" in text:
+            text = _XML_TEXT_RE.sub(_masked_value, text)
+        text = _PAIR_RE.sub(_masked_value, text)
+        text = _ARGUMENT_RE.sub(_masked_value, text)
+    if "NetworkCredential" in text:
+        text = _NETWORK_CREDENTIAL_RE.sub(_masked_value, text)
+    if named:
+        text = _DOCKER_AUTH_RE.sub(_docker_auth, text)
+        text = _NAMED_SECRET_RE.sub(_masked_value, text)
+        text = _sub_kv_secrets(text)
+    if "eyJ" in text:
+        text = _sub_jwts(text)
     text = _AWS_KEY_RE.sub(REDACTED, text)
     return text
