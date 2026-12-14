@@ -360,7 +360,8 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
         "world_facts",
         "Facts filtered by subject, relation, object or layer, on both clocks, with evidence, a "
         "page at a time. `mood` marks a plan, and `why` how a fact was worked out from others. "
-        "One with `removed_at` had its words removed for good; `removed_reason` says why.",
+        "A quote's `document_id` is the version of a document it is from. A fact with "
+        "`removed_at` had its words removed for good; `removed_reason` says why.",
         WorldFactsIn,
         _facts,
     ),

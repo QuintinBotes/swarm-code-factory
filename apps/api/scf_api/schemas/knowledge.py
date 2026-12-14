@@ -132,10 +132,12 @@ class KnowledgeSourceSummary(BaseModel):
 class KnowledgeReadingIn(BaseModel):
     """``PUT /knowledge/sources/{id}/reading``: how many pages a day are read for facts; 0 is off.
 
-    A page is one model call over at most 6,000 characters.
+    A page is one model call over at most 6,000 characters. ``versions_kept`` is how many
+    versions of each document keep their text; left out, it stays as it is.
     """
 
     pages_per_day: int = Field(ge=0, le=10_000)
+    versions_kept: int | None = Field(default=None, ge=1, le=50)
 
 
 class KnowledgeReading(KnowledgeReadingIn):
@@ -144,6 +146,7 @@ class KnowledgeReading(KnowledgeReadingIn):
     ``documents`` counts them by status. The day is UTC.
     """
 
+    versions_kept: int
     pages_today: int
     cost_usd: float
     documents: dict[str, int]

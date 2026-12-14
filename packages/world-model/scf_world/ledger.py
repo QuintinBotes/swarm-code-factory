@@ -47,6 +47,10 @@ class RelationKind(enum.StrEnum):
     ETERNAL = "eternal"
 
 
+#: The quote of a fact that was read in a document and is stated otherwise too.
+ALSO_ENTERED = "Also entered or accepted by hand."
+
+
 class InvalidatedReason(enum.StrEnum):
     SUPERSEDED = "superseded"
     RETRACTED = "retracted"
@@ -54,6 +58,7 @@ class InvalidatedReason(enum.StrEnum):
     SOURCE_DELETED = "source_deleted"
     MERGED_AWAY = "merged_away"
     REMOVED = "removed"
+    UNSTATED = "unstated"
 
 
 class ProposalStatus(enum.StrEnum):

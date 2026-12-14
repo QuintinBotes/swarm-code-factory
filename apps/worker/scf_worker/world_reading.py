@@ -5,8 +5,11 @@ next readings. It looks at the sources themselves rather than being called by a 
 so every kind of sync is covered and none waits for a reading.
 
 A document is untrusted (ADR-0014): the model gets no tools, and its reply can only
-become facts and thrown-out items. A reading never ends or changes a fact that is
-already recorded; only the rules and people do that.
+become facts and thrown-out items. A reading never changes a fact that is already
+recorded, and withdraws one only when its words are in no document any more (#761).
+
+The sweep also follows what the syncs found gone: a document that its source no longer
+has takes its facts with it, and brings them back when it returns.
 """
 
 from __future__ import annotations
@@ -18,6 +21,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from sqlalchemy import select
+
 from scf_agent.providers import ModelClientConfig, build_model_client
 from scf_agent.providers.router import ModelRouter
 from scf_api.observability.redaction import redact_text
@@ -25,7 +30,8 @@ from scf_api.services.world_service import make_world_service, removal_key
 from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.audit import AuditEvent
 from scf_db.audit.writer import SqlAuditWriter
-from scf_db.models.world import WorldDocument
+from scf_db.models import KnowledgeSource
+from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.pricing import DbPriceBook
@@ -37,12 +43,15 @@ from scf_world.documents import (
     claim_document,
     due_documents,
     fail_document,
+    prune_versions,
     queue_documents,
     sources_read,
     update_claimed,
     used_today,
+    versions_kept,
 )
 from scf_world.reading import read_pages
+from scf_world.versions import changed_by_syncs, follow_sync, forget_deleted
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -87,6 +96,7 @@ def sweep(
     now: datetime,
 ) -> list[str]:
     """Queue what was synced, then ``start`` the next readings; the ids started."""
+    _follow_syncs(factory, now)
     with factory() as session:
         sources = sources_read(session)
     for source_id in sources:
@@ -108,6 +118,34 @@ def sweep(
     for document_id in due:
         start(str(document_id))
     return [str(document_id) for document_id in due]
+
+
+def _follow_syncs(factory: sessionmaker[Session], now: datetime) -> None:
+    """Follow what syncs found gone, or back, also in the sources that are switched off."""
+    with factory() as session:
+        forget_deleted(session, now=now)
+        session.commit()
+        changed = changed_by_syncs(session)
+    for document_id in changed:
+        try:
+            with factory() as session:
+                document = session.get_one(WorldDocument, document_id)
+                followed = follow_sync(make_world_service(session, clock=lambda: now), document)
+                if followed is not None:
+                    what, facts = followed
+                    SqlAuditWriter(session).emit(
+                        AuditEvent(
+                            workspace_id=document.workspace_id,
+                            action=f"world.document_{what}",
+                            actor_type="system",
+                            target_type="world_document",
+                            target_id=document.id,
+                            details={"facts": len(facts), "by": SYNC_ACTOR},
+                        )
+                    )
+                session.commit()
+        except Exception:  # one document's trouble leaves the others alone
+            logger.exception("could not follow what a sync did to document %s", document_id)
 
 
 def read_document(
@@ -215,6 +253,7 @@ def _read(
             actor=ACTOR,
             document_id=claim.document_id,
         )
+        _prune(session, claim)
         SqlAuditWriter(session).emit(
             AuditEvent(
                 workspace_id=claim.workspace_id,
@@ -226,11 +265,26 @@ def _read(
                     "pages": reading.pages,
                     "facts_created": result.facts_created,
                     "duplicates": result.duplicates,
+                    "facts_withdrawn": result.facts_withdrawn,
                     "drops_by_reason": result.drops_by_reason,
                 },
             )
         )
         session.commit()
+
+
+def _prune(session: Session, claim: Claim) -> None:
+    source = session.scalar(
+        select(KnowledgeSource)
+        .join(WorldDocument, WorldDocument.knowledge_source_id == KnowledgeSource.id)
+        .where(WorldDocument.id == claim.document_id)
+    )
+    prune_versions(
+        session,
+        WorldDocument.workspace_id == claim.workspace_id,
+        WorldDocument.source_ref == claim.source_ref,
+        keep=versions_kept(source.config if source else None),
+    )
 
 
 def _sweep_task() -> list[str]:  # pragma: no cover - prod seam
