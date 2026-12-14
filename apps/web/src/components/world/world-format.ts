@@ -276,7 +276,7 @@ export function sourceName(sourceRef: string): string {
 export function findQuote(text: string, quote: string): [number, number] | null {
   const letters = [...quote.replace(/\s+/g, "")];
   if (letters.length === 0) return null;
-  const pattern = letters.map((c) => c.replace(/[.*+?^${}()|[\]\\/-]/, "\\$&")).join("\\s*");
+  const pattern = letters.map((c) => c.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")).join("\\s*");
   const match = new RegExp(pattern).exec(text);
   return match ? [match.index, match.index + match[0].length] : null;
 }
