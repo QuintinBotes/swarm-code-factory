@@ -10,7 +10,8 @@ One gate primitive backs every approval gate type in the spec (`spec`, `plan`,
 - `ApprovalAuthorizer` — the single server-side authorization policy: agents and
   system principals never resolve, viewers never resolve, `policy_override` is
   admin-only, repo `review_rules` apply to `pr`, deploy permission applies to
-  `deploy`, optional no-self-approval.
+  `deploy`, and a person never decides a request they raised unless their
+  workspace allows it (`requester_may_decide`).
 - `GateRegistry` — per-gate `GateContextProvider` (the nine "must-show" items)
   and `GateResolutionHook` (the side effect on approve) plug-in points; gate
   owners register at the composition root, so this package depends on nothing

@@ -37,6 +37,8 @@ from scf_workflow.temporal.ids import agent_run_id
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 TEST_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 OTHER_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b3")
+#: Raises the approval requests: a person never decides their own.
+PRODUCER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b4")
 OTHER_WORKSPACE = uuid.UUID("00000000-0000-0000-0000-0000000000f9")
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
@@ -92,7 +94,6 @@ def _approval(client: TestClient, title: str = "Promote to production") -> str:
             "gate_type": "deploy",
             "subject_type": "changeset",
             "subject_id": str(uuid.uuid4()),
-            "requested_actor": f"agent:{uuid.uuid4()}",
             "title": title,
         },
     )
@@ -174,7 +175,7 @@ def test_the_inbox_gathers_the_kinds_by_urgency_then_age_in_the_callers_workspac
     """Criterion 1: kinds, fields, order, paging, approvals as /approvals has them,
     never another workspace's items."""
     client = make_client()
-    approval_id = _approval(client)
+    approval_id = _approval(make_client(user_id=PRODUCER_ID))
     parked = _run(
         workflow_db,
         context={"parked": {"state": "review", "visit": 1, "reason": "budget_exhausted"}},
@@ -246,7 +247,7 @@ def test_an_item_leaves_when_its_source_resolves(
     """Criterion 2: approval decided, run resumed, cancelled or succeeded, a failed
     run's task started again, a new commit after changes requested."""
     client = make_client()
-    approval_id = _approval(client)
+    approval_id = _approval(make_client(user_id=PRODUCER_ID))
     parked = _run(workflow_db, context={"parked": {"state": "review", "visit": 1}})
     waiting = _run(workflow_db, state="needs_human_input")
     cancelled = _run(workflow_db, state="needs_human_input")

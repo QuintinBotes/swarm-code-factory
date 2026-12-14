@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, type ScfApiClient } from "@/lib/api/client";
 import type {
@@ -20,6 +20,7 @@ import type {
   WorldRelationOut,
 } from "@/lib/api/types";
 
+import { DocumentView } from "./document-view";
 import { WorldView } from "./world-view";
 
 let mockSearchParams = new URLSearchParams();
@@ -1047,5 +1048,276 @@ describe("Vocabulary", () => {
     await waitFor(() =>
       expect(deleteWorldClass).toHaveBeenCalledWith("person", undefined),
     );
+  });
+});
+
+const preview = {
+  facts: [
+    { id: "f2", subject: "Ada Lovelace", phrase: "born in", target: "London" },
+  ],
+  optional: [
+    { id: "f7", subject: "Byron", phrase: "lived in", target: "London" },
+  ],
+  counts: { world_fact: 1, world_evidence: 2, retrieval_chunk: 1 },
+  digest: "d1",
+};
+
+async function openRemoval(overrides: MockClient = {}) {
+  const client = makeClient({
+    me: vi.fn(() => Promise.resolve({ role: "admin" })),
+    previewWorldRemoval: vi.fn(() => Promise.resolve(preview)),
+    removeWorldFact: vi.fn(() => Promise.resolve({})),
+    ...overrides,
+  });
+  await selectAda(client);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Remove for good: disputed: born in" }),
+  );
+  const dialog = within(await screen.findByRole("dialog"));
+  await dialog.findByText("Ada Lovelace born in London");
+  return { client, dialog };
+}
+
+function confirmRemoval(dialog: ReturnType<typeof within>) {
+  fireEvent.change(dialog.getByLabelText("Reason"), {
+    target: { value: "personal_data" },
+  });
+  fireEvent.change(dialog.getByLabelText(/Type .remove. to confirm/), {
+    target: { value: "remove" },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: "Remove for good" }));
+}
+
+describe("Removing a fact for good", () => {
+  it("is offered to an admin only", async () => {
+    await selectAda(
+      makeClient({ me: vi.fn(() => Promise.resolve({ role: "member" })) }),
+    );
+    await screen.findByText("London");
+    expect(
+      screen.queryByRole("button", { name: /Remove for good/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows what goes and what it can't reach, and asks for the word", async () => {
+    const { client, dialog } = await openRemoval();
+
+    expect(
+      dialog.getByText("And its words in 2 quotes, 1 search passage."),
+    ).toBeInTheDocument();
+    expect(dialog.getByText(/can't be undone/)).toBeInTheDocument();
+    expect(dialog.getByText(/older backups/)).toBeInTheDocument();
+    expect(dialog.getByText(/the original document/)).toBeInTheDocument();
+    expect(
+      dialog.getByText(/records of past agent work/),
+    ).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "Remove for good" })).toBeDisabled();
+    expect(dialog.getByLabelText("Byron lived in London")).not.toBeChecked();
+
+    confirmRemoval(dialog);
+
+    await waitFor(() =>
+      expect(client.removeWorldFact).toHaveBeenCalledWith("f2", {
+        reason_kind: "personal_data",
+        also_fact_ids: [],
+        digest: "d1",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("shows again what goes when another fact is ticked", async () => {
+    const both = {
+      ...preview,
+      facts: [...preview.facts, ...preview.optional],
+      optional: [],
+      digest: "d2",
+    };
+    const { client, dialog } = await openRemoval({
+      previewWorldRemoval: vi.fn((_id: string, also: string[]) =>
+        Promise.resolve(also.length ? both : preview),
+      ),
+    });
+
+    fireEvent.click(dialog.getByLabelText("Byron lived in London"));
+    await waitFor(() =>
+      expect(client.previewWorldRemoval).toHaveBeenCalledWith("f2", ["f7"]),
+    );
+    expect(await dialog.findByLabelText("Byron lived in London")).toBeChecked();
+    confirmRemoval(dialog);
+
+    await waitFor(() =>
+      expect(client.removeWorldFact).toHaveBeenCalledWith("f2", {
+        reason_kind: "personal_data",
+        also_fact_ids: ["f7"],
+        digest: "d2",
+      }),
+    );
+  });
+
+  it("shows the new list, and asks again, when it changed meanwhile", async () => {
+    const changed = {
+      ...preview,
+      facts: [
+        ...preview.facts,
+        { id: "f8", subject: "Ada", phrase: "born in", target: "London" },
+      ],
+      digest: "d3",
+    };
+    const { dialog } = await openRemoval({
+      removeWorldFact: vi.fn(() =>
+        Promise.reject(
+          new ApiError(409, "failed with 409", {
+            detail: { message: "what would be removed has changed", preview: changed },
+          }),
+        ),
+      ),
+    });
+
+    confirmRemoval(dialog);
+
+    expect(await dialog.findByText("Ada born in London")).toBeInTheDocument();
+    expect(dialog.getByRole("alert")).toHaveTextContent(
+      "what would be removed has changed. Check the list again.",
+    );
+    expect(dialog.getByRole("button", { name: "Remove for good" })).toBeDisabled();
+  });
+
+  it("says Removed, when and why, where a past moment knew the fact", async () => {
+    const gone = fact({
+      id: "f2",
+      phrase: "[removed]",
+      predicate_key: null,
+      object_id: null,
+      value: "[removed]",
+      removed_at: "2026-02-03T12:00:00Z",
+      removed_reason: "personal_data",
+      evidence: [],
+    });
+    const client = makeClient({
+      me: vi.fn(() => Promise.resolve({ role: "admin" })),
+      getWorldEntity: vi.fn((id: string) =>
+        Promise.resolve(
+          id === "e1" ? { ...profileFor("e1"), facts: [gone] } : profileFor(id),
+        ),
+      ),
+    });
+    await selectAda(client);
+
+    const when = new Date("2026-02-03T12:00:00Z").toLocaleString();
+    expect(
+      await screen.findByText(`Removed on ${when}: personal data`),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("[removed]")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Remove for good: \[removed/ }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+const memoir = {
+  id: "d1",
+  source_ref: "knowledge:s1/docs/memoir.md",
+  path: "docs/memoir.md",
+  version: 1,
+  status: "done",
+  error: null,
+  created_at: "2026-01-01T00:00:00Z",
+  deleted_at: null,
+  can_restore: false,
+};
+
+function renderDocument(over: Record<string, unknown> = {}) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = makeClient({
+    me: vi.fn(() => Promise.resolve({ role: "member" })),
+    getWorldDocument: vi.fn(() =>
+      Promise.resolve({
+        ...memoir,
+        text: "# Memoir\n\nAda  translated\nthe (first) memoir. <b>Ada</b>",
+        read_facts: [
+          { id: "f1", subject: "Ada", subject_id: "e1", phrase: "translated", target: "memoir" },
+        ],
+        ...over,
+      }),
+    ),
+    listWorldDocumentVersions: vi.fn(() =>
+      Promise.resolve({
+        items: [{ ...memoir, id: "d2", version: 2 }, memoir],
+      }),
+    ),
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <DocumentView id="d1" client={client} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("Versions of a document", () => {
+  const scrollIntoView = vi.fn();
+
+  beforeEach(() => {
+    scrollIntoView.mockClear();
+    Element.prototype.scrollIntoView = scrollIntoView;
+  });
+
+  afterEach(() => {
+    window.location.hash = "";
+  });
+
+  it("opens a quote's version from the evidence", async () => {
+    const quoted = fact();
+    quoted.evidence[0]!.document_id = "d1";
+    await selectAda(
+      makeClient({
+        getWorldEntity: vi.fn((id: string) =>
+          Promise.resolve(id === "e1" ? { ...profileFor("e1"), facts: [quoted] } : profileFor(id)),
+        ),
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Evidence for worked on: 1" }));
+    const link = screen.getByRole("link", { name: "doc:memoir" });
+    expect(link).toHaveAttribute(
+      "href",
+      "/world/documents/d1#quote=Ada+translated+the+memoir",
+    );
+  });
+
+  it("shows the text as it was read, scrolled to the quote, with versions and facts", async () => {
+    window.location.hash = `#${new URLSearchParams({ quote: "Ada translated the (first) memoir" })}`;
+    const { container } = renderDocument();
+
+    expect(await screen.findByRole("heading", { name: "docs/memoir.md" })).toBeInTheDocument();
+    const mark = container.querySelector("mark");
+    expect(mark?.textContent).toBe("Ada  translated\nthe (first) memoir");
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(container.querySelector("pre b")).toBeNull(); // never rendered as HTML
+    expect(await screen.findByRole("link", { name: /Version 2, read/ })).toHaveAttribute(
+      "href",
+      "/world/documents/d2",
+    );
+    expect(screen.getByRole("link", { name: "Ada" })).toHaveAttribute(
+      "href",
+      "/world?entity=e1",
+    );
+    expect(
+      await screen.findByRole("button", { name: "Delete docs/memoir.md" }),
+    ).toBeInTheDocument();
+  });
+
+  it("says when the quote, or the whole text, is there no longer", async () => {
+    window.location.hash = "#quote=Nobody+said+this";
+    const { unmount } = renderDocument();
+    expect(
+      await screen.findByText("The quote is not in this text any more."),
+    ).toBeInTheDocument();
+    unmount();
+
+    renderDocument({ text: null });
+    expect(await screen.findByText("The text of this version is not kept.")).toBeInTheDocument();
+    expect(screen.getByText("“Nobody said this”")).toBeInTheDocument();
   });
 });
