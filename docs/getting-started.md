@@ -305,6 +305,31 @@ point it at `/tmp` instead. With no `commands` declared the agent only reads.
 A report run takes one repository target, and refuses (422) a `task_id`,
 `acceptance_criteria`, a `tracker_ref` or the `supervised_multi_agent` mode.
 
+#### On a local checkout
+
+A report run can read a checkout on the server instead of a connected repository: name
+it with `local_root`, relative to the workspace's sync directory
+(`SCF_KNOWLEDGE_SYNC_ROOT/<workspace-id>`, the one a knowledge sync reads; see
+[Knowledge sync](./self-hosting/knowledge-sync.md)). It needs no GitHub App.
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"objective": "Time a cold and a warm build", "run_kind": "report",
+       "local_root": "example-app"}' \
+  http://localhost:8080/api/agent/runs
+```
+
+The run reads the checkout's files as they are on disk, committed or not, leaving out
+what its `.gitignore` names. The worker only reads the checkout: it records the files
+as a commit in a repository of its own, under the workspace's mirrors, and the run goes
+on from that commit as above. The report's `commit` names that snapshot. A nested
+repository (a submodule) comes without its files.
+
+The API refuses a `local_root` with `403` when no sync directory is configured or the
+path is outside it (links and `..` are resolved first), and with `422` when it is
+missing or not a directory, or given with `repo_targets` or on a run that is not a
+report run. The worker checks the path again before it reads it.
+
 ## Where to go next
 
 - **[Concepts](./concepts.md)** — the mental model: specs, workflows, agents,
