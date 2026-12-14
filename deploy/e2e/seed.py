@@ -84,6 +84,8 @@ def seed(call: Call) -> dict[str, Any]:
         )
 
     decided, pending = gate(tasks[0]), gate(tasks[1])
+    # One admin key raises and decides, as on a one-person install; off by default.
+    call("PUT", "/approvals/settings", {"requester_may_decide": True})
     call("POST", f"/approvals/{decided['id']}/decision", {"decision": "approve", "note": tag})
 
     key = call("POST", "/auth/api-keys", {"name": f"upgrade-key-{tag}", "role": "member"})

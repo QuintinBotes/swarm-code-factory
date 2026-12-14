@@ -6,6 +6,7 @@ finds none in this file.
 
 from __future__ import annotations
 
+import base64
 import time
 
 import pytest
@@ -91,6 +92,17 @@ MASKED = [
     'passphrase: "hunter2"',
     "GPG_PASSPHRASE=hunter2",
     "SMTP_PASS=hunter2",
+    # a literal wrapped in a constructor or call
+    'Create(password: new Secret("hunter2"))',
+    'Create(apiKey: new Secret("hunter2"))',
+    'var password = new Secret("hunter2");',
+    '    Password = new Secret("hunter2"),',
+    "token = SecretStr('hunter2')",
+    'client_secret = Secrets.Of(@"hunter2")',
+    'new NetworkCredential("user", "hunter2")',
+    'new NetworkCredential(user.Name, @"hunter2", "domain")',
+    "_auth=hunter2",
+    "//registry.example.net/:_auth=hunter2",
 ]
 
 
@@ -119,11 +131,30 @@ def test_masks_the_value_and_keeps_the_rest(shape: str) -> None:
         ("x.password || 'word'", f"x.password || '{REDACTED}'"),
         ("tool --token abc123 --x", f"tool --token {REDACTED} --x"),
         ('["--password", "word", "--x"]', f'["--password", "{REDACTED}", "--x"]'),
+        ('x(password: new Secret("word"))', f'x(password: new Secret("{REDACTED}"))'),
+        ('new NetworkCredential("u", "word")', f'new NetworkCredential("u", "{REDACTED}")'),
     ],
 )
 def test_loses_only_the_value(text: str, expected: str) -> None:
     assert redact_secrets(text) == expected
     assert redact_secrets(expected) == expected
+
+
+def test_masks_a_long_wrapped_literal() -> None:
+    value = base64.b64encode(bytes(range(66))).decode()  # 88 characters
+    out = redact_secrets(f'Create(password: new Secret("{value}"));')
+    assert out == f'Create(password: new Secret("{REDACTED}"));'
+
+
+def test_masks_a_docker_registry_auth() -> None:
+    auth = base64.b64encode(b"user:hunter2").decode()
+    config = '{"auths": {"registry.example.net": {"auth": "%s"}}}'
+    assert redact_secrets(config % auth) == config % REDACTED
+    escaped = '{\\"auths\\": {\\"h\\": {\\"auth\\": \\"%s\\"}}}'
+    assert redact_secrets(escaped % auth) == escaped % REDACTED
+    # Not a base64 ``user:password``.
+    for value in ("required", base64.b64encode(b"abcdef").decode(), "not base64!"):
+        assert redact_secrets(config % value) == config % value
 
 
 HEX = "0123456789abcdef"
@@ -300,6 +331,20 @@ LEFT_ALONE = [
     "session_key = 'cart1'",
     "publicKey = 'abc1'",
     "STENCIL_PASS_DEPTH_PASS: 0x0B96;",
+    # a call or constructor that is code, not a wrapped literal
+    "new Secret(name1)",
+    "password = GetPassword()",
+    "password = new Secret(name1)",
+    'password = Secret(value1, "x1")',
+    'password = Secret("a1" + b1)',
+    'password = os.getenv("DB_PASSWORD1")',
+    'token = config.get("auth:token1")',
+    'password = input("Your password: ")',
+    'api_key = Secret("API_KEY")',
+    "new NetworkCredential(user, password1)",
+    'new NetworkCredential("user", "")',
+    "basic_auth = true",
+    '"auth": "required1"',
     # near a provider token
     "npm_config_registry_and_more_words_here",
     "hf_hub_download_and_more_words_here_1",
@@ -324,6 +369,8 @@ ADVERSARIAL = [
     "token || ", "token ?? \n", "token      ", "token.a()", 'getenv("token",',
     "eyJ-", "eyJa.", "glpat-a ", "SG.", "123456789:", "8Q~", "curl -u ",
     "hooks.slack.com/services/", "M-", "Ma-", "name:a.", 'token || "',
+    "password=new a(", "password=a.", 'password=a("', "NetworkCredential(",
+    'NetworkCredential("a",', '"auth":"', '"auth":"a', "_auth=",
 ]  # fmt: skip
 
 
@@ -337,9 +384,25 @@ def test_a_long_run_costs_linear_time(run: str) -> None:
 
 
 def test_one_key_before_a_long_run_costs_linear_time() -> None:
-    for head in ("password", "password=", "password: |\n", 'password="', "<password>", "--token"):
+    heads = ("password", "password=", "password: |\n", 'password="', "<password>", "--token")
+    for head in (*heads, "password = new Secret(", 'NetworkCredential("a", ', '"auth": "'):
         for run in (" ", " \n", 'a"', "\\a", '""', "  x\n"):
             text = head + run * (200_000 // len(run))
             started = time.process_time()
             redact_secrets(text)
             assert time.process_time() - started < 2.0, (head, run)
+
+
+def test_platform_keys_are_masked_and_words_sharing_their_prefix_are_not() -> None:
+    import secrets
+
+    random = secrets.token_urlsafe(32)  # what generate_api_token puts after the kind
+    keys = [
+        "forge_system_" + random,
+        "forge_svc_a1b2c3d4_" + random,
+        "scf_mcp_token_" + random,
+        "scf_pat_a1b2c3d4_" + random,
+    ]
+    words = "scf_api forge_test scf_system_prompt forge_svc_short"
+    out = redact_secrets(" ".join([*keys, words]))
+    assert out == " ".join([REDACTED] * len(keys) + [words])

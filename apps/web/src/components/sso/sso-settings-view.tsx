@@ -27,6 +27,7 @@ import {
 import { useRegisterCommands } from "@/components/command-palette";
 import { toast } from "@/components/ui/toast";
 import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
+import { useCurrentUser } from "@/lib/api/hooks";
 import {
   useDiscoverSso,
   useOidcConfig,
@@ -56,9 +57,6 @@ import {
   normalizeDomain,
 } from "./sso-meta";
 import { SsoSwitch } from "./sso-switch";
-
-/** Placeholder workspace until workspace routing lands (mirrors the board). */
-export const DEFAULT_WORKSPACE_ID = "default";
 
 const FIELD =
   "w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -214,6 +212,7 @@ function configToOidcForm(config: OidcConfig | null): OidcForm {
 }
 
 export interface SsoSettingsViewProps {
+  /** Defaults to the signed-in user's workspace. */
   workspaceId?: string;
   client?: ScfApiClient;
 }
@@ -228,9 +227,12 @@ export interface SsoSettingsViewProps {
  * Ember is spent only on Save; the "live" state speaks in success green.
  */
 export function SsoSettingsView({
-  workspaceId = DEFAULT_WORKSPACE_ID,
+  workspaceId: givenWorkspaceId,
   client = apiClient,
 }: SsoSettingsViewProps) {
+  // The API's routes take the workspace's id, never a name (#904).
+  const me = useCurrentUser(client);
+  const workspaceId = givenWorkspaceId ?? me.data?.workspace_id ?? "";
   const configQuery = useSsoConfig(workspaceId, client);
   const config = configQuery.data ?? null;
 
