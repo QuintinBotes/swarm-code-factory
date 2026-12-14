@@ -5,9 +5,11 @@ Each is read from the surface a person resolves it on and only for a caller who 
 * ``deploy_gate``: a deployment awaiting approval the caller may decide and has not;
 * ``spec_question``: a spec not approved yet with an unanswered question;
 * ``incident``: an open incident;
-* ``budget_over_cap``: a budget past its amount, or one that cannot be evaluated.
+* ``budget_over_cap``: a budget past its amount, or one that cannot be evaluated;
+* ``autonomy_proposal`` and ``autonomy_lowered``: a promotion to confirm, and a fuse
+  trip of the last day (#624).
 
-The first three take the write permission and the last an admin.
+The first three take the write permission and the rest an admin.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from sqlalchemy.orm import Session
 from scf_api.auth.rbac import Permission, can
 from scf_api.deps import Principal
 from scf_api.schemas.inbox import InboxItem
+from scf_api.services import autonomy
 from scf_api.services.deployment_service import authorize_approver
 from scf_api.services.incident_service import CLOSED_STATES, lifecycle
 from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -198,4 +201,5 @@ def source_items(
         items += _incidents(session, principal)
     if can(principal.role, Permission.ADMIN):
         items += _budgets(session, principal, analytics)
+        items += autonomy.inbox_items(session, principal.workspace_id)
     return items

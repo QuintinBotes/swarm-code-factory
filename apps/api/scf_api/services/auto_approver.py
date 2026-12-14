@@ -142,9 +142,15 @@ def agreement_lower_bound(agreed: int, decisions: int) -> float:
     return max(0.0, (rate + spread / 2 - margin) / (1 + spread))
 
 
-def agreement(session: Session, workspace_id: uuid.UUID) -> list[RepositoryAgreement]:
-    """Per repository and gate of the workspace, how often a person decided the same."""
+def agreement(
+    session: Session, workspace_id: uuid.UUID, *, since: datetime | None = None
+) -> list[RepositoryAgreement]:
+    """Per repository and gate of the workspace, how often a person decided the same.
+
+    ``since`` counts only opinions recorded from then on (#624's rolling window).
+    """
     r = ApprovalRequest
+    recorded_since = [AuditLog.created_at >= since] if since is not None else []
     rows = session.execute(
         select(
             AuditLog.details,
@@ -157,7 +163,11 @@ def agreement(session: Session, workspace_id: uuid.UUID) -> list[RepositoryAgree
             or_(r.gate != ApprovalGate.PR, AuditLog.created_at >= r.decided_at).label("final"),
         )
         .join(r, (r.id == AuditLog.target_id) & (r.workspace_id == AuditLog.workspace_id))
-        .where(AuditLog.workspace_id == workspace_id, AuditLog.action == GATE_OPINION)
+        .where(
+            AuditLog.workspace_id == workspace_id,
+            AuditLog.action == GATE_OPINION,
+            *recorded_since,
+        )
         .order_by(AuditLog.seq)
     )
     newest = {row.id: (GateOpinion.model_validate(row.details), row) for row in rows}

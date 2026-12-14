@@ -17,6 +17,7 @@ import type { InboxItem, InboxKind } from "@/lib/api/types";
 export const INBOX_KINDS: { kind: InboxKind; label: string }[] = [
   { kind: "factory_paused", label: "Factory paused" },
   { kind: "factory_resumed", label: "Factory resumed" },
+  { kind: "autonomy_lowered", label: "Autonomy lowered" },
   { kind: "approval", label: "Approvals" },
   { kind: "deploy_gate", label: "Deployments" },
   { kind: "changes_requested", label: "Changes requested" },
@@ -26,6 +27,7 @@ export const INBOX_KINDS: { kind: InboxKind; label: string }[] = [
   { kind: "spec_question", label: "Spec questions" },
   { kind: "incident", label: "Incidents" },
   { kind: "budget_over_cap", label: "Budgets over their cap" },
+  { kind: "autonomy_proposal", label: "Autonomy promotions to confirm" },
 ];
 
 export interface InboxViewProps {

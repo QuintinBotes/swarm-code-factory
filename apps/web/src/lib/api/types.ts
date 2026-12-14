@@ -431,7 +431,9 @@ export type InboxKind =
   | "deploy_gate"
   | "spec_question"
   | "incident"
-  | "budget_over_cap";
+  | "budget_over_cap"
+  | "autonomy_proposal"
+  | "autonomy_lowered";
 
 /** The member's mark on an item: `open` takes one back. */
 export type InboxItemState = "open" | "done" | "dismissed";

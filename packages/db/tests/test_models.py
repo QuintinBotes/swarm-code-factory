@@ -245,6 +245,8 @@ EXPECTED_MODELS = [
     # #610: who stopped the factory, and who resumed it.
     "FactoryPause",
     "FactoryStop",
+    # #624: a repository's autonomy level and its history.
+    "RepositoryAutonomy",
 ]
 
 # Tables that are NOT the tenant root and therefore must carry a workspace FK.
