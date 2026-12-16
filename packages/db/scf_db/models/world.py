@@ -87,6 +87,7 @@ REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
     },
     "world_extraction_drop": {"item": None, "source_ref": REMOVED_TEXT},
     "world_decision": {"title": REMOVED_TEXT, "outcome": REMOVED_TEXT, "links": {}},
+    "world_entity_past": {"label": REMOVED_TEXT},
 }
 
 #: ``world_fact``: DELETE raises. An UPDATE may invalidate a live fact, once, or blank a fact
@@ -594,9 +595,8 @@ class WorldRemoval(WorkspaceScopedModel):
 
 
 # Postgres: the tables that hold words may be blanked once; the rest are append-only.
-for _guarded in (WorldFact, WorldEvidence, WorldExtractionDrop, WorldDecision):
+for _guarded in (WorldFact, WorldEvidence, WorldExtractionDrop, WorldDecision, WorldEntityPast):
     _attach_world_guard(_guarded.__table__)
-attach_immutability_trigger(WorldEntityPast.__table__)
 attach_immutability_trigger(WorldDerivation.__table__)
 attach_immutability_trigger(WorldFactFeedback.__table__)
 attach_immutability_trigger(WorldRemoval.__table__)

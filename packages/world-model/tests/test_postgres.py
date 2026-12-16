@@ -811,6 +811,9 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
     world.merge_entities(
         WS, survivor_id=acme.id, merged_id=other.id, actor="user:a", reason=f"both: {QUOTE}"
     )
+    # A person renamed the partner: its old name is kept as what it was called (#755).
+    [partner] = world.search_entities(WS, q="Zanzibarite Ltd")
+    world.change_entity(WS, partner.id, label="Zanzibarite Partners", actor="user:a")
     answer = base64.b64encode(json.dumps({"id": str(newest.id), "note": QUOTE}).encode())
     for number, body in enumerate((answer.decode(), base64.b64encode(b"unrelated").decode())):
         session.add(
@@ -839,6 +842,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_proposal.payload",
         "world_proposal.rationale",
         "world_entity_merge.reason",
+        "world_entity_past.label",
         "world_decision.title",
         "world_decision.outcome",
         "world_decision.links",
