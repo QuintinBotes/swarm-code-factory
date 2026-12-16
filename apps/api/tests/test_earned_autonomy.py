@@ -682,3 +682,34 @@ def test_an_admin_lowers_a_level_and_records_security_work(
     body = client.put(f"/repositories/{conn.id}/autonomy/security-work", json={"open": True}).json()
     assert (body["level"], body["open_security_work"]) == ("supervised", True)
     assert body["history"][-1]["actor"] == "fuse"
+
+
+def test_intake_is_opt_in_admin_only_and_workspace_scoped(
+    client_as: Any, agent_session: Session
+) -> None:
+    _connect(agent_session, OTHER_WS)
+    foreign = agent_session.get(Workspace, OTHER_WS)
+    assert foreign is not None
+    foreign.settings = {"intake": {"sources": ["flaky_check"], "daily_cap": 5}}
+    workspace = agent_session.get(Workspace, WS)
+    assert workspace is not None
+    workspace.settings = {"other": True}
+    agent_session.commit()
+    url = "/autonomy/intake"
+    body = {"sources": ["tracker_ready", "dependency_update", "repair"], "daily_cap": 3}
+    reader = client_as(UserRole.VIEWER)
+    assert reader.get(url).json() == {"sources": [], "daily_cap": 1}
+    assert client_as(UserRole.MEMBER).put(url, json=body).status_code == 403
+    admin = client_as(UserRole.ADMIN)
+    assert admin.put(url, json={**body, "daily_cap": -1}).status_code == 422
+    assert admin.put(url, json={"sources": ["unknown"]}).status_code == 422
+    assert admin.put(url, json=body).json() == body
+    assert client_as(UserRole.VIEWER).get(url).json() == body
+    assert workspace.settings["other"] is True
+    assert foreign.settings["intake"]["daily_cap"] == 5
+    assert (
+        agent_session.scalar(
+            select(AuditLog).where(AuditLog.action == "autonomy.intake_changed")
+        ).after
+        == body
+    )

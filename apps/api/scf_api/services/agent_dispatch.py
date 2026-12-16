@@ -77,6 +77,7 @@ SERVER_OWNED_CONTEXT = frozenset(
         "held_out_failed",
         # Set on a run no person started (#626).
         "automatic",
+        "intake",
         # A revision's pull request branch and the review it answers (#387).
         "revision_branch",
         "requested_changes",

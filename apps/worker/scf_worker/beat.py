@@ -250,6 +250,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": AUTONOMY_JUDGE_TASK,
             "schedule": 300.0,
         },
+        "pm-sweep-intake": {
+            "task": "scf.pm.sweep_intake",
+            "schedule": 300.0,
+        },
         "autonomy-check-fuses": {
             "task": AUTONOMY_FUSE_TASK,
             "schedule": 300.0,
