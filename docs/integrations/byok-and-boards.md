@@ -143,7 +143,7 @@ route to a connected repository. SCF re-reads the issue before starting work.
 | `tracker_ready` | Triage moved the board task to `ready_for_agent`. Ordinary sync can set `ready` on any open issue, so that status alone is insufficient. |
 | `dependency_update` | The synced task and the re-fetched issue both carry the same `dependencies` or `dependency-update` label. |
 | `flaky_check` | The latest workflow succeeded or failed and its last check attempt recorded a flaky gate check. SCF requests a fix for the named checks and excludes recursive flaky-check follow-ups. |
-| `repair` | Reserved for #629. It produces no runs yet. |
+| `repair` | A failed verdict or an incident linked to the deployment of a landed change. The original issue can already be closed. |
 
 A saved automation can request the same evaluation for its triggering task
 with `{"type": "dispatch_run", "source": "tracker_ready"}`. The workspace must
@@ -161,6 +161,27 @@ on a direct agent run for the source, trigger and repository. The audit event
 `autonomy.intake_refused` records policy refusals, including
 `repository_daily_cap_reached`. Eligible work can start on a later sweep once
 the hold clears.
+
+### Repairing a shipped change
+
+SCF keeps one repair item on the original change outcome. A linked incident
+records the incident ID, deployment and failure. The outcome sweep adds failed
+verdicts and their signals. Repeated deliveries reuse that item. A change
+without a linked board task still retains its evidence.
+
+Enable `repair` in the workspace intake sources to let SCF propose changes
+through the original task. Its tracker route must still lead to the affected
+repository. If the deployment provider supports restoration and the change
+has not already been reverted, the first run proposes a revert PR. The PR
+uses the ordinary review, risk, attestation and integration queue rules.
+
+An open revert waits for a decision. After the revert lands, fails or is
+closed, SCF can try one forward fix. Both runs count against the daily cap,
+so a cap of one can defer the fix until the next UTC day. The signed
+attestation and change outcome identify the original change with
+`original_change_id`. If the fix fails, including after shipping, SCF records
+`repair_limit` on the run for the inbox. Further evidence stays on the same
+item and cannot start another fix.
 
 ### Adding a provider SCF doesn't ship
 

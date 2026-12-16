@@ -40,6 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_api.services.attestation_keys import signing_key
+from scf_api.services.repairs import original_change_id
 from scf_approval.models import (
     ApprovalAction,
     ApprovalDecisionRequest,
@@ -315,6 +316,7 @@ class AttestationService:
             policy_approver=policy_approver,
             workflow_run_id=workflow_run_id,
             agent_run_id=agent.id,
+            original_change_id=original_change_id(self._session, run),
             pr_numbers=list(resolved_prs),
             spec_key=spec_key,
             spec_version=spec_version,

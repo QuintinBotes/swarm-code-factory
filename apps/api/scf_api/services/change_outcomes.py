@@ -34,6 +34,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from scf_api.services.audit import SqlAuditWriter
+from scf_api.services.repairs import original_change_id
 from scf_contracts.audit import AuditEvent
 from scf_contracts.run_context import PULL_REQUEST_KEY
 from scf_db.models import (
@@ -176,6 +177,7 @@ def _record_outcome(
             ChangeOutcome(
                 workspace_id=run.workspace_id,
                 agent_run_id=run.id,
+                original_change_id=original_change_id(session, run),
                 repo_full_name=repo,
                 pr_number=number,
                 outcome=outcome,

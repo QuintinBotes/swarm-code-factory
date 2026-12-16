@@ -6,11 +6,11 @@ import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from scf_api.services import autonomy
+from scf_api.services import autonomy, repairs
 from scf_api.services.agent_dispatch import session_analytics
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.pm_service import PMConnectionService
@@ -37,9 +37,14 @@ class IntakeItem(BaseModel):
     task_id: uuid.UUID
     source: IntakeSource
     trigger: str
+    repair: repairs.RepairProposal | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def delivery_id(self) -> str:
+        if self.repair:
+            return self.repair.delivery_id
         # A dependency update also marked ready is still just one item.
         event = self.trigger if self.source == IntakeSource.FLAKY_CHECK else "tracker"
         return f"scf:intake:{uuid.uuid5(self.task_id, event)}"
@@ -69,7 +74,14 @@ def dependency_label(labels: list[str]) -> str | None:
 
 def evidence(session: Session, task: Task, source: IntakeSource) -> IntakeItem | None:
     """Only explicit agent readiness qualifies. Sync maps ordinary open issues to READY."""
-    if task.status in (TaskStatus.BLOCKED, TaskStatus.CANCELLED, TaskStatus.DONE):
+    if task.status in (TaskStatus.BLOCKED, TaskStatus.CANCELLED):
+        return None
+    if source == IntakeSource.REPAIR:
+        if found := repairs.pending(session, task):
+            repair, evidence_text = found
+            return IntakeItem(task_id=task.id, source=source, trigger=evidence_text, repair=repair)
+        return None
+    if task.status == TaskStatus.DONE:
         return None
     if source == IntakeSource.TRACKER_READY and task.status == TaskStatus.READY_FOR_AGENT:
         return IntakeItem(task_id=task.id, source=source, trigger="ready_for_agent")
@@ -196,6 +208,8 @@ def refusal(
     )
     if task is None or task.project_id != connection.project_id:
         return "no_board_task"
+    if item.repair and repo.lower() != item.repair.repository.lower():
+        return "task_repository_mismatch"
     if any(name.lower() != repo.lower() for name in target_repos(task.repo_targets)):
         return "task_repository_mismatch"
     if evidence(session, task, item.source) != item:
@@ -257,8 +271,12 @@ def sweep(factory: sessionmaker[Session], connections: PMConnectionService) -> i
     for workspace_id in ids:
         with factory() as session:
             sources = settings(session, workspace_id).sources
-            if not sources or set(sources) == {IntakeSource.REPAIR}:
+            if not sources:
                 continue
+            repair_tasks: set[uuid.UUID] = set()
+            if IntakeSource.REPAIR in sources:
+                repair_tasks = repairs.reconcile(session, workspace_id)
+                session.commit()
             waiting = set(
                 session.scalars(
                     select(PMDispatchQueueEntry.delivery_id).where(
@@ -273,7 +291,12 @@ def sweep(factory: sessionmaker[Session], connections: PMConnectionService) -> i
                 .where(
                     Task.workspace_id == workspace_id,
                     PMTaskLink.workspace_id == workspace_id,
-                    Task.status.not_in([TaskStatus.DONE, TaskStatus.BLOCKED, TaskStatus.CANCELLED]),
+                    or_(
+                        Task.id.in_(repair_tasks),
+                        Task.status.not_in(
+                            [TaskStatus.DONE, TaskStatus.BLOCKED, TaskStatus.CANCELLED]
+                        ),
+                    ),
                 )
                 .order_by(Task.updated_at, Task.id)
             ).unique()
@@ -281,6 +304,7 @@ def sweep(factory: sessionmaker[Session], connections: PMConnectionService) -> i
                 item
                 for task in tasks
                 for source in dict.fromkeys(sources)
+                if source != IntakeSource.REPAIR or task.id in repair_tasks
                 if (item := evidence(session, task, source))
                 and item.delivery_id not in waiting
                 and not already_started(session, workspace_id, item)
