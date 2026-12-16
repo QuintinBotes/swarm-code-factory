@@ -23,7 +23,6 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 from scf_db.models.world import (
     FACT_GUARD_SQL,
-    REMOVAL_BLANKS,
     WORLD_GUARD_SQL,
     world_guard_trigger_sql,
 )
@@ -63,12 +62,16 @@ _OLD_FACT_GUARD = """
 """
 
 
+#: The tables this revision guards; a later one guards the tables it adds.
+_GUARDED = ("world_fact", "world_evidence", "world_extraction_drop", "world_decision")
+
+
 def _trigger(table: str) -> str:
     return f"{table}_{'tombstone' if table == 'world_fact' else 'immutable'}"
 
 
 def _drop_guards() -> None:
-    for table in REMOVAL_BLANKS:
+    for table in _GUARDED:
         op.execute(f"DROP TRIGGER IF EXISTS {_trigger(table)} ON {table}")
 
 
@@ -105,7 +108,7 @@ def upgrade() -> None:
         op.execute(sa.DDL(FACT_GUARD_SQL))
         op.execute(sa.DDL(WORLD_GUARD_SQL))
         _drop_guards()
-        for table in REMOVAL_BLANKS:
+        for table in _GUARDED:
             op.execute(sa.DDL(world_guard_trigger_sql(table)))
 
 
@@ -127,7 +130,7 @@ def downgrade() -> None:
             "CREATE TRIGGER world_fact_tombstone BEFORE UPDATE OR DELETE ON world_fact "
             "FOR EACH ROW EXECUTE FUNCTION forge_world_fact_guard()"
         )
-        for table in REMOVAL_BLANKS:
+        for table in _GUARDED:
             if table != "world_fact":
                 op.execute(
                     f"CREATE TRIGGER {_trigger(table)} BEFORE UPDATE OR DELETE ON {table} "
