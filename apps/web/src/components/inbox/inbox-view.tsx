@@ -11,24 +11,46 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useInbox, useSetInboxItemState } from "@/lib/api/inbox";
-import type { InboxItem, InboxKind } from "@/lib/api/types";
+import type { ExceptionReason, InboxItem } from "@/lib/api/types";
 
-/** The kinds in the order the page groups them, with their headings. */
-export const INBOX_KINDS: { kind: InboxKind; label: string }[] = [
-  { kind: "factory_paused", label: "Factory paused" },
-  { kind: "factory_resumed", label: "Factory resumed" },
-  { kind: "autonomy_lowered", label: "Autonomy lowered" },
-  { kind: "approval", label: "Approvals" },
-  { kind: "deploy_gate", label: "Deployments" },
-  { kind: "changes_requested", label: "Changes requested" },
-  { kind: "run_needs_input", label: "Runs needing input" },
-  { kind: "run_parked", label: "Parked runs" },
-  { kind: "run_failed", label: "Failed runs" },
-  { kind: "spec_question", label: "Spec questions" },
-  { kind: "incident", label: "Incidents" },
-  { kind: "budget_over_cap", label: "Budgets over their cap" },
-  { kind: "autonomy_proposal", label: "Autonomy promotions to confirm" },
-];
+/** Each reason's heading, in the order the page groups them: the urgent first. */
+const REASON_LABELS: Record<ExceptionReason, string> = {
+  kill_switch: "Factory stopped",
+  fuse_tripped: "Autonomy withdrawn",
+  canary_restore_failed: "Failed canary restores",
+  security_finding: "Security findings",
+  factory_paused: "Factory paused",
+  approval: "Approvals",
+  deploy_approval: "Deployments",
+  held_action: "Held actions",
+  approval_expired: "Expired approvals",
+  changes_requested: "Changes requested",
+  spec_question: "Spec questions",
+  needs_human_input: "Runs needing input",
+  reviewer_unavailable: "No independent reviewer",
+  red_team_not_run: "Red team not run",
+  could_not_verify: "Could not be verified",
+  tests_weakened: "Tests weakened",
+  out_of_scope: "Outside the scope",
+  no_tests_command: "No tests command",
+  unproven: "Not proven",
+  merge_conflict: "Merge conflicts",
+  policy_denied: "Denied by policy",
+  retry_limit: "Retries used up",
+  revision_limit: "Revisions used up",
+  repair_limit: "Repairs used up",
+  run_limit: "Run limits reached",
+  spend_cap: "Spend caps reached",
+  not_ready: "Not ready to run",
+  run_failed: "Failed runs",
+  incident: "Incidents",
+  autonomy_proposal: "Autonomy promotions to confirm",
+};
+
+export const INBOX_REASONS = Object.entries(REASON_LABELS) as [
+  ExceptionReason,
+  string,
+][];
 
 export interface InboxViewProps {
   client?: ScfApiClient;
@@ -36,7 +58,7 @@ export interface InboxViewProps {
 
 /**
  * The inbox (#389): everything in the workspace waiting on the member, grouped
- * by kind, each with how long it has waited and a link to act. Hiding a row
+ * by why it needs a person (#625), each with how long it has waited and a link to act. Hiding a row
  * decides nothing (#726): the item keeps waiting, and one that waits on a person
  * stays counted and reachable below the rest.
  */
@@ -74,7 +96,9 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
     );
 
   const items = query.data.filter((item) => item.state === "open");
-  const hidden = query.data.filter((item) => item.state !== "open" && waitsOnPerson(item));
+  const hidden = query.data.filter(
+    (item) => item.state !== "open" && waitsOnPerson(item),
+  );
   if (items.length === 0 && hidden.length === 0) {
     return (
       <EmptyState
@@ -94,15 +118,20 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
           description="Hiding an item decides nothing. What you hid is listed below."
         />
       ) : null}
-      {INBOX_KINDS.map(({ kind, label }) => {
-        const group = items.filter((item) => item.kind === kind);
+      {INBOX_REASONS.map(([reason, label]) => {
+        const group = items.filter((item) => item.exception === reason);
         if (group.length === 0) {
           return null;
         }
         return (
-          <section key={kind} aria-label={label} className="flex flex-col gap-2">
+          <section
+            key={reason}
+            aria-label={label}
+            className="flex flex-col gap-2"
+          >
             <h2 className="text-sm font-semibold text-foreground">
-              {label} <span className="text-muted-foreground">({group.length})</span>
+              {label}{" "}
+              <span className="text-muted-foreground">({group.length})</span>
             </h2>
             <ul className="flex flex-col gap-1">
               {group.map((item) => (
@@ -138,9 +167,9 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
   );
 }
 
-/** A failed run has ended; anything else here goes on waiting until someone acts. */
-function waitsOnPerson(item: InboxItem): boolean {
-  return item.kind !== "run_failed";
+/** A failed run has ended and a page is news; anything else goes on waiting until someone acts. */
+export function waitsOnPerson(item: InboxItem): boolean {
+  return item.kind !== "run_failed" && item.kind !== "page";
 }
 
 function InboxRow({
@@ -159,7 +188,10 @@ function InboxRow({
       className="flex items-center gap-3 rounded-md border px-3 py-2"
     >
       <span className="flex min-w-0 flex-1 flex-col">
-        <Link href={item.link} className="truncate text-sm font-medium hover:underline">
+        <Link
+          href={item.link}
+          className="truncate text-sm font-medium hover:underline"
+        >
           {item.title}
         </Link>
         <span className="truncate text-xs text-muted-foreground">
@@ -168,7 +200,10 @@ function InboxRow({
       </span>
       {item.kind === "approval" ? (
         <Button asChild size="sm">
-          <Link href={item.link} aria-label={`Review and decide: ${item.title}`}>
+          <Link
+            href={item.link}
+            aria-label={`Review and decide: ${item.title}`}
+          >
             Review and decide
           </Link>
         </Button>

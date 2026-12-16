@@ -32,6 +32,7 @@ from scf_api.services.auto_approver import agreement, agreement_lower_bound
 from scf_api.services.change_audit import gate_report
 from scf_contracts import RiskClass
 from scf_contracts.audit import AuditEvent, AuditSeverity
+from scf_contracts.exception_reasons import ExceptionReason
 from scf_contracts.risk import RiskRules
 from scf_db.factory_pause import autonomy_stopped
 from scf_db.models import (
@@ -602,6 +603,7 @@ def inbox_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
                 InboxItem(
                     id=f"autonomy:{row.id}:proposal:{proposed_at.isoformat()}",
                     kind="autonomy_proposal",
+                    exception=ExceptionReason.AUTONOMY_PROPOSAL,
                     title=f"Promote {name} to {row.proposed_level}",
                     reason="It meets the bar for the next level. Only an admin can confirm it.",
                     urgency="normal",
@@ -617,6 +619,7 @@ def inbox_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
                     InboxItem(
                         id=f"autonomy:{row.id}:fuse:{at.isoformat()}",
                         kind="autonomy_lowered",
+                        exception=ExceptionReason.FUSE_TRIPPED,
                         title=f"{name} dropped to supervised",
                         reason=str(last.get("cause")),
                         urgency="blocking",

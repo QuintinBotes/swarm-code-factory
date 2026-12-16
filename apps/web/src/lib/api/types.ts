@@ -36,7 +36,12 @@ export type TaskKind = (typeof TASK_KINDS)[number];
 
 export type ExecutionMode = "single_agent" | "supervised_multi_agent";
 
-export const INCIDENT_SEVERITIES = ["low", "medium", "high", "critical"] as const;
+export const INCIDENT_SEVERITIES = [
+  "low",
+  "medium",
+  "high",
+  "critical",
+] as const;
 export type IncidentSeverity = (typeof INCIDENT_SEVERITIES)[number];
 
 // --- DTOs ----------------------------------------------------------------- //
@@ -453,8 +458,42 @@ export type InboxKind =
   | "spec_question"
   | "incident"
   | "budget_over_cap"
+  | "page"
   | "autonomy_proposal"
   | "autonomy_lowered";
+
+/** Why an item needs a person: `ExceptionReason` of the API (#625). */
+export type ExceptionReason =
+  | "kill_switch"
+  | "fuse_tripped"
+  | "canary_restore_failed"
+  | "security_finding"
+  | "factory_paused"
+  | "approval"
+  | "deploy_approval"
+  | "held_action"
+  | "approval_expired"
+  | "changes_requested"
+  | "spec_question"
+  | "needs_human_input"
+  | "reviewer_unavailable"
+  | "red_team_not_run"
+  | "could_not_verify"
+  | "tests_weakened"
+  | "out_of_scope"
+  | "no_tests_command"
+  | "unproven"
+  | "merge_conflict"
+  | "policy_denied"
+  | "retry_limit"
+  | "revision_limit"
+  | "repair_limit"
+  | "run_limit"
+  | "spend_cap"
+  | "not_ready"
+  | "run_failed"
+  | "incident"
+  | "autonomy_proposal";
 
 /** The member's mark on an item: `open` takes one back. */
 export type InboxItemState = "open" | "done" | "dismissed";
@@ -464,6 +503,7 @@ export interface InboxItem {
   /** Derived from the source, e.g. `approval:<id>` or `review:<id>`. */
   id: string;
   kind: InboxKind;
+  exception: ExceptionReason;
   title: string;
   reason: string;
   /** `blocking` when work waits on it. */
@@ -545,7 +585,8 @@ export interface StationVisit {
   id: string;
   state: string;
   visit: number;
-  status: "running" | "waiting" | "succeeded" | "failed" | "parked" | "cancelled";
+  status:
+    "running" | "waiting" | "succeeded" | "failed" | "parked" | "cancelled";
   outcome: string | null;
   error_message: string | null;
   started_at: string;
@@ -717,7 +758,9 @@ export interface RouteCreate {
   targets: RouteTarget[];
 }
 
-export type RoutePatch = Partial<Pick<RouteCreate, "priority" | "match" | "targets">>;
+export type RoutePatch = Partial<
+  Pick<RouteCreate, "priority" | "match" | "targets">
+>;
 
 /** One `GET /integration/routes/map` board, its routes in the order they are tried. */
 export interface BoardMap {
@@ -1222,12 +1265,20 @@ export interface PullRequestStatus {
   state: "open" | "closed" | "merged" | "draft";
   draft: boolean;
   head_commit: string | null;
-  checks: { passed: number; failed: number; pending: number; failing: string[] };
+  checks: {
+    passed: number;
+    failed: number;
+    pending: number;
+    failing: string[];
+  };
   /** Each reviewer's latest review state, e.g. `APPROVED`. */
   reviews: { reviewer: string; state: string }[];
   mergeable_state: string | null;
   /** `null` when nothing blocks, or the pull request is merged or closed. */
-  blocked_reason: { code: PullRequestBlockedCode; detail: string | null } | null;
+  blocked_reason: {
+    code: PullRequestBlockedCode;
+    detail: string | null;
+  } | null;
   /** GitHub could not be read; this is the last known answer. */
   stale: boolean;
 }
@@ -1487,12 +1538,7 @@ export const BLAST_RADII = ["low", "medium", "high"] as const;
 export type BlastRadius = (typeof BLAST_RADII)[number];
 
 export type RemediationStepStatus =
-  | "proposed"
-  | "approved"
-  | "skipped"
-  | "running"
-  | "succeeded"
-  | "failed";
+  "proposed" | "approved" | "skipped" | "running" | "succeeded" | "failed";
 
 /** An incident summary (GET /incidents, POST /incidents). */
 export interface IncidentView {
@@ -1596,12 +1642,7 @@ export interface IncidentEventRequest {
 export type CostScope = "workspace" | "project" | "task";
 /** Breakdown dimension for a summary/timeseries. */
 export type CostGroupBy =
-  | "phase"
-  | "provider"
-  | "model"
-  | "tier"
-  | "strategy"
-  | "none";
+  "phase" | "provider" | "model" | "tier" | "strategy" | "none";
 /** Time-bucket granularity for a timeseries. */
 export type CostBucketSize = "hour" | "day" | "week";
 
@@ -2588,10 +2629,7 @@ export interface PmHealthResult {
 export type WorkflowRevisionStatus = "draft" | "published" | "archived";
 export type WorkflowValidationState = "valid" | "invalid" | "unvalidated";
 export type WorkflowDefinitionOrigin =
-  | "bundled"
-  | "bundled_fork"
-  | "custom"
-  | "marketplace";
+  "bundled" | "bundled_fork" | "custom" | "marketplace";
 /** `agent` / `service` / `human` are DSL v2 station states. */
 export type WorkflowNodeKind =
   | "normal"
@@ -2789,12 +2827,7 @@ export interface WorkflowPublishBlocked {
 // the walkthrough can reflect what the user has genuinely already accomplished.
 
 /** The four stages of the SCF build loop, in order. */
-export const ONBOARDING_STEP_KEYS = [
-  "spec",
-  "run",
-  "review",
-  "merge",
-] as const;
+export const ONBOARDING_STEP_KEYS = ["spec", "run", "review", "merge"] as const;
 
 export type OnboardingStepKey = (typeof ONBOARDING_STEP_KEYS)[number];
 

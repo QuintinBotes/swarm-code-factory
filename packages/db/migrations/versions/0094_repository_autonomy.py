@@ -7,7 +7,7 @@ Idempotent like 0077: the baseline is metadata-driven, so on a fresh chain the
 tables already exist and ``upgrade`` changes nothing.
 
 Revision ID: 0094_repository_autonomy
-Revises: 0091_world_document_versions
+Revises: 0092_paging
 Create Date: 2026-12-14
 """
 
@@ -23,7 +23,7 @@ from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
 revision: str = "0094_repository_autonomy"
-down_revision: str | None = "0091_world_document_versions"
+down_revision: str | None = "0092_paging"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
