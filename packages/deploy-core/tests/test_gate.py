@@ -17,7 +17,7 @@ from conftest import (
 from sqlalchemy.orm import Session
 
 from scf_contracts.dtos import DeployRules
-from scf_db.models import FactoryPause
+from scf_db.models import FactoryPause, RepositoryConnection
 from scf_deploy.freeze import FakeClock
 from scf_deploy.gate import DeploymentGateEvaluator
 from scf_deploy.repository import DeploymentRepository
@@ -310,3 +310,31 @@ def test_a_stopped_factory_holds_what_no_person_asked_for(
         monkeypatch.setenv("SCF_AUTONOMY_DISABLED", "1")
 
     assert _evaluator(session).evaluate(dep.id).requires_human_approval is waits
+
+
+@pytest.mark.parametrize("repo_id", ["github.com/org/api", "https://github.com/org/api.git"])
+def test_repository_pause_holds_an_automated_deployment_by_url(
+    session: Session, project_id: uuid.UUID, repo_id: str
+) -> None:
+    seeded = seed_pipeline(session, project_id=project_id)
+    seeded["pipeline"].repo_id = repo_id
+    dep = make_deployment(
+        session, seeded["env"]["dev"], "abc123", trigger=DeploymentTrigger.AUTOMATION
+    )
+    dep.repo_id = seeded["pipeline"].repo_id
+    connection = RepositoryConnection(workspace_id=WS_ID, repo_id="1", name="org/api")
+    session.add(connection)
+    session.flush()
+    assert not _evaluator(session).evaluate(dep.id).requires_human_approval
+
+    session.add(
+        FactoryPause(
+            workspace_id=WS_ID,
+            repository_connection_id=connection.id,
+            reason="maintenance",
+            paused_by="user:a",
+            paused_at=datetime(2026, 6, 24, tzinfo=UTC),
+        )
+    )
+    session.flush()
+    assert _evaluator(session).evaluate(dep.id).requires_human_approval

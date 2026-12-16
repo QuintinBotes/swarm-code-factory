@@ -25,6 +25,7 @@ from scf_api.settings import get_settings
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
+    GateCheckName,
 )
 from scf_contracts.enums import UserRole
 from scf_db.base import in_workspace
@@ -204,6 +205,8 @@ class DeploymentService:
         environments: list,
         actor: str,
     ) -> dict:
+        if any(GateCheckName.SECURITY_CLEAN in e.gate_config.required_checks for e in environments):
+            raise RuleValidationError("security_clean has no source yet")
         rules = self._readers(ws).policy.deploy_rules(repo_id)
         requested_restricted = {
             e.name: e.is_restricted for e in environments if e.is_restricted is not None

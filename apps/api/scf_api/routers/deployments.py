@@ -36,6 +36,7 @@ from scf_api.schemas.deployments import (
 )
 from scf_api.services.deployment_service import DeploymentService, NotInitiatorError
 from scf_contracts.deployment import (
+    DeploymentKind,
     DeploymentRequest,
     DeploymentState,
     DeploymentTrigger,
@@ -109,6 +110,7 @@ def get_pipeline(project_id: uuid.UUID, principal: ReaderDep, service: ServiceDe
     if not can(principal.role, Permission.ADMIN):  # only an admin edits it
         for env in data["environments"]:
             env["provider_config"] = {"provider": env["provider_config"].get("provider", "null")}
+            env["health_check"] = {"kind": env["health_check"].get("kind", "none")}
     return PipelineRead.model_validate(data)
 
 
@@ -155,6 +157,10 @@ def request_deployment(
     principal: WriterDep,
     service: ServiceDep,
 ) -> DeploymentRead:
+    if body.kind is DeploymentKind.ROLLBACK:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="use the rollback endpoint"
+        )
     try:
         dto = service.request_deployment(
             ws=principal.workspace_id,
