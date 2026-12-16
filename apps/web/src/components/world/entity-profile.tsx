@@ -5,7 +5,8 @@
  * stated about it (and the facts that reference it) as a table with valid
  * time on the world clock, recorded time on the system clock, confidence
  * and source; each fact's evidence quotes, or how it was worked out, behind
- * an expander; and the entity's record-axis change timeline below.
+ * an expander; and the entity's record-axis change timeline below. Someone
+ * with write access can also put each of these right.
  */
 
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -15,14 +16,15 @@ import { Fragment, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
+import type { ScfApiClient } from "@/lib/api/client";
 import type {
   ChangeOut,
   EntityProfileOut,
   FactOut,
   WorldFactText,
 } from "@/lib/api/types";
-import { cn } from "@/lib/utils";
 
+import { EntityEdits, FactEdits, THING_HEADING } from "./entity-edits";
 import {
   errorDetail,
   factPhrase,
@@ -53,6 +55,8 @@ export interface EntityProfileProps {
   /** Best known label for an entity id (neighbour labels, search results). */
   resolveLabel: (entityId: string) => string;
   onFocusEntity: (entityId: string) => void;
+  /** What changes are made with; absent for someone who may not make any. */
+  editor?: ScfApiClient;
   changes?: ChangeOut[];
   changesIsLoading?: boolean;
   changesError?: unknown;
@@ -121,6 +125,7 @@ function FactsTable({
   linkEntityIdFor,
   resolveLabel,
   onFocusEntity,
+  editor,
   expanded,
   onToggleEvidence,
   onRemove,
@@ -130,6 +135,7 @@ function FactsTable({
   linkEntityIdFor: (fact: FactOut) => string | null;
   resolveLabel: (entityId: string) => string;
   onFocusEntity: (entityId: string) => void;
+  editor?: ScfApiClient;
   expanded: Set<string>;
   onToggleEvidence: (factId: string) => void;
   onRemove?: (fact: FactOut) => void;
@@ -162,9 +168,14 @@ function FactsTable({
             <th scope="col" className="py-2 pr-3 font-medium">
               Source
             </th>
-            <th scope="col" className="py-2 font-medium">
+            <th scope="col" className="py-2 pr-3 font-medium">
               Evidence
             </th>
+            {editor ? (
+              <th scope="col" className="py-2 font-medium">
+                Put right
+              </th>
+            ) : null}
             {onRemove ? (
               <th scope="col" className="py-2 pl-3">
                 <span className="sr-only">Remove</span>
@@ -178,7 +189,7 @@ function FactsTable({
               return (
                 <tr key={fact.id} className="border-b border-border">
                   <td
-                    colSpan={onRemove ? 8 : 7}
+                    colSpan={7 + (editor ? 1 : 0) + (onRemove ? 1 : 0)}
                     className="py-2 italic text-muted-foreground"
                   >
                     {formatRemoved(fact)}
@@ -262,6 +273,22 @@ function FactsTable({
                       {fact.why ? "Why" : fact.evidence.length}
                     </Button>
                   </td>
+                  {editor ? (
+                    <td className="py-2">
+                      {/* One SCF worked out goes with the facts it follows from. */}
+                      {fact.layer === "derived" ? null : (
+                        <FactEdits
+                          fact={fact}
+                          object={
+                            fact.object_id
+                              ? resolveLabel(fact.object_id)
+                              : (fact.value ?? "")
+                          }
+                          client={editor}
+                        />
+                      )}
+                    </td>
+                  ) : null}
                   {onRemove ? (
                     <td className="py-2 pl-3 whitespace-nowrap">
                       <Button
@@ -281,7 +308,10 @@ function FactsTable({
                     key={`${fact.id}-evidence`}
                     className="border-b border-border"
                   >
-                    <td colSpan={onRemove ? 8 : 7} className="py-2">
+                    <td
+                      colSpan={7 + (editor ? 1 : 0) + (onRemove ? 1 : 0)}
+                      className="py-2"
+                    >
                       {fact.why ? (
                         <div className="flex flex-col gap-1">
                           <p className="text-sm text-foreground">
@@ -347,6 +377,7 @@ export function EntityProfile({
   disputes,
   resolveLabel,
   onFocusEntity,
+  editor,
   changes,
   changesIsLoading = false,
   changesError,
@@ -372,9 +403,16 @@ export function EntityProfile({
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-1">
-        <h2 className="font-display text-lg font-semibold tracking-tight text-foreground">
-          {entity.label}
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2
+            id={THING_HEADING}
+            tabIndex={-1}
+            className="font-display text-lg font-semibold tracking-tight text-foreground focus:outline-none"
+          >
+            {entity.label}
+          </h2>
+          {editor ? <EntityEdits entity={entity} client={editor} /> : null}
+        </div>
         {entity.type_key ? (
           <p className="text-sm text-muted-foreground">{entity.type_key}</p>
         ) : null}
@@ -397,6 +435,7 @@ export function EntityProfile({
           linkEntityIdFor={(fact) => fact.object_id}
           resolveLabel={resolveLabel}
           onFocusEntity={onFocusEntity}
+          editor={editor}
           expanded={expanded}
           onToggleEvidence={toggleEvidence}
           onRemove={onRemove}
@@ -411,6 +450,7 @@ export function EntityProfile({
             linkEntityIdFor={(fact) => fact.subject_id}
             resolveLabel={resolveLabel}
             onFocusEntity={onFocusEntity}
+            editor={editor}
             expanded={expanded}
             onToggleEvidence={toggleEvidence}
             onRemove={onRemove}
@@ -447,8 +487,14 @@ export function EntityProfile({
                 <span className="text-muted-foreground">
                   {formatTimestamp(change.occurred_at)}
                 </span>
+                <span className="block text-foreground">
+                  {factPhrase(change.fact)}:{" "}
+                  {[change.old_value, change.new_value]
+                    .filter((value) => value !== null)
+                    .join(" → ")}
+                </span>
                 {change.reason ? (
-                  <span className={cn("block text-muted-foreground")}>
+                  <span className="block text-muted-foreground">
                     {formatWithdrawn(change.reason)}
                   </span>
                 ) : null}

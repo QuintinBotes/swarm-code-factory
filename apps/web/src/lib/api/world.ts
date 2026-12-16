@@ -29,6 +29,7 @@ import {
 } from "@tanstack/react-query";
 
 import { apiClient, type ScfApiClient } from "./client";
+import { useCurrentUser } from "./hooks";
 import type {
   ChangesOut,
   ConflictsOut,
@@ -40,6 +41,7 @@ import type {
   WorldClassOut,
   WorldDropsOut,
   WorldEntityQuery,
+  WorldMergesOut,
   WorldProposalQuery,
   WorldRelationOut,
   WorldTimeQuery,
@@ -58,6 +60,7 @@ export const worldKeys = {
     ["world", "changes", entityId, query ?? {}] as const,
   conflicts: (at?: string) => ["world", "conflicts", { at }] as const,
   drops: () => ["world", "drops"] as const,
+  merges: () => ["world", "merges"] as const,
   proposalLists: () => ["world", "proposals"] as const,
   proposalList: (query?: WorldProposalQuery) =>
     ["world", "proposals", query ?? {}] as const,
@@ -133,6 +136,18 @@ export function useWorldDrops(
   return useInfiniteQuery({
     queryKey: worldKeys.drops(),
     queryFn: ({ pageParam }) => client.listWorldDrops({ offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_cursor,
+  });
+}
+
+/** What was merged, newest first, a page at a time. */
+export function useWorldMerges(
+  client: ScfApiClient = apiClient,
+): UseInfiniteQueryResult<InfiniteData<WorldMergesOut>> {
+  return useInfiniteQuery({
+    queryKey: worldKeys.merges(),
+    queryFn: ({ pageParam }) => client.listWorldMerges({ offset: pageParam }),
     initialPageParam: 0,
     getNextPageParam: (last) => last.next_cursor,
   });
@@ -220,14 +235,20 @@ export function useWorldVocabulary(
   });
 }
 
-/** One change to the vocabulary, given the client to make it with. */
-export type WorldVocabularyChange = (client: ScfApiClient) => Promise<unknown>;
+/** Whether the person may change the world model. */
+export function useCanEditWorld(client: ScfApiClient = apiClient): boolean {
+  const role = useCurrentUser(client).data?.role;
+  return role === "admin" || role === "member";
+}
 
-export function useChangeWorldVocabulary(
+/** One change to the world model, given the client to make it with. */
+export type WorldEdit = (client: ScfApiClient) => Promise<unknown>;
+
+export function useWorldEdit(
   client: ScfApiClient = apiClient,
-): UseMutationResult<unknown, Error, WorldVocabularyChange> {
+): UseMutationResult<unknown, Error, WorldEdit> {
   const queryClient = useQueryClient();
-  return useMutation<unknown, Error, WorldVocabularyChange>({
+  return useMutation<unknown, Error, WorldEdit>({
     mutationFn: (change) => change(client),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: worldKeys.all() });

@@ -274,6 +274,7 @@ All tables are `WorkspaceScopedModel` (UUID id, `workspace_id` CASCADE, `created
 | `world_class` | `key`, `label`, `parent_key`, `disjoint_with` (JSON), `iri`; unique `(workspace_id, key)` | editable, audited |
 | `world_relation` | `key`, `label`, `kind`, `domain_class`, `range_class`, six boolean flags, `inverse_of`, `sub_property_of`, `iri`; unique `(workspace_id, key)` | editable, audited |
 | `world_entity` | `label`, `type_key`, `type_source`, `described`, `described_in` | label/type editable, audited |
+| `world_entity_past` | `entity_id`, `label`, `type_key`, `type_source`: what a thing was until `created_at`, when a person changed it | append-only |
 | `world_fact` | `subject_id`, `phrase`, `predicate_key`, `object_id` XOR `value` (CHECK), `layer`, `mood`, `qualifiers` (JSON), `confidence` (CHECK 0–1), `valid_from`, `valid_from_precision`, `valid_to`, `valid_to_precision`, `end_derived`, `end_after_period`, `source_kind`, `actor`, `proposal_id`, `supersedes_id`, `dedup_key`, `invalidated_at`, `invalidated_reason`; partial unique `(workspace_id, dedup_key) WHERE invalidated_at IS NULL`; indexes on subject, object, predicate | **tombstone-only trigger** |
 | `world_evidence` | `fact_id`, `source_ref`, `chunk_index`, `quote`, `start_offset`, `end_offset`, `doc_time` | append-only trigger |
 | `world_extraction_drop` | `source_ref`, `chunk_index`, `reason`, `item` (JSON) | append-only trigger |
@@ -305,17 +306,19 @@ cross-workspace ids are `404`. Reads need `READ`. Times are ISO-8601 query param
 |---|---|---|---|
 | GET | `/world/entities?q=&type=&at=&as_of=&limit=&offset=` | READ | Search by name (`known_as` + label) |
 | GET | `/world/entities/{id}?at=&as_of=` | READ | Profile: resolved id, names, facts holding at `at` as known at `as_of` |
+| PATCH | `/world/entities/{id}` | WRITE, web session | Rename a thing or change its kind |
 | GET | `/world/entities/{id}/changes?since=&until=` | READ | Record-axis events: `asserted`, `invalidated(reason)` |
 | GET | `/world/facts?subject=&predicate=&object=&layer=&at=&as_of=` | READ | Fact query with evidence |
 | GET | `/world/facts/{id}/why` | READ | The rule that worked a fact out, and the facts it used |
 | POST | `/world/facts` | WRITE | Assert a fact as a person |
-| POST | `/world/facts/{id}/supersede` | WRITE | Correct a fact |
-| POST | `/world/facts/{id}/retract` | WRITE | Invalidate with reason `retracted` |
+| POST | `/world/facts/{id}/supersede` | WRITE, web session | Correct a fact |
+| POST | `/world/facts/{id}/retract` | WRITE, web session | Invalidate with reason `retracted`; why is kept in the audit record |
 | POST | `/world/ingest` | WRITE | Extract facts from a document (503 when no model client is configured — never a fake) |
 | GET | `/world/proposals?status=` | READ | Review queue |
 | POST | `/world/proposals` | WRITE or RUN_AGENT | Propose a fact |
 | POST | `/world/proposals/{id}/decision` | WRITE, not the proposer | Accept or reject |
-| POST | `/world/merges` / `/world/merges/{id}/revert` | WRITE | Merge / revert entities |
+| GET | `/world/merges?limit=&offset=` | READ | Who merged what, when and why, the undone ones too |
+| POST | `/world/merges` / `/world/merges/{id}/revert` | WRITE, web session | Merge / revert entities |
 | POST | `/world/derive` | WRITE | Run reasoning; returns counts, capped predicates, violations |
 | GET | `/world/drops?limit=&offset=` | READ | What was read and thrown out, newest first |
 | GET | `/world/conflicts?at=` | READ | Functional conflicts + unordered successions + violations |

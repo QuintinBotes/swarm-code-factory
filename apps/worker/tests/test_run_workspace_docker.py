@@ -398,7 +398,8 @@ def test_a_pnpm_workspace_installs_then_runs_its_tests_with_no_network(
     assert setup.id == "dependency_setup" and setup.passed, setup.output_tail
     assert test.passed, test.output_tail
     assert network.passed, network.output_tail
-    assert list(docker_volume[1].iterdir()) == []  # the worker removed all of it
+    # The worker removed all of it but the dependency cache, which outlives a run.
+    assert [p.name for p in docker_volume[1].iterdir()] == ["deps-cache"]
 
 
 def test_a_scenario_runs_as_written_on_what_a_setup_left(
