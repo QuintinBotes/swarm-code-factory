@@ -707,3 +707,34 @@ def test_fuse_counts_failed_policy_pr_gates_once_per_change(agent_session: Sessi
         agent_session.flush()
         cause = autonomy.fuse_cause(agent_session, row, REPO, now=NOW)
         assert (cause is not None) == (number == 2)
+
+
+def test_intake_is_opt_in_admin_only_and_workspace_scoped(
+    client_as: Any, agent_session: Session
+) -> None:
+    _connect(agent_session, OTHER_WS)
+    foreign = agent_session.get(Workspace, OTHER_WS)
+    assert foreign is not None
+    foreign.settings = {"intake": {"sources": ["flaky_check"], "daily_cap": 5}}
+    workspace = agent_session.get(Workspace, WS)
+    assert workspace is not None
+    workspace.settings = {"other": True}
+    agent_session.commit()
+    url = "/autonomy/intake"
+    body = {"sources": ["tracker_ready", "dependency_update", "repair"], "daily_cap": 3}
+    reader = client_as(UserRole.VIEWER)
+    assert reader.get(url).json() == {"sources": [], "daily_cap": 1}
+    assert client_as(UserRole.MEMBER).put(url, json=body).status_code == 403
+    admin = client_as(UserRole.ADMIN)
+    assert admin.put(url, json={**body, "daily_cap": -1}).status_code == 422
+    assert admin.put(url, json={"sources": ["unknown"]}).status_code == 422
+    assert admin.put(url, json=body).json() == body
+    assert client_as(UserRole.VIEWER).get(url).json() == body
+    assert workspace.settings["other"] is True
+    assert foreign.settings["intake"]["daily_cap"] == 5
+    assert (
+        agent_session.scalar(
+            select(AuditLog).where(AuditLog.action == "autonomy.intake_changed")
+        ).after
+        == body
+    )
