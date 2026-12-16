@@ -242,6 +242,9 @@ EXPECTED_MODELS = [
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",
+    # #625: the outbox of pages to a person, and where a workspace's go.
+    "Page",
+    "PagingSetting",
     # #610: who stopped the factory, and who resumed it.
     "FactoryPause",
     "FactoryStop",

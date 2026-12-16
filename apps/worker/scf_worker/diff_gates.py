@@ -292,7 +292,7 @@ def diff_gate_checks(
             )
         )
         if result.unavailable and pause is None:
-            pause = _masked(f"{name} could not verify: {'; '.join(result.unavailable)}", masked)
+            pause = _masked(f"could_not_verify: {name}: {'; '.join(result.unavailable)}", masked)
     if weakened and hold:
         pause = _masked(f"{TESTS_WEAKENED}: {_named(f.file for f in weakened)}", masked)
     if outside:

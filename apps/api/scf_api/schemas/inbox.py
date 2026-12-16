@@ -1,4 +1,4 @@
-"""Schemas for the inbox (#389, #617)."""
+"""Schemas for the inbox (#389, #617, #625)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel
+
+from scf_contracts.exception_reasons import ExceptionReason
 
 __all__ = ["InboxCount", "InboxItem", "InboxItemStateIn", "InboxKind", "InboxPage"]
 
@@ -21,6 +23,7 @@ InboxKind = Literal[
     "spec_question",
     "incident",
     "budget_over_cap",
+    "page",
 ]
 
 
@@ -30,6 +33,8 @@ class InboxItem(BaseModel):
     #: Derived from the source (``approval:<id>``, ``run:<id>:<n>``, ``review:<id>``).
     id: str
     kind: InboxKind
+    #: Why it needs a person: what the inbox groups by.
+    exception: ExceptionReason
     title: str
     reason: str
     #: ``blocking`` when work waits on it.

@@ -11,12 +11,13 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 import scf_db.models  # noqa: F401  (registers every table on Base.metadata)
 from scf_contracts import RunStatus, WorkflowRun
 from scf_db.base import Base
+from scf_db.models import Page
 from scf_workflow.exceptions import WorkflowRunNotFoundError
 from scf_workflow.store import (
     InMemoryWorkflowStore,
@@ -191,3 +192,27 @@ def test_a_line_run_moves_its_task_by_its_status(sqlite_session: Session) -> Non
         "escalated": "blocked",
         "cancelled": "ready",
     }
+
+
+def test_a_run_that_stops_for_a_security_finding_pages_once(sqlite_session: Session) -> None:
+    """#625: an urgent stop pages; any other waits in the inbox."""
+    store = SqlAlchemyWorkflowStore(sqlite_session, workspace_id=uuid.uuid4())
+    run = store.create(WorkflowRun(task_id=uuid.uuid4()))
+    stop = {"to_state": "needs_human_input", "event": "checks_failed", "payload": {}}
+
+    def stopped(*checks: str) -> list[Page]:
+        failed = [{"id": check, "passed": False} for check in checks]
+        run.context = {"transitions": [stop], "checks": [{"attempt": 1, "checks": failed}]}
+        run.status = RunStatus.ESCALATED
+        store.update(run)
+        return list(sqlite_session.scalars(select(Page)))
+
+    assert stopped("unit-tests") == []
+    [page] = stopped("unit-tests", "secret_scan")
+    assert (page.reason, page.key) == ("security_finding", f"run:{run.id}:1")
+    assert stopped("secret_scan") == [page]
+
+    run.context = {**run.context, "transitions": [stop, {"to_state": "executing"}]}
+    run.status = RunStatus.RUNNING
+    store.update(run)  # going on is not a stop
+    assert list(sqlite_session.scalars(select(Page))) == [page]

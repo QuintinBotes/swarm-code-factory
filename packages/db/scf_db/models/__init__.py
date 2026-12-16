@@ -130,6 +130,7 @@ from scf_db.models.observability_audit import (
     ObservabilityAuditChainHead,
     ObservabilityAuditEntry,
 )
+from scf_db.models.paging import Page, PagingSetting
 from scf_db.models.planning import (
     Epic,
     Incident,
@@ -337,6 +338,8 @@ __all__ = [
     "PRGroup",
     "PRGroupStatus",
     "PRMergeState",
+    "Page",
+    "PagingSetting",
     "PlatformAPIKey",
     "PlatformKeyKind",
     "PolicyOverrideGrant",
