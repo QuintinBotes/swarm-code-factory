@@ -358,6 +358,9 @@ class AgentObjective(_Model):
     #: ``report`` reads and measures a repository and writes a report; it changes
     #: nothing, so it has no branch, commit or pull request (#649).
     run_kind: Literal["change", "report"] = "change"
+    #: A report run's checkout on the server, relative to the workspace's sync directory
+    #: (``SCF_KNOWLEDGE_SYNC_ROOT/<workspace_id>``), in place of a repository target.
+    local_root: str | None = Field(default=None, min_length=1, max_length=1024)
     skill_profile: SkillProfile | None = None
     repo_targets: list[RepoTarget] = Field(default_factory=list)
     knowledge_scope: KnowledgeScope | None = None
@@ -375,9 +378,13 @@ class AgentObjective(_Model):
     @model_validator(mode="after")
     def _valid_report_run(self) -> AgentObjective:
         if self.run_kind == "change":
+            if self.local_root is not None:
+                raise ValueError("only a report run reads a local_root")
             return self
-        if len(self.repo_targets) != 1:
-            raise ValueError("a report run reads exactly one repository: name it in repo_targets")
+        if len(self.repo_targets) + (self.local_root is not None) != 1:
+            raise ValueError(
+                "a report run reads exactly one repository: name it in repo_targets or local_root"
+            )
         if self.execution_mode != ExecutionMode.SINGLE_AGENT:
             raise ValueError("a report run is a single_agent run")
         if self.task_id is not None or self.acceptance_criteria:

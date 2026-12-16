@@ -23,6 +23,7 @@ import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary } from "@/lib/api/types";
 
 import { KnowledgeSearch } from "./knowledge-search";
+import { SourceReading } from "./source-reading";
 
 const SOURCES_KEY = ["knowledge", "sources"] as const;
 
@@ -186,6 +187,7 @@ function SourcesTable({
             <th scope="col" className="px-3 py-2 font-medium">Last synced</th>
             <th scope="col" className="px-3 py-2 font-medium">Newest chunk</th>
             <th scope="col" className="px-3 py-2 font-medium">Embedded</th>
+            <th scope="col" className="px-3 py-2 font-medium">Facts</th>
             {isAdmin ? (
               <th scope="col" className="px-3 py-2 font-medium">
                 <span className="sr-only">Actions</span>
@@ -278,6 +280,9 @@ function SourceRow({
         <div className="mt-1 text-xs text-muted-foreground">
           {source.embedded_chunk_count} of {source.chunk_count} embedded
         </div>
+      </td>
+      <td className="px-3 py-2">
+        <SourceReading source={source} client={client} isAdmin={isAdmin} />
       </td>
       {isAdmin ? (
         <td className="px-3 py-2">

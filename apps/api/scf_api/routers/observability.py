@@ -299,7 +299,7 @@ def change_outcomes(
 @router.get(
     "/analytics/factory",
     response_model=FactoryMetricsReport,
-    summary="The five factory metrics for a window, each with numerator, denominator and sample.",
+    summary="The seven factory metrics for a window, each with numerator, denominator and sample.",
 )
 def factory_metrics(
     principal: ReaderDep,

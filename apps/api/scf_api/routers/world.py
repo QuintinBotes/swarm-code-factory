@@ -9,9 +9,10 @@ need a person signed in on the web too, and the workspace's run-lessons setting,
 needs ADMIN. A personal access token or an agent's token never records a decision,
 which would be stored as its owner's own. Ingest resolves the workspace model
 client and refuses with 503 when none is configured. Every mutation emits
-exactly one audit event (``world.<verb>``) in the same transaction, with fact
-text clipped to 200 characters. Domain rules live in ``scf_world``; this module only maps
-HTTP <-> service and translates domain errors (404/403/409/422/503).
+exactly one audit event (``world.<verb>``) in the same transaction, with ids and no
+fact's words. Removing a fact's content for good needs an admin signed in on the web.
+Domain rules live in ``scf_world``; this module only maps HTTP <-> service and translates
+domain errors (404/403/409/422/503).
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -42,6 +43,11 @@ from scf_api.schemas.world import (
     DecisionIn,
     DecisionOut,
     DeriveOut,
+    DocumentChangeOut,
+    DocumentFactOut,
+    DocumentListOut,
+    DocumentOut,
+    DocumentPageOut,
     DriftItemOut,
     DriftOut,
     DropListOut,
@@ -72,6 +78,10 @@ from scf_api.schemas.world import (
     RelationIn,
     RelationOut,
     RelationsOut,
+    RemovalFactOut,
+    RemovalIn,
+    RemovalOut,
+    RemovalPreviewOut,
     RetractIn,
     RevertIn,
     RunLessonsSettings,
@@ -89,7 +99,7 @@ from scf_api.services.world_service import (
 )
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
-from scf_db.models import User, Workspace
+from scf_db.models import User, Workspace, WorldDocument
 from scf_world import (
     ChangeEvent,
     ClassDef,
@@ -112,6 +122,15 @@ from scf_world import (
     WorldModelService,
     WorldValidationError,
 )
+from scf_world.documents import documents_of
+from scf_world.removal import (
+    MAX_OPTIONAL,
+    RemovalChangedError,
+    RemovalPlan,
+    plan_removal,
+    remove_fact,
+)
+from scf_world.versions import can_restore, delete_document, restore_document, versions_of
 
 router = APIRouter(
     prefix="/world",
@@ -172,6 +191,17 @@ def _require_signed_in_person(principal: WriterDep) -> Principal:
 PersonDep = Annotated[Principal, Depends(_require_signed_in_person)]
 
 
+def _require_signed_in_admin(principal: AdminDep) -> Principal:
+    if not principal.web_session:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="only a signed-in admin removes a fact"
+        )
+    return principal
+
+
+SignedInAdminDep = Annotated[Principal, Depends(_require_signed_in_admin)]
+
+
 @contextmanager
 def _world_errors() -> Iterator[None]:
     """Translate world-model domain errors into HTTP responses."""
@@ -193,13 +223,6 @@ def _world_errors() -> Iterator[None]:
         ) from exc
 
 
-def _clip(text: str | None) -> str | None:
-    """Fact text in audit payloads is capped at 200 characters."""
-    if text is None:
-        return None
-    return text[:200]
-
-
 def _audit(
     service: WorldModelService,
     principal: Principal,
@@ -209,6 +232,7 @@ def _audit(
     target_id: uuid.UUID | None,
     details: dict[str, Any] | None = None,
 ) -> None:
+    """Record a change by its ids. The log is never edited, so no fact's words go in it (#759)."""
     SqlAuditWriter(service.session).emit(
         AuditEvent(
             workspace_id=principal.workspace_id,
@@ -253,6 +277,7 @@ def _evidence_out(evidence: EvidenceData) -> EvidenceOut:
         start_offset=evidence.start_offset,
         end_offset=evidence.end_offset,
         doc_time=evidence.doc_time,
+        document_id=evidence.document_id,
     )
 
 
@@ -268,6 +293,7 @@ def _fact_out(
     evidence: Mapping[uuid.UUID, Sequence[EvidenceData]] | None = None,
     *,
     effective_confidence: float,
+    removed_reason: str | None = None,
     why: WhyOut | None = None,
 ) -> FactOut:
     return FactOut(
@@ -297,6 +323,8 @@ def _fact_out(
         invalidated_reason=(
             fact.invalidated_reason.value if fact.invalidated_reason is not None else None
         ),
+        removed_at=fact.removed_at,
+        removed_reason=removed_reason,
         evidence=[_evidence_out(item) for item in (evidence or {}).get(fact.id, [])],
         why=why,
     )
@@ -335,13 +363,20 @@ def _whys_out(
 def _facts_out(
     service: WorldModelService, workspace_id: uuid.UUID, facts: Sequence[FactData]
 ) -> dict[uuid.UUID, FactOut]:
-    """Facts by id, with their quotes and how they were worked out."""
+    """Facts by id, with their quotes, how they were worked out, and why removed ones went."""
     evidence = service.evidence_for(workspace_id, [fact.id for fact in facts])
     effective = _effective(service, workspace_id, facts)
     whys = _whys_out(service, workspace_id, facts)
+    reasons = service.repository.removal_reasons(
+        workspace_id, [fact.id for fact in facts if fact.removed_at is not None]
+    )
     return {
         fact.id: _fact_out(
-            fact, evidence, effective_confidence=effective[fact.id], why=whys.get(fact.id)
+            fact,
+            evidence,
+            effective_confidence=effective[fact.id],
+            removed_reason=reasons.get(fact.id),
+            why=whys.get(fact.id),
         )
         for fact in facts
     }
@@ -629,9 +664,10 @@ def change_entity(
         "entity_changed",
         target_type="world_entity",
         target_id=new.id,
+        # Names stay out of the audit log, which a removal for good cannot reach (#759).
         details={
-            moment: {"label": _clip(entity.label), "type_key": entity.type_key}
-            for moment, entity in (("old", old), ("new", new))
+            "renamed": old.label != new.label,
+            "type_key": {"old": old.type_key, "new": new.type_key},
         },
     )
     service.session.commit()
@@ -738,7 +774,6 @@ def assert_fact(principal: WriterDep, service: ServiceDep, body: StatementIn) ->
             "subject_id": str(result.fact.subject_id),
             "object_id": str(result.fact.object_id) if result.fact.object_id else None,
             "predicate_key": result.fact.predicate_key,
-            "phrase": _clip(result.fact.phrase),
             "layer": result.fact.layer.value,
             "created": result.created,
             "created_entity_ids": [str(item) for item in result.created_entity_ids],
@@ -797,11 +832,102 @@ def retract_fact(
         "fact_retracted",
         target_type="world_fact",
         target_id=fact.id,
-        details={"phrase": _clip(fact.phrase), "reason": body.reason},
+        details={"reason": body.reason},
     )
     service.session.commit()
     effective = _effective(service, principal.workspace_id, [fact])
     return _fact_out(fact, effective_confidence=effective[fact.id])
+
+
+def _shown(
+    service: WorldModelService, workspace_id: uuid.UUID, facts: Sequence[FactData]
+) -> list[DocumentFactOut]:
+    """Facts as a person reads them."""
+    things = {end for f in facts for end in (f.subject_id, f.object_id) if end is not None}
+    named = service.repository.entities_by_ids(workspace_id, things)
+    return [
+        DocumentFactOut(
+            id=fact.id,
+            subject=named[fact.subject_id].label,
+            subject_id=fact.subject_id,
+            phrase=fact.phrase,
+            target=(fact.value or "") if fact.object_id is None else named[fact.object_id].label,
+        )
+        for fact in facts
+    ]
+
+
+def _removal_preview(
+    service: WorldModelService, workspace_id: uuid.UUID, plan: RemovalPlan
+) -> RemovalPreviewOut:
+    def shown(facts: Sequence[FactData]) -> list[RemovalFactOut]:
+        return [
+            RemovalFactOut(**line.model_dump(exclude={"subject_id"}))
+            for line in _shown(service, workspace_id, facts)
+        ]
+
+    return RemovalPreviewOut(
+        facts=shown(plan.facts),
+        optional=shown(plan.optional),
+        counts=plan.counts,
+        digest=plan.digest,
+    )
+
+
+@router.get("/facts/{fact_id}/removal", response_model=RemovalPreviewOut)
+def preview_removal(
+    principal: SignedInAdminDep,
+    service: ServiceDep,
+    fact_id: uuid.UUID,
+    also_fact_ids: Annotated[list[uuid.UUID] | None, Query(max_length=MAX_OPTIONAL)] = None,
+) -> RemovalPreviewOut:
+    """What removing a fact for good takes with it (an admin signed in on the web)."""
+    with _world_errors():
+        plan = plan_removal(service, principal.workspace_id, fact_id, also=also_fact_ids or ())
+    return _removal_preview(service, principal.workspace_id, plan)
+
+
+@router.post("/facts/{fact_id}/removal", response_model=RemovalOut)
+def remove_fact_for_good(
+    principal: SignedInAdminDep, service: ServiceDep, fact_id: uuid.UUID, body: RemovalIn
+) -> RemovalOut:
+    """Remove a fact's content for good (an admin signed in on the web).
+
+    409 with a new preview when what would go is no longer what ``digest`` stands for.
+    """
+    with _world_errors():
+        try:
+            request_id, plan = remove_fact(
+                service,
+                principal.workspace_id,
+                fact_id,
+                also=body.also_fact_ids,
+                digest=body.digest,
+                reason_kind=body.reason_kind,
+                actor=_actor(principal),
+            )
+        except RemovalChangedError as exc:
+            preview = _removal_preview(service, principal.workspace_id, exc.plan)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"message": str(exc), "preview": preview.model_dump(mode="json")},
+            ) from exc
+    fact_ids = plan.rows["world_fact"]
+    _audit(
+        service,
+        principal,
+        "fact_removed",
+        target_type="world_fact",
+        target_id=fact_id,
+        details={
+            "removal_id": str(request_id),
+            "reason_kind": body.reason_kind,
+            "fact_ids": [str(item) for item in fact_ids],
+            "counts": plan.counts,
+        },
+    )
+    service.session.commit()
+    return RemovalOut(id=request_id, fact_ids=list(fact_ids), counts=plan.counts)
 
 
 @router.post("/ingest", response_model=IngestOut)
@@ -829,13 +955,14 @@ def ingest(
         target_type="world_source",
         target_id=None,
         details={
-            "source_ref": _clip(body.source_ref),
+            "document_id": str(result.document_id),
             "chunks": result.chunks,
             "facts_created": result.facts_created,
             "duplicates": result.duplicates,
             "entities_created": result.entities_created,
             "drops": result.drops,
             "drops_by_reason": result.drops_by_reason,
+            "facts_withdrawn": result.facts_withdrawn,
         },
     )
     service.session.commit()
@@ -848,7 +975,120 @@ def ingest(
         drops=result.drops,
         drops_by_reason=result.drops_by_reason,
         fact_ids=list(result.fact_ids),
+        facts_withdrawn=result.facts_withdrawn,
     )
+
+
+@router.get("/documents", response_model=DocumentListOut)
+def list_documents(
+    principal: ReaderDep,
+    session: DbSession,
+    source: uuid.UUID | None = None,
+    status_filter: Annotated[str | None, Query(alias="status", max_length=16)] = None,
+    latest: bool = False,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
+) -> DocumentListOut:
+    """The documents read for facts, newest first, by knowledge source and status.
+
+    A document has one item per version, or with ``latest`` only its newest.
+    """
+    rows = documents_of(
+        session,
+        principal.workspace_id,
+        source_id=source,
+        status=status_filter,
+        latest=latest,
+        limit=limit,
+        offset=offset,
+    )
+    return DocumentListOut(items=[_document_out(row) for row in rows])
+
+
+def _document_out(row: WorldDocument) -> DocumentOut:
+    return DocumentOut.model_validate(row).model_copy(
+        update={"can_restore": can_restore(row, now=datetime.now(UTC))}
+    )
+
+
+def _document(
+    service: WorldModelService, principal: Principal, document_id: uuid.UUID
+) -> WorldDocument:
+    row = service.session.get(WorldDocument, document_id)
+    if row is None or row.workspace_id != principal.workspace_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"no document {document_id}")
+    return row
+
+
+@router.get("/documents/{document_id}", response_model=DocumentPageOut)
+def get_document(
+    principal: ReaderDep, service: ServiceDep, document_id: uuid.UUID
+) -> DocumentPageOut:
+    """One version of a document, with its text and the facts read from any version of it."""
+    row = _document(service, principal, document_id)
+    facts = service.repository.facts_of_document(principal.workspace_id, row.source_ref)
+    return DocumentPageOut(
+        **_document_out(row).model_dump(),
+        text=row.text,
+        read_facts=_shown(service, principal.workspace_id, facts),
+    )
+
+
+@router.get("/documents/{document_id}/versions", response_model=DocumentListOut)
+def list_document_versions(
+    principal: ReaderDep, service: ServiceDep, document_id: uuid.UUID
+) -> DocumentListOut:
+    """Every version of a document, newest first."""
+    row = _document(service, principal, document_id)
+    versions = versions_of(service.session, row)
+    return DocumentListOut(items=[_document_out(version) for version in versions])
+
+
+@router.delete("/documents/{document_id}", response_model=DocumentChangeOut)
+def delete_a_document(
+    principal: PersonDep, service: ServiceDep, document_id: uuid.UUID
+) -> DocumentChangeOut:
+    """Delete a document, all its versions (WRITE, signed in on the web).
+
+    It leaves search, and the facts that only it states are withdrawn. A later sync leaves
+    it out. For 30 days it can be brought back.
+    """
+    row = _document(service, principal, document_id)
+    with _world_errors():
+        facts = delete_document(service, row, actor=_actor(principal))
+    return _document_changed(service, principal, "document_deleted", row, facts)
+
+
+@router.post("/documents/{document_id}/restore", response_model=DocumentChangeOut)
+def restore_a_document(
+    principal: PersonDep, service: ServiceDep, document_id: uuid.UUID
+) -> DocumentChangeOut:
+    """Bring a deleted document back to search, with its facts (WRITE, signed in on the web)."""
+    row = _document(service, principal, document_id)
+    with _world_errors():
+        facts = restore_document(service, row)
+    return _document_changed(service, principal, "document_restored", row, facts)
+
+
+def _document_changed(
+    service: WorldModelService,
+    principal: Principal,
+    action: str,
+    row: WorldDocument,
+    facts: Sequence[FactData],
+) -> DocumentChangeOut:
+    fact_ids = [fact.id for fact in facts]
+    _audit(
+        service,
+        principal,
+        action,
+        target_type="world_document",
+        target_id=row.id,
+        details={"fact_ids": [str(fact_id) for fact_id in fact_ids]},
+    )
+    service.session.commit()
+    service.session.refresh(row)
+    return DocumentChangeOut(document=_document_out(row), fact_ids=fact_ids)
 
 
 def _drop_out(drop: DropData) -> DropOut:
@@ -925,7 +1165,6 @@ def create_proposal(principal: ProposerDep, service: ServiceDep, body: ProposalI
         target_id=proposal.id,
         details={
             "proposer_kind": proposal.proposer_kind.value,
-            "phrase": _clip(body.phrase),
             "predicate_key": body.predicate_key,
             "gate_decision": proposal.gate.get("decision"),
         },
@@ -960,7 +1199,7 @@ def decide_proposal(
             "accepted": body.accept,
             "decider_kind": SourceKind.PERSON.value,
             "proposer_kind": outcome.proposal.proposer_kind.value,
-            "proposer": _clip(outcome.proposal.proposer),
+            "proposer": outcome.proposal.proposer,
             "fact_id": str(outcome.fact.id) if outcome.fact is not None else None,
             "object_id": (
                 str(outcome.fact.object_id)
@@ -1325,7 +1564,7 @@ def record_decision(principal: RecorderDep, service: ServiceDep, body: DecisionI
         "decision_recorded",
         target_type="world_decision",
         target_id=decision.id,
-        details={"title": _clip(decision.title), "fact_count": len(decision.fact_ids)},
+        details={"fact_count": len(decision.fact_ids)},
     )
     service.session.commit()
     return _decision_out(decision)

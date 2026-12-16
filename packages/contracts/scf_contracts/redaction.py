@@ -16,7 +16,10 @@ connection strings and query strings.
 
 The value of such a key is also found as XML text (``<Password>x</Password>``), as the
 ``value`` next to a ``name`` or ``key`` (XML attributes, JSON, a YAML list), on the line
-after the key, as the fallback of ``||`` or ``??``, and after a command-line flag.
+after the key, as the fallback of ``||`` or ``??``, after a command-line flag, and as the
+one string literal of a call or constructor (``password = new Secret("x")``). Also the
+password of ``new NetworkCredential("user", "x")``, ``.npmrc``'s ``_auth`` and a Docker
+``config.json`` registry ``auth``.
 
 An assignment keeps its key and its quotes and loses only a literal value (a quoted
 string or a token-like word), so JSON stays JSON and code that names a secret
@@ -25,9 +28,10 @@ string or a token-like word), so JSON stays JSON and code that names a secret
 
 from __future__ import annotations
 
+import base64
 import re
 
-__all__ = ["REDACTED", "redact_secrets"]
+__all__ = ["PLATFORM_KEY_PATTERN", "REDACTED", "redact_secrets"]
 
 #: Placeholder substituted for any redacted secret (matches scf_mcp.security).
 REDACTED = "[redacted]"
@@ -55,6 +59,17 @@ _AUTH_SCHEME_RE = re.compile(
 )
 # Not after a ``-``, so a run of ``eyJ-eyJ-...`` is scanned once.
 _JWT_RE = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
+_JWT_BEFORE_RE = re.compile(r"[\w-]")
+_JWT_SEGMENT_RE = re.compile(r"[A-Za-z0-9_\-]+")
+#: SCF's own credentials: ``scf_<kind>_<random>`` as the API (``generate_api_token``, the
+#: SCIM and run tokens) and ``scf_auth.keys`` mint them, and ``scf_auth.tokens``' service
+#: token; keys minted before the rename carry the old prefix and still match. The kind is
+#: required, so identifiers that share the prefix (``scf_api``) are left alone.
+#: One pattern, used here, by ``scf_auth.redaction`` and by the API's log filter.
+_PLATFORM_KEY_KINDS = "pat|svc|agt|int|scim|run|system|model_provider|integration_token|mcp_token"
+PLATFORM_KEY_PATTERN = (
+    rf"\b(?:scf_(?:{_PLATFORM_KEY_KINDS})|forge_(?:{_PLATFORM_KEY_KINDS}))_[A-Za-z0-9_\-]{{20,}}"
+)
 # Provider tokens, by prefix. The first lookahead skips short words before the list is tried.
 _TOKEN_RE = re.compile(
     r"\b(?=[\w.:/~-]{15})(?:"
@@ -89,6 +104,7 @@ _TOKEN_RE = re.compile(
     r"|pscale_(?:tkn|pw|oauth)_[\w.=-]{32,}|pul-[0-9a-f]{40}|ops_eyJ[\w-]{40,}"
     r"|AGE-SECRET-KEY-1[0-9A-Z]{58})"
 )
+_PLATFORM_KEY_RE = re.compile(PLATFORM_KEY_PATTERN)
 # The path of an incoming-webhook URL, which is its credential; the host is kept.
 _WEBHOOK_RE = re.compile(
     r"(\b(?:hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)"
@@ -154,6 +170,17 @@ _ANNOTATION = r"(?::[ \t]*[A-Za-z_][\w.\[\]|, ]{0,64}?[ \t]*(?==))?"
 _STRING_PREFIX = (
     r"(?:(?:@|[bBrRuU]{1,2}|(?:\$+@?|@\$|[rR]?[fF][rR]?)(?=\\?[\"'][^\"'\n{]*[\"']))(?=\\?[\"']))?"
 )
+# A call or constructor around a single string literal, as in ``new Secret("x")`` or
+# ``SecretStr('x')``: the literal is the value. An accessor (``getenv("KEY")``,
+# ``config.get("Db:Password")``) and a literal holding a space or an upper-case NAME
+# (a prompt or a variable's name) are code, not a secret.
+_WRAPPER = (
+    r"(?:(?:new[ \t]+)?(?:[A-Za-z_]\w{0,64}\.){0,4}"
+    r"(?!(?i:get|env|fetch|read|load|lookup|find|resolve|require|input|prompt|query)\w{0,64}\()"
+    r"[A-Za-z_]\w{0,64}\([ \t]*(?=[@$]?\\?[\"']"
+    r"(?!(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Z]{1,32})\\?[\"'])"
+    r"[^\s\"'\\]+\\?[\"'][ \t]*\)))?"
+)
 # What stands between a key and its value. Every gap that may cross lines is bounded.
 _SEPARATOR = (
     rf"(?:\\?[\"']?[ \t]*{_ANNOTATION}(?::=|[:=])(?![=>])[ \t]*"
@@ -163,7 +190,7 @@ _SEPARATOR = (
     r"(?=[A-Za-z0-9+!~^&*][\w\-+/!~@#%^&*]*={0,2}[ \t\r]*$)"
     # the fallback of ``env["KEY"] ?? "value"`` or ``KEY || "value"``
     r"|\\?[\"']?[\])]{0,2}(?:\??\.\w{1,32}\(\))?\s{0,80}(?:\|\||\?\?)=?\s{0,80}"
-    rf"(?={_QUOTED_WORD})){_STRING_PREFIX}"
+    rf"(?={_QUOTED_WORD})){_WRAPPER}{_STRING_PREFIX}"
 )
 
 
@@ -183,8 +210,9 @@ _SECRET_WORD = (
 # A name that ends in a secret word, which starts at a snake_case, kebab-case or
 # camelCase boundary: ``password``, ``db_password``, ``clientSecret``, ``AccessKey``,
 # ``--password``. ``token_count``, ``max_tokens`` and ``PasswordField`` do not end in one.
+# Also ``.npmrc``'s ``_auth`` (a base64 ``user:password``).
 _KV_SECRET_RE = _assignment(
-    rf"(?<![\w-])(?:[\w-]*?(?:[_-]|(?<=[a-z0-9])(?=[A-Z])))?{_SECRET_WORD}(?![A-Za-z0-9_])"
+    rf"(?<![\w-])(?:(?:[\w-]*?(?:[_-]|(?<=[a-z0-9])(?=[A-Z])))?{_SECRET_WORD}|_auth)(?![A-Za-z0-9_])"
 )
 # An upper-case NAME ending in _TOKEN, _SECRET, _KEY or _PASSWORD (config, ``.env``).
 _UPPER_NAME = r"[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|KEY|PASSWORD|PASSPHRASE|PASS(?==))"
@@ -231,6 +259,25 @@ _CURL_USER_RE = re.compile(
     r"(?![$<{\[]|(?i:pass|password|pwd|secret)\b)[^\s\"'`\\]+"
 )
 
+# The password of ``new NetworkCredential("user", "password")``, given by position.
+_NETWORK_CREDENTIAL_RE = re.compile(
+    r"(?P<head>\bNetworkCredential\([ \t]*(?:@?\"[^\"\n]{0,256}\"|[\w.]{1,128})[ \t]*,[ \t]*@?)"
+    rf"(?P<value>\"{_NO_PLACEHOLDER}[^\"\n]+\")"
+)
+# The ``auth`` of a Docker ``config.json`` registry: a base64 ``user:password``, checked
+# by decoding it, so ``"auth": "required"`` stays.
+_DOCKER_AUTH_RE = re.compile(
+    r"(\\?\"auth\\?\"[ \t]*:[ \t]*\\?\")([A-Za-z0-9+/]{4,4096}={0,2})(?=\\?\")"
+)
+
+
+def _docker_auth(match: re.Match[str]) -> str:
+    try:
+        decoded = base64.b64decode(match[2], validate=True)
+    except ValueError:
+        return match[0]
+    return match[1] + REDACTED if b":" in decoded else match[0]
+
 
 def _pem(match: re.Match[str]) -> str:
     # The block keeps its line count, so the lines after it keep their numbers.
@@ -251,8 +298,91 @@ def _masked_value(match: re.Match[str]) -> str:
     return f"{match['head']}{opening}{REDACTED}{lines}{closing}"
 
 
+# Every secret name (``_NAME``, ``_KV_SECRET_RE``, ``_NAMED_SECRET_RE``) holds one of
+# these, case-folded. A text without one skips the patterns that need a name.
+_NAME_HINT_RE = re.compile("token|secret|pass|pwd|auth|key")
+_WORD_RUN_RE = re.compile(r"[\w-]*")
+
+
+def _folded(text: str) -> str | None:
+    """``text`` case-folded, or None when folding changes its length (``ß``, ``İ``)."""
+    folded = text.casefold()
+    return folded if len(folded) == len(text) else None
+
+
+def _sub_kv_secrets(text: str) -> str:
+    """``_KV_SECRET_RE.sub(_masked_value, text)``, tried only where a key can start.
+
+    A key starts a run of ``[\\w-]`` that holds a name hint, so the pattern is matched at
+    the start of each such run instead of at every position, which is where its time went.
+    """
+    folded = _folded(text)
+    if folded is None:
+        return _KV_SECRET_RE.sub(_masked_value, text)
+    parts: list[str] = []
+    done = 0  # text before this is copied or masked
+    word_end = 0  # the run of the last hint, whose start was tried
+    for hint in _NAME_HINT_RE.finditer(folded):
+        start = hint.start()
+        if start < max(done, word_end):
+            continue
+        # ``\\w`` is ``isalnum()`` or ``_``; each character is stepped over once.
+        while start > done and (text[start - 1].isalnum() or text[start - 1] in "_-"):
+            start -= 1
+        word_end = _WORD_RUN_RE.match(text, hint.end()).end()  # type: ignore[union-attr]  # matches any text
+        match = _KV_SECRET_RE.match(text, start)
+        if match:
+            parts += (text[done:start], _masked_value(match))
+            done = match.end()
+    if not parts:
+        return text
+    parts.append(text[done:])
+    return "".join(parts)
+
+
+def _jwt_end(text: str, start: int) -> int | None:
+    """Where ``_JWT_RE`` matching at ``start`` would end, or ``None``.
+
+    Three single-class runs joined by ``.``, which the class never holds, so nothing
+    backtracks and a try costs the length of the token.
+    """
+    if start and _JWT_BEFORE_RE.match(text, start - 1):
+        return None
+    pos = start
+    for n in range(3):
+        run = _JWT_SEGMENT_RE.match(text, pos)
+        if run is None or (n == 0 and run.end() - start < 4):  # ``eyJ`` and one more
+            return None
+        pos = run.end()
+        if n < 2:
+            if not text.startswith(".", pos):
+                return None
+            pos += 1
+    return pos
+
+
+def _sub_jwts(text: str) -> str:
+    """``_JWT_RE.sub(REDACTED, text)``, tried only at each ``eyJ``, in linear time."""
+    parts: list[str] = []
+    done = 0
+    start = text.find("eyJ")
+    while start != -1:
+        end = _jwt_end(text, start)
+        if end is not None:
+            parts += (text[done:start], REDACTED)
+            done = end
+        start = text.find("eyJ", max(start + 1, done))
+    if not parts:
+        return text
+    parts.append(text[done:])
+    return "".join(parts)
+
+
 def redact_secrets(text: str) -> str:
-    """Return ``text`` with secrets masked. Idempotent and never raises."""
+    """Return ``text`` with secrets masked. Idempotent and never raises.
+
+    Each pattern only runs when a cheap substring check says it can match.
+    """
     if not text:
         return text
     text = _PEM_RE.sub(_pem, text)
@@ -260,14 +390,27 @@ def redact_secrets(text: str) -> str:
     text = _SIG_PARAM_RE.sub(r"\g<1>" + REDACTED, text)
     text = _AUTH_SCHEME_RE.sub(r"\g<1>" + REDACTED, text)
     text = _BEARER_RE.sub("Bearer " + REDACTED, text)
+    text = _PLATFORM_KEY_RE.sub(REDACTED, text)
     text = _TOKEN_RE.sub(REDACTED, text)
-    text = _WEBHOOK_RE.sub(r"\g<1>" + REDACTED, text)
-    text = _CURL_USER_RE.sub(r"\g<1>" + REDACTED, text)
-    text = _XML_TEXT_RE.sub(_masked_value, text)
-    text = _PAIR_RE.sub(_masked_value, text)
-    text = _ARGUMENT_RE.sub(_masked_value, text)
-    text = _NAMED_SECRET_RE.sub(_masked_value, text)
-    text = _KV_SECRET_RE.sub(_masked_value, text)
-    text = _JWT_RE.sub(REDACTED, text)
+    if "hook" in text:
+        text = _WEBHOOK_RE.sub(r"\g<1>" + REDACTED, text)
+    if "curl" in text:
+        text = _CURL_USER_RE.sub(r"\g<1>" + REDACTED, text)
+    folded = _folded(text)
+    # Masking only puts ``[redacted]`` in, so a text without a hint never gains one.
+    named = folded is None or _NAME_HINT_RE.search(folded) is not None
+    if named:
+        if "<" in text:
+            text = _XML_TEXT_RE.sub(_masked_value, text)
+        text = _PAIR_RE.sub(_masked_value, text)
+        text = _ARGUMENT_RE.sub(_masked_value, text)
+    if "NetworkCredential" in text:
+        text = _NETWORK_CREDENTIAL_RE.sub(_masked_value, text)
+    if named:
+        text = _DOCKER_AUTH_RE.sub(_docker_auth, text)
+        text = _NAMED_SECRET_RE.sub(_masked_value, text)
+        text = _sub_kv_secrets(text)
+    if "eyJ" in text:
+        text = _sub_jwts(text)
     text = _AWS_KEY_RE.sub(REDACTED, text)
     return text

@@ -35,6 +35,8 @@ class DropReason(enum.StrEnum):
     TRUNCATED_REPLY = "truncated_reply"
     CHUNK_UNEXTRACTED = "chunk_unextracted"
     REPEATED_REPLY = "repeated_reply"
+    #: It was removed for good, or is about words that were (#759): kept without its words.
+    REMOVED = "removed"
 
 
 @dataclass(frozen=True)

@@ -17,6 +17,7 @@ from scf_world import (
     RelationKind,
     StatementInput,
 )
+from scf_world.removal import MAX_OPTIONAL
 from scf_world.service import MAX_INGEST_CHARS
 
 
@@ -74,6 +75,8 @@ class EvidenceOut(BaseModel):
     start_offset: int
     end_offset: int
     doc_time: datetime | None = None
+    #: The version of a document it was read from (``GET /world/documents/{id}``), if any.
+    document_id: uuid.UUID | None = None
 
 
 class FactTextOut(BaseModel):
@@ -118,6 +121,9 @@ class FactOut(BaseModel):
     recorded_at: datetime
     invalidated_at: datetime | None
     invalidated_reason: str | None
+    #: When its words were removed for good, and the kind of reason given (#759).
+    removed_at: datetime | None = None
+    removed_reason: str | None = None
     evidence: list[EvidenceOut] = Field(default_factory=list)
     #: How it was worked out from other facts (reads only).
     why: WhyOut | None = None
@@ -131,6 +137,42 @@ class FactListOut(BaseModel):
     items: list[FactOut]
     #: The ``offset`` (over MCP, the ``cursor``) of the next page; null on the last one.
     next_cursor: int | None
+
+
+class RemovalFactOut(BaseModel):
+    """A fact as the person removing it reads it."""
+
+    id: uuid.UUID
+    subject: str
+    phrase: str
+    target: str
+
+
+class RemovalPreviewOut(BaseModel):
+    """What removing a fact for good takes with it (#759)."""
+
+    facts: list[RemovalFactOut]
+    #: Other facts with the same value, or that lose a quote: removed only when asked.
+    optional: list[RemovalFactOut]
+    #: The rows that change, by table.
+    counts: dict[str, int]
+    #: Stands for all of it: sent back, so that nothing else is removed.
+    digest: str
+
+
+class RemovalIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason_kind: Literal["personal_data", "agreement_ended", "added_by_mistake", "other"]
+    #: The optional facts to remove too.
+    also_fact_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_OPTIONAL)
+    digest: str
+
+
+class RemovalOut(BaseModel):
+    id: uuid.UUID
+    fact_ids: list[uuid.UUID]
+    counts: dict[str, int]
 
 
 class FeedbackOut(BaseModel):
@@ -260,6 +302,61 @@ class IngestOut(BaseModel):
     entities_created: int
     drops: int
     drops_by_reason: dict[str, int]
+    fact_ids: list[uuid.UUID]
+    #: Facts that only the version of the document before this one stated.
+    facts_withdrawn: int
+
+
+class DocumentOut(BaseModel):
+    """One version of a document read for facts (#760); never its text."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    knowledge_source_id: uuid.UUID | None
+    source_ref: str
+    path: str | None
+    version: int
+    status: str
+    error: str | None
+    attempts: int
+    next_attempt_at: datetime | None
+    pages: int
+    facts: int
+    drops: int
+    model: str | None
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    created_at: datetime
+    #: When the document was deleted, or was gone from its source.
+    deleted_at: datetime | None
+    #: Whether a person can bring it back: one deleted it, at most 30 days ago.
+    can_restore: bool = False
+
+
+class DocumentListOut(BaseModel):
+    items: list[DocumentOut]
+
+
+class DocumentFactOut(RemovalFactOut):
+    """A fact read from a document, as a person reads it."""
+
+    subject_id: uuid.UUID
+
+
+class DocumentPageOut(DocumentOut):
+    """One version of a document, with its text and what SCF read in any version of it."""
+
+    #: Null when it is no longer kept.
+    text: str | None
+    read_facts: list[DocumentFactOut]
+
+
+class DocumentChangeOut(BaseModel):
+    """A document that was deleted or brought back, with the facts that went or came back."""
+
+    document: DocumentOut
     fact_ids: list[uuid.UUID]
 
 

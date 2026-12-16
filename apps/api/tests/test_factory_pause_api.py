@@ -24,6 +24,7 @@ from scf_api.services import factory_pause
 from scf_api.services.agent_dispatch import FactoryPaused, create_and_enqueue_run
 from scf_api.services.slack_digest import build_digest, collect_snapshot
 from scf_contracts import AgentObjective, UserRole
+from scf_contracts.exception_reasons import ExceptionReason
 from scf_db.models import (
     AgentRun,
     AuditLog,
@@ -289,6 +290,17 @@ def test_the_inbox_shows_a_pause_and_its_end(client: TestClient) -> None:
     client.post("/factory/resume", json={"reason": "rolled back"})
     [item] = client.get("/inbox").json()["items"]
     assert (item["kind"], item["reason"]) == ("factory_resumed", "rolled back")
+
+
+def test_a_pause_and_its_end_wait_on_a_person_and_never_page(client: TestClient) -> None:
+    client.post("/factory/pause", json={"reason": "bad release"})
+    [paused] = client.get("/inbox").json()["items"]
+    client.post("/factory/resume", json={"reason": "rolled back"})
+    [resumed] = client.get("/inbox").json()["items"]
+
+    for item in (paused, resumed):
+        assert item["exception"] == ExceptionReason.FACTORY_PAUSED
+    assert not ExceptionReason.FACTORY_PAUSED.pages
 
 
 def test_the_digest_shows_a_pause_and_its_end(client: TestClient, workflow_db: Any) -> None:

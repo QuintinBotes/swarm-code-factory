@@ -211,6 +211,46 @@ export interface KnowledgeSourceSummary {
   newest_chunk_at: string | null;
 }
 
+/** `GET /knowledge/sources/{id}/reading`: reading its documents for facts. 0 pages a day is off. */
+export interface KnowledgeReading {
+  pages_per_day: number;
+  /** How many versions of each document keep their text. */
+  versions_kept: number;
+  /** Today in UTC. */
+  pages_today: number;
+  cost_usd: number;
+  /** Documents by status: pending, running, done, failed, cancelled, waiting. */
+  documents: Record<string, number>;
+  model_configured: boolean;
+}
+
+/** One `GET /world/documents` row, as far as a screen shows it. */
+export interface WorldDocumentOut {
+  id: string;
+  source_ref: string;
+  path: string | null;
+  version: number;
+  status: string;
+  error: string | null;
+  created_at: string;
+  deleted_at: string | null;
+  /** Whether a person can undo its deletion. */
+  can_restore: boolean;
+}
+
+/** `GET /world/documents/{id}`: one version, with the facts read from any version. */
+export interface WorldDocumentPageOut extends WorldDocumentOut {
+  /** Null when it is no longer kept. */
+  text: string | null;
+  read_facts: {
+    id: string;
+    subject: string;
+    subject_id: string;
+    phrase: string;
+    target: string;
+  }[];
+}
+
 // --- Service / stub envelopes (apps/api) ----------------------------------- //
 
 export interface ServiceInfo {
@@ -412,7 +452,40 @@ export type InboxKind =
   | "deploy_gate"
   | "spec_question"
   | "incident"
-  | "budget_over_cap";
+  | "budget_over_cap"
+  | "page";
+
+/** Why an item needs a person: `ExceptionReason` of the API (#625). */
+export type ExceptionReason =
+  | "kill_switch"
+  | "fuse_tripped"
+  | "canary_restore_failed"
+  | "security_finding"
+  | "factory_paused"
+  | "approval"
+  | "deploy_approval"
+  | "held_action"
+  | "approval_expired"
+  | "changes_requested"
+  | "spec_question"
+  | "needs_human_input"
+  | "reviewer_unavailable"
+  | "red_team_not_run"
+  | "could_not_verify"
+  | "tests_weakened"
+  | "out_of_scope"
+  | "no_tests_command"
+  | "unproven"
+  | "merge_conflict"
+  | "policy_denied"
+  | "retry_limit"
+  | "revision_limit"
+  | "repair_limit"
+  | "run_limit"
+  | "spend_cap"
+  | "not_ready"
+  | "run_failed"
+  | "incident";
 
 /** The member's mark on an item: `open` takes one back. */
 export type InboxItemState = "open" | "done" | "dismissed";
@@ -422,6 +495,7 @@ export interface InboxItem {
   /** Derived from the source, e.g. `approval:<id>` or `review:<id>`. */
   id: string;
   kind: InboxKind;
+  exception: ExceptionReason;
   title: string;
   reason: string;
   /** `blocking` when work waits on it. */
@@ -566,7 +640,7 @@ export interface FactoryMetric {
   available: boolean;
 }
 
-/** `GET /observability/analytics/factory`: the five factory numbers. */
+/** `GET /observability/analytics/factory`: the seven factory metrics. */
 export interface FactoryMetricsReport {
   autonomous_merge_rate: FactoryMetric;
   cost_per_merged_change: FactoryMetric & { unpriced_cost_events: number };
@@ -2995,6 +3069,8 @@ export interface EvidenceOut {
   start_offset: number;
   end_offset: number;
   doc_time: string | null;
+  /** The version of a document it was read from. */
+  document_id?: string | null;
 }
 
 /** How precisely a valid-time bound is known (the precision ladder). */
@@ -3036,9 +3112,41 @@ export interface FactOut {
   recorded_at: string;
   invalidated_at: string | null;
   invalidated_reason: string | null;
+  /** When its words were removed for good, and the kind of reason given. */
+  removed_at?: string | null;
+  removed_reason?: string | null;
   evidence: EvidenceOut[];
   /** How it was worked out from other facts (null for one that was stated). */
   why: { rule: string | null; premises: WorldFactText[] } | null;
+}
+
+/** A fact as the person removing it reads it. */
+export interface WorldRemovalFactOut {
+  id: string;
+  subject: string;
+  phrase: string;
+  target: string;
+}
+
+/** What removing a fact for good takes with it (GET /world/facts/{id}/removal). */
+export interface WorldRemovalPreviewOut {
+  facts: WorldRemovalFactOut[];
+  /** Other facts with the same value, or that lose a quote: removed only when asked. */
+  optional: WorldRemovalFactOut[];
+  /** The rows that change, by table. */
+  counts: Record<string, number>;
+  /** Stands for all of it: sent back, so that nothing else is removed. */
+  digest: string;
+}
+
+export type WorldRemovalReason =
+  "personal_data" | "agreement_ended" | "added_by_mistake" | "other";
+
+/** Body for POST /world/facts/{id}/removal. */
+export interface WorldRemovalIn {
+  reason_kind: WorldRemovalReason;
+  also_fact_ids: string[];
+  digest: string;
 }
 
 /** A proposed fact awaiting a person's decision (machines propose). */

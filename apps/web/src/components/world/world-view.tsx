@@ -23,7 +23,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
-import type { WorldTimeQuery } from "@/lib/api/types";
+import { useCurrentUser } from "@/lib/api/hooks";
+import type { FactOut, WorldTimeQuery } from "@/lib/api/types";
 import {
   useCanEditWorld,
   useDecideWorldProposal,
@@ -42,6 +43,7 @@ import { EntityProfile } from "./entity-profile";
 import { MergesPanel } from "./merges-panel";
 import { countMore, neighbourhood } from "./neighbourhood";
 import { ProposalsPanel } from "./proposals-panel";
+import { RemoveFactDialog } from "./remove-fact-dialog";
 import { VocabularyPanel } from "./vocabulary-panel";
 import { WorldGraph } from "./world-graph";
 import {
@@ -96,6 +98,9 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
     proposalId: string;
     error: unknown;
   } | null>(null);
+
+  const isAdmin = useCurrentUser(client).data?.role === "admin";
+  const [removing, setRemoving] = useState<FactOut | null>(null);
 
   // Debounce the search box so typing does not fire a query per keystroke.
   useEffect(() => {
@@ -267,6 +272,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           changesIsLoading={changesQuery.isLoading}
           changesError={changesQuery.isError ? changesQuery.error : undefined}
           onRetryChanges={() => void changesQuery.refetch()}
+          onRemove={isAdmin ? setRemoving : undefined}
         />
       </div>
     );
@@ -489,6 +495,14 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
         >
           <VocabularyPanel client={client} />
         </div>
+      ) : null}
+
+      {removing ? (
+        <RemoveFactDialog
+          factId={removing.id}
+          client={client}
+          onClose={() => setRemoving(null)}
+        />
       ) : null}
 
       {tab === "drops" ? (

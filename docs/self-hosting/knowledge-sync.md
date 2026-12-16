@@ -245,6 +245,7 @@ counts them per reason:
 | Reason | The file |
 | --- | --- |
 | `too_large` | is over 1 MB |
+| `unreadable` | could not be opened |
 | `not_text` | is binary |
 | `encoding` | is text that is neither UTF-8 nor UTF-16 |
 | `nul` | is text that holds a NUL character |
@@ -357,6 +358,102 @@ An `index_paths` glob that names an excluded directory as a path segment, such
 as `generated/**`, brings that directory back. `.git`, `.hg` and `.svn` never
 come back. A directory left out this way counts in `resources_skipped`: in a
 git checkout as the files git lists under it, elsewhere as one entry.
+
+## Reading documents for facts
+
+SCF can read a source's documents with the configured model and add what they
+state to the world model. Every source starts off. An admin switches one on
+with the switch under **Facts** on the Knowledge page, or with
+`PUT /knowledge/sources/{id}/reading` and `{"pages_per_day": 100}`; `0`
+switches it off again. This sends the documents' text to the model provider
+and costs tokens.
+
+- **What is read**: Markdown and plain-text files, tracker issues, and MCP
+  resources that are text. Code, commits and pull requests are not read, and
+  neither is a document over 200,000 characters.
+- **When**: the worker queues new and changed documents within a minute of a
+  sync, or of switching the source on. Search works before they are read. An
+  unchanged document is not read again, and of a changed one only the
+  paragraphs that changed.
+- **The daily limit** counts pages. A page is one model call over at most
+  6,000 characters. A document that does not fit in what is left of the day
+  waits until the next day (UTC). One with more pages than the whole limit
+  fails, and says so. Every try counts.
+- **Failures**: a reading that fails is tried again after 1, 5 and 25 minutes.
+  After that the Knowledge page shows the document as failed, with the reason.
+  Saving the limit again tries the failed and waiting documents once more.
+- **Cost**: each reading records its model, tokens and cost. The Knowledge
+  page shows a source's total, and `GET /world/documents` each document's.
+
+A document is data to the model: its text cannot call a tool. A reading adds
+facts and suggestions, and withdraws a fact only as described below.
+
+## Versions of a document
+
+A changed document keeps its earlier versions. A quote under a fact opens the
+version it was read from, scrolled to the quote. That page lists the other
+versions and the facts read from the document.
+
+After a changed document is read, a fact is withdrawn with the reason
+`unstated` when all of these hold:
+
+- None of its quotes is in the newest version that was read of any document,
+  ignoring spacing. The model is not asked, so a fact it fails to repeat stays.
+- It comes from documents alone: nobody entered, corrected or accepted it.
+- It has no end. A fact that a later value ended is history.
+
+A reading that fails withdraws nothing.
+
+**How many versions are kept**: the text of the newest 5 by default. An admin
+sets 1 to 50 for a source on the Knowledge page, or with `versions_kept` in
+`PUT /knowledge/sources/{id}/reading`. An older version keeps its text while a
+fact still quotes it.
+
+**Deleting a document**: anyone with write access who is signed in on the web
+can delete one, on its page or under **Documents** on the Knowledge page. It
+leaves search, the facts that only it states are withdrawn with the reason
+`source_deleted`, and later syncs leave it out. **Undo** brings all of it back
+for 30 days; its passages are found by meaning again after the next sync. Then
+its text is deleted. To leave no trace of a fact's words, use
+[Removing a fact for good](#removing-a-fact-for-good).
+
+**A document gone from its source** is treated the same way once a sync has
+removed it from the index, and it returns by itself when the source has it
+again. A sync that fails, stops half-way or reads nothing never counts, and
+neither does a file that is there but could not be read.
+
+## Removing a fact for good
+
+Withdrawing a fact keeps it readable at a past moment. When its words have to
+go, such as a person's data or a customer's after the agreement ends, an admin
+signed in on the web opens the thing on the Knowledge graph page and chooses
+**Remove for good** beside the fact. An API key, an agent and a member can't.
+
+The dialog lists what goes: the fact, its earlier and later versions, copies,
+facts worked out from it, their quotes, and the suggestions, stored documents
+and search passages that hold a quote. Other facts with the same value are
+listed unticked. The words are then blanked, in one transaction, and can't be
+brought back. What stays is which fact it was, who removed it, when, and the
+kind of reason. A read at a past moment says "Removed".
+
+Reading the same document again brings back neither the fact nor the passage,
+and a person who states the fact again is refused (`409`). A rewritten passage
+is found by its words at once, and by its meaning after the source's next sync.
+
+It does not reach:
+
+- **Older backups.** They still hold the words. Restoring one brings them back,
+  and the removal has to be repeated.
+- **The original document.** Whoever owns it has to change it.
+- **Records of past agent work** that used the fact: run transcripts, pull
+  requests and logs, and what the model provider keeps under its own terms.
+- **Audit entries from before this release**, which hold up to 200 characters
+  of a fact. They are chained and can't change. Later ones hold ids only.
+- **The same information in other words**, which is not recognised.
+
+What was removed is recognised by hashes made with the instance secret. After
+that secret changes, reading a document that still holds the words brings them
+back, and they have to be removed again.
 
 ## Credentials in indexed text
 

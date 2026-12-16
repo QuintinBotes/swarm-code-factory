@@ -46,4 +46,5 @@ class SentryAlertAdapter(BaseAlertAdapter):
             severity=severity,
             service=str(project) if project else None,
             description=str(event.get("culprit") or "") or None,
+            resolved=payload.get("action") == "resolved",
         )

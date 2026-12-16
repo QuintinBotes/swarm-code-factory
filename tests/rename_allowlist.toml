@@ -217,7 +217,7 @@ reason = "Key-derivation and MAC labels (forge-secret-enc-v1, forge-cipher, forg
 [[spans]]
 pattern = '\bforge-package\.yaml\b'
 category = "compatibility"
-reason = "The manifest file name inside signed marketplace packages."
+reason = "The manifest file name before the rename: registries and signed packages from before it serve forge-package.yaml, which is still fetched until 0.2.0 (new packages are scf-package.yaml)."
 
 [[spans]]
 pattern = '(?<=:-)forge\b|(?<=%2F)forge\b'
@@ -242,7 +242,7 @@ reason = "Fields that are persisted or on the wire, and the Python names that ca
 [[spans]]
 pattern = '\bforge_(repo_url|repo_ref|repos|sandbox_egress|egress|secret_key|test|world_fact_guard|block_mutation)\b|\bforge_test_|\bforge_(?=\{|<|\(\?:|"|\.\.\.|\[)|\bnotaforgekey\b|\\bforge_(?=\(\?:)'
 category = "compatibility"
-reason = "Names of deployed or stored things: Terraform variables in operators' tfvars (forge_repo_url, forge_repo_ref), Docker volume, network and secret names (forge_repos, forge_sandbox_egress, forge_secret_key, and a test's stand-in network), the forge_test database, database trigger and function names (forge_world_fact_guard, forge_block_mutation), and the forge_ credential prefix in code that builds or matches it."
+reason = "Names of deployed or stored things: Terraform variables in operators' tfvars from before the rename (forge_repo_url, forge_repo_ref; read until 0.2.0 next to scf_repo_url, scf_repo_ref), Docker volume, network and secret names (forge_repos, forge_sandbox_egress, forge_secret_key, and a test's stand-in network), the forge_test database, database trigger and function names (forge_world_fact_guard, forge_block_mutation), and the forge_ credential prefix in code that builds or matches it."
 
 [[spans]]
 pattern = '\btest_(conflict_forge_wins_is_deterministic|generate_api_token_has_forge_prefix|reaper_reaps_forge_sandbox_containers|resolve_conflict_applies_winner_forge|resolve_conflict_forge_winner_refused_under_external_wins|shipped_forge_swe_suite_is_frozen_and_valid)\b'

@@ -11,6 +11,7 @@ import type {
   ProposalOut,
   WorldFactText,
   WorldPrecision,
+  WorldRemovalReason,
 } from "@/lib/api/types";
 
 /**
@@ -25,6 +26,9 @@ export function errorDetail(error: unknown): string {
       const detail = (body as { detail?: unknown }).detail;
       if (typeof detail === "string" && detail !== "") {
         return detail;
+      }
+      if (detail && typeof detail === "object" && "message" in detail) {
+        return String(detail.message);
       }
       if (Array.isArray(detail)) {
         const messages = detail
@@ -155,6 +159,21 @@ export function formatTimestamp(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
 }
 
+/** The kinds of reason a fact is removed for. */
+export const REMOVAL_REASONS: Record<WorldRemovalReason, string> = {
+  personal_data: "Personal data",
+  agreement_ended: "An agreement ended",
+  added_by_mistake: "Added by mistake",
+  other: "Another reason",
+};
+
+/** What is left to say of a fact that was removed for good. */
+export function formatRemoved(fact: FactOut): string {
+  const reason = REMOVAL_REASONS[fact.removed_reason as WorldRemovalReason];
+  const on = fact.removed_at ? ` on ${formatTimestamp(fact.removed_at)}` : "";
+  return `Removed${on}${reason ? `: ${reason.toLowerCase()}` : ""}`;
+}
+
 /** Confidence as a whole-number percentage (`0.92` → `92%`). */
 export function formatConfidence(confidence: number): string {
   return `${Math.round(confidence * 100)}%`;
@@ -242,4 +261,32 @@ export function gateSummary(gate: Record<string, unknown>): string | null {
     return `${decision} (${formatConfidence(confidence)})`;
   }
   return decision;
+}
+
+/** Where a document is, without the source's id. */
+export function documentName(document: { path: string | null; source_ref: string }): string {
+  return document.path ?? sourceName(document.source_ref);
+}
+
+export function sourceName(sourceRef: string): string {
+  return sourceRef.replace(/^knowledge:[^/]*\//, "");
+}
+
+/** The start and end of `quote` in `text`, however either is spaced. */
+export function findQuote(text: string, quote: string): [number, number] | null {
+  const letters = [...quote.replace(/\s+/g, "")];
+  if (letters.length === 0) return null;
+  const pattern = letters.map((c) => c.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")).join("\\s*");
+  const match = new RegExp(pattern).exec(text);
+  return match ? [match.index, match.index + match[0].length] : null;
+}
+
+const WITHDRAWN: Record<string, string> = {
+  source_deleted: "source deleted",
+  unstated: "no document states it any more",
+};
+
+/** Why a fact was withdrawn, in words. */
+export function formatWithdrawn(reason: string): string {
+  return WITHDRAWN[reason] ?? reason;
 }

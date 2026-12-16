@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -308,3 +309,78 @@ def test_a_report_run_reads_a_connected_repository_and_no_path_of_the_callers(
 
     assert resp.status_code == 202, resp.text
     assert "repo_path" not in enqueued[0].context
+
+
+# -- a report run on a local checkout (#649) ---------------------------------------- #
+
+LOCAL = {"objective": "Measure it", "run_kind": "report", "local_root": "sample"}
+
+
+@pytest.fixture
+def sync_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, environment: Callable[[str], None]
+) -> Path:
+    """The workspace's sync directory, holding the checkout ``sample``."""
+    (tmp_path / "sync" / str(TEST_WORKSPACE_ID) / "sample").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.setenv("SCF_KNOWLEDGE_SYNC_ROOT", str(tmp_path / "sync"))
+    environment("production")
+    return tmp_path / "sync"
+
+
+def test_a_report_run_on_a_local_checkout_goes_to_the_worker_with_no_repository(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    sync_dir: Path,
+) -> None:
+    resp = client.post("/agent/runs", json=LOCAL)
+
+    assert resp.status_code == 202, resp.text
+    [objective] = enqueued
+    assert objective.local_root == "sample" and objective.repo_targets == []
+    # The worker resolves the path itself; the API hands it none.
+    assert "repo_path" not in objective.context
+
+
+@pytest.mark.parametrize(
+    ("extra", "code", "reason"),
+    [
+        ({"local_root": "../../elsewhere"}, 403, "outside the workspace's sync directory"),
+        ({"local_root": "/etc"}, 403, "outside the workspace's sync directory"),
+        ({"local_root": "missing"}, 422, "missing or not a directory"),
+        ({"repo_targets": [{"repo": REPO}]}, 422, "exactly one repository"),
+        ({"run_kind": "change"}, 422, "only a report run"),
+    ],
+)
+def test_a_local_checkout_the_api_cannot_honour_is_refused(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    sync_dir: Path,
+    extra: dict[str, Any],
+    code: int,
+    reason: str,
+) -> None:
+    resp = client.post("/agent/runs", json={**LOCAL, **extra})
+
+    assert resp.status_code == code, resp.text
+    assert reason in resp.text
+    assert _nothing_ran(agent_session, enqueued)
+
+
+def test_without_a_sync_directory_no_local_checkout_is_read(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    environment: Callable[[str], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SCF_KNOWLEDGE_SYNC_ROOT", raising=False)
+    environment("development")
+
+    resp = client.post("/agent/runs", json=LOCAL)
+
+    assert resp.status_code == 403, resp.text
+    assert "SCF_KNOWLEDGE_SYNC_ROOT is unset" in resp.text
+    assert _nothing_ran(agent_session, enqueued)

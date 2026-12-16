@@ -253,7 +253,7 @@ def test_a_registry_that_cannot_answer_pauses_for_a_person(
     assert stored.startswith("could_not_verify")
     # the worker's fault: a person is asked, the builder's retries are not spent
     assert result.pause_reason == (
-        "dependency_check could not verify: requirements.txt:1: pypi did not answer (TimeoutError)"
+        "could_not_verify: dependency_check: requirements.txt:1: pypi did not answer (TimeoutError)"
     )
 
 
@@ -268,7 +268,7 @@ def test_a_worker_without_bandit_pauses_for_a_person(
     result = _checks(factory, run_id, Reviewer())
 
     assert result.results["sast"] is False
-    assert result.pause_reason == "sast could not verify: bandit is not installed on this worker"
+    assert result.pause_reason == "could_not_verify: sast: bandit is not installed on this worker"
 
 
 def test_a_secret_added_then_removed_in_a_later_commit_is_found(
