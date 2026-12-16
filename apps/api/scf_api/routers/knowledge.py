@@ -114,7 +114,9 @@ from scf_world.documents import (
     document_counts,
     pages_per_day,
     set_pages_per_day,
+    set_versions_kept,
     used_today,
+    versions_kept,
 )
 
 router = APIRouter(
@@ -659,8 +661,10 @@ def set_source_reading(
     found = _assert_source_in_workspace(factory, source_id, principal.workspace_id)
     with factory() as session:
         source = session.get_one(KnowledgeSource, found.id, with_for_update=True)
-        before = pages_per_day(source.config)
+        before = _reading_settings(source)
         set_pages_per_day(session, source, request.pages_per_day)
+        if request.versions_kept is not None:
+            set_versions_kept(session, source, request.versions_kept)
         SqlAuditWriter(session).emit(
             AuditEvent(
                 workspace_id=principal.workspace_id,
@@ -668,12 +672,19 @@ def set_source_reading(
                 actor_id=principal.user_id,
                 target_type="knowledge_source",
                 target_id=source.id,
-                before={"pages_per_day": before},
-                after={"pages_per_day": request.pages_per_day},
+                before=before,
+                after=_reading_settings(source),
             )
         )
         session.commit()
         return _reading(session, source)
+
+
+def _reading_settings(source: KnowledgeSource) -> dict[str, int]:
+    return {
+        "pages_per_day": pages_per_day(source.config),
+        "versions_kept": versions_kept(source.config),
+    }
 
 
 def _reading(session: Session, source: KnowledgeSource) -> KnowledgeReading:
@@ -681,7 +692,7 @@ def _reading(session: Session, source: KnowledgeSource) -> KnowledgeReading:
 
     documents, cost = document_counts(session, source.id)
     return KnowledgeReading(
-        pages_per_day=pages_per_day(source.config),
+        **_reading_settings(source),
         pages_today=used_today(session, source.id, now=datetime.now(UTC)),
         cost_usd=float(cost),
         documents=documents,

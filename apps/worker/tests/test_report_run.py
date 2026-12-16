@@ -237,3 +237,108 @@ def test_outside_development_a_report_run_is_not_refused_as_ungoverned(
     report = AgentObjective.model_validate({**target, "run_kind": "report"})
     assert _refuse_ungoverned_run(report) is None
     assert _refuse_ungoverned_run(AgentObjective.model_validate(target)) is not None
+
+
+# --------------------------------------------------------------------------- #
+# A local checkout in the workspace's sync directory, in place of a repository  #
+# --------------------------------------------------------------------------- #
+
+WORKSPACE = uuid.UUID(int=7)
+
+
+def _tree_state(root: Path) -> dict[str, tuple[int, int]]:
+    """Every path under ``root`` with its size and modification time."""
+    return {
+        str(p.relative_to(root)): (p.lstat().st_size, p.lstat().st_mtime_ns)
+        for p in sorted(root.rglob("*"))
+    }
+
+
+@pytest.fixture
+def local_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A checkout in the workspace's sync directory, with work not yet committed."""
+    from scf_worker import syncer
+
+    sync_root = tmp_path / "sync"
+    checkout = _repo(sync_root / str(WORKSPACE))
+    (checkout / "NOTES.md").write_text("not committed\n")
+    (checkout / ".gitignore").write_text("build/\n")
+    (checkout / "build").mkdir()
+    (checkout / "build" / "out.bin").write_text("ignored\n")
+    monkeypatch.setattr(syncer, "knowledge_sync_root", lambda: str(sync_root))
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    return checkout
+
+
+def _run_local(
+    monkeypatch: pytest.MonkeyPatch, local_root: str, *responses: ModelResponse
+) -> dict[str, Any]:
+    scripted = ScriptedModelClient(responses=list(responses))
+    real = agent_runner_module.build_agent_runner
+    monkeypatch.setattr(
+        agent_runner_module,
+        "build_agent_runner",
+        lambda **kw: real(**{**kw, "model_client": scripted}),
+    )
+    return run_agent_task(
+        {
+            "objective": "Report what the notes say",
+            "run_kind": "report",
+            "local_root": local_root,
+            "context": {"workspace_id": str(WORKSPACE)},
+        }
+    )
+
+
+def test_a_report_run_reads_a_local_checkout_as_it_is_and_leaves_it_untouched(
+    local_checkout: Path, opened: list[SandboxSpec], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _tree_state(local_checkout)
+
+    result = _run_local(
+        monkeypatch,
+        "sample",
+        tool_response("read_file", {"path": "NOTES.md"}),
+        tool_response("list_dir", {"path": "."}),
+        tool_response("run_command", {"name": "count"}),
+        finish_response("# Notes\n\nNot committed.", confidence=0.95),
+    )
+
+    assert result["status"] == RunStatus.SUCCEEDED.value, result["error"]
+    assert result["artifacts"]["report"]["markdown"] == "# Notes\n\nNot committed."
+    observed = [s["observation"] for s in result["steps"] if s["observation"]]
+    assert observed[0] == "not committed\n"  # the working tree, not the last commit
+    assert "build" not in observed[1]  # what the checkout ignores is left out
+    assert observed[2].startswith("exit 0 in ")
+    [spec] = opened
+    assert spec.read_only_workspace is True and spec.kind is SandboxKind.CONTAINER
+    # Nothing in the checkout changed, its .git included: no index, worktree or ref.
+    assert _tree_state(local_checkout) == before
+
+
+@pytest.mark.parametrize("root", ["../elsewhere", "missing", "/etc"])
+def test_a_local_root_outside_the_sync_directory_or_missing_is_refused(
+    local_checkout: Path, opened: list[SandboxSpec], monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    (local_checkout.parent.parent / "elsewhere").mkdir()
+
+    result = _run_local(monkeypatch, root, finish_response("done", confidence=0.95))
+
+    assert result["status"] == RunStatus.FAILED.value
+    assert "outside the workspace's sync directory" in result["error"] or (
+        "missing or not a directory" in result["error"]
+    )
+    assert opened == []
+
+
+def test_without_a_sync_directory_a_local_root_is_refused(
+    local_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scf_worker import syncer
+
+    monkeypatch.setattr(syncer, "knowledge_sync_root", lambda: None)
+
+    result = _run_local(monkeypatch, "sample", finish_response("done", confidence=0.95))
+
+    assert result["status"] == RunStatus.FAILED.value
+    assert "SCF_KNOWLEDGE_SYNC_ROOT" in result["error"]
