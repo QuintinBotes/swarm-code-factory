@@ -447,8 +447,10 @@ def trip_fuse(session: Session, row: RepositoryAutonomy, cause: str, *, now: dat
         return False
     _set_level(session, row, SUPERVISED, cause=cause, actor=FUSE, now=now)
     # #625 will page; until then this line is what an alert can match.
+    # A pause reason is a person's text: one line, so it cannot forge another entry.
+    one_line = cause.replace("\r", " ").replace("\n", " ")
     logger.critical(
-        "autonomy fuse tripped on repository %s: %s", row.repository_connection_id, cause
+        "autonomy fuse tripped on repository %s: %s", row.repository_connection_id, one_line
     )
     return True
 
