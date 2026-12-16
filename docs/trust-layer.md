@@ -35,6 +35,14 @@ binds every activity except `scf.resume_agent`:
   configured one.
 - **The agent** runs the task's objective in a per-run worktree, on one
   `agent_run` row per attempt, and records the run branch and its head commit.
+- **The clarifier** (#625) reads an attempt that stopped to ask a person something
+  (`model_choice` or `confidence_gate`), before that person is asked. It is a
+  read-only agent on the builder's model, over the spec and the commit the attempt
+  left. It answers only with what the spec or a file it names says; then the agent
+  runs once more and sees the question and the answer, as data. With no such
+  answer, a failure, or a second question, the run pauses for a person as before.
+  Each question and answer is on the run's context under `clarifications`. A stop
+  for any other reason (a denied tool call, a spent cap) never reaches it.
 - **The checks** run the repository's declared `policy.commands`, from the
   default branch, on a fresh worktree of that head commit, in a sandbox asked for
   no network (see the limitations below). A repository that declares none fails
