@@ -116,6 +116,52 @@ Each decision is written to the audit log with its reason (for example
 `sender_permission_insufficient` or `sender_permission_unknown`) and, on GitHub
 Issues, the permission GitHub reported.
 
+### Starting work without the run label
+
+Intake is off by default. A workspace admin can enable it with
+`PUT /autonomy/intake`. Use `GET /autonomy/intake` to read the current settings.
+For example, this body allows up to three intake runs per repository each UTC day.
+
+```json
+{
+  "sources": ["tracker_ready", "dependency_update", "flaky_check"],
+  "daily_cap": 3
+}
+```
+
+The default cap is one. Set it to zero to hold all intake starts, or set
+`sources` to an empty list to turn intake off. The allowance is shared across
+boards that route to the same repository. Applying a run label still uses the
+sender checks above and does not consume this allowance.
+
+SCF checks eligible tasks every five minutes. Each task needs one link to an
+open issue on a connected, dispatch-enabled tracker with inbound sync and a
+route to a connected repository. SCF re-reads the issue before starting work.
+
+| Source | Evidence |
+| --- | --- |
+| `tracker_ready` | Triage moved the board task to `ready_for_agent`. Ordinary sync can set `ready` on any open issue, so that status alone is insufficient. |
+| `dependency_update` | The synced task and the re-fetched issue both carry the same `dependencies` or `dependency-update` label. |
+| `flaky_check` | The latest workflow succeeded or failed and its last check attempt recorded a flaky gate check. SCF requests a fix for the named checks and excludes recursive flaky-check follow-ups. |
+| `repair` | Reserved for #629. It produces no runs yet. |
+
+A saved automation can request the same evaluation for its triggering task
+with `{"type": "dispatch_run", "source": "tracker_ready"}`. The workspace must
+enable that source. The rule cannot supply the evidence, repository or objective.
+
+Only `exception_only` and `dark` repositories can start this way. A pause,
+stop or autonomy override blocks intake. SCF checks the automatic spend budget
+and daily allowance before starting a run. At `max_active_runs`, items wait in
+the existing dispatch queue in priority order, oldest first within a priority.
+SCF rechecks eligibility when a slot opens. A ready dependency update consumes
+one start even when both sources are enabled.
+
+Look in `context.trigger.intake` on a workflow run or `inputs.context.intake`
+on a direct agent run for the source, trigger and repository. The audit event
+`autonomy.intake_refused` records policy refusals, including
+`repository_daily_cap_reached`. Eligible work can start on a later sweep once
+the hold clears.
+
 ### Adding a provider SCF doesn't ship
 
 Because adapters are a registered seam, adding a new one is: implement a
