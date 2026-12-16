@@ -356,7 +356,7 @@ def test_each_item_names_why_it_needs_a_person(
 ) -> None:
     """#625: the typed reason the inbox groups by, and a run that escalated on its own."""
     client = make_client()
-    _approval(client)
+    _approval(make_client(user_id=PRODUCER_ID))
     _run(workflow_db, context={"parked": {"state": "x", "visit": 1, "reason": "budget_exhausted"}})
     stop = {"to_state": "needs_human_input", "event": "low_confidence"}
     for reason in ("out_of_scope: a.py", "reviewer_unavailable", "something else"):
