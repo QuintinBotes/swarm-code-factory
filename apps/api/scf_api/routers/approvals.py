@@ -48,6 +48,7 @@ from scf_api.services.approval_service import (
     to_decider,
 )
 from scf_api.services.audit import SqlAuditWriter
+from scf_api.services.automation_actions import AUTO_INTEGRATION_SUBJECT
 from scf_api.services.held_out import ScenariosUndecided, ensure_scenarios_decided
 from scf_api.services.workflow_gate_hook import (
     APPROVED_EVENT_BY_GATE,
@@ -175,7 +176,10 @@ async def create_approval(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"{body.subject_type} gates are opened by the workflow engine",
         )
-    if body.gate_type is GateType.AUTOMATION_ACTION:
+    if (
+        body.gate_type is GateType.AUTOMATION_ACTION
+        and body.subject_type != AUTO_INTEGRATION_SUBJECT
+    ):
         # Approving one runs the action the automation executor stored for it (#191).
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

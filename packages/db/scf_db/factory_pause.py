@@ -40,6 +40,15 @@ def pauses_in_force(
     stops = session.scalars(select(FactoryStop).where(FactoryStop.resumed_at.is_(None)))
     covered = [FactoryPause.repository_connection_id.is_(None)]
     if names := {repo.lower() for repo in repos}:
+        # Pipelines can store a GitHub URL while the connection names owner/repo.
+        names |= {
+            name.strip()
+            .rstrip("/")
+            .removeprefix("https://github.com/")
+            .removeprefix("github.com/")
+            .removesuffix(".git")
+            for name in names
+        }
         connection = RepositoryConnection
         covered.append(
             FactoryPause.repository_connection_id.in_(
