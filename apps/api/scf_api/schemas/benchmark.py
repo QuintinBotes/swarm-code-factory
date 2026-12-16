@@ -11,8 +11,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from scf_contracts.legacy_names import adopt_renamed_keys
 from scf_eval.benchmark import (
     BenchmarkScore,
     CategoryScore,
@@ -36,13 +37,18 @@ class SubmitBenchmarkRequest(BaseModel):
     submitter_contact: str | None = None
     model_label: str = Field(min_length=1, max_length=255)
     agent_mode: str = "single_agent"
-    forge_version: str | None = None
+    scf_version: str | None = None
     #: Redacted by the service before persist; BYOK keys never survive ingest.
     config: dict[str, Any] = Field(default_factory=dict)
     #: Optional drift guard: when provided it must equal the suite's hash (409).
     suite_content_hash: str | None = None
     claimed: BenchmarkScore
     bundles: list[ReplayBundle]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _field_names_before_the_rename(cls, data: Any) -> Any:
+        return adopt_renamed_keys(data, {"forge_version": "scf_version"})
 
 
 class BenchmarkSuiteOut(BaseModel):
@@ -66,7 +72,7 @@ class SubmissionOut(BaseModel):
     benchmark_version: str
     model_label: str
     agent_mode: str
-    forge_version: str | None
+    scf_version: str | None
     composite_score: float | None
     scores: BenchmarkScore | None
     status: SubmissionStatus
@@ -113,7 +119,7 @@ class PublicLeaderboardEntry(BaseModel):
     agent_mode: str
     composite_score: float
     verified: bool
-    forge_version: str | None
+    scf_version: str | None
     submitter_name: str
     submitter_org: str | None
     per_category: list[CategoryScore]
@@ -137,7 +143,7 @@ class PublicSubmissionDetail(BaseModel):
     version: str
     model_label: str
     agent_mode: str
-    forge_version: str | None
+    scf_version: str | None
     composite_score: float
     verified: bool
     #: Breakdown only — no raw payloads.

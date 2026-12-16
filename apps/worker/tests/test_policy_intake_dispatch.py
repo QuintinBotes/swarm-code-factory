@@ -79,7 +79,7 @@ def add(factory, board, tracker, number="1", *, status=TaskStatus.READY_FOR_AGEN
             PMTaskLink(
                 workspace_id=WS,
                 connection_id=board,
-                forge_task_id=task.id,
+                scf_task_id=task.id,
                 provider=connection.provider,
                 external_id=number,
                 external_key=f"acme/widgets#{number}",

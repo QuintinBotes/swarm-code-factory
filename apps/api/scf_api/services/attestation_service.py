@@ -110,13 +110,13 @@ def _names_commit(row: Attestation, repository: str, head_commit: str) -> bool:
     )
 
 
-def _signed_verification(row: Attestation) -> Mapping[str, Any]:
-    """The verification summary ``row`` signed, ``{}`` when it has none."""
+def _signed_predicate(row: Attestation) -> Mapping[str, Any]:
+    """The predicate signed in ``row``, or ``{}`` when unreadable."""
     try:
         statement = decode_statement(dict(row.envelope or {}).get("payload", ""))
     except (ValueError, TypeError):
         return {}
-    return statement.predicate.get("verification") or {}
+    return statement.predicate
 
 
 def attestation_for(
@@ -404,6 +404,7 @@ class AttestationService:
         repository: str,
         head_commit: str,
         phase: Literal["pr", "merge"] = "pr",
+        policy_approver: str | None = None,
     ) -> Attestation:
         """The attestation for a governed run's pull request, minted once (#175).
 
@@ -417,14 +418,21 @@ class AttestationService:
             raise ValueError(f"workflow_run {workflow_run_id} not found")
         ci = self._verification(run, head_commit, phase).ci
         for row in self._repo.list(run.workspace_id, workflow_run_id=workflow_run_id):
-            signed = _signed_verification(row)
+            predicate = _signed_predicate(row)
+            signed = predicate.get("verification") or {}
             if (
                 _names_commit(row, repository, head_commit)
                 and signed.get("phase", "pr") == phase
                 and (phase == "pr" or signed.get("ci") == ci)
+                and (policy_approver is None or predicate.get("policy_approver") == policy_approver)
             ):
                 return row
-        return self.attest_changeset(workflow_run_id, head=(repository, head_commit), phase=phase)
+        return self.attest_changeset(
+            workflow_run_id,
+            head=(repository, head_commit),
+            phase=phase,
+            policy_approver=policy_approver,
+        )
 
     # ---------------------------------------------------------------- reads #
 

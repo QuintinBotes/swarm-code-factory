@@ -49,6 +49,7 @@ from scf_contracts import (
 )
 from scf_contracts import RunStatus as ResultStatus
 from scf_contracts.audit import canonical_json
+from scf_contracts.autonomy import PolicyApproval
 from scf_contracts.review import ReviewVerdict
 from scf_contracts.run_context import (
     CHECKS_KEY,
@@ -265,7 +266,7 @@ def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
     """
     create = make_create_approval_fn(factory)
 
-    async def create_for_owned_run(inp: ApprovalInput) -> uuid.UUID:
+    async def create_for_owned_run(inp: ApprovalInput) -> uuid.UUID | PolicyApproval:
         with factory() as session:
             run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             if inp.gate == "pr":
@@ -703,6 +704,26 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         # The head SCF delivered to the pull request (#387), else the builder's.
         delivered = (run.context.get(PULL_REQUEST_KEY) or {}).get("head")
         head = delivered or artifacts.get("head_commit")
+        # Bind the merge attestation to the head that actually earned approval.
+        approval = session.scalar(
+            select(ApprovalRequest)
+            .where(
+                ApprovalRequest.workspace_id == req.workspace_id,
+                ApprovalRequest.workflow_run_id == run.id,
+                ApprovalRequest.subject_type == "workflow_run",
+                ApprovalRequest.gate == ApprovalGate.PR,
+                ApprovalRequest.status == ApprovalStatus.APPROVED,
+            )
+            .order_by(ApprovalRequest.decided_at.desc())
+            .limit(1)
+        )
+        policy_approver = (
+            approval.payload.get("policy_decider")
+            if approval is not None and approval.decided_by_id is None
+            else None
+        )
+        if policy_approver and approval is not None and approval.payload.get("policy_head") != head:
+            return GuardInputs(plan_required=True, ci_status_green=False, spec_validated=False)
         spec_validated, spec_source = _spec_validated(
             factory, session, task, run, str(head) if head else None
         )
@@ -737,7 +758,11 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         run.context = {**run.context, MERGE_GUARD_KEY: record}
         if target is not None and head:  # what CI said, signed for the same head (#394)
             AttestationService(session).attest_pull_request(
-                req.workflow_run_id, repository=target.repo, head_commit=str(head), phase="merge"
+                req.workflow_run_id,
+                repository=target.repo,
+                head_commit=str(head),
+                phase="merge",
+                policy_approver=policy_approver,
             )
         session.commit()
     return GuardInputs(plan_required=True, ci_status_green=green, spec_validated=spec_validated)

@@ -637,12 +637,12 @@ criterion `not_met` or would not accept) and the false rejects (the gate failed
 earlier on the run, and the person accepted). It never names the auditor.
 `failed_outcomes` stays `unmeasured` until #228 records outcome verdicts.
 
-### The auto-approver, in shadow (#615)
+### Gate approval by policy (#615)
 
 When a governed run's `spec`, `plan` or `pr` gate opens, the worker records what
-policy would decide there, and why, as an `autonomy.gate_opinion` audit entry. It
-decides nothing: a person decides every gate as before, and no gate shows the
-opinion, so that it cannot sway them. It would approve only when all of these hold:
+policy would decide there, and why, as an `autonomy.gate_opinion` audit entry.
+People deciding a pending gate never see this opinion. Policy considers approval
+under these conditions:
 
 - **`spec`:** the run has acceptance criteria and none is of kind `person`
   (`- **AC-1** (kind=person): ...` in `spec.md`), a held-out scenario is present
@@ -657,7 +657,18 @@ in the plan's predicted paths, or in the task's `allowed_paths` when it predicts
 With neither, the rules' `fallback` applies. A change whose final class is above its
 run's estimate is an estimate miss, and is not integrated automatically.
 
-A `pr` gate opens before its checks have run, so it is judged again within five
+For each gate separately, the repository needs at least 50 human decisions and a
+95% Wilson lower bound of at least 0.95 for agreement. Even perfect agreement needs
+73 decisions to clear that bound. The worker checks the effective level at decision
+time. Only `exception_only` and `dark` repositories with enforcing risk rules can
+use policy approval. Requirements for a person and the risk threshold still apply.
+
+An earned approval goes straight into the gate history and audit log as
+`policy:<id>@<digest>`. It opens no inbox request and never counts toward agreement.
+A fuse trip, pause or kill switch returns undecided gates to human review. A retry
+of an already approved gate keeps its original decision.
+
+A `pr` gate can open before its checks finish, so it is judged again within five
 minutes of a person's decision, and only that opinion counts.
 `GET /autonomy/agreement` reports, per repository, how many built changes were
 compared with their estimate and how many were above it, and per gate how many people

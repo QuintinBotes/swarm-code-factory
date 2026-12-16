@@ -7,8 +7,8 @@ from alembic import op
 
 from scf_db.base import json_type
 
-revision = "0095_repair_items"
-down_revision = "0094_repository_autonomy"
+revision = "0096_repair_items"
+down_revision = "0095_scf_column_names"
 branch_labels = None
 depends_on = None
 

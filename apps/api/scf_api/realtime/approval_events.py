@@ -120,7 +120,12 @@ async def create_published(
     """
     request = await service.create(**fields)
     # publish_sync blocks on Redis; keep it off the caller's event loop.
-    await anyio.to_thread.run_sync(publish_sync, redis_url, requested(request))
+    event = (
+        decided(request, decided_by=request.gate_payload["policy_decider"], surface="system")
+        if request.status is GateStatus.APPROVED
+        else requested(request)
+    )
+    await anyio.to_thread.run_sync(publish_sync, redis_url, event)
     return request
 
 

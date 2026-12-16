@@ -20,11 +20,11 @@ def test_repair_columns_upgrade_and_downgrade(tmp_path: Path) -> None:
         return {c["name"] for c in inspect(engine).get_columns("change_outcome")}
 
     try:
-        command.upgrade(cfg, "0095_repair_items")
+        command.upgrade(cfg, "0096_repair_items")
         assert names <= columns()
-        command.downgrade(cfg, "0094_repository_autonomy")
+        command.downgrade(cfg, "0095_scf_column_names")
         assert not names & columns()
-        command.upgrade(cfg, "0095_repair_items")
+        command.upgrade(cfg, "0096_repair_items")
         assert names <= columns()
     finally:
         engine.dispose()

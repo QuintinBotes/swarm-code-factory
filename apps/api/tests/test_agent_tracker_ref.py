@@ -163,7 +163,7 @@ def _seed_tracker(
             PMTaskLink(
                 workspace_id=workspace_id,
                 connection_id=conn.id,
-                forge_task_id=task.id,
+                scf_task_id=task.id,
                 provider=DbPMProvider.GITHUB_ISSUES,
                 external_id="42",
                 external_key="acme/widgets#42",

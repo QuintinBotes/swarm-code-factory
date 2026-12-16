@@ -184,9 +184,9 @@ class SqlBoardWriter:
     def __init__(self, session_factory: sessionmaker[Session], workspace_id: uuid.UUID) -> None:
         self._board = SqlAlchemyBoardService(session_factory, workspace_id)
 
-    def get(self, forge_task_id: uuid.UUID) -> ScfTask | None:
+    def get(self, scf_task_id: uuid.UUID) -> ScfTask | None:
         try:
-            dto = self._board.get_task(forge_task_id)
+            dto = self._board.get_task(scf_task_id)
         except EntityNotFoundError:
             return None
         return _dto_to_scf_task(dto)
@@ -204,13 +204,13 @@ class SqlBoardWriter:
 
     def update(
         self,
-        forge_task_id: uuid.UUID,
+        scf_task_id: uuid.UUID,
         patch: ScfTaskPatch,
         *,
         expected_version: int | None,
         source: dict,
     ) -> ScfTask:
-        current = self._board.get_task(forge_task_id)
+        current = self._board.get_task(scf_task_id)
         updated = current.model_copy(
             update={
                 "title": patch.title,
@@ -220,7 +220,7 @@ class SqlBoardWriter:
                 "labels": list(patch.label_names),
             }
         )
-        return _dto_to_scf_task(self._board.update_task(forge_task_id, updated))
+        return _dto_to_scf_task(self._board.update_task(scf_task_id, updated))
 
 
 class _EngineAuditSink:
@@ -475,7 +475,7 @@ def process_webhook(
     return _result(
         outcome.action,
         delivery_row_id,
-        forge_task_id=str(outcome.forge_task_id) if outcome.forge_task_id else None,
+        scf_task_id=str(outcome.scf_task_id) if outcome.scf_task_id else None,
         external_id=outcome.external_id,
         dispatch_action=dispatch.action if dispatch else None,
         dispatch_reason=dispatch.reason if dispatch else None,
@@ -521,7 +521,7 @@ def sync_external_task(
     governed run always has the task a workflow run needs (#171).
     """
     _, engine = _sync_engine(session_factory, connections, connection, audit or AuditLog())
-    return asyncio.run(engine.sync_in(external)).forge_task_id
+    return asyncio.run(engine.sync_in(external)).scf_task_id
 
 
 def _sync_engine(

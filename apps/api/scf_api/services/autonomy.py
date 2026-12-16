@@ -37,6 +37,8 @@ from scf_contracts.risk import RiskRules
 from scf_db.factory_pause import autonomy_stopped
 from scf_db.models import (
     AgentRun,
+    ApprovalRequest,
+    ApprovalStatus,
     ChangeOutcome,
     ChangeVerdict,
     IntegrationQueueEntry,
@@ -44,6 +46,7 @@ from scf_db.models import (
     RepositoryConnection,
 )
 from scf_db.models.change_audit import ChangeAudit
+from scf_db.models.enums import ApprovalGate
 from scf_obs.analytics.factory import SqlFactoryMetricsReader
 
 __all__ = [
@@ -91,6 +94,8 @@ QUIET_AFTER_FUSE = timedelta(days=14)
 TRIP_SHOWN_FOR = timedelta(days=1)
 #: The gates policy may approve (ADR-0021).
 POLICY_GATES = ("spec", "plan", "pr")
+MIN_GATE_DECISIONS = 50
+MIN_GATE_BOUND = 0.95
 
 
 class AutonomyRefused(ValueError):
@@ -176,8 +181,8 @@ def exception_only_bar(ev: Evidence) -> list[Condition]:
         decisions, agreed = ev.agreement.get(gate, (0, 0))
         bound = agreement_lower_bound(agreed, decisions) if decisions else None
         conditions += [
-            _at_least(f"agreement_decisions:{gate}", decisions, 50),
-            _at_least(f"agreement_lower_bound:{gate}", bound, 0.95),
+            _at_least(f"agreement_decisions:{gate}", decisions, MIN_GATE_DECISIONS),
+            _at_least(f"agreement_lower_bound:{gate}", bound, MIN_GATE_BOUND),
         ]
     return [
         *conditions,
@@ -472,8 +477,8 @@ def fuse_cause(
     """Why the fuse must trip on ``repository`` now, or ``None``.
 
     Two reverts or ``failed`` verdicts of policy-approved changes in 7 days trip it.
-    Policy-approved: integrated by the queue under a standing authorisation, with no
-    person's approval (#195). shortcut: add gates approved by policy once #615 enforces.
+    A policy approval of the PR gate counts, as does integration by the queue
+    under a standing authorisation (#195). Count each change only once.
     """
     since = now - FUSE_WINDOW
     entry = IntegrationQueueEntry
@@ -482,6 +487,19 @@ def fuse_cause(
         func.lower(entry.repository) == repository.lower(),
         entry.state == "integrated",
         entry.authorisation_id.is_not(None),
+    )
+    gate = ApprovalRequest
+    policy_builders = (
+        select(AgentRun.id)
+        .join(gate, gate.workflow_run_id == AgentRun.workflow_run_id)
+        .where(
+            AgentRun.workspace_id == row.workspace_id,
+            gate.workspace_id == row.workspace_id,
+            gate.gate == ApprovalGate.PR,
+            gate.status == ApprovalStatus.APPROVED,
+            gate.decided_by_id.is_(None),
+            gate.payload["policy_decider"].as_string().is_not(None),
+        )
     )
     failed = select(ChangeVerdict.change_outcome_id).where(
         ChangeVerdict.workspace_id == row.workspace_id,
@@ -494,7 +512,10 @@ def fuse_cause(
         .where(
             ChangeOutcome.workspace_id == row.workspace_id,
             func.lower(ChangeOutcome.repo_full_name) == repository.lower(),
-            ChangeOutcome.pr_number.in_(approved),
+            or_(
+                ChangeOutcome.pr_number.in_(approved),
+                ChangeOutcome.agent_run_id.in_(policy_builders),
+            ),
             or_(ChangeOutcome.reverted_at >= since, ChangeOutcome.id.in_(failed)),
         )
     )
@@ -516,11 +537,13 @@ def record_security_work(
     session.commit()
 
 
-def effective_level(session: Session, workspace_id: uuid.UUID, repository: str) -> Level:
+def effective_level(
+    session: Session, workspace_id: uuid.UUID, repository: str, *, for_update: bool = False
+) -> Level:
     """The level ``repository`` runs at now: ``supervised`` while paused, stopped or overridden."""
     if autonomy_stopped(session, workspace_id, [repository]):
         return SUPERVISED
-    level = session.scalar(
+    query = (
         select(RepositoryAutonomy.level)
         .join(
             RepositoryConnection,
@@ -533,6 +556,8 @@ def effective_level(session: Session, workspace_id: uuid.UUID, repository: str) 
             func.lower(RepositoryConnection.name) == repository.lower(),
         )
     )
+    # A decision holds the same row that a concurrent demotion or pause must update.
+    level = session.scalar(query.with_for_update(of=RepositoryAutonomy) if for_update else query)
     return level if level in LEVELS else SUPERVISED
 
 

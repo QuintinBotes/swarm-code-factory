@@ -238,7 +238,7 @@ def _seed_other_tenant_link(
         link = PMTaskLink(
             workspace_id=OTHER_WS_ID,
             connection_id=uuid.uuid4(),  # a foreign connection, outside WS_ID's scope
-            forge_task_id=task.id,
+            scf_task_id=task.id,
             provider=DbPMProvider.LINEAR,
             external_id=external_id,
             external_key="OCORE-1",
@@ -289,7 +289,7 @@ def test_process_webhook_fetches_and_upserts_board_task(
     assert len(ws_links) == 1
     link = ws_links[0]
     assert link.connection_id == connection_id
-    assert link.forge_task_id == task.id
+    assert link.scf_task_id == task.id
     assert link.external_id == "ext-1"
 
     # The identically-keyed OTHER_WS_ID rows are untouched (no cross-tenant leak).
