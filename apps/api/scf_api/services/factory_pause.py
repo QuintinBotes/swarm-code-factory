@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from scf_api.services.autonomy import trip_fuses_where
 from scf_contracts.audit import AuditEvent, AuditSeverity
+from scf_contracts.exception_reasons import ExceptionReason
 from scf_db.base import in_workspace
 from scf_db.factory_pause import pauses_in_force, target_repos
 from scf_db.models import (
@@ -34,6 +35,7 @@ from scf_db.models import (
     Workspace,
 )
 from scf_db.models.enums import RunStatus
+from scf_db.paging import raise_page
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +105,7 @@ def pause(
             raise RepositoryNotFound(str(repository_id))
     rows = _in_force(session, workspace_id, repository_id)
     row: FactoryPause | FactoryStop
+    new = not rows
     if rows:
         row = rows[0]
         row.cancel_in_flight = row.cancel_in_flight or cancel_in_flight
@@ -124,8 +127,14 @@ def pause(
     _audit(session, row, "factory.stopped" if stop else "factory.paused", actor, reason)
     cause = f"the factory was {'stopped' if stop else 'paused'}: {reason}"
     trip_fuses_where(session, workspace_id, repository_id, cause[:500])
+    if stop and new:
+        session.flush()
+        for ws in session.scalars(select(Workspace.id)):
+            raise_page(
+                session, ws, ExceptionReason.KILL_SWITCH, key=f"stop:{row.id}", link="/inbox"
+            )
     session.commit()
-    if stop:  # #625 will page; until then this line is what an alert can match
+    if stop:
         logger.critical("the factory is stopped for every workspace by %s", actor.ref)
     if not cancel_in_flight:
         return Cancelled()

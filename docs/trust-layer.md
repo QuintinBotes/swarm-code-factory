@@ -691,7 +691,7 @@ The revert rate is read over the 30 days before the window, so every change in i
 had its full revert period and is not provisional.
 
 The fuse drops a repository to `supervised` on its own, withdraws any proposal, writes
-a critical audit entry and a log line an alert can match (#625 will page), and shows
+a critical audit entry, pages a person (`fuse_tripped`), and shows
 it in the inbox for a day. It trips when two policy-approved changes are reverted or
 get a `failed` verdict within 7 days (checked every five minutes), when an admin
 records open critical or high security work, and when the factory is paused or stopped
