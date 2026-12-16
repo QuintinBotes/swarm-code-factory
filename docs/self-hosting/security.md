@@ -572,9 +572,9 @@ proof_timeout_seconds: 3600    # the criterion proof, setups included; default 9
   sandbox the agent, the checks or the criterion tests get. That sandbox is
   removed before the next one starts. What the setup leaves is the checkout itself
   (`node_modules`, for example) and `/deps`, where the toolchains keep their package
-  caches. Both are removed with the checkout: every sandbox's setup starts from
-  nothing, so a run repeats the install for its agent, its checks, each side of the
-  criterion proof and each held-out scenario.
+  caches, and cargo its `target/` (`CARGO_TARGET_DIR=/deps/target`). Both are removed with the checkout, so a run repeats the install for its
+  agent, its checks, each side of the criterion proof and each held-out scenario, from
+  the cached packages below.
 - **What it can reach.** The registries it names, and nothing else, through
   `sandbox-proxy`. With none it has no network. A policy cannot add a host:
   `deploy/sandbox/squid.conf` holds them.
@@ -589,6 +589,17 @@ proof_timeout_seconds: 3600    # the criterion proof, setups included; default 9
 
   So a dependency from a git repository, or a package whose install script downloads
   from anywhere else (a prebuilt binary, a browser), fails the setup.
+- **What it need not download again.** When a new run's setup succeeds, on its base
+  commit and before the agent acts, the worker keeps a copy of `/deps` under
+  `deps-cache/` on the worktree volume. An entry is for one workspace, repository,
+  `setup`, sandbox image and set of lockfiles. Every later setup that matches it starts
+  from a copy, and only if the entry's commit is in its own commit's history: packages a
+  branch brought in stay with that branch until it merges. No sandbox can change an
+  entry, the checks keep none, and the setup's recorded output names the commit its
+  packages came from. The last three entries used stay for each repository and `setup`;
+  delete `deps-cache/` at any time. To keep a build too, let the setup make it, for
+  example `cargo fetch --locked && cargo test --no-run --locked`: what the checks build
+  is not kept.
 - **Where it comes from.** The policy at the commit the run pinned on its base
   branch, like the checks, never the agent's branch. It installs what the checkout it
   runs on locks: the agent's own lockfile, once the agent has changed it.

@@ -1483,7 +1483,7 @@ def test_ingest_described_subject_reused_within_its_document(
         "mood": None,
         "qualifiers": {},
     }
-    svc, _ = _ingest_service(session, clock, [_reply([ships, based]), _reply([ships, based])])
+    svc, _ = _ingest_service(session, clock, [_reply([ships, based])] * 3)
     first = svc.ingest(WS, source_ref="doc.md", title="Doc", text=text, actor="u1")
     session.commit()
     described = [e for e in svc.repository.list_entities(WS) if e.described]
@@ -1494,6 +1494,16 @@ def test_ingest_described_subject_reused_within_its_document(
     session.commit()
     assert second.entities_created == 0
     assert len([e for e in svc.repository.list_entities(WS) if e.described]) == 1
+
+    # Nor once a person has renamed it and said what it is: reading changes neither.
+    svc.create_class(WS, key="firm", label="Firm")
+    svc.change_entity(WS, described[0].id, label="Initech", type_key="firm", actor="u1")
+    session.commit()
+    third = svc.ingest(WS, source_ref="doc.md", title="Doc", text=text, actor="u1")
+    session.commit()
+    assert third.entities_created == 0
+    [entity] = svc.repository.list_entities(WS)
+    assert (entity.label, entity.type_key, entity.type_source) == ("Initech", "firm", "person")
 
 
 def test_ingest_described_objects_are_per_document(session: Session, clock: FakeClock) -> None:

@@ -5,8 +5,8 @@ workspace and is the kill switch. Each is a row in force until it is resumed
 (:mod:`scf_db.factory_pause` is what every consumer asks), and each is audited in the
 workspaces it covers.
 
-The autonomy levels of #624 are not built yet: :func:`pause` is where the kill switch
-will drop the repositories it covers to ``supervised``. Nothing here restores a level.
+:func:`pause` is the kill switch of #624: it drops every repository it covers to
+``supervised``. Nothing here restores a level; an admin raises it again on a proposal.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from scf_api.services.autonomy import trip_fuses_where
 from scf_contracts.audit import AuditEvent, AuditSeverity
 from scf_db.base import in_workspace
 from scf_db.factory_pause import pauses_in_force, target_repos
@@ -121,6 +122,8 @@ def pause(
         session.add(row)
     stop = workspace_id is None
     _audit(session, row, "factory.stopped" if stop else "factory.paused", actor, reason)
+    cause = f"the factory was {'stopped' if stop else 'paused'}: {reason}"
+    trip_fuses_where(session, workspace_id, repository_id, cause[:500])
     session.commit()
     if stop:  # #625 will page; until then this line is what an alert can match
         logger.critical("the factory is stopped for every workspace by %s", actor.ref)

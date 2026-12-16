@@ -224,12 +224,14 @@ EXPECTED_MODELS = [
     # append-only facts/evidence/drops/proofs, proposals, decisions.
     "WorldClass",
     "WorldRelation",
+    "WorldRemoval",
     "WorldEntity",
     "WorldFact",
     "WorldEvidence",
     "WorldExtractionDrop",
     "WorldProposal",
     "WorldEntityMerge",
+    "WorldEntityPast",
     "WorldDerivation",
     "WorldDecision",
     # J outcome feedback (spec J §2.5): one append-only reinforced/weakened
@@ -241,9 +243,14 @@ EXPECTED_MODELS = [
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",
+    # #625: the outbox of pages to a person, and where a workspace's go.
+    "Page",
+    "PagingSetting",
     # #610: who stopped the factory, and who resumed it.
     "FactoryPause",
     "FactoryStop",
+    # #624: a repository's autonomy level and its history.
+    "RepositoryAutonomy",
 ]
 
 # Tables that are NOT the tenant root and therefore must carry a workspace FK.

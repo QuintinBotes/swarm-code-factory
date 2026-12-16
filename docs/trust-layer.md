@@ -35,6 +35,14 @@ binds every activity except `scf.resume_agent`:
   configured one.
 - **The agent** runs the task's objective in a per-run worktree, on one
   `agent_run` row per attempt, and records the run branch and its head commit.
+- **The clarifier** (#625) reads an attempt that stopped to ask a person something
+  (`model_choice` or `confidence_gate`), before that person is asked. It is a
+  read-only agent on the builder's model, over the spec and the commit the attempt
+  left. It answers only with what the spec or a file it names says; then the agent
+  runs once more and sees the question and the answer, as data. With no such
+  answer, a failure, or a second question, the run pauses for a person as before.
+  Each question and answer is on the run's context under `clarifications`. A stop
+  for any other reason (a denied tool call, a spent cap) never reaches it.
 - **The checks** run the repository's declared `policy.commands`, from the
   default branch, on a fresh worktree of that head commit, in a sandbox asked for
   no network (see the limitations below). A repository that declares none fails
@@ -307,10 +315,10 @@ binds every activity except `scf.resume_agent`:
     Its pull request body says the run was ungoverned, and every run with no
     workflow run records `governance: none` in its artifacts.
   - Deployment: the production compose file passes `WORKFLOW_ENGINE_BACKEND`
-    (default `postgres_fsm`) and the `TEMPORAL_*` settings to the API and the
-    Celery worker. Set `WORKFLOW_ENGINE_BACKEND=temporal` and start the
-    `temporal` profile to run repository changes; without that, a production
-    stack refuses them. The Helm chart does the same with `temporal.enabled`
+    (default `temporal`) and the `TEMPORAL_*` settings to the API and the
+    Celery worker, and starts the Temporal server and worker without a profile;
+    only `temporal-ui` sits behind the `temporal` profile. A stack that sets
+    another engine refuses repository changes. The Helm chart does the same with `temporal.enabled`
     and `temporal.host` (an external Temporal frontend; the chart bundles no
     server) and `TEMPORAL_CODEC_KEY` in its Secret: it renders a Temporal worker
     and gives the API, the Celery worker and that worker the same settings
@@ -655,6 +663,41 @@ minutes of a person's decision, and only that opinion counts.
 compared with their estimate and how many were above it, and per gate how many people
 decided, the share that agreed with the opinion, the lower end of that share's 95%
 Wilson interval, and each disagreement. It does not name who decided.
+
+### Autonomy levels per repository (#624)
+
+Each repository is `supervised`, `exception_only` or `dark` (ADR-0021). It starts at
+`supervised`. Every hour the worker computes the bar for the next level over the last
+30 days. When every condition passes, it opens a promotion proposal in the admins'
+inbox. Only an admin raises a level, one step at a time, and only on a pending
+proposal whose bar still holds when they confirm it. A repository that fails readiness
+(#609) is never raised. An input that is not measured yet reads "not met". At present
+that is the canary restore rehearsal, and on the `dark` bar the exception, paging,
+repair, benchmark and autonomy-budget figures of #625, #629, #627 and #626. Nothing
+reaches `dark` until those exist.
+
+The revert rate is read over the 30 days before the window, so every change in it has
+had its full revert period and is not provisional.
+
+The fuse drops a repository to `supervised` on its own, withdraws any proposal, writes
+a critical audit entry and a log line an alert can match (#625 will page), and shows
+it in the inbox for a day. It trips when two policy-approved changes are reverted or
+get a `failed` verdict within 7 days (checked every five minutes), when an admin
+records open critical or high security work, and when the factory is paused or stopped
+over the repository. An admin may lower a level at any time.
+
+The level decides what policy may do (`scf_api.services.autonomy.controls`). At
+`supervised` a person decides everything. From `exception_only`, the auto-approver may
+decide gates for changes at or below the policy's `automatic_threshold`, which is never
+above `low`. Only `dark` deploys under a standing authorisation, and never a class the
+policy gates. Without enforcing `risk_rules`, every level acts as `supervised`.
+
+- `GET /repositories/{id}/autonomy`: the level, the policy's always-ask rules, each
+  next-level condition with its value and whether it passes, and the history (from,
+  to, cause, actor, time).
+- `PUT /repositories/{id}/autonomy` (admin): `{"level", "reason"}` confirms the
+  pending proposal or lowers the level. A raise with no proposal answers 409.
+- `PUT /repositories/{id}/autonomy/security-work` (admin): `{"open": true|false}`.
 
 ---
 

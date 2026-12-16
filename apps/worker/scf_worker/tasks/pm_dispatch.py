@@ -1,6 +1,10 @@
 """Issue-driven dispatch + run write-back (spec M M3/M2).
 
-Two halves, both driven from data SCF already persists:
+Three entry points use data SCF already persists:
+
+* :func:`dispatch_run` — resolve a configured intake source from a linked
+  board task. Recheck its evidence and repository policy under the dispatch
+  locks, including on every queue pickup (#628).
 
 * :func:`maybe_dispatch` — given one verified, deduped tracker webhook
   delivery plus the adapter's parsed hint subset (labels added / sender),
@@ -64,16 +68,19 @@ from scf_api.services.agent_dispatch import (
     TaskNotFound,
     UngovernedRunRefused,
     build_tracker_objective,
+    claim_task_repository,
     create_and_enqueue_run,
     refuse_spent_caps,
     repo_connected,
     session_analytics,
+    with_default_branches,
 )
 from scf_api.services.board_routes import NotRouted, routed_target
 from scf_api.services.factory_pause import FACTORY_PAUSED
 from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus, WorkflowRun
+from scf_contracts.automation import IntakeSource
 from scf_contracts.pm import ExternalTask, StatusCategory, TriggerHint
 from scf_contracts.run_context import PULL_REQUEST_KEY, PULL_REQUESTS_KEY
 from scf_db.factory_pause import pauses_in_force
@@ -98,6 +105,7 @@ from scf_worker.celery_app import RELIABILITY, celery_app
 from scf_worker.reliability import ScfTask as ScfReliableTask
 from scf_worker.reliability import TransientError
 from scf_worker.run_record import EXECUTOR_KEY
+from scf_worker.tasks import intake
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -310,6 +318,104 @@ def _dispatch_guard(
     return None
 
 
+def _lock_dispatch(
+    session: Session,
+    connection: PMConnection,
+    delivery: PMWebhookDelivery,
+    repo: str | None,
+    item: intake.IntakeItem | None,
+) -> str | None:
+    """Hold the board lock through queueing or run creation, then check intake under it."""
+    if item is None:
+        session.execute(
+            select(PMConnection.id).where(PMConnection.id == connection.id).with_for_update()
+        )
+        return None
+    current = session.get(PMConnection, connection.id, with_for_update=True)
+    if (
+        current is None
+        or current.workspace_id != connection.workspace_id
+        or current.status != PMConnectionStatus.CONNECTED
+        or current.sync_direction == PMSyncDirection.OUTBOUND_ONLY
+        or current.config != connection.config
+        or current.external_project_key != connection.external_project_key
+    ):
+        return "connection_changed"
+    assert repo is not None and delivery.external_id is not None
+    return intake.refusal(session, current, repo, item, delivery.external_id)
+
+
+def dispatch_run(
+    session_factory: sessionmaker[Session],
+    workspace_id: uuid.UUID,
+    task_id: uuid.UUID,
+    source: IntakeSource,
+    *,
+    connections: PMConnectionService,
+    queued: PMDispatchQueueEntry | None = None,
+    stage: bool = False,
+    enqueue_run: Callable[[AgentObjective], None] | None = None,
+) -> DispatchOutcome:
+    """Resolve the action from a linked task. No caller supplies a repo or objective."""
+    if source == IntakeSource.REPAIR:
+        return DispatchOutcome("skipped", "repair_source_unavailable")
+    with session_factory() as session:
+        task = session.get(Task, task_id)
+        if task is None or task.workspace_id != workspace_id:
+            return DispatchOutcome("skipped", "no_board_task")
+        if source not in intake.settings(session, workspace_id).sources:
+            return DispatchOutcome("skipped", "intake_source_disabled")
+        item = intake.evidence(session, task, source)
+        if item is None:
+            return DispatchOutcome("skipped", "missing_intake_evidence")
+        links = session.scalars(
+            select(PMTaskLink).where(
+                PMTaskLink.workspace_id == workspace_id, PMTaskLink.scf_task_id == task_id
+            )
+        ).all()
+        if len(links) != 1:
+            return DispatchOutcome("skipped", "expected_one_tracker_link")
+        link = links[0]
+        if queued is not None and (
+            queued.delivery_id != item.delivery_id
+            or queued.connection_id != link.connection_id
+            or queued.external_id != link.external_id
+        ):
+            return DispatchOutcome("skipped", "intake_evidence_changed")
+        connection = connections.get_connection_any_workspace(link.connection_id)
+        if (
+            connection is None
+            or connection.workspace_id != workspace_id
+            or connection.project_id != task.project_id
+            or connection.status != PMConnectionStatus.CONNECTED
+            or connection.sync_direction == PMSyncDirection.OUTBOUND_ONLY
+        ):
+            return DispatchOutcome("skipped", "connection_unavailable")
+        # A transient reference for the shared guards and queue, never persisted
+        # as a received or signed webhook.
+        delivery = PMWebhookDelivery(
+            connection_id=connection.id,
+            provider=connection.provider,
+            delivery_id=item.delivery_id,
+            external_id=link.external_id,
+            payload_hash=item.delivery_id,
+            received_at=task.updated_at,
+        )
+    outcome = maybe_dispatch(
+        session_factory,
+        connection=connection,
+        delivery=delivery,
+        payload={"intake": item.model_dump(mode="json")},
+        connections=connections,
+        enqueue_run=enqueue_run,
+        item=item,
+        stage=stage,
+    )
+    if outcome.action == "skipped" and outcome.reason and outcome.reason != "already_dispatched":
+        intake.record_refusal(session_factory, workspace_id, item, outcome.reason)
+    return outcome
+
+
 def maybe_dispatch(
     session_factory: sessionmaker[Session],
     *,
@@ -319,18 +425,22 @@ def maybe_dispatch(
     connections: PMConnectionService,
     enqueue_run: Callable[[AgentObjective], None] | None = None,
     audit: AuditLog | None = None,
+    item: intake.IntakeItem | None = None,
+    stage: bool = False,
 ) -> DispatchOutcome:
     """Evaluate one delivery as a dispatch trigger; create the run if allowed.
 
-    Fail-closed: anything but an enabled, fully-configured, allow-listed
-    label-added update (on the connection's own repository, for GitHub Issues) is a skip with
-    a reason. Adapter fetch failures propagate (the caller's retry/terminal
+    Only dispatch_run can supply an intake item. Payload fields can never
+    grant a webhook the ability to bypass label and sender checks.
+    Adapter fetch failures propagate (the caller's retry/terminal
     semantics apply); every other refusal is data, not an exception.
     """
     if connection.provider not in LABEL_TRIGGER_PROVIDERS:
+        if item is not None:
+            return DispatchOutcome("skipped", "unsupported_tracker")
         return DispatchOutcome("not_applicable")
     hint = _trigger_hint(connection.provider, payload)
-    if hint is None:
+    if item is None and hint is None:
         return DispatchOutcome("not_applicable")
 
     def skipped(reason: str) -> DispatchOutcome:
@@ -350,54 +460,74 @@ def maybe_dispatch(
         return skipped("invalid_dispatch_config")
     if not config.enabled:
         return skipped("dispatch_disabled")
-    assert payload is not None  # a hint came from it
-    if connection.provider == PMProvider.GITHUB_ISSUES:
-        if payload.get("is_pull_request"):
-            return skipped("pull_request")
-        payload_repo = payload.get("repository_full_name")
-        if (
-            not isinstance(payload_repo, str)
-            or payload_repo.lower()
-            != GitHubClient.owner_repo(connection.external_project_key).lower()
-        ):
-            return skipped("repository_mismatch")
-    if not config.label_in(hint.labels_added):
-        return skipped("label_mismatch")
-    if delivery.external_id is None:
-        return skipped("missing_external_id")
-    sender_login = hint.sender_id
-    # On GitHub the sender's repository permission is checked below (#391).
     github = connection.provider == PMProvider.GITHUB_ISSUES
-    if not config.sender_allowed(sender_login, empty_allows=github):
-        return skipped("sender_not_allowed")
+    task_id: uuid.UUID | None
+    if item is not None:
+        sender_login = None
+        task_id = item.task_id
+        if delivery.external_id is None or payload is None:
+            return skipped("missing_external_id")
+    else:
+        assert hint is not None and payload is not None
+        payload = {key: value for key, value in payload.items() if key != "intake"}
+        if github:
+            if payload.get("is_pull_request"):
+                return skipped("pull_request")
+            payload_repo = payload.get("repository_full_name")
+            if (
+                not isinstance(payload_repo, str)
+                or payload_repo.lower()
+                != GitHubClient.owner_repo(connection.external_project_key).lower()
+            ):
+                return skipped("repository_mismatch")
+        if not config.label_in(hint.labels_added):
+            return skipped("label_mismatch")
+        if delivery.external_id is None:
+            return skipped("missing_external_id")
+        sender_login = hint.sender_id
+        # On GitHub the sender's repository permission is checked below (#391).
+        if not config.sender_allowed(sender_login, empty_allows=github):
+            return skipped("sender_not_allowed")
 
-    with session_factory() as session:
-        guard = _dispatch_guard(
-            session,
-            workspace_id=connection.workspace_id,
-            connection_id=connection.id,
-            external_id=delivery.external_id,
-            delivery_id=delivery.delivery_id,
-            payload_hash=delivery.payload_hash,
-            max_active_runs=config.max_active_runs,
-        )
-        # At the cap the issue is queued under the lock below, once its labels are read.
-        if guard is not None and guard != "max_active_runs_reached":
-            return skipped(guard)
-        link = session.scalar(
-            select(PMTaskLink).where(
-                PMTaskLink.connection_id == connection.id,
-                PMTaskLink.external_id == delivery.external_id,
+        with session_factory() as session:
+            guard = _dispatch_guard(
+                session,
+                workspace_id=connection.workspace_id,
+                connection_id=connection.id,
+                external_id=delivery.external_id,
+                delivery_id=delivery.delivery_id,
+                payload_hash=delivery.payload_hash,
+                max_active_runs=config.max_active_runs,
             )
-        )
-        task_id = link.scf_task_id if link is not None else None
+            # At the cap the issue is queued under the lock below, once its labels are read.
+            if guard is not None and guard != "max_active_runs_reached":
+                return skipped(guard)
+            link = session.scalar(
+                select(PMTaskLink).where(
+                    PMTaskLink.connection_id == connection.id,
+                    PMTaskLink.external_id == delivery.external_id,
+                )
+            )
+            task_id = link.scf_task_id if link is not None else None
 
     adapter = connections.adapter_for(connection)
     # Re-read now: a queued issue's label event may be hours old (#386).
     external, open_dependency = asyncio.run(_read_issue(adapter, delivery.external_id))
     if external.status_category in _TRACKER_CLOSED:
         return skipped("issue_closed")
-    if not config.label_in(external.labels):
+    if item is not None:
+        if (
+            external.external_id != delivery.external_id
+            or external.provider.value != connection.provider.value
+        ):
+            return skipped("tracker_item_mismatch")
+        if config.label_in(external.labels):
+            return skipped("label_dispatch_owned")
+        if item.source == IntakeSource.DEPENDENCY_UPDATE and item.trigger.lower() not in {
+            label.lower() for label in external.labels
+        }:
+            return skipped("dependency_update_removed")
+    elif not config.label_in(external.labels):
         return skipped("label_removed")
     # The board's routes choose the repository from the re-fetched issue (#374); a
     # route can outlive its repository, so the connection is checked after.
@@ -410,7 +540,7 @@ def maybe_dispatch(
             return skipped(str(exc))
         if not repo_connected(session, connection.workspace_id, repo_target.repo):
             return skipped("repository_not_connected")
-    if github:
+    if github and item is None:
         assert sender_login  # sender_allowed refuses an empty sender
         permission = _sender_permission(
             session_factory, connection.workspace_id, repo_target.repo, sender_login
@@ -437,11 +567,10 @@ def maybe_dispatch(
         )
         if hold is not None:
             return skipped(hold.reason)
-    if open_dependency is not None:
+    if open_dependency is not None or stage:
         with session_factory() as session:
-            session.execute(
-                select(PMConnection.id).where(PMConnection.id == connection.id).with_for_update()
-            )
+            if reason := _lock_dispatch(session, connection, delivery, repo_target.repo, item):
+                return skipped(reason)
             return _queue(
                 session,
                 connection=connection,
@@ -449,7 +578,9 @@ def maybe_dispatch(
                 payload=payload,
                 external=external,
                 config=config,
-                reason=f"dependency #{open_dependency} open",
+                reason=f"dependency #{open_dependency} open"
+                if open_dependency
+                else "awaiting_dispatch",
                 audit=audit,
             )
     objective, server_context = build_tracker_objective(
@@ -462,8 +593,22 @@ def maybe_dispatch(
         payload_hash=delivery.payload_hash,
         task_id=task_id,
     )
-    if automatic:
+    if automatic or item is not None:
         server_context["automatic"] = True
+    if item is not None:
+        server_context["intake"] = {
+            **item.model_dump(mode="json"),
+            "id": item.delivery_id,
+            "repository": repo_target.repo.lower(),
+        }
+        if item.source == IntakeSource.FLAKY_CHECK:
+            objective = objective.model_copy(
+                update={
+                    "objective": "Stabilize the flaky checks reported by SCF",
+                    "description": item.trigger,
+                    "acceptance_criteria": [],
+                }
+            )
     if _durable_engine_selected():
         return _dispatch_governed(
             session_factory,
@@ -478,6 +623,7 @@ def maybe_dispatch(
             config=config,
             payload=payload,
             skipped=skipped,
+            item=item,
             audit=audit,
         )
     with session_factory() as session:
@@ -487,9 +633,8 @@ def maybe_dispatch(
         # lock in the session that creates the run; create_and_enqueue_run's
         # commit (row before broker enqueue) releases it. SQLite ignores
         # FOR UPDATE, so the hermetic tests are unaffected.
-        session.execute(
-            select(PMConnection.id).where(PMConnection.id == connection.id).with_for_update()
-        )
+        if reason := _lock_dispatch(session, connection, delivery, repo_target.repo, item):
+            return skipped(reason)
         guard = _dispatch_guard(
             session,
             workspace_id=connection.workspace_id,
@@ -674,8 +819,6 @@ def _give_task_the_repository(
     the issue names none: it gets the one the dispatch config names. A task that
     already names another repository is refused rather than run against two.
     """
-    from scf_api.services.agent_dispatch import claim_task_repository, with_default_branches
-
     if objective.primary_repo_target is None:
         return None
     with session_factory() as session:
@@ -703,6 +846,7 @@ def _dispatch_governed(
     config: PMDispatchConfig,
     payload: dict,
     skipped: Callable[[str], DispatchOutcome],
+    item: intake.IntakeItem | None,
     audit: AuditLog | None,
 ) -> DispatchOutcome:
     """Start a governed workflow run for the issue's board task (#171).
@@ -723,9 +867,10 @@ def _dispatch_governed(
         task_id = sync_external_task(session_factory, connections, connection, external, audit)
         if task_id is None:
             return skipped("no_board_task")
-    mismatch = _give_task_the_repository(session_factory, task_id, objective)
-    if mismatch is not None:
-        return skipped(mismatch)
+    if item is None:
+        mismatch = _give_task_the_repository(session_factory, task_id, objective)
+        if mismatch is not None:
+            return skipped(mismatch)
     target = objective.primary_repo_target
     repo = target.repo if target is not None else None
     prefix = "github" if connection.provider == PMProvider.GITHUB_ISSUES else connection.provider
@@ -739,12 +884,12 @@ def _dispatch_governed(
         "automatic": server_context.get("automatic", False),
         "objective": objective.model_copy(update={"task_id": task_id}).model_dump(mode="json"),
     }
+    if item is not None:
+        trigger["intake"] = server_context["intake"]
     with session_factory() as session:
         # Serialised per connection, as the direct path is (see maybe_dispatch).
-        session.execute(
-            select(PMConnection.id).where(PMConnection.id == connection.id).with_for_update()
-        )
-        assert delivery.external_id is not None  # guarded by maybe_dispatch
+        if reason := _lock_dispatch(session, connection, delivery, repo, item):
+            return skipped(reason)
         guard = _workflow_run_guard(
             session,
             workspace_id=connection.workspace_id,
@@ -769,6 +914,10 @@ def _dispatch_governed(
         if guard is not None:
             return skipped(guard)
         board_task = session.get(Task, task_id)
+        if item is not None:
+            if board_task is None or not claim_task_repository(board_task, objective):
+                return skipped("task_repository_mismatch")
+            session.flush()
         try:  # as the direct path does, before any gate runs (#898)
             refuse_spent_caps(
                 session_analytics(session),
@@ -838,7 +987,7 @@ def _queue(
     """Queue the issue at the cap; called under the connection lock (one entry per issue)."""
     assert delivery.external_id is not None  # guarded by maybe_dispatch
     waiting = session.scalar(
-        select(PMDispatchQueueEntry.id).where(
+        select(PMDispatchQueueEntry).where(
             PMDispatchQueueEntry.connection_id == connection.id,
             or_(
                 PMDispatchQueueEntry.delivery_id == delivery.delivery_id,
@@ -847,6 +996,28 @@ def _queue(
             ),
         )
     )
+    if waiting is not None and "intake" in waiting.payload and "intake" not in payload:
+        # A verified label takes precedence. A concurrent picker owns its
+        # row until it finishes, so never block it while holding the board lock.
+        waiting = session.scalar(
+            select(PMDispatchQueueEntry)
+            .where(PMDispatchQueueEntry.id == waiting.id)
+            .with_for_update(skip_locked=True)
+        )
+        if waiting is not None:
+            waiting.delivery_id = delivery.delivery_id
+            waiting.labelled_at = _aware(delivery.received_at)
+            waiting.reason = reason
+            waiting.priority = _priority(external.labels, config.priority_label_prefix)
+            waiting.payload = payload
+            session.commit()
+    if waiting is not None and waiting.dropped_at is not None and "intake" in payload:
+        # A previous refusal (e.g. yesterday's cap) is also in the audit log.
+        waiting.dropped_at = None
+        waiting.reason = reason
+        waiting.priority = _priority(external.labels, config.priority_label_prefix)
+        waiting.payload = payload
+        session.commit()
     if waiting is None:
         session.add(
             PMDispatchQueueEntry(
@@ -960,7 +1131,7 @@ def resume_dispatch_queue(
 
 
 def _drop(entry: PMDispatchQueueEntry, reason: str) -> None:
-    entry.reason = reason
+    entry.reason = reason[:255] if "intake" in entry.payload else reason
     entry.dropped_at = datetime.now(UTC)
 
 
@@ -1007,22 +1178,36 @@ def start_next_queued(
                 session.commit()
                 return DispatchOutcome("not_applicable", reason="queue_empty")
             tried.append(entry.id)
-            delivery = session.scalar(
-                select(PMWebhookDelivery).where(PMWebhookDelivery.delivery_id == entry.delivery_id)
-            )
-            if delivery is None:
-                _drop(entry, "missing_delivery")
-                continue
-            session.expunge(delivery)
-            outcome = maybe_dispatch(
-                session_factory,
-                connection=connection,
-                delivery=delivery,
-                payload=entry.payload,
-                connections=connections,
-                enqueue_run=enqueue_run,
-                audit=audit,
-            )
+            if entry.delivery_id.startswith("scf:intake:") and "intake" in entry.payload:
+                item = intake.IntakeItem.model_validate(entry.payload["intake"])
+                outcome = dispatch_run(
+                    session_factory,
+                    connection.workspace_id,
+                    item.task_id,
+                    item.source,
+                    connections=connections,
+                    queued=entry,
+                    enqueue_run=enqueue_run,
+                )
+            else:
+                delivery = session.scalar(
+                    select(PMWebhookDelivery).where(
+                        PMWebhookDelivery.delivery_id == entry.delivery_id
+                    )
+                )
+                if delivery is None:
+                    _drop(entry, "missing_delivery")
+                    continue
+                session.expunge(delivery)
+                outcome = maybe_dispatch(
+                    session_factory,
+                    connection=connection,
+                    delivery=delivery,
+                    payload=entry.payload,
+                    connections=connections,
+                    enqueue_run=enqueue_run,
+                    audit=audit,
+                )
             if outcome.action == "dispatched":
                 session.delete(entry)
             elif outcome.action == "queued":
@@ -1399,6 +1584,12 @@ def resume_dispatch_task(workspace_id: str) -> int:  # pragma: no cover - prod s
     )
 
 
+@celery_app.task(name="scf.pm.sweep_intake")
+def sweep_intake_task() -> int:
+    factory = _session_factory()
+    return intake.sweep(factory, _connection_service(factory))
+
+
 def register_pm_dispatch_tasks() -> None:
     """Register the dispatch Celery tasks on the reliability base (idempotent)."""
     celery_app.task(name=PM_DISPATCH_TASK, base=ScfReliableTask)(dispatch_issue_task)
@@ -1414,6 +1605,7 @@ __all__ = [
     "TRIAGE_TASK",
     "DispatchOutcome",
     "dispatch_issue_task",
+    "dispatch_run",
     "free_slot",
     "maybe_dispatch",
     "maybe_queue_triage",

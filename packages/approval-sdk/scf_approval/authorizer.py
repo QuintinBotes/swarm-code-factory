@@ -7,12 +7,13 @@ so the rules cannot be bypassed by choosing a different surface:
 - viewers never resolve;
 - ``policy_override`` is admin-only; escalation raises any gate's bar to admin;
 - ``pr`` honours repo ``review_rules``; ``deploy`` requires deploy permission;
-- optional no-self-approval (and an agent's author can never approve its run).
+- a person never decides a request they raised, unless their workspace allows it,
+  and an agent's author can never approve its run.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Protocol, runtime_checkable
 from uuid import UUID
 
@@ -100,10 +101,12 @@ class ApprovalAuthorizer:
         self,
         policy_reader: PolicyReader | None = None,
         *,
-        forbid_self_approval: bool = False,
+        requester_may_decide: Callable[[UUID], bool] | None = None,
     ) -> None:
+        """``requester_may_decide(workspace_id)``: whether that workspace lets a person
+        decide a request they raised (for one-person installs). Unset, never."""
         self._policy = policy_reader or DefaultPolicyReader()
-        self._forbid_self_approval = forbid_self_approval
+        self._requester_may_decide = requester_may_decide
 
     def check(
         self,
@@ -211,8 +214,15 @@ class ApprovalAuthorizer:
             raise AuthorizationError(
                 "the agent identity that produced this run cannot approve its gate"
             )
-        if self._forbid_self_approval and request.requested_actor == f"user:{actor.id}":
-            raise AuthorizationError("self-approval of one's own request is forbidden")
+        if request.requested_actor == f"user:{actor.id}" and not (
+            self._requester_may_decide is not None
+            and self._requester_may_decide(request.workspace_id)
+        ):
+            raise AuthorizationError(
+                "you raised this approval request, so another member must decide it"
+                " (a workspace admin can let requesters decide their own requests"
+                " in the approval settings)"
+            )
 
 
 def required_approvals(review_rules: ReviewRules | None) -> int:

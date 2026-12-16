@@ -1,4 +1,4 @@
-"""Migration 0090: three columns get their scf_* names (#595)."""
+"""Migration 0095: three columns get their scf_* names (#595)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-PREVIOUS = "0089_world_reading"
+PREVIOUS = "0094_repository_autonomy"
 RENAMED = {
     "pm_task_link": {
         "forge_task_id": "scf_task_id",

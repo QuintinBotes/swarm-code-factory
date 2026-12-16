@@ -62,6 +62,7 @@ def _load_docker() -> Any:
 #: downloads outlives its sandbox (#693). The images keep them on the ``/tmp`` tmpfs.
 _DEPS_ENV = {
     "CARGO_HOME": "/deps/cargo",
+    "CARGO_TARGET_DIR": "/deps/target",  # so what a setup builds is kept too
     "COREPACK_HOME": "/deps/corepack",
     "GOPATH": "/deps/go",
     "NUGET_PACKAGES": "/deps/nuget",

@@ -404,7 +404,7 @@ re-encrypted.
 
 ## Database columns and API fields
 
-Migration `0090_scf_column_names` renames three columns, keeping their values, indexes and
+Migration `0095_scf_column_names` renames three columns, keeping their values, indexes and
 constraints. The API emits the new field names and still accepts the old ones as input until
 0.2.0; reading one logs `the <old> field is deprecated, use <new> (removed in 0.2.0)` once.
 

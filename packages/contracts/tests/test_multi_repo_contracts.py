@@ -164,3 +164,15 @@ def test_a_report_run_takes_one_repository_and_nothing_to_change(
     with pytest.raises(ValidationError, match=reason):
         fc.AgentObjective.model_validate({**report, **extra})
     assert fc.AgentObjective.model_validate({"objective": "x", **extra}).run_kind == "change"
+
+
+def test_a_report_run_reads_a_local_checkout_in_place_of_a_repository() -> None:
+    """#649: one source to read, a repository or a checkout, and only for a report."""
+    local = {"objective": "x", "run_kind": "report", "local_root": "sample"}
+    assert fc.AgentObjective.model_validate(local).repo_targets == []
+    with pytest.raises(ValidationError, match="exactly one repository"):
+        fc.AgentObjective.model_validate({**local, "repo_targets": [{"repo": "a/b"}]})
+    with pytest.raises(ValidationError, match="only a report run"):
+        fc.AgentObjective.model_validate({**local, "run_kind": "change"})
+    with pytest.raises(ValidationError, match="local_root"):
+        fc.AgentObjective.model_validate({**local, "local_root": ""})

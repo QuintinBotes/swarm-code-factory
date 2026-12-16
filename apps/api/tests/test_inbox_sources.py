@@ -28,7 +28,7 @@ from scf_approval import (
 )
 from scf_approval.providers import InMemoryGrantStore
 from scf_contracts import OpenQuestion, SpecManifest, SpecStatus, UserRole
-from scf_db.models import AgentRun, CostEvent, CostEventKind, Task
+from scf_db.models import AgentRun, CostEvent, CostEventKind, Page, Task
 from scf_db.models.deployment import (
     Deployment,
     DeploymentApproval,
@@ -383,3 +383,44 @@ def test_runs_wait_only_on_a_caller_who_can_move_them(world: World) -> None:
 
     assert len(_items(world.client(role=UserRole.MEMBER))) == 1
     assert _items(world.client(role=UserRole.VIEWER)) == []
+
+
+def test_each_source_names_its_typed_reason_and_a_page_waits_a_week(world: World) -> None:
+    """#625: what the inbox groups by; a run's own page is not listed beside the run."""
+    client = world.client()
+    world.deployment()
+    world.spec("SPEC-1", SpecStatus.DRAFT, Q)
+    world.add(
+        Incident(workspace_id=WS, project_id=world.project(), key="INC-1", title="Errors up"),
+        _page("deployment:1"),
+        _page("run:1:2"),
+        _page("deployment:2", created_at=datetime.now(UTC) - timedelta(days=8)),
+        _page("deployment:3", workspace_id=WS2),
+    )
+    world.budget(hard_cap=False, spent="12.50")
+
+    items = _items(client)
+    assert {(i["kind"], i["exception"]) for i in items} == {
+        ("deploy_gate", "deploy_approval"),
+        ("spec_question", "spec_question"),
+        ("incident", "incident"),
+        ("budget_over_cap", "spend_cap"),
+        ("page", "canary_restore_failed"),
+    }
+    [page] = [i for i in items if i["kind"] == "page"]
+    assert (page["title"], page["link"]) == ("Canary restore failed", "/deployments")
+
+    mark = client.put(f"/inbox/items/{page['id']}/state", json={"state": "done"})
+    assert mark.status_code == 204, mark.text
+    assert "page" not in {i["kind"] for i in _items(client)}
+    assert _items(world.client(role=UserRole.VIEWER)) == []
+
+
+def _page(key: str, workspace_id: uuid.UUID = WS, **values: Any) -> Page:
+    return Page(
+        workspace_id=workspace_id,
+        reason="canary_restore_failed",
+        key=key,
+        link="/deployments",
+        **values,
+    )

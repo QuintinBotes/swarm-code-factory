@@ -49,7 +49,14 @@ from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
 from scf_worker.celery_app import celery_app
-from scf_world import Layer, ProposalStatus, SourceKind, StatementInput, normalise_value
+from scf_world import (
+    Layer,
+    ProposalStatus,
+    RemovedError,
+    SourceKind,
+    StatementInput,
+    normalise_value,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -377,21 +384,24 @@ def _file(
                 repeated.append(str(open_by_text[key]))
                 continue
             evidence = redact_text(lesson.evidence.strip())[:_MAX_LESSON_CHARS]
-            proposal = world.create_proposal(
-                workspace_id,
-                StatementInput(
-                    phrase="lesson",
-                    subject_name=repository,
-                    value=text,
-                    layer=Layer.MEMORY,
+            try:
+                proposal = world.create_proposal(
+                    workspace_id,
+                    StatementInput(
+                        phrase="lesson",
+                        subject_name=repository,
+                        value=text,
+                        layer=Layer.MEMORY,
+                        confidence=LESSON_CONFIDENCE,
+                        qualifiers={"repository": repository},
+                    ),
+                    proposer_kind=SourceKind.AGENT,
+                    proposer=PROPOSER,
+                    rationale=f"Learned by run {run_id} on {repository}. Evidence: {evidence}",
                     confidence=LESSON_CONFIDENCE,
-                    qualifiers={"repository": repository},
-                ),
-                proposer_kind=SourceKind.AGENT,
-                proposer=PROPOSER,
-                rationale=f"Learned by run {run_id} on {repository}. Evidence: {evidence}",
-                confidence=LESSON_CONFIDENCE,
-            )
+                )
+            except RemovedError:  # an admin removed this lesson for good
+                continue
             world.add_proposal_evidence(workspace_id, proposal.id, ref)
             open_by_text[key] = proposal.id
             proposed.append(str(proposal.id))

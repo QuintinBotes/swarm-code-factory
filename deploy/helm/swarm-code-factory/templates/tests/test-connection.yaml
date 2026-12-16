@@ -11,6 +11,7 @@ spec:
   restartPolicy: Never
   securityContext:
     {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  # The API may still be rolling out when the hook runs, so the Service can refuse briefly.
   containers:
     - name: curl
       image: curlimages/curl:8.11.1
@@ -20,4 +21,4 @@ spec:
         - sh
         - -c
         - >-
-          curl -fsS http://{{ include "swarm-code-factory.fullname" . }}-api:{{ .Values.api.service.port }}/readyz
+          curl -fsS --retry 10 --retry-delay 3 --retry-connrefused http://{{ include "swarm-code-factory.fullname" . }}-api:{{ .Values.api.service.port }}/readyz

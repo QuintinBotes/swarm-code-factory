@@ -362,7 +362,7 @@ providers:
     # Set to true only if sending sanitized code and diffs to this provider is
     # permitted for this repository. While false, independent review cannot
     # run and runs that require it stop as blocked instead of reviewing.
-    data_policy_eligible: false
+    data_policy_eligible: true
     model: null
     reasoning_effort: null
     extra_args: []

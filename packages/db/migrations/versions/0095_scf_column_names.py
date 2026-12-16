@@ -11,8 +11,8 @@ back.
 ``marketplace_listing_version.min_forge_version`` keeps its name: it mirrors the
 manifest field of signed packages and registry indexes.
 
-Revision ID: 0090_scf_column_names
-Revises: 0089_world_reading
+Revision ID: 0095_scf_column_names
+Revises: 0094_repository_autonomy
 Create Date: 2026-12-13
 """
 
@@ -24,8 +24,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0090_scf_column_names"
-down_revision: str | None = "0089_world_reading"
+revision: str = "0095_scf_column_names"
+down_revision: str | None = "0094_repository_autonomy"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

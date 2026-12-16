@@ -36,7 +36,12 @@ export type TaskKind = (typeof TASK_KINDS)[number];
 
 export type ExecutionMode = "single_agent" | "supervised_multi_agent";
 
-export const INCIDENT_SEVERITIES = ["low", "medium", "high", "critical"] as const;
+export const INCIDENT_SEVERITIES = [
+  "low",
+  "medium",
+  "high",
+  "critical",
+] as const;
 export type IncidentSeverity = (typeof INCIDENT_SEVERITIES)[number];
 
 // --- DTOs ----------------------------------------------------------------- //
@@ -209,6 +214,46 @@ export interface KnowledgeSourceSummary {
   chunk_count: number;
   embedded_chunk_count: number;
   newest_chunk_at: string | null;
+}
+
+/** `GET /knowledge/sources/{id}/reading`: reading its documents for facts. 0 pages a day is off. */
+export interface KnowledgeReading {
+  pages_per_day: number;
+  /** How many versions of each document keep their text. */
+  versions_kept: number;
+  /** Today in UTC. */
+  pages_today: number;
+  cost_usd: number;
+  /** Documents by status: pending, running, done, failed, cancelled, waiting. */
+  documents: Record<string, number>;
+  model_configured: boolean;
+}
+
+/** One `GET /world/documents` row, as far as a screen shows it. */
+export interface WorldDocumentOut {
+  id: string;
+  source_ref: string;
+  path: string | null;
+  version: number;
+  status: string;
+  error: string | null;
+  created_at: string;
+  deleted_at: string | null;
+  /** Whether a person can undo its deletion. */
+  can_restore: boolean;
+}
+
+/** `GET /world/documents/{id}`: one version, with the facts read from any version. */
+export interface WorldDocumentPageOut extends WorldDocumentOut {
+  /** Null when it is no longer kept. */
+  text: string | null;
+  read_facts: {
+    id: string;
+    subject: string;
+    subject_id: string;
+    phrase: string;
+    target: string;
+  }[];
 }
 
 // --- Service / stub envelopes (apps/api) ----------------------------------- //
@@ -412,7 +457,43 @@ export type InboxKind =
   | "deploy_gate"
   | "spec_question"
   | "incident"
-  | "budget_over_cap";
+  | "budget_over_cap"
+  | "page"
+  | "autonomy_proposal"
+  | "autonomy_lowered";
+
+/** Why an item needs a person: `ExceptionReason` of the API (#625). */
+export type ExceptionReason =
+  | "kill_switch"
+  | "fuse_tripped"
+  | "canary_restore_failed"
+  | "security_finding"
+  | "factory_paused"
+  | "approval"
+  | "deploy_approval"
+  | "held_action"
+  | "approval_expired"
+  | "changes_requested"
+  | "spec_question"
+  | "needs_human_input"
+  | "reviewer_unavailable"
+  | "red_team_not_run"
+  | "could_not_verify"
+  | "tests_weakened"
+  | "out_of_scope"
+  | "no_tests_command"
+  | "unproven"
+  | "merge_conflict"
+  | "policy_denied"
+  | "retry_limit"
+  | "revision_limit"
+  | "repair_limit"
+  | "run_limit"
+  | "spend_cap"
+  | "not_ready"
+  | "run_failed"
+  | "incident"
+  | "autonomy_proposal";
 
 /** The member's mark on an item: `open` takes one back. */
 export type InboxItemState = "open" | "done" | "dismissed";
@@ -422,6 +503,7 @@ export interface InboxItem {
   /** Derived from the source, e.g. `approval:<id>` or `review:<id>`. */
   id: string;
   kind: InboxKind;
+  exception: ExceptionReason;
   title: string;
   reason: string;
   /** `blocking` when work waits on it. */
@@ -503,7 +585,8 @@ export interface StationVisit {
   id: string;
   state: string;
   visit: number;
-  status: "running" | "waiting" | "succeeded" | "failed" | "parked" | "cancelled";
+  status:
+    "running" | "waiting" | "succeeded" | "failed" | "parked" | "cancelled";
   outcome: string | null;
   error_message: string | null;
   started_at: string;
@@ -566,7 +649,7 @@ export interface FactoryMetric {
   available: boolean;
 }
 
-/** `GET /observability/analytics/factory`: the five factory numbers. */
+/** `GET /observability/analytics/factory`: the seven factory metrics. */
 export interface FactoryMetricsReport {
   autonomous_merge_rate: FactoryMetric;
   cost_per_merged_change: FactoryMetric & { unpriced_cost_events: number };
@@ -675,7 +758,9 @@ export interface RouteCreate {
   targets: RouteTarget[];
 }
 
-export type RoutePatch = Partial<Pick<RouteCreate, "priority" | "match" | "targets">>;
+export type RoutePatch = Partial<
+  Pick<RouteCreate, "priority" | "match" | "targets">
+>;
 
 /** One `GET /integration/routes/map` board, its routes in the order they are tried. */
 export interface BoardMap {
@@ -1180,12 +1265,20 @@ export interface PullRequestStatus {
   state: "open" | "closed" | "merged" | "draft";
   draft: boolean;
   head_commit: string | null;
-  checks: { passed: number; failed: number; pending: number; failing: string[] };
+  checks: {
+    passed: number;
+    failed: number;
+    pending: number;
+    failing: string[];
+  };
   /** Each reviewer's latest review state, e.g. `APPROVED`. */
   reviews: { reviewer: string; state: string }[];
   mergeable_state: string | null;
   /** `null` when nothing blocks, or the pull request is merged or closed. */
-  blocked_reason: { code: PullRequestBlockedCode; detail: string | null } | null;
+  blocked_reason: {
+    code: PullRequestBlockedCode;
+    detail: string | null;
+  } | null;
   /** GitHub could not be read; this is the last known answer. */
   stale: boolean;
 }
@@ -1445,12 +1538,7 @@ export const BLAST_RADII = ["low", "medium", "high"] as const;
 export type BlastRadius = (typeof BLAST_RADII)[number];
 
 export type RemediationStepStatus =
-  | "proposed"
-  | "approved"
-  | "skipped"
-  | "running"
-  | "succeeded"
-  | "failed";
+  "proposed" | "approved" | "skipped" | "running" | "succeeded" | "failed";
 
 /** An incident summary (GET /incidents, POST /incidents). */
 export interface IncidentView {
@@ -1554,12 +1642,7 @@ export interface IncidentEventRequest {
 export type CostScope = "workspace" | "project" | "task";
 /** Breakdown dimension for a summary/timeseries. */
 export type CostGroupBy =
-  | "phase"
-  | "provider"
-  | "model"
-  | "tier"
-  | "strategy"
-  | "none";
+  "phase" | "provider" | "model" | "tier" | "strategy" | "none";
 /** Time-bucket granularity for a timeseries. */
 export type CostBucketSize = "hour" | "day" | "week";
 
@@ -2546,10 +2629,7 @@ export interface PmHealthResult {
 export type WorkflowRevisionStatus = "draft" | "published" | "archived";
 export type WorkflowValidationState = "valid" | "invalid" | "unvalidated";
 export type WorkflowDefinitionOrigin =
-  | "bundled"
-  | "bundled_fork"
-  | "custom"
-  | "marketplace";
+  "bundled" | "bundled_fork" | "custom" | "marketplace";
 /** `agent` / `service` / `human` are DSL v2 station states. */
 export type WorkflowNodeKind =
   | "normal"
@@ -2747,12 +2827,7 @@ export interface WorkflowPublishBlocked {
 // the walkthrough can reflect what the user has genuinely already accomplished.
 
 /** The four stages of the SCF build loop, in order. */
-export const ONBOARDING_STEP_KEYS = [
-  "spec",
-  "run",
-  "review",
-  "merge",
-] as const;
+export const ONBOARDING_STEP_KEYS = ["spec", "run", "review", "merge"] as const;
 
 export type OnboardingStepKey = (typeof ONBOARDING_STEP_KEYS)[number];
 
@@ -2995,6 +3070,8 @@ export interface EvidenceOut {
   start_offset: number;
   end_offset: number;
   doc_time: string | null;
+  /** The version of a document it was read from. */
+  document_id?: string | null;
 }
 
 /** How precisely a valid-time bound is known (the precision ladder). */
@@ -3036,9 +3113,41 @@ export interface FactOut {
   recorded_at: string;
   invalidated_at: string | null;
   invalidated_reason: string | null;
+  /** When its words were removed for good, and the kind of reason given. */
+  removed_at?: string | null;
+  removed_reason?: string | null;
   evidence: EvidenceOut[];
   /** How it was worked out from other facts (null for one that was stated). */
   why: { rule: string | null; premises: WorldFactText[] } | null;
+}
+
+/** A fact as the person removing it reads it. */
+export interface WorldRemovalFactOut {
+  id: string;
+  subject: string;
+  phrase: string;
+  target: string;
+}
+
+/** What removing a fact for good takes with it (GET /world/facts/{id}/removal). */
+export interface WorldRemovalPreviewOut {
+  facts: WorldRemovalFactOut[];
+  /** Other facts with the same value, or that lose a quote: removed only when asked. */
+  optional: WorldRemovalFactOut[];
+  /** The rows that change, by table. */
+  counts: Record<string, number>;
+  /** Stands for all of it: sent back, so that nothing else is removed. */
+  digest: string;
+}
+
+export type WorldRemovalReason =
+  "personal_data" | "agreement_ended" | "added_by_mistake" | "other";
+
+/** Body for POST /world/facts/{id}/removal. */
+export interface WorldRemovalIn {
+  reason_kind: WorldRemovalReason;
+  also_fact_ids: string[];
+  digest: string;
 }
 
 /** A proposed fact awaiting a person's decision (machines propose). */
@@ -3096,6 +3205,10 @@ export interface ChangeOut {
   fact_id: string;
   occurred_at: string;
   reason: string | null;
+  /** What was said before and after; null when nothing was. */
+  old_value: string | null;
+  new_value: string | null;
+  fact: FactOut;
 }
 
 /** An entity's change timeline (GET /world/entities/{id}/changes). */
@@ -3117,6 +3230,54 @@ export interface ConflictOut {
 /** The workspace's conflicts at a world time (GET /world/conflicts). */
 export interface ConflictsOut {
   items: ConflictOut[];
+}
+
+/** A claim as a person states it (POST /world/facts/{id}/supersede). */
+export interface WorldStatementIn {
+  subject_id: string;
+  phrase: string;
+  predicate_key: string | null;
+  layer: string;
+  mood: string | null;
+  qualifiers: Record<string, unknown>;
+  /** `YYYY`, `YYYY-MM`, `YYYY-MM-DD` or an instant; null when not known. */
+  valid_from: string | null;
+  valid_to: string | null;
+  /** One of these: a thing, a thing by name, or a plain value. */
+  object_id?: string;
+  object?: string;
+  value?: string;
+}
+
+/** Why a person withdraws a fact. */
+export type WorldWithdrawReason =
+  | "not_true"
+  | "not_in_source"
+  | "repeated"
+  | "other";
+
+/** One thing that became part of another. */
+export interface WorldMergeOut {
+  id: string;
+  survivor_id: string;
+  survivor_label: string;
+  merged_id: string;
+  merged_label: string;
+  actor: string;
+  actor_name: string | null;
+  reason: string;
+  created_at: string;
+  reverted_at: string | null;
+  reverted_by: string | null;
+  reverted_by_name: string | null;
+  revert_reason: string | null;
+}
+
+/** One page of GET /world/merges, newest first, the undone ones too. */
+export interface WorldMergesOut {
+  items: WorldMergeOut[];
+  /** The `offset` of the next page; null on the last one. */
+  next_cursor: number | null;
 }
 
 /** Something read in a document and thrown out. */
