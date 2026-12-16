@@ -169,6 +169,8 @@ class GateEvaluation(BaseModel):
     blocking_reasons: list[str] = Field(default_factory=list)
     #: ``canary`` when the change's enforced risk class requires a gated rollout (#226).
     rollout_strategy: RolloutStrategy = "direct"
+    #: The standing authorisation it is released under, and its change's class (#623).
+    release: dict[str, str] | None = None
 
 
 # --------------------------------------------------------------------------- #
