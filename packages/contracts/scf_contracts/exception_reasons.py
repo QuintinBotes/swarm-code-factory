@@ -38,6 +38,8 @@ class ExceptionReason(enum.StrEnum):
     APPROVAL_EXPIRED = "approval_expired"
     CHANGES_REQUESTED = "changes_requested"
     SPEC_QUESTION = "spec_question"
+    #: A repository meets the bar for more autonomy; only an admin raises it (#624).
+    AUTONOMY_PROPOSAL = "autonomy_proposal"
     NEEDS_HUMAN_INPUT = "needs_human_input"
     # A change nobody can vouch for.
     REVIEWER_UNAVAILABLE = "reviewer_unavailable"
@@ -65,7 +67,7 @@ class ExceptionReason(enum.StrEnum):
     CANARY_RESTORE_FAILED = "canary_restore_failed"
     #: The factory is stopped for every workspace (#610).
     KILL_SWITCH = "kill_switch"
-    #: A repository lost its autonomy (#624, which is not built yet).
+    #: A repository lost its autonomy (#624).
     FUSE_TRIPPED = "fuse_tripped"
 
     @property

@@ -24,6 +24,8 @@ InboxKind = Literal[
     "incident",
     "budget_over_cap",
     "page",
+    "autonomy_proposal",
+    "autonomy_lowered",
 ]
 
 

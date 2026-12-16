@@ -394,6 +394,17 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ),
     ("AgentRoleConfig", "PUT /ao/role-config/coder", {}),
     (
+        "RepositoryAutonomy",
+        "RepositoryAutonomy",
+        {
+            "repository_connection_id": "{RepositoryConnection}",
+            "path_area": "",
+            "level": "supervised",
+            "level_since": NOW,
+            "history": [],
+        },
+    ),
+    (
         "FactoryPause",
         "FactoryPause",
         {
@@ -578,6 +589,9 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "PATCH /integration/repositories/{connection_id}",
             "DELETE /integration/repositories/{connection_id}",
             "GET /repositories/{connection_id}/readiness",
+            "GET /repositories/{connection_id}/autonomy",
+            "PUT /repositories/{connection_id}/autonomy",
+            "PUT /repositories/{connection_id}/autonomy/security-work",
         ],
         ("RepositoryConnection",),
     ),
@@ -945,6 +959,8 @@ LISTS: dict[str, tuple[str, ...]] = {
 #: ``"{Type}"`` stands for the caller's own instance of that type.
 #: A key ``"METHOD /path param"`` gives the body for naming ``param`` there.
 BODIES: dict[str, Any] = {
+    "PUT /repositories/{connection_id}/autonomy": {"level": "supervised", "reason": "x"},
+    "PUT /repositories/{connection_id}/autonomy/security-work": {"open": False},
     "POST /board/tasks/bulk": [{"task_id": "{Task}"}],
     "PUT /observability/analytics/budgets/{budget_id}": {"name": "x", "amount": 1},
     "POST /observability/analytics/budgets project_id": {
@@ -1134,6 +1150,11 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     # The caller's own workspace's pause, no identifier taken.
     "PMDispatchPause": ("GET /integrations/pm/dispatch", "POST /integrations/pm/dispatch/resume"),
     "FactoryPause": ("GET /factory/status", "POST /factory/pause", "POST /factory/resume"),
+    "RepositoryAutonomy": (
+        "GET /repositories/{connection_id}/autonomy",
+        "PUT /repositories/{connection_id}/autonomy",
+        "PUT /repositories/{connection_id}/autonomy/security-work",
+    ),
     "ProjectTeamAccess": ("GET /projects/{project_id}/team-access",),
     "RedTeamRecord": ("GET /workflow/runs/{run_id}/red-team",),
     "SkillProfile": ("GET /marketplace/installations",),
@@ -1588,7 +1609,7 @@ def tenants() -> Iterator[Tenants]:
         get_slack_notifier,
     )
     from scf_api.routers.mcp import get_mcp_manager
-    from scf_api.routers.repositories import get_readiness_check
+    from scf_api.routers.repositories import get_readiness_check, get_risk_rules_fetch
     from scf_api.routers.scim import require_scim_token
     from scf_api.settings import Settings
     from scf_contracts import SlackDeliveryResult
@@ -1653,6 +1674,7 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
                     app.dependency_overrides[get_wake_worker] = lambda: lambda _resumed: None
                     app.dependency_overrides[get_readiness_check] = lambda: lambda *_: []
+                    app.dependency_overrides[get_risk_rules_fetch] = lambda: lambda *_: None
                     # The Slack approval routes resolve ids in this store.
                     world.stores = {"approvals": ApprovalStore()}
                     app.dependency_overrides[get_approval_store] = lambda: world.stores["approvals"]

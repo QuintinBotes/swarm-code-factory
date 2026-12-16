@@ -65,6 +65,10 @@ WORLD_SWEEP_TASK = "scf.world.sweep"
 DEPLOYMENT_RESUME_TASK = "scf.deployments.resume_waiting"
 # #615: judge each decided pr gate again, now that its checks have run (every 5m).
 AUTONOMY_JUDGE_TASK = "scf.autonomy.judge_decided_gates"
+# #624: drop a repository whose policy-approved changes went bad (every 5m), and
+# propose the promotions the evidence supports (hourly).
+AUTONOMY_FUSE_TASK = "scf.autonomy.check_fuses"
+AUTONOMY_PROPOSE_TASK = "scf.autonomy.propose_promotions"
 
 
 def reap_interval_seconds() -> float:
@@ -246,6 +250,14 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": AUTONOMY_JUDGE_TASK,
             "schedule": 300.0,
         },
+        "autonomy-check-fuses": {
+            "task": AUTONOMY_FUSE_TASK,
+            "schedule": 300.0,
+        },
+        "autonomy-propose-promotions": {
+            "task": AUTONOMY_PROPOSE_TASK,
+            "schedule": 3600.0,
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
@@ -269,7 +281,9 @@ __all__ = [
     "AUTHZ_PURGE_TASK",
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
+    "AUTONOMY_FUSE_TASK",
     "AUTONOMY_JUDGE_TASK",
+    "AUTONOMY_PROPOSE_TASK",
     "BEAT_SCHEDULE",
     "DEPLOYMENT_RESUME_TASK",
     "INTEGRATION_SWEEP_TASK",

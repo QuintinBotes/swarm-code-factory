@@ -44,9 +44,13 @@ const REASON_LABELS: Record<ExceptionReason, string> = {
   not_ready: "Not ready to run",
   run_failed: "Failed runs",
   incident: "Incidents",
+  autonomy_proposal: "Autonomy promotions to confirm",
 };
 
-export const INBOX_REASONS = Object.entries(REASON_LABELS) as [ExceptionReason, string][];
+export const INBOX_REASONS = Object.entries(REASON_LABELS) as [
+  ExceptionReason,
+  string,
+][];
 
 export interface InboxViewProps {
   client?: ScfApiClient;
@@ -92,7 +96,9 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
     );
 
   const items = query.data.filter((item) => item.state === "open");
-  const hidden = query.data.filter((item) => item.state !== "open" && waitsOnPerson(item));
+  const hidden = query.data.filter(
+    (item) => item.state !== "open" && waitsOnPerson(item),
+  );
   if (items.length === 0 && hidden.length === 0) {
     return (
       <EmptyState
@@ -118,9 +124,14 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
           return null;
         }
         return (
-          <section key={reason} aria-label={label} className="flex flex-col gap-2">
+          <section
+            key={reason}
+            aria-label={label}
+            className="flex flex-col gap-2"
+          >
             <h2 className="text-sm font-semibold text-foreground">
-              {label} <span className="text-muted-foreground">({group.length})</span>
+              {label}{" "}
+              <span className="text-muted-foreground">({group.length})</span>
             </h2>
             <ul className="flex flex-col gap-1">
               {group.map((item) => (
@@ -177,7 +188,10 @@ function InboxRow({
       className="flex items-center gap-3 rounded-md border px-3 py-2"
     >
       <span className="flex min-w-0 flex-1 flex-col">
-        <Link href={item.link} className="truncate text-sm font-medium hover:underline">
+        <Link
+          href={item.link}
+          className="truncate text-sm font-medium hover:underline"
+        >
           {item.title}
         </Link>
         <span className="truncate text-xs text-muted-foreground">
@@ -186,7 +200,10 @@ function InboxRow({
       </span>
       {item.kind === "approval" ? (
         <Button asChild size="sm">
-          <Link href={item.link} aria-label={`Review and decide: ${item.title}`}>
+          <Link
+            href={item.link}
+            aria-label={`Review and decide: ${item.title}`}
+          >
             Review and decide
           </Link>
         </Button>
