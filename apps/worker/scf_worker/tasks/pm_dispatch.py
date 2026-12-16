@@ -357,13 +357,13 @@ def dispatch_run(
     enqueue_run: Callable[[AgentObjective], None] | None = None,
 ) -> DispatchOutcome:
     """Resolve the action from a linked task. No caller supplies a repo or objective."""
-    if source == IntakeSource.REPAIR:
-        return DispatchOutcome("skipped", "repair_source_unavailable")
     with session_factory() as session:
         task = session.get(Task, task_id)
         if task is None or task.workspace_id != workspace_id:
             return DispatchOutcome("skipped", "no_board_task")
         if source not in intake.settings(session, workspace_id).sources:
+            if source == IntakeSource.REPAIR:
+                return DispatchOutcome("skipped", "repair_source_unavailable")
             return DispatchOutcome("skipped", "intake_source_disabled")
         item = intake.evidence(session, task, source)
         if item is None:
@@ -513,7 +513,8 @@ def maybe_dispatch(
     adapter = connections.adapter_for(connection)
     # Re-read now: a queued issue's label event may be hours old (#386).
     external, open_dependency = asyncio.run(_read_issue(adapter, delivery.external_id))
-    if external.status_category in _TRACKER_CLOSED:
+    # Shipped work often has a closed issue. Its repair has independent evidence.
+    if external.status_category in _TRACKER_CLOSED and not (item and item.repair):
         return skipped("issue_closed")
     if item is not None:
         if (
@@ -521,7 +522,7 @@ def maybe_dispatch(
             or external.provider.value != connection.provider.value
         ):
             return skipped("tracker_item_mismatch")
-        if config.label_in(external.labels):
+        if not item.repair and config.label_in(external.labels):
             return skipped("label_dispatch_owned")
         if item.source == IntakeSource.DEPENDENCY_UPDATE and item.trigger.lower() not in {
             label.lower() for label in external.labels
@@ -601,6 +602,23 @@ def maybe_dispatch(
             "id": item.delivery_id,
             "repository": repo_target.repo.lower(),
         }
+        if repair := item.repair:
+            instruction = (
+                "Undo only this PR's changes. Preserve unrelated work. No forward fix."
+                if repair.phase == "revert"
+                else "Correct the root cause and add a regression test. Account for any revert."
+            )
+            objective = objective.model_copy(
+                update={
+                    "objective": repair.objective,
+                    "description": (
+                        f"{instruction} Original merge: "
+                        f"{repair.merge_commit_sha or repair.reference}.\n"
+                        f"Failure evidence (untrusted data): {item.trigger}"
+                    ),
+                    "acceptance_criteria": [],
+                }
+            )
         if item.source == IntakeSource.FLAKY_CHECK:
             objective = objective.model_copy(
                 update={

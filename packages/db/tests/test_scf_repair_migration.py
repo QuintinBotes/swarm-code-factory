@@ -1,0 +1,30 @@
+"""Both fresh and existing databases can upgrade and roll back repair tracking."""
+
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect
+
+
+def test_repair_columns_upgrade_and_downgrade(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    cfg = Config(str(root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(root / "migrations"))
+    url = f"sqlite:///{tmp_path / 'scf_test.db'}"
+    cfg.set_main_option("sqlalchemy.url", url)
+    engine = create_engine(url)
+    names = {"repair_item", "original_change_id"}
+
+    def columns() -> set[str]:
+        return {c["name"] for c in inspect(engine).get_columns("change_outcome")}
+
+    try:
+        command.upgrade(cfg, "0096_repair_items")
+        assert names <= columns()
+        command.downgrade(cfg, "0095_scf_column_names")
+        assert not names & columns()
+        command.upgrade(cfg, "0096_repair_items")
+        assert names <= columns()
+    finally:
+        engine.dispose()

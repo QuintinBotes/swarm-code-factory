@@ -32,6 +32,7 @@ from scf_api.services.attestation_service import AttestationService
 from scf_api.services.change_audit import select_for_audit
 from scf_api.services.held_out import record_result, scenarios_for_run
 from scf_api.services.projection_service import read_spec, spec_criteria
+from scf_api.services.repairs import proposal_for
 from scf_api.services.run_plan import PlanChanged, approved_plan
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
 from scf_approval.models import ApprovalRequest as DomainApprovalRequest
@@ -1956,6 +1957,9 @@ def open_pr_service(
             f"Opened by SCF workflow run `{inp.workflow_run_id}` for task {task.key or task.id}."
             "\n\nMerging requires human approval through the SCF `pr` gate."
         )
+        if repair := proposal_for(workflow_run):
+            title = repair.objective
+            body = f"{repair.pr_line}\n\n{body}"
         if reviews:  # the verdict that let the change through (#173)
             review = max(reviews, key=lambda r: r.get("attempt", 0))
             body += (

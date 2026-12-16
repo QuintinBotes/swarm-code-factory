@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from scf_api.services.repairs import attach_incident
 from scf_board.incidents import (
     TemplatePostmortemComposer,
     assert_runbook_within_policy,
@@ -315,6 +316,7 @@ class IncidentService:
         incident = self._locked(incident_id)
         incident.deployment_id = deployment_id
         incident.deployment_inferred = inferred and deployment_id is not None
+        attach_incident(self._session, incident)
         if deployment_id is None:
             summary = "deployment link removed"
         else:

@@ -82,7 +82,7 @@ class AutomationActionType(enum.StrEnum):
 
 class IntakeSource(enum.StrEnum):
     TRACKER_READY = "tracker_ready"
-    REPAIR = "repair"  # Reserved for #629.
+    REPAIR = "repair"
     FLAKY_CHECK = "flaky_check"
     DEPENDENCY_UPDATE = "dependency_update"
 
