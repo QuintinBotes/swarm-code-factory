@@ -1634,7 +1634,15 @@ def tenants() -> Iterator[Tenants]:
         factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
         with factory() as session:
             for ws, user, slug in ((WORKSPACE_A, ADMIN_A, "a"), (WORKSPACE_B, ADMIN_B, "b")):
-                session.add(Workspace(id=ws, name=slug.upper(), slug=f"tenant-{slug}"))
+                # Each tenant has one admin who both saves and approves specs.
+                session.add(
+                    Workspace(
+                        id=ws,
+                        name=slug.upper(),
+                        slug=f"tenant-{slug}",
+                        settings={"approvals": {"requester_may_decide": True}},
+                    )
+                )
                 session.flush()
                 session.add(User(id=user, workspace_id=ws, email=f"{slug}@example.com"))
                 session.add(

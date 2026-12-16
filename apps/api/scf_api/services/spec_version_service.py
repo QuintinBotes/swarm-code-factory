@@ -63,6 +63,17 @@ def record_version(
     return version
 
 
+def latest_author(db: Session, *, workspace_id: uuid.UUID, spec_id: uuid.UUID) -> uuid.UUID | None:
+    """Return the latest version's saver, or None if the version or saver is unknown."""
+    stmt = (
+        select(SpecVersion.created_by)
+        .where(SpecVersion.workspace_id == workspace_id, SpecVersion.spec_id == spec_id)
+        .order_by(SpecVersion.version_number.desc())
+        .limit(1)
+    )
+    return db.execute(stmt).scalar_one_or_none()
+
+
 def list_versions(db: Session, *, workspace_id: uuid.UUID, spec_id: uuid.UUID) -> list[SpecVersion]:
     """List a spec's versions, newest first."""
     stmt = (
@@ -85,4 +96,4 @@ def get_version(
     return db.execute(stmt).scalar_one_or_none()
 
 
-__all__ = ["get_version", "list_versions", "record_version"]
+__all__ = ["get_version", "latest_author", "list_versions", "record_version"]

@@ -42,6 +42,7 @@ from scf_api.routers._rbac import require_permission
 from scf_api.routers.board import BoardServiceDep
 from scf_api.services import spec_version_service
 from scf_api.services.agent_dispatch import repo_connected
+from scf_api.services.approval_service import approval_settings
 from scf_api.services.spec_draft_service import SpecDraft, draft_spec
 from scf_api.services.spec_import_service import SpecImport, SpecImportRequest, import_spec
 from scf_api.settings import get_settings
@@ -583,6 +584,8 @@ def approve_spec(
 ) -> SpecManifest:
     """Approve a spec (the human gate); moves it to ``approved``.
 
+    403 if the caller saved the latest version and requesters cannot decide
+    their own requests in this workspace.
     409 naming what is missing when the spec has no repositories or no
     acceptance criteria: its tasks would have nothing to run against or verify.
     409 too while an ADR holds TODO text or a question has no answer from a person
@@ -592,6 +595,22 @@ def approve_spec(
     """
     with _spec_errors():
         repos = engine.read_manifest(spec_id).repos
+        if (
+            principal.user_id is not None
+            and spec_version_service.latest_author(
+                db, workspace_id=principal.workspace_id, spec_id=spec_id
+            )
+            == principal.user_id
+            and not approval_settings(db, principal.workspace_id).requester_may_decide
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "you saved this spec's latest version, so another member must approve it "
+                    "(a workspace admin can let requesters decide their own requests in the "
+                    "approval settings)"
+                ),
+            )
         unregistered = [r for r in repos if not repo_connected(db, principal.workspace_id, r)]
         if unregistered:
             raise HTTPException(
