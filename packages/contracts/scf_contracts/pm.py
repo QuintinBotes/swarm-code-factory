@@ -17,12 +17,13 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from scf_contracts.enums import Direction
+from scf_contracts.legacy_names import adopt_renamed_keys
 
 __all__ = [
     "AdapterContext",
@@ -256,11 +257,16 @@ class HealthResult(_PMModel):
 
 class SyncOutcome(_PMModel):
     direction: Direction
-    forge_task_id: UUID | None = None
+    scf_task_id: UUID | None = None
     external_id: str | None = None
     action: Literal["created", "updated", "no_change", "skipped_echo", "conflict", "error"]
     winner: Literal["forge", "external"] | None = None
     detail: dict = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _field_names_before_the_rename(cls, data: Any) -> Any:
+        return adopt_renamed_keys(data, {"forge_task_id": "scf_task_id"})
 
 
 class AdapterContext(_PMModel):

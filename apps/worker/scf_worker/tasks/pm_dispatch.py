@@ -370,7 +370,7 @@ def dispatch_run(
             return DispatchOutcome("skipped", "missing_intake_evidence")
         links = session.scalars(
             select(PMTaskLink).where(
-                PMTaskLink.workspace_id == workspace_id, PMTaskLink.forge_task_id == task_id
+                PMTaskLink.workspace_id == workspace_id, PMTaskLink.scf_task_id == task_id
             )
         ).all()
         if len(links) != 1:
@@ -508,7 +508,7 @@ def maybe_dispatch(
                     PMTaskLink.external_id == delivery.external_id,
                 )
             )
-            task_id = link.forge_task_id if link is not None else None
+            task_id = link.scf_task_id if link is not None else None
 
     adapter = connections.adapter_for(connection)
     # Re-read now: a queued issue's label event may be hours old (#386).

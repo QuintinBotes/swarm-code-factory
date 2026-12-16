@@ -200,7 +200,7 @@ async def test_sync_out_create_links_and_sets_watermarks() -> None:
     assert link.sync_state is PMSyncState.synced
     assert link.last_outbound_hash == scf_content_hash(task)
     assert link.last_inbound_hash is not None
-    assert link.forge_version_at_sync == task.version
+    assert link.scf_version_at_sync == task.version
     assert len(audit.entries) == 1  # one outbound provider call audited (AC22)
 
 
@@ -277,7 +277,7 @@ async def test_echo_suppression_out_after_in_write() -> None:
     links = InMemoryLinkRepository()
     engine = _engine(adapter, board=board, links=links)
     await engine.sync_in(_external())  # creates board task + link
-    created = board.get(links.get_by_external(CONN, "ext-1").forge_task_id)
+    created = board.get(links.get_by_external(CONN, "ext-1").scf_task_id)
 
     # Now an OUT sync of that just-written task must be suppressed.
     outcome = await engine.sync_out(created)
@@ -308,14 +308,14 @@ def _seed_conflict_link(links: InMemoryLinkRepository, scf_task: ScfTask) -> Lin
     link = LinkRecord(
         connection_id=CONN,
         workspace_id=WS,
-        forge_task_id=scf_task.id,
+        scf_task_id=scf_task.id,
         provider=PMProvider.linear,
         external_id="ext-1",
         external_key="ENG-1",
         external_url="https://x/ENG-1",
         last_outbound_hash="stale-out",
         last_inbound_hash="stale-in",
-        forge_version_at_sync=1,
+        scf_version_at_sync=1,
     )
     return links.upsert(link)
 
@@ -505,7 +505,7 @@ async def test_external_wins_scf_only_edit_never_writes_outbound() -> None:
     # Inbound create establishes the link with the tracker's title.
     created = await engine.sync_in(_external(title="Tracker title"))
     assert created.action == "created"
-    board_task = board.get(created.forge_task_id)
+    board_task = board.get(created.scf_task_id)
     assert board_task is not None
     adapter.externals["ext-1"] = _external(title="Tracker title")
 
@@ -516,7 +516,7 @@ async def test_external_wins_scf_only_edit_never_writes_outbound() -> None:
     assert outcome.winner == "external"
     assert adapter.create_calls == []
     assert adapter.update_calls == []  # the tracker-owned field is never written
-    reverted = board.get(created.forge_task_id)
+    reverted = board.get(created.scf_task_id)
     assert reverted is not None
     assert reverted.title == "Tracker title"  # disagreement resolves to the tracker
 

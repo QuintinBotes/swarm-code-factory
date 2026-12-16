@@ -41,6 +41,18 @@ def test_external_ingest_creates_pending_bound_to_hash(make_client) -> None:
     assert len(listed) == 1
 
 
+@pytest.mark.parametrize("field", ["scf_version", "forge_version"])
+def test_the_version_is_returned_as_scf_version_whichever_name_it_was_sent_under(
+    make_client, field: str
+) -> None:
+    # forge_version is the field's name before the rename, still accepted until 0.2.0.
+    payload = faithful_submission()
+    payload[field] = payload.pop("scf_version")
+    body = _submit(make_client(UserRole.MEMBER), payload)
+    assert body["scf_version"] == "3.0.0"
+    assert "forge_version" not in body
+
+
 def test_ingest_rejects_suite_hash_drift_409(make_client) -> None:
     client = make_client(UserRole.MEMBER)
     payload = faithful_submission()

@@ -185,7 +185,7 @@ def refusal(
         return "intake_source_disabled"
     task = session.scalar(
         select(Task)
-        .join(PMTaskLink, PMTaskLink.forge_task_id == Task.id)
+        .join(PMTaskLink, PMTaskLink.scf_task_id == Task.id)
         .where(
             PMTaskLink.workspace_id == ws,
             PMTaskLink.connection_id == connection.id,
@@ -269,7 +269,7 @@ def sweep(factory: sessionmaker[Session], connections: PMConnectionService) -> i
             )
             tasks = session.scalars(
                 select(Task)
-                .join(PMTaskLink, PMTaskLink.forge_task_id == Task.id)
+                .join(PMTaskLink, PMTaskLink.scf_task_id == Task.id)
                 .where(
                     Task.workspace_id == workspace_id,
                     PMTaskLink.workspace_id == workspace_id,
