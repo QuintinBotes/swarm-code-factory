@@ -8,6 +8,7 @@ carry :data:`POLICY_SIGNAL` where a gate needs a person's, and such an edge is o
 from __future__ import annotations
 
 import hashlib
+import uuid
 from collections.abc import Collection, Mapping
 from typing import Annotated, Any
 
@@ -38,6 +39,17 @@ class AutonomyPolicy(BaseModel):
     id: Annotated[str, StringConstraints(pattern=rf"^{_POLICY_ID}$")]
 
 
+AUTO_APPROVER = AutonomyPolicy(id="auto-approver")
+
+
+class PolicyApproval(BaseModel):
+    """The durable result of a policy-approved feature gate."""
+
+    approval_id: uuid.UUID
+    decider: PolicyDecider
+    risk_class: RiskClass
+
+
 def carries_gate_signal(
     signals: Collection[str], required: str, policy: AutonomyPolicy | None
 ) -> bool:
@@ -66,10 +78,12 @@ def policy_decider(policy: AutonomyPolicy, document: Mapping[str, Any]) -> str:
 
 
 __all__ = [
+    "AUTO_APPROVER",
     "POLICY_GATE_STATES",
     "POLICY_RISK_CLASSES",
     "POLICY_SIGNAL",
     "AutonomyPolicy",
+    "PolicyApproval",
     "PolicyDecider",
     "carries_gate_signal",
     "policy_decider",

@@ -31,7 +31,8 @@ from temporalio.exceptions import (
 )
 
 with workflow.unsafe.imports_passed_through():
-    from scf_contracts import WorkflowState
+    from scf_contracts import RiskClass, WorkflowState
+    from scf_contracts.autonomy import AUTO_APPROVER, POLICY_SIGNAL, PolicyApproval
     from scf_workflow.default_workflow import default_feature_definition
     from scf_workflow.exceptions import (
         GuardFailedError,
@@ -210,9 +211,9 @@ class FeatureWorkflow:
                 # #258: a verifier on another model family drafts held-out scenarios
                 # from the spec before a person sees the spec gate.
                 await self._draft_held_out_scenarios()
-            await self._create_approval("spec")
             while True:
-                ev = await self._await_gate([EVENT_SPEC_APPROVED, EVENT_SPEC_CHANGES])
+                policy = await self._create_approval("spec")
+                ev = policy or await self._await_gate([EVENT_SPEC_APPROVED, EVENT_SPEC_CHANGES])
                 if ev.type == EVENT_SPEC_CHANGES:
                     await self._apply_event(ev)  # spec_review → clarification
                     await self._auto("submit_spec_for_review")  # → spec_review
@@ -220,7 +221,6 @@ class FeatureWorkflow:
                         # #288: the earlier spec's scenarios are withdrawn and the
                         # verifier drafts again from the run's current spec text.
                         await self._draft_held_out_scenarios(self._seq)
-                    await self._create_approval("spec")
                     continue
                 await self._apply_event(ev)  # → spec_approved
                 break
@@ -232,8 +232,8 @@ class FeatureWorkflow:
             # plan gate is policy-conditional (load_guard_inputs).
             self._plan_guard = await self._load_guard_inputs("plan")
             if self._plan_guard.plan_required:
-                await self._create_approval("plan")
-                ev = await self._await_gate([EVENT_PLAN_APPROVED])
+                policy = await self._create_approval("plan")
+                ev = policy or await self._await_gate([EVENT_PLAN_APPROVED])
                 await self._apply_event(ev)  # plan_review → task_generation
             else:
                 await self._apply_event(
@@ -255,27 +255,30 @@ class FeatureWorkflow:
             await self._auto("request_reviews")
 
             # merge gate (deterministic merge_ready over the Update payload).
-            await self._create_approval("pr")
+            policy = await self._create_approval("pr")
             gate = [EVENT_REVIEW_APPROVED]
             if workflow.patched(CHANGES_REQUESTED_PATCH):
                 gate.append(EVENT_CHANGES_REQUESTED)
             while True:
-                self._awaiting = list(gate)
-                await workflow.wait_condition(
-                    lambda: (
-                        self._cancel_requested
-                        or self._has_event(gate)
-                        or self._integrated is not None
+                if policy is not None:
+                    ev, policy = policy, None
+                else:
+                    self._awaiting = list(gate)
+                    await workflow.wait_condition(
+                        lambda: (
+                            self._cancel_requested
+                            or self._has_event(gate)
+                            or self._integrated is not None
+                        )
                     )
-                )
-                if (
-                    self._integrated is not None
-                    and not self._has_event([EVENT_REVIEW_APPROVED])
-                    and workflow.patched(CHANGE_INTEGRATED_PATCH)
-                ):
-                    await self._complete_integrated(self._integrated)
-                    break
-                ev = await self._await_gate(gate)
+                    if (
+                        self._integrated is not None
+                        and not self._has_event([EVENT_REVIEW_APPROVED])
+                        and workflow.patched(CHANGE_INTEGRATED_PATCH)
+                    ):
+                        await self._complete_integrated(self._integrated)
+                        break
+                    ev = await self._await_gate(gate)
                 if ev.type == EVENT_CHANGES_REQUESTED:
                     # awaiting_review → executing, or → needs_human_input once the
                     # revision budget is spent (#387). The pending pr request stays.
@@ -684,7 +687,11 @@ class FeatureWorkflow:
 
     def _pure_ctx(self, ev: WorkflowEventPayload) -> PureGuardContext:
         ctx = self._pure_ctx_system(confidence=ev.confidence)
-        if ev.type == EVENT_REVIEW_APPROVED:
+        if ev.type == POLICY_SIGNAL:
+            ctx.risk_class = RiskClass(ev.payload["risk_class"])
+        if ev.type == EVENT_REVIEW_APPROVED or (
+            ev.type == POLICY_SIGNAL and self._state == WorkflowState.AWAITING_REVIEW
+        ):
             source: Any = ev.payload  # a history from before CI read-back (#280)
             if self._merge_guard is not None:
                 source = {
@@ -692,7 +699,7 @@ class FeatureWorkflow:
                     "spec_validated": self._merge_guard.spec_validated,
                 }
             ctx.merge_signals = {
-                "review_approved_by_human": True,
+                ev.type: True,
                 "ci_status_green": bool(source.get("ci_status_green", False)),
                 "spec_validated": bool(source.get("spec_validated", False)),
             }
@@ -908,9 +915,9 @@ class FeatureWorkflow:
             result_type=RedTeamResult,
         )
 
-    async def _create_approval(self, gate: str) -> None:
+    async def _create_approval(self, gate: str) -> WorkflowEventPayload | None:
         assert self._params is not None
-        await workflow.execute_activity(
+        result = await workflow.execute_activity(
             activity_name("create_approval"),
             arg=ApprovalInput(
                 workflow_run_id=self._params.workflow_run_id,
@@ -923,6 +930,23 @@ class FeatureWorkflow:
             start_to_close_timeout=_APPROVAL_TIMEOUT,
             retry_policy=_PERSIST_RETRY,
             result_type=str,
+        )
+
+        if not result.startswith("{"):  # pending request ID, including old histories
+            return None
+        if self._cancel_requested:
+            raise _Cancelled()
+        approval = PolicyApproval.model_validate_json(result)
+        # Only the trusted activity result can enable this gate. Never accept a policy
+        # signal as an Update, or change the shared definition used by supervised runs.
+        self._evaluator = self._evaluator.with_policy(AUTO_APPROVER)
+        return WorkflowEventPayload(
+            type=POLICY_SIGNAL,
+            actor=approval.decider,
+            payload={
+                "approval_id": str(approval.approval_id),
+                "risk_class": approval.risk_class.value,
+            },
         )
 
     async def _do_cancel(self) -> WorkflowResult:

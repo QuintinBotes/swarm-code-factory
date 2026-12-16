@@ -37,6 +37,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 
 from scf_contracts import RunStatus, WorkflowRun, WorkflowState
+from scf_contracts.autonomy import PolicyApproval
 from scf_contracts.legacy_names import BRANCH_PREFIX
 from scf_contracts.lines import SERVICE_CATALOG, canonical_service
 from scf_workflow.red_team_gate import evaluate_red_team
@@ -118,7 +119,8 @@ NotifyFn = Callable[[NotifyInput], bool]
 CleanupFn = Callable[[CleanupInput], bool]
 #: The approval service is async; the injected callable may be sync or async
 #: (the activity awaits an awaitable result).
-ApprovalFn = Callable[[ApprovalInput], uuid.UUID | Awaitable[uuid.UUID]]
+ApprovalResult = uuid.UUID | PolicyApproval
+ApprovalFn = Callable[[ApprovalInput], ApprovalResult | Awaitable[ApprovalResult]]
 #: Withdraws a run's pending gate request; returns how many it withdrew (#614).
 WithdrawGateFn = Callable[[WithdrawGateInput], int]
 RedTeamFn = Callable[[RedTeamInput], RedTeamResult]
@@ -474,7 +476,9 @@ class WorkflowActivities:
 
     @activity.defn(name="scf.create_approval")
     async def create_approval(self, inp: ApprovalInput) -> str:
-        return str(await _heartbeating(self._approval_fn, inp, {"phase": "approval"}))
+        result = await _heartbeating(self._approval_fn, inp, {"phase": "approval"})
+        # The activity's wire type stays a string so old UUID results replay unchanged.
+        return result.model_dump_json() if isinstance(result, PolicyApproval) else str(result)
 
     @activity.defn(name="scf.withdraw_gate")
     async def withdraw_gate(self, inp: WithdrawGateInput) -> int:

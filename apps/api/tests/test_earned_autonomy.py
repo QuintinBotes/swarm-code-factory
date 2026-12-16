@@ -682,3 +682,28 @@ def test_an_admin_lowers_a_level_and_records_security_work(
     body = client.put(f"/repositories/{conn.id}/autonomy/security-work", json={"open": True}).json()
     assert (body["level"], body["open_security_work"]) == ("supervised", True)
     assert body["history"][-1]["actor"] == "fuse"
+
+
+def test_fuse_counts_failed_policy_pr_gates_once_per_change(agent_session: Session) -> None:
+    from scf_contracts.autonomy import AUTO_APPROVER, policy_decider
+    from scf_db.models import ApprovalRequest, ApprovalStatus
+    from scf_db.models.enums import ApprovalGate
+
+    row = autonomy.autonomy_row(agent_session, _connect(agent_session))
+    _policy_integrated(agent_session, 1)
+    for number in (1, 2):
+        flow = uuid.uuid4()
+        _change(agent_session, number, flow=flow, at=NOW, reverted_at=NOW)
+        agent_session.add(
+            ApprovalRequest(
+                workspace_id=WS,
+                workflow_run_id=flow,
+                gate=ApprovalGate.PR,
+                status=ApprovalStatus.APPROVED,
+                decided_at=NOW,
+                payload={"policy_decider": policy_decider(AUTO_APPROVER, {})},
+            )
+        )
+        agent_session.flush()
+        cause = autonomy.fuse_cause(agent_session, row, REPO, now=NOW)
+        assert (cause is not None) == (number == 2)
