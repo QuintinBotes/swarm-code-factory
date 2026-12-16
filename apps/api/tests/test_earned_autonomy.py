@@ -205,6 +205,15 @@ def test_only_dark_deploys_alone_and_never_a_class_the_policy_gates() -> None:
     assert not autonomy.controls("dark", gated).deploys_alone(RiskClass.LOW)
 
 
+def test_a_class_the_policy_has_a_person_approve_is_never_approved_by_policy() -> None:
+    asked = RULES.model_copy(
+        update={"classes": {**RULES.classes, RiskClass.LOW: RULES.classes[RiskClass.HIGH]}}
+    )
+    for level in ("exception_only", "dark"):
+        assert autonomy.controls(level, asked).needs_person(RiskClass.LOW)  # type: ignore[arg-type]
+    assert not autonomy.controls("dark", RULES).needs_person(RiskClass.LOW)
+
+
 def test_the_always_ask_rules_name_what_keeps_a_person_in() -> None:
     asks = autonomy.always_ask(RULES)
     assert asks[0] == "high and critical changes always need a person"
@@ -328,6 +337,29 @@ def test_nothing_promotes_without_a_proposal_and_never_two_levels(agent_session:
     autonomy.propose(agent_session, row, autonomy.exception_only_bar(MET), now=NOW)
     with pytest.raises(autonomy.AutonomyRefused, match="no pending proposal"):
         _raise(agent_session, row, "dark")
+    assert row.level == "supervised"
+
+
+def test_a_stale_proposal_never_skips_a_level(agent_session: Session) -> None:
+    row = autonomy.autonomy_row(agent_session, _connect(agent_session))
+    row.proposed_level = "dark"  # left from before a drop to supervised
+    agent_session.commit()
+    with pytest.raises(autonomy.AutonomyRefused, match="no pending proposal"):
+        _raise(agent_session, row, "dark")
+    assert row.level == "supervised"
+
+
+def test_no_raise_while_the_fuse_would_trip(agent_session: Session) -> None:
+    row = autonomy.autonomy_row(agent_session, _connect(agent_session))
+    autonomy.propose(agent_session, row, autonomy.exception_only_bar(MET), now=NOW)
+    for number in (1, 2):
+        _policy_integrated(agent_session, number)
+        _change(
+            agent_session, number, at=NOW - timedelta(days=3), reverted_at=NOW - timedelta(days=1)
+        )
+    agent_session.commit()
+    with pytest.raises(autonomy.AutonomyRefused, match="the fuse would trip"):
+        _raise(agent_session, row, "exception_only")
     assert row.level == "supervised"
 
 
@@ -485,6 +517,14 @@ def test_the_effective_level_is_supervised_while_autonomy_is_disabled(
     assert autonomy.effective_level(agent_session, WS, REPO.upper()) == "dark"
     assert autonomy.effective_level(agent_session, WS, "acme/unknown") == "supervised"
     monkeypatch.setenv("SCF_AUTONOMY_DISABLED", "1")
+    assert autonomy.effective_level(agent_session, WS, REPO) == "supervised"
+
+
+def test_a_disconnected_repository_runs_supervised(agent_session: Session) -> None:
+    conn = _connect(agent_session)
+    autonomy.autonomy_row(agent_session, conn).level = "dark"
+    conn.is_active = False
+    agent_session.commit()
     assert autonomy.effective_level(agent_session, WS, REPO) == "supervised"
 
 

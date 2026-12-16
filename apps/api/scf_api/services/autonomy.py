@@ -356,6 +356,12 @@ def _audit(
     )
 
 
+def lock(session: Session, row: RepositoryAutonomy) -> None:
+    """Hold ``row`` until commit and read it again, keeping this transaction's own changes."""
+    session.flush()
+    session.refresh(row, with_for_update=True)
+
+
 def _set_level(
     session: Session,
     row: RepositoryAutonomy,
@@ -406,16 +412,19 @@ def change_level(
     ``conditions`` computes it now. Raises :class:`AutonomyRefused` otherwise.
     """
     now = now or datetime.now(UTC)
+    lock(session, row)  # a fuse trip in between wins
     current = LEVELS.index(row.level)
     if LEVELS.index(to) == current:
         raise AutonomyRefused(f"the repository is {row.level} already")
     if LEVELS.index(to) > current:
-        if row.proposed_level != to:
+        if row.proposed_level != to or to != next_level(row.level):
             raise AutonomyRefused(f"there is no pending proposal to raise the level to {to}")
         connection = session.get(RepositoryConnection, row.repository_connection_id)
         assert connection is not None  # the row cascades with its connection
         if autonomy_stopped(session, row.workspace_id, [connection.name]):
             raise AutonomyRefused("the factory is paused or stopped for this repository")
+        if cause := fuse_cause(session, row, connection.name, now=now):
+            raise AutonomyRefused(f"the fuse would trip: {cause}")
         failing = [c.name for c in conditions() if not c.passed]
         if failing:
             raise AutonomyRefused(f"the bar is not met now: {', '.join(failing)}")
@@ -428,6 +437,7 @@ def trip_fuse(session: Session, row: RepositoryAutonomy, cause: str, *, now: dat
 
     ``False`` when there was nothing to drop.
     """
+    lock(session, row)
     if row.level == SUPERVISED and row.proposed_level is None:
         return False
     _set_level(session, row, SUPERVISED, cause=cause, actor=FUSE, now=now)
@@ -517,6 +527,7 @@ def effective_level(session: Session, workspace_id: uuid.UUID, repository: str) 
         .where(
             RepositoryAutonomy.workspace_id == workspace_id,
             RepositoryAutonomy.path_area == "",
+            RepositoryConnection.is_active.is_(True),
             func.lower(RepositoryConnection.name) == repository.lower(),
         )
     )
@@ -536,9 +547,15 @@ class AutonomyControls:
     deploy_authorised: bool
     #: Classes whose deployments the policy file gates on a person.
     gated_deploys: frozenset[RiskClass] = frozenset()
+    #: Classes whose changes the policy file says a person approves.
+    approved_by_person: frozenset[RiskClass] = frozenset()
 
     def needs_person(self, risk_class: RiskClass) -> bool:
-        return self.automatic_threshold is None or RiskClass(risk_class) > self.automatic_threshold
+        return (
+            self.automatic_threshold is None
+            or RiskClass(risk_class) > self.automatic_threshold
+            or RiskClass(risk_class) in self.approved_by_person
+        )
 
     def deploys_alone(self, risk_class: RiskClass) -> bool:
         return (
@@ -562,6 +579,7 @@ def controls(level: Level, rules: RiskRules | None) -> AutonomyControls:
         automatic_threshold=min(rules.automatic_threshold, RiskClass.LOW),
         deploy_authorised=level == DARK,
         gated_deploys=frozenset(c for c, req in rules.classes.items() if req.deploy == "gated"),
+        approved_by_person=frozenset(c for c, req in rules.classes.items() if req.approvals),
     )
 
 

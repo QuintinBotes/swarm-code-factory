@@ -99,6 +99,10 @@ def propose_promotions(
                 logger.warning("could not check the readiness of %s", conn.name, exc_info=True)
                 continue
             conditions = autonomy.next_conditions(replace(ev, ready=not gaps), row.level)
+            level = row.level
+            autonomy.lock(session, row)  # a fuse may have tripped meanwhile
+            if row.level != level or autonomy_stopped(session, conn.workspace_id, [conn.name]):
+                continue
             proposed += autonomy.propose(session, row, conditions, now=now)
         session.commit()
     return proposed
