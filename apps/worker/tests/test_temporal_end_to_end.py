@@ -110,12 +110,13 @@ async def time_skip_env() -> AsyncIterator[Any]:
     from temporalio.contrib.pydantic import pydantic_data_converter
     from temporalio.testing import WorkflowEnvironment
 
-    from scf_workflow.temporal.testing import TEST_SERVER_VERSION
+    from scf_workflow.temporal.testing import TEST_SERVER_STARTUP_TIMEOUT, TEST_SERVER_VERSION
 
     try:
         env = await WorkflowEnvironment.start_time_skipping(
             data_converter=pydantic_data_converter,
             test_server_download_version=TEST_SERVER_VERSION,
+            test_server_startup_timeout=TEST_SERVER_STARTUP_TIMEOUT,
         )
     except Exception as exc:  # pragma: no cover - offline sandbox
         pytest.skip(f"PARKED: Temporal test server unavailable: {exc}")
@@ -383,6 +384,7 @@ def test_every_activity_but_resume_agent_is_bound(
         "create_approval": activities._approval_fn,
         "run_red_team_scan": activities._red_team_fn,
         "draft_held_out_scenarios": activities._draft_scenarios_fn,
+        "clarify": activities._clarify_fn,
     }
     refusing = {name for name, fn in services.items() if fn.__name__ == "_not_configured"}
     assert refusing == {"resume_agent"}

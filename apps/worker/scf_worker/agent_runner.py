@@ -1519,6 +1519,7 @@ def _finalize(
     commit and ``pushed``, ``not_configured`` or ``failed``.
     """
     from scf_api.services.agent_dispatch import ungoverned_runs_allowed
+    from scf_api.services.repairs import RepairProposal
     from scf_api.services.workflow_engine import resolve_backend
 
     repo_full_name = objective.context.get("repo_full_name")
@@ -1573,6 +1574,8 @@ def _finalize(
         "development environment.\n\n"
         "Merging requires human approval through the SCF `pr` gate."
     )
+    if repair := (objective.context.get("intake") or {}).get("repair"):
+        body = f"{RepairProposal.model_validate(repair).pr_line}\n\n{body}"
     try:
         pr = push_and_open_pr(
             repo_path=repo_path,

@@ -383,6 +383,7 @@ class ChangesetProvenance(_Model):
     policy_approver: PolicyDecider | None = None
     workflow_run_id: UUID
     agent_run_id: UUID
+    original_change_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     pr_numbers: list[int] = Field(default_factory=list)
     spec_key: str
     spec_version: int

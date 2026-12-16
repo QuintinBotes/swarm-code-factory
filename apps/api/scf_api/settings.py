@@ -144,7 +144,8 @@ class Settings(BaseSettings):
     vault_addr: str | None = None
     vault_token: str | None = None
     vault_mount: str = "secret"
-    vault_path: str = "forge"
+    # Unset: ``scf``, falling back to ``forge`` (the default before the rename) until 0.2.0.
+    vault_path: str | None = None
 
     @model_validator(mode="before")
     @classmethod

@@ -137,7 +137,7 @@ variable "r2_location" {
   default     = null
 
   validation {
-    condition     = var.r2_location == null || contains(["WNAM", "ENAM", "WEUR", "EEUR", "APAC", "OC"], var.r2_location)
+    condition     = var.r2_location == null ? true : contains(["WNAM", "ENAM", "WEUR", "EEUR", "APAC", "OC"], var.r2_location)
     error_message = "r2_location must be null or one of: WNAM, ENAM, WEUR, EEUR, APAC, OC."
   }
 }
@@ -229,7 +229,7 @@ variable "tunnel_secret" {
   sensitive   = true
 
   validation {
-    condition     = var.tunnel_secret == null || length(var.tunnel_secret) >= 44
+    condition     = var.tunnel_secret == null ? true : length(var.tunnel_secret) >= 44
     error_message = "tunnel_secret must be null (auto-generate) or a base64 string encoding at least 32 bytes (>= 44 characters)."
   }
 }

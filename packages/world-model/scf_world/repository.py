@@ -18,7 +18,19 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, NamedTuple, cast
 
-from sqlalchemy import Select, and_, delete, func, literal, or_, select, union_all, update
+from sqlalchemy import (
+    Select,
+    and_,
+    case,
+    delete,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    union_all,
+    update,
+)
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import InstrumentedAttribute, Session
@@ -31,14 +43,18 @@ from scf_db.models.world import (
     WorldDerivation,
     WorldEntity,
     WorldEntityMerge,
+    WorldEntityPast,
     WorldEvidence,
     WorldExtractionDrop,
     WorldFact,
     WorldFactFeedback,
     WorldProposal,
     WorldRelation,
+    WorldRemoval,
 )
+from scf_knowledge.removed import RemovalKey, Removals
 from scf_world.ledger import (
+    KNOWN_AS_KEY,
     ClassDef,
     ConflictError,
     DecisionData,
@@ -56,6 +72,7 @@ from scf_world.ledger import (
     ProposalStatus,
     RelationDef,
     RelationKind,
+    RemovedError,
     SourceKind,
     Statement,
     dedup_key,
@@ -131,6 +148,23 @@ def _held_at_sql(as_of: datetime) -> ColumnElement[bool]:
     )
 
 
+def _entity_as_of(
+    current: InstrumentedAttribute[Any], past: InstrumentedAttribute[Any], as_of: datetime
+) -> ColumnElement[Any]:
+    """A thing's name or kind as it was at ``as_of``: what it was until the first change
+    after that."""
+    since = (
+        WorldEntityPast.workspace_id == WorldEntity.workspace_id,
+        WorldEntityPast.entity_id == WorldEntity.id,
+        WorldEntityPast.created_at > as_of,
+    )
+    until_then = select(past).where(*since).order_by(WorldEntityPast.created_at).limit(1)
+    return case(
+        (exists().where(*since), until_then.correlate(WorldEntity).scalar_subquery()),
+        else_=current,
+    )
+
+
 def _about(entity_ids: Sequence[uuid.UUID]) -> ColumnElement[bool]:
     """A fact with one of ``entity_ids`` at either end."""
     return or_(WorldFact.subject_id.in_(entity_ids), WorldFact.object_id.in_(entity_ids))
@@ -164,6 +198,7 @@ def _fact_data(row: WorldFact) -> FactData:
         invalidated_reason=(
             InvalidatedReason(row.invalidated_reason) if row.invalidated_reason else None
         ),
+        removed_at=ensure_utc(row.removed_at) if row.removed_at else None,
     )
 
 
@@ -240,15 +275,51 @@ def _merge_data(row: WorldEntityMerge) -> MergeData:
     )
 
 
+def _evidence_data(row: WorldEvidence) -> EvidenceData:
+    return EvidenceData(
+        id=row.id,
+        fact_id=row.fact_id,
+        source_ref=row.source_ref,
+        chunk_index=row.chunk_index,
+        quote=row.quote,
+        start_offset=row.start_offset,
+        end_offset=row.end_offset,
+        doc_time=ensure_utc(row.doc_time) if row.doc_time else None,
+        document_id=row.document_id,
+    )
+
+
 class WorldRepository:
     """Workspace-scoped SQL over the world tables (flush-only)."""
 
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, *, removal_key: RemovalKey | None = None) -> None:
         self._session = session
+        self._removal_key = removal_key
 
     @property
     def session(self) -> Session:
         return self._session
+
+    def removals(self, workspace_id: uuid.UUID) -> Removals:
+        """What this workspace removed for good (#759)."""
+        return Removals.of(self._session, workspace_id, self._removal_key)
+
+    def removal_reasons(
+        self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, str]:
+        """The kind of reason each removed fact among ``fact_ids`` was removed for."""
+        if not fact_ids:
+            return {}
+        rows = self._session.execute(
+            select(WorldRemoval.target_id, WorldRemoval.reason_kind).where(
+                WorldRemoval.workspace_id == workspace_id, WorldRemoval.target_id.in_(fact_ids)
+            )
+        )
+        return {row.target_id: row.reason_kind for row in rows}
+
+    @property
+    def removal_key(self) -> RemovalKey | None:
+        return self._removal_key
 
     # --- ontology ------------------------------------------------------ #
 
@@ -497,7 +568,33 @@ class WorldRepository:
             .limit(limit)
             .offset(offset)
         ).all()
-        return [_entity_data(row) for row in rows]
+        return self._entities_as_of(workspace_id, rows, as_of)
+
+    def _entities_as_of(
+        self, workspace_id: uuid.UUID, rows: Sequence[WorldEntity], as_of: datetime
+    ) -> list[EntityData]:
+        """Things with the name and kind they had at ``as_of``."""
+        changes = self._session.scalars(
+            select(WorldEntityPast)
+            .where(
+                WorldEntityPast.workspace_id == workspace_id,
+                WorldEntityPast.entity_id.in_([row.id for row in rows]),
+                WorldEntityPast.created_at > as_of,
+            )
+            .order_by(WorldEntityPast.created_at.desc())
+        )
+        was = {change.entity_id: change for change in changes}  # the first after as_of
+        return [
+            replace(
+                _entity_data(row),
+                label=past.label,
+                type_key=past.type_key,
+                type_source=past.type_source,
+            )
+            if (past := was.get(row.id)) is not None
+            else _entity_data(row)
+            for row in rows
+        ]
 
     @staticmethod
     def _entity_matches(
@@ -510,7 +607,8 @@ class WorldRepository:
     ) -> list[ColumnElement[bool]]:
         matches = [WorldEntity.workspace_id == workspace_id]
         if type_key is not None:
-            matches.append(WorldEntity.type_key == type_key)
+            was = _entity_as_of(WorldEntity.type_key, WorldEntityPast.type_key, as_of)
+            matches.append(was == type_key)
         if q:
             needle = q.casefold()
             named = (
@@ -526,7 +624,9 @@ class WorldRepository:
             )
             matches.append(
                 or_(
-                    func.lower(WorldEntity.label).contains(needle),
+                    func.lower(
+                        _entity_as_of(WorldEntity.label, WorldEntityPast.label, as_of)
+                    ).contains(needle),
                     WorldEntity.id.in_(named),
                 )
             )
@@ -581,17 +681,55 @@ class WorldRepository:
         rows = self._session.scalars(
             stmt.order_by(WorldEntity.label, WorldEntity.id).limit(limit).offset(offset)
         ).all()
-        return [_entity_data(row) for row in rows], total
+        return self._entities_as_of(workspace_id, rows, as_of), total
 
     def entities_by_ids(
-        self, workspace_id: uuid.UUID, entity_ids: Iterable[uuid.UUID]
+        self,
+        workspace_id: uuid.UUID,
+        entity_ids: Iterable[uuid.UUID],
+        *,
+        as_of: datetime | None = None,
     ) -> dict[uuid.UUID, EntityData]:
         rows = self._session.scalars(
             select(WorldEntity).where(
                 WorldEntity.workspace_id == workspace_id, WorldEntity.id.in_(list(entity_ids))
             )
         ).all()
-        return {row.id: _entity_data(row) for row in rows}
+        if as_of is None:
+            return {row.id: _entity_data(row) for row in rows}
+        return {entity.id: entity for entity in self._entities_as_of(workspace_id, rows, as_of)}
+
+    def change_entity(
+        self,
+        workspace_id: uuid.UUID,
+        entity_id: uuid.UUID,
+        *,
+        label: str,
+        type_key: str | None,
+        now: datetime,
+    ) -> EntityData:
+        """Give a thing the name and kind a person chose; what they were is kept."""
+        row = self._entity_row(workspace_id, entity_id)
+        if row is None:
+            raise NotFoundError(f"no entity {entity_id}")
+        self._session.add(
+            WorldEntityPast(
+                workspace_id=workspace_id,
+                entity_id=entity_id,
+                label=row.label,
+                type_key=row.type_key,
+                type_source=row.type_source,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        row.label = _masked(label)
+        if type_key != row.type_key:
+            row.type_key = type_key
+            row.type_source = "person"
+        row.updated_at = now
+        self._session.flush()
+        return _entity_data(row)
 
     def set_entity_type(
         self,
@@ -630,8 +768,12 @@ class WorldRepository:
         proposal_id: uuid.UUID | None = None,
         supersedes_id: uuid.UUID | None = None,
         now: datetime,
+        copied: bool = False,
     ) -> tuple[FactData, bool]:
         """Append a fact, or return the existing live duplicate.
+
+        A statement that was removed for good raises :class:`RemovedError`, unless it is
+        ``copied`` from a fact that stayed.
 
         Dedup is the partial unique index, not a read-then-write check: the
         insert runs in a SAVEPOINT and an integrity conflict resolves to the
@@ -643,6 +785,8 @@ class WorldRepository:
             value=_masked(statement.value),
             qualifiers=_masked(statement.qualifiers),
         )
+        if not copied:
+            self._refuse_removed(workspace_id, statement)
         key = dedup_key(statement)
         row = WorldFact(
             workspace_id=workspace_id,
@@ -685,6 +829,21 @@ class WorldRepository:
                 raise
             return _fact_data(existing), False
         return _fact_data(row), True
+
+    def _refuse_removed(self, workspace_id: uuid.UUID, statement: Statement) -> None:
+        removals = self.removals(workspace_id)
+        if not removals.any_statements:
+            return
+        ends = [statement.subject_id, statement.object_id]
+        labels = self.entities_by_ids(workspace_id, [end for end in ends if end is not None])
+        subjects, objects = ([str(end), labels[end].label] if end in labels else [] for end in ends)
+        hashes = removals.statement(
+            subjects,
+            [statement.phrase, statement.predicate_key or statement.phrase],
+            objects if statement.value is None else [statement.value],
+        )
+        if removals.refuses(hashes):
+            raise RemovedError("this fact was removed for good, so it can't be added again")
 
     def _fact_row(self, workspace_id: uuid.UUID, fact_id: uuid.UUID) -> WorldFact | None:
         row = self._session.get(WorldFact, fact_id)
@@ -961,8 +1120,10 @@ class WorldRepository:
         start_offset: int,
         end_offset: int,
         doc_time: datetime | None,
+        document_id: uuid.UUID | None = None,
         now: datetime,
     ) -> EvidenceData:
+        """Record a quote, or return the one this document's reading already recorded."""
         row = WorldEvidence(
             workspace_id=workspace_id,
             fact_id=fact_id,
@@ -972,21 +1133,26 @@ class WorldRepository:
             start_offset=start_offset,
             end_offset=end_offset,
             doc_time=doc_time,
+            document_id=document_id,
             created_at=now,
             updated_at=now,
         )
-        self._session.add(row)
-        self._session.flush()
-        return EvidenceData(
-            id=row.id,
-            fact_id=row.fact_id,
-            source_ref=row.source_ref,
-            chunk_index=row.chunk_index,
-            quote=row.quote,
-            start_offset=row.start_offset,
-            end_offset=row.end_offset,
-            doc_time=ensure_utc(row.doc_time) if row.doc_time else None,
-        )
+        try:
+            with self._session.begin_nested():
+                self._session.add(row)
+        except IntegrityError:
+            existing = self._session.scalar(
+                select(WorldEvidence).where(
+                    WorldEvidence.fact_id == fact_id,
+                    WorldEvidence.document_id == document_id,
+                    WorldEvidence.chunk_index == chunk_index,
+                    WorldEvidence.start_offset == start_offset,
+                )
+            )
+            if existing is None:
+                raise
+            row = existing
+        return _evidence_data(row)
 
     def evidence_for(
         self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
@@ -1003,19 +1169,85 @@ class WorldRepository:
         ).all()
         result: dict[uuid.UUID, list[EvidenceData]] = {}
         for row in rows:
-            result.setdefault(row.fact_id, []).append(
-                EvidenceData(
-                    id=row.id,
-                    fact_id=row.fact_id,
-                    source_ref=row.source_ref,
-                    chunk_index=row.chunk_index,
-                    quote=row.quote,
-                    start_offset=row.start_offset,
-                    end_offset=row.end_offset,
-                    doc_time=ensure_utc(row.doc_time) if row.doc_time else None,
-                )
-            )
+            result.setdefault(row.fact_id, []).append(_evidence_data(row))
         return result
+
+    def facts_read_from(self, workspace_id: uuid.UUID, source_ref: str) -> list[FactData]:
+        """The live facts that only documents state, this one among them.
+
+        A fact that a person entered or accepted has evidence without a document.
+        """
+        rows = self._session.scalars(
+            select(WorldFact)
+            .where(
+                WorldFact.workspace_id == workspace_id,
+                WorldFact.invalidated_at.is_(None),
+                WorldFact.source_kind == SourceKind.DOCUMENT.value,
+                WorldFact.proposal_id.is_(None),
+                WorldFact.id.in_(
+                    select(WorldEvidence.fact_id).where(
+                        WorldEvidence.workspace_id == workspace_id,
+                        WorldEvidence.source_ref == source_ref,
+                    )
+                ),
+                WorldFact.id.not_in(
+                    select(WorldEvidence.fact_id).where(
+                        WorldEvidence.workspace_id == workspace_id,
+                        WorldEvidence.document_id.is_(None),
+                    )
+                ),
+                WorldFact.id.not_in(
+                    select(WorldProposal.fact_id).where(
+                        WorldProposal.workspace_id == workspace_id,
+                        WorldProposal.fact_id.is_not(None),
+                    )
+                ),
+            )
+            .order_by(WorldFact.created_at, WorldFact.id)
+        )
+        return [_fact_data(row) for row in rows]
+
+    def facts_of_document(self, workspace_id: uuid.UUID, source_ref: str) -> list[FactData]:
+        """The live facts that some version of a document states, but for names."""
+        rows = self._session.scalars(
+            select(WorldFact)
+            .where(
+                WorldFact.workspace_id == workspace_id,
+                WorldFact.invalidated_at.is_(None),
+                WorldFact.predicate_key.is_distinct_from(KNOWN_AS_KEY),
+                WorldFact.id.in_(
+                    select(WorldEvidence.fact_id).where(
+                        WorldEvidence.workspace_id == workspace_id,
+                        WorldEvidence.source_ref == source_ref,
+                        WorldEvidence.document_id.is_not(None),
+                    )
+                ),
+            )
+            .order_by(WorldFact.created_at, WorldFact.id)
+        )
+        return [_fact_data(row) for row in rows]
+
+    def facts_withdrawn_with(
+        self, workspace_id: uuid.UUID, source_ref: str, *, since: datetime
+    ) -> list[FactData]:
+        """The facts withdrawn since a document was deleted, because it was."""
+        rows = self._session.scalars(
+            select(WorldFact)
+            .where(
+                WorldFact.workspace_id == workspace_id,
+                WorldFact.invalidated_reason == InvalidatedReason.SOURCE_DELETED.value,
+                WorldFact.invalidated_at >= since,
+                WorldFact.removed_at.is_(None),
+                WorldFact.id.in_(
+                    select(WorldEvidence.fact_id).where(
+                        WorldEvidence.workspace_id == workspace_id,
+                        WorldEvidence.source_ref == source_ref,
+                    )
+                ),
+            )
+            .order_by(WorldFact.created_at, WorldFact.id)
+        )
+        return [_fact_data(row) for row in rows]
 
     def insert_drop(
         self,
@@ -1279,6 +1511,17 @@ class WorldRepository:
                     WorldEntityMerge.reverted_at > moment,
                 ),
             )
+        ).all()
+        return [_merge_data(row) for row in rows]
+
+    def merge_history(self, workspace_id: uuid.UUID, *, limit: int, offset: int) -> list[MergeData]:
+        """Every merge, the undone ones too, newest first."""
+        rows = self._session.scalars(
+            select(WorldEntityMerge)
+            .where(WorldEntityMerge.workspace_id == workspace_id)
+            .order_by(WorldEntityMerge.created_at.desc(), WorldEntityMerge.id)
+            .limit(limit)
+            .offset(offset)
         ).all()
         return [_merge_data(row) for row in rows]
 

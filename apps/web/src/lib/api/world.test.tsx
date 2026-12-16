@@ -343,6 +343,41 @@ describe("ScfApiClient — world model", () => {
     expect(calledInit(fetchImpl).method).toBe("GET");
   });
 
+  it.each([
+    [
+      (client: ScfApiClient) => client.changeWorldEntity("e1", { label: "X" }),
+      "PATCH /world/entities/e1",
+      { label: "X" },
+    ],
+    [
+      (client: ScfApiClient) =>
+        client.withdrawWorldFact("f1", { reason: "repeated" }),
+      "POST /world/facts/f1/retract",
+      { reason: "repeated" },
+    ],
+    [
+      (client: ScfApiClient) =>
+        client.mergeWorldEntities({
+          survivor_id: "e1",
+          merged_id: "e2",
+          reason: "same",
+        }),
+      "POST /world/merges",
+      { survivor_id: "e1", merged_id: "e2", reason: "same" },
+    ],
+    [
+      (client: ScfApiClient) => client.undoWorldMerge("m1", { reason: null }),
+      "POST /world/merges/m1/revert",
+      { reason: null },
+    ],
+  ])("makes a change %#", async (change, route, body) => {
+    const { client, fetchImpl } = makeFetchClient(jsonResponse(200, {}));
+    await change(client);
+    const { method, body: sent } = calledInit(fetchImpl);
+    expect(`${method} ${calledUrl(fetchImpl).pathname}`).toBe(route);
+    expect(JSON.parse(sent as string)).toEqual(body);
+  });
+
   it("lists conflicts with at", async () => {
     const { client, fetchImpl } = makeFetchClient(
       jsonResponse(200, { items: [] }),

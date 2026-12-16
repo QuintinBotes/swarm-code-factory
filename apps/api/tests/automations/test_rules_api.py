@@ -154,3 +154,25 @@ def test_cross_workspace_is_404(client_factory, project_id) -> None:
 
     stranger = client_factory(role=UserRole.ADMIN, workspace_id=OTHER_WS_ID)
     assert stranger.get(f"/automations/{rid}").status_code == 404
+
+
+def test_dispatch_run_round_trips_as_a_source_only_action(client, project_id, seeded) -> None:
+    action = {"type": "dispatch_run", "source": "tracker_ready"}
+    assert "dispatch_run" in {
+        a["type"] for a in client.get("/automations/catalog").json()["actions"]
+    }
+    body = {**close_spec_rule_body(), "actions": [action]}
+    created = _create(client, project_id, body)
+    assert created.status_code == 201, created.text
+    url = "/automations/" + created.json()["id"]
+    assert client.get(url).json()["actions"] == [action]
+    result = client.post(
+        url + "/test", json={"task_id": str(seeded["task0"]), "change": {"to_state": "merged"}}
+    )
+    assert result.json()["planned_actions"] == [action]
+    assert (
+        _create(
+            client, project_id, {**body, "actions": [{**action, "repo": "other/repo"}]}
+        ).status_code
+        == 422
+    )

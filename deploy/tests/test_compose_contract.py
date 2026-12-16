@@ -91,6 +91,16 @@ def test_every_setting_a_service_gets_is_one_the_code_reads(file: Path) -> None:
     assert not unread
 
 
+def test_the_api_gets_every_rate_limit_setting() -> None:
+    """#905 — the limit, its burst and the per-route overrides could not be set."""
+    from scf_api.settings import Settings
+
+    env = _service("api")["environment"]
+    for field in Settings.model_fields:
+        if field.startswith("ratelimit_"):
+            assert f"SCF_{field.upper()}" in env, field
+
+
 def test_docker_proxy_is_sole_socket_holder_and_readonly() -> None:
     """AC15 — only docker-proxy mounts the socket, read-only (besides autoheal)."""
     compose = _compose()
@@ -671,3 +681,18 @@ def test_every_service_that_uses_the_database_waits_for_the_migrations() -> None
         assert _service(name)["depends_on"]["migrate"] == {
             "condition": "service_completed_successfully"
         }, name
+
+
+def test_the_deploy_provider_e2e_names_every_fixed_name_volume_and_network_after_its_project() -> (
+    None
+):
+    # Its `down -v` must not remove the volumes and networks of another stack on the machine.
+    # Only the top-level volumes and networks: the services use Compose's own !override tag.
+    text = (DEPLOY / "e2e" / "deploy-provider.yml").read_text(encoding="utf-8")
+    e2e = yaml.safe_load(text[text.index("\nnetworks:") :])
+    compose = _compose()
+    for kind in ("volumes", "networks"):
+        fixed = {key for key, spec in compose[kind].items() if spec and "name" in spec}
+        assert fixed <= set(e2e[kind]), kind
+        for key in fixed:
+            assert e2e[kind][key]["name"].startswith("${COMPOSE_PROJECT_NAME}_"), key

@@ -123,6 +123,20 @@ with `GET /auth/api-keys` and delete the `seed-bootstrap` one with
 `DELETE /auth/api-keys/{id}`. Running the seed again replaces that key, which
 is how to get back in after losing it.
 
+## Deciding your own requests
+
+By default, another member must decide an approval request you raise, such as
+the held action of an automation rule you wrote ([concepts](../concepts.md#approvals)).
+Gates an agent's run opens are not affected. If you're the only person on the
+instance, enable `requester_may_decide` once for your workspace. This also lets
+you approve a spec when you saved its latest version.
+
+```bash
+curl -fsS -X PUT http://127.0.0.1:8100/approvals/settings \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"requester_may_decide": true}'
+```
+
 ## What is left out
 
 Compared with the full stack (`deploy/docker-compose.yml`):

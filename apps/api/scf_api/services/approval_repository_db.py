@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import builtins
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
@@ -96,7 +97,13 @@ def _gate_status(value: object) -> GateStatus:
 class SqlAlchemyApprovalRepository:
     """A Postgres-backed approval repository (implements ``ApprovalRepository``)."""
 
-    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        *,
+        on_create: Callable[[Session, ApprovalRequestRow], None] | None = None,
+    ) -> None:
+        self._on_create = on_create
         self._sf = session_factory
 
     # ------------------------------------------------------------------ #
@@ -179,6 +186,10 @@ class SqlAlchemyApprovalRepository:
         with self._sf() as session:
             row = ApprovalRequestRow(id=stored.id)
             self._apply(row, stored)
+            if self._on_create is not None:
+                # The worker may settle a new gate before it becomes visible to the inbox.
+                self._on_create(session, row)
+                stored = self._to_domain(row)
             session.add(row)
             session.commit()
         return stored.model_copy(deep=True)

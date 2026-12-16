@@ -67,8 +67,10 @@ from scf_board.sql_service import SqlAlchemyBoardService
 from scf_contracts.automation import AutomationActionType
 from scf_contracts.enums import IncidentSeverity, SprintState
 from scf_contracts.pm import PMAdapter, ScfPriority, ScfTask, StatusCategory
+from scf_db.factory_pause import autonomy_disabled
 from scf_db.models import ApprovalRequest as ApprovalRequestRow
 from scf_db.models import AutomationRule, HeldAutomationAction
+from scf_db.models.enums import ApprovalGate as DbApprovalGate
 from scf_db.models.enums import ApprovalStatus as DbApprovalStatus
 
 logger = logging.getLogger(__name__)
@@ -274,7 +276,7 @@ class PmAdapterIssueCreator:
 # #191: hold an irreversible external action for a person, run it on approval  #
 # --------------------------------------------------------------------------- #
 
-#: The subject every ``automation_action`` request carries.
+#: The subject of a held automation action.
 HELD_ACTION_SUBJECT = "automation_action"
 #: #195: the subject of a request opting a repository in to automatic integration;
 #: its ``gate_payload["repository"]`` names the repository.
@@ -445,12 +447,15 @@ def standing_authorisation(
 
     The newest request a person decided for the repository decides (#195): approved,
     it stands; a later one they reject revokes it. Undecided or expired ones count
-    for nothing.
+    for nothing. ``SCF_AUTONOMY_DISABLED`` overrides them all: a person decides (#610).
     """
+    if autonomy_disabled():
+        return None
     rows = session.scalars(
         select(ApprovalRequestRow)
         .where(
             ApprovalRequestRow.workspace_id == workspace_id,
+            ApprovalRequestRow.gate == DbApprovalGate.AUTOMATION_ACTION,
             ApprovalRequestRow.subject_type == AUTO_INTEGRATION_SUBJECT,
             ApprovalRequestRow.decided_by_id.is_not(None),
             ApprovalRequestRow.status.in_([DbApprovalStatus.APPROVED, DbApprovalStatus.REJECTED]),

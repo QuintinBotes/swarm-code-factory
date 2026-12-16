@@ -104,6 +104,7 @@ def build_knowledge_service() -> KnowledgeService:
     """
     import os
 
+    from scf_api.services.world_service import removal_key
     from scf_api.settings import get_settings
     from scf_db import create_session_factory
 
@@ -122,6 +123,7 @@ def build_knowledge_service() -> KnowledgeService:
         rerank_candidates=settings.rerank_candidates,
         rerank_enabled=settings.rerank_enabled,
         rerank_budget_ms=settings.rerank_timeout_ms,
+        removal_key=removal_key,
     )
 
 

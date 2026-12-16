@@ -48,6 +48,8 @@ x-persistence-env: &persistence-env
   # path `specs` on each container's own writable layer: specs do not survive
   # a redeploy, and the API and worker cannot see each other's.
   SCF_SPEC_ROOT: /srv/scf/specs
+  # Set it to force supervised mode everywhere, whatever the database says (#610).
+  SCF_AUTONOMY_DISABLED: ${SCF_AUTONOMY_DISABLED:-}
 
 services:
   # --------------------------------------------------------------------- #
@@ -201,6 +203,10 @@ services:
       # HARD-11 reliability primitives (defaults shown; tune per deployment).
       SCF_SHUTDOWN_DRAIN_SECONDS: ${SCF_SHUTDOWN_DRAIN_SECONDS:-${FORGE_SHUTDOWN_DRAIN_SECONDS:-30}}
       SCF_RATELIMIT_ENABLED: ${SCF_RATELIMIT_ENABLED:-${FORGE_RATELIMIT_ENABLED:-true}}
+      # Per-key requests a minute, the burst above it, and per-route overrides as JSON (#905).
+      SCF_RATELIMIT_RPM: ${SCF_RATELIMIT_RPM:-${FORGE_RATELIMIT_RPM:-120}}
+      SCF_RATELIMIT_BURST: ${SCF_RATELIMIT_BURST:-${FORGE_RATELIMIT_BURST:-60}}
+      SCF_RATELIMIT_OVERRIDES: '${SCF_RATELIMIT_OVERRIDES:-${FORGE_RATELIMIT_OVERRIDES:-{}}}'
       SCF_IDEMPOTENCY_ENABLED: ${SCF_IDEMPOTENCY_ENABLED:-${FORGE_IDEMPOTENCY_ENABLED:-true}}
       SCF_READINESS_REQUIRE_DEPS: ${SCF_READINESS_REQUIRE_DEPS:-${FORGE_READINESS_REQUIRE_DEPS:-true}}
       # Knowledge sync from checkouts on this host: a sync's `root` must lie in

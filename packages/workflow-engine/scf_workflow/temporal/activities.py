@@ -34,9 +34,10 @@ from datetime import UTC, datetime
 from typing import Any, NoReturn
 
 from temporalio import activity
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 
 from scf_contracts import RunStatus, WorkflowRun, WorkflowState
+from scf_contracts.autonomy import PolicyApproval
 from scf_contracts.legacy_names import BRANCH_PREFIX
 from scf_contracts.lines import SERVICE_CATALOG, canonical_service
 from scf_workflow.red_team_gate import evaluate_red_team
@@ -54,9 +55,12 @@ from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ApprovalInput,
     ChecksResult,
+    ClarifyInput,
+    ClarifyResult,
     CleanupInput,
     DraftScenariosInput,
     DraftScenariosResult,
+    FactoryGateInput,
     GuardInputs,
     GuardInputsRequest,
     NotifyInput,
@@ -105,6 +109,8 @@ _STATUS_BY_STATE = {
 
 # Injected service callables (sync or async). Defaults keep the spine runnable.
 GuardInputsFn = Callable[[GuardInputsRequest], GuardInputs]
+#: True while the factory is paused for the run's repository or workspace (#610).
+FactoryPausedFn = Callable[[FactoryGateInput], bool]
 RunAgentFn = Callable[[RunAgentInput], AgentRunResultDTO]
 ResumeAgentFn = Callable[[ResumeAgentInput], AgentRunResultDTO]
 RunChecksFn = Callable[[RunChecksInput], ChecksResult]
@@ -113,10 +119,12 @@ NotifyFn = Callable[[NotifyInput], bool]
 CleanupFn = Callable[[CleanupInput], bool]
 #: The approval service is async; the injected callable may be sync or async
 #: (the activity awaits an awaitable result).
-ApprovalFn = Callable[[ApprovalInput], uuid.UUID | Awaitable[uuid.UUID]]
+ApprovalResult = uuid.UUID | PolicyApproval
+ApprovalFn = Callable[[ApprovalInput], ApprovalResult | Awaitable[ApprovalResult]]
 #: Withdraws a run's pending gate request; returns how many it withdrew (#614).
 WithdrawGateFn = Callable[[WithdrawGateInput], int]
 RedTeamFn = Callable[[RedTeamInput], RedTeamResult]
+ClarifyFn = Callable[[ClarifyInput], ClarifyResult]
 DraftScenariosFn = Callable[[DraftScenariosInput], DraftScenariosResult]
 #: A service station's body, bound by catalog name (spec K §4.1).
 ServiceFn = Callable[[ServiceStationInput], ServiceStationResult]
@@ -126,6 +134,10 @@ StationGateFn = Callable[[StationGateInput], StationGateResult | Awaitable[Stati
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _default_factory_paused(_: FactoryGateInput) -> bool:
+    return False
 
 
 def _default_guard_inputs(_: GuardInputsRequest) -> GuardInputs:
@@ -193,6 +205,10 @@ def _default_draft_scenarios(_: DraftScenariosInput) -> DraftScenariosResult:
     return DraftScenariosResult(reason="verifier_not_configured")
 
 
+def _default_clarify(_: ClarifyInput) -> ClarifyResult:
+    return ClarifyResult()  # no clarifier wired: the question goes to a person (#625)
+
+
 def _default_red_team(inp: RedTeamInput) -> RedTeamResult:
     # No adversary model / sandbox wired: the verdict is ``not_run``, never
     # ``survived`` (#174), and the human gate is reached unchanged. A real
@@ -229,6 +245,7 @@ class WorkflowActivities:
         *,
         store: WorkflowStore | None = None,
         guard_inputs_fn: GuardInputsFn | None = None,
+        factory_paused_fn: FactoryPausedFn | None = None,
         run_agent_fn: RunAgentFn | None = None,
         resume_agent_fn: ResumeAgentFn | None = None,
         run_checks_fn: RunChecksFn | None = None,
@@ -239,6 +256,7 @@ class WorkflowActivities:
         withdraw_gate_fn: WithdrawGateFn | None = None,
         red_team_fn: RedTeamFn | None = None,
         draft_scenarios_fn: DraftScenariosFn | None = None,
+        clarify_fn: ClarifyFn | None = None,
         service_bodies: Mapping[str, ServiceFn] | None = None,
         open_station_gate_fn: StationGateFn | None = None,
         read_station_gate_fn: StationGateFn | None = None,
@@ -255,6 +273,9 @@ class WorkflowActivities:
         self._guard_inputs_fn = pick(
             guard_inputs_fn, _default_guard_inputs, "scf.load_guard_inputs"
         )
+        self._factory_paused_fn = pick(
+            factory_paused_fn, _default_factory_paused, "scf.factory_gate"
+        )
         self._run_agent_fn = pick(run_agent_fn, _default_run_agent, "scf.run_agent")
         self._resume_agent_fn = pick(resume_agent_fn, _default_resume_agent, "scf.resume_agent")
         self._run_checks_fn = pick(run_checks_fn, _default_run_checks, "scf.run_checks")
@@ -267,6 +288,7 @@ class WorkflowActivities:
         self._draft_scenarios_fn = pick(
             draft_scenarios_fn, _default_draft_scenarios, "scf.draft_held_out_scenarios"
         )
+        self._clarify_fn = pick(clarify_fn, _default_clarify, "scf.clarify")
         # No stand-in, even with fakes: an unbound service refuses (``not_configured``).
         self._service_bodies = dict(service_bodies or {})
         # Nor for a human gate: a stand-in decision would be one nobody made.
@@ -287,6 +309,7 @@ class WorkflowActivities:
             self.persist_transition,
             self.persist_station,
             self.load_guard_inputs,
+            self.factory_gate,
             self.run_agent,
             self.resume_agent,
             self.run_checks,
@@ -297,6 +320,7 @@ class WorkflowActivities:
             self.withdraw_gate,
             self.run_red_team_scan,
             self.draft_held_out_scenarios,
+            self.clarify,
             self.run_service_station,
             self.open_station_gate,
             self.read_station_gate,
@@ -398,6 +422,20 @@ class WorkflowActivities:
     async def load_guard_inputs(self, req: GuardInputsRequest) -> GuardInputs:
         return await _heartbeating(self._guard_inputs_fn, req, {"phase": "guard_inputs"})
 
+    @activity.defn(name="scf.factory_gate")
+    async def factory_gate(self, inp: FactoryGateInput) -> None:
+        """Return once the run may enter its next station; raise while it may not (#610).
+
+        The workflow retries without limit, so a paused run waits in this activity and
+        its history does not grow.
+        """
+        if await _heartbeating(self._factory_paused_fn, inp, {"phase": "factory_gate"}):
+            raise ApplicationError(
+                "the factory is paused; the run waits here until a person resumes it",
+                type="FactoryPaused",
+                category=ApplicationErrorCategory.BENIGN,  # expected: no error log per try
+            )
+
     # -- agent (F06 LangGraph), heartbeating ------------------------------ #
 
     @activity.defn(name="scf.run_agent")
@@ -438,7 +476,9 @@ class WorkflowActivities:
 
     @activity.defn(name="scf.create_approval")
     async def create_approval(self, inp: ApprovalInput) -> str:
-        return str(await _heartbeating(self._approval_fn, inp, {"phase": "approval"}))
+        result = await _heartbeating(self._approval_fn, inp, {"phase": "approval"})
+        # The activity's wire type stays a string so old UUID results replay unchanged.
+        return result.model_dump_json() if isinstance(result, PolicyApproval) else str(result)
 
     @activity.defn(name="scf.withdraw_gate")
     async def withdraw_gate(self, inp: WithdrawGateInput) -> int:
@@ -454,6 +494,12 @@ class WorkflowActivities:
         """
         details = {"phase": "draft_held_out_scenarios", "workflow_run_id": str(inp.workflow_run_id)}
         return await _heartbeating(self._draft_scenarios_fn, inp, details, executor=_AGENT_THREADS)
+
+    @activity.defn(name="scf.clarify")
+    async def clarify(self, inp: ClarifyInput) -> ClarifyResult:
+        """A read-only agent answers the builder's question, if it can (#625)."""
+        details = {"phase": "clarify", "attempt": inp.attempt}
+        return await _heartbeating(self._clarify_fn, inp, details, executor=_AGENT_THREADS)
 
     @activity.defn(name="scf.run_red_team_scan")
     async def run_red_team_scan(self, inp: RedTeamInput) -> RedTeamResult:

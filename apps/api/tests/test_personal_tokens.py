@@ -119,7 +119,6 @@ def open_gate(client: TestClient, token: str, gate_type: str = "pr") -> str:
             "gate_type": gate_type,
             "subject_type": "changeset",
             "subject_id": str(uuid.uuid4()),
-            "requested_actor": f"agent:{uuid.uuid4()}",
             "title": f"{gate_type} gate",
         },
     )
@@ -353,7 +352,7 @@ def test_a_member_mints_a_personal_token_bound_to_themselves(
 
     assert resp.status_code == 201, resp.text
     body = resp.json()
-    assert body["token"].startswith("forge_")
+    assert body["token"].startswith("scf_")
     # Stored as a viewer: code that ignores scopes fails closed.
     assert (body["user_id"], body["role"]) == (str(MEMBER), "viewer")
     assert (body["scopes"], body["surface"]) == (["approvals:decide", "read"], "tervin")

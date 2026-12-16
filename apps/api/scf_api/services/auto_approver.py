@@ -1,8 +1,8 @@
-"""What the auto-approver would have decided at a run's gates, in shadow (ADR-0021, #615).
+"""What the auto-approver would have decided at a run's gates (ADR-0021, #615).
 
 The worker judges each ``spec``, ``plan`` and ``pr`` gate (``scf_worker.auto_approver``)
-and records an opinion here, as an append-only audit entry. It decides nothing, and a
-gate never shows it: a person who saw it would no longer be deciding on their own.
+and records an opinion here, as an append-only audit entry. A pending gate
+never shows it. Policy approvals have no user ID and cannot count as human decisions.
 :func:`agreement` compares it with what people decided; one gate's newest opinion counts.
 """
 
@@ -142,9 +142,22 @@ def agreement_lower_bound(agreed: int, decisions: int) -> float:
     return max(0.0, (rate + spread / 2 - margin) / (1 + spread))
 
 
-def agreement(session: Session, workspace_id: uuid.UUID) -> list[RepositoryAgreement]:
-    """Per repository and gate of the workspace, how often a person decided the same."""
+def agreement(
+    session: Session,
+    workspace_id: uuid.UUID,
+    *,
+    since: datetime | None = None,
+    repository: str | None = None,
+    gate: str | None = None,
+) -> list[RepositoryAgreement]:
+    """Per repository and gate of the workspace, how often a person decided the same.
+
+    ``since`` counts only opinions recorded from then on (#624's rolling window).
+    """
     r = ApprovalRequest
+    filters = [AuditLog.created_at >= since] if since is not None else []
+    if gate is not None:
+        filters.append(r.gate == ApprovalGate(gate))
     rows = session.execute(
         select(
             AuditLog.details,
@@ -157,15 +170,21 @@ def agreement(session: Session, workspace_id: uuid.UUID) -> list[RepositoryAgree
             or_(r.gate != ApprovalGate.PR, AuditLog.created_at >= r.decided_at).label("final"),
         )
         .join(r, (r.id == AuditLog.target_id) & (r.workspace_id == AuditLog.workspace_id))
-        .where(AuditLog.workspace_id == workspace_id, AuditLog.action == GATE_OPINION)
+        .where(
+            AuditLog.workspace_id == workspace_id,
+            AuditLog.action == GATE_OPINION,
+            *filters,
+        )
         .order_by(AuditLog.seq)
     )
     newest = {row.id: (GateOpinion.model_validate(row.details), row) for row in rows}
     by_repository: defaultdict[str, list[tuple[GateOpinion, Any]]] = defaultdict(list)
     for opinion, row in newest.values():
-        by_repository[opinion.repository].append((opinion, row))
+        # Select the newest opinion before filtering, even if a run changed targets.
+        if repository is None or opinion.repository.lower() == repository.lower():
+            by_repository[repository or opinion.repository].append((opinion, row))
     report = []
-    for repository, judged in sorted(by_repository.items()):
+    for name, judged in sorted(by_repository.items()):
         missed = [o.estimate_missed for o, _ in judged if o.estimate_missed is not None]
         decided: defaultdict[str, list[tuple[GateOpinion, Any]]] = defaultdict(list)
         for opinion, row in judged:
@@ -173,7 +192,7 @@ def agreement(session: Session, workspace_id: uuid.UUID) -> list[RepositoryAgree
                 decided[opinion.gate].append((opinion, row))
         report.append(
             RepositoryAgreement(
-                repository=repository,
+                repository=name,
                 gates=[
                     _gate_agreement(gate, decided[gate])
                     for gate in ("spec", "plan", "pr")

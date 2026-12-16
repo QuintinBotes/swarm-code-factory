@@ -45,7 +45,8 @@ python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"
   (`SecretVault.rotate`); old versions keep decrypting until removed
   (crypto-shred by deleting a retired version).
 - `API_KEY_PEPPER` — HMAC pepper for platform API-key hashing. Platform keys
-  (`forge_pat_*` / `forge_svc_*` / `forge_agt_*`) are one-way hashed and shown
+  (`scf_pat_*` / `scf_svc_*` / `scf_agt_*`; keys minted before the rename as `forge_pat_*`
+  and so on keep working) are one-way hashed and shown
   once at mint; a database dump cannot recover a usable token.
 - Startup is **fail-closed**: missing/malformed key material raises
   immediately rather than falling back to an insecure default.
@@ -361,7 +362,7 @@ the triage of every automated finding is in
 The web app keeps no credential in the browser and has no API-key field. A
 visitor enters a work email; the app asks the API which identity provider owns
 that address (`POST /auth/saml/discover`) and sends the browser to its login
-address. When sign-in completes, the API sets the HTTP-only `forge_session`
+address. When sign-in completes, the API sets the HTTP-only `scf_session`
 cookie, which page scripts cannot read, and every request and WebSocket carries
 it by itself. A sign-in through OIDC that fails sends the browser
 back to the sign-in screen with one of a fixed set of codes (`expired`,
@@ -571,9 +572,9 @@ proof_timeout_seconds: 3600    # the criterion proof, setups included; default 9
   sandbox the agent, the checks or the criterion tests get. That sandbox is
   removed before the next one starts. What the setup leaves is the checkout itself
   (`node_modules`, for example) and `/deps`, where the toolchains keep their package
-  caches. Both are removed with the checkout: every sandbox's setup starts from
-  nothing, so a run repeats the install for its agent, its checks, each side of the
-  criterion proof and each held-out scenario.
+  caches, and cargo its `target/` (`CARGO_TARGET_DIR=/deps/target`). Both are removed with the checkout, so a run repeats the install for its
+  agent, its checks, each side of the criterion proof and each held-out scenario, from
+  the cached packages below.
 - **What it can reach.** The registries it names, and nothing else, through
   `sandbox-proxy`. With none it has no network. A policy cannot add a host:
   `deploy/sandbox/squid.conf` holds them.
@@ -588,6 +589,17 @@ proof_timeout_seconds: 3600    # the criterion proof, setups included; default 9
 
   So a dependency from a git repository, or a package whose install script downloads
   from anywhere else (a prebuilt binary, a browser), fails the setup.
+- **What it need not download again.** When a new run's setup succeeds, on its base
+  commit and before the agent acts, the worker keeps a copy of `/deps` under
+  `deps-cache/` on the worktree volume. An entry is for one workspace, repository,
+  `setup`, sandbox image and set of lockfiles. Every later setup that matches it starts
+  from a copy, and only if the entry's commit is in its own commit's history: packages a
+  branch brought in stay with that branch until it merges. No sandbox can change an
+  entry, the checks keep none, and the setup's recorded output names the commit its
+  packages came from. The last three entries used stay for each repository and `setup`;
+  delete `deps-cache/` at any time. To keep a build too, let the setup make it, for
+  example `cargo fetch --locked && cargo test --no-run --locked`: what the checks build
+  is not kept.
 - **Where it comes from.** The policy at the commit the run pinned on its base
   branch, like the checks, never the agent's branch. It installs what the checkout it
   runs on locks: the agent's own lockfile, once the agent has changed it.

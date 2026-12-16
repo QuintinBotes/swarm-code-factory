@@ -10,6 +10,7 @@ scripted or fake model.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
@@ -21,6 +22,14 @@ from scf_world import WorldModelService, WorldRepository
 from scf_world.service import Clock
 
 
+@lru_cache(maxsize=1)
+def removal_key() -> bytes:
+    """The key of the hashes that keep removed words out: a subkey of the instance secret."""
+    from scf_api.auth.service import _resolve_master_key, _subkey
+
+    return _subkey(_resolve_master_key(None), b"scf-world-removal")
+
+
 def make_world_service(
     session: Session,
     model_client: ModelClient | None = None,
@@ -30,7 +39,10 @@ def make_world_service(
 ) -> WorldModelService:
     """Build a world-model service over ``session`` (tests inject fakes here)."""
     return WorldModelService(
-        WorldRepository(session), model_client=model_client, clock=clock, model=model
+        WorldRepository(session, removal_key=removal_key),
+        model_client=model_client,
+        clock=clock,
+        model=model,
     )
 
 
@@ -60,4 +72,9 @@ def resolve_world_model_client(
         ) from exc
 
 
-__all__ = ["get_world_service", "make_world_service", "resolve_world_model_client"]
+__all__ = [
+    "get_world_service",
+    "make_world_service",
+    "removal_key",
+    "resolve_world_model_client",
+]

@@ -32,6 +32,7 @@ from scf_api.services.attestation_service import AttestationService
 from scf_api.services.change_audit import select_for_audit
 from scf_api.services.held_out import record_result, scenarios_for_run
 from scf_api.services.projection_service import read_spec, spec_criteria
+from scf_api.services.repairs import proposal_for
 from scf_api.services.run_plan import PlanChanged, approved_plan
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
 from scf_approval.models import ApprovalRequest as DomainApprovalRequest
@@ -48,6 +49,7 @@ from scf_contracts import (
 )
 from scf_contracts import RunStatus as ResultStatus
 from scf_contracts.audit import canonical_json
+from scf_contracts.autonomy import PolicyApproval
 from scf_contracts.review import ReviewVerdict
 from scf_contracts.run_context import (
     CHECKS_KEY,
@@ -68,6 +70,7 @@ from scf_contracts.run_context import (
 )
 from scf_contracts.run_events import RunEventDraft, RunEventType
 from scf_db.default_branch import resolve_task_bases
+from scf_db.factory_pause import pauses_in_force, target_repos
 from scf_db.models import (
     AgentRun,
     AgentRunEvent,
@@ -95,6 +98,7 @@ from scf_worker.approval_activity import (
     expire_open_gates,
     make_create_approval_fn,
 )
+from scf_worker.clarifier import CLARIFICATIONS_KEY
 from scf_worker.code_hosts import run_code_host
 from scf_worker.criterion_audit import CRITERION_AUDIT_CHECK, audit_criteria
 from scf_worker.criterion_proof import (
@@ -121,6 +125,7 @@ from scf_worker.review import (
     REVIEWER_ROLE,
     ReviewerRefused,
     ensure_heterogeneous,
+    metered_check_client,
     refuse_silent_cli,
     review_change,
     reviewer_client,
@@ -151,6 +156,7 @@ from scf_workflow.red_team_gate import (
 )
 from scf_workflow.temporal.activities import (
     ApprovalFn,
+    FactoryPausedFn,
     GuardInputsFn,
     NotifyFn,
     OpenPrFn,
@@ -165,6 +171,7 @@ from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ApprovalInput,
     ChecksResult,
+    FactoryGateInput,
     GuardInputs,
     GuardInputsRequest,
     NotifyInput,
@@ -259,7 +266,7 @@ def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
     """
     create = make_create_approval_fn(factory)
 
-    async def create_for_owned_run(inp: ApprovalInput) -> uuid.UUID:
+    async def create_for_owned_run(inp: ApprovalInput) -> uuid.UUID | PolicyApproval:
         with factory() as session:
             run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             if inp.gate == "pr":
@@ -697,6 +704,26 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         # The head SCF delivered to the pull request (#387), else the builder's.
         delivered = (run.context.get(PULL_REQUEST_KEY) or {}).get("head")
         head = delivered or artifacts.get("head_commit")
+        # Bind the merge attestation to the head that actually earned approval.
+        approval = session.scalar(
+            select(ApprovalRequest)
+            .where(
+                ApprovalRequest.workspace_id == req.workspace_id,
+                ApprovalRequest.workflow_run_id == run.id,
+                ApprovalRequest.subject_type == "workflow_run",
+                ApprovalRequest.gate == ApprovalGate.PR,
+                ApprovalRequest.status == ApprovalStatus.APPROVED,
+            )
+            .order_by(ApprovalRequest.decided_at.desc())
+            .limit(1)
+        )
+        policy_approver = (
+            approval.payload.get("policy_decider")
+            if approval is not None and approval.decided_by_id is None
+            else None
+        )
+        if policy_approver and approval is not None and approval.payload.get("policy_head") != head:
+            return GuardInputs(plan_required=True, ci_status_green=False, spec_validated=False)
         spec_validated, spec_source = _spec_validated(
             factory, session, task, run, str(head) if head else None
         )
@@ -731,7 +758,11 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         run.context = {**run.context, MERGE_GUARD_KEY: record}
         if target is not None and head:  # what CI said, signed for the same head (#394)
             AttestationService(session).attest_pull_request(
-                req.workflow_run_id, repository=target.repo, head_commit=str(head), phase="merge"
+                req.workflow_run_id,
+                repository=target.repo,
+                head_commit=str(head),
+                phase="merge",
+                policy_approver=policy_approver,
             )
         session.commit()
     return GuardInputs(plan_required=True, ci_status_green=green, spec_validated=spec_validated)
@@ -880,6 +911,7 @@ def _workflow_result(agent_run_id: uuid.UUID, result: AgentRunResult) -> AgentRu
         else (result.error or result.stop_detail or result.status.value),
         branch_name=result.artifacts.get("branch"),
         head_commit_sha=result.artifacts.get("head_commit"),
+        stop_reason=None if succeeded or result.stop_reason is None else result.stop_reason.value,
     )
 
 
@@ -980,6 +1012,13 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             if held_out and held_out.get("failed"):
                 # Of the held-out scenarios, only how many failed (#286).
                 objective.context["held_out_failed"] = held_out["failed"]
+            asked = workflow_run.context.get(CLARIFICATIONS_KEY) or []
+            answered = [c for c in asked if c["answer"]]
+            if answered:
+                # What an earlier attempt asked, and what the clarifier found (#625).
+                objective.context[CLARIFICATIONS_KEY] = [
+                    {k: c[k] for k in ("question", "answer", "source")} for c in answered
+                ]
             if inp.review is not None:
                 # A revision (#387): the review as data, on the pull request's branch.
                 objective.context["requested_changes"] = inp.review
@@ -1007,6 +1046,19 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
         return _workflow_result(agent_run_id, result)
 
     return run
+
+
+def factory_gate_service(factory: sessionmaker[Session]) -> FactoryPausedFn:
+    """``scf.factory_gate``: whether a run must wait where it is (#610)."""
+
+    def paused(inp: FactoryGateInput) -> bool:
+        with factory() as session:
+            run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            task = session.get(Task, run.task_id)
+            repos = target_repos(task.repo_targets) if task is not None else []
+            return bool(pauses_in_force(session, inp.workspace_id, repos))
+
+    return paused
 
 
 def notify_service(factory: sessionmaker[Session]) -> NotifyFn:
@@ -1139,6 +1191,17 @@ def run_checks_service(
             )
         target = AgentObjective(objective="checks", repo_targets=targets).primary_repo_target
         assert target is not None  # the agent run resolved this repository
+        reviewer_, adversary_, verifier_ = (
+            metered_check_client(
+                make,
+                factory,
+                workspace_id=inp.workspace_id,
+                workflow_run_id=inp.workflow_run_id,
+                task=task,
+                repository=target.repo,
+            )
+            for make in (reviewer, adversary, verifier)
+        )
         objective = AgentObjective(
             objective="checks",
             context={
@@ -1248,7 +1311,7 @@ def run_checks_service(
                 builder=agent_run,
                 project_id=task.project_id,
                 criteria=criteria,
-                verifier=verifier,
+                verifier=verifier_,
             )
             runs += [audit] if audit is not None else []
         if proof_pause is not None or not all(r.passed for r in runs):
@@ -1275,7 +1338,7 @@ def run_checks_service(
                 head=str(head),
                 builder=agent_run,
                 project_id=task.project_id,
-                reviewer=reviewer,
+                reviewer=reviewer_,
                 read_first=read_first,
             )
         except ReviewerRefused as refused:
@@ -1302,7 +1365,7 @@ def run_checks_service(
                 builder=agent_run,
                 task=task,
                 policy=policy,
-                adversary=adversary,
+                adversary=adversary_,
                 risk=risk,
             )
             runs += [scan] if scan is not None else []
@@ -1894,6 +1957,9 @@ def open_pr_service(
             f"Opened by SCF workflow run `{inp.workflow_run_id}` for task {task.key or task.id}."
             "\n\nMerging requires human approval through the SCF `pr` gate."
         )
+        if repair := proposal_for(workflow_run):
+            title = repair.objective
+            body = f"{repair.pr_line}\n\n{body}"
         if reviews:  # the verdict that let the change through (#173)
             review = max(reviews, key=lambda r: r.get("attempt", 0))
             body += (

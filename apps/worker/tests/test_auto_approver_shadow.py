@@ -561,3 +561,262 @@ def test_one_gate_that_cannot_be_judged_does_not_stop_the_sweep(
     judge_decided_gates(factory)
 
     assert set(judged) == set(gates)
+
+
+# Stage 2 exercises the same activity, opinions and agreement query as shadow mode.
+
+
+def _promote(factory: sessionmaker[Session], level: str = "exception_only") -> uuid.UUID:
+    from scf_api.services.autonomy import autonomy_row
+    from scf_db.models import RepositoryConnection
+
+    with factory() as s:
+        connection = RepositoryConnection(workspace_id=WS, name=REPO, repo_id="1")
+        s.add(connection)
+        s.flush()
+        autonomy_row(s, connection).level = level
+        s.commit()
+        return connection.id
+
+
+def _sample(
+    factory: sessionmaker[Session],
+    gate: str,
+    *,
+    decisions: int = 73,
+    disagreements: int = 0,
+    repository: str = REPO,
+    workspace: uuid.UUID = WS,
+) -> None:
+    from scf_api.services.auto_approver import record_opinion
+
+    with factory() as s:
+        person = User(workspace_id=workspace, email=f"{uuid.uuid4()}@example.test")
+        s.add(person)
+        s.flush()
+        for i in range(decisions):
+            row = ApprovalRequest(
+                id=uuid.uuid4(),
+                workspace_id=workspace,
+                gate=ApprovalGate(gate),
+                status=ApprovalStatus.REJECTED if i < disagreements else ApprovalStatus.APPROVED,
+                decided_by_id=person.id,
+                decided_at=datetime.now(UTC),
+            )
+            s.add(row)
+            record_opinion(
+                s,
+                row,
+                GateOpinion(
+                    gate=gate,
+                    repository=repository,
+                    reasons=[],
+                    decider=auto_approver._decider(RULES),
+                ),
+            )
+        s.commit()
+
+
+def _open_gate(factory: sessionmaker[Session], run_id: uuid.UUID, gate: str = "spec") -> Any:
+    from scf_worker.approval_activity import make_create_approval_fn
+
+    with factory() as s:
+        task_id = s.get_one(WorkflowRun, run_id).task_id
+    inp = ApprovalInput(
+        workflow_run_id=run_id,
+        workspace_id=WS,
+        task_id=task_id,
+        gate=gate,
+        idempotency_key=f"{run_id}:approval:{gate}:1",
+    )
+    return with_shadow_opinion(factory, make_create_approval_fn(factory))(inp)
+
+
+@pytest.mark.parametrize(
+    ("gate", "level"), [("spec", "exception_only"), ("plan", "dark"), ("pr", "exception_only")]
+)
+async def test_policy_decides_once_without_publishing_a_persons_request(
+    factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    gate: str,
+    level: str,
+) -> None:
+    from scf_api.realtime import approval_events
+    from scf_api.services import run_plan
+    from scf_contracts import RealtimeEventType
+    from scf_contracts.autonomy import PolicyApproval
+    from scf_worker import approval_activity
+
+    _promote(factory, level)
+    _sample(factory, gate)
+    run_id = _built(factory, RiskClass.LOW)
+    monkeypatch.setattr(run_plan, "generate_plan", lambda *_: {**PLAN, "sha256": "abc"})
+    monkeypatch.setattr(approval_activity, "review_rules_stamp", lambda *a, **kw: {})
+    events = []
+    monkeypatch.setattr(approval_events, "publish_sync", lambda url, event: events.append(event))
+
+    result = await _open_gate(factory, run_id, gate)
+    assert isinstance(result, PolicyApproval)
+    assert result.risk_class is RiskClass.LOW
+    assert await _open_gate(factory, run_id, gate) == result
+    assert [event.type for event in events] == [RealtimeEventType.APPROVAL_DECIDED]
+    [opinion] = _opinions(factory, result.approval_id)
+    assert opinion.would_approve and opinion.decider == result.decider
+    assert result.decider.startswith("policy:auto-approver@sha256:")
+    with factory() as s:
+        [request] = s.scalars(
+            select(ApprovalRequest).where(ApprovalRequest.workflow_run_id == run_id)
+        )
+        assert request.id == result.approval_id and request.status is ApprovalStatus.APPROVED
+        assert request.decided_at is not None and request.decided_by_id is None
+        assert request.decision_reason == request.payload["policy_decider"] == result.decider
+        if gate == "plan":
+            assert request.payload["plan"]["sha256"] == "abc"
+        [decision] = s.scalars(
+            select(AuditLog).where(
+                AuditLog.action == "approval.decided", AuditLog.target_id == request.id
+            )
+        )
+        assert decision.actor_label == result.decider and decision.scope_id == run_id
+        assert decision.details["lower_bound"] >= 0.95 and decision.entry_hash
+        [sample] = agreement(s, WS)[0].gates
+        assert (sample.gate, sample.decisions, sample.agreed) == (gate, 73, 73)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "supervised",
+        "shadow",
+        "needs_person",
+        "above_threshold",
+        "high",
+        "critical",
+        "no_scenario",
+        "few",
+        "bound",
+        "disagreement",
+        "repository",
+        "gate",
+        "workspace",
+    ],
+)
+async def test_an_unearned_or_ineligible_gate_stays_in_shadow(
+    factory: sessionmaker[Session],
+    host: dict[str, Any],
+    reason: str,
+) -> None:
+    _promote(factory, "supervised" if reason == "supervised" else "dark")
+    _sample(
+        factory,
+        "plan" if reason == "gate" else "spec",
+        repository="acme/another" if reason == "repository" else REPO,
+        workspace=OTHER if reason == "workspace" else WS,
+        decisions={"few": 49, "bound": 50}.get(reason, 73),
+        disagreements=int(reason == "disagreement"),
+    )
+    overrides = {
+        "shadow": {"enforcement": "shadow"},
+        "above_threshold": {"automatic_threshold": "minimal"},
+        "needs_person": {"classes": {"low": {"approvals": 1}}},
+    }
+    host["rules"] = RiskRules.model_validate({**RULES.model_dump(), **overrides.get(reason, {})})
+    paths = {"high": "src/auth/**", "critical": "src/keys/**"}
+    run_id = _run(
+        factory,
+        allowed_paths=(paths.get(reason, "src/web/**"),),
+        scenario=None if reason == "no_scenario" else "draft",
+    )
+    approval_id = await _open_gate(factory, run_id)
+    with factory() as s:
+        row = s.get_one(ApprovalRequest, approval_id)
+        assert row.status is ApprovalStatus.PENDING and "policy_decider" not in row.payload
+    [opinion] = _opinions(factory, approval_id)
+    assert opinion.would_approve == (reason not in ("high", "critical", "no_scenario"))
+
+
+@pytest.mark.parametrize("stop", ["fuse", "repository", "workspace", "kill", "override"])
+async def test_a_drop_while_judging_leaves_the_next_gate_to_a_person(
+    factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    stop: str,
+) -> None:
+    from scf_api.services.autonomy import trip_fuse
+    from scf_api.services.factory_pause import Actor, pause
+    from scf_contracts.autonomy import PolicyApproval
+    from scf_db.models import RepositoryAutonomy
+
+    connection = _promote(factory)
+    _sample(factory, "spec")
+    first = _run(factory)
+    approved = await _open_gate(factory, first)
+    assert isinstance(approved, PolicyApproval)
+
+    def demote(*_: Any) -> RiskRules:
+        with factory() as s:
+            if stop == "override":
+                monkeypatch.setenv("SCF_AUTONOMY_DISABLED", "1")
+            elif stop == "fuse":
+                row = s.scalars(select(RepositoryAutonomy)).one()
+                trip_fuse(s, row, "security work", now=datetime.now(UTC))
+                s.commit()
+            else:
+                pause(
+                    s,
+                    workspace_id=None if stop == "kill" else WS,
+                    repository_id=connection if stop == "repository" else None,
+                    actor=Actor("cli:admin"),
+                    reason="maintenance",
+                )
+        return RULES
+
+    monkeypatch.setattr(auto_approver, "repository_rules", demote)
+    pending = await _open_gate(factory, _run(factory))
+    assert _opinions(factory, pending)[0].would_approve
+    assert await _open_gate(factory, first) == approved
+    with factory() as s:
+        assert s.get_one(ApprovalRequest, pending).status is ApprovalStatus.PENDING
+        assert s.get_one(ApprovalRequest, approved.approval_id).status is ApprovalStatus.APPROVED
+
+
+async def test_the_merge_attestation_names_policy_only_for_the_approved_head(
+    factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scf_contracts.attestation import decode_statement
+    from scf_db.models import AgentRun
+    from scf_worker import approval_activity, temporal_services
+    from scf_workflow.temporal.payloads import GuardInputsRequest
+
+    _promote(factory)
+    _sample(factory, "pr")
+    run_id = _built(factory, RiskClass.LOW)
+    with factory() as s:
+        s.add(
+            AgentRun(
+                workspace_id=WS,
+                workflow_run_id=run_id,
+                role="implementer",
+                sandbox_kind="gvisor",
+                output={"artifacts": {"head_commit": HEAD}},
+            )
+        )
+        s.commit()
+    monkeypatch.setattr(approval_activity, "review_rules_stamp", lambda *a, **kw: {})
+    monkeypatch.setattr(temporal_services, "commit_ci", auto_approver.commit_ci)
+    result = await _open_gate(factory, run_id, "pr")
+    guard = GuardInputsRequest(workflow_run_id=run_id, workspace_id=WS, phase="merge")
+    assert temporal_services._merge_guard(factory, guard).ci_status_green
+    with factory() as s:
+        signed = s.scalars(select(Attestation).where(Attestation.workflow_run_id == run_id)).all()
+        [predicate] = [
+            decode_statement(row.envelope["payload"]).predicate
+            for row in signed
+            if row.keyid != "k"
+        ]
+        assert predicate["policy_approver"] == result.decider
+        assert predicate["human_approver"] is None
+        run = s.get_one(WorkflowRun, run_id)
+        run.context = {**run.context, "pull_request": {"number": 7, "head": "b" * 40}}
+        s.commit()
+    assert not temporal_services._merge_guard(factory, guard).ci_status_green

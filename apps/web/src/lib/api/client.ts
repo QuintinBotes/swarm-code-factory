@@ -80,6 +80,7 @@ import type {
   KnowledgeDocumentResponse,
   KnowledgeSearchRequest,
   KnowledgeSearchResponse,
+  KnowledgeReading,
   KnowledgeSourceSummary,
   Listing,
   ListingDetail,
@@ -147,7 +148,9 @@ import type {
   ChangesOut,
   ConflictsOut,
   EntityListOut,
+  EntityOut,
   EntityProfileOut,
+  FactOut,
   ProposalDecisionIn,
   ProposalDecisionOut,
   ProposalListOut,
@@ -158,14 +161,20 @@ import type {
   WorldClassEditIn,
   WorldClassIn,
   WorldClassOut,
+  WorldDocumentOut,
+  WorldDocumentPageOut,
   WorldDropsOut,
   WorldEntityQuery,
+  WorldMergeOut,
+  WorldMergesOut,
   WorldProposalQuery,
   WorldRelationEditIn,
   WorldRelationIn,
   WorldRelationOut,
   WorldTimeQuery,
+  WorldStatementIn,
   WorldVocabularyProblemOut,
+  WorldWithdrawReason,
   VelocityDashboard,
   HrdDiscoverRequest,
   HrdDiscoverResponse,
@@ -185,6 +194,8 @@ import type {
   WorkflowRevisionSummary,
   WorkflowRunPage,
   WorkflowValidationIssue,
+  WorldRemovalIn,
+  WorldRemovalPreviewOut,
 } from "./types";
 
 /**
@@ -505,6 +516,60 @@ export class ScfApiClient {
   deleteKnowledgeSource(sourceId: string): Promise<unknown> {
     return this.request<unknown>(`/knowledge/sources/${encodeURIComponent(sourceId)}`, {
       method: "DELETE",
+    });
+  }
+
+  /** Whether a source's documents are read for facts, with today's use and the cost. */
+  getSourceReading(sourceId: string): Promise<KnowledgeReading> {
+    return this.request<KnowledgeReading>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}/reading`,
+    );
+  }
+
+  /**
+   * Set how many pages of a source are read a day, 0 switching it off, and how many
+   * versions of each document are kept (admin).
+   */
+  setSourceReading(
+    sourceId: string,
+    pagesPerDay: number,
+    versionsKept: number,
+  ): Promise<KnowledgeReading> {
+    return this.request<KnowledgeReading>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}/reading`,
+      { method: "PUT", body: { pages_per_day: pagesPerDay, versions_kept: versionsKept } },
+    );
+  }
+
+  /** The documents read for facts, newest first; with `latest`, one version of each. */
+  listWorldDocuments(query: {
+    source?: string;
+    status?: string;
+    latest?: boolean;
+    limit?: number;
+  }): Promise<{ items: WorldDocumentOut[] }> {
+    return this.request("/world/documents", { query });
+  }
+
+  /** One version of a document, with its text. */
+  getWorldDocument(id: string): Promise<WorldDocumentPageOut> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}`);
+  }
+
+  /** Every version of a document, newest first. */
+  listWorldDocumentVersions(id: string): Promise<{ items: WorldDocumentOut[] }> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}/versions`);
+  }
+
+  /** Take a document out of search, with the facts that only it states. */
+  deleteWorldDocument(id: string): Promise<unknown> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  /** Undo deleting a document. */
+  restoreWorldDocument(id: string): Promise<unknown> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}/restore`, {
+      method: "POST",
     });
   }
 
@@ -1828,6 +1893,61 @@ export class ScfApiClient {
     );
   }
 
+  /** Rename a thing or change its kind. */
+  changeWorldEntity(
+    entityId: string,
+    body: { label?: string; type_key?: string },
+  ): Promise<EntityOut> {
+    return this.request(`/world/entities/${encodeURIComponent(entityId)}`, {
+      method: "PATCH",
+      body,
+    });
+  }
+
+  /** Correct a fact: another takes its place. */
+  correctWorldFact(factId: string, body: WorldStatementIn): Promise<FactOut> {
+    return this.request(
+      `/world/facts/${encodeURIComponent(factId)}/supersede`,
+      { method: "POST", body },
+    );
+  }
+
+  withdrawWorldFact(
+    factId: string,
+    body: { reason: WorldWithdrawReason },
+  ): Promise<FactOut> {
+    return this.request(`/world/facts/${encodeURIComponent(factId)}/retract`, {
+      method: "POST",
+      body,
+    });
+  }
+
+  /** Who merged what, when and why, newest first. */
+  listWorldMerges(query?: { offset?: number }): Promise<WorldMergesOut> {
+    return this.request<WorldMergesOut>("/world/merges", {
+      query: { ...query },
+    });
+  }
+
+  /** Make one thing part of another. */
+  mergeWorldEntities(body: {
+    survivor_id: string;
+    merged_id: string;
+    reason: string;
+  }): Promise<WorldMergeOut> {
+    return this.request("/world/merges", { method: "POST", body });
+  }
+
+  undoWorldMerge(
+    mergeId: string,
+    body: { reason: string | null },
+  ): Promise<WorldMergeOut> {
+    return this.request(
+      `/world/merges/${encodeURIComponent(mergeId)}/revert`,
+      { method: "POST", body },
+    );
+  }
+
   /** What was read in documents and thrown out, newest first. */
   listWorldDrops(query?: { offset?: number }): Promise<WorldDropsOut> {
     return this.request<WorldDropsOut>("/world/drops", {
@@ -1839,6 +1959,25 @@ export class ScfApiClient {
   listWorldConflicts(query?: { at?: string }): Promise<ConflictsOut> {
     return this.request<ConflictsOut>("/world/conflicts", {
       query: query as RequestOptions["query"],
+    });
+  }
+
+  /** What removing a fact for good takes with it (admin, signed in). */
+  previewWorldRemoval(
+    factId: string,
+    alsoFactIds: string[] = [],
+  ): Promise<WorldRemovalPreviewOut> {
+    const also = alsoFactIds.map((id) => `also_fact_ids=${encodeURIComponent(id)}`);
+    return this.request(
+      `/world/facts/${encodeURIComponent(factId)}/removal?${also.join("&")}`,
+    );
+  }
+
+  /** Remove a fact's content for good; 409 when what would go has changed. */
+  removeWorldFact(factId: string, body: WorldRemovalIn): Promise<unknown> {
+    return this.request(`/world/facts/${encodeURIComponent(factId)}/removal`, {
+      method: "POST",
+      body,
     });
   }
 

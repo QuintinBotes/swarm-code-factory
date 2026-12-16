@@ -130,7 +130,7 @@ def _link(
     return LinkRecord(
         connection_id=connection or seed["conn"],  # type: ignore[arg-type]
         workspace_id=seed["ws"],  # type: ignore[arg-type]
-        forge_task_id=tasks[task_index],
+        scf_task_id=tasks[task_index],
         provider=provider,
         external_id=external_id or f"ext-{uuid4().hex[:8]}",
         **kw,  # type: ignore[arg-type]
@@ -167,7 +167,7 @@ def test_upsert_then_get_round_trips_every_field(
         external_key="ABC-1",
         external_url="https://jira.example/ABC-1",
         last_synced_at=last_synced,
-        forge_version_at_sync=3,
+        scf_version_at_sync=3,
         external_updated_at_at_sync=ext_updated,
         last_outbound_hash="out-hash",
         last_inbound_hash="in-hash",
@@ -185,13 +185,13 @@ def test_upsert_then_get_round_trips_every_field(
     assert loaded.id == link.id
     assert loaded.connection_id == seed["conn"]
     assert loaded.workspace_id == seed["ws"]
-    assert loaded.forge_task_id == seed["tasks"][0]  # type: ignore[index]
+    assert loaded.scf_task_id == seed["tasks"][0]  # type: ignore[index]
     assert loaded.provider is ContractsProvider.jira
     assert loaded.external_id == "EXT-1"
     assert loaded.external_key == "ABC-1"
     assert loaded.external_url == "https://jira.example/ABC-1"
     assert loaded.last_synced_at == last_synced
-    assert loaded.forge_version_at_sync == 3
+    assert loaded.scf_version_at_sync == 3
     assert loaded.external_updated_at_at_sync == ext_updated
     assert loaded.last_outbound_hash == "out-hash"
     assert loaded.last_inbound_hash == "in-hash"
@@ -209,7 +209,7 @@ def test_upsert_defaults_round_trip(repo: DbLinkRepository, seed: dict[str, obje
     assert loaded.external_key == ""
     assert loaded.external_url == ""
     assert loaded.last_synced_at is None
-    assert loaded.forge_version_at_sync is None
+    assert loaded.scf_version_at_sync is None
     assert loaded.external_updated_at_at_sync is None
     assert loaded.last_outbound_hash is None
     assert loaded.last_inbound_hash is None

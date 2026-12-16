@@ -57,6 +57,7 @@ from scf_contracts import (
     SandboxSpec,
 )
 from scf_contracts.legacy_names import BRANCH_PREFIX, LEGACY_BRANCH_PREFIX, warn_once
+from scf_worker.deps_cache import DepsCache
 from scf_worker.review_rules import policy_at, policy_ref, run_policy
 
 
@@ -305,7 +306,12 @@ def prepared_workspace(
         # worktree, which for a revision is the agent's own branch.
         policy = policy_at(Path(str(repo_path)), policy_ref(objective))
         with _sandbox_commands(
-            worktree, policy, run_id=run_id, workspace_id=workspace_id, settings=settings
+            worktree,
+            policy,
+            run_id=run_id,
+            workspace_id=workspace_id,
+            settings=settings,
+            keep_deps=branch == fresh,  # no agent has changed this checkout yet
         ) as (sandbox_kind, run_command, setup):
             check_toolchains(policy, run_command)  # before any model call (#528)
             tools = agent_tool_belt(
@@ -401,6 +407,7 @@ def _sandbox_commands(
     settings: SandboxSettings | None,
     network: SandboxNetwork | None = None,
     timeout_s: int | None = None,
+    keep_deps: bool = False,
 ) -> Iterator[tuple[SandboxKind, Callable[[str], CommandOutput], CheckRun | None]]:
     """One sandbox session over ``worktree`` for the whole block: its tier, a command runner
     and the policy's ``setup``, which ran before it (#693).
@@ -415,6 +422,7 @@ def _sandbox_commands(
         workspace_id=workspace_id,
         settings=settings,
         network=network,
+        keep_deps=keep_deps,
     )
     exec_timeout = min(spec.exec_timeout_seconds, timeout_s or spec.exec_timeout_seconds)
     with _session(spec, provider, exec_timeout) as run_command:
@@ -446,11 +454,14 @@ def prepared_sandbox(
     workspace_id: uuid.UUID,
     settings: SandboxSettings | None = None,
     network: SandboxNetwork | None = None,
+    keep_deps: bool = False,
 ) -> tuple[SandboxSpec, SandboxProvider, CheckRun | None]:
     """:func:`resolve_sandbox`, after running the policy's ``setup`` over ``worktree`` (#693).
 
     The setup's sandbox is removed before this returns; the returned one mounts what it
-    left, the checkout and its package caches. Raises :class:`SetupFailed`.
+    left, the checkout and its package caches. The caches start from an earlier setup's, when
+    ``worktree``'s commit may read one; ``keep_deps`` keeps them for later ones.
+    Raises :class:`SetupFailed`.
     """
     settings = settings or SandboxSettings.from_env()
     spec, provider = resolve_sandbox(
@@ -468,8 +479,17 @@ def prepared_sandbox(
             "the policy's setup needs a Docker container sandbox, which alone can limit it to "
             "its registries: set `sandbox: {isolation: container}` in the policy"
         )
+    cache = DepsCache.of(
+        worktree,
+        policy.setup,
+        root=settings.worktree_root,
+        workspace_id=workspace_id,
+        image=spec.image,
+    )
     deps = worktree.parent / "deps"  # in the checkout's own holder, removed with it
-    deps.mkdir()
+    cached = cache.restore(deps) if cache else None
+    if cached is None:
+        deps.mkdir()
     deps.chmod(0o777)  # nosec B103  # the sandbox is another uid; the holder is 0700
     spec = spec.model_copy(
         update={"deps_subpath": _volume_subpath(deps, settings.worktree_root)},
@@ -477,6 +497,10 @@ def prepared_sandbox(
     run = _run_setup(spec, policy.setup, settings)
     if not run.passed:
         raise SetupFailed(run)
+    if cached:
+        run = replace(run, output_tail=f"Package caches from {cached}\n{run.output_tail}")
+    elif cache and keep_deps:
+        cache.save(deps)
     return spec, provider, run
 
 

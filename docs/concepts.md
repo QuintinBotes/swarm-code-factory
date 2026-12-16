@@ -122,6 +122,18 @@ a human decision. When an agent reaches a gated action it pauses and enqueues an
 approval; a human approves or rejects before the action proceeds. Human-in-the-
 loop where it matters, autonomous everywhere else.
 
+By default, another member must decide an approval request you raise.
+`POST /approvals` records the caller as `user:<id>` in `requested_actor`.
+If you try to decide your own request, the API returns `403` with a reason.
+This rule also requires another member to approve a spec if you saved its
+latest version. Requests raised by an agent or the system are unaffected,
+and an agent can never approve its own run.
+
+In a single-person workspace, an admin can send `PUT /approvals/settings`
+with `{"requester_may_decide": true}` to allow both decisions. The change is
+audited as `approvals.settings_updated`. Read the current setting with
+`GET /approvals/settings`.
+
 ## Trust layer
 
 Four features make an autonomous change *verifiable*, not merely recorded — each

@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import StaticPool, create_engine, event, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.deps import Principal as ApiPrincipal
 from scf_api.main import create_app
 from scf_api.observability.audit import AuditLog
 from scf_api.observability.redaction import redact_mapping
@@ -35,6 +36,7 @@ from scf_api.services.automation_actions import (
     HeldActionResolutionHook,
     claim_held_action,
     release_executor,
+    standing_authorisation,
 )
 from scf_api.settings import get_settings
 from scf_approval import (
@@ -65,7 +67,7 @@ from scf_board.automation import (
     TriggerDeployAction,
     WebhookPostAction,
 )
-from scf_contracts import DeployRules, Policy, ReviewRules
+from scf_contracts import DeployRules, Policy, ReviewRules, UserRole
 from scf_contracts.automation import (
     AutomationEntityType,
     AutomationTriggerEnvelope,
@@ -121,7 +123,6 @@ class Stack:
         factory: sessionmaker[Session],
         *,
         repo: ApprovalRepository | None = None,
-        forbid_self_approval: bool = False,
         release: Any = None,  # the production ``release_executor`` instead of fake ports
     ) -> None:
         self.factory = factory
@@ -139,7 +140,7 @@ class Stack:
         self.approvals = ApprovalService(
             repo or SqlAlchemyApprovalRepository(factory),
             registry,
-            ApprovalAuthorizer(forbid_self_approval=forbid_self_approval),
+            ApprovalAuthorizer(),
             audit=self.approval_audit,
             redactor=redact_mapping,
         )
@@ -376,10 +377,10 @@ def test_a_hold_waits_for_every_required_approval(stack: Stack) -> None:
     assert len(stack.ports.calls) == 1
 
 
-def test_the_rules_author_cannot_approve_its_hold_when_self_approval_is_forbidden(
+def test_the_rules_author_cannot_approve_its_hold(
     factory: sessionmaker[Session],
 ) -> None:
-    stack = Stack(factory, forbid_self_approval=True)
+    stack = Stack(factory)
     approval_id = stack.hold()
 
     with pytest.raises(AuthorizationError):
@@ -499,6 +500,36 @@ def test_the_hold_and_its_decision_are_audited_without_a_secret(stack: Stack) ->
     assert [(e.action, e.actor) for e in ran] == [("webhook_post", f"user:{APPROVER}")]
     _no_secret(stack.approval_audit.records)
     _no_secret([e.model_dump(mode="json") for e in stack.automation_log.query()])
+
+
+@pytest.mark.parametrize(
+    ("gate_type", "authorises"), [("plan", False), ("automation_action", True)]
+)
+def test_only_an_approved_automation_action_opts_a_repository_in(
+    stack: Stack, authenticate_app: Any, gate_type: str, authorises: bool
+) -> None:
+    author = ApiPrincipal(user_id=AUTHOR, workspace_id=WS, role=UserRole.MEMBER)
+    app = authenticate_app(create_app(), author)
+    app.dependency_overrides[get_approval_service] = lambda: stack.approvals
+    response = TestClient(app).post(
+        "/approvals",
+        json={
+            "gate_type": gate_type,
+            "subject_type": "auto_integration",
+            "gate_payload": {"repository": "org/api"},
+        },
+    )
+    assert response.status_code == 201, response.text
+    approval_id = uuid.UUID(response.json()["id"])
+    with stack.factory() as session:
+        assert standing_authorisation(session, WS, "org/api") is None
+
+    decision = stack.decide(approval_id, ApprovalAction.APPROVE, by=APPROVER)
+    assert decision.status is GateStatus.APPROVED
+    with stack.factory() as session:
+        assert standing_authorisation(session, WS, "org/api") == (
+            approval_id if authorises else None
+        )
 
 
 def test_a_caller_cannot_open_an_automation_action_gate(

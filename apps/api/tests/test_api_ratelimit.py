@@ -72,12 +72,12 @@ def test_each_session_cookie_has_its_own_bucket() -> None:
     app = _bare_app()
     app.add_middleware(RateLimitMiddleware, rate_per_min=60, burst=1)
     with TestClient(app) as client:
-        assert client.get("/other", headers={"cookie": "forge_session=aaa"}).status_code == 200
-        assert client.get("/other", headers={"cookie": "forge_session=bbb"}).status_code == 200
+        assert client.get("/other", headers={"cookie": "scf_session=aaa"}).status_code == 200
+        assert client.get("/other", headers={"cookie": "scf_session=bbb"}).status_code == 200
         assert client.get("/other").status_code == 200  # the IP bucket is separate too
-        assert client.get("/other", headers={"cookie": "forge_session=aaa"}).status_code == 429
+        assert client.get("/other", headers={"cookie": "scf_session=aaa"}).status_code == 429
         # A credential header still wins over the cookie for the bucket.
-        both = {"cookie": "forge_session=aaa", "X-API-Key": "k"}
+        both = {"cookie": "scf_session=aaa", "X-API-Key": "k"}
         assert client.get("/other", headers=both).status_code == 200
 
 

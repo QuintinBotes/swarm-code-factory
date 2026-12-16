@@ -38,6 +38,21 @@ def test_restricted_unset_rejected_422(
     assert resp.status_code == 422
 
 
+def test_pipeline_refuses_security_clean_without_a_source(
+    client_factory: Callable[..., TestClient], project_id: uuid.UUID
+) -> None:
+    admin = client_factory(UserRole.ADMIN)
+    body = pipeline_body()
+    body["environments"][1]["gate_config"]["required_checks"].append("security_clean")
+    path = f"/projects/{project_id}/pipeline"
+
+    resp = admin.put(path, json=body)
+
+    assert resp.status_code == 422
+    assert "security_clean has no source yet" in resp.json()["detail"]
+    assert admin.get(path).status_code == 404
+
+
 def test_unknown_env_rejected_422(
     client_factory: Callable[..., TestClient], project_id: uuid.UUID
 ) -> None:
@@ -73,6 +88,26 @@ def test_get_pipeline_roundtrip(
     resp = admin.get(f"/projects/{project_id}/pipeline")
     assert resp.status_code == 200
     assert resp.json()["repo_id"] == "github.com/org/api"
+
+
+def test_only_admins_read_health_check_urls_and_commands(
+    client_factory: Callable[..., TestClient], project_id: uuid.UUID
+) -> None:
+    admin = client_factory(UserRole.ADMIN)
+    path = f"/projects/{project_id}/pipeline"
+    body = pipeline_body()
+    body["environments"][1]["health_check"] = {"kind": "command", "command": "check-staging"}
+    assert admin.put(path, json=body).status_code == 200
+
+    reader = client_factory(UserRole.VIEWER).get(path)
+    assert reader.status_code == 200
+    for env in reader.json()["environments"]:
+        assert "url" not in env["health_check"]
+        assert "command" not in env["health_check"]
+
+    envs = admin.get(path).json()["environments"]
+    assert envs[0]["health_check"]["url"] == "http://dev.test/health"
+    assert envs[1]["health_check"]["command"] == "check-staging"
 
 
 def test_upsert_refuses_another_workspaces_approver_as_none(

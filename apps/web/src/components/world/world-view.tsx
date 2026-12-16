@@ -4,8 +4,8 @@
  * The Knowledge graph view (`/world`): search the bitemporal world model,
  * travel on both of its clocks, explore an entity's neighbourhood as a
  * graph, read its facts with their evidence, and — in the other tabs —
- * inspect conflicts, decide proposed facts, edit the vocabulary and see what
- * was read and thrown out. Machines propose; people decide.
+ * inspect conflicts, decide proposed facts, undo merges, edit the vocabulary
+ * and see what was read and thrown out. Machines propose; people decide.
  */
 
 import { Network } from "lucide-react";
@@ -23,8 +23,10 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
-import type { WorldTimeQuery } from "@/lib/api/types";
+import { useCurrentUser } from "@/lib/api/hooks";
+import type { FactOut, WorldTimeQuery } from "@/lib/api/types";
 import {
+  useCanEditWorld,
   useDecideWorldProposal,
   useWorldConflicts,
   useWorldEntities,
@@ -38,8 +40,10 @@ import { cn } from "@/lib/utils";
 import { ConflictsPanel } from "./conflicts-panel";
 import { DropsPanel } from "./drops-panel";
 import { EntityProfile } from "./entity-profile";
+import { MergesPanel } from "./merges-panel";
 import { countMore, neighbourhood } from "./neighbourhood";
 import { ProposalsPanel } from "./proposals-panel";
+import { RemoveFactDialog } from "./remove-fact-dialog";
 import { VocabularyPanel } from "./vocabulary-panel";
 import { WorldGraph } from "./world-graph";
 import {
@@ -49,12 +53,14 @@ import {
   shortId,
 } from "./world-format";
 
-type WorldTab = "explore" | "conflicts" | "proposals" | "vocabulary" | "drops";
+type WorldTab =
+  "explore" | "conflicts" | "proposals" | "merges" | "vocabulary" | "drops";
 
 const TABS: { id: WorldTab; label: string }[] = [
   { id: "explore", label: "Explore" },
   { id: "conflicts", label: "Conflicts" },
   { id: "proposals", label: "Proposals" },
+  { id: "merges", label: "Merges" },
   { id: "vocabulary", label: "Vocabulary" },
   { id: "drops", label: "Thrown out" },
 ];
@@ -93,6 +99,9 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
     error: unknown;
   } | null>(null);
 
+  const isAdmin = useCurrentUser(client).data?.role === "admin";
+  const [removing, setRemoving] = useState<FactOut | null>(null);
+
   // Debounce the search box so typing does not fire a query per keystroke.
   useEffect(() => {
     const handle = setTimeout(() => setDebouncedSearch(searchText), 300);
@@ -129,6 +138,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const conflictsQuery = useWorldConflicts(at, client);
   const proposalsQuery = useWorldProposals({ status: "proposed" }, client);
   const decideProposal = useDecideWorldProposal(client);
+  const canEdit = useCanEditWorld(client);
 
   const profile = profileQuery.data;
 
@@ -256,10 +266,13 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           disputes={disputes}
           resolveLabel={resolveLabel}
           onFocusEntity={focusEntity}
+          // What SCF knew earlier is only for reading.
+          editor={canEdit && !asOf ? client : undefined}
           changes={changesQuery.data?.items}
           changesIsLoading={changesQuery.isLoading}
           changesError={changesQuery.isError ? changesQuery.error : undefined}
           onRetryChanges={() => void changesQuery.refetch()}
+          onRemove={isAdmin ? setRemoving : undefined}
         />
       </div>
     );
@@ -459,8 +472,18 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
                 : null
             }
             decisionError={decisionError}
-            onDecide={onDecide}
+            onDecide={canEdit ? onDecide : undefined}
           />
+        </div>
+      ) : null}
+
+      {tab === "merges" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-merges"
+          aria-labelledby="world-tab-merges"
+        >
+          <MergesPanel client={client} />
         </div>
       ) : null}
 
@@ -472,6 +495,14 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
         >
           <VocabularyPanel client={client} />
         </div>
+      ) : null}
+
+      {removing ? (
+        <RemoveFactDialog
+          factId={removing.id}
+          client={client}
+          onClose={() => setRemoving(null)}
+        />
       ) : null}
 
       {tab === "drops" ? (

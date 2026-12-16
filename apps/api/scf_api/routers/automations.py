@@ -62,6 +62,7 @@ from scf_contracts.automation import (
     AutomationActionType,
     AutomationTriggerType,
     ConditionOp,
+    DispatchRunAction,
 )
 
 router = APIRouter(tags=["automations"], dependencies=[Depends(get_current_principal)])
@@ -131,6 +132,7 @@ _ACTION_MODELS: dict[AutomationActionType, type[BaseModel]] = {
     AutomationActionType.SEND_WORKFLOW_EVENT: SendWorkflowEventAction,
     AutomationActionType.SEND_NOTIFICATION: SendNotificationAction,
     AutomationActionType.CREATE_TASK: CreateTaskAction,
+    AutomationActionType.DISPATCH_RUN: DispatchRunAction,
     # F40-AUT-ACTIONS: external + incident + sprint + merge actions.
     AutomationActionType.WEBHOOK_POST: WebhookPostAction,
     AutomationActionType.CREATE_EXTERNAL_ISSUE: CreateExternalIssueAction,

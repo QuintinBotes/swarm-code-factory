@@ -50,13 +50,13 @@ class LinkRecord(BaseModel):
     id: UUID = Field(default_factory=uuid4)
     connection_id: UUID
     workspace_id: UUID
-    forge_task_id: UUID
+    scf_task_id: UUID
     provider: PMProvider
     external_id: str
     external_key: str = ""
     external_url: str = ""
     last_synced_at: datetime | None = None
-    forge_version_at_sync: int | None = None
+    scf_version_at_sync: int | None = None
     external_updated_at_at_sync: datetime | None = None
     last_outbound_hash: str | None = None
     last_inbound_hash: str | None = None
@@ -81,7 +81,7 @@ class ScfTaskPatch(BaseModel):
 
 class LinkRepository(Protocol):
     def get(self, link_id: UUID) -> LinkRecord | None: ...
-    def get_by_scf_task(self, connection_id: UUID, forge_task_id: UUID) -> LinkRecord | None: ...
+    def get_by_scf_task(self, connection_id: UUID, scf_task_id: UUID) -> LinkRecord | None: ...
     def get_by_external(self, connection_id: UUID, external_id: str) -> LinkRecord | None: ...
     def upsert(self, link: LinkRecord) -> LinkRecord: ...
     def delete(self, link_id: UUID) -> None: ...
@@ -91,11 +91,11 @@ class LinkRepository(Protocol):
 class BoardWriter(Protocol):
     """The board-write surface the engine needs (tagged ``source='pm_sync'``)."""
 
-    def get(self, forge_task_id: UUID) -> ScfTask | None: ...
+    def get(self, scf_task_id: UUID) -> ScfTask | None: ...
     def create(self, patch: ScfTaskPatch, *, source: dict) -> ScfTask: ...
     def update(
         self,
-        forge_task_id: UUID,
+        scf_task_id: UUID,
         patch: ScfTaskPatch,
         *,
         expected_version: int | None,
@@ -120,9 +120,9 @@ class InMemoryLinkRepository:
         rec = self._by_id.get(link_id)
         return rec.model_copy(deep=True) if rec else None
 
-    def get_by_scf_task(self, connection_id: UUID, forge_task_id: UUID) -> LinkRecord | None:
+    def get_by_scf_task(self, connection_id: UUID, scf_task_id: UUID) -> LinkRecord | None:
         for rec in self._by_id.values():
-            if rec.connection_id == connection_id and rec.forge_task_id == forge_task_id:
+            if rec.connection_id == connection_id and rec.scf_task_id == scf_task_id:
                 return rec.model_copy(deep=True)
         return None
 
@@ -165,8 +165,8 @@ class InMemoryBoardWriter:
         self.updated_sources: list[dict] = []
         self._clock = clock or (lambda: datetime.now(UTC))
 
-    def get(self, forge_task_id: UUID) -> ScfTask | None:
-        task = self._store.get(forge_task_id)
+    def get(self, scf_task_id: UUID) -> ScfTask | None:
+        task = self._store.get(scf_task_id)
         return task.model_copy(deep=True) if task else None
 
     def create(self, patch: ScfTaskPatch, *, source: dict) -> ScfTask:
@@ -191,13 +191,13 @@ class InMemoryBoardWriter:
 
     def update(
         self,
-        forge_task_id: UUID,
+        scf_task_id: UUID,
         patch: ScfTaskPatch,
         *,
         expected_version: int | None,
         source: dict,
     ) -> ScfTask:
-        existing = self._store[forge_task_id]
+        existing = self._store[scf_task_id]
         updated = existing.model_copy(
             update={
                 "title": patch.title,
@@ -210,7 +210,7 @@ class InMemoryBoardWriter:
                 "updated_at": self._clock(),
             }
         )
-        self._store[forge_task_id] = updated
+        self._store[scf_task_id] = updated
         self.updated_sources.append(dict(source))
         return updated.model_copy(deep=True)
 
@@ -311,7 +311,7 @@ class PMSyncEngine:
         if self.sync_direction == SyncDirection.inbound_only:
             return SyncOutcome(
                 direction=Direction.OUT,
-                forge_task_id=scf_task.id,
+                scf_task_id=scf_task.id,
                 action="no_change",
                 detail={"reason": "inbound_only"},
             )
@@ -326,7 +326,7 @@ class PMSyncEngine:
                 # issue would write every tracker-owned field.
                 return SyncOutcome(
                     direction=Direction.OUT,
-                    forge_task_id=scf_task.id,
+                    scf_task_id=scf_task.id,
                     action="no_change",
                     detail={"reason": "external_wins", "suppressed": "create"},
                 )
@@ -334,7 +334,7 @@ class PMSyncEngine:
             new_link = LinkRecord(
                 connection_id=self.connection_id,
                 workspace_id=self.workspace_id,
-                forge_task_id=scf_task.id,
+                scf_task_id=scf_task.id,
                 provider=self.adapter.provider,
                 external_id=external.external_id,
                 external_key=external.external_key,
@@ -344,7 +344,7 @@ class PMSyncEngine:
             self.links.upsert(new_link)
             return SyncOutcome(
                 direction=Direction.OUT,
-                forge_task_id=scf_task.id,
+                scf_task_id=scf_task.id,
                 external_id=external.external_id,
                 action="created",
             )
@@ -352,7 +352,7 @@ class PMSyncEngine:
         if scf_hash == link.last_outbound_hash:
             return SyncOutcome(
                 direction=Direction.OUT,
-                forge_task_id=scf_task.id,
+                scf_task_id=scf_task.id,
                 external_id=link.external_id,
                 action="no_change",
             )
@@ -368,7 +368,7 @@ class PMSyncEngine:
             self.links.upsert(link)
             return SyncOutcome(
                 direction=Direction.IN,
-                forge_task_id=link.forge_task_id,
+                scf_task_id=link.scf_task_id,
                 external_id=external_now.external_id,
                 action="updated",
                 winner="external",
@@ -389,7 +389,7 @@ class PMSyncEngine:
         self.links.upsert(link)
         return SyncOutcome(
             direction=Direction.OUT,
-            forge_task_id=scf_task.id,
+            scf_task_id=scf_task.id,
             external_id=link.external_id,
             action="updated",
         )
@@ -413,7 +413,7 @@ class PMSyncEngine:
             new_link = LinkRecord(
                 connection_id=self.connection_id,
                 workspace_id=self.workspace_id,
-                forge_task_id=scf_task.id,
+                scf_task_id=scf_task.id,
                 provider=self.adapter.provider,
                 external_id=external_task.external_id,
                 external_key=external_task.external_key,
@@ -423,7 +423,7 @@ class PMSyncEngine:
             self.links.upsert(new_link)
             return SyncOutcome(
                 direction=Direction.IN,
-                forge_task_id=scf_task.id,
+                scf_task_id=scf_task.id,
                 external_id=external_task.external_id,
                 action="created",
             )
@@ -431,13 +431,13 @@ class PMSyncEngine:
         if external_hash == link.last_inbound_hash:
             return SyncOutcome(
                 direction=Direction.IN,
-                forge_task_id=link.forge_task_id,
+                scf_task_id=link.scf_task_id,
                 external_id=external_task.external_id,
                 action="skipped_echo",
             )
 
         # External changed. Did SCF change too since the last sync?
-        scf_now = self.board.get(link.forge_task_id)
+        scf_now = self.board.get(link.scf_task_id)
         scf_changed = (
             scf_now is not None
             and link.last_outbound_hash is not None
@@ -453,7 +453,7 @@ class PMSyncEngine:
         self.links.upsert(link)
         return SyncOutcome(
             direction=Direction.IN,
-            forge_task_id=link.forge_task_id,
+            scf_task_id=link.scf_task_id,
             external_id=external_task.external_id,
             action="updated",
         )
@@ -480,7 +480,7 @@ class PMSyncEngine:
             self.links.upsert(link)
             return SyncOutcome(
                 direction=Direction.OUT,
-                forge_task_id=scf_task.id,
+                scf_task_id=scf_task.id,
                 external_id=link.external_id,
                 action="updated",
                 winner="forge",
@@ -491,7 +491,7 @@ class PMSyncEngine:
         self.links.upsert(link)
         return SyncOutcome(
             direction=Direction.IN,
-            forge_task_id=link.forge_task_id,
+            scf_task_id=link.scf_task_id,
             external_id=external_task.external_id,
             action="updated",
             winner="external",
@@ -520,7 +520,7 @@ class PMSyncEngine:
             self.links.upsert(link)
             return SyncOutcome(
                 direction=origin,
-                forge_task_id=scf_task.id,
+                scf_task_id=scf_task.id,
                 external_id=external_task.external_id,
                 action="conflict",
             )
@@ -539,7 +539,7 @@ class PMSyncEngine:
             self.links.upsert(link)
             return SyncOutcome(
                 direction=Direction.OUT,
-                forge_task_id=scf_task.id,
+                scf_task_id=scf_task.id,
                 external_id=link.external_id,
                 action="updated",
                 winner="forge",
@@ -549,7 +549,7 @@ class PMSyncEngine:
         self.links.upsert(link)
         return SyncOutcome(
             direction=Direction.IN,
-            forge_task_id=link.forge_task_id,
+            scf_task_id=link.scf_task_id,
             external_id=external_task.external_id,
             action="updated",
             winner="external",
@@ -585,10 +585,10 @@ class PMSyncEngine:
 
     def _apply_inbound_update(self, link: LinkRecord, external_task: ExternalTask) -> ScfTask:
         patch = self._external_to_patch(external_task)
-        current = self.board.get(link.forge_task_id)
+        current = self.board.get(link.scf_task_id)
         expected = current.version if current else None
         scf_task = self.board.update(
-            link.forge_task_id,
+            link.scf_task_id,
             patch,
             expected_version=expected,
             source=self._source_tag(link.id),
@@ -628,7 +628,7 @@ class PMSyncEngine:
         )
 
     def _refresh(self, link: LinkRecord, scf_task: ScfTask, external_task: ExternalTask) -> None:
-        link.forge_version_at_sync = scf_task.version
+        link.scf_version_at_sync = scf_task.version
         link.external_updated_at_at_sync = external_task.external_updated_at
         link.last_outbound_hash = scf_content_hash(scf_task)
         link.last_inbound_hash = external_content_hash(external_task)

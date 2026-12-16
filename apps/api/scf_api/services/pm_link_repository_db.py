@@ -40,11 +40,11 @@ boundary.
 Storage-boundary divergences (shared with every DB-backed repo here; both still
 satisfy the same protocol):
 
-* ``workspace_id`` / ``connection_id`` / ``forge_task_id`` are **real** foreign
+* ``workspace_id`` / ``connection_id`` / ``scf_task_id`` are **real** foreign
   keys, so an ``upsert`` requires those parent rows (``workspace`` /
   ``pm_connection`` / ``task``) to exist; the engine only ever links tasks/
   connections it has just written, so this never surfaces in normal flow;
-* the ``(connection_id, external_id)`` and ``(connection_id, forge_task_id)``
+* the ``(connection_id, external_id)`` and ``(connection_id, scf_task_id)``
   unique constraints are enforced by the database — the engine always resolves an
   existing link via ``get_by_scf_task`` / ``get_by_external`` before creating a
   new ``LinkRecord``, so the wholesale upsert never trips them in normal flow, but
@@ -117,13 +117,13 @@ class DbLinkRepository:
         """Write every domain field onto ``row`` (used by ``upsert``)."""
         row.workspace_id = link.workspace_id
         row.connection_id = link.connection_id
-        row.forge_task_id = link.forge_task_id
+        row.scf_task_id = link.scf_task_id
         row.provider = _db_provider(link.provider)
         row.external_id = link.external_id
         row.external_key = link.external_key
         row.external_url = link.external_url
         row.last_synced_at = link.last_synced_at
-        row.forge_version_at_sync = link.forge_version_at_sync
+        row.scf_version_at_sync = link.scf_version_at_sync
         row.external_updated_at_at_sync = link.external_updated_at_at_sync
         row.last_outbound_hash = link.last_outbound_hash
         row.last_inbound_hash = link.last_inbound_hash
@@ -139,13 +139,13 @@ class DbLinkRepository:
             id=row.id,
             connection_id=row.connection_id,
             workspace_id=row.workspace_id,
-            forge_task_id=row.forge_task_id,
+            scf_task_id=row.scf_task_id,
             provider=_contracts_provider(row.provider),
             external_id=row.external_id,
             external_key=row.external_key,
             external_url=row.external_url,
             last_synced_at=_aware(row.last_synced_at),
-            forge_version_at_sync=row.forge_version_at_sync,
+            scf_version_at_sync=row.scf_version_at_sync,
             external_updated_at_at_sync=_aware(row.external_updated_at_at_sync),
             last_outbound_hash=row.last_outbound_hash,
             last_inbound_hash=row.last_inbound_hash,
@@ -165,13 +165,13 @@ class DbLinkRepository:
             row = session.get(PMTaskLink, link_id)
             return self._to_domain(row) if row is not None else None
 
-    def get_by_scf_task(self, connection_id: UUID, forge_task_id: UUID) -> LinkRecord | None:
+    def get_by_scf_task(self, connection_id: UUID, scf_task_id: UUID) -> LinkRecord | None:
         with self._sf() as session:
             row = session.scalars(
                 select(PMTaskLink)
                 .where(
                     PMTaskLink.connection_id == connection_id,
-                    PMTaskLink.forge_task_id == forge_task_id,
+                    PMTaskLink.scf_task_id == scf_task_id,
                 )
                 .limit(1)
             ).first()

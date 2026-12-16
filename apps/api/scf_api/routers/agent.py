@@ -47,6 +47,7 @@ from scf_api.services.agent_dispatch import (
     SERVER_OWNED_CONTEXT,  # noqa: F401  (re-export: historical import path)
     AgentEnqueueFailed,
     DurableEngineUnavailable,
+    FactoryPaused,
     GovernedRunRefused,
     RepoNotConnected,
     SpendCapRefused,
@@ -481,6 +482,21 @@ def _objective_from_tracker_ref(
     )
 
 
+def _check_local_root(settings: Settings, principal: Principal, root: str) -> None:
+    """A report run's checkout must be a directory in the workspace's sync directory.
+
+    403 outside it or with none configured, 422 when missing. The worker resolves it
+    again before it reads, so a link swapped in later is refused there too.
+    """
+    try:
+        if not os.path.isdir(_workspace_root(settings, principal.workspace_id, root)):
+            raise ValueError("local_root is missing or not a directory")
+    except ValueError as exc:  # also a NUL byte
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+
+
 @router.post("/runs", response_model=CreateRunResponse, status_code=status.HTTP_202_ACCEPTED)
 def run(
     principal: RunnerPrincipalDep,
@@ -519,6 +535,8 @@ def run(
             body.model_dump(exclude={"tracker_ref"}, exclude_unset=True)
         )
         _enforce_skill_profiles(objective, settings, principal)
+        if objective.local_root is not None:
+            _check_local_root(settings, principal, objective.local_root)
         try:
             objective = route_task_run(store.session, principal.workspace_id, objective)
         except NotRouted as exc:
@@ -565,6 +583,8 @@ def run(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task not found") from exc
     except GovernedRunRefused as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.reason) from exc
+    except FactoryPaused as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except SpendCapRefused as exc:
         # 402, not 429 or 503: the refusal holds until the cap's period rolls over or
         # an owner raises it; retrying sooner cannot succeed.

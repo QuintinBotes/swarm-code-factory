@@ -28,7 +28,8 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from scf_db.models import AuditLog, KnowledgeSource, MCPConnection
+from scf_api.services import repairs
+from scf_db.models import AuditLog, KnowledgeSource, MCPConnection, Workspace
 from scf_db.session import create_session_factory
 from scf_obs.cost.pricing import DbPriceBook, PriceBook
 from scf_obs.cost.repository import SqlCostLedger
@@ -156,7 +157,13 @@ def run_outcome_sweep(
     session_factory: sessionmaker[Session], *, now: datetime | None = None
 ) -> int:
     """Decide every open change verdict; returns how many changed."""
-    return SqlOutcomeStore(session_factory).sweep(now=now)
+    changed = SqlOutcomeStore(session_factory).sweep(now=now)
+    with session_factory() as session:
+        for workspace_id in session.scalars(select(Workspace.id)).all():
+            repairs.collect_failures(session, workspace_id)
+            repairs.reconcile(session, workspace_id)
+            session.commit()
+    return changed
 
 
 @celery_app.task(name=OUTCOME_SWEEP_TASK)

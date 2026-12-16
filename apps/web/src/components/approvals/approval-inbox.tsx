@@ -62,8 +62,13 @@ function undecidedScenarios(error: unknown): string[] | null {
 
 export function decisionErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 403)
-      return "You don't have permission to decide this gate.";
+    if (error.status === 403) {
+      // The API says why: an owner of the changed paths must decide, or it is your own request.
+      const detail = (error.body as { detail?: unknown } | null)?.detail;
+      return typeof detail === "string" && detail
+        ? `You can't decide this gate: ${detail}.`
+        : "You don't have permission to decide this gate.";
+    }
     if (undecidedScenarios(error))
       return "Its held-out scenarios need a decision first, on the Approvals page.";
     if (error.status === 409) return `Couldn't record the decision: ${errorDetail(error)}.`;

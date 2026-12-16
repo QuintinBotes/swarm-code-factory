@@ -29,11 +29,16 @@ __all__ = [
 
 #: Token prefix per key kind (also how ``parse_token`` recovers the kind).
 _PREFIX: dict[PlatformKeyKind, str] = {
-    PlatformKeyKind.PERSONAL: "forge_pat",
-    PlatformKeyKind.SERVICE: "forge_svc",
-    PlatformKeyKind.AGENT_RUNNER: "forge_agt",
+    PlatformKeyKind.PERSONAL: "scf_pat",
+    PlatformKeyKind.SERVICE: "scf_svc",
+    PlatformKeyKind.AGENT_RUNNER: "scf_agt",
 }
-_KIND_BY_PREFIX = {v: k for k, v in _PREFIX.items()}
+#: Keys issued before the rename carry ``forge_pat`` / ``forge_svc`` / ``forge_agt``; they
+#: parse as before.
+_KIND_BY_PREFIX = {
+    **{v: k for k, v in _PREFIX.items()},
+    **{v.replace("scf_", "forge_", 1): k for k, v in _PREFIX.items()},
+}
 
 #: Public lookup id embedded in the token (indexed, non-secret).
 KEY_ID_LENGTH = 8
@@ -52,7 +57,7 @@ def generate_api_key(kind: PlatformKeyKind) -> tuple[str, str, str, str]:
 
 
 def display_prefix(kind: PlatformKeyKind, key_id: str, secret: str) -> str:
-    """Masked display form, e.g. ``forge_svc_a1b2c3d4…wxyz`` (never the secret)."""
+    """Masked display form, e.g. ``scf_svc_a1b2c3d4…wxyz`` (never the secret)."""
     return f"{_PREFIX[kind]}_{key_id}…{secret[-4:]}"
 
 

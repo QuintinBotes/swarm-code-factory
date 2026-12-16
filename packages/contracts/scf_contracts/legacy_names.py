@@ -11,6 +11,8 @@ docs/self-hosting/rename-to-swarm-code-factory.md lists them for operators.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from typing import Any
 
 from scf_contracts.env import REMOVED_IN
 
@@ -43,6 +45,10 @@ LEGACY_CELERY_QUEUE = "forge"
 TASK_PREFIX = "scf."
 LEGACY_TASK_PREFIX = "forge."
 
+#: Header that carries the shared secret of Jira and monday.com webhook deliveries.
+PM_SECRET_HEADER = "x-scf-pm-secret"  # nosec B105  # a header name, not a secret
+LEGACY_PM_SECRET_HEADER = "x-forge-pm-secret"  # nosec B105  # a header name
+
 
 def warn_once(old: str, new: str) -> None:
     """Log that ``old`` was read and ``new`` should be used, once per process."""
@@ -52,6 +58,34 @@ def warn_once(old: str, new: str) -> None:
     logger.warning("%s is deprecated, use %s (removed in %s)", old, new, REMOVED_IN)
 
 
+def adopt_renamed_keys(data: Any, renames: Mapping[str, str]) -> Any:
+    """Body of a ``mode="before"`` model validator: read each old key as its new name.
+
+    ``renames`` maps old field names to new ones. A value under the new name wins; each
+    old name read logs the deprecation once.
+    """
+    if not isinstance(data, dict) or not renames.keys() & data.keys():
+        return data
+    data = dict(data)
+    for old, new in renames.items():
+        if old in data:
+            warn_once(f"the {old} field", new)
+            value = data.pop(old)
+            data.setdefault(new, value)
+    return data
+
+
+def pm_secret(headers: Mapping[str, str]) -> str | None:
+    """The webhook secret in ``headers`` (lower-cased names), under the new header or the old."""
+    if value := headers.get(PM_SECRET_HEADER):
+        return value
+    if value := headers.get(LEGACY_PM_SECRET_HEADER):
+        # Spelled out: logging the constants reads to code scanners as logging a secret.
+        warn_once("the x-forge-pm-secret header", "x-scf-pm-secret")
+        return value
+    return None
+
+
 __all__ = [
     "AGENT_AUTHOR",
     "BRANCH_PREFIX",
@@ -59,14 +93,18 @@ __all__ = [
     "LEGACY_AGENT_AUTHOR",
     "LEGACY_BRANCH_PREFIX",
     "LEGACY_CELERY_QUEUE",
+    "LEGACY_PM_SECRET_HEADER",
     "LEGACY_POLICY_DIR",
     "LEGACY_RUN_LABEL",
     "LEGACY_RUN_TRAILER",
     "LEGACY_TASK_PREFIX",
+    "PM_SECRET_HEADER",
     "POLICY_DIR",
     "REMOVED_IN",
     "RUN_LABEL",
     "RUN_TRAILER",
     "TASK_PREFIX",
+    "adopt_renamed_keys",
+    "pm_secret",
     "warn_once",
 ]

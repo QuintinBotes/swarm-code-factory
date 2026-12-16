@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
 from scf_board.automation import (
-    ActionSpec,
+    ActionSpec as BoardAction,
+)
+from scf_board.automation import (
     AutomationRuleSpec,
     ConditionGroup,
     TriggerSpec,
@@ -23,11 +25,19 @@ from scf_contracts.automation import (
     AutomationExecutionStatus,
     AutomationTriggerType,
     ConditionOp,
+    DispatchRunAction,
 )
+
+# The board engine delegates execution. The API and worker also accept the
+# policy-gated action whose evidence only the worker can resolve.
+ActionSpec = Annotated[BoardAction | DispatchRunAction, Field(discriminator="type")]
 
 
 class AutomationRuleCreate(AutomationRuleSpec):
     """Create body — ``project_id`` comes from the path."""
+
+    # The board package types its action list as closed. Its engine only iterates it.
+    actions: list[ActionSpec] = Field(min_length=1)  # type: ignore[assignment]
 
 
 class AutomationRuleUpdate(BaseModel):

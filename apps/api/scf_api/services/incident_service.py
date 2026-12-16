@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from scf_api.services.repairs import attach_incident
 from scf_board.incidents import (
     TemplatePostmortemComposer,
     assert_runbook_within_policy,
@@ -228,7 +229,8 @@ class IncidentService:
     ) -> tuple[Incident | None, str]:
         """Create or attach an incident for a normalized alert (dedup by key).
 
-        ``(None, "skipped")`` for a delivery already taken, by any replica.
+        ``(None, "skipped")`` for a delivery already taken, by any replica. A resolved
+        alert is ``"resolved"``: with its open incident, or ``None`` when it has none.
         """
         self._lock_workspace()
         delivery_id = _fit(alert.delivery_id) if alert.delivery_id else None
@@ -247,7 +249,13 @@ class IncidentService:
             .execution_options(populate_existing=True)
         )
         status = "attached" if incident is not None else "created_incident"
-        if incident is None:
+        if alert.resolved:  # opens nothing; an open incident notes it (#901)
+            status = "resolved"
+            if incident is not None:
+                self._append_event(
+                    incident, "note", actor, f"alert resolved ({alert.provider.value})"
+                )
+        elif incident is None:
             incident = self._new(
                 project_id=project_id,
                 title=alert.title,
@@ -268,7 +276,7 @@ class IncidentService:
         self._session.add(
             AlertRow(
                 workspace_id=self._ws,
-                incident_id=incident.id,
+                incident_id=incident.id if incident is not None else None,
                 provider=alert.provider.value,
                 external_id=_fit(alert.external_id) if alert.external_id else None,
                 delivery_id=delivery_id,
@@ -308,6 +316,7 @@ class IncidentService:
         incident = self._locked(incident_id)
         incident.deployment_id = deployment_id
         incident.deployment_inferred = inferred and deployment_id is not None
+        attach_incident(self._session, incident)
         if deployment_id is None:
             summary = "deployment link removed"
         else:

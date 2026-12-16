@@ -236,6 +236,14 @@ class StationCarry:
 
 
 @dataclass
+class FactoryGateInput:
+    """Ask whether the factory lets this run enter its next station (#610)."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+
+
+@dataclass
 class GuardInputsRequest:
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -303,6 +311,8 @@ class AgentRunResultDTO:
     decision: str | None = None
     #: The agent station's ``summary_ref`` output (spec K §4.1); absent from older histories.
     summary_ref: str | None = None
+    #: The ``RunStopReason`` of a run that did not succeed (#625); absent from older histories.
+    stop_reason: str | None = None
 
 
 @dataclass
@@ -408,6 +418,24 @@ class DraftScenariosResult:
 
 
 @dataclass
+class ClarifyInput:
+    """Argument to the clarifier, which reads the question an attempt stopped on (#625)."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    agent_run_id: uuid.UUID
+    attempt: int
+    idempotency_key: str
+
+
+@dataclass
+class ClarifyResult:
+    """Whether it found an answer; the answer itself stays out of the workflow history."""
+
+    answered: bool = False
+
+
+@dataclass
 class CleanupInput:
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -433,10 +461,13 @@ __all__ = [
     "ApprovalInput",
     "ChangeIntegrated",
     "ChecksResult",
+    "ClarifyInput",
+    "ClarifyResult",
     "CleanupInput",
     "DraftScenariosInput",
     "DraftScenariosResult",
     "EscalationPolicyDTO",
+    "FactoryGateInput",
     "GuardInputs",
     "GuardInputsRequest",
     "NotifyInput",
