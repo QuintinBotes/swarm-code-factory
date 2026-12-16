@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from scf_contracts import WorkflowDefinition, WorkflowState, WorkflowTransition
-from scf_contracts.autonomy import POLICY_SIGNAL, policy_may_approve
+from scf_contracts.automation import HUMAN_GATE_EVENTS
+from scf_contracts.autonomy import POLICY_SIGNAL, AutonomyPolicy, policy_may_approve
 from scf_contracts.risk import RiskClass
 from scf_workflow.exceptions import (
     GuardFailedError,
@@ -132,6 +133,31 @@ class TransitionEvaluator:
     @property
     def definition(self) -> WorkflowDefinition:
         return self._definition
+
+    def with_policy(self, policy: AutonomyPolicy) -> TransitionEvaluator:
+        """Opt this feature run into policy edges with the same guards as its human edges."""
+        if self._definition.autonomy_policy == policy:
+            return self
+        edges = []
+        for edge in self._definition.transitions:
+            if not _triggers(edge).intersection(HUMAN_GATE_EVENTS):
+                continue
+            when = edge.when
+            signals = (
+                [POLICY_SIGNAL if token in HUMAN_GATE_EVENTS else token for token in when]
+                if isinstance(when, list)
+                else POLICY_SIGNAL
+            )
+            edges.append(edge.model_copy(update={"when": signals}))
+        return TransitionEvaluator(
+            self._definition.model_copy(
+                update={
+                    "autonomy_policy": policy,
+                    "transitions": [*self._definition.transitions, *edges],
+                }
+            ),
+            self._state_cast,
+        )
 
     def _outgoing(self, state: str) -> list[WorkflowTransition]:
         return [t for t in self._definition.transitions if t.from_state == state]
