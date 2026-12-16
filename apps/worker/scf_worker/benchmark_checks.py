@@ -51,6 +51,7 @@ from scf_contracts import (
     SandboxSpec,
 )
 from scf_contracts.audit import AuditEvent, AuditSeverity
+from scf_contracts.exception_reasons import ExceptionReason
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.benchmark_checks import (
     OPEN,
@@ -59,8 +60,10 @@ from scf_db.benchmark_checks import (
     checks,
     schedule,
 )
+from scf_db.factory_pause import autonomy_stopped
 from scf_db.models import AgentRoleConfig, AoWorkspaceSettings, RepositoryConnection, Workspace
 from scf_db.models.benchmark import BenchmarkSubmission, BenchmarkSuite, SelfEvalBaseline
+from scf_db.paging import raise_page
 from scf_db.session import create_session_factory
 from scf_eval.benchmark.manifest import compute_content_hash, load_manifest
 from scf_eval.benchmark.swe_case import parse_swe_case_fields
@@ -128,7 +131,8 @@ def start_refusal(factory: Factory, workspace_id: uuid.UUID) -> str | None:
     with factory() as session:
         if not schedule(session, workspace_id).enabled:
             return "benchmarks_off: the workspace has scheduled benchmarks off"
-    # Hook (#789): refuse here too while scf_db.factory_pause.autonomy_stopped() is true.
+        if autonomy_stopped(session, workspace_id):
+            return "factory_paused: the factory is paused or stopped for this workspace"
     caps = build_analytics_service(factory)
     refusal = caps.hard_cap_refusal(workspace_id=workspace_id, project_id=None)
     if refusal is not None:
@@ -597,7 +601,13 @@ def finish(session: Session, check: BenchmarkSubmission, suite: BenchmarkSuite) 
     check.status = "flagged" if regressed else "scored"
     check.config = {**check.config, "baseline_rate": baseline.baseline_rate, "margin": margin}
     if regressed:
-        # Hook (#625): raise_page(session, workspace_id, benchmark regression) when it lands.
+        raise_page(
+            session,
+            cast(uuid.UUID, check.workspace_id),
+            ExceptionReason.BENCHMARK_REGRESSION,
+            key=f"benchmark:{check.id}",
+            link="/inbox",
+        )
         SqlAuditWriter(session).emit(
             AuditEvent(
                 workspace_id=cast(uuid.UUID, check.workspace_id),

@@ -410,6 +410,17 @@ def test_no_raise_while_the_factory_is_paused(agent_session: Session) -> None:
         _raise(agent_session, row, "exception_only")
 
 
+def test_no_raise_while_a_benchmark_regression_holds_promotion(
+    agent_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = autonomy.autonomy_row(agent_session, _connect(agent_session))
+    row.proposed_level, row.proposed_at = "exception_only", NOW
+    agent_session.commit()
+    monkeypatch.setattr(autonomy, "promotion_hold", lambda _s, ws: "benchmark_regression: x")
+    with pytest.raises(autonomy.AutonomyRefused, match="promotion is held"):
+        _raise(agent_session, row, "exception_only")
+
+
 def test_an_admin_may_lower_a_level_at_any_time(agent_session: Session) -> None:
     row = autonomy.autonomy_row(agent_session, _connect(agent_session))
     row.level, row.proposed_level = "dark", None

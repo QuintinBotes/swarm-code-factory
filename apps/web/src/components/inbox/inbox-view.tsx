@@ -17,6 +17,7 @@ import type { ExceptionReason, InboxItem } from "@/lib/api/types";
 const REASON_LABELS: Record<ExceptionReason, string> = {
   kill_switch: "Factory stopped",
   fuse_tripped: "Autonomy withdrawn",
+  benchmark_regression: "Benchmark regressions",
   canary_restore_failed: "Failed canary restores",
   security_finding: "Security findings",
   factory_paused: "Factory paused",

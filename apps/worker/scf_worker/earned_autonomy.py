@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.services import autonomy
+from scf_db.benchmark_checks import promotion_hold
 from scf_db.factory_pause import autonomy_stopped
 from scf_db.models import RepositoryAutonomy, RepositoryConnection
 from scf_db.session import create_session_factory
@@ -88,6 +89,8 @@ def propose_promotions(
             if row.proposed_level or autonomy.next_level(row.level) is None:
                 continue
             if autonomy_stopped(session, conn.workspace_id, [conn.name]):
+                continue
+            if promotion_hold(session, conn.workspace_id):  # a benchmark regressed (#627)
                 continue
             ev = autonomy.gather(session, row, conn.name, metrics, now=now, ready=None)
             conditions = autonomy.next_conditions(ev, row.level)

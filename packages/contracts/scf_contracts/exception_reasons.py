@@ -69,6 +69,8 @@ class ExceptionReason(enum.StrEnum):
     KILL_SWITCH = "kill_switch"
     #: A repository lost its autonomy (#624).
     FUSE_TRIPPED = "fuse_tripped"
+    #: A scheduled benchmark fell beyond its margin below the baseline (#627).
+    BENCHMARK_REGRESSION = "benchmark_regression"
 
     @property
     def pages(self) -> bool:
@@ -77,7 +79,15 @@ class ExceptionReason(enum.StrEnum):
 
 
 _R = ExceptionReason
-_PAGES = frozenset({_R.SECURITY_FINDING, _R.CANARY_RESTORE_FAILED, _R.KILL_SWITCH, _R.FUSE_TRIPPED})
+_PAGES = frozenset(
+    {
+        _R.SECURITY_FINDING,
+        _R.CANARY_RESTORE_FAILED,
+        _R.KILL_SWITCH,
+        _R.FUSE_TRIPPED,
+        _R.BENCHMARK_REGRESSION,
+    }
+)
 
 #: The gates whose finding in a change is a security finding (#187).
 SECURITY_CHECKS = frozenset({"secret_scan", "dependency_check", "sast"})

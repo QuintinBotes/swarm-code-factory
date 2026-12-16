@@ -12,8 +12,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_db.benchmark_checks import SCHEDULED, BenchmarkSchedule, promotion_hold
-from scf_db.models import AuditLog, Workspace
+from scf_db.models import AuditLog, FactoryPause, Workspace
 from scf_db.models.benchmark import BenchmarkSubmission, SelfEvalBaseline
+from scf_db.models.paging import Page
 from scf_worker import benchmark_checks as bc
 from scf_worker.beat import BEAT_SCHEDULE, BENCHMARK_CHECK_TASK
 from scf_worker.celery_app import celery_app
@@ -189,6 +190,8 @@ def test_a_regression_beyond_the_margin_holds_promotion_and_is_audited(
         ).one()
         assert audit.severity == "critical"
         assert audit.details["models"] == {"builder": "model-b"}
+        pages = session.scalars(select(Page)).all()
+        assert [(p.workspace_id, p.reason) for p in pages] == [(ws, "benchmark_regression")]
 
 
 def test_a_redelivered_case_is_never_paid_for_twice(
@@ -247,6 +250,10 @@ def test_start_refusal_asks_the_schedule_the_caps_and_the_budgets(
     assert bc.start_refusal(factory, on) == "budget_paused"
     caps.cap = type("Cap", (), {"reason": "hard_cap_spent"})()
     assert bc.start_refusal(factory, on) == "hard_cap_spent"
+    with factory() as session:
+        session.add(FactoryPause(workspace_id=on, reason="x", paused_by="user:x", paused_at=NOW))
+        session.commit()
+    assert (bc.start_refusal(factory, on) or "").startswith("factory_paused")
 
 
 def test_prompts_digest_covers_the_system_prompts() -> None:

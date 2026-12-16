@@ -34,6 +34,7 @@ from scf_contracts import RiskClass
 from scf_contracts.audit import AuditEvent, AuditSeverity
 from scf_contracts.exception_reasons import ExceptionReason
 from scf_contracts.risk import RiskRules
+from scf_db.benchmark_checks import promotion_hold
 from scf_db.factory_pause import autonomy_stopped
 from scf_db.models import (
     AgentRun,
@@ -430,6 +431,8 @@ def change_level(
             raise AutonomyRefused("the factory is paused or stopped for this repository")
         if cause := fuse_cause(session, row, connection.name, now=now):
             raise AutonomyRefused(f"the fuse would trip: {cause}")
+        if hold := promotion_hold(session, row.workspace_id):
+            raise AutonomyRefused(f"promotion is held: {hold}")
         failing = [c.name for c in conditions() if not c.passed]
         if failing:
             raise AutonomyRefused(f"the bar is not met now: {', '.join(failing)}")
