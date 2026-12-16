@@ -30,6 +30,7 @@ from scf_db.models.world import (
     WorldDocument,
     WorldEntity,
     WorldEntityMerge,
+    WorldEntityPast,
     WorldEvidence,
     WorldExtractionDrop,
     WorldFact,
@@ -66,6 +67,7 @@ _BLANKED: dict[str, Any] = {
     "world_proposal": WorldProposal,
     "world_decision": WorldDecision,
     "world_entity_merge": WorldEntityMerge,
+    "world_entity_past": WorldEntityPast,
 }
 
 
@@ -159,6 +161,7 @@ class _Planner:
             "world_proposal": self._proposals(covered, match),
             "world_decision": self._decisions(covered, match),
             "world_entity_merge": self._merge_rows(covered, match),
+            "world_entity_past": self._past_names(covered, things),
         }
         edits = {
             "world_entity": self._labels(covered, things),
@@ -443,10 +446,7 @@ class _Planner:
     ) -> dict[uuid.UUID, str]:
         """The things that lose their label, each with the name it keeps."""
         out = dict.fromkeys(things, REMOVED_TEXT)
-        gone: dict[uuid.UUID, set[str]] = {}
-        for fact in covered.values():
-            if fact.predicate_key == KNOWN_AS_KEY:
-                gone.setdefault(fact.subject_id, set()).add(normalise_value(fact.value or ""))
+        gone = self._gone_names(covered)
         entities = self.world.repository.entities_by_ids(self.workspace_id, gone)
         kept = self._facts(
             WorldFact.predicate_key == KNOWN_AS_KEY,
@@ -459,6 +459,32 @@ class _Planner:
                 left = (f.value for f in kept if f.subject_id == entity_id and f.value)
                 out[entity_id] = next(left, REMOVED_TEXT)
         return out
+
+    @staticmethod
+    def _gone_names(covered: dict[uuid.UUID, FactData]) -> dict[uuid.UUID, set[str]]:
+        """The names each thing is no longer known as."""
+        gone: dict[uuid.UUID, set[str]] = {}
+        for fact in covered.values():
+            if fact.predicate_key == KNOWN_AS_KEY:
+                gone.setdefault(fact.subject_id, set()).add(normalise_value(fact.value or ""))
+        return gone
+
+    def _past_names(
+        self, covered: dict[uuid.UUID, FactData], things: set[uuid.UUID]
+    ) -> list[uuid.UUID]:
+        """What things were called before a person renamed them, where that name goes (#755)."""
+        gone = self._gone_names(covered)
+        rows = self.session.scalars(
+            select(WorldEntityPast).where(
+                WorldEntityPast.workspace_id == self.workspace_id,
+                WorldEntityPast.entity_id.in_(list(things | set(gone))),
+            )
+        )
+        return [
+            row.id
+            for row in rows
+            if row.entity_id in things or normalise_value(row.label) in gone.get(row.entity_id, ())
+        ]
 
     def _documents(self, match: _Match) -> dict[uuid.UUID, str]:
         rows = self.session.execute(

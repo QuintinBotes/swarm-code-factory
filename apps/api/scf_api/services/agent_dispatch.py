@@ -75,6 +75,8 @@ SERVER_OWNED_CONTEXT = frozenset(
         "workflow_run_id",
         "failing_checks",
         "held_out_failed",
+        # Questions the clarifier answered (#625).
+        "clarifications",
         # Set on a run no person started (#626).
         "automatic",
         "intake",

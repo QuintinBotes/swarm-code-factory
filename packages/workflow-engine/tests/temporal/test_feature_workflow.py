@@ -15,6 +15,7 @@ from scf_contracts import WorkflowState
 from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ChecksResult,
+    ClarifyResult,
     GuardInputs,
     RunChecksInput,
 )
@@ -537,3 +538,70 @@ async def test_the_verifier_drafts_again_each_time_the_spec_returns_for_changes(
 
     assert calls == ["draft", "approval:spec"] * 3
     assert keys[0].endswith(":draft_held_out:0") and len(set(keys)) == 3
+
+
+async def _ask_a_question(
+    harness: Any, clarify_fn: Any, *, stop_reason: str = "model_choice", answered_by: int = 1
+) -> tuple[Any, list[int]]:
+    """A run whose builder asks a question on every attempt before ``answered_by``."""
+    attempts: list[int] = []
+
+    def agent(inp: Any) -> AgentRunResultDTO:
+        attempts.append(inp.attempt)
+        done = inp.attempt >= answered_by
+        return AgentRunResultDTO(
+            agent_run_id=uuid.uuid4(),
+            status="succeeded" if done else "failed",
+            stop_reason=None if done else stop_reason,
+        )
+
+    h = harness(run_agent_fn=agent, clarify_fn=clarify_fn)
+    async with h.worker():
+        run = await h.start()
+        await h.wait_awaiting(run, {"spec_approved_by_human"})
+        await h.engine.atransition(run.id, "spec_approved_by_human")
+        if answered_by == 1 and clarify_fn(None).answered:
+            await h.wait_awaiting(run, {"review_approved_by_human"})
+            return h.engine.get_run(run.id).current_state, attempts
+        return (await h.handle(run).result()).final_state, attempts
+
+
+@pytest.mark.parametrize("stop_reason", ["model_choice", "confidence_gate"])
+async def test_a_question_the_clarifier_answers_asks_nobody(harness: Any, stop_reason: str) -> None:
+    """#625 criterion 3: the builder runs once more, with the answer."""
+    state, attempts = await _ask_a_question(
+        harness, lambda _: ClarifyResult(answered=True), stop_reason=stop_reason
+    )
+    assert (state, attempts) == ("awaiting_review", [0, 1])
+
+
+async def test_a_question_the_clarifier_cannot_answer_asks_a_person(harness: Any) -> None:
+    """#625 criterion 3: it escalates only when the clarifier has no answer, or fails."""
+
+    def broken(_: Any) -> ClarifyResult:
+        raise RuntimeError("no model")
+
+    for clarify in (lambda _: ClarifyResult(), broken):
+        asked = await _ask_a_question(harness, clarify, answered_by=9)
+        assert asked == (WorkflowState.NEEDS_HUMAN_INPUT, [0])
+
+
+async def test_a_second_question_asks_a_person(harness: Any) -> None:
+    asked = await _ask_a_question(harness, lambda _: ClarifyResult(answered=True), answered_by=9)
+    assert asked == (WorkflowState.NEEDS_HUMAN_INPUT, [0, 1])
+
+
+async def test_a_run_that_stopped_for_another_reason_never_meets_the_clarifier(
+    harness: Any,
+) -> None:
+    """A denied tool call, a spent cap or a failure is not a question."""
+    called: list[Any] = []
+
+    def clarify(inp: Any) -> ClarifyResult:
+        called.append(inp)
+        return ClarifyResult(answered=True)
+
+    for stop_reason in ("policy_denied", "budget_exhausted"):
+        asked = await _ask_a_question(harness, clarify, stop_reason=stop_reason, answered_by=9)
+        assert asked == (WorkflowState.NEEDS_HUMAN_INPUT, [0])
+    assert called == []

@@ -87,6 +87,7 @@ REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
     },
     "world_extraction_drop": {"item": None, "source_ref": REMOVED_TEXT},
     "world_decision": {"title": REMOVED_TEXT, "outcome": REMOVED_TEXT, "links": {}},
+    "world_entity_past": {"label": REMOVED_TEXT},
 }
 
 #: ``world_fact``: DELETE raises. An UPDATE may invalidate a live fact, once, or blank a fact
@@ -254,6 +255,21 @@ class WorldEntity(WorkspaceScopedModel):
     type_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     described: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     described_in: Mapped[str | None] = mapped_column(String(512), nullable=True)
+
+
+class WorldEntityPast(WorkspaceScopedModel):
+    """What a thing was called and its kind until ``created_at``, when a person changed
+    them (append-only)."""
+
+    __tablename__ = "world_entity_past"
+    __table_args__ = (Index("ix_world_entity_past_entity", "workspace_id", "entity_id"),)
+
+    entity_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("world_entity.id", ondelete="CASCADE"), nullable=False
+    )
+    label: Mapped[str] = mapped_column(String(512), nullable=False)
+    type_key: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    type_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 
 class WorldFact(WorkspaceScopedModel):
@@ -579,7 +595,7 @@ class WorldRemoval(WorkspaceScopedModel):
 
 
 # Postgres: the tables that hold words may be blanked once; the rest are append-only.
-for _guarded in (WorldFact, WorldEvidence, WorldExtractionDrop, WorldDecision):
+for _guarded in (WorldFact, WorldEvidence, WorldExtractionDrop, WorldDecision, WorldEntityPast):
     _attach_world_guard(_guarded.__table__)
 attach_immutability_trigger(WorldDerivation.__table__)
 attach_immutability_trigger(WorldFactFeedback.__table__)
@@ -590,6 +606,7 @@ for _append_only in (
     WorldExtractionDrop,
     WorldDerivation,
     WorldDecision,
+    WorldEntityPast,
     WorldFactFeedback,
     WorldRemoval,
 ):
@@ -605,6 +622,7 @@ __all__ = [
     "WorldDocument",
     "WorldEntity",
     "WorldEntityMerge",
+    "WorldEntityPast",
     "WorldEvidence",
     "WorldExtractionDrop",
     "WorldFact",

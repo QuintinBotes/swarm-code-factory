@@ -88,6 +88,7 @@ async def test_a_sandbox_with_package_caches_mounts_them_beside_its_checkout(
         "/deps": "runA/deps",
     }
     assert kwargs["environment"]["CARGO_HOME"] == "/deps/cargo"
+    assert kwargs["environment"]["CARGO_TARGET_DIR"] == "/deps/target"
     assert kwargs["environment"]["npm_config_store_dir"] == "/deps/pnpm"
 
     with pytest.raises(SandboxStartupError, match="refusing worktree subpath"):
