@@ -162,6 +162,7 @@ def test_populated_project_embeds_latest_validation_report(
     manifest["acceptance_criteria"] = [{"id": "A1", "req_refs": ["R1"], "text": "Charges."}]
     assert client.put(f"/spec/specs/{spec_uuid}", json=manifest).status_code == 200
 
+    assert client.put("/approvals/settings", json={"requester_may_decide": True}).status_code == 200
     assert client.post(f"/spec/specs/{spec_uuid}/clarify").status_code == 200
     planned = client.post(f"/spec/specs/{spec_uuid}/plan").json()
     planned["open_questions"][0]["resolution"] = "None."

@@ -125,10 +125,11 @@ is how to get back in after losing it.
 
 ## Deciding your own requests
 
-A person never decides an approval request they raised, such as the held action
-of an automation rule they wrote ([concepts](../concepts.md#approvals)). Gates an
-agent's run opens are not affected. With only one person on the instance, let the
-requester decide by turning the workspace setting on once:
+By default, another member must decide an approval request you raise, such as
+the held action of an automation rule you wrote ([concepts](../concepts.md#approvals)).
+Gates an agent's run opens are not affected. If you're the only person on the
+instance, enable `requester_may_decide` once for your workspace. This also lets
+you approve a spec when you saved its latest version.
 
 ```bash
 curl -fsS -X PUT http://127.0.0.1:8100/approvals/settings \
