@@ -47,6 +47,7 @@ from scf_db.models import (
 )
 from scf_db.models.change_audit import ChangeAudit
 from scf_db.models.enums import ApprovalGate
+from scf_db.paging import raise_page
 from scf_obs.analytics.factory import SqlFactoryMetricsReader
 
 __all__ = [
@@ -446,7 +447,13 @@ def trip_fuse(session: Session, row: RepositoryAutonomy, cause: str, *, now: dat
     if row.level == SUPERVISED and row.proposed_level is None:
         return False
     _set_level(session, row, SUPERVISED, cause=cause, actor=FUSE, now=now)
-    # #625 will page; until then this line is what an alert can match.
+    raise_page(
+        session,
+        row.workspace_id,
+        ExceptionReason.FUSE_TRIPPED,
+        key=f"fuse:{row.id}:{now.isoformat()}",
+        link="/inbox",
+    )
     # A pause reason is a person's text: one line, so it cannot forge another entry.
     one_line = cause.replace("\r", " ").replace("\n", " ")
     logger.critical(

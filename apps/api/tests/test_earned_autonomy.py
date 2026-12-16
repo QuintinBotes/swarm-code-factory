@@ -499,6 +499,18 @@ def test_the_kill_switch_drops_the_repositories_it_covers(agent_session: Session
     )
     assert elsewhere.level == "supervised"
 
+    from scf_db.models.paging import Page
+
+    pages = {(p.workspace_id, p.reason) for p in agent_session.scalars(select(Page))}
+    assert {(WS, "fuse_tripped"), (OTHER_WS, "fuse_tripped")} <= pages
+    assert {(WS, "kill_switch"), (OTHER_WS, "kill_switch")} <= pages
+    # Stopping what is stopped already pages no one again.
+    factory_pause.pause(
+        agent_session, workspace_id=None, actor=factory_pause.Actor("cli:op"), reason="again"
+    )
+    kills = agent_session.scalars(select(Page).where(Page.reason == "kill_switch")).all()
+    assert len(kills) == 2
+
 
 def test_open_security_work_trips_the_fuse(agent_session: Session) -> None:
     row = autonomy.autonomy_row(agent_session, _connect(agent_session))
