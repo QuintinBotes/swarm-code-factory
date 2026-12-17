@@ -60,7 +60,7 @@ is not posted again: the digest can be missed, but never posted twice.
 
 Everything a run needs a person for has one reason, which the inbox groups by
 (`ExceptionReason` in `packages/contracts/scf_contracts/exception_reasons.py`).
-Four of them cannot wait for the inbox or the digest, and are posted to a Slack
+Five of them cannot wait for the inbox or the digest, and are posted to a Slack
 channel within about a minute:
 
 | Reason | When |
@@ -69,8 +69,7 @@ channel within about a minute:
 | `canary_restore_failed` | a canary was aborted and the previous version was not restored |
 | `kill_switch` | an admin stopped the factory |
 | `fuse_tripped` | a repository lost its autonomy |
-
-The last two page once SCF has the factory stop and the fuse.
+| `benchmark_regression` | a scheduled benchmark fell more than its margin below its baseline |
 
 Nothing is posted until a workspace admin turns it on:
 

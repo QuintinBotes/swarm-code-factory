@@ -41,6 +41,7 @@ celery_app = Celery(
         "scf_worker.earned_autonomy",
         "scf_worker.launched_runs",
         "scf_worker.run_lessons",
+        "scf_worker.benchmark_checks",
         "scf_worker.world_reading",
         "scf_worker.tasks.incident",
         "scf_worker.tasks.sandbox",

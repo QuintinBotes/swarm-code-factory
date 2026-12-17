@@ -101,6 +101,17 @@ def test_an_unmet_bar_proposes_nothing_and_starts_no_sandbox(
     assert ready.asked == 0 and _row(factory).proposed_level is None
 
 
+def test_a_benchmark_regression_proposes_nothing(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _connect(factory)
+    _evidence(monkeypatch, MET)
+    monkeypatch.setattr(earned_autonomy, "promotion_hold", lambda _s, ws: "benchmark_regression")
+    ready = Readiness([])
+    assert earned_autonomy.propose_promotions(factory, readiness=ready, now=NOW) == 0
+    assert ready.asked == 0 and _row(factory).proposed_level is None
+
+
 def test_a_repository_that_is_not_ready_is_not_proposed(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:

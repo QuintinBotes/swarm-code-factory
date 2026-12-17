@@ -466,6 +466,7 @@ export type InboxKind =
 export type ExceptionReason =
   | "kill_switch"
   | "fuse_tripped"
+  | "benchmark_regression"
   | "canary_restore_failed"
   | "security_finding"
   | "factory_paused"

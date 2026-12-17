@@ -69,6 +69,8 @@ AUTONOMY_JUDGE_TASK = "scf.autonomy.judge_decided_gates"
 # propose the promotions the evidence supports (hourly).
 AUTONOMY_FUSE_TASK = "scf.autonomy.check_fuses"
 AUTONOMY_PROPOSE_TASK = "scf.autonomy.propose_promotions"
+# #627: queue the benchmark checks now due in workspaces that have them on (hourly).
+BENCHMARK_CHECK_TASK = "scf.benchmark.check"
 
 
 def reap_interval_seconds() -> float:
@@ -262,6 +264,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": AUTONOMY_PROPOSE_TASK,
             "schedule": 3600.0,
         },
+        "benchmark-check": {
+            "task": BENCHMARK_CHECK_TASK,
+            "schedule": 3600.0,
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
@@ -289,6 +295,7 @@ __all__ = [
     "AUTONOMY_JUDGE_TASK",
     "AUTONOMY_PROPOSE_TASK",
     "BEAT_SCHEDULE",
+    "BENCHMARK_CHECK_TASK",
     "DEPLOYMENT_RESUME_TASK",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",

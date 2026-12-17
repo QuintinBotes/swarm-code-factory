@@ -222,8 +222,14 @@ def test_the_security_checks_are_the_security_gates() -> None:
 
 
 @pytest.mark.parametrize("reason", list(ExceptionReason))
-def test_only_the_four_urgent_reasons_page(reason: ExceptionReason) -> None:
-    urgent = {"kill_switch", "fuse_tripped", "canary_restore_failed", "security_finding"}
+def test_only_the_urgent_reasons_page(reason: ExceptionReason) -> None:
+    urgent = {
+        "kill_switch",
+        "fuse_tripped",
+        "canary_restore_failed",
+        "security_finding",
+        "benchmark_regression",
+    }
     assert reason.pages is (reason.value in urgent)
 
 

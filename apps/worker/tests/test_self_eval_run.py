@@ -330,18 +330,31 @@ async def test_execute_records_via_real_service() -> None:
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     Base.metadata.create_all(engine)
-    service = SelfEvalService(
-        session_factory=sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-    )
+    factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    service = SelfEvalService(session_factory=factory)
 
     async def runner(_ws: uuid.UUID, _cfg: object) -> SelfEvalScorecard:
         return SelfEvalScorecard(total=4, resolved=3, resolution_rate=0.75)
 
+    from scf_db.models.benchmark import BenchmarkSuite
+
+    # Only a private suite's baseline is the self-eval gate's (#627).
+    suite = BenchmarkSuite(
+        slug="private-suite",
+        version="1.0.0",
+        title="t",
+        task_count=4,
+        content_hash="h",
+        private=True,
+    )
+    with factory() as session:
+        session.add(suite)
+        session.commit()
     ws = uuid.uuid4()
     await execute_self_eval_run(
         workspace_id=ws,
         proposed_config={"model": "claude-opus"},
-        benchmark_suite_id=uuid.uuid4(),
+        benchmark_suite_id=suite.id,
         runner=runner,
         record_baseline=service.record_baseline,
     )

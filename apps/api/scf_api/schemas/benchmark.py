@@ -11,9 +11,10 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from scf_contracts.legacy_names import adopt_renamed_keys
+from scf_db.benchmark_checks import SCHEDULED, BenchmarkSchedule
 from scf_eval.benchmark import (
     BenchmarkScore,
     CategoryScore,
@@ -44,6 +45,13 @@ class SubmitBenchmarkRequest(BaseModel):
     suite_content_hash: str | None = None
     claimed: BenchmarkScore
     bundles: list[ReplayBundle]
+
+    @field_validator("agent_mode")
+    @classmethod
+    def _not_scheduled(cls, value: str) -> str:
+        if value == SCHEDULED:
+            raise ValueError(f"{SCHEDULED!r} is reserved for the factory's own checks")
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -158,6 +166,8 @@ class PublicSubmissionDetail(BaseModel):
 
 
 __all__ = [
+    "BenchmarkCheckOut",
+    "BenchmarkScheduleOut",
     "BenchmarkSuiteOut",
     "FlagRequest",
     "PublicBenchmarkOut",
@@ -169,3 +179,37 @@ __all__ = [
     "SubmitBenchmarkRequest",
     "VerifyResponse",
 ]
+
+
+# --------------------------------------------------------------------------- #
+# Scheduled checks (#627)                                                       #
+# --------------------------------------------------------------------------- #
+
+
+class BenchmarkCheckOut(BaseModel):
+    """One scheduled check, with what it ran under so a drift can be attributed."""
+
+    id: UUID
+    benchmark_slug: str
+    benchmark_version: str
+    #: pending, scoring, scored (within the margin), flagged (a regression), rejected.
+    status: str
+    resolve_rate: float | None
+    baseline_rate: float | None
+    margin: float | None
+    trigger: str | None
+    #: Which of models, policy and prompts changed since the check before it.
+    changed: list[str]
+    models: dict[str, Any]
+    policy_digest: str | None
+    prompts_digest: str | None
+    reason: str | None
+    cases_run: int
+    submitted_at: datetime
+
+
+class BenchmarkScheduleOut(BaseModel):
+    schedule: BenchmarkSchedule
+    #: Why autonomy promotion is held, or null.
+    promotion_hold: str | None
+    checks: list[BenchmarkCheckOut]

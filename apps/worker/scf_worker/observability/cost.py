@@ -32,7 +32,8 @@ class RunCostScope:
 
     meter: UsageSink
     workspace_id: uuid.UUID
-    #: None for a run's checks: their verifier and reviewer runs are recorded after the calls.
+    #: ``None`` for model calls no run row stands for: a run's checks, whose verifier and
+    #: reviewer runs are recorded after the calls, and a scheduled benchmark case (#627).
     agent_run_id: uuid.UUID | None
     task_id: uuid.UUID | None = None
     project_id: uuid.UUID | None = None

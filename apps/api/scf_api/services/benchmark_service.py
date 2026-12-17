@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.observability.redaction import redact_mapping, redact_text
 from scf_api.schemas.benchmark import SubmitBenchmarkRequest
+from scf_db.benchmark_checks import SCHEDULED
 from scf_db.models.benchmark import BenchmarkSubmission, BenchmarkSuite
 from scf_eval.benchmark import (
     BenchmarkContentHashMismatch,
@@ -410,6 +411,7 @@ class BenchmarkService:
                     BenchmarkSubmission.benchmark_suite_id == suite.id,
                     (BenchmarkSubmission.workspace_id == workspace_id)
                     | (BenchmarkSubmission.workspace_id.is_(None)),
+                    BenchmarkSubmission.agent_mode != SCHEDULED,
                 )
                 .order_by(BenchmarkSubmission.submitted_at.desc())
             ).all()
@@ -440,6 +442,7 @@ class BenchmarkService:
             stmt = select(BenchmarkSubmission).where(
                 BenchmarkSubmission.benchmark_suite_id == suite.id,
                 BenchmarkSubmission.composite_score.is_not(None),
+                BenchmarkSubmission.agent_mode != SCHEDULED,
             )
             if public_only:
                 stmt = stmt.where(
@@ -516,10 +519,15 @@ class BenchmarkService:
         every authenticated workspace (they carry no tenant data).
         """
         submission = session.get(BenchmarkSubmission, submission_id)
-        if submission is None or (
-            submission.workspace_id is not None
-            and workspace_id is not None
-            and submission.workspace_id != workspace_id
+        # A scheduled check is read through /benchmarks/schedule, never moderated.
+        if (
+            submission is None
+            or submission.agent_mode == SCHEDULED
+            or (
+                submission.workspace_id is not None
+                and workspace_id is not None
+                and submission.workspace_id != workspace_id
+            )
         ):
             raise SubmissionNotFoundError(str(submission_id))
         return submission

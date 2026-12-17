@@ -8,7 +8,7 @@ import pytest
 
 from scf_agent.sandbox import LocalSandboxProvider
 from scf_eval.golden import GoldenCase
-from scf_eval.sweval import run_self_eval
+from scf_eval.sweval import SelfEvalScorecard, run_self_eval
 
 _BROKEN = "def add(a, b):\n    return a - b\n"
 _FIXED = "def add(a, b):\n    return a + b\n"
@@ -70,3 +70,9 @@ async def test_regression_lowers_rate_and_fails_baseline(tmp_path: Path) -> None
     assert card.resolution_rate == 0.5
     assert card.meets(1.0) is False  # regressed vs a 100% baseline
     assert card.meets(0.5) is True
+
+
+def test_meets_allows_a_drop_within_the_margin() -> None:
+    card = SelfEvalScorecard(total=20, resolved=17, resolution_rate=0.85)
+    assert card.meets(0.95, margin=0.10) is True  # exactly at the margin, floats aside
+    assert card.meets(0.95, margin=0.05) is False

@@ -104,6 +104,46 @@ each case's repository pushed to branch `bench/<case id>` of a repository connec
 to that instance, and `ScfInstanceSolver`. That belongs with #200 and #201 and is not
 published here.
 
+## Scheduled checks
+
+A workspace can run this suite, and the free ctxbench proxy, by itself (#627). It is
+off by default, because every check of this suite pays for 20 agent runs. An admin
+turns it on, signed in as a person:
+
+```bash
+curl -X PUT "$SCF/api/v1/benchmarks/schedule" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"enabled": true, "interval_days": 7, "margin": 0.15}'
+```
+
+Each hour the worker starts a check of a suite when none has run, when the model
+configuration, a repository's policy or the prompts changed since the last one, or
+when `interval_days` have passed. Never within 6 hours of the last check, and a check
+that could not be measured is tried again after a day. The builder solves each case
+in the worker, one case per task; the held-out tests run in the workspace's sandbox
+with no network. Before its first model call, a check scores the first case's
+known-good change, so a sandbox that cannot run the tests costs nothing.
+
+No check starts, and a running one stops before its next case, while the schedule is
+off, a hard spend cap is spent or a budget holds automatic starts.
+
+The first measured result of a suite in the workspace becomes its frozen baseline
+(ctxbench starts from its committed `proxy-baseline.json`). A later result more than
+`margin` below it is a regression: the check is `flagged`, a critical
+`benchmark.regression` audit event names the suite, the rates, the model ids and what
+changed, and autonomy promotion is held. `GET /api/v1/benchmarks/schedule` shows the
+setting, the hold and the last 50 checks, each with its model ids, policy digest and
+prompts digest. When the new result is right (a cheaper model you chose, say), an
+admin accepts it as the new baseline, which clears the hold:
+
+```bash
+curl -X POST "$SCF/api/v1/benchmarks/forge-factory-bench/1.0.0/baseline" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+The worker runs the builder alone, outside the governed path: no reviewer, no gates.
+With 20 cases one case is 5 points, so a margin under 0.10 alarms on noise.
+
 ## Limits
 
 - The repositories are small and purpose-written: one or two Python files of a few
