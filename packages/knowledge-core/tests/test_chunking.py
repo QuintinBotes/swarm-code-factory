@@ -30,6 +30,7 @@ from scf_knowledge.chunking import (
     chunk_code,
     chunk_file,
     chunk_markdown,
+    chunk_paragraphs,
     classify_path,
     weight_for,
 )
@@ -441,7 +442,8 @@ def test_classify_path_rules() -> None:
     assert classify_path("README.md") is ChunkType.README
     assert classify_path("docs/README.rst") is ChunkType.README
     assert classify_path("AGENTS.md") is ChunkType.POLICY
-    assert classify_path(".forge/policy.yaml") is ChunkType.POLICY
+    assert classify_path(".scf/policy.yaml") is ChunkType.POLICY
+    assert classify_path(".forge/policy.tests.yaml") is ChunkType.POLICY  # pre-rename repos
     assert classify_path("specs/SPEC-1/spec.md") is ChunkType.SPEC
     assert classify_path("docs/plan.md") is ChunkType.SPEC
     assert classify_path("docs/guide.md") is ChunkType.MARKDOWN
@@ -548,6 +550,21 @@ def test_a_one_line_json_file_is_cut_by_characters() -> None:
     assert all(len(_crumb_free(c)) <= DEFAULT_MAX_CHARS for c in chunks)
     assert "".join(_crumb_free(c) for c in chunks) == src
     assert {(c.start_line, c.end_line) for c in chunks} == {(1, 1)}
+
+
+@pytest.mark.parametrize(
+    ("path", "language"),
+    [
+        ("README.md", "markdown"),
+        ("docs/Guide.MDX", "markdown"),
+        ("data/a.json", None),
+        ("app/a.csproj", None),
+        ("LICENSE", None),
+    ],
+)
+def test_only_a_markdown_file_is_labelled_markdown(path: str, language: str | None) -> None:
+    for chunks in (chunk_file(path, "a\n\nb\n"), chunk_paragraphs(path, "a\n\nb\n")):
+        assert {c.language for c in chunks} == {language}
 
 
 def test_a_long_line_under_a_heading_is_cut_by_characters() -> None:

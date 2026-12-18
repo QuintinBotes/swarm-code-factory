@@ -9,7 +9,7 @@ ledger is Postgres, not the metrics stack.
 ## What ships today
 
 - **`scf_obs`** (`packages/observability`): one `setup_telemetry()` init per
-  service (`forge-api`, `forge-worker`, `forge-mcp-gateway`), the typed
+  service (`scf-api`, `scf-worker`, `scf-mcp-gateway`), the typed
   `ScfMetrics` Key-Metric facade with a frozen instrument catalog and bounded
   label cardinality, secret-redacted JSON logging with `trace_id`/`span_id`
   correlation, and the single `UsageMeter` cost-emission path.
@@ -22,8 +22,13 @@ ledger is Postgres, not the metrics stack.
   workspace-isolated (cross-workspace ids → 404).
 - **Metrics exposition**: `GET /observability/metrics` renders the in-process
   registry in the Prometheus text format (authenticated; empty when disabled).
+  With `SCF_METRICS_PORT` set, the API and the MCP gateway also serve it at
+  `/metrics` on that port, without credentials: the Compose stack sets `9100`,
+  which Prometheus scrapes over the `backend` network. Do not publish or proxy
+  that port. The worker's metrics are not scraped: they live in its pool's child
+  processes.
 - **Worker**: `cost.reprice` task + the `obs.refresh_freshness_gauges` beat
-  entry (samples `forge_mcp_freshness_lag_seconds` per MCP connection, 60s).
+  entry (samples `scf_mcp_freshness_lag_seconds` per MCP connection, 60s).
 - **CLI**: `scf cost compute | price-set | reprice | summary`.
 
 ## GenAI spans for agent runs
@@ -68,10 +73,41 @@ redactor. Spans always land in the worker's in-memory span store (the newest
 log line written inside a span carries that exported span's `trace_id` and
 `span_id`. A telemetry failure is logged and never fails the run.
 
+## Spend budgets
+
+A workspace admin sets budgets (#626), and each change to one is in the audit log:
+
+```bash
+curl -X POST https://<host>/api/observability/analytics/budgets \
+  -H "Authorization: Bearer <admin key>" -H "Content-Type: application/json" \
+  -d '{"name": "Night shift", "amount": "50.00", "period": "weekly",
+       "scope": "repository", "repository": "acme/app",
+       "automatic_only": true, "on_breach": "pause"}'
+```
+
+`PUT /observability/analytics/budgets/{id}` replaces a budget's settings, and
+`DELETE` removes it.
+
+| Field | Values |
+| --- | --- |
+| `scope` | `workspace` (default), `project` (with `project_id`), `repository` (with `repository`, an `owner/name`), or `change`, which caps each board task on its own |
+| `period` | `daily`, `weekly` (from Monday) or `monthly` (default): a calendar period in UTC, after which the spend starts from nothing |
+| `automatic_only` | `true` counts only what runs no person started have spent, and stops only those |
+| `on_breach` | what becomes of a run that would start by itself: with `pause` none starts until the next period, with `ask` it is left for a person to start |
+| `hard_cap` | `true` stops every run, a person's too (below); not with `automatic_only` |
+
+Before a run starts by itself, SCF adds what it is expected to cost, and what is left
+of the runs still going, to the period's spend. The expected cost is the mean of the
+runs that finished in the last 30 days under the same budget. When the sum exceeds a
+budget that covers the run, it does not start. Such a budget, or one that is spent,
+is in the admins' inbox. A budget that cannot be read or compared holds the run too.
+Today the only run that starts by itself is one whose label a GitHub App added; a run
+a person labelled or started is never held this way.
+
 ## Spend caps
 
-A budget marked `hard_cap` stops spending under its workspace or project. When
-its spend for the current period reaches its amount, `POST /agent/runs` refuses
+A budget marked `hard_cap` stops spending under its workspace, project,
+repository or change. When its spend for the current period reaches its amount, `POST /agent/runs` refuses
 new runs with `402 Payment Required` and a detail naming the budget, a tracker
 label records a skipped dispatch with the same reason, and the refusal is written
 to the audit log with the budget's id, its spend and its limit. A run already
@@ -93,7 +129,10 @@ the cap only stops a run that never finishes. With two turns left the model is
 asked to commit and finish. A run stopped by either limit before `finish` still
 gets a hand-off as its summary, built from its steps with no model call: the
 limit and the setting that raises it, the steps taken, the files changed, the
-commits made and the last assistant message. A provider that reports no
+commits made and the last assistant message. `GET /agent/runs/{run_id}` names why
+a run stopped short in `stop_reason` (such as `iteration_cap`, `budget`,
+`confidence_gate`, `missing_tool` or `model_choice`) and `stop_detail`, and lists
+each acceptance criterion it left in `unmet_criteria` with the reason. A provider that reports no
 usage is charged an estimate of four characters a token, which `model_usage`
 shows with `estimated_calls` and never prices. A run in its own process
 (`SCF_RUN_EXECUTOR`) holds no database credential, so it reads the workspace and project caps through its run
@@ -105,21 +144,84 @@ supervised multi-agent run checks them before each role's model calls.
 | Variable | Default | Meaning |
 |---|---|---|
 | `OBS_ENABLED` | `false` | Master switch; off = no-op providers, no export attempted |
+| `SCF_METRICS_PORT` | unset (`9100` in Compose) | Port the API and the MCP gateway serve `/metrics` on, for Prometheus |
 | `OTEL_SERVICE_NAME` | per app | Service resource attribute |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | OTLP collector endpoint (reserved; see below) |
 | `OTEL_TRACES_SAMPLER_ARG` | `0.1` | Trace sampling ratio (reserved) |
 | `OBS_METRIC_WORKSPACE_LABEL` | `false` | Cardinality guard: never label series with workspace ids unless opted in |
 | `SCF_OBS_FRESHNESS_INTERVAL_SECONDS` | `60` | Beat cadence of the MCP freshness gauge |
 
-## Parked (documented deviation)
+## Sending alerts to SCF
 
-The full self-hosted pipeline — the `observability` Compose profile
-(`otel-collector`, `prometheus`, `grafana`, `loki`, `tempo` with pinned
-digests + provisioned dashboards) and real OTLP export via the OpenTelemetry
-SDK — is **parked**: this build environment has no third-party network access,
-so SDK dependencies cannot be locked and image digests cannot be pinned
-honestly. The `scf_obs` facade is the frozen contract; when the OTel SDK
-lands it slots in behind `setup_telemetry()` without changing any caller.
+With the `observability` Compose profile up, Prometheus alerts open incidents in one
+project of one workspace. Until the two files below exist, Alertmanager logs that it
+cannot read them and sends nothing. It reads them on each delivery, so it needs no
+restart. On Linux, make the directory before the first start, or Docker makes it as root.
+
+```bash
+mkdir -p deploy/secrets/alertmanager
+secret=$(openssl rand -hex 32)
+curl -X PUT "$SCF_API/integrations/alerts/alertmanager/webhook-secret" \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  --data "{\"secret\": \"$secret\"}"
+printf '%s' "$secret" > deploy/secrets/alertmanager/webhook-secret
+printf '%s' "http://api:8000/integrations/alerts/alertmanager/webhook?workspace_id=$WORKSPACE_ID&project_id=$PROJECT_ID" \
+  > deploy/secrets/alertmanager/webhook-url
+chmod -R a+rX deploy/secrets/alertmanager   # Alertmanager runs as nobody
+```
+
+An alert that repeats while its incident is open adds no second one. SCF is not told
+when an alert resolves: a person closes the incident.
+
+## Alert runbooks
+
+Each alert in `deploy/observability/prometheus/rules/` links to its heading here.
+
+### OTLP exporter down
+
+Prometheus cannot scrape the OpenTelemetry collector. Check
+`docker compose ps otel-collector` and its logs, and restart it.
+
+### App scrape down
+
+Prometheus cannot scrape the API's metrics. Check that `api` is up and that
+`OBS_ENABLED=true` is set.
+
+### Cost emit failures
+
+Model calls ran whose cost was not written to the ledger, so spend and budgets read too
+low. Search the `api` and `worker` logs for the ledger's error, usually the database.
+
+### Unpriced model
+
+A model ran that has no price, so its calls count as free and no currency budget stops
+them. Add the price with `scf cost price-set`, then run `scf cost reprice`.
+
+### Agent failure rate
+
+More than a quarter of agent runs fail. Open the failed runs and read their errors: one
+cause shared by all is usually the model provider (its key, quota or an outage), the
+sandbox, or a repository SCF can no longer read.
+
+### Retrieval latency
+
+A knowledge search takes over two seconds. Check the load on `db` and, when they are
+configured, how fast the embedder and the reranker answer.
+
+### MCP freshness
+
+A knowledge source has not synced for a day. Open it in the app for its last sync error,
+correct that, and sync it.
+
+## Trace export and the trace backend
+
+The `observability` Compose profile runs `otel-collector`, `prometheus`,
+`grafana`, `loki`, `tempo` and `alertmanager` on pinned digests, with the
+dashboards provisioned. With `OBS_ENABLED=true`, a service exports its traces
+over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT` (`scf_obs/otel_export.py`). The
+Compose file does not pass that endpoint to the services: set it in their
+environment, for example `http://otel-collector:4318`.
+
 Tempo remains the intended self-hosted trace backend (Grafana-native companion
 to Loki/Prometheus), with LangSmith as an optional additional sink via
 `LANGSMITH_*` env — the spec's stack list names no trace store, so this is the

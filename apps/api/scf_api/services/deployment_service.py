@@ -11,18 +11,28 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.deps import Principal
 from scf_api.observability.audit import AuditCategory, AuditLog
-from scf_contracts import RiskRules
+from scf_api.services import deploy_providers
+from scf_api.services.agent_dispatch import repo_connected
+from scf_api.services.authz_service import AuthzService
+from scf_api.services.deploy_gate import (
+    AUTO_PROMOTE_ACTOR,
+    GateReaders,
+    audit_release,
+    gate_readers,
+)
+from scf_api.settings import get_settings
 from scf_contracts.deployment import (
     DeploymentDTO,
     DeploymentRequest,
+    GateCheckName,
 )
-from scf_contracts.dtos import DeployRules
 from scf_contracts.enums import UserRole
 from scf_db.base import in_workspace
 from scf_db.models import AgentRun, Project, Team, User, WorkflowRun
@@ -35,6 +45,7 @@ from scf_deploy.errors import (
     EnvironmentNotFoundError,
     InvalidTransitionError,
     PipelineNotFoundError,
+    RuleValidationError,
     SelfApprovalError,
     UnauthorizedApproverError,
     VersionConflictError,
@@ -49,16 +60,17 @@ from scf_deploy.gate import (
     ValidationReader,
     resolve_commit,
 )
-from scf_deploy.health import HealthChecker, NullHealthChecker
+from scf_deploy.health import HealthChecker
 from scf_deploy.orchestrator import DeploymentOrchestrator
 from scf_deploy.pipeline import resolve_environments
-from scf_deploy.providers import DeployProvider, NullDeployProvider
+from scf_deploy.providers import DeployProvider
 from scf_deploy.repository import DeploymentRepository
 from scf_deploy.schemas import (
     EnvironmentSpec,
     GateConfig,
     GateEvaluation,
     PipelineSpec,
+    masked_provider_config,
 )
 from scf_deploy.states import (
     TERMINAL_STATES,
@@ -68,31 +80,34 @@ from scf_deploy.states import (
     DeploymentState,
     DeploymentTrigger,
 )
+from scf_integrations.github import GitHubClient
 
 
 class NotInitiatorError(Exception):
     """Caller is neither the deployment initiator nor an admin."""
 
 
-class _DefaultPolicyReader:
-    def deploy_rules(self, repo_id: str) -> DeployRules:
-        return DeployRules()
-
-    def risk_rules(self, repo_id: str) -> RiskRules | None:
-        return None
-
-
-class _DefaultCIReader:
-    def get_combined_status(self, repo_id: str, commit_sha: str) -> str | None:
-        return None
-
-
-def _default_provider_resolver(config: dict) -> DeployProvider:
-    return NullDeployProvider()
-
-
-def _default_health_resolver(config: dict) -> HealthChecker:
-    return NullHealthChecker()
+def authorize_approver(
+    session: Session, dep: Deployment, env: Environment | None, principal: Principal
+) -> None:
+    """Raise unless ``principal`` may decide ``dep``."""
+    actor = f"user:{principal.user_id}"
+    agent_actor = f"agent:{principal.user_id}"
+    if dep.initiated_by in {actor, agent_actor}:
+        raise SelfApprovalError("the initiator cannot approve their own deployment")
+    if principal.auth_method == "api_key" and not principal.decides:
+        raise UnauthorizedApproverError("only a person decides a deployment")
+    if env is not None:
+        cfg = GateConfig.model_validate(env.gate_config or {})
+        named = cfg.approver_user_ids or cfg.approver_team_ids
+        if named and principal.user_id not in cfg.approver_user_ids:
+            member = AuthzService(session).load_principal_context(
+                dep.workspace_id, principal.user_id
+            )
+            if not any(t.team_id in cfg.approver_team_ids for t in member.team_memberships):
+                raise UnauthorizedApproverError(
+                    "principal is not in the environment approver group"
+                )
 
 
 class DeploymentService:
@@ -112,13 +127,13 @@ class DeploymentService:
     ) -> None:
         self._sf = session_factory
         self._audit = audit or AuditLog()
-        self._policy = policy_reader or _DefaultPolicyReader()
-        self._ci = ci_reader or _DefaultCIReader()
+        self._policy = policy_reader
+        self._ci = ci_reader
         self._validation = validation_reader
         self._security = security_reader
         self._commits = commit_resolver
-        self._provider_resolver = provider_resolver or _default_provider_resolver
-        self._health_resolver = health_resolver or _default_health_resolver
+        self._provider_resolver = provider_resolver
+        self._health_resolver = health_resolver or deploy_providers.health_resolver()
         self._clock = clock or SystemClock()
 
     # ------------------------------------------------------------- helpers
@@ -128,27 +143,45 @@ class DeploymentService:
     def _engine(self, session: Session, ws: uuid.UUID) -> DeploymentStateMachine:
         return DeploymentStateMachine(session, workspace_id=ws)
 
-    def _orchestrator(self, session: Session, ws: uuid.UUID) -> DeploymentOrchestrator:
-        return DeploymentOrchestrator(
-            session,
-            workspace_id=ws,
-            engine=self._engine(session, ws),
-            provider_resolver=self._provider_resolver,
-            health_resolver=self._health_resolver,
+    def _readers(self, ws: uuid.UUID) -> GateReaders:
+        return gate_readers(
+            ws,
+            self._sf,
             policy=self._policy,
             ci=self._ci,
             validation=self._validation,
             security=self._security,
-            clock=self._clock,
-            risk=DbRiskReader(session),
-            audit=lambda action, dep, metadata: self._audit.record(
+            commits=self._commits,
+        )
+
+    def _orchestrator(self, session: Session, ws: uuid.UUID) -> DeploymentOrchestrator:
+        readers = self._readers(ws)
+
+        def audit(action: str, dep: Deployment, metadata: dict[str, Any]) -> None:
+            audit_release(session, action, dep, metadata)
+            self._audit.record(
                 category=AuditCategory.SYSTEM,
                 action=action,
                 actor="system",
                 workspace_id=ws,
                 target=f"deployment:{dep.id}",
                 metadata=metadata,
-            ),
+            )
+
+        return DeploymentOrchestrator(
+            session,
+            workspace_id=ws,
+            engine=self._engine(session, ws),
+            provider_resolver=self._provider_resolver or deploy_providers.provider_resolver(ws),
+            health_resolver=self._health_resolver,
+            policy=readers.policy,
+            ci=readers.ci,
+            validation=readers.validation,
+            security=readers.security,
+            clock=self._clock,
+            risk=DbRiskReader(session),
+            audit=audit,
+            release=readers.release,
         )
 
     @staticmethod
@@ -184,7 +217,9 @@ class DeploymentService:
         environments: list,
         actor: str,
     ) -> dict:
-        rules = self._policy.deploy_rules(repo_id)
+        if any(GateCheckName.SECURITY_CLEAN in e.gate_config.required_checks for e in environments):
+            raise RuleValidationError("security_clean has no source yet")
+        rules = self._readers(ws).policy.deploy_rules(repo_id)
         requested_restricted = {
             e.name: e.is_restricted for e in environments if e.is_restricted is not None
         }
@@ -218,6 +253,16 @@ class DeploymentService:
                         raise PipelineNotFoundError(f"approver {ident} not found")
             repo = self._repo(session, ws)
             existing = repo.get_pipeline_for_project(project_id)
+            # Development may have no GitHub App, and so no repository it could connect.
+            if (
+                (existing is None or existing.repo_id != repo_id)
+                and get_settings().environment != "development"
+                and not repo_connected(session, ws, GitHubClient.owner_repo(repo_id))
+            ):
+                raise RuleValidationError(
+                    f"{repo_id} is not connected to this workspace; "
+                    "connect it with POST /integration/repositories"
+                )
             if existing is None:
                 existing = EnvironmentPipeline(
                     workspace_id=ws,
@@ -290,7 +335,7 @@ class DeploymentService:
                     "is_restricted": env.is_restricted,
                     "requires_approval": env.requires_approval,
                     "gate_config": env.gate_config,
-                    "provider_config": env.provider_config,
+                    "provider_config": masked_provider_config(env.provider_config),
                     "health_check": env.health_check,
                     "currently_deployed": self._dto(current) if current else None,
                 }
@@ -336,8 +381,12 @@ class DeploymentService:
                     f"an active deployment already exists for {env.name!r}"
                 )
             pred = repo.predecessor(env)
+            readers = self._readers(ws)
             commit_sha = resolve_commit(
-                pipeline.repo_id, request.commit_sha, commits=self._commits, policy=self._policy
+                pipeline.repo_id,
+                request.commit_sha,
+                commits=readers.commits,
+                policy=readers.policy,
             )
             try:
                 dep = repo.create_deployment(
@@ -396,36 +445,48 @@ class DeploymentService:
         repo_id: str,
         commit_sha: str,
     ) -> DeploymentDTO | None:
-        """Auto-request a promotion to the first stage when it opts in (AC21).
+        """Promote a merged commit through the stages that opt in, from the first (AC21, #623).
 
-        Returns the created/existing deployment, or ``None`` when no pipeline is
-        configured for the repo or the first stage has ``auto_promote_on_merge``
-        disabled. Idempotent on ``{env}:{commit_sha}``.
+        Stops at a stage that has ``auto_promote_on_merge`` disabled, and after one the
+        commit is not live on yet: ask again to go on from there. Returns the last
+        stage's deployment, or ``None`` when there is none. Idempotent on
+        ``{env}:{commit_sha}``.
         """
         with self._sf() as session:
             repo = self._repo(session, ws)
             pipeline = repo.get_pipeline_for_project(project_id)
             if pipeline is None or not pipeline.enabled or pipeline.repo_id != repo_id:
                 return None
-            envs = repo.environments(pipeline.id)
-            if not envs:
-                return None
-            first = envs[0]
-            cfg = GateConfig.model_validate(first.gate_config or {})
+            environments = repo.environments(pipeline.id)
+        promoted: DeploymentDTO | None = None
+        for env in environments:
+            cfg = GateConfig.model_validate(env.gate_config or {})
             if not cfg.auto_promote_on_merge:
-                return None
-            first_name = first.name
-        return self.request_deployment(
-            ws=ws,
-            project_id=project_id,
-            request=DeploymentRequest(
-                environment=first_name,
-                commit_sha=commit_sha,
-                trigger=DeploymentTrigger.AUTO_PROMOTE,
-                idempotency_key=f"{first_name}:{commit_sha}",
-            ),
-            initiated_by="system:auto_promote",
-        )
+                break
+            key = f"{env.name}:{commit_sha}"
+            with self._sf() as session:
+                asked = self._repo(session, ws).find_by_idempotency(env.id, key) is not None
+            # The gate would reject a commit whose CI still runs, for good.
+            if not asked and GateCheckName.CI_GREEN in cfg.required_checks:
+                ci = self._readers(ws).ci.get_combined_status(repo_id, commit_sha) or ""
+                if ci.startswith(("ci_pending", "ci_no_check_runs")):
+                    break
+            promoted = self.request_deployment(
+                ws=ws,
+                project_id=project_id,
+                request=DeploymentRequest(
+                    environment=env.name,
+                    commit_sha=commit_sha,
+                    trigger=DeploymentTrigger.AUTO_PROMOTE,
+                    idempotency_key=key,
+                ),
+                initiated_by=AUTO_PROMOTE_ACTOR,
+            )
+            with self._sf() as session:
+                live = self._repo(session, ws).currently_deployed(env.id)
+            if live is None or live.id != promoted.id:
+                break
+        return promoted
 
     def list_deployments(
         self,
@@ -496,15 +557,17 @@ class DeploymentService:
         with self._sf() as session:
             repo = self._repo(session, ws)
             repo.get_or_404(deployment_id)
+            readers = self._readers(ws)
             evaluator = DeploymentGateEvaluator(
                 repo,
-                policy=self._policy,
-                ci=self._ci,
-                validation=self._validation,
-                security=self._security,
+                policy=readers.policy,
+                ci=readers.ci,
+                validation=readers.validation,
+                security=readers.security,
                 clock=self._clock,
                 # A preview decides nothing, so it shows the risk without recording it.
                 risk=DbRiskReader(session, record=False),
+                release=readers.release,
             )
             return evaluator.evaluate(deployment_id, persist=False)
 
@@ -526,7 +589,7 @@ class DeploymentService:
                     f"deployment is not awaiting approval (state={dep.state.value})"
                 )
             env = session.get(Environment, dep.environment_id)
-            self._authorize_approver(dep, env, principal)
+            authorize_approver(session, dep, env, principal)
             actor = f"user:{principal.user_id}"
             engine = self._engine(session, ws)
             if decision == "reject":
@@ -565,20 +628,6 @@ class DeploymentService:
             )
             return self._dto(self._repo(session, ws).get_or_404(deployment_id))
 
-    def _authorize_approver(
-        self, dep: Deployment, env: Environment | None, principal: Principal
-    ) -> None:
-        actor = f"user:{principal.user_id}"
-        agent_actor = f"agent:{principal.user_id}"
-        if dep.initiated_by in {actor, agent_actor}:
-            raise SelfApprovalError("the initiator cannot approve their own deployment")
-        if env is not None:
-            cfg = GateConfig.model_validate(env.gate_config or {})
-            if cfg.approver_user_ids and principal.user_id not in cfg.approver_user_ids:
-                raise UnauthorizedApproverError(
-                    "principal is not in the environment approver group"
-                )
-
     # --------------------------------------------------------------- cancel
     def cancel(
         self, *, ws: uuid.UUID, deployment_id: uuid.UUID, principal: Principal
@@ -611,35 +660,12 @@ class DeploymentService:
         with self._sf() as session:
             repo = self._repo(session, ws)
             dep = repo.get_or_404(deployment_id)
-            target = repo.last_good(dep.environment_id, exclude_id=dep.id)
-            if target is None:
+            orchestrator = self._orchestrator(session, ws)
+            rb = orchestrator.start_rollback(dep, initiated_by=f"user:{principal.user_id}")
+            if rb is None:
                 raise InvalidTransitionError("no last-good artifact to roll back to")
-            rb = repo.create_deployment(
-                project_id=dep.project_id,
-                pipeline_id=dep.pipeline_id,
-                environment_id=dep.environment_id,
-                environment_name=dep.environment_name,
-                repo_id=dep.repo_id,
-                commit_sha=target.commit_sha,
-                artifact_ref=target.artifact_ref,
-                from_environment_name=dep.from_environment_name,
-                kind=DeploymentKind.ROLLBACK,
-                rollback_of=dep.id,
-                trigger=DeploymentTrigger.ROLLBACK,
-                initiated_by=f"user:{principal.user_id}",
-                state=DeploymentState.APPROVED,
-            )
-            session.flush()
-            repo.append_transition(
-                rb,
-                from_state=DeploymentState.REQUESTED.value,
-                to_state=DeploymentState.APPROVED.value,
-                event="rollback_initiated",
-                actor=f"user:{principal.user_id}",
-                effects=["trigger_deploy"],
-            )
             rb_id = rb.id
-            self._orchestrator(session, ws).advance(rb_id)
+            orchestrator.advance(rb_id)
             session.commit()
             self._audit_record(
                 "deployment.rollback",

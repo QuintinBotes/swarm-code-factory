@@ -18,7 +18,9 @@ from fastapi.testclient import TestClient
 from scf_api.deps import Principal
 from scf_api.main import create_app
 from scf_api.observability.redaction import redact_mapping
+from scf_api.routers.observability import get_observability_analytics_service
 from scf_api.services.approval_service import build_gate_registry, get_approval_service
+from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_approval import (
     ApprovalAuthorizer,
     ApprovalService,
@@ -29,11 +31,14 @@ from scf_approval.providers import InMemoryGrantStore
 from scf_contracts import UserRole
 from scf_db.models import AgentRun, ChangeOutcome, RunIntervention, WorkflowRun
 from scf_db.models.enums import RunStatus
+from scf_workflow.temporal.ids import agent_run_id
 
 # The tests dir is not an importable package: these mirror conftest.
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 TEST_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 OTHER_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b3")
+#: Raises the approval requests: a person never decides their own.
+PRODUCER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b4")
 OTHER_WORKSPACE = uuid.UUID("00000000-0000-0000-0000-0000000000f9")
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
@@ -69,6 +74,9 @@ def make_client(
         )
         authenticate_app(app, principal)
         app.dependency_overrides[get_approval_service] = lambda: service
+        app.dependency_overrides[get_observability_analytics_service] = lambda: (
+            build_analytics_service(workflow_db.factory)
+        )
         client = TestClient(app)
         client.__enter__()
         stack.append(client)
@@ -86,7 +94,6 @@ def _approval(client: TestClient, title: str = "Promote to production") -> str:
             "gate_type": "deploy",
             "subject_type": "changeset",
             "subject_id": str(uuid.uuid4()),
-            "requested_actor": f"agent:{uuid.uuid4()}",
             "title": title,
         },
     )
@@ -162,13 +169,13 @@ def _ids(client: TestClient, **query: Any) -> list[str]:
     return [item["id"] for item in resp.json()["items"]]
 
 
-def test_the_inbox_gathers_every_kind_oldest_first_in_the_callers_workspace(
+def test_the_inbox_gathers_the_kinds_by_urgency_then_age_in_the_callers_workspace(
     make_client: Callable[..., TestClient], workflow_db: Any
 ) -> None:
     """Criterion 1: kinds, fields, order, paging, approvals as /approvals has them,
     never another workspace's items."""
     client = make_client()
-    approval_id = _approval(client)
+    approval_id = _approval(make_client(user_id=PRODUCER_ID))
     parked = _run(
         workflow_db,
         context={"parked": {"state": "review", "visit": 1, "reason": "budget_exhausted"}},
@@ -196,10 +203,10 @@ def test_the_inbox_gathers_every_kind_oldest_first_in_the_callers_workspace(
     by_kind = {item["kind"]: item for item in body["items"]}
     assert list(by_kind) == [
         "run_parked",
-        "run_failed",
         "run_needs_input",
         "changes_requested",
         "approval",
+        "run_failed",  # nothing waits on it
     ]
     assert by_kind["run_parked"]["id"] == f"run:{parked}:review.1"
     assert by_kind["run_parked"]["reason"] == "budget_exhausted"
@@ -209,8 +216,19 @@ def test_the_inbox_gathers_every_kind_oldest_first_in_the_callers_workspace(
     assert by_kind["run_needs_input"]["reason"] == "verifier_not_configured"
     assert by_kind["changes_requested"]["id"] == f"review:{review}"
     assert by_kind["approval"]["id"] == f"approval:{approval_id}"
+    assert by_kind["approval"]["link"] == f"/approvals?id={approval_id}"
     for item in body["items"]:
-        assert set(item) == {"id", "kind", "title", "reason", "waiting_since", "link", "state"}
+        assert set(item) == {
+            "id",
+            "kind",
+            "exception",
+            "title",
+            "reason",
+            "urgency",
+            "waiting_since",
+            "link",
+            "state",
+        }
         assert item["state"] == "open" and item["link"].startswith("/")
     mine = client.get("/approvals", params={"mine": "true", "status": "pending"}).json()
     assert [f"approval:{a['id']}" for a in mine] == [
@@ -229,7 +247,7 @@ def test_an_item_leaves_when_its_source_resolves(
     """Criterion 2: approval decided, run resumed, cancelled or succeeded, a failed
     run's task started again, a new commit after changes requested."""
     client = make_client()
-    approval_id = _approval(client)
+    approval_id = _approval(make_client(user_id=PRODUCER_ID))
     parked = _run(workflow_db, context={"parked": {"state": "review", "visit": 1}})
     waiting = _run(workflow_db, state="needs_human_input")
     cancelled = _run(workflow_db, state="needs_human_input")
@@ -322,7 +340,78 @@ def test_a_mark_hides_an_item_for_the_caller_only(
     assert mine.put(f"/inbox/items/{other}/state", json={"state": "done"}).status_code == 204
     assert mine.get("/inbox/count").json() == {"count": 0}
 
+    for hidden in (item, other):  # the mark taken back
+        assert mine.put(f"/inbox/items/{hidden}/state", json={"state": "open"}).status_code == 204
+    assert _ids(mine) == [item, other]
+    assert mine.get("/inbox/count").json() == {"count": 2}
+
     _update(workflow_db, first, status=RunStatus.SUCCEEDED)
     assert item not in _ids(mine, include="dismissed")
     assert mine.put(f"/inbox/items/{item}/state", json={"state": "done"}).status_code == 404
-    assert mine.put("/inbox/items/run:nope/state", json={"state": "open"}).status_code == 422
+    assert mine.put("/inbox/items/run:nope/state", json={"state": "hidden"}).status_code == 422
+
+
+def test_each_item_names_why_it_needs_a_person(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    """#625: the typed reason the inbox groups by, and a run that escalated on its own."""
+    client = make_client()
+    _approval(make_client(user_id=PRODUCER_ID))
+    _run(workflow_db, context={"parked": {"state": "x", "visit": 1, "reason": "budget_exhausted"}})
+    stop = {"to_state": "needs_human_input", "event": "low_confidence"}
+    for reason in ("out_of_scope: a.py", "reviewer_unavailable", "something else"):
+        _run(
+            workflow_db,
+            state="needs_human_input",
+            context={"transitions": [{**stop, "payload": {"reason": reason}}]},
+        )
+    _run(workflow_db, status=RunStatus.FAILED, state="failed", context={"start_error": "no"})
+    _review(workflow_db, at=T0)
+    task_id = workflow_db.seed_task(TEST_WORKSPACE_ID)
+    with workflow_db.factory() as s:
+        s.add(
+            AgentRun(
+                workspace_id=TEST_WORKSPACE_ID,
+                task_id=task_id,
+                status=RunStatus.ESCALATED,
+                output={"error": "no acceptance criterion proven", "stop_reason": "unproven"},
+            )
+        )
+        s.commit()
+
+    items = client.get("/inbox").json()["items"]
+    assert sorted((i["kind"], i["exception"]) for i in items) == [
+        ("approval", "deploy_approval"),
+        ("changes_requested", "changes_requested"),
+        ("run_failed", "run_failed"),
+        ("run_needs_input", "needs_human_input"),
+        ("run_needs_input", "out_of_scope"),
+        ("run_needs_input", "reviewer_unavailable"),
+        ("run_needs_input", "unproven"),
+        ("run_parked", "spend_cap"),
+    ]
+    [alone] = [i for i in items if i["exception"] == "unproven"]
+    assert (alone["urgency"], alone["reason"]) == ("blocking", "no acceptance criterion proven")
+
+
+def test_a_run_no_agent_can_run_on_is_in_the_inbox_until_it_is_released(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    """#793: the reason it is held, and a link to the page that says so too."""
+    client = make_client()
+    held = {"policy_not_loaded": "no_checks_declared", "preconditions_unmet": ["policy_loaded"]}
+    run_id = _run(workflow_db, status=RunStatus.RUNNING, state="task_ready", context=held)
+    _run(workflow_db, status=RunStatus.RUNNING, state="task_ready")  # not held
+    _run(workflow_db, status=RunStatus.RUNNING, state="spec_review", context=held)  # at its gate
+    _run(workflow_db, workspace_id=OTHER_WORKSPACE, state="task_ready", context=held)
+
+    [item] = client.get("/inbox").json()["items"]
+
+    assert item["kind"] == "run_needs_input"
+    assert "declares no checks" in item["reason"]
+    assert item["exception"] == "no_tests_command"  # (#625)
+    assert item["link"] == f"/runs/{agent_run_id(run_id)}"
+
+    released = {"policy_not_loaded": None, "preconditions_unmet": []}
+    _update(workflow_db, run_id, context=released)
+    assert client.get("/inbox").json()["items"] == []

@@ -112,6 +112,14 @@ def _admit(session: Session, task: Task | None = None, **kwargs: Any) -> list[Ag
     return sent
 
 
+def test_a_runs_row_names_its_task(agent_session: Session) -> None:
+    """#652: the board links a task to its runs, and a run moves its task."""
+    task = _task(agent_session)
+    _admit(agent_session, task)
+    _admit(agent_session)
+    assert {run.task_id for run in agent_session.scalars(select(AgentRun))} == {task.id, None}
+
+
 def test_a_spent_hard_cap_refuses_the_run_with_402_naming_the_cap(
     client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
 ) -> None:
@@ -217,3 +225,27 @@ def test_a_refusal_over_only_unpriced_usage_says_the_cap_could_not_apply(
     _spend(agent_session, "0")
     with pytest.raises(SpendCapRefused, match="could not be applied"):
         _admit(agent_session)
+
+
+def test_a_spent_hard_cap_refuses_a_governed_run_before_it_starts(
+    client: TestClient, agent_session: Session
+) -> None:
+    # #898: a governed run went through its gates and stopped only at its first model call.
+    from scf_api.services.agent_dispatch import start_governed_run
+    from scf_db.models import WorkflowRun as WorkflowRunRow
+
+    task = _task(agent_session)
+    cap = _cap(agent_session)
+    _spend(agent_session, "10.00")
+
+    resp = client.post("/workflow/runs", json={"task_id": str(task.id)})
+    assert resp.status_code == 402, resp.text
+    assert str(cap.id) in resp.json()["detail"]
+    with pytest.raises(SpendCapRefused, match="spend_cap_reached"):
+        start_governed_run(
+            agent_session,
+            workspace_id=WS,
+            objective=AgentObjective(objective="x", task_id=task.id),
+            started_by="user:test",
+        )
+    assert agent_session.scalars(select(WorkflowRunRow)).all() == []

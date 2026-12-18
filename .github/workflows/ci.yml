@@ -69,6 +69,14 @@ jobs:
       - name: Sync workspace
         run: uv sync --all-packages
 
+      - name: Let the disposable database skip waiting for the disk
+        run: |
+          PGPASSWORD=forge psql -h localhost -U forge forge_test \
+            -c "ALTER SYSTEM SET fsync = off" \
+            -c "ALTER SYSTEM SET synchronous_commit = off" \
+            -c "ALTER SYSTEM SET full_page_writes = off" \
+            -c "SELECT pg_reload_conf()"
+
       - name: Lint (ruff check)
         run: uv run ruff check .
 
@@ -131,13 +139,12 @@ jobs:
           path: ${{ env.HF_HOME }}
           key: st-model-${{ env.SENTENCE_TRANSFORMERS_MODEL }}
 
-      - name: Real-corpus eval tests (regression-gated)
-        run: uv run pytest -m realeval -q
-
-      - name: Write EVAL_RESULTS.md + enforce regression floor
-        # Non-zero exit (below the committed FORGE_EVAL_RECALL_FLOOR /
-        # FORGE_EVAL_NDCG_FLOOR) fails the job.
-        run: uv run python -m scf_eval.corpus_eval --write-report
+      - name: Real-corpus eval tests + EVAL_RESULTS.md (regression-gated)
+        # One process, so the corpus is embedded once. A score below the committed
+        # SCF_EVAL_RECALL_FLOOR / SCF_EVAL_NDCG_FLOOR fails it.
+        env:
+          SCF_EVAL_REPORT: ${{ github.workspace }}/docs/EVAL_RESULTS.md
+        run: uv run pytest packages/evaluation/tests -m realeval -q
 
       - name: Upload eval report artifact
         if: always()
@@ -303,7 +310,9 @@ jobs:
   # ------------------------------------------------------------------- #
   web-e2e:
     name: web e2e (playwright)
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: some of its 26.04 machines have no Ubuntu package list, which
+    # Chromium's dependencies come from (actions/runner-images#15501).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -311,7 +320,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -455,11 +464,17 @@ jobs:
           --error --metrics=off --sarif -o semgrep.sarif .
 
       # --- Dependency audit --- #
-      # No ignores.
+      # Ignored only while no fixed release exists, each with its reason. orjson
+      # 3.13.0 is the newest and still affected by PYSEC-2026-4403 to 4406; it
+      # comes in only through langsmith and langgraph-sdk, and SCF calls neither
+      # langsmith's tracing client nor langgraph's remote client. Remove these
+      # flags and waivers W-008 to W-011 when orjson ships a fix.
       - name: pip-audit
         run: >-
           uv export --frozen --format requirements-txt --no-emit-workspace
           | uv run pip-audit -r /dev/stdin --strict
+          --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404
+          --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
 
       # --- Secret scan (full history) --- #
       # The gitleaks GitHub Action requires a paid license for ORGANIZATION
@@ -486,13 +501,13 @@ jobs:
       # steps above still gate on high/critical regardless of the upload.
       - name: Upload Bandit SARIF
         if: ${{ always() && github.event.repository.private == false && hashFiles('bandit.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: bandit.sarif
           category: bandit
       - name: Upload Semgrep SARIF
         if: ${{ always() && github.event.repository.private == false && hashFiles('semgrep.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: semgrep.sarif
           category: semgrep
@@ -699,13 +714,14 @@ jobs:
           done
 
       - name: Install k6
+        env:
+          K6_VERSION: v2.4.0
+          K6_SHA256: 5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87
         run: |
-          sudo gpg -k
-          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg \
-            --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
-          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" \
-            | sudo tee /etc/apt/sources.list.d/k6.list
-          sudo apt-get update && sudo apt-get install -y k6
+          curl -fsSL -o /tmp/k6.tar.gz \
+            "https://github.com/grafana/k6/releases/download/${K6_VERSION}/k6-${K6_VERSION}-linux-amd64.tar.gz"
+          echo "${K6_SHA256}  /tmp/k6.tar.gz" | sha256sum --check
+          sudo tar -xzf /tmp/k6.tar.gz -C /usr/local/bin --strip-components=1 "k6-${K6_VERSION}-linux-amd64/k6"
 
       - name: k6 smoke (few VUs, seconds)
         run: k6 run -e SMOKE=1 -e BASE_URL=http://127.0.0.1:8000 deploy/load/k6/api_hotpaths.js

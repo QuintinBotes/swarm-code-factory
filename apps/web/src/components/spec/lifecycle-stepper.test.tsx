@@ -33,7 +33,7 @@ describe("LifecycleStepper", () => {
   it("marks the current step and offers its action for a fresh draft", () => {
     renderStepper({ id: "s1", name: "Auth", status: "draft" }, makeClient());
     expect(screen.getByTestId("plain-stage-describe")).toHaveAttribute("data-state", "current");
-    expect(screen.getByTestId("stepper-run-describe")).toHaveTextContent("Clarify");
+    expect(screen.getByTestId("stepper-run-describe")).toHaveTextContent("Add question template");
   });
 
   it("runs Clarify and calls the client with the spec id", async () => {
@@ -49,7 +49,7 @@ describe("LifecycleStepper", () => {
   it("offers Plan once clarifying but before a plan exists", () => {
     renderStepper({ id: "s1", name: "Auth", status: "clarifying" }, makeClient());
     expect(screen.getByTestId("plain-stage-refine")).toHaveAttribute("data-state", "current");
-    expect(screen.getByTestId("stepper-run-refine")).toHaveTextContent("Plan");
+    expect(screen.getByTestId("stepper-run-refine")).toHaveTextContent("Add plan template");
   });
 
   it("offers Generate tasks once approved with a plan", () => {

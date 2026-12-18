@@ -9,8 +9,10 @@ FROM ${SCF_SANDBOX_BASE}
 
 USER root
 # python-is-python3: `python -m ...` tests_command values resolve here too (#663).
+# python3-pytest: the scheduled benchmarks score held-out tests with `python -m pytest` (#627).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-venv python-is-python3 \
+    python3-pytest \
  && rm -rf /var/lib/apt/lists/*
 # uv installed to a system path readable by uid 10001.
 COPY --from=uv /uv /usr/local/bin/uv

@@ -7,7 +7,12 @@ import uuid
 
 import pytest
 
-from scf_agent.sandbox import LocalSandboxProvider, SandboxSettings, build_sandbox_provider
+from scf_agent.sandbox import (
+    LocalSandboxProvider,
+    SandboxExecError,
+    SandboxSettings,
+    build_sandbox_provider,
+)
 from scf_contracts import SandboxKind, SandboxSpec
 
 pytestmark = pytest.mark.skipif(shutil.which("sh") is None, reason="sh not available")
@@ -39,6 +44,22 @@ async def test_run_nonzero_exit(tmp_worktree: str) -> None:
     session = await LocalSandboxProvider().create(_spec(tmp_worktree))
     out = await session.run("exit 3", cwd=tmp_worktree, timeout_s=10)
     assert out.exit_code == 3
+
+
+async def test_a_command_with_no_exit_status_is_an_error(tmp_worktree: str, monkeypatch) -> None:
+    class Unreported:
+        returncode = None
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", b""
+
+    async def start(*_args, **_kwargs) -> Unreported:
+        return Unreported()
+
+    session = await LocalSandboxProvider().create(_spec(tmp_worktree))
+    monkeypatch.setattr("asyncio.create_subprocess_exec", start)
+    with pytest.raises(SandboxExecError, match="exit status is unknown"):
+        await session.run("make test", cwd=tmp_worktree, timeout_s=10)
 
 
 async def test_run_env_passthrough(tmp_worktree: str) -> None:

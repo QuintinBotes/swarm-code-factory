@@ -31,6 +31,7 @@ from scf_agent.sandbox.base import (
     SandboxExecError,
     SandboxRuntimeUnavailable,
     SandboxStartupError,
+    known_status,
 )
 from scf_agent.sandbox.output import cap_output
 from scf_contracts import CommandOutput, SandboxKind, SandboxNetwork, SandboxSpec
@@ -57,19 +58,37 @@ def _load_docker() -> Any:
     return docker
 
 
-def _container_name(agent_run_id: uuid.UUID) -> str:
-    return f"scf-sbx-{agent_run_id}"
+#: Where the toolchains keep packages when the sandbox has a ``/deps``, so what a setup
+#: downloads outlives its sandbox (#693). The images keep them on the ``/tmp`` tmpfs.
+_DEPS_ENV = {
+    "CARGO_HOME": "/deps/cargo",
+    "CARGO_TARGET_DIR": "/deps/target",  # so what a setup builds is kept too
+    "COREPACK_HOME": "/deps/corepack",
+    "GOPATH": "/deps/go",
+    "NUGET_PACKAGES": "/deps/nuget",
+    "UV_CACHE_DIR": "/deps/uv",
+    "XDG_CACHE_HOME": "/deps/cache",
+    "npm_config_cache": "/deps/npm",
+    "npm_config_store_dir": "/deps/pnpm",
+}
 
 
-def _validate_subpath(spec: SandboxSpec) -> str:
-    """The run's checkout subpath, refused unless it names one directory inside the volume."""
-    if not spec.worktree_subpath:
+def _container_name(spec: SandboxSpec) -> str:
+    """The container's name. sandbox-proxy reads a sandbox's registries from it, through
+    Docker's DNS, so nothing in the sandbox can widen them (deploy/sandbox/squid.conf)."""
+    if spec.registries:
+        return ".".join([f"scf-setup-{spec.agent_run_id.hex}", *spec.registries])
+    return f"scf-sbx-{spec.agent_run_id}"
+
+
+def _validate_subpath(subpath: str) -> str:
+    """``subpath``, refused unless it names one directory inside the worktree volume."""
+    if not subpath:
         # Without a subpath the sandbox would see every run's checkout on the volume.
         raise SandboxStartupError(
             "refusing to mount the whole worktree volume: the sandbox needs the run's "
             "checkout under SCF_SANDBOX_WORKTREE_ROOT"
         )
-    subpath = spec.worktree_subpath
     if {"", ".", ".."} & set(subpath.split("/")):  # absolute, the volume root, or out of it
         raise SandboxStartupError(
             f"refusing worktree subpath {subpath!r}: it must name one directory inside the volume"
@@ -79,24 +98,29 @@ def _validate_subpath(spec: SandboxSpec) -> str:
 
 def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
     """The exact ``containers.create`` kwargs (hardening matrix)."""
-    subpath = _validate_subpath(spec)
+    subpaths = {"/workspace": _validate_subpath(spec.worktree_subpath)}
+    if spec.deps_subpath:
+        subpaths["/deps"] = _validate_subpath(spec.deps_subpath)
     docker = _load_docker()
     # The docker SDK Mount does not yet expose ``subpath`` (Engine >= 26.1's
     # ``volume-subpath``); inject ``VolumeOptions.Subpath`` directly. Mount is a
     # plain dict subclass, so the extra key serialises through to the daemon.
-    mount = docker.types.Mount(
-        target="/workspace",
-        source=spec.worktree_volume,
-        type="volume",
-        read_only=False,
-    )
-    mount["VolumeOptions"] = {"Subpath": subpath}
-    environment = dict(spec.env)
-    network_mode = "none" if spec.network is SandboxNetwork.NONE else None
+    mounts = []
+    for target, subpath in subpaths.items():
+        mount = docker.types.Mount(
+            target=target,
+            source=spec.worktree_volume,
+            type="volume",
+            # Only the checkout: the caches beside it are scratch.
+            read_only=spec.read_only_workspace and target == "/workspace",
+        )
+        mount["VolumeOptions"] = {"Subpath": subpath}
+        mounts.append(mount)
+    environment = {**(_DEPS_ENV if spec.deps_subpath else {}), **spec.env}
     return {
         "image": spec.image,
         "command": ["tini", "--", "sleep", "infinity"],
-        "name": _container_name(spec.agent_run_id),
+        "name": _container_name(spec),
         "labels": {
             SANDBOX_LABEL: "true",
             RUN_ID_LABEL: str(spec.agent_run_id),
@@ -104,8 +128,8 @@ def _build_create_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         },
         "user": f"{spec.run_as_uid}:{spec.run_as_gid}",
         "working_dir": "/workspace",
-        "mounts": [mount],
-        "network_mode": network_mode,
+        "mounts": mounts,
+        "network_mode": "none",
         "read_only": True,
         "tmpfs": {
             # exec: test runners run what they build there (go test, a test's own
@@ -145,12 +169,15 @@ class ContainerSandboxSession:
         self._container = container
         self._artifact_store = artifact_store
         self._output_cap_bytes = output_cap_bytes
+        self._killed = False
         # F34: the same session serves container/gvisor/microvm — the kind (and
         # the OCI runtime that realises it) travels with the spec.
         self.kind = spec.kind if spec.kind is not SandboxKind.WORKTREE else SandboxKind.CONTAINER
         self.sandbox_id = str(getattr(container, "id", "") or "")
         self.workspace_dir = "/workspace"
         self.host_worktree_path = spec.host_worktree_path
+        #: Whether the daemon confirmed, at teardown, that the container is gone.
+        self.removed = False
         # F34 runtime/VM provenance (populated by the kernel-boundary providers).
         self.runtime: str | None = spec.runtime
         self.guest_kernel_version: str | None = None
@@ -167,8 +194,11 @@ class ContainerSandboxSession:
     async def teardown(self, *, reason: str = "completed") -> None:
         def _remove() -> None:
             # Best-effort; the reaper backstops any container that survives.
-            with contextlib.suppress(Exception):
+            try:
                 self._container.remove(force=True)
+                self.removed = True
+            except Exception as exc:
+                self.removed = getattr(exc, "status_code", None) == 404  # gone already
 
         await asyncio.to_thread(_remove)
 
@@ -252,10 +282,12 @@ class ContainerSandboxSession:
                 stdout_b += out_chunk[: keep - len(stdout_b)]
             if err_chunk and len(stderr_b) < keep:
                 stderr_b += err_chunk[: keep - len(stderr_b)]
-        inspected = api.exec_inspect(exec_id)
-        exit_code = inspected.get("ExitCode")
+        # The command has ended when the daemon says so.
+        # run() kills the container at the command's own limit, which ends this wait.
+        while (inspected := api.exec_inspect(exec_id)).get("Running") and not self._killed:
+            time.sleep(1)
         return {
-            "exit_code": 0 if exit_code is None else int(exit_code),
+            "exit_code": known_status(inspected.get("ExitCode")),
             "stdout": bytes(stdout_b),
             "stderr": bytes(stderr_b),
             "timed_out": False,
@@ -269,6 +301,7 @@ class ContainerSandboxSession:
             return False
 
     def _kill(self) -> None:
+        self._killed = True
         with contextlib.suppress(Exception):
             self._container.kill()
 
@@ -286,8 +319,8 @@ class ContainerSandboxProvider:
         *,
         docker_host: str = "tcp://docker-proxy:2375",
         client: Any = None,
-        # kept: persistent name, renaming would orphan existing data
-        egress_network: str = "forge_sandbox_egress",
+        egress_network: str = "scf_sandbox_egress",
+        egress_proxy: str = "http://sandbox-proxy:3128",
         artifact_store: ArtifactStore | None = None,
         output_cap_bytes: int = 262144,
         max_ttl_seconds: int = 21600,
@@ -295,6 +328,7 @@ class ContainerSandboxProvider:
         self._docker_host = docker_host
         self._client = client
         self._egress_network = egress_network
+        self._egress_proxy = egress_proxy
         self._artifact_store = artifact_store
         self._output_cap_bytes = output_cap_bytes
         self._max_ttl_seconds = max_ttl_seconds
@@ -338,7 +372,22 @@ class ContainerSandboxProvider:
 
     def _create_kwargs(self, spec: SandboxSpec) -> dict[str, Any]:
         """The ``containers.create`` kwargs — the single hook F34 providers extend."""
-        return _build_create_kwargs(spec)
+        kwargs = _build_create_kwargs(spec)
+        if spec.network is SandboxNetwork.EGRESS:
+            # Only the internal egress network, never `bridge`: the proxy is the one way out.
+            kwargs["network_mode"] = self._egress_network
+            proxy = {
+                "HTTP_PROXY": self._egress_proxy,
+                "HTTPS_PROXY": self._egress_proxy,
+                "NO_PROXY": "localhost,127.0.0.1",
+            }
+            # Set after the spec's env, so a spec cannot point the sandbox elsewhere.
+            kwargs["environment"] = {
+                **kwargs["environment"],
+                **proxy,
+                **{name.lower(): value for name, value in proxy.items()},
+            }
+        return kwargs
 
     async def create(self, spec: SandboxSpec) -> ContainerSandboxSession:
         if spec.image is None:
@@ -348,8 +397,6 @@ class ContainerSandboxProvider:
 
         def _create_and_start() -> Any:
             container = client.containers.create(**kwargs)
-            if spec.network is SandboxNetwork.EGRESS:
-                self._attach_egress(client, container)
             container.start()
             return container
 
@@ -375,15 +422,6 @@ class ContainerSandboxProvider:
             artifact_store=self._artifact_store,
             output_cap_bytes=self._output_cap_bytes,
         )
-
-    def _attach_egress(self, client: Any, container: Any) -> None:
-        try:
-            network = client.networks.get(self._egress_network)
-            network.connect(container)
-        except Exception as exc:
-            raise SandboxStartupError(
-                f"failed to attach egress network {self._egress_network}: {exc}"
-            ) from exc
 
     async def reap_orphans(self, *, terminal_run_ids: set[str] | None = None) -> int:
         client = self._ensure_client()

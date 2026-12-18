@@ -69,6 +69,8 @@ from scf_agent.sandbox.selection import (
 )
 from scf_agent.sandbox.settings import SandboxSettings, check_tier_allowed
 from scf_agent.sandbox.worktree import (
+    AGENTS_MD_MAX_BYTES,
+    INSTRUCTION_FILENAMES,
     WorktreeSandbox,
     _git,
     checkout_git,
@@ -79,6 +81,8 @@ from scf_agent.sandbox.worktree import (
 )
 
 __all__ = [
+    "AGENTS_MD_MAX_BYTES",
+    "INSTRUCTION_FILENAMES",
     "KERNEL_BOUNDARY_KINDS",
     "ArtifactStore",
     "CommandOutput",

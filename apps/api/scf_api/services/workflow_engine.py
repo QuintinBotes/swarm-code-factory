@@ -143,6 +143,9 @@ def select_workflow_engine(
         workspace_id=workspace_id,
         store=store,
         client_factory=lambda: get_temporal_client(settings),
+        legacy_client_factory=(
+            (lambda: get_temporal_client(legacy)) if (legacy := settings.legacy) else None
+        ),
         task_queue=settings.temporal_task_queue,
         commit=session.commit,
         checks_timeout_seconds=settings.checks_activity_timeout,

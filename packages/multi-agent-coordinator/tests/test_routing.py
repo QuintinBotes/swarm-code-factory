@@ -80,7 +80,7 @@ def test_dispatch_routes_to_finalize_on_interrupt() -> None:
 def test_merge_routes_to_finalize_on_conflict() -> None:
     s = _state()
     s.merge_result = MergeResult(
-        integration_branch="forge/int",
+        integration_branch="scf/int",
         conflicts=[MergeConflict(assignment_id="i", path="x.py", detail="conflict")],
     )
     assert router_after_merge(s) == "finalize"
@@ -88,7 +88,7 @@ def test_merge_routes_to_finalize_on_conflict() -> None:
 
 def test_merge_routes_to_validate_when_clean() -> None:
     s = _state()
-    s.merge_result = MergeResult(integration_branch="forge/int", conflicts=[])
+    s.merge_result = MergeResult(integration_branch="scf/int", conflicts=[])
     assert router_after_merge(s) == "validate"
 
 

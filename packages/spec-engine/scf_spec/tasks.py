@@ -105,6 +105,7 @@ def generate_tasks(
                 text=a.text,
                 req_refs=list(a.req_refs),
                 spec_ref=f"{manifest.id}/{a.id}",
+                kind=a.kind,
             )
             for a in _acceptance_for(manifest, requirement.id)
         ]

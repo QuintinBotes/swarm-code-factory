@@ -17,6 +17,7 @@ from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_api.services.automation_actions as automation_actions
+from scf_api.services.auto_approver import GateOpinion, record_opinion
 from scf_api.services.automation_actions import AUTO_INTEGRATION_SUBJECT, standing_authorisation
 from scf_board.automation import ActionContext, EntitySnapshot, MergeCheck
 from scf_contracts import Policy, RiskClass, RiskEvaluation, RiskRules
@@ -324,6 +325,33 @@ def test_each_missing_precondition_is_named(
     check = _check(factory, task_id, host=FakeHost({7: _pr()}, runs), policy=policy)
 
     assert check.missing == (missing,)
+
+
+@pytest.mark.parametrize(
+    ("estimate", "missing"),
+    [
+        (RiskClass.MINIMAL, ("risk_class_within_estimate",)),
+        (RiskClass.LOW, ()),
+        (RiskClass.HIGH, ()),
+    ],
+)
+def test_a_change_riskier_than_its_estimate_waits_for_a_person(
+    factory: sessionmaker[Session], estimate: RiskClass, missing: tuple[str, ...]
+) -> None:
+    """#615 criterion 1: the estimate made at the run's spec or plan gate is a bound."""
+    task_id, _ = _seed(factory)
+    with factory() as s:
+        run = s.scalars(select(WorkflowRun)).one()
+        gate = ApprovalRequest(workspace_id=WS, gate=ApprovalGate.SPEC, workflow_run_id=run.id)
+        s.add(gate)
+        s.flush()
+        opinion = GateOpinion(
+            gate="spec", repository=REPO, decider="p", reasons=[], estimated_class=estimate
+        )
+        record_opinion(s, gate, opinion)
+        s.commit()
+
+    assert _check(factory, task_id).missing == missing
 
 
 def test_a_classification_of_another_commit_does_not_count(

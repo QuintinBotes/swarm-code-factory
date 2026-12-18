@@ -88,7 +88,7 @@ The owner supplies credentials for a model provider, a GitHub App, an MCP server
 
 ### User Story 5 - SCF delivers its own roadmap (Priority: P3)
 
-The owner labels an open roadmap issue `forge:run`. SCF starts a run from the issue, the run goes through the governed pipeline, and a pull request with an attestation appears. The owner reviews it. The issue queue that Orbit served is now served by SCF, and the five metrics for this work are published.
+The owner labels an open roadmap issue `scf:run`. SCF starts a run from the issue, the run goes through the governed pipeline, and a pull request with an attestation appears. The owner reviews it. The issue queue that Orbit served is now served by SCF, and the five metrics for this work are published.
 
 **Why this priority**: This is the public proof, and it depends on the governed pipeline (M1) and automation lines (M2) being in place.
 
@@ -96,7 +96,7 @@ The owner labels an open roadmap issue `forge:run`. SCF starts a run from the is
 
 **Acceptance Scenarios**:
 
-1. **Given** an open roadmap issue with all dependencies closed, **When** it receives the `forge:run` label from an allowed sender, **Then** exactly one run starts and the issue receives one run-state comment.
+1. **Given** an open roadmap issue with all dependencies closed, **When** it receives the `scf:run` label from an allowed sender, **Then** exactly one run starts and the issue receives one run-state comment.
 2. **Given** a roadmap issue labelled `owner-decision` or `needs-credentials`, **When** the queue is served, **Then** the issue is skipped.
 3. **Given** a run that fails or is escalated, **When** the queue is served, **Then** the queue stops, the issue is marked blocked, and no later issue starts.
 4. **Given** at least five roadmap issues delivered this way, **When** the dogfood report is generated, **Then** it lists each issue, its run, its pull request, its attestation verification result and the five metrics for the set.
@@ -108,7 +108,7 @@ The owner labels an open roadmap issue `forge:run`. SCF starts a run from the is
 - A run produces no pull request. It counts as a settled attempt with outcome "no change", and its cost counts toward cost per merged change.
 - A pull request is closed and later reopened and landed. The final outcome wins and the attempt is counted once.
 - A change is reverted and the revert is itself reverted. The original change stays counted as reverted.
-- A person approves a required gate. This is governance, not an intervention, and does not lower autonomous merge rate. A rejection or a request for changes is an intervention.
+- A person approves a required gate. This is governance, not an intervention, and does not lower autonomous merge rate. A rejection or a request for changes is an intervention. Human touch rate (`docs/metrics/factory-metrics.md`) counts the approval.
 - Sub-agent runs of a supervised run. They contribute cost to their parent attempt and are never counted as attempts.
 - A cost event has no price. The metric is reported with the count of unpriced events, not silently lowered.
 - A benchmark case's setup command fails. The case is reported as an infrastructure error, separately from "not resolved".

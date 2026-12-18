@@ -14,6 +14,7 @@ import logging
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from scf_agent.interrupts import raise_if_out_of_time
 from scf_agent.providers import translate
 from scf_agent.providers.base import (
     ModelClientError,
@@ -71,6 +72,7 @@ class OpenAIModelClient:
             with self._client.chat.completions.stream(**kwargs) as stream:
                 completion = stream.get_final_completion()
         except Exception as exc:
+            raise_if_out_of_time(exc)
             raise self._error(exc) from exc
         self._log(completion, model)
         return translate.from_openai_completion(completion)
@@ -89,6 +91,7 @@ class OpenAIModelClient:
                     if text:
                         yield ModelStreamEvent(type="text", text=text, delta=text)
         except Exception as exc:
+            raise_if_out_of_time(exc)
             raise self._error(exc) from exc
 
     # ------------------------------------------------------------------ #

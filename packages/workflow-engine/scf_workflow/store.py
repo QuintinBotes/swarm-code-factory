@@ -15,6 +15,7 @@ import uuid
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from scf_contracts import ExecutionMode, RunStatus, WorkflowRun
+from scf_contracts.exception_reasons import run_reasons
 from scf_workflow.exceptions import DuplicateRunError, WorkflowRunNotFoundError
 
 if TYPE_CHECKING:
@@ -108,7 +109,11 @@ class InMemoryWorkflowStore:
 
 
 class SqlAlchemyWorkflowStore:
-    """Postgres-backed :class:`WorkflowStore` over the ``scf_db`` ORM."""
+    """Postgres-backed :class:`WorkflowStore` over the ``scf_db`` ORM.
+
+    Both engines store their runs here, so here a run moves its task on the board (#652)
+    and one that stops for an urgent reason pages (#625).
+    """
 
     def __init__(self, session: Session, *, workspace_id: uuid.UUID) -> None:
         self._session = session
@@ -153,6 +158,7 @@ class SqlAlchemyWorkflowStore:
         from scf_db.models.enums import ExecutionMode as DbExecutionMode
         from scf_db.models.enums import RunStatus as DbRunStatus
         from scf_db.models.runs import WorkflowRun as DbWorkflowRun
+        from scf_db.task_board import board_status, move_run_task
 
         context, engine_backend, wf_id, run_id = self._split_engine_context(run.context)
         model = DbWorkflowRun(
@@ -185,6 +191,12 @@ class SqlAlchemyWorkflowStore:
             if self.find_active_by_task(run.task_id) is not None:
                 raise DuplicateRunError(run.task_id) from exc
             raise
+        move_run_task(
+            self._session,
+            model.workspace_id,
+            model.task_id,
+            board_status(model.status, model.current_state),
+        )
         return self._to_dto(model)
 
     @staticmethod
@@ -223,10 +235,13 @@ class SqlAlchemyWorkflowStore:
         from scf_db.models.enums import EngineBackend as DbEngineBackend
         from scf_db.models.enums import ExecutionMode as DbExecutionMode
         from scf_db.models.enums import RunStatus as DbRunStatus
+        from scf_db.paging import raise_page
+        from scf_db.task_board import board_status, move_run_task
 
         if run.id is None:
             raise WorkflowRunNotFoundError(run.id)
         model = self._load(run.id)
+        given = board_status(model.status, model.current_state)
         context, engine_backend, wf_id, run_id = self._split_engine_context(run.context)
         model.workflow_name = run.workflow_name
         model.current_state = run.current_state
@@ -241,6 +256,24 @@ class SqlAlchemyWorkflowStore:
         model.started_at = run.started_at
         model.completed_at = run.completed_at
         self._session.flush()
+        move_run_task(
+            self._session,
+            model.workspace_id,
+            model.task_id,
+            board_status(model.status, model.current_state),
+            given=given,
+        )
+        steps = run.context.get("transitions") or []
+        last = {**run.context, "transitions": steps[-1:]}
+        for reason in run_reasons(last, status=run.status.value):
+            if reason.pages:
+                raise_page(
+                    self._session,
+                    model.workspace_id,
+                    reason,
+                    key=f"run:{run.id}:{len(steps)}",
+                    link="/inbox",
+                )
         return self._to_dto(model)
 
     def find_active_by_task(self, task_id: uuid.UUID) -> WorkflowRun | None:

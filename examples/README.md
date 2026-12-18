@@ -16,7 +16,7 @@ uv run pytest examples
 
 | Directory | Loaded by | What it shows |
 |---|---|---|
-| [policies/](policies) | `scf_policy.load_policy` | `.forge/policy.yaml` for 5 repo types |
+| [policies/](policies) | `scf_policy.load_policy` | `.scf/policy.yaml` for 5 repo types |
 | [skills/](skills) | `scf_skill.load_profiles` / `load_profile` | Community skill profiles |
 | [workflows/](workflows) | `scf_workflow.load_definition` | Workflow DSL state machines |
 | [mcp-connectors/](mcp-connectors) | `scf_mcp.load_connection_file` | MCP connection definitions |
@@ -24,8 +24,8 @@ uv run pytest examples
 
 ## Policies (`policies/`)
 
-One `.forge/policy.yaml` per common repo shape. Drop the matching file into your
-repo at `.forge/policy.yaml` and adjust `repo_id`, paths, and reviewers.
+One `.scf/policy.yaml` per common repo shape. Drop the matching file into your
+repo at `.scf/policy.yaml` and adjust `repo_id`, paths, and reviewers.
 
 - [python-backend.yaml](policies/python-backend.yaml) — Python REST API service.
 - [typescript-frontend.yaml](policies/typescript-frontend.yaml) — Next.js / TypeScript app.

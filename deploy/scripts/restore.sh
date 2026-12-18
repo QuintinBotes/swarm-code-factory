@@ -14,9 +14,9 @@ scf_env_compat
 
 COMPOSE_FILE="${COMPOSE_FILE:-deploy/docker-compose.yml}"
 SRC="${1:-}"
-POSTGRES_USER="${POSTGRES_USER:-forge}"
-POSTGRES_DB="${POSTGRES_DB:-forge}"
-SCF_SPEC_ROOT="${SCF_SPEC_ROOT:-/srv/forge/specs}"
+POSTGRES_USER="${POSTGRES_USER:-scf}"
+POSTGRES_DB="${POSTGRES_DB:-scf}"
+SCF_SPEC_ROOT="${SCF_SPEC_ROOT:-/srv/scf/specs}"
 
 if [[ -z "${SRC}" || ! -d "${SRC}" ]]; then
 	echo "usage: $0 <backup_dir>" >&2

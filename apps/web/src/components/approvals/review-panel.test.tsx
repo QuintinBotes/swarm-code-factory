@@ -136,6 +136,38 @@ describe("ReviewPanel — nine must-show items", () => {
     expect(within(diff).getByText("+100")).toBeInTheDocument();
   });
 
+  it("shows what was asked for under its headings, as text", () => {
+    renderPanel({
+      ...fullContext,
+      requirements: [
+        { section: "What was asked for", text: "<b>Show</b> the version" },
+        { section: "Acceptance criteria", text: "It shows on every page", id: "AC-1" },
+      ],
+    });
+    expect(
+      screen.getByRole("heading", { level: 4, name: "Acceptance criteria" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("It shows on every page")).toBeInTheDocument();
+    expect(screen.getByText("AC-1")).toBeInTheDocument();
+    // Task text is untrusted: its markup is shown, never rendered.
+    expect(screen.getByText("<b>Show</b> the version")).toBeInTheDocument();
+  });
+
+  it("says so when the gate's details are missing", () => {
+    renderPanel({ ...fullContext, details_missing: "SCF kept no plan for this run." });
+    expect(screen.getByTestId("details-missing")).toHaveTextContent(
+      "Not enough here to decide on. SCF kept no plan for this run.",
+    );
+  });
+
+  it("warns when no agent could run even once the gate is approved", () => {
+    renderPanel({ ...fullContext, run_held: "The base branch declares no checks." });
+    expect(screen.getByTestId("run-held")).toHaveTextContent(
+      "Approving this starts no agent yet. When this gate opened: " +
+        "The base branch declares no checks.",
+    );
+  });
+
   it("renders verification checks with pass/fail detail", () => {
     renderPanel(fullContext);
     const grid = screen.getByTestId("verification-grid");
@@ -159,6 +191,11 @@ describe("ReviewPanel — nine must-show items", () => {
 
     const trace = screen.getByTestId("run-trace");
     expect(within(trace).getByText("wf-1")).toBeInTheDocument();
+    // #903: the agent run is a link to its trace, not a bare id.
+    expect(within(trace).getByRole("link", { name: "Open the trace" })).toHaveAttribute(
+      "href",
+      "/runs/ag-1",
+    );
   });
 
   it("surfaces a survived red-team verdict on the run trace section", async () => {
@@ -272,7 +309,7 @@ describe("ReviewPanel — nine must-show items", () => {
           decision_id: "d2",
           action_type: "webhook_post",
           decision: "reject",
-          decider_id: "user-two",
+          decider_id: "2b2b2b2b-0000-0000-0000-000000000002",
           decided_at: "2026-11-20T10:00:00Z",
           reason: null,
         },
@@ -281,7 +318,7 @@ describe("ReviewPanel — nine must-show items", () => {
           decision_id: "d1",
           action_type: "webhook_post",
           decision: "approve",
-          decider_id: "user-one",
+          decider_id: "1a1a1a1a-0000-0000-0000-000000000001",
           decided_at: "2026-11-18T10:00:00Z",
           reason: "staging relay, agreed with ops",
         },
@@ -291,13 +328,13 @@ describe("ReviewPanel — nine must-show items", () => {
     const rows = within(section).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent(/reject/i);
-    expect(rows[0]).toHaveTextContent("user-two");
+    expect(rows[0]).toHaveTextContent("by User 2b2b2b2b");
     expect(rows[0]).toHaveTextContent("No reason given.");
     expect(within(rows[0]).getByText(
       new Date("2026-11-20T10:00:00Z").toLocaleDateString(),
     )).toHaveAttribute("datetime", "2026-11-20T10:00:00Z");
     expect(rows[1]).toHaveTextContent(/approve/i);
-    expect(rows[1]).toHaveTextContent("user-one");
+    expect(rows[1]).toHaveTextContent("by User 1a1a1a1a");
     expect(rows[1]).toHaveTextContent("staging relay, agreed with ops");
   });
 

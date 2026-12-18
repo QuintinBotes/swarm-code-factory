@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, event, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -67,11 +67,16 @@ def test_trigger_blocks_update_and_delete(factory, workspace_id) -> None:
         s.rollback()
 
 
-def test_concurrent_emit_keeps_linear_chain(factory, workspace_id) -> None:
-    # Genesis head first (avoids a benign insert race in the very first append).
-    with factory() as s:
-        _emit(s, workspace_id, action="agent.action")
-        s.commit()
+def test_concurrent_emit_keeps_linear_chain(factory, workspace_id, pg_engine) -> None:
+    # All four threads find no head and append the chain's first row (#836).
+    all_read_no_head = threading.Barrier(4, timeout=30)
+    seen = threading.local()
+
+    @event.listens_for(pg_engine, "after_cursor_execute")
+    def wait_for_the_others(conn, cursor, statement, *_args) -> None:
+        if statement.startswith("SELECT audit_chain_head") and not vars(seen):
+            seen.head = True
+            all_read_no_head.wait()
 
     errors: list[Exception] = []
 
@@ -89,13 +94,14 @@ def test_concurrent_emit_keeps_linear_chain(factory, workspace_id) -> None:
         t.start()
     for t in threads:
         t.join()
+    event.remove(pg_engine, "after_cursor_execute", wait_for_the_others)
     assert errors == []
 
     with factory() as s:
         seqs = sorted(
             s.scalars(select(AuditLog.seq).where(AuditLog.workspace_id == workspace_id)).all()
         )
-        assert seqs == list(range(1, 42))  # 1 seed + 40 concurrent, gap-free
+        assert seqs == list(range(1, 41))  # gap-free
         result = verify_chain(s, workspace_id)
         assert result.ok is True
-        assert result.entries_checked == 41
+        assert result.entries_checked == 40

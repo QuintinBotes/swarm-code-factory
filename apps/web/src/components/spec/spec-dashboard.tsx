@@ -48,9 +48,6 @@ import {
 } from "./spec-meta";
 import { TraceabilityMatrix } from "./traceability-matrix";
 
-/** Placeholder project until project routing lands (F02). */
-export const DEFAULT_PROJECT_ID = "default";
-
 type TabId = "traceability" | "manifest" | "constitution" | "studio";
 
 const TABS: { id: TabId; label: string; icon: typeof Route }[] = [
@@ -67,7 +64,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 export interface SpecDashboardProps {
-  projectId?: string;
+  projectId: string;
   client?: ScfApiClient;
 }
 
@@ -79,7 +76,7 @@ export interface SpecDashboardProps {
  * the single ember action approves the spec at the human gate (optimistically).
  */
 export function SpecDashboard({
-  projectId = DEFAULT_PROJECT_ID,
+  projectId,
   client = apiClient,
 }: SpecDashboardProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);

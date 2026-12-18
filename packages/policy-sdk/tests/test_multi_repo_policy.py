@@ -42,7 +42,7 @@ WEB_POLICY = textwrap.dedent(
 
 
 def _write_policy(root: Path, body: str) -> Path:
-    scf_dir = root / ".forge"
+    scf_dir = root / ".scf"
     scf_dir.mkdir(parents=True)
     (scf_dir / "policy.yaml").write_text(body, encoding="utf-8")
     return root
@@ -64,7 +64,7 @@ def test_load_policies_returns_one_per_repo(two_repo_roots: dict[str, str]) -> N
 
 def test_load_policies_fail_closed_names_the_repo(tmp_path: Path) -> None:
     good = _write_policy(tmp_path / "api", API_POLICY)
-    missing = tmp_path / "web"  # no .forge/policy.yaml
+    missing = tmp_path / "web"  # no .scf/policy.yaml
     missing.mkdir()
     with pytest.raises(PolicyLoadError) as exc:
         load_policies({"github.com/org/api": str(good), "github.com/org/web": str(missing)})

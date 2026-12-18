@@ -173,7 +173,7 @@ def test_runbook_step_failure_reports_failure() -> None:
 def test_celery_incident_task_registered() -> None:
     from scf_worker.celery_app import celery_app
 
-    assert "forge_worker.tasks.incident.run_incident_diagnosis" in celery_app.tasks
+    assert "scf_worker.tasks.incident.run_incident_diagnosis" in celery_app.tasks
 
 
 @pytest.mark.parametrize("recovered", [True, False])

@@ -76,9 +76,9 @@ def test_sub_agent_run_create_update_list_roundtrip(session_factory) -> None:
     sink.update(
         row_id,
         status=RunStatus.SUCCEEDED,
-        artifact={"kind": "code_change", "summary": "done", "branch_name": "forge/sa-impl"},
+        artifact={"kind": "code_change", "summary": "done", "branch_name": "scf/sa-impl"},
         confidence=0.9,
-        branch_name="forge/sa-impl",
+        branch_name="scf/sa-impl",
         merged=True,
         token_usage={"input_tokens": 10, "output_tokens": 5},
         agent_run_id=child_run_id,

@@ -1,6 +1,6 @@
 """Hard enforcement of ``policy.skill_profiles.allowed`` (F40-POL-GOVERNANCE).
 
-The ``PolicySkillProfiles`` block (``.forge/policy.yaml``) already carries a
+The ``PolicySkillProfiles`` block (``.scf/policy.yaml``) already carries a
 ``default`` profile and an ``allowed`` whitelist, but nothing read the whitelist:
 a run could request any skill profile regardless of policy. This module closes
 that gap with a pure, total check the run-creation path invokes before a run is

@@ -91,7 +91,7 @@ async def test_the_image_runs_its_tools_as_10001_read_only_and_offline(
     client, created = real_docker
     spec = _spec(image, run_volume)
     session = await ContainerSandboxProvider(client=client).create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created += [f"scf-sbx-{spec.agent_run_id}", f"forge-sbx-{spec.agent_run_id}"]
     try:
         info = client.containers.get(session.sandbox_id).attrs
         assert info["Config"]["User"] == "10001:10001"
@@ -140,7 +140,7 @@ async def test_the_polyglot_image_tests_a_rust_crate_and_a_pnpm_workspace_offlin
     client, created = real_docker
     spec = _spec(image, run_volume)
     session = await ContainerSandboxProvider(client=client).create(spec)
-    created.append(f"forge-sbx-{spec.agent_run_id}")
+    created += [f"scf-sbx-{spec.agent_run_id}", f"forge-sbx-{spec.agent_run_id}"]
     try:
         out = await session.run(TESTS_COMMAND, cwd="/workspace", timeout_s=600)
     finally:

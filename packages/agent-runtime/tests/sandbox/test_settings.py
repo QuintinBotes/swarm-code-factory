@@ -27,6 +27,7 @@ def test_defaults() -> None:
     assert SandboxSettings.from_env({}).kind is SandboxKind.CONTAINER
     assert s.docker_host == "tcp://docker-proxy:2375"
     assert s.network is SandboxNetwork.NONE
+    assert s.egress_proxy == "http://sandbox-proxy:3128"
     assert s.output_cap_bytes == 262144
     assert s.run_uid == 10001
     assert s.resolved_allowed_images() == (
@@ -48,6 +49,7 @@ def test_from_env_overrides() -> None:
         "SCF_SANDBOX_NETWORK": "egress",
         "SCF_SANDBOX_ALLOWED_IMAGES": "a:1,b:2",
         "SCF_SANDBOX_EGRESS_ALLOWLIST": "pypi.org,files.pythonhosted.org",
+        "SCF_SANDBOX_EGRESS_PROXY": "http://proxy.internal:3128",
         "SCF_SANDBOX_OUTPUT_CAP_BYTES": "1024",
         "SCF_SANDBOX_MAX_TTL_SECONDS": "60",
     }
@@ -58,6 +60,10 @@ def test_from_env_overrides() -> None:
     assert s.network is SandboxNetwork.EGRESS
     assert s.resolved_allowed_images() == ("a:1", "b:2")
     assert s.egress_allowlist == ("pypi.org", "files.pythonhosted.org")
+    assert s.egress_proxy == "http://proxy.internal:3128"
+    provider = build_sandbox_provider(s, docker_client=object())
+    assert isinstance(provider, ContainerSandboxProvider)
+    assert provider._egress_proxy == s.egress_proxy
     assert s.output_cap_bytes == 1024
     assert s.max_ttl_seconds == 60
 

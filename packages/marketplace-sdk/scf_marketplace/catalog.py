@@ -74,17 +74,17 @@ def compare_semver(a: str, b: str) -> int:
     return _cmp_pre(apre, bpre)
 
 
-def is_compatible(min_forge_version: str | None, forge_version: str) -> bool:
-    """True iff ``forge_version`` satisfies ``min_forge_version`` (or none set)."""
+def is_compatible(min_forge_version: str | None, scf_version: str) -> bool:
+    """True iff ``scf_version`` satisfies ``min_forge_version`` (or none set)."""
     if not min_forge_version:
         return True
-    return compare_semver(forge_version, min_forge_version) >= 0
+    return compare_semver(scf_version, min_forge_version) >= 0
 
 
 def compatible_versions(
     versions: list[RegistryIndexVersion],
     *,
-    forge_version: str,
+    scf_version: str,
     include_yanked: bool = False,
 ) -> list[RegistryIndexVersion]:
     """Filter to non-yanked (unless asked) versions the running SCF satisfies."""
@@ -92,7 +92,7 @@ def compatible_versions(
     for v in versions:
         if v.yanked and not include_yanked:
             continue
-        if not is_compatible(v.min_forge_version, forge_version):
+        if not is_compatible(v.min_forge_version, scf_version):
             continue
         out.append(v)
     return out
@@ -110,10 +110,10 @@ def sort_versions(versions: list[RegistryIndexVersion]) -> list[RegistryIndexVer
 def latest_compatible(
     versions: list[RegistryIndexVersion],
     *,
-    forge_version: str,
+    scf_version: str,
 ) -> RegistryIndexVersion | None:
-    """Highest non-yanked version compatible with ``forge_version`` (or ``None``)."""
-    eligible = compatible_versions(versions, forge_version=forge_version)
+    """Highest non-yanked version compatible with ``scf_version`` (or ``None``)."""
+    eligible = compatible_versions(versions, scf_version=scf_version)
     if not eligible:
         return None
     return sort_versions(eligible)[-1]
@@ -131,10 +131,10 @@ def has_newer_compatible(
     *,
     installed_version: str,
     versions: list[RegistryIndexVersion],
-    forge_version: str,
+    scf_version: str,
 ) -> RegistryIndexVersion | None:
     """The newest compatible version strictly greater than ``installed_version``."""
-    latest = latest_compatible(versions, forge_version=forge_version)
+    latest = latest_compatible(versions, scf_version=scf_version)
     if latest is None:
         return None
     if compare_semver(latest.version, installed_version) > 0:

@@ -8,17 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Iterator
 from dataclasses import dataclass
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
-from scf_db.base import Base
 from scf_db.models import (
     ApprovalRequest,
     ApprovalStatus,
@@ -43,19 +40,6 @@ class Seeded:
     workspace_id: uuid.UUID
     task_id: uuid.UUID
     run_id: uuid.UUID
-
-
-@pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    # One shared connection: the approval service runs on a helper thread.
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    try:
-        yield sessionmaker(engine, expire_on_commit=False)
-    finally:
-        engine.dispose()
 
 
 def _seed(factory: sessionmaker[Session]) -> Seeded:
@@ -286,7 +270,7 @@ async def test_feature_workflow_reaches_its_first_human_gate_with_real_records(
     from temporalio.testing import WorkflowEnvironment
 
     from scf_workflow.temporal.payloads import WorkflowParams
-    from scf_workflow.temporal.testing import TEST_SERVER_VERSION
+    from scf_workflow.temporal.testing import TEST_SERVER_STARTUP_TIMEOUT, TEST_SERVER_VERSION
     from scf_workflow.temporal.worker import build_temporal_worker
     from scf_workflow.temporal.workflows import FeatureWorkflow
 
@@ -294,6 +278,7 @@ async def test_feature_workflow_reaches_its_first_human_gate_with_real_records(
         env = await WorkflowEnvironment.start_time_skipping(
             data_converter=pydantic_data_converter,
             test_server_download_version=TEST_SERVER_VERSION,
+            test_server_startup_timeout=TEST_SERVER_STARTUP_TIMEOUT,
         )
     except Exception as exc:  # pragma: no cover - offline sandbox
         pytest.skip(f"Temporal test server unavailable: {exc}")
@@ -311,7 +296,7 @@ async def test_feature_workflow_reaches_its_first_human_gate_with_real_records(
                 task_queue="forge-170",
             )
             awaiting: list[str] = []
-            for _ in range(300):
+            for _ in range(3000):
                 awaiting = await handle.query(FeatureWorkflow.awaiting)
                 if awaiting:
                     break

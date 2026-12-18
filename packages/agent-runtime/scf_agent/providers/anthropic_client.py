@@ -17,6 +17,7 @@ import logging
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from scf_agent.interrupts import raise_if_out_of_time
 from scf_agent.providers import translate
 from scf_agent.providers.base import (
     ModelClientError,
@@ -80,6 +81,7 @@ class AnthropicModelClient:
             with self._client.messages.stream(**kwargs) as stream:
                 message = stream.get_final_message()
         except Exception as exc:  # redact + normalise every provider failure
+            raise_if_out_of_time(exc)
             raise self._error(exc) from exc
         self._log(message, model)
         return translate.from_anthropic_message(message)
@@ -97,6 +99,7 @@ class AnthropicModelClient:
                 for text in stream.text_stream:
                     yield ModelStreamEvent(type="text", text=text, delta=text)
         except Exception as exc:
+            raise_if_out_of_time(exc)
             raise self._error(exc) from exc
 
     # ------------------------------------------------------------------ #

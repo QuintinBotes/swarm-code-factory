@@ -49,7 +49,7 @@ class FakeTrackerAdapter:
 
     def __init__(self) -> None:
         self.fetch_calls: list[str] = []
-        self.labels = ["forge:run"]
+        self.labels = ["scf:run"]
 
     def map_status(self, value: str, direction: Direction) -> str:
         return StatusCategory.started.value
@@ -163,7 +163,7 @@ def _seed_tracker(
             PMTaskLink(
                 workspace_id=workspace_id,
                 connection_id=conn.id,
-                forge_task_id=task.id,
+                scf_task_id=task.id,
                 provider=DbPMProvider.GITHUB_ISSUES,
                 external_id="42",
                 external_key="acme/widgets#42",
@@ -342,7 +342,7 @@ def test_an_unlinked_tracker_ref_under_temporal_needs_a_task(
     resp = client.post("/agent/runs", json={"tracker_ref": "github_issues:acme/widgets#42"})
 
     assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == "governed_run_requires_task"
+    assert resp.json()["detail"].startswith("governed_run_requires_task: ")
     assert enqueued == [] and fake_temporal.started == []
 
 
@@ -363,7 +363,7 @@ def test_tracker_ref_runs_on_the_repository_the_boards_routes_choose(
         agent_session,
         routes=[(1, {"labels": ["docs"]}, ["acme/docs"]), (1000, {}, ["acme/widgets"])],
     )
-    tracker_adapter.labels = ["forge:run", "Docs"]
+    tracker_adapter.labels = ["scf:run", "Docs"]
     assert client.post("/agent/runs", json=REF).status_code == 202
     assert enqueued[0].context["repo_full_name"] == "acme/docs"
 

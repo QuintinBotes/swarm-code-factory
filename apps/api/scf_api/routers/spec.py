@@ -34,7 +34,7 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from scf_api.auth.rbac import Permission
 from scf_api.deps import DbSession, Principal, get_current_principal
@@ -42,6 +42,7 @@ from scf_api.routers._rbac import require_permission
 from scf_api.routers.board import BoardServiceDep
 from scf_api.services import spec_version_service
 from scf_api.services.agent_dispatch import repo_connected
+from scf_api.services.approval_service import approval_settings
 from scf_api.services.spec_draft_service import SpecDraft, draft_spec
 from scf_api.services.spec_import_service import SpecImport, SpecImportRequest, import_spec
 from scf_api.settings import get_settings
@@ -67,6 +68,7 @@ from scf_spec import (
     SpecKeyError,
     SpecNotFoundError,
     SpecParseError,
+    SpecUnreadableError,
     diff_manifest,
     diff_markdown,
     is_spec_key,
@@ -174,7 +176,7 @@ def _spec_errors() -> Iterator[None]:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except SpecKeyError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except SpecIdMismatchError as exc:
+    except (SpecIdMismatchError, SpecUnreadableError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
@@ -294,10 +296,24 @@ class SpecCreateRequest(BaseModel):
         pattern=r"^[A-Z][A-Z0-9]*-\d+$",
         examples=["MOD-893"],
         description=(
-            "Spec key to create under, as <PREFIX>-<number>. Defaults to the "
-            "next SCF-allocated SPEC-<n>. 409 if already in use."
+            "Spec key to create under, as <PREFIX>-<number>: an upper-case letter, "
+            "more upper-case letters or digits, a hyphen, then digits only (MOD-893, "
+            "not PM-1282D). Defaults to the next SCF-allocated SPEC-<n>. 409 if "
+            "already in use."
         ),
     )
+
+    @field_validator("key", mode="before")
+    @classmethod
+    def _key_is_a_spec_key(cls, key: object) -> object:
+        # Before the pattern check, so the 422 says what a key is, not a regex (#647).
+        if isinstance(key, str) and not is_spec_key(key):
+            raise ValueError(
+                f"{key!r} is not a spec key: expected <PREFIX>-<number>, an upper-case "
+                "letter, more upper-case letters or digits, a hyphen, then digits only "
+                "(e.g. 'MOD-893')"
+            )
+        return key
 
 
 class TextContent(BaseModel):
@@ -539,14 +555,22 @@ def read_constitution(engine: EngineDep, project_id: uuid.UUID) -> Constitution:
 
 @router.post("/specs/{spec_id}/clarify", response_model=SpecManifest, dependencies=[WriteGate])
 def spec_clarify(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
-    """Run the clarification pass."""
+    """Add a question template for a person to answer; moves the spec to ``clarifying``.
+
+    A fixed template: no model reads the spec. A spec that already has open
+    questions keeps them.
+    """
     with _spec_errors():
         return engine.spec_clarify(spec_id)
 
 
 @router.post("/specs/{spec_id}/plan", response_model=SpecManifest, dependencies=[WriteGate])
 def spec_plan(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
-    """Generate the technical plan + ADRs."""
+    """Write a plan template and a placeholder ADR for a person to fill in.
+
+    A fixed template: no model reads the spec or its repositories. A spec that
+    already has decisions keeps them.
+    """
     with _spec_errors():
         return engine.spec_plan(spec_id)
 
@@ -560,13 +584,33 @@ def approve_spec(
 ) -> SpecManifest:
     """Approve a spec (the human gate); moves it to ``approved``.
 
+    403 if the caller saved the latest version and requesters cannot decide
+    their own requests in this workspace.
     409 naming what is missing when the spec has no repositories or no
     acceptance criteria: its tasks would have nothing to run against or verify.
+    409 too while an ADR holds TODO text or a question has no answer from a person
+    (#645), naming the ADR or question.
     409 too naming each of its ``repos`` that is not a repository registered and
     active in the workspace (#682): no run could resolve it.
     """
     with _spec_errors():
         repos = engine.read_manifest(spec_id).repos
+        if (
+            principal.user_id is not None
+            and spec_version_service.latest_author(
+                db, workspace_id=principal.workspace_id, spec_id=spec_id
+            )
+            == principal.user_id
+            and not approval_settings(db, principal.workspace_id).requester_may_decide
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "you saved this spec's latest version, so another member must approve it "
+                    "(a workspace admin can let requesters decide their own requests in the "
+                    "approval settings)"
+                ),
+            )
         unregistered = [r for r in repos if not repo_connected(db, principal.workspace_id, r)]
         if unregistered:
             raise HTTPException(
@@ -581,7 +625,7 @@ def approve_spec(
 
 
 @router.post("/specs/{spec_id}/reject", response_model=SpecManifest, dependencies=[DecideGate])
-def reject_spec(engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewRequest) -> SpecManifest:
+def reject_spec(engine: EngineDep, spec_id: SpecRef, request: SpecReviewRequest) -> SpecManifest:
     """Reject a spec at the human gate; moves it to ``rejected``.
 
     Persists the reviewer's note in the manifest. 409 when the spec is already
@@ -595,7 +639,7 @@ def reject_spec(engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewReques
     "/specs/{spec_id}/request-changes", response_model=SpecManifest, dependencies=[DecideGate]
 )
 def request_changes(
-    engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewRequest
+    engine: EngineDep, spec_id: SpecRef, request: SpecReviewRequest
 ) -> SpecManifest:
     """Request changes on a spec at the human gate; moves it to ``changes_requested``.
 
@@ -967,7 +1011,7 @@ def project_spec_overview(
     for spec_id in spec_ids:
         try:
             manifest = engine.read_manifest(spec_id)
-        except SpecNotFoundError:
+        except (SpecNotFoundError, SpecUnreadableError):
             continue
         validation = engine.latest_validation(spec_id)
         specs.append(SpecOverview(**manifest.model_dump(), validation=validation))

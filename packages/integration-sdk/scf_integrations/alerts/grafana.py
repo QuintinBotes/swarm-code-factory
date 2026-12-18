@@ -28,7 +28,10 @@ class GrafanaAlertAdapter(BaseAlertAdapter):
     def normalize(self, *, body: bytes, headers: dict[str, str]) -> IncidentAlert:
         payload = parse_json_body(body)
         alerts = payload.get("alerts") or []
-        first = alerts[0] if alerts else {}
+        # A group holds firing and resolved alerts alike: it is named after one still firing.
+        firing = [a for a in alerts if str(a.get("status") or "").lower() != "resolved"]
+        first = (firing or alerts or [{}])[0]
+        resolved = not firing if alerts else str(payload.get("status")).lower() == "resolved"
         labels = {**(payload.get("commonLabels") or {}), **(first.get("labels") or {})}
         annotations = {
             **(payload.get("commonAnnotations") or {}),
@@ -60,4 +63,5 @@ class GrafanaAlertAdapter(BaseAlertAdapter):
             severity=severity,
             service=labels.get("service") or labels.get("job"),
             description=str(annotations.get("description") or "") or None,
+            resolved=resolved,
         )

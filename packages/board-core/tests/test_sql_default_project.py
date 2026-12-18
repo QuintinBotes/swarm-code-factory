@@ -24,7 +24,8 @@ from scf_board import SqlAlchemyBoardService
 from scf_board.exceptions import NoProjectError
 from scf_contracts import EpicDTO, IncidentDTO, MilestoneDTO, SprintDTO, TaskDTO
 from scf_db.base import Base
-from scf_db.models import Project, Workspace
+from scf_db.models import AgentRun, Project, Workspace
+from scf_db.models.enums import RunStatus
 
 
 @pytest.fixture
@@ -199,3 +200,40 @@ def test_a_tasks_allowed_paths_are_stored_and_updated(factory: sessionmaker[Sess
 
     svc.update_task(task.id, task.model_copy(update={"allowed_paths": []}))
     assert svc.get_task(task.id).allowed_paths == []
+
+
+def test_a_task_links_its_newest_run_and_branch(factory: sessionmaker[Session]) -> None:
+    """#652: the primary agent's run, not a reviewer's, and no other workspace's."""
+    ws, _ = _workspace(factory, "DEMO")
+    svc = SqlAlchemyBoardService(factory, ws)
+    task, untried = svc.create_task(TaskDTO(title="a")), svc.create_task(TaskDTO(title="b"))
+    assert task.last_run is None
+    newest = uuid.uuid4()
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    runs = [
+        (uuid.uuid4(), ws, "primary", RunStatus.FAILED, None),
+        (newest, ws, "primary", RunStatus.ESCALATED, {"artifacts": {"branch": "scf/run-1"}}),
+        (uuid.uuid4(), ws, "reviewer", RunStatus.SUCCEEDED, None),
+        (uuid.uuid4(), uuid.uuid4(), "primary", RunStatus.SUCCEEDED, None),
+    ]
+    with factory() as session:
+        for index, (run_id, workspace_id, role, status, output) in enumerate(runs):
+            session.add(
+                AgentRun(
+                    id=run_id,
+                    workspace_id=workspace_id,
+                    task_id=task.id,
+                    role=role,
+                    status=status,
+                    output=output,
+                    created_at=start + timedelta(minutes=index),
+                )
+            )
+        session.commit()
+
+    assert task.id is not None
+    for dto in (svc.get_task(task.id), next(t for t in svc.list_tasks() if t.id == task.id)):
+        assert dto.last_run is not None
+        assert (dto.last_run.run_id, dto.last_run.branch) == (newest, "scf/run-1")
+        assert dto.last_run.status == "escalated"
+    assert [t.last_run for t in svc.list_tasks() if t.id == untried.id] == [None]

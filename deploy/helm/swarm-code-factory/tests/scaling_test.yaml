@@ -24,6 +24,22 @@ tests:
       - equal:
           path: spec.triggers[0].type
           value: redis
+      - equal:
+          path: spec.triggers[0].metadata.listName
+          value: scf
+      # The pre-rename queue scales the workers too, until 0.2.0.
+      - equal:
+          path: spec.triggers[1].metadata.listName
+          value: forge
+  - it: drops the legacy queue trigger when legacyListName is empty
+    template: templates/worker/scaledobject.yaml
+    set:
+      worker.keda.enabled: true
+      worker.keda.legacyListName: ""
+    asserts:
+      - lengthEqual:
+          path: spec.triggers
+          count: 1
   - it: suppresses the worker CPU HPA when keda is enabled
     template: templates/worker/hpa.yaml
     set:

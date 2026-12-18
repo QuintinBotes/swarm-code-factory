@@ -1,5 +1,27 @@
 {
   "$defs": {
+    "CommitIdentity": {
+      "additionalProperties": false,
+      "description": "The ``commit_identity`` block: the git author and committer of agent commits (#640).",
+      "properties": {
+        "email": {
+          "default": "agent@scf.local",
+          "maxLength": 254,
+          "pattern": "^[^\\s<>@\\x00-\\x1f]+@[^\\s<>@\\x00-\\x1f]+$",
+          "title": "Email",
+          "type": "string"
+        },
+        "name": {
+          "default": "scf-agent",
+          "maxLength": 100,
+          "pattern": "^[^<>\\x00-\\x1f\\x7f]*\\w[^<>\\x00-\\x1f\\x7f]*$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "title": "CommitIdentity",
+      "type": "object"
+    },
     "Condition": {
       "description": "A single ``field <op> value`` predicate.",
       "properties": {
@@ -291,7 +313,7 @@
       "type": "object"
     },
     "PolicySandboxBlock": {
-      "description": "The ``sandbox:`` block of ``.forge/policy.yaml`` (F19).\n\nA repo may *strengthen* isolation above the workspace minimum but never\nweaken it (enforced by ``scf_agent.sandbox.selection.resolve_sandbox_kind``).\n``isolation``/``network`` are stored as plain strings (``worktree``/\n``container``/``gvisor``/``microvm``, ``none``/``egress``) to keep the\ncontract dependency-free; they are validated when resolved into a\n``SandboxSpec``.",
+      "description": "The ``sandbox:`` block of ``.scf/policy.yaml`` (F19).\n\nA repo may *strengthen* isolation above the workspace minimum but never\nweaken it (enforced by ``scf_agent.sandbox.selection.resolve_sandbox_kind``).\n``isolation``/``network`` are stored as plain strings (``worktree``/\n``container``/``gvisor``/``microvm``, ``none``/``egress``) to keep the\ncontract dependency-free; they are validated when resolved into a\n``SandboxSpec``.",
       "properties": {
         "cpus": {
           "anyOf": [
@@ -441,6 +463,42 @@
         }
       },
       "title": "PolicySandboxBlock",
+      "type": "object"
+    },
+    "PolicySetup": {
+      "additionalProperties": false,
+      "description": "The ``setup`` block: installs the repository's dependencies before its checks (#693).\n\n``command`` runs in a sandbox of its own, before the sandbox a run's agent, checks or\ncriterion tests get, over the same checkout. It reaches the package ``registries``\nnamed here and nothing else; what runs after it has the network it always had.",
+      "properties": {
+        "command": {
+          "minLength": 1,
+          "title": "Command",
+          "type": "string"
+        },
+        "registries": {
+          "items": {
+            "enum": [
+              "npm",
+              "crates",
+              "pypi",
+              "nuget",
+              "go"
+            ],
+            "type": "string"
+          },
+          "title": "Registries",
+          "type": "array"
+        },
+        "timeout_seconds": {
+          "default": 1800,
+          "exclusiveMinimum": 0,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "title": "PolicySetup",
       "type": "object"
     },
     "PolicySkillProfiles": {
@@ -678,7 +736,7 @@
       "type": "object"
     }
   },
-  "description": "Parsed ``.forge/policy.yaml`` (spec: policy.yaml Schema).\n\nF29 adds the optional, schema-versioned ``rules`` block of conditional rules.\nA ``schema_version: 1`` policy (no ``rules``) evaluates byte-for-byte like F04.",
+  "description": "Parsed ``.scf/policy.yaml`` (spec: policy.yaml Schema).\n\nF29 adds the optional, schema-versioned ``rules`` block of conditional rules.\nA ``schema_version: 1`` policy (no ``rules``) evaluates byte-for-byte like F04.",
   "properties": {
     "allow_flaky_pass": {
       "default": false,
@@ -698,6 +756,9 @@
       },
       "title": "Commands",
       "type": "object"
+    },
+    "commit_identity": {
+      "$ref": "#/$defs/CommitIdentity"
     },
     "deploy_rules": {
       "$ref": "#/$defs/DeployRules"
@@ -765,6 +826,19 @@
       "default": null,
       "title": "Name"
     },
+    "proof_timeout_seconds": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Proof Timeout Seconds"
+    },
     "purpose": {
       "anyOf": [
         {
@@ -824,6 +898,17 @@
       "default": 1,
       "title": "Schema Version",
       "type": "integer"
+    },
+    "setup": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicySetup"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "skill_profiles": {
       "$ref": "#/$defs/PolicySkillProfiles"

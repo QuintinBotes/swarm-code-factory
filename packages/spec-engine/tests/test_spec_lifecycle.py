@@ -24,7 +24,9 @@ from scf_contracts import (
     TaskDTO,
     ValidationReport,
 )
+from scf_contracts.dtos import ADR
 from scf_spec import FileSpecEngine, spec_id_for_key
+from scf_spec.gates import TEMPLATE_RESOLUTION
 
 
 @pytest.fixture
@@ -48,6 +50,15 @@ def _approvable_spec(engine: FileSpecEngine) -> uuid.UUID:
     ]
     engine.write_manifest(manifest)
     return spec_id_for_key(manifest.id)
+
+
+def _answer_templates(engine: FileSpecEngine, spec_id: uuid.UUID) -> None:
+    """Fill in what ``spec_clarify`` and ``spec_plan`` leave to a person."""
+    manifest = engine.read_manifest(spec_id)
+    for question in manifest.open_questions:
+        question.resolution = "p95 under 200 ms"
+    manifest.decisions = [ADR(id="ADR-1", title="Search", decision="Use the search index.")]
+    engine.write_manifest(manifest)
 
 
 # --------------------------------------------------------------------------- #
@@ -119,7 +130,7 @@ def test_full_lifecycle_creates_full_folder_layout(engine) -> None:
 
     clarified = engine.spec_clarify(spec_id)
     assert clarified.status is SpecStatus.CLARIFYING
-    assert clarified.open_questions  # clarify surfaces open questions
+    assert [q.resolution for q in clarified.open_questions] == [None]  # a person answers it
 
     planned = engine.spec_plan(spec_id)
     assert planned.plan_ref == "plan.md"
@@ -128,6 +139,8 @@ def test_full_lifecycle_creates_full_folder_layout(engine) -> None:
     spec_dir = engine.spec_path(spec_id)
     for artifact in ("spec.md", "clarify.md", "plan.md", "decisions.md", "manifest.yaml"):
         assert (spec_dir / artifact).exists(), f"missing artifact {artifact}"
+    for artifact in ("clarify.md", "plan.md"):
+        assert "_Template: " in (spec_dir / artifact).read_text()
 
 
 # --------------------------------------------------------------------------- #
@@ -171,10 +184,56 @@ def test_approve_refuses_a_spec_missing_repos_or_criteria(engine, field, named) 
         engine.spec_tasks(spec_id)
 
 
+@pytest.mark.parametrize("template", ["spec_clarify", "spec_plan"])
+def test_approve_refuses_template_text_until_a_person_replaces_it(engine, template) -> None:
+    """#645: what clarify and plan write is not an answer."""
+    spec_id = _approvable_spec(engine)
+    getattr(engine, template)(spec_id)
+    named = {"spec_clarify": "Q1", "spec_plan": "ADR-1"}[template]
+
+    with pytest.raises(SpecGateError, match=named):
+        engine.approve_spec(spec_id)
+
+    _answer_templates(engine, spec_id)
+    assert engine.approve_spec(spec_id).status is SpecStatus.APPROVED
+
+
+def test_approve_refuses_a_question_an_older_clarify_resolved_itself(engine) -> None:
+    spec_id = _approvable_spec(engine)
+    manifest = engine.spec_clarify(spec_id)
+    manifest.open_questions[0].resolution = TEMPLATE_RESOLUTION
+    engine.write_manifest(manifest)
+
+    with pytest.raises(SpecGateError, match="Q1"):
+        engine.approve_spec(spec_id)
+
+
+def test_approve_names_every_reason_at_once(engine) -> None:
+    spec_id = _approvable_spec(engine)
+    engine.spec_clarify(spec_id)
+    manifest = engine.spec_plan(spec_id)
+    manifest.repos = []
+    engine.write_manifest(manifest)
+
+    with pytest.raises(SpecGateError, match=r"repositories.*ADR-1.*Q1"):
+        engine.approve_spec(spec_id)
+
+
+def test_plan_puts_no_placeholder_in_an_approved_spec(engine) -> None:
+    spec_id = _approvable_spec(engine)
+    engine.approve_spec(spec_id)
+
+    planned = engine.spec_plan(spec_id)
+
+    assert planned.plan_ref == "plan.md"
+    assert planned.decisions == []
+
+
 def test_approve_then_tasks_succeeds(engine) -> None:
     spec_id = _approvable_spec(engine)
     engine.spec_clarify(spec_id)
     engine.spec_plan(spec_id)
+    _answer_templates(engine, spec_id)
 
     approved = engine.approve_spec(spec_id)
     assert approved.status is SpecStatus.APPROVED
@@ -396,6 +455,7 @@ def test_latest_validation_reflects_recorded_verification(engine) -> None:
     spec_id = _approvable_spec(engine)
     engine.spec_clarify(spec_id)
     engine.spec_plan(spec_id)
+    _answer_templates(engine, spec_id)
     engine.approve_spec(spec_id)
     tasks = engine.spec_tasks(spec_id)
     task = tasks[0]
@@ -421,6 +481,7 @@ def test_latest_validation_is_non_mutating(engine) -> None:
     spec_id = _approvable_spec(engine)
     engine.spec_clarify(spec_id)
     engine.spec_plan(spec_id)
+    _answer_templates(engine, spec_id)
     engine.approve_spec(spec_id)
     tasks = engine.spec_tasks(spec_id)
     engine.record_verification(

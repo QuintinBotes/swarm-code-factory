@@ -4,7 +4,7 @@ Real handlers and a real ``SqlAlchemyWorkflowStore`` over a file-backed SQLite
 database, so the API and the worker's activities use separate connections as
 they do in production: the worker only sees a row the API committed. Temporal
 itself is a fake client whose Update runs the worker's real
-``forge.persist_transition`` activity.
+``scf.persist_transition`` activity.
 """
 
 from __future__ import annotations
@@ -66,6 +66,8 @@ class _FakeHandle:
 
 class _FakeTemporalClient:
     """Records started workflows; an Update runs the worker's projection activity."""
+
+    namespace = "scf"
 
     def __init__(self, factory: sessionmaker[Session]) -> None:
         self.activities = build_activities(factory)
@@ -210,7 +212,7 @@ def test_ownership_is_read_from_the_row_after_the_registry_is_emptied(
 def test_the_run_read_returns_each_recorded_check(
     factory: sessionmaker[Session], client_as: Callable[[uuid.UUID], TestClient]
 ) -> None:
-    """#172 criterion 4: the evidence forge.run_checks records is on GET /workflow/runs/{id}."""
+    """#172 criterion 4: the evidence scf.run_checks records is on GET /workflow/runs/{id}."""
     client = client_as(WS)
     run_id = _start(client)
     check = {
@@ -385,7 +387,7 @@ def test_leaving_a_gate_without_its_approval_expires_the_open_request(
     )
     client = TestClient(app)
     run_id = _start(client)
-    # The run waits at its spec gate, with the request forge.create_approval opened.
+    # The run waits at its spec gate, with the request scf.create_approval opened.
     with factory() as session:
         row = session.get(DbWorkflowRun, run_id)
         assert row is not None

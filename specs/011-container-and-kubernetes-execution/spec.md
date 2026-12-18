@@ -272,7 +272,7 @@ their repository.
 
 ## Assumptions
 
-- Runs driven by the Temporal worker (`apps/worker/scf_worker/temporal_main.py`) are out of scope. This spec covers the Celery task `forge.agent.run`.
+- Runs driven by the Temporal worker (`apps/worker/scf_worker/temporal_main.py`) are out of scope. This spec covers the Celery task `scf.agent.run`.
 - The delegated executor of ADR-0012 (third-party command-line agents inside the sandbox) is out of scope. "Executor" here means where SCF's own loop runs.
 - The run process is SCF's own code and is trusted to the same degree as the worker. It is isolated to bound resources and to hold fewer credentials, not because it is treated as hostile. Agent commands are the untrusted part and stay in a sandbox session.
 - The worker image is reused for run units with a different entry point. No new image is published.

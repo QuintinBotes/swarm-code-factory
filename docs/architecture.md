@@ -62,7 +62,7 @@ packages/
   knowledge-core/ scf_knowledge      Hybrid retrieval (pgvector + FTS + RRF + rerank)
   integration-sdk/scf_integrations   Integrations incl. PM adapters
   mcp-sdk/        scf_mcp            MCP gateway SDK
-  policy-sdk/     scf_policy         .forge/policy.yaml engine
+  policy-sdk/     scf_policy         .scf/policy.yaml engine
   skill-sdk/      scf_skill          Skill profiles
   evaluation/     scf_eval           Eval harness + release-readiness gate
   auth-sdk/       scf_auth           Auth, secrets vault, BYOK, SSO/SCIM

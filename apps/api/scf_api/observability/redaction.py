@@ -16,6 +16,8 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from scf_contracts.redaction import PLATFORM_KEY_PATTERN
+
 #: The replacement token substituted for any redacted secret.
 REDACTED = "[REDACTED]"
 
@@ -53,6 +55,8 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
     # AWS access key id.
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    # SCF's own API keys and service tokens.
+    re.compile(PLATFORM_KEY_PATTERN),
     # A run token (#256), such as one an agent read from its environment.
     re.compile(r"\bscf_run_[A-Za-z0-9_\-]{8,}"),
     # A token in a logged URL's query, such as the access-log line of a sign-in link.

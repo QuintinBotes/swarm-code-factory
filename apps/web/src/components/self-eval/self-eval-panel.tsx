@@ -16,7 +16,7 @@ export interface SelfEvalPanelProps {
  * Self-Eval Gate settings panel (trust layer, Phase A): the workspace's
  * private per-repo suite, the frozen baseline the gate defends, the last
  * scoring run, the gate's current posture for pending config changes, and a
- * "run self-eval" action that enqueues the worker-owned `forge.self_eval.run`
+ * "run self-eval" action that enqueues the worker-owned `scf.self_eval.run`
  * task via `POST /ao/self-eval/runs`. Every state is backed by
  * `GET /ao/self-eval/status`; the Phase-A limitation is stated inline rather
  * than hidden.
@@ -121,7 +121,7 @@ export function SelfEvalPanel({ client = apiClient }: SelfEvalPanelProps) {
             role="status"
             className="text-sm text-success"
           >
-            Run queued — the <Mono>forge.self_eval.run</Mono> worker task will
+            Run queued — the <Mono>scf.self_eval.run</Mono> worker task will
             attempt to score the private suite; if it can score, it records the
             baseline. Refresh in a few minutes.
           </p>
@@ -148,7 +148,7 @@ export function SelfEvalPanel({ client = apiClient }: SelfEvalPanelProps) {
         baseline the gate cannot block anything, and even with one, a stock
         deployment no-ops at config-change time until an eval runner is
         injected — baselines are recorded only by the worker-owned{" "}
-        <Mono>forge.self_eval.run</Mono> task queued above.
+        <Mono>scf.self_eval.run</Mono> task queued above.
       </p>
     </section>
   );
@@ -186,7 +186,7 @@ function SuiteBlock({ status }: { status: SelfEvalStatusOut }) {
       ) : (
         <p data-testid="self-eval-no-suite" className="text-xs text-muted-foreground">
           No private suite yet — one is minted from your merged PRs by the{" "}
-          <Mono>forge.self_eval.mint</Mono> worker task.
+          <Mono>scf.self_eval.mint</Mono> worker task.
         </p>
       )}
     </FactBlock>

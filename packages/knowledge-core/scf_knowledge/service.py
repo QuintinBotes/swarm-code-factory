@@ -32,10 +32,11 @@ reported as :attr:`rerank_status` ``"off"`` (weighted-RRF order).
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 
 from scf_contracts.dtos import Chunk, IndexResult, KnowledgeScope, Ranked, RetrievedChunk
 from scf_contracts.protocols import EmbeddingClient, RerankerClient
+from scf_knowledge.removed import RemovalKey
 from scf_knowledge.retriever import HybridRetriever
 from scf_knowledge.stores import Bm25Store, PgVectorStore, SessionFactory
 
@@ -135,16 +136,21 @@ class KnowledgeService:
         rerank_enabled: bool = True,
         rerank_budget_ms: int = DEFAULT_RERANK_BUDGET_MS,
         search_timeout_ms: int | None = None,
+        removal_key: RemovalKey | None = None,
     ) -> KnowledgeService:
         """Build a service from a DB session factory and BYOK clients.
 
         ``embedding_client=None`` selects honest BM25-only mode (ADR-0018);
         ``reranker=None`` selects rerank-off (weighted-RRF order).
         ``search_timeout_ms`` bounds each leg's queries on Postgres; past it a
-        search raises :class:`~scf_knowledge.stores.SearchTimeoutError`.
+        search raises :class:`~scf_knowledge.stores.SearchTimeoutError`. ``removal_key``
+        lets indexing recognise what was removed for good (#759).
         """
         vector_store = PgVectorStore(
-            session_factory, embedding_client, search_timeout_ms=search_timeout_ms
+            session_factory,
+            embedding_client,
+            search_timeout_ms=search_timeout_ms,
+            removal_key=removal_key,
         )
         keyword_store = Bm25Store(session_factory, search_timeout_ms=search_timeout_ms)
         retriever = HybridRetriever(
@@ -209,6 +215,14 @@ class KnowledgeService:
         """Embed rows indexed before an embedder was configured (see the store)."""
         return self._require_store().embed_missing(source_id)
 
+    def refresh_counts(self, source_id: str) -> None:
+        """Store ``source_id``'s chunk and file counts on its row (see the store)."""
+        self._require_store().refresh_counts(source_id)
+
+    def redactor(self, source_id: str) -> Callable[[str], str]:
+        """What masks text before it is stored for ``source_id`` (see the store)."""
+        return self._require_store().redactor(source_id)
+
     # -- sync surface (Task 1.4): makes the service a ``sync.SyncStore``) ---- #
 
     def source_paths(self, source_id: str) -> set[str]:
@@ -219,9 +233,19 @@ class KnowledgeService:
         """Delete every indexed chunk of ``source_id`` whose path is in ``paths``."""
         return self._require_store().delete_source_paths(source_id, paths)
 
+    def documents_gone(self, source_id: str, paths: Iterable[str]) -> None:
+        """Note that a source no longer has the documents at ``paths`` (see the store)."""
+        self._require_store().documents_gone(source_id, paths)
+
     def delete_stale(self, source_id: str, current: Mapping[str, Collection[str]]) -> int:
         """Delete chunks at ``current``'s paths whose hash is no longer listed there."""
         return self._require_store().delete_stale(source_id, current)
+
+    def delete_source(
+        self, source_id: str, *, progress: Callable[[int], None] | None = None
+    ) -> int:
+        """Delete ``source_id``, its chunks and its sync history (see the store)."""
+        return self._require_store().delete_source(source_id, progress=progress)
 
     @property
     def session_factory(self) -> SessionFactory:

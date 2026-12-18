@@ -12,14 +12,18 @@ without Celery or a live database:
   connection, never a credential of its own.
 * :func:`sync_source_task` — the thin Celery task that builds the default service
   from configuration and delegates to the pure helpers.
+* :func:`delete_source_task` — deletes a source and its chunks (#673).
 * :func:`sweep_abandoned_sync_runs` — on beat, fails the sync runs a dead worker
   left open (#560).
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
 import re
+import signal
 import subprocess  # nosec B404  # only to read a failed git call's stderr; nothing is run here
 import uuid
 from collections.abc import Callable, Mapping
@@ -27,6 +31,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 from celery.exceptions import SoftTimeLimitExceeded
+from celery.signals import worker_shutting_down
+from celery.worker.state import active_requests
 from pydantic import ValidationError
 from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -39,6 +45,7 @@ from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
 from scf_db.session import create_session_factory
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient, RetryPolicy
 from scf_knowledge import KnowledgeService, full_sync, sync_source
+from scf_knowledge.interrupts import SyncStopped
 from scf_knowledge.sync import (
     PageClient,
     SyncProgress,
@@ -58,10 +65,12 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ABANDONED",
+    "STOPPED",
     "SYNC_RUN_STALE_ENV",
     "SYNC_TIME_LIMIT_ENV",
     "TRACKER_NOT_CONNECTED",
     "TrackerNotConnectedError",
+    "delete_source_task",
     "github_tracker_client",
     "sweep_abandoned_sync_runs",
     "sync_files",
@@ -75,6 +84,8 @@ TRACKER_NOT_CONNECTED = "tracker_not_connected"
 
 #: The error of a sync run the sweep ended: it reported no progress within the timeout.
 ABANDONED = "abandoned: no progress reported before the staleness timeout"
+#: The error of a run whose worker was told to stop, by a restart or a deploy (#833).
+STOPPED = "abandoned: the worker was stopped"
 #: Seconds a pending or running sync run may go without progress (#560).
 SYNC_RUN_STALE_ENV = "SCF_KNOWLEDGE_SYNC_STALE_SECONDS"
 #: Seconds a sync task runs before its soft time limit; the hard limit is 300 s later (#585).
@@ -93,6 +104,10 @@ class TrackerNotConnectedError(LookupError):
     """No connected GitHub Issues integration covers a tracker source's repository."""
 
     code = TRACKER_NOT_CONNECTED
+
+
+class _WorkerStopping(SyncStopped):
+    """Raised in a sync or deletion whose worker was told to stop."""
 
 
 def sync_files(
@@ -256,10 +271,10 @@ def _start_run(store: KnowledgeService, run_id: str | None) -> dict[str, Any] | 
     return None if other is None else {"refused": True, "running_sync_run_id": str(other)}
 
 
-def _timed_out(exc: BaseException | None) -> bool:
-    """The soft time limit fired, also when an error raised while unwinding masks it."""
+def _raised(kind: type[Exception], exc: BaseException | None) -> bool:
+    """``exc`` is a ``kind``, also when an error raised while unwinding masks it."""
     while exc is not None:
-        if isinstance(exc, SoftTimeLimitExceeded):
+        if isinstance(exc, kind):
             return True
         exc = exc.__cause__ or exc.__context__
     return False
@@ -277,7 +292,9 @@ def _fail_run(store: KnowledgeService, run_id: str | None, exc: Exception) -> No
                     run.status, run.finished_at = RunStatus.FAILED, datetime.now(UTC)
                     run.error = (
                         f"time limit exceeded after {run.resources_seen} files"
-                        if _timed_out(exc)
+                        if _raised(SoftTimeLimitExceeded, exc)
+                        else STOPPED
+                        if _raised(_WorkerStopping, exc)
                         else _failure(exc)
                     )
                     session.commit()
@@ -313,6 +330,10 @@ def _counts(result: IndexResult) -> dict[str, int]:
     }
 
 
+def _stop(signum: int, frame: object) -> None:
+    raise _WorkerStopping
+
+
 #: The tracker client factory the task uses (tests swap in a fake).
 tracker_client_factory: TrackerClientFactory = _github_tracker_client
 
@@ -320,7 +341,7 @@ tracker_client_factory: TrackerClientFactory = _github_tracker_client
 @celery_app.task(
     bind=True,
     base=ScfTask,
-    name="forge.knowledge.sync_source",
+    name="scf.knowledge.sync_source",
     soft_time_limit=SYNC_TIME_LIMIT,
     time_limit=SYNC_TIME_LIMIT + 300,
     throws=(ValueError,),  # a bad ref or a refused policy: logged without a traceback
@@ -355,6 +376,7 @@ def sync_source_task(
     service = build_knowledge_service()
     if (refusal := _start_run(service, sync_run_id)) is not None:
         return refusal
+    previous = signal.signal(signal.SIGUSR2, _stop)
     try:
         result = _sync(
             service, source_id, files, root, SyncMode(mode), base_ref, head_ref, prune, sync_run_id
@@ -373,6 +395,8 @@ def sync_source_task(
     except Exception as exc:  # the soft time limit too: no exception leaves the run running
         _fail_run(service, sync_run_id, exc)
         raise
+    finally:
+        signal.signal(signal.SIGUSR2, previous)
     return result.model_dump()
 
 
@@ -418,6 +442,50 @@ def _sync(
     if not result.errors:  # a sync that raised or reported errors is not fresh
         _record_sync(service, source_id)
     return result
+
+
+@celery_app.task(
+    bind=True,
+    base=ScfTask,
+    name="knowledge.delete_source",
+    soft_time_limit=SYNC_TIME_LIMIT,
+    time_limit=SYNC_TIME_LIMIT + 300,
+)
+def delete_source_task(self: ScfTask, source_id: str, *, sync_run_id: str) -> dict[str, Any]:
+    """Celery entrypoint: delete ``source_id`` and its chunks (``DELETE /knowledge/sources/{id}``).
+
+    ``sync_run_id`` is the run the API recorded: while it is open no sync of the
+    source starts, and it goes with the source. A failed deletion fails the run,
+    leaving the source with its remaining chunks, to be deleted again.
+    """
+    service = build_knowledge_service()
+    if (refusal := _start_run(service, sync_run_id)) is not None:
+        return refusal
+    previous = signal.signal(signal.SIGUSR2, _stop)
+    try:
+        deleted = service.delete_source(
+            source_id,
+            progress=lambda done: _update_run(service, sync_run_id, chunks_deleted=done),
+        )
+    except Exception as exc:
+        _fail_run(service, sync_run_id, exc)
+        raise
+    finally:
+        signal.signal(signal.SIGUSR2, previous)
+    return {"source_id": source_id, "chunks_deleted": deleted}
+
+
+@worker_shutting_down.connect
+def _stop_syncs(**_kwargs: object) -> None:
+    """End the running syncs and deletions of a worker that is told to stop (#833).
+
+    Celery waits for them, but they outlast a container's grace period: killed with the
+    worker, they would leave their runs open and their sources refused until the sweep.
+    """
+    for request in list(active_requests):
+        if request.name in (sync_source_task.name, delete_source_task.name):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(request.worker_pid, signal.SIGUSR2)
 
 
 def sweep_abandoned_sync_runs(

@@ -19,6 +19,8 @@ import os
 import subprocess
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +28,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import StaticPool, create_engine, select
+from sqlalchemy import StaticPool, create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.main import create_app
@@ -39,8 +41,15 @@ from scf_api.settings import get_settings
 from scf_contracts import Chunk
 from scf_contracts.enums import SyncMode
 from scf_db.base import Base
-from scf_db.models import KnowledgeSource, KnowledgeSyncRun, RetrievalChunk, Workspace
+from scf_db.models import (
+    AuditLog,
+    KnowledgeSource,
+    KnowledgeSyncRun,
+    RetrievalChunk,
+    Workspace,
+)
 from scf_db.models.enums import RunStatus
+from scf_db.models.world import WorldAllowance, WorldDocument
 from scf_db.session import create_session_factory
 from scf_knowledge import (
     DeterministicEmbeddingClient,
@@ -645,7 +654,7 @@ def test_sync_of_a_tracker_source_enqueues_the_worker_sync(
     assert resp.status_code == 202, resp.text
     assert resp.json() == {"status": "enqueued", "source_id": str(tracker), "sync_run_id": None}
     assert enqueued == [str(tracker)]
-    assert knowledge_router.SYNC_SOURCE_TASK == "forge.knowledge.sync_source"
+    assert knowledge_router.SYNC_SOURCE_TASK == "scf.knowledge.sync_source"
 
     # Another tenant's tracker is never enqueued.
     other_ws, _ = _seed_other_workspace(session_factory)
@@ -784,8 +793,8 @@ def test_a_policy_linked_outside_the_root_fails_the_run_without_its_content(
     outside = tmp_path / "outside.txt"
     outside.write_text(f"{planted}: 1\n", encoding="utf-8")
     repo = sync_dir / "repo"
-    (repo / ".forge").mkdir(parents=True)
-    (repo / ".forge" / "policy.yaml").symlink_to(outside)
+    (repo / ".scf").mkdir(parents=True)
+    (repo / ".scf" / "policy.yaml").symlink_to(outside)
     (repo / "app.py").write_text("app = 1\n", encoding="utf-8")
 
     resp = client.post("/knowledge/sync", json={"source_id": str(source_id), "root": "repo"})
@@ -860,6 +869,7 @@ def test_sources_are_workspace_scoped_with_counts_and_embedding_coverage(
         ).one()
         first.embedding = None
         session.commit()
+    service.refresh_counts(str(source_id))
     empty = _add_source(session_factory, WORKSPACE_ID, kind="document", uri="docs/handbook")
     _, foreign = _seed_other_workspace(session_factory)
     service.index(str(foreign), [Chunk(content="other tenant", path="x.md")])
@@ -871,11 +881,39 @@ def test_sources_are_workspace_scoped_with_counts_and_embedding_coverage(
     # Sorted by name ("api" < "s"); the other workspace's source never appears.
     assert [r["id"] for r in rows] == [str(source_id), str(empty)]
     api, docs = rows
-    assert (api["chunk_count"], api["embedded_chunk_count"]) == (3, 2)
+    assert (api["chunk_count"], api["embedded_chunk_count"], api["file_count"]) == (3, 2, 3)
     assert api["newest_chunk_at"] is not None
     assert (api["kind"], api["uri"], api["sync_mode"]) == ("repo", "github.com/org/api", "full")
     assert (docs["chunk_count"], docs["embedded_chunk_count"]) == (0, 0)
     assert docs["newest_chunk_at"] is None
+
+
+def test_the_list_reads_stored_counts_and_never_the_chunk_table(
+    client: TestClient, session_factory: sessionmaker[Session], source_id: uuid.UUID
+) -> None:
+    """#675: a sync and an index request store the counts; the list only reads them."""
+
+    def counts() -> tuple[int, int, int]:
+        (row,) = client.get("/knowledge/sources").json()
+        return row["chunk_count"], row["embedded_chunk_count"], row["file_count"]
+
+    sync = {"source_id": str(source_id), "files": {"a.md": "# A\n\nalpha\n", "b.md": "# B\n"}}
+    assert client.post("/knowledge/sync", json=sync).status_code == 200
+    chunks, embedded, files = counts()
+    assert chunks == embedded >= 2 and files == 2
+    sync["files"] = {"b.md": "# B\n"}  # a.md vanished
+    assert client.post("/knowledge/sync", json=sync).status_code == 200
+    assert counts() == (1, 1, 1)
+    assert client.post("/knowledge/index", json=_index_payload(source_id)).status_code == 200
+
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+    event.listen(
+        engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql.lower())
+    )
+    assert counts() == (4, 4, 4)
+    assert any("knowledge_source" in sql for sql in statements)
+    assert not [sql for sql in statements if "retrieval_chunk" in sql or "count(" in sql]
 
 
 def test_sources_flag_a_sync_older_than_the_freshness_sla(
@@ -986,6 +1024,7 @@ def test_sources_never_return_config_or_uri_credentials(
         "stale",
         "chunk_count",
         "embedded_chunk_count",
+        "file_count",
         "newest_chunk_at",
     }
 
@@ -1119,3 +1158,151 @@ def test_a_sync_that_reports_errors_does_not_record_freshness(
 
     assert resp.status_code == 200, resp.text
     assert _last_synced(session_factory, source_id) is None
+
+
+# --------------------------------------------------------------------------- #
+# /knowledge/sources/{id}/reading: reading a source for facts (#760)           #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("role", ["viewer", "member", "admin"])
+def test_every_source_starts_off_and_only_an_admin_switches_one_on(
+    client: TestClient,
+    source_id: uuid.UUID,
+    authenticate_app: Callable[..., FastAPI],
+    role: str,
+) -> None:
+    from scf_api.deps import Principal
+    from scf_contracts import UserRole
+
+    authenticate_app(
+        client.app,
+        Principal(
+            user_id=uuid.uuid4(),
+            workspace_id=uuid.UUID(WORKSPACE_ID),
+            role=UserRole(role),
+            auth_method="test",
+            scopes=["*"],
+        ),
+    )
+    url = f"/knowledge/sources/{source_id}/reading"
+    off = client.get(url)
+    assert off.status_code == 200, off.text
+    assert (off.json()["pages_per_day"], off.json()["pages_today"]) == (0, 0)
+
+    put = client.put(url, json={"pages_per_day": 25})
+
+    allowed = role == "admin"
+    assert put.status_code == (200 if allowed else 403), put.text
+    assert client.get(url).json()["pages_per_day"] == (25 if allowed else 0)
+
+
+def test_the_reading_is_audited_and_says_what_it_used_and_cost(
+    client: TestClient, session_factory: sessionmaker[Session], source_id: uuid.UUID
+) -> None:
+    url = f"/knowledge/sources/{source_id}/reading"
+    with session_factory() as session:
+        source = session.get_one(KnowledgeSource, source_id)
+        source.config = {"include_commits": True, "world": {"queued_sync": "then"}}
+        for version, (status, text, cost) in enumerate(
+            [
+                ("done", "a", "0.5"),
+                ("waiting", "a", "0"),
+                ("failed", "a", "0.25"),
+                ("failed", None, "0"),  # too long to read
+                ("cancelled", "a", "0"),
+            ]
+        ):
+            session.add(
+                WorldDocument(
+                    workspace_id=source.workspace_id,
+                    knowledge_source_id=source_id,
+                    source_ref="a",
+                    path="a.md",
+                    version=version,
+                    content_hash="a",
+                    text=text,
+                    status=status,
+                    attempts=4,
+                    error="why",
+                    cost_usd=Decimal(cost),
+                )
+            )
+        session.add(
+            WorldAllowance(
+                workspace_id=source.workspace_id,
+                bucket=f"source:{source_id}",
+                day=datetime.now(UTC).date(),
+                used=7,
+            )
+        )
+        session.commit()
+
+    seen = client.get(url).json()
+    assert (seen["pages_today"], seen["cost_usd"]) == (7, 0.75)
+    assert seen["documents"] == {"done": 1, "waiting": 1, "failed": 2, "cancelled": 1}
+
+    # Off, then on: what waited or failed is tried again, unless it cannot be read at all.
+    assert client.put(url, json={"pages_per_day": 0}).json()["documents"] == seen["documents"]
+    saved = client.put(url, json={"pages_per_day": 25}).json()
+    assert saved["documents"] == {"done": 1, "pending": 2, "failed": 1, "cancelled": 1}
+
+    with session_factory() as session:
+        assert session.get_one(KnowledgeSource, source_id).config == {
+            "include_commits": True,
+            "world": {"queued_sync": "then", "pages_per_day": 25},
+        }
+        entries = session.scalars(
+            select(AuditLog).where(AuditLog.action == "knowledge_source.reading_changed")
+        ).all()
+        changes = [(e.before, e.after) for e in entries]
+        off, on = ({"pages_per_day": pages, "versions_kept": 5} for pages in (0, 25))
+        assert (off, on) in changes
+
+
+@pytest.mark.parametrize("pages", [-1, 10_001, "x", None])
+def test_a_daily_limit_out_of_bounds_is_refused(
+    client: TestClient, source_id: uuid.UUID, pages: object
+) -> None:
+    url = f"/knowledge/sources/{source_id}/reading"
+    assert client.put(url, json={"pages_per_day": pages}).status_code == 422
+    assert client.get(url).json()["pages_per_day"] == 0
+
+
+def test_an_admin_says_how_many_versions_of_a_document_are_kept(
+    client: TestClient, source_id: uuid.UUID, session_factory: sessionmaker[Session]
+) -> None:
+    url = f"/knowledge/sources/{source_id}/reading"
+    with session_factory() as session:
+        for version in (1, 2, 3):
+            session.add(
+                WorldDocument(
+                    workspace_id=uuid.UUID(WORKSPACE_ID),
+                    knowledge_source_id=source_id,
+                    source_ref="a",
+                    version=version,
+                    content_hash="a",
+                    text="words",
+                    status="done",
+                )
+            )
+        session.commit()
+    assert client.get(url).json()["versions_kept"] == 5
+    for bad in (0, 51):
+        assert client.put(url, json={"pages_per_day": 0, "versions_kept": bad}).status_code == 422
+    saved = client.put(url, json={"pages_per_day": 0, "versions_kept": 1})
+    assert saved.json()["versions_kept"] == 1
+    # A limit saved without it leaves it as it is.
+    assert client.put(url, json={"pages_per_day": 3}).json()["versions_kept"] == 1
+    with session_factory() as session:
+        rows = session.scalars(select(WorldDocument).order_by(WorldDocument.version))
+        assert [row.text for row in rows] == [None, None, "words"]
+
+
+def test_the_reading_of_another_workspaces_source_is_not_found(
+    client: TestClient, session_factory: sessionmaker[Session], source_id: uuid.UUID
+) -> None:
+    _, foreign = _seed_other_workspace(session_factory)
+    url = f"/knowledge/sources/{foreign}/reading"
+    assert client.get(url).status_code == 404
+    assert client.put(url, json={"pages_per_day": 5}).status_code == 404

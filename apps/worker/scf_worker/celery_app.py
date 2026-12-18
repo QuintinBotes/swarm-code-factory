@@ -10,9 +10,16 @@ pre-imports the task modules so their ``@celery_app.task`` registrations are pre
 
 from __future__ import annotations
 
-from celery import Celery
+from celery import Celery, Task
+from celery.signals import celeryd_init
 
 from scf_api.settings import redis_url_from_env
+from scf_contracts.legacy_names import (
+    CELERY_QUEUE,
+    LEGACY_TASK_PREFIX,
+    TASK_PREFIX,
+    warn_once,
+)
 
 
 def get_broker_url() -> str:
@@ -21,7 +28,7 @@ def get_broker_url() -> str:
 
 
 celery_app = Celery(
-    "forge",
+    "scf",
     broker=get_broker_url(),
     backend=get_broker_url(),
     include=[
@@ -29,8 +36,13 @@ celery_app = Celery(
         "scf_worker.syncer",
         "scf_worker.agent_runner",
         "scf_worker.run_export",
+        "scf_worker.readiness",
+        "scf_worker.auto_approver",
+        "scf_worker.earned_autonomy",
         "scf_worker.launched_runs",
         "scf_worker.run_lessons",
+        "scf_worker.benchmark_checks",
+        "scf_worker.world_reading",
         "scf_worker.tasks.incident",
         "scf_worker.tasks.sandbox",
         "scf_worker.tasks.knowledge_mcp",
@@ -49,19 +61,73 @@ celery_app = Celery(
         "scf_worker.tasks.deployments",
         "scf_worker.tasks.pm_sync",
         "scf_worker.tasks.slack_digest",
+        "scf_worker.tasks.paging",
         "scf_worker.tasks.triage",
         "scf_worker.beat",
     ],
 )
-celery_app.conf.task_default_queue = "forge"
+celery_app.conf.task_default_queue = CELERY_QUEUE
+
+#: Task names from before the rename that do not follow ``forge.X`` -> ``scf.X``.
+_LEGACY_TASK_NAMES = {
+    "forge_worker.tasks.incident.run_incident_diagnosis": (
+        "scf_worker.tasks.incident.run_incident_diagnosis"
+    ),
+}
+
+
+def legacy_task_names(app: Celery = celery_app) -> dict[str, str]:
+    """Each old task name still accepted until 0.2.0, mapped to its task's name now."""
+    names = {
+        LEGACY_TASK_PREFIX + name.removeprefix(TASK_PREFIX): name
+        for name in app.tasks
+        if name.startswith(TASK_PREFIX)
+    }
+    names.update({old: new for old, new in _LEGACY_TASK_NAMES.items() if new in app.tasks})
+    return names
+
+
+def register_legacy_task_names(app: Celery = celery_app) -> list[str]:
+    """Register every old task name as an alias of its task; return the names added.
+
+    A message sent before the upgrade (queued in Redis, or by a beat schedule written
+    then) names the old task: the alias runs the same task, logging once that the
+    old name is deprecated. Idempotent.
+    """
+    added = []
+    for old, new in legacy_task_names(app).items():
+        if old in app.tasks:
+            continue
+        task_cls = type(app.tasks[new])
+
+        def __call__(
+            self: Task, *args: object, _old: str = old, _new: str = new, **kwargs: object
+        ) -> object:
+            warn_once(f"Celery task {_old}", _new)
+            return super(type(self), self).__call__(*args, **kwargs)
+
+        alias = type(task_cls.__name__, (task_cls,), {"name": old, "__call__": __call__})
+        app.tasks.register(alias())
+        added.append(old)
+    return added
+
 
 # HARD-11: apply the env-driven reliability knobs (acks_late + reject-on-lost so
 # an interrupted task re-queues, fair prefetch, per-child task cap bounding
 # memory, soft/hard time limits for runaway tasks). Default-on with safe
 # defaults so dev/test are unaffected; overridden via SCF_* env vars.
-from scf_worker.reliability import configure_reliability  # noqa: E402
+from scf_worker.reliability import configure_reliability, fit_visibility_timeout  # noqa: E402
 
-configure_reliability(celery_app)
+#: The limits applied, which ``forge.agent.run`` takes its own from (#635).
+RELIABILITY = configure_reliability(celery_app)
+
+
+def _fit_visibility_timeout(**_kwargs: object) -> None:
+    """Once the worker has imported every task, before it connects to the broker (#635)."""
+    fit_visibility_timeout(celery_app)
+
+
+celeryd_init.connect(_fit_visibility_timeout, weak=False)
 
 
 # F38 + HARD-10: one shared telemetry init per worker process (env-driven; the
@@ -119,7 +185,10 @@ try:  # connecting the signal is safe at import; it fires only in real workers
 
     worker_init.connect(_init_worker_embedder, weak=False)
     worker_init.connect(_init_run_executor, weak=False)
+    # After the task modules are imported (the loader imports them before worker_init)
+    # and before the consumer maps task names to handlers.
+    worker_init.connect(lambda **_: register_legacy_task_names(), weak=False)
 except Exception:  # pragma: no cover - celery signal API unavailable
     pass
 
-__all__ = ["celery_app", "get_broker_url"]
+__all__ = ["celery_app", "get_broker_url", "legacy_task_names", "register_legacy_task_names"]

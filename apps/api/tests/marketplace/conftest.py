@@ -315,7 +315,7 @@ def client_factory(
                 user_id=_ROLE_USER.get(role, ADMIN_ID),
                 workspace_id=workspace_id,
                 role=role,
-                email="mp-test@forge.local",
+                email="mp-test@scf.local",
                 auth_method="test",
                 scopes=["*"],
             )

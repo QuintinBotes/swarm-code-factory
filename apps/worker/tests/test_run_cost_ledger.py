@@ -188,13 +188,13 @@ def test_a_ledger_failure_is_logged_and_counted_and_the_run_completes(
     monkeypatch: pytest.MonkeyPatch, factory, seeded, caplog: pytest.LogCaptureFixture
 ) -> None:
     """AC-3: a failed write never aborts the run."""
-    metrics = RecordingMetrics(service="forge-worker")
+    metrics = RecordingMetrics(service="scf-worker")
     meter = build_usage_meter(factory, ledger=_BrokenLedger(factory), metrics=metrics)
     with caplog.at_level(logging.ERROR):
         result = _run(monkeypatch, seeded, meter, _turns())
 
     assert result["status"] == "succeeded"
-    assert metrics.counter_value("forge_cost_emit_failures_total", reason="ledger") == 3
+    assert metrics.counter_value("scf_cost_emit_failures_total", reason="ledger") == 3
     assert "cost ledger write failed" in caplog.text
     assert _rows(factory) == []
 
@@ -234,7 +234,7 @@ def test_a_runs_cost_reads_back_through_the_cost_route(
         user_id=uuid.uuid4(),
         workspace_id=seeded["ws"],
         role=UserRole.VIEWER,
-        email="cost-test@forge.local",
+        email="cost-test@scf.local",
         auth_method="test",
         scopes=["*"],
     )

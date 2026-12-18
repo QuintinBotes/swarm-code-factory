@@ -102,6 +102,11 @@ and runs tracked in one place. If you already live in another tool, SCF can
 sync to it instead — see *Integrations* below and
 [BYO board](./integrations/byok-and-boards.md).
 
+A run moves its task: to **in progress** when it starts, to **in review** when it
+succeeds or opens its pull request, to **blocked** when it fails or needs a person,
+and to **done** when its pull request merges. A status a person sets during the run
+stays. The task's card links its last run and names the run's branch.
+
 ## Knowledge & retrieval (RAG)
 
 The **knowledge pipeline** (`scf_knowledge`) grounds agents in your codebase
@@ -116,6 +121,18 @@ The **approval system** (`scf_approval`) gates sensitive agent actions behind
 a human decision. When an agent reaches a gated action it pauses and enqueues an
 approval; a human approves or rejects before the action proceeds. Human-in-the-
 loop where it matters, autonomous everywhere else.
+
+By default, another member must decide an approval request you raise.
+`POST /approvals` records the caller as `user:<id>` in `requested_actor`.
+If you try to decide your own request, the API returns `403` with a reason.
+This rule also requires another member to approve a spec if you saved its
+latest version. Requests raised by an agent or the system are unaffected,
+and an agent can never approve its own run.
+
+In a single-person workspace, an admin can send `PUT /approvals/settings`
+with `{"requester_may_decide": true}` to allow both decisions. The change is
+audited as `approvals.settings_updated`. Read the current setting with
+`GET /approvals/settings`.
 
 ## Trust layer
 
@@ -164,7 +181,7 @@ recent editor.
 
 SCF is configured declaratively through SDKs:
 
-- **Policy** (`scf_policy`) — a `.forge/policy.yaml` that constrains what
+- **Policy** (`scf_policy`) — a `.scf/policy.yaml` that constrains what
   agents may do (allowed actions, repos, guardrails).
 - **Skills** (`scf_skill`) — reusable **skill profiles** (e.g. `backend-tdd`)
   that shape how an agent works on a given spec.
@@ -220,7 +237,7 @@ scoped per team and workspace.
 | **Run** | One execution of agent work, fully traced |
 | **Sandbox** | Isolated environment an agent run executes in |
 | **Skill profile** | Reusable configuration for how an agent works |
-| **Policy** | `.forge/policy.yaml` constraining agent actions |
+| **Policy** | `.scf/policy.yaml` constraining agent actions |
 | **RRF** | Reciprocal Rank Fusion (k=60) — fuses semantic + keyword search |
 | **BYOK** | Bring-your-own-key model-provider credentials |
 | **MCP** | Model Context Protocol — tool-source gateway for agents |

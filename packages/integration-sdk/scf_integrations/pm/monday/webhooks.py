@@ -20,9 +20,8 @@ import hmac
 from datetime import UTC, datetime
 from typing import Any
 
+from scf_contracts.legacy_names import PM_SECRET_HEADER as SECRET_HEADER
 from scf_contracts.pm import PMProvider, WebhookEvent
-
-SECRET_HEADER = "x-forge-pm-secret"
 
 # monday.com event "type" -> normalized F18/F40 event_type.
 _EVENT_MAP: dict[str, str] = {

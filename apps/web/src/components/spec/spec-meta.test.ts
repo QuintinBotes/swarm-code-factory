@@ -72,8 +72,8 @@ describe("plain-language lifecycle stepper", () => {
       "Verify",
     ]);
     expect(PLAIN_LIFECYCLE_STEPS.map((s) => s.actionLabel)).toEqual([
-      "Clarify",
-      "Plan",
+      "Add question template",
+      "Add plan template",
       "Approve",
       "Generate tasks",
       "Validate",

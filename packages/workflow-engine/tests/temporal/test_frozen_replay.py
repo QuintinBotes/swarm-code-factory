@@ -18,9 +18,10 @@ from temporalio.client import WorkflowHistory
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.worker import Replayer
 
+from scf_workflow.temporal.names import LEGACY_PREFIX, PREFIX
 from scf_workflow.temporal.payloads import WorkflowParams, WorkflowResult
 from scf_workflow.temporal.worker import feature_workflow_runner
-from scf_workflow.temporal.workflows import FeatureWorkflow
+from scf_workflow.temporal.workflows import FeatureWorkflow, LegacyFeatureWorkflow
 
 pytestmark = pytest.mark.asyncio
 
@@ -32,35 +33,53 @@ _CANCEL = _FIXTURES / "feature_cancel_signal.json"
 _SPEC_CHANGES = _FIXTURES / "feature_spec_changes.json"
 
 
-def _history() -> WorkflowHistory:
-    return WorkflowHistory.from_json("wf-frozen-feature-happy-path", _FIXTURE.read_text())
+def _load(path: Path, workflow_id: str, *, renamed: bool = False) -> WorkflowHistory:
+    """A fixture, recorded under the ``forge.*`` names before the rename.
+
+    ``renamed`` swaps in the ``scf.*`` names, standing for a run started after it.
+    """
+    text = path.read_text()
+    return WorkflowHistory.from_json(
+        workflow_id, text.replace(f'"{LEGACY_PREFIX}.', f'"{PREFIX}.') if renamed else text
+    )
+
+
+def _history(*, renamed: bool = False) -> WorkflowHistory:
+    return _load(_FIXTURE, "wf-frozen-feature-happy-path", renamed=renamed)
 
 
 def _replayer() -> Replayer:
     return Replayer(
-        workflows=[FeatureWorkflow],
+        workflows=[FeatureWorkflow, LegacyFeatureWorkflow],
         workflow_runner=feature_workflow_runner(),
         data_converter=pydantic_data_converter,
     )
 
 
-async def test_frozen_feature_happy_path_replays() -> None:
-    await _replayer().replay_workflow(_history())
+#: Each history replays under the names it was recorded with (a run started before the
+#: rename, drained by the legacy worker) and under the new ones.
+renamed = pytest.mark.parametrize("renamed", [False, True], ids=["forge-names", "scf-names"])
 
 
-async def test_a_one_argument_cancel_history_replays() -> None:
-    history = WorkflowHistory.from_json("wf-frozen-feature-cancel", _CANCEL.read_text())
+@renamed
+async def test_frozen_feature_happy_path_replays(renamed: bool) -> None:
+    await _replayer().replay_workflow(_history(renamed=renamed))
+
+
+@renamed
+async def test_a_one_argument_cancel_history_replays(renamed: bool) -> None:
+    history = _load(_CANCEL, "wf-frozen-feature-cancel", renamed=renamed)
     await _replayer().replay_workflow(history)
 
 
-async def test_a_spec_changes_round_from_before_the_redraft_replays() -> None:
+@renamed
+async def test_a_spec_changes_round_from_before_the_redraft_replays(renamed: bool) -> None:
     """The ``held-out-redraft-288`` patch keeps this history's command order."""
-    text = _SPEC_CHANGES.read_text()
-    history = WorkflowHistory.from_json("wf-frozen-feature-spec-changes", text)
+    history = _load(_SPEC_CHANGES, "wf-frozen-feature-spec-changes", renamed=renamed)
     await _replayer().replay_workflow(history)
 
 
-@workflow.defn(name="forge.FeatureWorkflow")
+@workflow.defn(name="scf.FeatureWorkflow")
 class _ReorderedWorkflow:
     """Same name, one activity before the first persist: a command-order change."""
 
@@ -71,7 +90,7 @@ class _ReorderedWorkflow:
         from scf_contracts import WorkflowState
 
         await workflow.execute_activity(
-            "forge.pause_and_notify", arg=None, start_to_close_timeout=timedelta(seconds=5)
+            "scf.pause_and_notify", arg=None, start_to_close_timeout=timedelta(seconds=5)
         )
         return WorkflowResult(final_state=WorkflowState.CREATED, transition_count=0)
 
@@ -91,4 +110,4 @@ async def test_frozen_replay_catches_a_command_order_change() -> None:
         data_converter=pydantic_data_converter,
     )
     with pytest.raises(workflow.NondeterminismError):
-        await replayer.replay_workflow(_history())
+        await replayer.replay_workflow(_history(renamed=True))

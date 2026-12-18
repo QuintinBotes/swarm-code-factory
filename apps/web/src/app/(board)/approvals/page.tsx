@@ -6,7 +6,14 @@ import { ApprovalInbox } from "@/components/approvals/approval-inbox";
  * nine "must-show" review items and the approve / reject / request-changes /
  * escalate decision bar. Backed by the typed F36 `/approvals` API with
  * optimistic decisions and full keyboard control (`j/k`, `a/x/r/e`).
+ * `?id=` opens that gate (the inbox links here with it, #726).
  */
-export default function ApprovalsPage() {
-  return <ApprovalInbox />;
+export default async function ApprovalsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ id?: string | string[] }>;
+}) {
+  const { id } = await searchParams;
+  const linkedId = typeof id === "string" ? id : undefined;
+  return <ApprovalInbox key={linkedId} linkedId={linkedId} />;
 }

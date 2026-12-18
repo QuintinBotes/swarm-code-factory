@@ -10,8 +10,10 @@ import {
   ShieldQuestion,
   XCircle,
   MinusCircle,
+  TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
+import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { AttestationPanel } from "@/components/attestations/attestation-panel";
@@ -27,7 +29,7 @@ import type {
 import { cn } from "@/lib/utils";
 
 import { ACTION_META, riskBadgeClass, riskLabel } from "./approval-meta";
-import { humanizeKey } from "./format";
+import { actorLabel, humanizeKey } from "./format";
 import { RedTeamBadge } from "./red-team-badge";
 
 // --- small `unknown` narrowing helpers ------------------------------------ //
@@ -54,7 +56,7 @@ function scalar(value: unknown): string | null {
 }
 
 export interface ReviewPanelProps {
-  summary: ApprovalSummary;
+  summary: Pick<ApprovalSummary, "id" | "title">;
   context: ApprovalContext | undefined;
   isLoading: boolean;
   isError: boolean;
@@ -107,17 +109,41 @@ export function ReviewPanel({
       data-testid="review-panel"
       className="flex flex-col gap-5 px-6 py-5"
     >
+      {context.run_held ? (
+        <div
+          data-testid="run-held"
+          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground"
+        >
+          <TriangleAlert aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <p>
+            <strong className="font-semibold">
+              Approving this starts no agent yet.
+            </strong>{" "}
+            When this gate opened: {context.run_held}
+          </p>
+        </div>
+      ) : null}
+
+      {context.details_missing ? (
+        <div
+          data-testid="details-missing"
+          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground"
+        >
+          <TriangleAlert aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <p>
+            <strong className="font-semibold">Not enough here to decide on.</strong>{" "}
+            {context.details_missing}
+          </p>
+        </div>
+      ) : null}
+
       {/* 1 — Goal & requirements (always shown) */}
       <Section n={1} title="Goal & requirements" icon={Target}>
         <p className="text-sm leading-relaxed text-foreground">
           {goal || "No goal recorded for this gate."}
         </p>
         {requirements.length > 0 ? (
-          <ul className="mt-3 flex flex-col gap-1.5">
-            {requirements.map((req, i) => (
-              <RequirementRow key={i} value={req} />
-            ))}
-          </ul>
+          <Requirements rows={requirements} />
         ) : null}
       </Section>
 
@@ -229,6 +255,27 @@ function Section({ n, title, icon: Icon, children }: SectionProps) {
 
 // --- 1. Requirements ------------------------------------------------------ //
 
+/** The rows under their sections' headings, in the order the API gives them. */
+function Requirements({ rows }: { rows: unknown[] }) {
+  const sections = new Map<string | null, unknown[]>();
+  for (const row of rows) {
+    const section = asString(asRecord(row)?.section);
+    sections.set(section, [...(sections.get(section) ?? []), row]);
+  }
+  return [...sections].map(([section, group]) => (
+    <div key={section ?? ""} className="mt-3">
+      {section ? (
+        <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">{section}</h4>
+      ) : null}
+      <ul className="flex flex-col gap-1.5">
+        {group.map((row, i) => (
+          <RequirementRow key={i} value={row} />
+        ))}
+      </ul>
+    </div>
+  ));
+}
+
 function RequirementRow({ value }: { value: unknown }) {
   const rec = asRecord(value);
   const text =
@@ -242,7 +289,7 @@ function RequirementRow({ value }: { value: unknown }) {
   return (
     <li className="flex items-start gap-2 text-sm text-foreground">
       <span aria-hidden className="mt-2 h-1 w-1 shrink-0 rounded-full bg-primary" />
-      <span className="flex-1">{text}</span>
+      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{text}</span>
       {ref && ref !== text ? (
         <span className="shrink-0 font-mono text-xs text-muted-foreground">{ref}</span>
       ) : null}
@@ -416,6 +463,7 @@ function TraceabilityRow({ value }: { value: unknown }) {
     scalar(value) ??
     "Requirement";
   const ref = asString(rec.spec_ref) ?? asString(rec.ref) ?? asString(rec.id);
+  const status = asString(rec.status);
   const covered =
     typeof rec.covered === "boolean"
       ? rec.covered
@@ -427,7 +475,7 @@ function TraceabilityRow({ value }: { value: unknown }) {
   return (
     <li className="flex items-center justify-between gap-3 bg-card px-3 py-2 text-sm">
       <span className="flex min-w-0 flex-col">
-        <span className="truncate text-foreground">{requirement}</span>
+        <span className="break-words text-foreground">{requirement}</span>
         {ref ? (
           <span className="font-mono text-xs text-muted-foreground">{ref}</span>
         ) : null}
@@ -443,6 +491,8 @@ function TraceabilityRow({ value }: { value: unknown }) {
         >
           {covered ? "Covered" : "Missing"}
         </span>
+      ) : status ? (
+        <span className="shrink-0 text-xs text-muted-foreground">{humanizeKey(status)}</span>
       ) : null}
     </li>
   );
@@ -571,7 +621,7 @@ function Precedents({ precedents }: { precedents: ApprovalPrecedent[] }) {
               {ACTION_META[p.decision].label}
             </span>
             <span>
-              by <span className="font-mono">{p.decider_id}</span>
+              by <span title={p.decider_id}>{actorLabel(`user:${p.decider_id}`)}</span>
             </span>
             {p.decided_at ? (
               <time dateTime={p.decided_at}>
@@ -621,7 +671,15 @@ function RunTrace({
           <div key={key} className="flex items-center justify-between gap-3">
             <dt className="text-xs text-muted-foreground">{humanizeKey(key)}</dt>
             <dd className="truncate font-mono text-xs text-foreground">
-              {scalar(value)}
+              {key === "agent_run_id" && typeof value === "string" ? (
+                <Link className="underline" href={`/runs/${encodeURIComponent(value)}`}>
+                  Open the trace
+                </Link>
+              ) : key.endsWith("_id") && typeof value === "string" ? (
+                <span title={value}>{value.slice(0, 8)}</span>
+              ) : (
+                scalar(value)
+              )}
             </dd>
           </div>
         ))}

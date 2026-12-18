@@ -68,11 +68,19 @@ class ActiveSprintExistsError(BoardError):
         super().__init__(f"an active sprint already exists: {sprint_id}")
 
 
+class IncidentHasHistoryError(BoardError):
+    """Raised when deleting an incident the workflow drives (#613)."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"{key} has a timeline to keep: close it instead of deleting it")
+
+
 __all__ = [
     "ActiveSprintExistsError",
     "BoardError",
     "CycleError",
     "EntityNotFoundError",
+    "IncidentHasHistoryError",
     "InvalidStatusTransitionError",
     "NoProjectError",
     "SprintStateError",

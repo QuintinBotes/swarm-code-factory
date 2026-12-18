@@ -58,7 +58,7 @@ class FakeTracker:
         self,
         number: str,
         *,
-        labels: tuple[str, ...] = ("forge:run",),
+        labels: tuple[str, ...] = ("scf:run",),
         body: str = "Do the thing.",
         closed: bool = False,
     ) -> None:
@@ -215,7 +215,7 @@ def test_a_labelled_issue_at_the_cap_is_queued_once(
 ) -> None:
     connection_id = _connection(factory, project_id)
     tracker.add("1")
-    tracker.add("2", labels=("forge:run", "priority:3"))
+    tracker.add("2", labels=("scf:run", "priority:3"))
     assert _label(factory, connections, connection_id, "1")["dispatch_action"] == "dispatched"
 
     second = _label(factory, connections, connection_id, "2", delivery_id="gh-2")
@@ -277,9 +277,9 @@ def test_queue_orders_by_priority_label_then_labelled_time(
     connection_id = _connection(factory, project_id, **config)
     tracker.add("1")
     tracker.add("10")  # unprioritised, labelled first
-    tracker.add("11", labels=("forge:run", f"{prefix}2"))
-    tracker.add("12", labels=("forge:run", f"{prefix}1"))
-    tracker.add("13", labels=("forge:run", f"{prefix}1"))  # same priority, labelled later
+    tracker.add("11", labels=("scf:run", f"{prefix}2"))
+    tracker.add("12", labels=("scf:run", f"{prefix}1"))
+    tracker.add("13", labels=("scf:run", f"{prefix}1"))  # same priority, labelled later
     _label(factory, connections, connection_id, "1")
     for minutes, number in enumerate(["10", "11", "13", "12"]):
         at = T0 + timedelta(minutes=minutes) if number != "12" else T0 + timedelta(seconds=30)
@@ -317,8 +317,8 @@ def test_an_issue_waits_while_a_dependency_is_open(
     tracker.add("1")
     tracker.add("9", labels=())  # the dependency, open
     tracker.add("8", labels=(), closed=True)
-    tracker.add("2", labels=("forge:run", "priority:1"), body="Work.\n\n- Depends on: #8, #9\n")
-    tracker.add("3", labels=("forge:run", "priority:2"))
+    tracker.add("2", labels=("scf:run", "priority:1"), body="Work.\n\n- Depends on: #8, #9\n")
+    tracker.add("3", labels=("scf:run", "priority:2"))
     run_1 = _label(factory, connections, connection_id, "1")["run_id"]
     _label(factory, connections, connection_id, "2")
     _label(factory, connections, connection_id, "3")

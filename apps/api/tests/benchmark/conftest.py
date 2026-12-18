@@ -168,7 +168,7 @@ def _principal(role: UserRole, workspace_id: uuid.UUID = WS_ID) -> Principal:
         user_id=user_ids.get(role, uuid.uuid4()),
         workspace_id=workspace_id,
         role=role,
-        email=f"{role.value}@forge.local",
+        email=f"{role.value}@scf.local",
         auth_method="test",
         scopes=["*"],
     )
@@ -251,7 +251,7 @@ def faithful_submission(bundle_outputs: dict[str, list[str]] | None = None) -> d
         "submitter_contact": "secret-contact@example.com",
         "model_label": "claude-opus / anthropic",
         "agent_mode": "single_agent",
-        "forge_version": "3.0.0",
+        "scf_version": "3.0.0",
         "config": {"provider": "anthropic", "api_key": "sk-ant-SECRETSECRET123"},
         "claimed": claimed.model_dump(mode="json"),
         "bundles": [b.model_dump(mode="json") for b in bundles],

@@ -29,22 +29,24 @@ class ObsSettings:
     """Process-wide observability configuration (spec §4, frozen contract)."""
 
     enabled: bool = False
-    service_name: str = "forge"
+    service_name: str = "scf"
     version: str = "0.0.0"
     environment: str = "dev"
     otlp_endpoint: str | None = None  # None -> no OTLP export is attempted
     traces_sampler_ratio: float = 0.1
     metric_workspace_label: bool = False  # cardinality guard (spec AC11)
     prometheus_scrape_enabled: bool = True
+    metrics_port: int | None = None  # None -> no scrape port is opened (#661)
 
     @classmethod
-    def from_env(cls, service_name: str = "forge") -> ObsSettings:
+    def from_env(cls, service_name: str = "scf") -> ObsSettings:
         """Build settings from the ``OBS_*`` / ``OTEL_*`` environment contract."""
         ratio_raw = os.environ.get("OTEL_TRACES_SAMPLER_ARG", "0.1")
         try:
             ratio = float(ratio_raw)
         except ValueError:
             ratio = 0.1
+        port = getenv("SCF_METRICS_PORT", "")
         return cls(
             enabled=_env_bool("OBS_ENABLED", default=False),
             service_name=os.environ.get("OTEL_SERVICE_NAME", service_name),
@@ -54,6 +56,7 @@ class ObsSettings:
             traces_sampler_ratio=ratio,
             metric_workspace_label=_env_bool("OBS_METRIC_WORKSPACE_LABEL", default=False),
             prometheus_scrape_enabled=_env_bool("OBS_PROMETHEUS_SCRAPE", default=True),
+            metrics_port=int(port) if port.isdigit() else None,
         )
 
 

@@ -317,6 +317,15 @@ class Incident(WorkspaceScopedModel):
     deployment_inferred: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
+    #: The repository the incident is in: a connection's id, or the name an alert gave.
+    repo_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: What the incident FSM decides on: its guards' flags and the retries spent (#613).
+    context: Mapped[dict[str, Any]] = mapped_column(
+        json_type(), default=dict, server_default=text("'{}'"), nullable=False
+    )
+    retry_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
 
     project: Mapped[Project] = relationship(back_populates="incidents")
 

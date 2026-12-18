@@ -1,4 +1,4 @@
-"""Policy-as-code testing (F29) — ``.forge/policy.tests.yaml``.
+"""Policy-as-code testing (F29) — ``.scf/policy.tests.yaml``.
 
 A repo ships ``{context, tool_call, expect}`` assertions next to its policy; the
 maintainer runs ``scf policy test`` (exit 0/1) so policy changes are TDD-gated
@@ -36,7 +36,7 @@ class PolicyTestCase(BaseModel):
 
 
 class PolicyTestSuite(BaseModel):
-    """A loaded ``.forge/policy.tests.yaml`` file."""
+    """A loaded ``.scf/policy.tests.yaml`` file."""
 
     cases: list[PolicyTestCase] = Field(default_factory=list)
 
@@ -122,8 +122,8 @@ def load_test_suite(path: str | Path) -> PolicyTestSuite:
 def suite_path_for(policy_path: str | Path) -> Path:
     """The conventional ``.tests.yaml`` path sitting next to a policy file.
 
-    ``foo.yaml`` -> ``foo.tests.yaml``; ``.forge/policy.yaml`` ->
-    ``.forge/policy.tests.yaml``.
+    ``foo.yaml`` -> ``foo.tests.yaml``; ``.scf/policy.yaml`` ->
+    ``.scf/policy.tests.yaml``.
     """
     p = Path(policy_path)
     return p.with_name(f"{p.stem}.tests{p.suffix}")

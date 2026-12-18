@@ -16,7 +16,6 @@ import builtins
 import uuid
 from datetime import datetime
 
-from pydantic import TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -31,9 +30,7 @@ from scf_api.schemas.automations import (
     RuleWarningModel,
 )
 from scf_board.automation import (
-    ActionSpec,
     AutomationEngine,
-    AutomationRuleSpec,
     AutomationRuleSpecWithMeta,
     ConditionGroup,
     RecordingActionExecutor,
@@ -57,15 +54,13 @@ from scf_db.models import (
     User,
 )
 
-_ACTIONS_ADAPTER: TypeAdapter[list[ActionSpec]] = TypeAdapter(list[ActionSpec])
-
 _WORKFLOW_TRIGGERS = frozenset({"workflow_state_changed"})
 
 #: Must match ``apps/worker/scf_worker/tasks/automations.py::EVALUATE_TASK`` —
 #: duplicated (not imported) because ``forge-api`` cannot depend on
 #: ``forge-worker`` (the dependency runs the other way); mirrors the existing
 #: ``FULL_SYNC_TASK`` pattern in ``mcp_index_service.py``.
-_EVALUATE_TRIGGER_TASK = "forge.automations.evaluate_trigger"
+_EVALUATE_TRIGGER_TASK = "scf.automations.evaluate_trigger"
 
 
 _celery_app = celery_app  # the seam tests monkeypatch
@@ -131,14 +126,14 @@ class AutomationRuleService:
         return row
 
     @staticmethod
-    def _spec_from_row(row: AutomationRule) -> AutomationRuleSpec:
-        return AutomationRuleSpec(
+    def _spec_from_row(row: AutomationRule) -> AutomationRuleCreate:
+        return AutomationRuleCreate(
             name=row.name,
             description=row.description,
             enabled=row.enabled,
             trigger=TriggerSpec(type=row.trigger_type, config=dict(row.trigger_config or {})),
             condition=ConditionGroup.model_validate(row.condition or {}),
-            actions=_ACTIONS_ADAPTER.validate_python(row.actions or []),
+            actions=row.actions or [],
             run_order=row.run_order,
         )
 
@@ -187,7 +182,7 @@ class AutomationRuleService:
         body: AutomationRuleCreate,
         actor_user_id: uuid.UUID,
     ) -> AutomationRuleRead:
-        spec = AutomationRuleSpec.model_validate(body.model_dump())
+        spec = AutomationRuleCreate.model_validate(body.model_dump())
         with self._sf() as session:
             project = session.get(Project, project_id)
             if project is None or project.workspace_id != workspace_id:
@@ -262,7 +257,7 @@ class AutomationRuleService:
                 data["actions"] = [a.model_dump() for a in patch.actions]
             if patch.run_order is not None:
                 data["run_order"] = patch.run_order
-            new_spec = AutomationRuleSpec.model_validate(data)
+            new_spec = AutomationRuleCreate.model_validate(data)
             warnings = validate_rule(
                 new_spec, self._ref_context(session, workspace_id, row.project_id)
             )

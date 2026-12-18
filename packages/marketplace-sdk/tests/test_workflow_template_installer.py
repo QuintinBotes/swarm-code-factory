@@ -63,14 +63,14 @@ def test_implementation_loop_validates_with_summary_and_followups() -> None:
         "summary": {
             "agents": ["assess", "define_done", "implement"],
             "services": [
-                "forge.prepare_worktree",
-                "forge.tracker_comment",
-                "forge.confirm_red",
-                "forge.open_pr",
-                "forge.run_checks",
-                "forge.push_branch",
-                "forge.await_ci",
-                "forge.mark_pr_ready",
+                "scf.prepare_worktree",
+                "scf.tracker_comment",
+                "scf.confirm_red",
+                "scf.open_pr",
+                "scf.run_checks",
+                "scf.push_branch",
+                "scf.await_ci",
+                "scf.mark_pr_ready",
             ],
             "human_gates": [],
             "budget": {"max_tokens": 3000000, "max_usd": "60"},
@@ -103,7 +103,7 @@ def test_summary_lists_human_gates() -> None:
 
 
 def test_refuses_an_extra_key() -> None:
-    assert _refusal(_artifact(services=["forge.open_pr"])).startswith("artifact_invalid:")
+    assert _refusal(_artifact(services=["scf.open_pr"])).startswith("artifact_invalid:")
 
 
 @pytest.mark.parametrize(
@@ -261,7 +261,7 @@ def test_refuses_a_name_mismatch() -> None:
 
 
 def test_refuses_validate_line_errors_listing_codes() -> None:
-    dsl = LOOP.replace("service: forge.mark_pr_ready", "service: forge.merge_pr")
+    dsl = LOOP.replace("service: scf.mark_pr_ready", "service: forge.merge_pr")
     message = _refusal(_artifact(dsl))
     assert message.startswith("line_invalid:")
     assert "unknown_service" in message

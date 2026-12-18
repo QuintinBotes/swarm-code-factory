@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_board import SqlAlchemyBoardService
 from scf_board.exceptions import (
     EntityNotFoundError,
+    IncidentHasHistoryError,
     InvalidStatusTransitionError,
 )
 from scf_contracts import (
@@ -46,7 +47,7 @@ from scf_contracts import (
 )
 from scf_contracts.enums import IncidentSeverity, IncidentState
 from scf_db.base import Base
-from scf_db.models import Project, Task, TaskDependency, Workspace
+from scf_db.models import Incident, Project, Task, TaskDependency, Workspace
 
 pytestmark = [pytest.mark.postgres, pytest.mark.usefixtures("pg_engine")]
 
@@ -607,6 +608,11 @@ def test_incident_crud_and_key(svc: SqlAlchemyBoardService, seed: dict[str, uuid
     svc.delete_incident(inc.id)
     with pytest.raises(EntityNotFoundError):
         svc.get_incident(inc.id)
+    with svc._sf() as session:  # one the workflow drives has a timeline to keep (#613)
+        session.get(Incident, inc2.id).lifecycle_state = "incident_created"
+        session.commit()
+    with pytest.raises(IncidentHasHistoryError):
+        svc.delete_incident(inc2.id)
 
 
 def test_list_epics_filter_by_project(

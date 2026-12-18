@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from scf_agent.providers.base import ModelClientError
-from scf_agent.providers.bridge_client import LocalCliBridgeClient
+from scf_agent.providers.bridge_client import LocalCliBridgeClient, bridge_health
 from scf_agent.providers.local_cli.client import LocalCliModelClient
 from scf_agent.providers.local_cli.detect import CliName
 from scf_contracts import ModelMessage, ModelRequest
@@ -369,3 +369,57 @@ def test_bridge_model_id_is_namespaced_on_every_failure_path():
         assert response.model == "local-cli:claude", (
             f"{expected_reason} must still be metered as a local-CLI run"
         )
+
+
+# -- a CLI asked for by name (#840) ------------------------------------------ #
+
+
+def _codex_only(handler) -> LocalCliBridgeClient:
+    return LocalCliBridgeClient(
+        base_url="http://host.docker.internal:8099",
+        token="t0ken",
+        cli_name=CliName.codex,
+        require_cli=True,
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def test_a_required_cli_is_asked_for_by_name():
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(200, json=json.loads(ENVELOPE) | {"model": "local-cli:codex"})
+
+    response = _codex_only(handler).complete(_request())
+    assert (response.content, response.model) == ("ok", "local-cli:codex")
+    assert paths == ["/v1/complete/codex"]
+
+
+@pytest.mark.parametrize("model", ["local-cli:claude", "gpt-6-astra", None])
+def test_another_clis_answer_is_refused(model: str | None):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=json.loads(ENVELOPE) | {"model": model})
+
+    response = _codex_only(handler).complete(_request())
+    assert response.stop_reason == "provider_error"
+    assert str(model) in response.content and response.content != "ok"
+
+
+def test_a_bridge_too_old_to_be_asked_is_refused():
+    """It has no such route, so it runs no CLI at all."""
+    response = _codex_only(lambda request: httpx.Response(404)).complete(_request())
+    assert response.stop_reason == "provider_unavailable"
+    assert "too old" in response.content
+
+
+def test_bridge_health_reads_the_bridge_or_raises():
+    answers = httpx.MockTransport(lambda request: httpx.Response(200, json={"clis": ["codex"]}))
+    assert bridge_health("http://bridge/", transport=answers) == {"clis": ["codex"]}
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    for handler in (down, lambda r: httpx.Response(500), lambda r: httpx.Response(200, text="x")):
+        with pytest.raises(ModelClientError, match="did not answer"):
+            bridge_health("http://bridge", transport=httpx.MockTransport(handler))

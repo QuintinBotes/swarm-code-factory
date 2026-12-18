@@ -138,8 +138,8 @@ export interface PlainStepMeta {
 }
 
 export const PLAIN_LIFECYCLE_STEPS: readonly PlainStepMeta[] = [
-  { id: "describe", label: "Describe", blurb: "Requirements captured", actionLabel: "Clarify" },
-  { id: "refine", label: "Refine", blurb: "Questions & plan resolved", actionLabel: "Plan" },
+  { id: "describe", label: "Describe", blurb: "Requirements captured", actionLabel: "Add question template" },
+  { id: "refine", label: "Refine", blurb: "Plan template added", actionLabel: "Add plan template" },
   { id: "approve", label: "Approve", blurb: "Human gate passed", actionLabel: "Approve" },
   { id: "build", label: "Build", blurb: "Tasks generated", actionLabel: "Generate tasks" },
   { id: "verify", label: "Verify", blurb: "Traceability sealed", actionLabel: "Validate" },

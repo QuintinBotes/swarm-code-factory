@@ -1,6 +1,6 @@
-"""``forge.StationWorkflow`` (spec K §4.2): a line run of agent and service stations.
+"""``scf.StationWorkflow`` (spec K §4.2): a line run of agent and service stations.
 
-Each state's visit is recorded running and then done through ``forge.persist_station``,
+Each state's visit is recorded running and then done through ``scf.persist_station``,
 its outcome is routed over string states, and the run's status follows the line's
 terminals. Visits and the token budget are bounded; an unrouted outcome parks or
 fails the run; a parked run resumes at its next visit; cancel stops the in-flight
@@ -49,7 +49,7 @@ initial: prepare
 terminals: {done: succeeded}
 budget: {max_tokens: 1000}
 stations:
-  prepare: {kind: service, service: forge.prepare_worktree, inputs: {repo: task.repo}}
+  prepare: {kind: service, service: scf.prepare_worktree, inputs: {repo: task.repo}}
   implement:
     kind: agent
     role: implementer
@@ -68,7 +68,7 @@ dsl_version: "2"
 initial: prepare
 terminals: {done: succeeded}
 stations:
-  prepare: {kind: service, service: forge.prepare_worktree, inputs: {repo: task.repo}}
+  prepare: {kind: service, service: scf.prepare_worktree, inputs: {repo: task.repo}}
 transitions:
   - {from: prepare, to: done, when: succeeded}
 """
@@ -96,7 +96,7 @@ dsl_version: "2"
 initial: ci
 terminals: {done: succeeded}
 stations:
-  ci: {kind: service, service: forge.await_ci}
+  ci: {kind: service, service: scf.await_ci}
 transitions:
   - {from: ci, to: done, when: succeeded}
 """
@@ -127,7 +127,7 @@ dsl_version: "2"
 initial: check
 terminals: {done: succeeded}
 stations:
-  check: {kind: service, service: forge.run_checks, max_visits: 2}
+  check: {kind: service, service: scf.run_checks, max_visits: 2}
 transitions:
   - {from: check, to: done, when: succeeded}
   - {from: check, to: check, when: checks_failed}
@@ -148,7 +148,7 @@ stations:
     objective: Implement it.
     budget: {max_tokens: 60}
     max_visits: 5
-  check: {kind: service, service: forge.run_checks, max_visits: 5}
+  check: {kind: service, service: scf.run_checks, max_visits: 5}
 transitions:
   - {from: implement, to: check, when: succeeded}
   - {from: check, to: done, when: succeeded}
@@ -169,8 +169,8 @@ dsl_version: "2"
 initial: open
 terminals: {done: succeeded}
 stations:
-  open: {kind: service, service: forge.open_pr, inputs: {task: task.id}, retry: {max_attempts: 3}}
-  ci: {kind: service, service: forge.await_ci, inputs: {pr: outputs.open.pr_ref}CI_RETRY}
+  open: {kind: service, service: scf.open_pr, inputs: {task: task.id}, retry: {max_attempts: 3}}
+  ci: {kind: service, service: scf.await_ci, inputs: {pr: outputs.open.pr_ref}CI_RETRY}
 transitions:
   - {from: open, to: ci, when: succeeded}
   - {from: ci, to: done, when: succeeded}
@@ -215,7 +215,7 @@ async def test_the_station_workflow_is_registered_beside_the_feature_workflow(
         fn.__temporal_activity_definition.name  # type: ignore[attr-defined]
         for fn in config["activities"]
     }
-    assert {"forge.run_service_station", "forge.persist_station", "forge.run_agent"} <= names
+    assert {"scf.run_service_station", "scf.persist_station", "scf.run_agent"} <= names
 
 
 async def test_a_line_records_each_visit_and_routes_its_outcomes(harness: Any) -> None:
@@ -232,7 +232,7 @@ async def test_a_line_records_each_visit_and_routes_its_outcomes(harness: Any) -
             tokens_used=120, cost_usd=0.5, priced=True, branch_name="b", head_commit_sha="c"
         )
 
-    h = harness(run_agent_fn=run_agent, service_bodies={"forge.prepare_worktree": prepare})
+    h = harness(run_agent_fn=run_agent, service_bodies={"scf.prepare_worktree": prepare})
     async with h.worker():
         run = await _start(
             h, LINE, task={**TASK, "repo": "acme/app"}, trigger={"external_ref": "LIN-7"}
@@ -257,7 +257,7 @@ async def test_a_line_records_each_visit_and_routes_its_outcomes(harness: Any) -
     assert final.context["spend"] == {"tokens": 120, "usd": 0.5, "unpriced_tokens": 0}
 
     (service,) = services
-    assert (service.name, service.inputs) == ("forge.prepare_worktree", {"repo": "acme/app"})
+    assert (service.name, service.inputs) == ("scf.prepare_worktree", {"repo": "acme/app"})
     assert service.idempotency_key == f"station:{run.id}:prepare:1"
     (agent,) = agents
     assert agent.station_visit_id == station_visit_id(run.id, "implement", 1)
@@ -310,7 +310,7 @@ async def test_a_declared_decision_is_the_outcome(
         ),
         (
             CI_ONLY,
-            {"service_bodies": {"forge.await_ci": lambda _i: ServiceStationResult("no_checks")}},
+            {"service_bodies": {"scf.await_ci": lambda _i: ServiceStationResult("no_checks")}},
             "ci",
             "no_checks",
         ),
@@ -340,7 +340,7 @@ async def test_visits_past_max_visits_park_without_running_and_resume_grants_one
         calls.append(inp.idempotency_key)
         return ServiceStationResult(next(outcomes))
 
-    h = harness(service_bodies={"forge.run_checks": check})
+    h = harness(service_bodies={"scf.run_checks": check})
     async with h.worker():
         run = await _start(h, LOOPING)
         await h.wait_awaiting(run, {"resume"})
@@ -401,7 +401,7 @@ async def test_the_token_budget_caps_each_agent_and_exhausts_before_calling_it(
 
     h = harness(
         run_agent_fn=run_agent,
-        service_bodies={"forge.run_checks": lambda _i: ServiceStationResult("checks_failed")},
+        service_bodies={"scf.run_checks": lambda _i: ServiceStationResult("checks_failed")},
     )
     async with h.worker():
         run = await _start(h, BUDGETED)
@@ -453,7 +453,7 @@ async def test_an_output_feeds_a_later_input_and_a_service_retries_within_its_at
             raise RuntimeError("CI unreachable")  # retryable
         return ServiceStationResult()
 
-    h = harness(service_bodies={"forge.open_pr": _pr, "forge.await_ci": await_ci})
+    h = harness(service_bodies={"scf.open_pr": _pr, "scf.await_ci": await_ci})
     async with h.worker():
         run = await _start(h, PR_THEN_CI.replace("CI_RETRY", ci_retry))
         assert await h.handle(run).result() == final
@@ -468,11 +468,11 @@ async def test_a_non_idempotent_service_runs_once_whatever_its_station_asks(harn
         calls.append(inp)
         raise RuntimeError("the host dropped the connection")
 
-    h = harness(service_bodies={"forge.open_pr": open_pr})
+    h = harness(service_bodies={"scf.open_pr": open_pr})
     async with h.worker():
         run = await _start(h, PR_THEN_CI.replace("CI_RETRY", ""))
         assert await h.handle(run).result() == "failed"
-    assert len(calls) == 1  # retry: 3 on the station, but forge.open_pr is not idempotent
+    assert len(calls) == 1  # retry: 3 on the station, but scf.open_pr is not idempotent
     assert _reports(h)[-1] == ("open", 1, "failed", "failed")
 
 
@@ -484,15 +484,15 @@ def _never(_inp: ServiceStationInput) -> ServiceStationResult:
     ("bodies", "task", "outcome", "error_code"),
     [
         ({}, {**TASK, "repo": "acme/app"}, "not_configured", "not_configured"),
-        ({"forge.prepare_worktree": _never}, TASK, "failed", "input_unresolved"),
+        ({"scf.prepare_worktree": _never}, TASK, "failed", "input_unresolved"),
         (
-            {"forge.prepare_worktree": lambda _i: ServiceStationResult("failed", error_code="x")},
+            {"scf.prepare_worktree": lambda _i: ServiceStationResult("failed", error_code="x")},
             {**TASK, "repo": "acme/app"},
             "failed",
             "x",
         ),
         (
-            {"forge.prepare_worktree": lambda _i: ServiceStationResult("no_checks")},
+            {"scf.prepare_worktree": lambda _i: ServiceStationResult("no_checks")},
             {**TASK, "repo": "acme/app"},
             "failed",
             "unknown_outcome",
@@ -530,7 +530,7 @@ async def test_an_activity_error_is_an_outcome(cause: Exception, outcome: str) -
         scheduled_event_id=1,
         started_event_id=2,
         identity="w",
-        activity_type="forge.run_agent",
+        activity_type="scf.run_agent",
         activity_id="1",
         retry_state=None,
     )

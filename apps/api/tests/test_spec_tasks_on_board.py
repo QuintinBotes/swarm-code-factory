@@ -219,7 +219,7 @@ def _as_workspace_b(app: FastAPI) -> None:
         user_id=uuid.uuid4(),
         workspace_id=WORKSPACE_B,
         role=UserRole.ADMIN,
-        email="b@forge.local",
+        email="b@scf.local",
         auth_method="test",
         scopes=["*"],
     )

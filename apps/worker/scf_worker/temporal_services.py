@@ -6,6 +6,7 @@ activity. An activity with no service here keeps refusing (ADR-0007).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import sys
@@ -18,9 +19,8 @@ from typing import Any
 
 import httpx
 import yaml
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, sessionmaker
-from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scf_agent.sandbox import resolve_sandbox_settings
@@ -31,7 +31,9 @@ from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repo_connected
 from scf_api.services.attestation_service import AttestationService
 from scf_api.services.change_audit import select_for_audit
 from scf_api.services.held_out import record_result, scenarios_for_run
-from scf_api.services.projection_service import SqlAlchemySpecSource, refresh_spec_projection
+from scf_api.services.projection_service import read_spec, spec_criteria
+from scf_api.services.repairs import proposal_for
+from scf_api.services.run_plan import PlanChanged, approved_plan
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
 from scf_approval.models import ApprovalRequest as DomainApprovalRequest
 from scf_approval.models import GateType
@@ -47,6 +49,7 @@ from scf_contracts import (
 )
 from scf_contracts import RunStatus as ResultStatus
 from scf_contracts.audit import canonical_json
+from scf_contracts.autonomy import PolicyApproval
 from scf_contracts.review import ReviewVerdict
 from scf_contracts.run_context import (
     CHECKS_KEY,
@@ -56,7 +59,10 @@ from scf_contracts.run_context import (
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
     INSTRUCTION_FILES_KEY,
+    KNOWLEDGE_FAILED_KEY,
     MERGE_GUARD_KEY,
+    POLICY_HELD_KEY,
+    PRECONDITIONS_UNMET_KEY,
     PULL_REQUEST_KEY,
     RED_TEAM_CHECK,
     REVIEWS_KEY,
@@ -64,6 +70,7 @@ from scf_contracts.run_context import (
 )
 from scf_contracts.run_events import RunEventDraft, RunEventType
 from scf_db.default_branch import resolve_task_bases
+from scf_db.factory_pause import pauses_in_force, target_repos
 from scf_db.models import (
     AgentRun,
     AgentRunEvent,
@@ -72,6 +79,7 @@ from scf_db.models import (
     ApprovalStatus,
     Attestation,
     KnowledgeSource,
+    KnowledgeSyncRun,
     SkillProfile,
     Task,
     User,
@@ -80,11 +88,17 @@ from scf_db.models import (
 from scf_db.models.enums import ApprovalGate, RunStatus, UserRole
 from scf_db.models.held_out import SCENARIO_APPROVED
 from scf_db.models.runs import WorkflowStationVisit
-from scf_db.models.traceability import TraceabilityCriterionLink
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_policy.dependency_gate import RegistryClient
+from scf_spec import CellStatus
+from scf_spec.gates import IMPLEMENTABLE_STATUSES
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
-from scf_worker.approval_activity import build_approval_service, make_create_approval_fn
+from scf_worker.approval_activity import (
+    build_approval_service,
+    expire_open_gates,
+    make_create_approval_fn,
+)
+from scf_worker.clarifier import CLARIFICATIONS_KEY
 from scf_worker.code_hosts import run_code_host
 from scf_worker.criterion_audit import CRITERION_AUDIT_CHECK, audit_criteria
 from scf_worker.criterion_proof import (
@@ -101,14 +115,18 @@ from scf_worker.dispatch import (
     split_repo_name,
     workspace_mirrors,
 )
+from scf_worker.dispatch import run_mirror as _mirror
 from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
+from scf_worker.readiness import Gap, readiness_gaps
 from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
     REVIEWER_ROLE,
     ReviewerRefused,
     ensure_heterogeneous,
+    metered_check_client,
+    refuse_silent_cli,
     review_change,
     reviewer_client,
     reviewer_model,
@@ -121,7 +139,9 @@ from scf_worker.run_workspace import (
     E2E_NOT_REQUIRED,
     NO_DECLARED_CHECKS,
     REVISION_BRANCH_KEY,
+    SETUP_CHECK,
     CheckRun,
+    activity_deadline,
     e2e_not_run_reason,
     run_declared_checks,
     run_e2e_check,
@@ -136,6 +156,7 @@ from scf_workflow.red_team_gate import (
 )
 from scf_workflow.temporal.activities import (
     ApprovalFn,
+    FactoryPausedFn,
     GuardInputsFn,
     NotifyFn,
     OpenPrFn,
@@ -143,12 +164,14 @@ from scf_workflow.temporal.activities import (
     RunAgentFn,
     RunChecksFn,
     StationGateFn,
+    WithdrawGateFn,
 )
 from scf_workflow.temporal.ids import station_visit_id
 from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ApprovalInput,
     ChecksResult,
+    FactoryGateInput,
     GuardInputs,
     GuardInputsRequest,
     NotifyInput,
@@ -160,6 +183,7 @@ from scf_workflow.temporal.payloads import (
     RunChecksInput,
     StationGateInput,
     StationGateResult,
+    WithdrawGateInput,
 )
 from scf_workflow.temporal.station_workflow import ATTESTATION_MISSING
 
@@ -177,8 +201,9 @@ __all__ = [
 
 #: The run-context key naming the optional preconditions a workspace has not configured.
 NOT_IN_USE_KEY = "preconditions_not_in_use"
-#: The run-context key naming why ``policy_loaded`` is unmet, or null when it is met (#272).
-POLICY_HELD_KEY = "policy_not_loaded"
+#: How long a gate waits to learn whether an agent could run (#793). A read of the
+#: repository that takes longer than this opens the gate without the answer.
+_PRECONDITIONS_READ_SECONDS = 15
 #: Why the reviewer reads the instruction files the change touches first (#396).
 _INSTRUCTIONS_WHY = (
     "The change edits files agents load as instructions: they change what later "
@@ -241,7 +266,7 @@ def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
     """
     create = make_create_approval_fn(factory)
 
-    async def create_for_owned_run(inp: ApprovalInput) -> uuid.UUID:
+    async def create_for_owned_run(inp: ApprovalInput) -> uuid.UUID | PolicyApproval:
         with factory() as session:
             run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             if inp.gate == "pr":
@@ -249,9 +274,47 @@ def approval_service(factory: sessionmaker[Session]) -> ApprovalFn:
                 criteria = (builder.inputs or {}).get("acceptance_criteria") if builder else None
                 select_for_audit(session, run, [str(c.get("id")) for c in criteria or []])
                 session.commit()
+        if inp.gate != "pr":
+            await _record_preconditions_before_gate(factory, inp)
         return await create(inp)
 
     return create_for_owned_run
+
+
+async def _record_preconditions_before_gate(
+    factory: sessionmaker[Session], inp: ApprovalInput
+) -> None:
+    """Record whether an agent could run, for the person at the gate to see (#793).
+
+    It never keeps the gate from opening: the run reads the same again before its agent.
+    """
+    try:
+        # Read off the loop and write here, so a read that times out writes no stale answer.
+        _, recorded = await asyncio.wait_for(
+            asyncio.to_thread(_read_preconditions, factory, inp.workflow_run_id, inp.workspace_id),
+            _PRECONDITIONS_READ_SECONDS,
+        )
+        _record_on_run(factory, inp.workflow_run_id, inp.workspace_id, recorded)
+    except Exception:
+        logger.warning(
+            "could not read whether run %s can start an agent", inp.workflow_run_id, exc_info=True
+        )
+
+
+def withdraw_gate_service(factory: sessionmaker[Session]) -> WithdrawGateFn:
+    """Withdraw a gate request whose run went on without a decision (#614)."""
+
+    def withdraw(inp: WithdrawGateInput) -> int:
+        return expire_open_gates(
+            factory,
+            workflow_run_id=inp.workflow_run_id,
+            workspace_id=inp.workspace_id,
+            actor=inp.actor,
+            reason=inp.reason,
+            gate=GateType(inp.gate),
+        )
+
+    return withdraw
 
 
 def _gate_refused(reason: str) -> ApplicationError:
@@ -463,22 +526,6 @@ def read_station_gate_service(factory: sessionmaker[Session]) -> StationGateFn:
     return read
 
 
-def _mirror(workspace_id: uuid.UUID, repo: str, run_id: uuid.UUID) -> Path:
-    """The workspace's mirror of ``repo``, fetched first when code host credentials exist.
-
-    Raises :class:`RepositoryUnavailable` with no credentials and no mirror.
-    """
-    objective = AgentObjective(
-        objective="mirror",
-        context={
-            "repo_full_name": repo,
-            "workspace_id": str(workspace_id),
-            "workflow_run_id": str(run_id),
-        },
-    )
-    return Path(str(resolve_run_repository(objective).context["repo_path"]))
-
-
 def _policy_held(workspace_id: uuid.UUID, repo: str, base: str, run_id: uuid.UUID) -> str | None:
     """Why the base branch's policy does not count as loaded; ``None`` when it does.
 
@@ -526,8 +573,8 @@ def commit_ci(
 
 
 def _head_proof(context: dict[str, Any], head: str) -> dict[str, dict[str, Any]] | None:
-    """Each criterion's proof in the run's latest check attempt on ``head`` (#384), by id;
-    ``None`` when no attempt on ``head`` recorded one."""
+    """Each criterion's proof in the run's latest check attempt on ``head`` (#384), by id,
+    with the spec version it was made against; ``None`` when no attempt recorded one."""
     attempts = [
         a
         for a in context.get(CHECKS_KEY, [])
@@ -536,7 +583,8 @@ def _head_proof(context: dict[str, Any], head: str) -> dict[str, dict[str, Any]]
     if not attempts:
         return None
     latest = max(attempts, key=lambda a: a.get("attempt", 0))
-    return {str(c.get("id")): c for c in latest[CRITERIA_KEY]}
+    version = latest.get("spec_version", 0)
+    return {str(c.get("id")): {**c, "spec_version": version} for c in latest[CRITERIA_KEY]}
 
 
 def _person_approved(session: Session, run: WorkflowRun) -> bool:
@@ -592,50 +640,46 @@ def _spec_validated(
 ) -> tuple[bool, str]:
     """Whether every criterion of the task is validated by a gate proof on ``head`` (#392).
 
-    With a spec, the spec's traceability rows decide, as the projector last wrote them
-    from the recorded proof: each criterion of the spec's current version must be
-    ``validated`` by a proof on ``head``. With no spec, the run's own proof on ``head``
-    decides for the task's criteria (``task_criteria``); a task with neither is
-    ``no_spec``. A ``person`` criterion counts once a person approved the run's ``pr``
-    gate. Anything else, a store error included, is not validated.
+    With a spec, the spec must be approved, and each criterion of its current version
+    must be ``validated`` by a proof on ``head``. The spec is read from the spec engine
+    (#820) and the proof from what its tasks' runs recorded. With no spec, the run's own
+    proof on ``head`` decides for the task's criteria (``task_criteria``); a task with
+    neither is ``no_spec``. A ``person`` criterion counts once a person approved the
+    run's ``pr`` gate. Anything else, a store error included, is not validated.
     """
     proof = _head_proof(run.context, head) if head else None
     if task.spec_id is None:
         return _task_criteria_validated(session, task, run, proof)
-    waiting = {cid for cid, c in (proof or {}).items() if c.get("verdict") == "waiting_for_person"}
-    spec = SqlAlchemySpecSource(factory)
+    waiting = {  # for a person, with the spec version each was recorded at
+        cid: c["spec_version"]
+        for cid, c in (proof or {}).items()
+        if c.get("verdict") == "waiting_for_person"
+    }
     try:
-        ids = [c.id for c in spec.load_manifest(str(task.spec_id)).acceptance_criteria]
-        current = spec.current_version(str(task.spec_id))
-        links = {
-            link.criterion_ext_id: link
-            for link in session.scalars(
-                select(TraceabilityCriterionLink).where(
-                    TraceabilityCriterionLink.workspace_id == task.workspace_id,
-                    TraceabilityCriterionLink.spec_id == task.spec_id,
-                )
-            )
-        }
+        manifest, current = read_spec(session, task.workspace_id, task.spec_id)
+        cells = spec_criteria(factory, task.workspace_id, task.spec_id, manifest, current)
         person_ok = bool(waiting) and _person_approved(session, run)
-    except Exception as exc:  # fail closed: an unreadable store validates nothing
-        logger.warning("the traceability of workflow run %s could not be read", run.id)
+    except Exception as exc:  # fail closed: an unreadable spec or store validates nothing
+        logger.warning("the spec of workflow run %s could not be read", run.id)
         return False, f"spec_unreadable: {type(exc).__name__}"
+    approved = manifest.status in IMPLEMENTABLE_STATUSES
     problems: dict[str, list[str]] = {
-        "no criteria": [] if ids else ["the spec has none"],
+        "not approved": [] if approved else [f"the spec is {manifest.status.value}"],
+        "no criteria": [] if cells else ["the spec has none"],
         "stale": [],
         "not validated": [],
         "proven on another commit": [],
         "waiting for a person": [],
     }
-    for cid in ids:
-        link = links.get(cid)
-        if link is not None and link.current_spec_version != current:
-            problems["stale"].append(cid)  # the spec changed after the rollup was written
+    for cell in cells:
+        cid = cell.criterion_id
+        if cell.status is CellStatus.STALE or waiting.get(cid, current) != current:
+            problems["stale"].append(cid)  # the spec changed after the proof
         elif cid in waiting:
             problems["waiting for a person"] += [] if person_ok else [cid]
-        elif link is None or link.status != "validated":
+        elif cell.status is not CellStatus.VALIDATED:
             problems["not validated"].append(cid)
-        elif head is None or head not in (link.diff_refs or []):
+        elif head is None or head not in cell.diff_refs:
             problems["proven on another commit"].append(cid)
     return _verdict("spec_rollup", problems)
 
@@ -660,6 +704,26 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         # The head SCF delivered to the pull request (#387), else the builder's.
         delivered = (run.context.get(PULL_REQUEST_KEY) or {}).get("head")
         head = delivered or artifacts.get("head_commit")
+        # Bind the merge attestation to the head that actually earned approval.
+        approval = session.scalar(
+            select(ApprovalRequest)
+            .where(
+                ApprovalRequest.workspace_id == req.workspace_id,
+                ApprovalRequest.workflow_run_id == run.id,
+                ApprovalRequest.subject_type == "workflow_run",
+                ApprovalRequest.gate == ApprovalGate.PR,
+                ApprovalRequest.status == ApprovalStatus.APPROVED,
+            )
+            .order_by(ApprovalRequest.decided_at.desc())
+            .limit(1)
+        )
+        policy_approver = (
+            approval.payload.get("policy_decider")
+            if approval is not None and approval.decided_by_id is None
+            else None
+        )
+        if policy_approver and approval is not None and approval.payload.get("policy_head") != head:
+            return GuardInputs(plan_required=True, ci_status_green=False, spec_validated=False)
         spec_validated, spec_source = _spec_validated(
             factory, session, task, run, str(head) if head else None
         )
@@ -694,10 +758,112 @@ def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> Gua
         run.context = {**run.context, MERGE_GUARD_KEY: record}
         if target is not None and head:  # what CI said, signed for the same head (#394)
             AttestationService(session).attest_pull_request(
-                req.workflow_run_id, repository=target.repo, head_commit=str(head), phase="merge"
+                req.workflow_run_id,
+                repository=target.repo,
+                head_commit=str(head),
+                phase="merge",
+                policy_approver=policy_approver,
             )
         session.commit()
     return GuardInputs(plan_required=True, ci_status_green=green, spec_validated=spec_validated)
+
+
+def _read_preconditions(
+    factory: sessionmaker[Session], run_id: uuid.UUID, workspace_id: uuid.UUID
+) -> tuple[dict[str, bool], dict[str, Any]]:
+    """The run's execute preconditions, and what its context records of them."""
+    with factory() as session:
+        run = _owned_run(session, run_id, workspace_id)
+        task = session.get(Task, run.task_id)
+        profiles = set(
+            session.scalars(
+                select(SkillProfile.name).where(SkillProfile.workspace_id == workspace_id)
+            )
+        )
+        syncs = select(KnowledgeSyncRun.id).where(
+            KnowledgeSyncRun.knowledge_source_id == KnowledgeSource.id
+        )
+        still_open = KnowledgeSyncRun.status.in_((RunStatus.PENDING, RunStatus.RUNNING))
+        # A source that cannot sync does not hold the run: it may never be able to (#830).
+        failed = and_(
+            syncs.where(KnowledgeSyncRun.status == RunStatus.FAILED).exists(),
+            ~syncs.where(still_open).exists(),
+        )
+        sources = session.execute(
+            select(KnowledgeSource.name, KnowledgeSource.last_synced_at, failed)
+            .where(KnowledgeSource.workspace_id == workspace_id)
+            .order_by(KnowledgeSource.name)
+        ).all()
+        never_synced = [(name, failed) for name, at, failed in sources if at is None]
+        if task is not None and resolve_task_bases(session, workspace_id, task):
+            session.commit()  # the base every later step of the run uses (#681)
+        targets = task.repo_targets if task is not None else []
+        skill_profile = task.skill_profile if task is not None else None
+        target = AgentObjective(objective="guard inputs", repo_targets=targets).primary_repo_target
+        connected = target is not None and repo_connected(session, workspace_id, target.repo)
+    policy_held = (
+        _policy_held(workspace_id, target.repo, target.base_branch, run_id)
+        if connected and target is not None
+        else "repository_not_connected"
+    )
+    preconditions = {
+        "repo_target_set": connected,
+        "policy_loaded": policy_held is None,
+        "skill_profile_set": not profiles or skill_profile in profiles,
+        "knowledge_synced": all(failed for _, failed in never_synced),
+    }
+    not_in_use = [
+        name
+        for name, configured in (
+            ("skill_profile_set", profiles),
+            ("knowledge_synced", sources),
+        )
+        if not configured
+    ]
+    return preconditions, {
+        NOT_IN_USE_KEY: not_in_use,
+        KNOWLEDGE_FAILED_KEY: [name for name, failed in never_synced if failed],
+        POLICY_HELD_KEY: policy_held,
+        PRECONDITIONS_UNMET_KEY: [name for name, met in preconditions.items() if not met],
+    }
+
+
+def _record_on_run(
+    factory: sessionmaker[Session],
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    recorded: dict[str, Any],
+) -> None:
+    with factory() as session:
+        run = _owned_run(session, run_id, workspace_id)
+        if any(key not in run.context or run.context[key] != v for key, v in recorded.items()):
+            run.context = {**run.context, **recorded}
+            session.commit()
+
+
+def _admission_gaps(factory: sessionmaker[Session], req: GuardInputsRequest) -> list[Gap]:
+    """What the run's repository lacks; none when no connected target can be read."""
+    with factory() as session:
+        run = _owned_run(session, req.workflow_run_id, req.workspace_id)
+        task = session.get(Task, run.task_id)
+        if task is None:
+            return []
+        if resolve_task_bases(session, req.workspace_id, task):
+            session.commit()  # the base every later step of the run uses (#681)
+        target = AgentObjective(
+            objective="guard inputs", repo_targets=task.repo_targets
+        ).primary_repo_target
+        if target is None or not repo_connected(session, req.workspace_id, target.repo):
+            return []  # the execute guard waits for one
+        project_id = task.project_id
+    return readiness_gaps(
+        factory,
+        workspace_id=req.workspace_id,
+        repo=target.repo,
+        base=target.base_branch,
+        project_id=project_id,
+        run_id=req.workflow_run_id,
+    )
 
 
 def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
@@ -705,68 +871,28 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
 
     A repository target on the task is always required, connected to the workspace
     (the check the API makes before a run), and so is a policy that loads and declares
-    a check command (#272; the run records why it does not); an unconnected target is
-    not fetched, and the workflow waits at the guard. A skill
-    profile and a knowledge sync are required only once the workspace has configured
-    one; the run records which of the two were not in use. Every phase keeps the plan
-    gate.
+    a check command (#272); an unconnected target is not fetched, and the workflow waits
+    at the guard. A skill profile and a knowledge sync are required only once the
+    workspace has configured one; a source whose syncs fail does not count (#830). The
+    run records which of the two were not in use, which sources failed, which
+    preconditions are unmet and why the policy does not load, so that whoever waits on
+    it is told (#793). Every phase keeps the plan gate. ``admission``, the
+    run's first step, reads what its repository lacks (#609).
     """
 
     def load(req: GuardInputsRequest) -> GuardInputs:
         if req.phase == "merge":
             return _merge_guard(factory, req)
-        with factory() as session:
-            run = _owned_run(session, req.workflow_run_id, req.workspace_id)
-            if req.phase != "execute":
-                return GuardInputs(plan_required=True)
-            task = session.get(Task, run.task_id)
-            profiles = set(
-                session.scalars(
-                    select(SkillProfile.name).where(SkillProfile.workspace_id == req.workspace_id)
-                )
-            )
-            synced_at = list(
-                session.scalars(
-                    select(KnowledgeSource.last_synced_at).where(
-                        KnowledgeSource.workspace_id == req.workspace_id
-                    )
-                )
-            )
-            if task is not None and resolve_task_bases(session, req.workspace_id, task):
-                session.commit()  # the base every later step of the run uses (#681)
-            targets = task.repo_targets if task is not None else []
-            skill_profile = task.skill_profile if task is not None else None
-            target = AgentObjective(
-                objective="guard inputs", repo_targets=targets
-            ).primary_repo_target
-            connected = target is not None and repo_connected(
-                session, req.workspace_id, target.repo
-            )
-        policy_held = (
-            _policy_held(req.workspace_id, target.repo, target.base_branch, req.workflow_run_id)
-            if connected and target is not None
-            else "repository_not_connected"
+        if req.phase == "admission":
+            return GuardInputs(gaps=_admission_gaps(factory, req))
+        if req.phase != "execute":
+            with factory() as session:
+                _owned_run(session, req.workflow_run_id, req.workspace_id)
+            return GuardInputs(plan_required=True)
+        preconditions, recorded = _read_preconditions(
+            factory, req.workflow_run_id, req.workspace_id
         )
-        preconditions = {
-            "repo_target_set": connected,
-            "policy_loaded": policy_held is None,
-            "skill_profile_set": not profiles or skill_profile in profiles,
-            "knowledge_synced": all(at is not None for at in synced_at),
-        }
-        not_in_use = [
-            name
-            for name, configured in (
-                ("skill_profile_set", profiles),
-                ("knowledge_synced", synced_at),
-            )
-            if not configured
-        ]
-        with factory() as session:
-            run = _owned_run(session, req.workflow_run_id, req.workspace_id)
-            recorded = {NOT_IN_USE_KEY: not_in_use, POLICY_HELD_KEY: policy_held}
-            if any(run.context.get(key) != value for key, value in recorded.items()):
-                run.context = {**run.context, **recorded}
-                session.commit()
+        _record_on_run(factory, req.workflow_run_id, req.workspace_id, recorded)
         return GuardInputs(plan_required=True, preconditions=preconditions)
 
     return load
@@ -780,9 +906,12 @@ def _workflow_result(agent_run_id: uuid.UUID, result: AgentRunResult) -> AgentRu
         status="succeeded" if succeeded else "failed",
         # No confidence claimed is not low confidence: the runtime's own rule.
         confidence=1.0 if result.confidence is None else result.confidence,
-        needs_human_reason=None if succeeded else (result.error or result.status.value),
+        needs_human_reason=None
+        if succeeded
+        else (result.error or result.stop_detail or result.status.value),
         branch_name=result.artifacts.get("branch"),
         head_commit_sha=result.artifacts.get("head_commit"),
+        stop_reason=None if succeeded or result.stop_reason is None else result.stop_reason.value,
     )
 
 
@@ -815,7 +944,7 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             # decision), so a line's agent station must not run the task's agent; bind
             # one here when station agents ship. The station reads ``not_configured``.
             raise ApplicationError(
-                "forge.run_agent does not serve line station inputs on this worker yet (ADR-0007)",
+                "scf.run_agent does not serve line station inputs on this worker yet (ADR-0007)",
                 type="ActivityNotConfigured",
                 non_retryable=True,
             )
@@ -839,7 +968,7 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             if task.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
                 # The supervisor runs only on the Celery path; refuse rather than run one agent.
                 raise ApplicationError(
-                    f"task {task.id} runs supervised multi-agent, which forge.run_agent "
+                    f"task {task.id} runs supervised multi-agent, which scf.run_agent "
                     "does not support yet (ADR-0007)",
                     type="ExecutionModeNotSupported",
                     non_retryable=True,
@@ -871,6 +1000,10 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             if kept is not None and source:
                 # Issue text is untrusted (ADR-0014): the prompt fences it under its source.
                 objective.context["source"] = source
+            try:
+                objective.context["approved_plan"] = approved_plan(session, workflow_run)  # #821
+            except PlanChanged as exc:
+                raise ApplicationError(str(exc), type="PlanChanged", non_retryable=True) from exc
             failing = _failing_checks(workflow_run.context, inp.attempt)
             if failing:
                 # The builder's next attempt sees what failed last time (#172).
@@ -879,6 +1012,13 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
             if held_out and held_out.get("failed"):
                 # Of the held-out scenarios, only how many failed (#286).
                 objective.context["held_out_failed"] = held_out["failed"]
+            asked = workflow_run.context.get(CLARIFICATIONS_KEY) or []
+            answered = [c for c in asked if c["answer"]]
+            if answered:
+                # What an earlier attempt asked, and what the clarifier found (#625).
+                objective.context[CLARIFICATIONS_KEY] = [
+                    {k: c[k] for k in ("question", "answer", "source")} for c in answered
+                ]
             if inp.review is not None:
                 # A revision (#387): the review as data, on the pull request's branch.
                 objective.context["requested_changes"] = inp.review
@@ -906,6 +1046,19 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
         return _workflow_result(agent_run_id, result)
 
     return run
+
+
+def factory_gate_service(factory: sessionmaker[Session]) -> FactoryPausedFn:
+    """``scf.factory_gate``: whether a run must wait where it is (#610)."""
+
+    def paused(inp: FactoryGateInput) -> bool:
+        with factory() as session:
+            run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
+            task = session.get(Task, run.task_id)
+            repos = target_repos(task.repo_targets) if task is not None else []
+            return bool(pauses_in_force(session, inp.workspace_id, repos))
+
+    return paused
 
 
 def notify_service(factory: sessionmaker[Session]) -> NotifyFn:
@@ -971,7 +1124,7 @@ def _attempt_agent_run(
 ) -> AgentRun | None:
     """The builder run of ``attempt``, else the latest one.
 
-    ``forge.run_agent`` keys each attempt's run by its idempotency key, so the run is
+    ``scf.run_agent`` keys each attempt's run by its idempotency key, so the run is
     found exactly. "Latest" orders by ``created_at``, which ties when two attempts
     start in the same clock tick (SQLite keeps seconds): a revision (#387) must check
     and deliver its own commit, never an earlier attempt's.
@@ -996,11 +1149,12 @@ def run_checks_service(
     """Run the repository's declared checks on the agent's commit (#251).
 
     The commit is the head the attempt's agent run recorded, so a retry checks the same
-    code even if the run branch moved. The commands come from the ``.forge/policy.yaml``
+    code even if the run branch moved. The commands come from the ``.scf/policy.yaml``
     the agent run read: its base branch at the commit it pinned (#681), so an agent
     cannot change its own checks. A repository that declares none fails. Beside them
     run the gates on the diff (#187): ``secret_scan``, ``dependency_check`` (asking
-    ``registry``, PyPI and npm by default, about added dependencies) and ``sast``.
+    ``registry``, PyPI and npm by default, about added dependencies) and ``sast``. A
+    task's spec that cannot be read fails the check ``spec_readable`` (#820).
     When they pass and the task has acceptance criteria, each criterion is proven on
     the change from the builder's map (#384): the check ``criterion_proof``. When that
     passes, a verifier of another model family audits each proven criterion's tests
@@ -1037,6 +1191,17 @@ def run_checks_service(
             )
         target = AgentObjective(objective="checks", repo_targets=targets).primary_repo_target
         assert target is not None  # the agent run resolved this repository
+        reviewer_, adversary_, verifier_ = (
+            metered_check_client(
+                make,
+                factory,
+                workspace_id=inp.workspace_id,
+                workflow_run_id=inp.workflow_run_id,
+                task=task,
+                repository=target.repo,
+            )
+            for make in (reviewer, adversary, verifier)
+        )
         objective = AgentObjective(
             objective="checks",
             context={
@@ -1057,7 +1222,7 @@ def run_checks_service(
             policy,
             run_id=agent_run.id,
             workspace_id=inp.workspace_id,
-            deadline=_activity_deadline(),
+            deadline=activity_deadline(),
         )
         gates_pause: str | None = None  # a gate the worker could not run asks a person
         facts: dict[str, Any] = {}  # what the gates found beyond pass or fail
@@ -1071,6 +1236,8 @@ def run_checks_service(
                 name: {**sandbox, "command_sha256": _sha256(command)}
                 for name, command in policy.commands.items()
             }
+            if policy.setup is not None:
+                bound[SETUP_CHECK] = {**sandbox, "command_sha256": _sha256(policy.setup.command)}
             gates, gates_pause, facts = diff_gate_checks(
                 mirror,
                 base=target.base_branch,
@@ -1100,6 +1267,22 @@ def run_checks_service(
                     )
                 )
             facts = {**facts, E2E_CHECK: skipped or "ran"}
+        if runs and task.spec_id is not None:
+            try:
+                with factory() as session:
+                    _, facts["spec_version"] = read_spec(session, inp.workspace_id, task.spec_id)
+            except Exception as exc:  # never a crash: the run says its spec is the problem
+                logger.warning("the spec of workflow run %s could not be read", inp.workflow_run_id)
+                runs.append(
+                    CheckRun(
+                        id=SPEC_CHECK,
+                        exit_code=1,
+                        timed_out=False,
+                        started_at=datetime.now(UTC),
+                        duration_ms=0,
+                        output_tail=f"spec_unreadable: {type(exc).__name__}: {exc}"[:500],
+                    )
+                )
         if not runs or not all(r.passed for r in runs):
             _record_checks(factory, inp, head=str(head), runs=runs, facts=facts, bound=bound)
             results = {r.id: r.passed for r in runs} or dict(NO_DECLARED_CHECKS)
@@ -1128,7 +1311,7 @@ def run_checks_service(
                 builder=agent_run,
                 project_id=task.project_id,
                 criteria=criteria,
-                verifier=verifier,
+                verifier=verifier_,
             )
             runs += [audit] if audit is not None else []
         if proof_pause is not None or not all(r.passed for r in runs):
@@ -1155,7 +1338,7 @@ def run_checks_service(
                 head=str(head),
                 builder=agent_run,
                 project_id=task.project_id,
-                reviewer=reviewer,
+                reviewer=reviewer_,
                 read_first=read_first,
             )
         except ReviewerRefused as refused:
@@ -1182,7 +1365,7 @@ def run_checks_service(
                 builder=agent_run,
                 task=task,
                 policy=policy,
-                adversary=adversary,
+                adversary=adversary_,
                 risk=risk,
             )
             runs += [scan] if scan is not None else []
@@ -1277,15 +1460,6 @@ def _criterion_proof(
         [asdict(r) for r in results],
         None,
     )
-
-
-def _activity_deadline() -> datetime | None:
-    """When this activity attempt times out, so a check's reruns stop before it (#402)."""
-    if not activity.in_activity():
-        return None
-    info = activity.info()
-    timeout = info.start_to_close_timeout
-    return info.started_time + timeout if timeout else None
 
 
 def _held_out(
@@ -1484,6 +1658,7 @@ def _independent_review(
             builder_model=str(builder.model),
             read_first=read_first,
         )
+        refuse_silent_cli(model, result.status, result.error)
         with factory() as session:
             session.merge(
                 AgentRun(
@@ -1540,6 +1715,9 @@ def _record_review(
         session.commit()
 
 
+#: Recorded, failed, when the task's spec cannot be read from the spec engine (#820).
+SPEC_CHECK = "spec_readable"
+
 #: The checks a model judges; SCF runs every other check it records (#394).
 _MODEL_CHECKS = frozenset({INDEPENDENT_REVIEW_CHECK, RED_TEAM_CHECK, CRITERION_AUDIT_CHECK})
 
@@ -1584,13 +1762,12 @@ def _record_checks(
     Each check keeps its command id, exit status, start time, duration and a redacted
     tail of its output; the attempt keeps the commit it checked and, once the held-out
     scenarios were reached, their counts (#286), and once the criteria were proven,
-    each criterion's result (#384) and, for a task with a spec, the spec version they
-    were proven against; that spec's traceability rollup is then rebuilt from the
-    proof (#392). Each check also names its source, ``model`` for a verdict and
+    each criterion's result (#384). Each check also names its source, ``model`` for a verdict and
     ``gate`` for what SCF ran, with what it is ``bound`` to: the command's sha256, the
     sandbox tier and image digest (#394). ``GET /workflow/runs/{id}`` returns them with
     the run's context. ``facts`` are what the diff gates found beside their checks,
-    such as the tests the change weakened or modified (#390).
+    such as the tests the change weakened or modified (#390), and the version of the
+    task's spec the criteria are proven against (#392).
     """
     attempt = {
         **(facts or {}),
@@ -1626,20 +1803,11 @@ def _record_checks(
     }
     with factory() as session:
         workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
-        task = session.get(Task, workflow_run.task_id)
-        spec_id = task.spec_id if task is not None and criteria is not None else None
-        if spec_id is not None:
-            attempt["spec_version"] = SqlAlchemySpecSource(factory).current_version(str(spec_id))
         earlier = [
             a for a in workflow_run.context.get(CHECKS_KEY, []) if a.get("attempt") != inp.attempt
         ]
         workflow_run.context = {**workflow_run.context, CHECKS_KEY: [*earlier, attempt]}
         session.commit()
-    if spec_id is not None:
-        try:
-            refresh_spec_projection(factory, spec_id)
-        except Exception:  # the guard reads the rows as last written, so it fails closed
-            logger.exception("the traceability rollup of spec %s was not refreshed", spec_id)
 
 
 def _last_attempt(context: dict[str, Any], before_attempt: int) -> dict[str, Any] | None:
@@ -1789,6 +1957,9 @@ def open_pr_service(
             f"Opened by SCF workflow run `{inp.workflow_run_id}` for task {task.key or task.id}."
             "\n\nMerging requires human approval through the SCF `pr` gate."
         )
+        if repair := proposal_for(workflow_run):
+            title = repair.objective
+            body = f"{repair.pr_line}\n\n{body}"
         if reviews:  # the verdict that let the change through (#173)
             review = max(reviews, key=lambda r: r.get("attempt", 0))
             body += (

@@ -106,8 +106,8 @@ def test_index_source_is_idempotent(service: KnowledgeService, source_id: uuid.U
 def test_celery_task_is_registered() -> None:
     from scf_worker.celery_app import celery_app
 
-    assert "forge.knowledge.index_source" in celery_app.tasks
-    assert index_source_task.name == "forge.knowledge.index_source"
+    assert "scf.knowledge.index_source" in celery_app.tasks
+    assert index_source_task.name == "scf.knowledge.index_source"
 
 
 def _clear_embedder_cache() -> None:

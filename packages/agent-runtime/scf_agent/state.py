@@ -6,8 +6,9 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from scf_agent.interrupts import SoftTimeLimitExceeded
 from scf_agent.providers.usage import UsageAccumulator
-from scf_contracts import AgentObjective, ModelMessage, ModelToolCall, Step
+from scf_contracts import AgentObjective, ModelMessage, ModelToolCall, RunStopReason, Step
 
 __all__ = ["AgentState"]
 
@@ -36,7 +37,12 @@ class AgentState:
     acceptance_satisfied: list[str] = field(default_factory=list)
     risks: list[str] = field(default_factory=list)
     error: str | None = None
+    #: Why the run stopped short, and the same in a sentence (#639).
+    stop_reason: RunStopReason | None = None
+    stop_detail: str | None = None
     policy_denied: bool = False
+    #: Tools the model called that the run does not have.
+    missing_tools: dict[str, None] = field(default_factory=dict)
     tool_failures: dict[str, int] = field(default_factory=dict)
     artifacts: dict[str, object] = field(default_factory=dict)
 
@@ -48,7 +54,13 @@ class AgentState:
 
     #: Called with every step as it is recorded (run events, ADR-0013). A
     #: listener that raises is logged and ignored: observing never fails a run.
+    #: A time limit (Celery's soft limit, or any ``BaseException``) still stops it.
     on_step: Callable[[Step], None] | None = None
+
+    def stop(self, reason: RunStopReason, detail: str) -> None:
+        """Record why the run stopped short; the first reason stands."""
+        if self.stop_reason is None:
+            self.stop_reason, self.stop_detail = reason, detail
 
     def add_step(self, step: Step) -> Step:
         step.index = len(self.steps)
@@ -56,6 +68,8 @@ class AgentState:
         if self.on_step is not None:
             try:
                 self.on_step(step)
+            except SoftTimeLimitExceeded:
+                raise  # the run is out of time, so it must stop and escalate
             except Exception:
                 logging.getLogger("scf_agent.state").exception("step listener failed")
         return step

@@ -37,6 +37,19 @@ describe("DecisionBar", () => {
     expect(screen.getByTestId("decision-escalate")).toBeInTheDocument();
   });
 
+  it("does not present a gate with no details as ready to approve", () => {
+    setup({ detailsMissing: true });
+    const approve = screen.getByRole("button", { name: /approve without details/i });
+    expect(approve.className).not.toContain("bg-primary");
+  });
+
+  it("asks before approving a gate with no details", () => {
+    const props = setup({ detailsMissing: true, activeNote: "approve" });
+    expect(screen.getByLabelText(/not enough here to decide on/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Approve without details" }));
+    expect(props.onConfirm).toHaveBeenCalledTimes(1);
+  });
+
   it("triggers an action on click", () => {
     const props = setup();
     fireEvent.click(screen.getByTestId("decision-approve"));

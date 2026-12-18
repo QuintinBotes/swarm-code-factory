@@ -25,7 +25,7 @@ def _isolate():
 
 def test_setup_worker_telemetry_disabled_is_noop() -> None:
     handle = setup_worker_telemetry(ObsSettings(enabled=False))
-    assert handle.service_name == "forge-worker"
+    assert handle.service_name == "scf-worker"
     assert isinstance(handle.metrics, NoopMetrics)
     assert handle.exporting is False
 
@@ -37,7 +37,7 @@ def test_setup_worker_telemetry_enabled_records() -> None:
 
 def test_build_usage_meter_records_cost_through_injected_ledger() -> None:
     ws = uuid.uuid4()
-    metrics = RecordingMetrics(service="forge-worker")
+    metrics = RecordingMetrics(service="scf-worker")
     price_book = InMemoryPriceBook(
         [
             ModelPrice(
@@ -70,11 +70,11 @@ def test_build_usage_meter_records_cost_through_injected_ledger() -> None:
     assert record.cost_usd == pytest.approx(18)
     assert record.priced is True
     assert len(ledger.rows()) == 1
-    cost_total = metrics.counter_value("forge_model_cost_usd_total", provider="anthropic")
+    cost_total = metrics.counter_value("scf_model_cost_usd_total", provider="anthropic")
     assert cost_total == pytest.approx(18)
     # Idempotent replay: no second row, no double-count.
     again = meter.record(usage)
     assert again.deduplicated is True
     assert len(ledger.rows()) == 1
-    cost_total_after = metrics.counter_value("forge_model_cost_usd_total", provider="anthropic")
+    cost_total_after = metrics.counter_value("scf_model_cost_usd_total", provider="anthropic")
     assert cost_total_after == pytest.approx(18)

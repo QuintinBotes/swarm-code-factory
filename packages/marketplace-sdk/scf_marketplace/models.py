@@ -3,7 +3,7 @@
 These are the *authoritative* wire/contract types shared by the SDK, the API
 router, and the worker sync tasks:
 
-* :class:`PackageManifest` — the ``forge-package.yaml`` an author publishes
+* :class:`PackageManifest` — the ``scf-package.yaml`` an author publishes
   (``extra='forbid'`` so a typo cannot smuggle an unrecognised field).
 * :class:`RegistryIndex` (+ entry/version) — the signed ``index.json`` a
   registry publishes; parsed fail-closed.
@@ -79,7 +79,7 @@ class PackageAuthor(BaseModel):
 
 
 class PackageManifest(BaseModel):
-    """The ``forge-package.yaml`` schema. ``extra='forbid'`` => fail-closed on typos."""
+    """The ``scf-package.yaml`` schema. ``extra='forbid'`` => fail-closed on typos."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -126,7 +126,7 @@ class RegistryIndexVersion(BaseModel):
     content_hash: str  # sha256:<hex> of artifact
     manifest_hash: str  # sha256:<hex> of canonical manifest JSON (signed payload)
     signature: str | None = None  # base64 detached Ed25519 sig over manifest_hash bytes
-    manifest_uri: str  # resolvable URI to forge-package.yaml
+    manifest_uri: str  # resolvable URI to scf-package.yaml (forge-package.yaml before)
     min_forge_version: str | None = None
     published_at: datetime
     yanked: bool = False

@@ -1,9 +1,9 @@
 """Spec M M3/M2 worker path: issue-driven dispatch + run write-back.
 
 Covers acceptance criteria 2, 4 and 6 at the worker seam
-(``forge.pm.process_webhook`` + ``scf_worker.tasks.pm_dispatch``):
+(``scf.pm.process_webhook`` + ``scf_worker.tasks.pm_dispatch``):
 
-* an ``issues.labeled`` delivery with ``forge:run`` on a connected repository
+* an ``issues.labeled`` delivery with ``scf:run`` on a connected repository
   from an allowed sender enqueues exactly one run whose objective is built
   from the *re-fetched* issue (never the webhook payload); a replayed
   delivery and a re-queued dispatch each enqueue none;
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -150,9 +151,9 @@ def fake_adapter(monkeypatch: pytest.MonkeyPatch) -> FakeGitHubAdapter:
         description_md=BODY,
         status_name="open",
         status_category=StatusCategory.unstarted,
-        labels=["forge:run", "bug"],
+        labels=["scf:run", "bug"],
         external_updated_at=datetime(2026, 11, 7, 10, 0, 0, tzinfo=UTC),
-        routing=RoutingFacts(labels=["forge:run", "bug"], repository="acme/widgets"),
+        routing=RoutingFacts(labels=["scf:run", "bug"], repository="acme/widgets"),
     )
 
     def _fake_build_adapter(
@@ -178,7 +179,7 @@ def connections(factory: sessionmaker[Session]) -> PMConnectionService:
 def _dispatch_config(**overrides: Any) -> dict:
     config: dict[str, Any] = {
         "enabled": True,
-        "label": "forge:run",
+        "label": "scf:run",
         "allowed_senders": ["octocat"],
         "max_active_runs": 2,
         "status_on_pr_opened": "started",
@@ -274,7 +275,7 @@ def _payload(**overrides: Any) -> dict:
     payload: dict[str, Any] = {
         "action": "labeled",
         "event": "issues",
-        "label": "forge:run",
+        "label": "scf:run",
         "sender_login": "octocat",
         "repository_full_name": "acme/widgets",
         "is_pull_request": False,
@@ -358,6 +359,36 @@ def test_labeled_webhook_dispatches_exactly_one_run_from_refetched_issue(
     assert replay["action"] == "already_processed"
     assert len(enqueued) == 1
     assert len(_runs(factory)) == 1
+
+
+@pytest.mark.parametrize("stored_label", ["scf:run", "forge:run"])
+def test_the_old_run_label_still_starts_a_run(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    stored_label: str,
+) -> None:
+    """A repository labelled before the rename keeps working until 0.2.0, whether the
+    connection stored the old default label or takes the new one."""
+    assert fake_adapter.external is not None
+    fake_adapter.external.labels = ["forge:run", "bug"]
+    connection_id = _seed_connection(
+        factory, project_id, dispatch=_dispatch_config(label=stored_label)
+    )
+    row_id = _seed_delivery(factory, connection_id)
+    enqueued: list[AgentObjective] = []
+
+    result = process_webhook(
+        factory,
+        row_id,
+        connections=connections,
+        payload=_payload(label="forge:run"),
+        enqueue_run=enqueued.append,
+    )
+
+    assert result["dispatch_action"] == "dispatched"
+    assert len(enqueued) == 1
 
 
 def test_requeued_dispatch_cannot_enqueue_twice(
@@ -711,7 +742,7 @@ def test_finished_run_posts_one_comment_with_pr_link_and_marker(
     assert external_id == "42"
     assert "succeeded" in body
     assert "https://github.com/acme/widgets/pull/7" in body
-    assert f"<!-- forge:run:{run_id} -->" in body
+    assert f"<!-- scf:run:{run_id} -->" in body
     # PR opened -> the mapped transition is applied exactly once.
     assert fake_adapter.transitions == [("42", StatusCategory.started)]
 
@@ -833,7 +864,7 @@ def test_tracker_without_label_trigger_dispatch_is_not_applicable(
 
 
 def test_dispatch_task_registered() -> None:
-    assert PM_DISPATCH_TASK == "forge.pm.dispatch_issue"
+    assert PM_DISPATCH_TASK == "scf.pm.dispatch_issue"
     assert PM_DISPATCH_TASK in celery_app.tasks
 
 
@@ -924,6 +955,43 @@ def test_stale_pending_run_no_longer_blocks_issue_or_cap(
     )
     assert second["dispatch_action"] == "dispatched"
     assert len(enqueued) == 2
+
+
+def test_a_started_run_blocks_its_issue_for_the_agent_run_time_limit(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#635: an agent run outlives the task time limit, so it counts by its own."""
+    monkeypatch.setattr(
+        pm_dispatch_module,
+        "RELIABILITY",
+        replace(
+            pm_dispatch_module.RELIABILITY,
+            agent_run_soft_time_limit=3000,
+            agent_run_time_limit=3060,
+        ),
+    )
+    connection_id = _seed_connection(
+        factory, project_id, dispatch=_dispatch_config(max_active_runs=1)
+    )
+    enqueued: list[AgentObjective] = []
+    first = _dispatch_delivery(
+        factory, connections, connection_id, delivery_id="gh-1", external_id="42", enqueued=enqueued
+    )
+    with factory() as session:
+        run = session.get(AgentRun, uuid.UUID(first["run_id"]))
+        assert run is not None
+        run.started_at = datetime.now(UTC) - timedelta(minutes=40)  # past 360 s + 10 min
+        session.commit()
+
+    second = _dispatch_delivery(
+        factory, connections, connection_id, delivery_id="gh-2", external_id="42", enqueued=enqueued
+    )
+    assert second["dispatch_reason"] == "issue_run_active"
+    assert len(enqueued) == 1
 
 
 def test_a_launched_run_keeps_blocking_its_issue_past_the_task_time_limit(
@@ -1112,6 +1180,8 @@ class _FakeTemporalClient:
     Like Temporal under ``REJECT_DUPLICATE``, it refuses a workflow id it started.
     """
 
+    namespace = "scf"
+
     def __init__(self) -> None:
         self.started: list[Any] = []
         self._ids: set[str] = set()
@@ -1187,7 +1257,7 @@ def test_a_governed_dispatch_starts_one_workflow_run_and_enqueues_no_agent(
     assert trigger["started_by"] == "github:octocat"
     assert trigger["tracker"]["delivery_id"] == "gh-1"
     assert trigger["tracker"]["connection_id"] == str(connection_id)
-    # The objective comes from the re-fetched issue, kept for forge.run_agent.
+    # The objective comes from the re-fetched issue, kept for scf.run_agent.
     assert trigger["objective"]["objective"] == "Make widgets accessible"
     assert trigger["objective"]["description"] == BODY
     # The agent renders the issue's text as untrusted data under this label (ADR-0014).
@@ -1256,7 +1326,7 @@ def test_a_governed_dispatch_without_a_linked_task_creates_it(
         [link] = session.execute(select(PMTaskLink)).scalars().all()
         assert link.external_id == "42"
     [run] = _workflow_runs(factory)
-    assert run.task_id == link.forge_task_id
+    assert run.task_id == link.scf_task_id
 
 
 def test_a_governed_dispatch_for_a_task_on_another_repository_is_skipped(
@@ -1284,7 +1354,7 @@ def test_a_governed_dispatch_for_a_task_on_another_repository_is_skipped(
             PMTaskLink(
                 workspace_id=WS_ID,
                 connection_id=connection_id,
-                forge_task_id=task.id,
+                scf_task_id=task.id,
                 provider=DbPMProvider.GITHUB_ISSUES,
                 external_id="42",
                 external_key="acme/widgets#42",
@@ -1336,7 +1406,7 @@ def _governed_run(
 
 
 def _reach(factory: sessionmaker[Session], run_id: uuid.UUID, state: str) -> None:
-    """The worker records the run entering ``state``, as ``forge.persist_transition`` does."""
+    """The worker records the run entering ``state``, as ``scf.persist_transition`` does."""
     import asyncio
 
     from scf_worker.temporal_main import SessionPerCallStore
@@ -1389,7 +1459,7 @@ def test_a_governed_run_reports_each_terminal_state_once_with_its_pull_request(
     assert external_id == "42"
     assert "awaiting_review" in body
     assert PR_URL in body
-    assert f"<!-- forge:run:{run_id} -->" in body
+    assert f"<!-- scf:run:{run_id} -->" in body
     # The pull request opened: the connection's mapped transition, once.
     assert fake_adapter.transitions == [("42", StatusCategory.started)]
 
@@ -1477,7 +1547,7 @@ def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     # Production refuses in-memory stores at load (#366); these tests only read the environment.
     for name in DURABLE_STORE_BACKENDS:
         monkeypatch.setenv(f"SCF_{name.upper()}", "db")
-    monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
+    monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/scf/specs")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -1602,7 +1672,7 @@ def _tracker_event(provider: DbPMProvider) -> WebhookEvent:
                 "changelog": {
                     "items": [
                         {"field": "status", "fromString": "To Do", "toString": "In Progress"},
-                        {"field": "labels", "fromString": "bug", "toString": "bug forge:run"},
+                        {"field": "labels", "fromString": "bug", "toString": "bug scf:run"},
                     ]
                 },
             },
@@ -1620,7 +1690,7 @@ def _tracker_event(provider: DbPMProvider) -> WebhookEvent:
                     "identifier": "ENG-1",
                     "title": "PAYLOAD TITLE",
                     "labelIds": ["l-run"],
-                    "labels": [{"id": "l-run", "name": "forge:run"}],
+                    "labels": [{"id": "l-run", "name": "scf:run"}],
                 },
                 "updatedFrom": {"labelIds": []},
             },
@@ -1632,7 +1702,7 @@ def _tracker_event(provider: DbPMProvider) -> WebhookEvent:
             "object_kind": "issue",
             "user": {"id": 4242, "username": "mia", "name": "Mia Krystof"},
             "object_attributes": {"iid": 1, "action": "update", "title": "PAYLOAD TITLE"},
-            "changes": {"labels": {"previous": [], "current": [{"title": "forge:run"}]}},
+            "changes": {"labels": {"previous": [], "current": [{"title": "scf:run"}]}},
         },
         delivery_id="gitlab-1",
         signature_valid=True,

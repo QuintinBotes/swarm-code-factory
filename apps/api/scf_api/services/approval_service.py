@@ -6,12 +6,13 @@ Builds the process-wide ``scf_approval.ApprovalService`` with:
   (foundation precedent — the DB-backed repository swaps in behind the same
   Protocol; the canonical tables ship in ``scf_db.models.approval``);
 * the process :class:`GateRegistry` with the F36-owned ``deploy`` and
-  ``policy_override`` providers/hooks registered at startup (pr/spec/plan/
-  incident providers are registered here by their owning slices when they
-  land; missing providers degrade to a read-only context, and resolving a
+  ``policy_override`` providers/hooks and the run gates' (spec/plan/pr)
+  providers registered at startup (a gate with none, ``incident_remediation``
+  today, gets a context that says its details are missing, and resolving a
   hook-less gate returns a ``not_implemented`` outcome — never a crash);
 * the single :class:`ApprovalAuthorizer` (agents/viewers never resolve,
-  ``policy_override`` is admin-only, review/deploy rules apply);
+  ``policy_override`` is admin-only, review/deploy rules apply, a person never
+  decides a request they raised unless the workspace's approval settings allow it);
 * the foundation redactor (``scf_api.observability.redaction``) applied to
   every ``gate_payload`` before persist/audit/emit;
 * the process-wide observability :class:`AuditLog` (immutable, hash-chained)
@@ -20,6 +21,7 @@ Builds the process-wide ``scf_approval.ApprovalService`` with:
 
 from __future__ import annotations
 
+import uuid
 from functools import lru_cache
 from typing import Literal
 
@@ -29,6 +31,7 @@ from sqlalchemy.orm import Session
 from scf_api.deps import Principal
 from scf_api.observability.redaction import redact_mapping
 from scf_api.observability.service import get_observability_service
+from scf_api.schemas.approvals import APPROVAL_SETTINGS, ApprovalSettings
 from scf_api.services.authz_service import AuthzService
 from scf_api.services.workflow_gate_hook import EngineFactory
 from scf_approval import (
@@ -54,7 +57,7 @@ from scf_approval.providers import (
 from scf_authz import ROLE_RANK, max_role_at_scope
 from scf_contracts import RiskReader, UserRole
 from scf_contracts.authz import ScopeType
-from scf_db.models import User
+from scf_db.models import User, Workspace
 from scf_db.models.enums import PrincipalType as DbPrincipalType
 from scf_db.models.enums import ScopeType as DbScopeType
 from scf_db.models.role_grant import RoleGrant
@@ -75,6 +78,11 @@ def build_gate_registry(
     """
     hook_audit = audit if audit is not None else NullAuditSink()
     from scf_api.services.attestation_service import PrAttestationResolutionHook
+    from scf_api.services.run_gate_context import (
+        PlanGateProvider,
+        PrGateProvider,
+        SpecGateProvider,
+    )
     from scf_api.services.workflow_gate_hook import (
         PlanWorkflowGateHook,
         PrWorkflowGateHook,
@@ -86,6 +94,10 @@ def build_gate_registry(
     registry.register_hook(DeployResolutionHook())
     registry.register_provider(PolicyOverrideGateProvider())
     registry.register_hook(PolicyOverrideResolutionHook(grants))
+    # #723: a run's gates show the work the run was asked for and the change it made.
+    registry.register_provider(SpecGateProvider())
+    registry.register_provider(PlanGateProvider())
+    registry.register_provider(PrGateProvider())
     # Spec K P0 (A3): feature-run gates (spec/plan/pr) advance their run when
     # the approval resolves. Each workflow gate hook wraps the gate's existing
     # hook — for ``pr`` the Attested Changesets hook still runs first,
@@ -187,13 +199,28 @@ def _approval_risk() -> RiskReader | None:
     return DbRiskReader(get_session_factory())
 
 
+def approval_settings(session: Session, workspace_id: uuid.UUID) -> ApprovalSettings:
+    """The workspace's approval settings, defaults filled in."""
+    workspace = session.get(Workspace, workspace_id)
+    stored = (workspace.settings or {}).get(APPROVAL_SETTINGS) if workspace else None
+    return ApprovalSettings.model_validate(stored or {})
+
+
+def requester_may_decide(workspace_id: uuid.UUID) -> bool:
+    """Whether the workspace lets a person decide a request they raised."""
+    from scf_api.db import get_session_factory
+
+    with get_session_factory()() as session:
+        return approval_settings(session, workspace_id).requester_may_decide
+
+
 @lru_cache(maxsize=1)
 def get_approval_service() -> ApprovalService:
     """Process-wide unified approval service (override in tests via DI)."""
     return ApprovalService(
         build_approval_repository(),
         get_gate_registry(),
-        ApprovalAuthorizer(),
+        ApprovalAuthorizer(requester_may_decide=requester_may_decide),
         events=InMemoryActivityBus(),
         audit=_approval_audit(),
         redactor=redact_mapping,

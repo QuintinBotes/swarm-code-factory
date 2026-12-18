@@ -63,6 +63,8 @@ class _FakeHandle:
 class _FakeClient:
     """Refuses a workflow id it already started, as ``REJECT_DUPLICATE`` does."""
 
+    namespace = "scf"
+
     def __init__(self) -> None:
         self.starts = 0
         self.started: set[object] = set()

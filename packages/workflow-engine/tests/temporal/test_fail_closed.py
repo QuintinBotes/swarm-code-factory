@@ -37,7 +37,7 @@ async def test_unwired_agent_activity_refuses_non_retryably() -> None:
         await ActivityEnvironment().run(activities.run_agent, _agent_input())
     assert caught.value.type == "ActivityNotConfigured"
     assert caught.value.non_retryable is True
-    assert "forge.run_agent" in str(caught.value)
+    assert "scf.run_agent" in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -68,7 +68,7 @@ async def test_injected_service_is_used_without_fakes() -> None:
         status="succeeded",
         confidence=0.9,
         checks={"tests": True},
-        branch_name="forge/x",
+        branch_name="scf/x",
         head_commit_sha="abc",
     )
     activities = WorkflowActivities(run_agent_fn=lambda _: expected)

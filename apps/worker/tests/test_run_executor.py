@@ -315,7 +315,7 @@ def test_a_run_is_prepared_launched_recorded_and_not_awaited(
         "launched_at": returned["launched_at"],
     }
     assert row.started_at is not None  # prepared in the worker
-    assert row.status is DbRunStatus.PENDING and row.completed_at is None
+    assert row.status is DbRunStatus.RUNNING and row.completed_at is None
     assert _types(factory, run_id) == []
 
 

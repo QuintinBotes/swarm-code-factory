@@ -1,7 +1,7 @@
 """API tests for the /world router (world model): happy paths, RBAC, 404s.
 
-Harness mirrors the attestation API tests: hermetic SQLite (StaticPool,
-``create_all``), principal injected via dependency overrides, and the world
+Harness mirrors the attestation API tests: SQLite and Postgres (the root
+``db_engine``), principal injected via dependency overrides, and the world
 service bound to the request session with a fake clock so record times are
 deterministic. Ingest injects a fake model client through the
 ``resolve_world_model_client`` dependency; the 503 test uses the real
@@ -11,6 +11,7 @@ resolver with no provider configured.
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -18,9 +19,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import StaticPool, create_engine, select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
+import scf_api.auth.service as auth_service_module
+from scf_api.auth.apikeys import RUNS_EXECUTE
+from scf_api.auth.run_token import RUN_TOKEN_PREFIX
+from scf_api.auth.service import AuthService
 from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
@@ -29,10 +34,23 @@ from scf_api.services.world_service import (
     make_world_service,
     resolve_world_model_client,
 )
+from scf_auth.tokens import encode_session_jwt
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent, UserRole
+from scf_contracts.auth import SessionClaims
+from scf_contracts.dtos import Chunk
 from scf_db.base import Base
-from scf_db.models import AuditLog, Workspace
-from scf_world import WorldModelService
+from scf_db.models import (
+    AuditLog,
+    KnowledgeSource,
+    RetrievalChunk,
+    User,
+    Workspace,
+    WorldExtractionDrop,
+)
+from scf_db.models.world import WorldDocument
+from scf_knowledge.stores import PgVectorStore
+from scf_world import SourceKind, StatementInput, WorldModelService
+from scf_world.documents import document_ref
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000bb02")
@@ -74,18 +92,16 @@ def clock() -> FakeClock:
 
 
 @pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    sf: sessionmaker[Session] = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+def factory(db_engine: Engine) -> sessionmaker[Session]:
+    sf: sessionmaker[Session] = sessionmaker(bind=db_engine, expire_on_commit=False, class_=Session)
     with sf() as session:
         session.add(Workspace(id=WS, name="Acme WS", slug="acme-ws"))
         session.add(Workspace(id=WS2, name="Other WS", slug="other-ws"))
+        session.flush()
+        for user in (MEMBER, MEMBER2, AGENT):  # who the audit record names
+            session.add(User(id=user, workspace_id=WS, email=f"{user}@test.local"))
         session.commit()
-    yield sf
-    engine.dispose()
+    return sf
 
 
 def _principal(
@@ -99,7 +115,7 @@ def _principal(
         workspace_id=workspace_id,
         role=role,
         email="world@test.local",
-        auth_method="test",
+        auth_method="session_jwt",
         scopes=["*"],
     )
 
@@ -107,7 +123,7 @@ def _principal(
 def _client(
     factory: sessionmaker[Session],
     clock: FakeClock,
-    principal: Principal,
+    principal: Principal | None,
     *,
     model_client: FakeModelClient | None = None,
 ) -> TestClient:
@@ -124,7 +140,8 @@ def _client(
 
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[get_world_service] = _service
-    app.dependency_overrides[get_current_principal] = lambda: principal
+    if principal is not None:  # None: the request's own credential authenticates
+        app.dependency_overrides[get_current_principal] = lambda: principal
     if model_client is not None:
         app.dependency_overrides[resolve_world_model_client] = lambda: model_client
     return TestClient(app)
@@ -255,10 +272,10 @@ def test_assert_unknown_relation_and_retract_conflict(factory, clock) -> None:
 
     _declare_based_in(client)
     fact = _assert_based(client, "Berlin")
-    resp = client.post(f"/world/facts/{fact['id']}/retract")
+    resp = client.post(f"/world/facts/{fact['id']}/retract", json={"reason": "not_true"})
     assert resp.status_code == 200, resp.text
     assert resp.json()["invalidated_reason"] == "retracted"
-    resp = client.post(f"/world/facts/{fact['id']}/retract")
+    resp = client.post(f"/world/facts/{fact['id']}/retract", json={"reason": "not_true"})
     assert resp.status_code == 409  # already invalidated
 
 
@@ -269,7 +286,10 @@ def test_cross_workspace_ids_are_404(factory, clock) -> None:
 
     foreign = _client(factory, clock, _principal(workspace_id=WS2))
     assert foreign.get(f"/world/entities/{fact['subject_id']}").status_code == 404
-    assert foreign.post(f"/world/facts/{fact['id']}/retract").status_code == 404
+    assert (
+        foreign.post(f"/world/facts/{fact['id']}/retract", json={"reason": "not_true"}).status_code
+        == 404
+    )
     assert foreign.get("/world/facts").json()["items"] == []
 
 
@@ -432,6 +452,221 @@ def test_member_cannot_decide_own_proposal(factory, clock) -> None:
     assert [item["id"] for item in listed["items"]] == [proposal["id"]]
 
 
+# --- who proposed and who decides (#750): real credentials ---------------------- #
+
+AUTH_SECRET = "world-person-or-agent-secret"
+
+
+@pytest.fixture
+def auth(monkeypatch: pytest.MonkeyPatch) -> AuthService:
+    service = AuthService(secret_key=b"7" * 32, auth_secret=AUTH_SECRET)
+    monkeypatch.setattr(auth_service_module, "_default_service", service)
+    return service
+
+
+def _jwt(
+    user_id: uuid.UUID = MEMBER,
+    workspace_id: uuid.UUID = WS,
+    role: UserRole = UserRole.MEMBER,
+) -> str:
+    now = int(time.time())
+    claims = SessionClaims(
+        sub=user_id,
+        wsid=workspace_id,
+        role=role,
+        email="ada@acme.test",
+        exp=now + 3600,
+        iat=now,
+    )
+    return encode_session_jwt(claims, secret=AUTH_SECRET)
+
+
+def _key(
+    auth: AuthService,
+    kind: str,
+    workspace_id: uuid.UUID = WS,
+    role: UserRole = UserRole.MEMBER,
+) -> str:
+    """One of MEMBER's credentials, or (``unbound``) a key that is nobody's."""
+    if kind == "agent":
+        return auth.mint_agent_token(workspace_id=workspace_id, name="run", user_id=MEMBER)[1]
+    return auth.api_keys.mint(
+        workspace_id=workspace_id,
+        name=kind,
+        role=role,
+        user_id=None if kind == "unbound" else MEMBER,
+        scopes=["read", RUNS_EXECUTE] if kind == "start-runs" else None,
+        surface={"web-session": "web", "start-runs": "cli"}.get(kind),
+    )[1]
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _suggest(client: TestClient, token: str) -> dict:
+    body = {"subject": "Acme", "phrase": "based in", "value": "Berlin"}
+    resp = client.post("/world/proposals", json=body, headers=_bearer(token))
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def _decide(client: TestClient, proposal: dict, token: str):
+    return client.post(
+        f"/world/proposals/{proposal['id']}/decision", json={"accept": True}, headers=_bearer(token)
+    )
+
+
+def _add_member(
+    factory: sessionmaker[Session], user_id: uuid.UUID = MEMBER, workspace_id: uuid.UUID = WS
+) -> None:
+    with factory() as session:
+        session.merge(
+            User(id=user_id, workspace_id=workspace_id, email="ada@acme.test", name="Ada Lovelace")
+        )
+        session.commit()
+
+
+@pytest.mark.parametrize("kind", ["unbound", "person-bound", "start-runs", "agent"])
+def test_no_key_and_no_agent_decides(factory, clock, auth, kind: str) -> None:
+    _add_member(factory)
+    client = _client(factory, clock, None)
+    proposal = _suggest(client, _jwt(MEMBER2))
+
+    resp = _decide(client, proposal, _key(auth, kind))
+
+    assert resp.status_code == 403
+    listed = client.get("/world/proposals", headers=_bearer(_jwt())).json()["items"]
+    assert [item["status"] for item in listed] == ["proposed"]
+
+
+@pytest.mark.parametrize("kind", ["unbound", "person-bound", "start-runs", "agent"])
+def test_no_key_and_no_agent_puts_the_model_right(factory, clock, auth, kind: str) -> None:
+    _add_member(factory)
+    client = _client(factory, clock, None)
+    some = uuid.uuid4()
+    for method, path, body in (
+        ("PATCH", f"/world/entities/{some}", {"label": "x"}),
+        ("POST", f"/world/facts/{some}/supersede", {"phrase": "x"}),
+        ("POST", f"/world/facts/{some}/retract", {"reason": "other"}),
+        ("POST", "/world/merges", {"survivor_id": str(some), "merged_id": str(some)}),
+        ("POST", f"/world/merges/{some}/revert", {}),
+    ):
+        resp = client.request(method, path, json=body, headers=_bearer(_key(auth, kind)))
+        assert resp.status_code == 403, f"{method} {path}: {resp.text}"
+
+
+def test_a_runs_own_token_decides_nothing(factory, clock, auth) -> None:
+    client = _client(factory, clock, None)
+    proposal = _suggest(client, _jwt(MEMBER2))
+    assert _decide(client, proposal, f"{RUN_TOKEN_PREFIX}anything").status_code == 401
+
+
+def test_a_signed_in_person_decides_anothers_suggestion(factory, clock, auth) -> None:
+    client = _client(factory, clock, None)
+    proposal = _suggest(client, _jwt(MEMBER2))
+    resp = _decide(client, proposal, _jwt())
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["proposal"]["decided_by"] == str(MEMBER)
+
+
+def test_the_session_a_browser_sign_in_sets_decides(factory, clock, auth) -> None:
+    # OIDC, SAML and the sign-in link all put a key on the ``web`` surface in the cookie.
+    client = _client(factory, clock, None)
+    proposal = _suggest(client, _jwt(MEMBER2))
+    client.cookies.set("scf_session", _key(auth, "web-session"))
+    resp = client.post(
+        f"/world/proposals/{proposal['id']}/decision",
+        json={"accept": True},
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("filed_with", ["session", "web-session", "person-bound"])
+def test_a_person_never_decides_their_own_whichever_credential_filed_it(
+    factory, clock, auth, filed_with: str
+) -> None:
+    client = _client(factory, clock, None)
+    token = _jwt() if filed_with == "session" else _key(auth, filed_with)
+    proposal = _suggest(client, token)
+    assert proposal["proposer_kind"] == "person"
+    for session in (_jwt(), _key(auth, "web-session")):
+        resp = _decide(client, proposal, session)
+        assert resp.status_code == 403
+        assert "their own" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("kind", ["start-runs", "agent"])
+def test_a_person_decides_what_their_agent_suggested(factory, clock, auth, kind: str) -> None:
+    _add_member(factory)
+    client = _client(factory, clock, None)
+    proposal = _suggest(client, _key(auth, kind))
+    assert proposal["proposer_kind"] == "agent"
+    assert proposal["proposer"] == str(MEMBER)  # the person it worked for
+    assert proposal["proposer_name"] == "Ada Lovelace"
+
+    resp = _decide(client, proposal, _jwt())
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["fact"]["source_kind"] == "agent"
+
+
+def test_a_key_bound_to_nobody_suggests_nothing(factory, clock, auth) -> None:
+    client = _client(factory, clock, None)
+    resp = client.post(
+        "/world/proposals",
+        json={"subject": "Acme", "phrase": "based in", "value": "Berlin"},
+        headers=_bearer(_key(auth, "unbound")),
+    )
+    assert resp.status_code == 403
+    assert "bound to a person" in resp.json()["detail"]
+
+
+def test_an_earlier_suggestion_over_mcp_keeps_the_rule_it_was_made_under(
+    factory, clock, auth
+) -> None:
+    # ``mcp`` was recorded for a person and for their agent alike.
+    with factory() as session:
+        proposal = make_world_service(session, clock=clock).create_proposal(
+            WS,
+            StatementInput(phrase="based in", subject_name="Acme", value="Berlin"),
+            proposer_kind=SourceKind.MCP,
+            proposer=str(MEMBER),
+        )
+        session.commit()
+    client = _client(factory, clock, None)
+    assert _decide(client, {"id": proposal.id}, _jwt()).status_code == 403
+    assert _decide(client, {"id": proposal.id}, _jwt(MEMBER2)).status_code == 200
+
+
+def test_a_decision_and_its_audit_entry_name_the_person_on_postgres(
+    pg_engine: Engine, clock, auth
+) -> None:
+    Base.metadata.create_all(pg_engine)
+    factory = sessionmaker(bind=pg_engine, expire_on_commit=False, class_=Session)
+    ws, user = uuid.uuid4(), uuid.uuid4()
+    with factory() as session:
+        session.add(Workspace(id=ws, name="PG", slug=f"pg-{ws.hex[:8]}"))
+        session.commit()
+    _add_member(factory, user, ws)
+    client = _client(factory, clock, None)
+    agent = auth.mint_agent_token(workspace_id=ws, name="run", user_id=user)[1]
+    resp = _decide(client, _suggest(client, agent), _jwt(user, ws))
+    assert resp.status_code == 200, resp.text
+
+    [stored] = client.get("/world/proposals", headers=_bearer(_jwt(user, ws))).json()["items"]
+    assert (stored["decided_by"], stored["decided_by_name"]) == (str(user), "Ada Lovelace")
+    with factory() as session:
+        entry = session.scalars(
+            select(AuditLog).where(
+                AuditLog.workspace_id == ws, AuditLog.action == "world.proposal_decided"
+            )
+        ).one()
+    assert (entry.actor_id, entry.actor_type) == (user, "user")
+    assert entry.details["decider_kind"] == "person"
+    assert (entry.details["proposer_kind"], entry.details["proposer"]) == ("agent", str(user))
+
+
 # --- merges, derive, conflicts ------------------------------------------------- #
 
 
@@ -469,6 +704,83 @@ def test_merges_via_api(factory, clock) -> None:
     assert resp.status_code == 200, resp.text
     profile = client.get(f"/world/entities/{b['subject_id']}").json()
     assert profile["resolved_id"] == b["subject_id"]
+
+    clock.tick(days=1)
+    other = _client(factory, clock, _principal(user_id=MEMBER2))
+    resp = other.post(
+        "/world/merges",
+        json={"survivor_id": b["subject_id"], "merged_id": a["subject_id"], "reason": "again"},
+    )
+    assert resp.status_code == 201, resp.text
+    first = client.get("/world/merges", params={"limit": 1}).json()
+    [live] = first["items"]
+    assert (live["survivor_label"], live["merged_label"]) == ("Acme Subsidiary", "Acme Inc")
+    assert (live["actor_name"], live["reason"]) == (f"{MEMBER2}@test.local", "again")
+    assert live["reverted_at"] is None
+    rest = client.get("/world/merges", params={"offset": first["next_cursor"]}).json()
+    [undone] = rest["items"]
+    assert (undone["id"], undone["reason"]) == (merge_id, "same company")
+    assert undone["actor_name"] == undone["reverted_by_name"] == f"{MEMBER}@test.local"
+    assert (undone["revert_reason"], rest["next_cursor"]) == ("oops", None)
+
+    foreign = _client(factory, clock, _principal(workspace_id=WS2))
+    assert foreign.get("/world/merges").json() == {"items": [], "next_cursor": None}
+
+
+def test_a_person_renames_a_thing_and_changes_its_kind(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    for key in ("firm", "person"):
+        client.post("/world/ontology/classes", json={"key": key, "label": key.title()})
+    thing = client.post(
+        "/world/facts",
+        json={"subject": "Acme", "subject_type": "firm", "phrase": "sells", "value": "w"},
+    ).json()["subject_id"]
+    before = clock().isoformat()
+    clock.tick(days=1)
+
+    resp = client.patch(
+        f"/world/entities/{thing}", json={"label": " Globex ", "type_key": "person"}
+    )
+    assert resp.status_code == 200, resp.text
+    changed = resp.json()
+    assert (changed["label"], changed["type_key"], changed["type_source"]) == (
+        "Globex",
+        "person",
+        "person",
+    )
+
+    for name in ("acme", "globex"):
+        [found] = client.get("/world/entities", params={"q": name}).json()["items"]
+        assert (found["id"], found["label"]) == (thing, "Globex")
+    then = client.get(f"/world/entities/{thing}", params={"as_of": before}).json()["entity"]
+    assert (then["label"], then["type_key"]) == ("Acme", "firm")
+    with factory() as session:
+        [entry] = session.scalars(
+            select(AuditLog).where(AuditLog.action == "world.entity_changed")
+        ).all()
+    assert (entry.actor_id, entry.target_id) == (MEMBER, uuid.UUID(thing))
+    assert entry.details == {"renamed": True, "type_key": {"old": "firm", "new": "person"}}
+
+    for body, status_code in (({"label": " "}, 422), ({"type_key": "nothing"}, 422), ({}, 200)):
+        assert client.patch(f"/world/entities/{thing}", json=body).status_code == status_code
+    foreign = _client(factory, clock, _principal(workspace_id=WS2))
+    assert foreign.patch(f"/world/entities/{thing}", json={"label": "x"}).status_code == 404
+
+
+def test_why_a_fact_was_withdrawn_is_in_the_audit_record(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    fact = client.post(
+        "/world/facts", json={"subject": "Acme", "phrase": "sells", "value": "w"}
+    ).json()
+    path = f"/world/facts/{fact['id']}/retract"
+    assert client.post(path).status_code == 422
+    assert client.post(path, json={"reason": "because it is"}).status_code == 422
+    assert client.post(path, json={"reason": "repeated"}).status_code == 200
+    with factory() as session:
+        [entry] = session.scalars(
+            select(AuditLog).where(AuditLog.action == "world.fact_retracted")
+        ).all()
+    assert entry.details["reason"] == "repeated"
 
 
 def test_derive_and_conflicts_endpoints(factory, clock) -> None:
@@ -521,7 +833,13 @@ def test_derive_and_conflicts_endpoints(factory, clock) -> None:
     conflicts = client.get("/world/conflicts", params={"at": "2024-01-01T00:00:00Z"}).json()[
         "items"
     ]
-    assert any(item["kind"] == "functional_overlap" for item in conflicts)
+    [overlap] = [item for item in conflicts if item["kind"] == "functional_overlap"]
+    assert {fact["text"] for fact in overlap["facts"]} == {
+        "Acme based in Berlin",
+        "Acme based in Munich",
+    }
+    assert [fact["fact_id"] for fact in overlap["facts"]] == overlap["fact_ids"]
+    assert {fact["subject_id"] for fact in overlap["facts"]} == {overlap["subject_id"]}
 
 
 # --- decisions ------------------------------------------------------------------- #
@@ -591,14 +909,14 @@ def test_entity_search_and_changes(factory, clock) -> None:
     entity_id = found[0]["id"]
 
     clock.tick(days=1)
-    resp = client.post(f"/world/facts/{fact['id']}/retract")
+    resp = client.post(f"/world/facts/{fact['id']}/retract", json={"reason": "not_true"})
     assert resp.status_code == 200
 
     changes = client.get(f"/world/entities/{entity_id}/changes").json()["items"]
     kinds = [
         (entry["kind"], entry["reason"]) for entry in changes if entry["fact_id"] == fact["id"]
     ]
-    assert kinds == [("asserted", None), ("invalidated", "retracted")]
+    assert kinds == [("invalidated", "retracted"), ("asserted", None)]
 
 
 # --- ingest ----------------------------------------------------------------------- #
@@ -630,7 +948,7 @@ def test_ingest_with_fake_model(factory, clock) -> None:
                     "object_kind": "value",
                     "time": {"from": "2020", "to": None, "words": "in 2020"},
                     "mood": None,
-                    "qualifiers": {},
+                    "qualifiers": {"role": "tenant"},
                 },
                 {
                     "quote": "Acme moved to London",
@@ -661,6 +979,40 @@ def test_ingest_with_fake_model(factory, clock) -> None:
     moved = [item for item in facts if item["phrase"] == "moved to"]
     assert len(moved) == 1
     assert moved[0]["evidence"][0]["quote"] == "Acme moved to Berlin in 2020"
+    assert moved[0]["qualifiers"] == {"role": "tenant"}
+
+    [drop] = client.get("/world/drops").json()["items"]
+    assert drop["source_ref"] == "doc.md"
+    assert drop["reason"] == "quote_not_in_chunk"
+    assert drop["text"] == "Acme moved to London"
+    assert drop["statement"] == "Acme moved to London"
+
+
+def test_drops_page_newest_first_and_stay_in_their_workspace(factory, clock) -> None:
+    with factory() as session:
+        for number in range(3):
+            session.add(
+                WorldExtractionDrop(
+                    workspace_id=WS,
+                    source_ref=f"doc{number}.md",
+                    chunk_index=0,
+                    reason="malformed_item",
+                    item={"item": f"item {number}"} if number else None,
+                    created_at=clock.now + timedelta(minutes=number),
+                )
+            )
+        session.commit()
+    client = _client(factory, clock, _principal())
+    first = client.get("/world/drops", params={"limit": 2}).json()
+    assert [drop["source_ref"] for drop in first["items"]] == ["doc2.md", "doc1.md"]
+    assert first["items"][0]["text"] == "item 2"
+    assert first["items"][0]["statement"] is None
+    rest = client.get("/world/drops", params={"offset": first["next_cursor"]}).json()
+    assert [(drop["source_ref"], drop["text"]) for drop in rest["items"]] == [("doc0.md", "")]
+    assert rest["next_cursor"] is None
+
+    theirs = _client(factory, clock, _principal(workspace_id=WS2))
+    assert theirs.get("/world/drops").json() == {"items": [], "next_cursor": None}
 
 
 def test_ingest_refuses_an_oversized_document_before_any_model_call(factory, clock) -> None:
@@ -813,3 +1165,320 @@ def test_list_offset_zero_still_answers(factory, clock, path: str) -> None:
     resp = client.get(path, params={"offset": 0, "limit": 50})
     assert resp.status_code == 200
     assert resp.json()["items"]
+
+
+def test_documents_are_listed_by_source_and_status_for_their_own_workspace(
+    factory: sessionmaker[Session], clock: FakeClock
+) -> None:
+    with factory() as session:
+        sources = [
+            KnowledgeSource(workspace_id=WS, kind="repo", name=name, uri=name) for name in "ab"
+        ]
+        session.add_all(sources)
+        session.flush()
+        for workspace, source, path, status in (
+            (WS, sources[0].id, "done.md", "done"),
+            (WS, sources[0].id, "failed.md", "failed"),
+            (WS, sources[1].id, "b.md", "failed"),
+            (WS2, sources[0].id, "theirs.md", "failed"),
+        ):
+            session.add(
+                WorldDocument(
+                    workspace_id=workspace,
+                    knowledge_source_id=source,
+                    source_ref=path,
+                    path=path,
+                    version=1,
+                    content_hash="a",
+                    text="never listed",
+                    status=status,
+                    error="why",
+                )
+            )
+        session.commit()
+        source_id = str(sources[0].id)
+    client = _client(factory, clock, _principal(UserRole.VIEWER))
+
+    everything = client.get("/world/documents")
+    failed = client.get("/world/documents", params={"source": source_id, "status": "failed"})
+
+    assert {d["path"] for d in everything.json()["items"]} == {"done.md", "failed.md", "b.md"}
+    assert [(d["path"], d["error"]) for d in failed.json()["items"]] == [("failed.md", "why")]
+    assert "never listed" not in everything.text
+
+
+# --- removing a fact for good (#759) ------------------------------------------- #
+
+ADMIN = UserRole.ADMIN
+MARKER = "Quux-77 Harbour Street"
+
+
+def _remove(client: TestClient, fact: dict, preview: dict, token: str, **extra: object):
+    return client.post(
+        f"/world/facts/{fact['id']}/removal",
+        json={"reason_kind": "personal_data", "digest": preview["digest"], **extra},
+        headers=_bearer(token),
+    )
+
+
+def _preview(client: TestClient, fact: dict, token: str, **params: object):
+    return client.get(f"/world/facts/{fact['id']}/removal", params=params, headers=_bearer(token))
+
+
+def _facts(client: TestClient, **params: str) -> list[dict]:
+    """The facts but the names, which every thing has."""
+    items = client.get("/world/facts", params=params).json()["items"]
+    return [item for item in items if item["predicate_key"] != "known_as"]
+
+
+@pytest.fixture
+def recorded(factory, clock, auth) -> tuple[TestClient, dict]:
+    """A fact recorded over the API, and the client that did it."""
+    client = _client(factory, clock, None)
+    client.headers.update(_bearer(_jwt()))
+    _declare_based_in(client)
+    fact = _assert_based(client, MARKER)
+    clock.tick(days=1)
+    return client, fact
+
+
+def test_an_admin_removes_a_fact_for_good(factory, clock, recorded) -> None:
+    client, fact = recorded
+    admin = _jwt(MEMBER2, role=ADMIN)
+    before = _facts(client)
+    assert (before[0]["removed_at"], before[0]["removed_reason"]) == (None, None)
+
+    preview = _preview(client, fact, admin).json()
+    assert preview["facts"] == [
+        {"id": fact["id"], "subject": "Acme", "phrase": "based in", "target": MARKER}
+    ]
+    assert (preview["optional"], preview["counts"]["world_fact"]) == ([], 1)
+    resp = _remove(client, fact, preview, admin)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["fact_ids"] == [fact["id"]]
+
+    # Gone from now, and "removed" at the moment it was known.
+    clock.tick(days=1)
+    assert _facts(client) == []
+    [past] = [item for item in _facts(client, as_of=T0.isoformat()) if item["removed_at"]]
+    assert (past["id"], past["removed_reason"]) == (fact["id"], "personal_data")
+    assert past["removed_at"].startswith("2026-01-02")
+    assert past["invalidated_reason"] == "removed"
+    assert (past["phrase"], past["value"]) == ("[removed]", "[removed]")
+    profile = client.get(f"/world/entities/{fact['subject_id']}", params={"as_of": T0.isoformat()})
+    reasons = {item["id"]: item["removed_reason"] for item in profile.json()["facts"]}
+    assert reasons[fact["id"]] == "personal_data"
+
+    # A person who states it again is told, and nothing is stored.
+    again = client.post(
+        "/world/facts",
+        json={
+            "subject": "acme",
+            "phrase": "based in",
+            "predicate_key": "based_in",
+            "value": MARKER,
+        },
+    )
+    assert again.status_code == 409
+    assert _facts(client) == []
+    # It can't be removed twice.
+    assert _preview(client, fact, admin).status_code == 409
+
+
+def test_every_removal_is_in_the_audit_log_without_the_words(factory, clock, recorded) -> None:
+    client, fact = recorded
+    admin = _jwt(MEMBER2, role=ADMIN)
+    preview = _preview(client, fact, admin).json()
+    removal = _remove(client, fact, preview, admin).json()
+
+    with factory() as session:
+        rows = list(session.scalars(select(AuditLog).where(AuditLog.action.like("world.%"))))
+    [entry] = [row for row in rows if row.action == "world.fact_removed"]
+    assert (entry.target_id, entry.actor_id) == (uuid.UUID(fact["id"]), MEMBER2)
+    assert entry.details == {
+        "removal_id": removal["id"],
+        "reason_kind": "personal_data",
+        "fact_ids": [fact["id"]],
+        "counts": preview["counts"],
+    }
+    of_facts = [row for row in rows if not row.action.startswith("world.relation_")]
+    for words in (MARKER, "based in", "Acme"):
+        assert not any(words in json.dumps(row.details) for row in of_facts)
+    checked = client.post("/audit/verify", json={}, headers=_bearer(admin))
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["ok"] is True
+
+
+@pytest.mark.parametrize("who", ["member", "admin's key", "agent", "viewer"])
+def test_only_an_admin_signed_in_on_the_web_removes(
+    factory, clock, auth, recorded, who: str
+) -> None:
+    client, fact = recorded
+    token = {
+        "member": lambda: _jwt(MEMBER2),
+        "viewer": lambda: _jwt(MEMBER2, role=UserRole.VIEWER),
+        "admin's key": lambda: _key(auth, "person-bound", role=ADMIN),
+        "agent": lambda: _key(auth, "agent"),
+    }[who]()
+    preview = _preview(client, fact, _jwt(MEMBER2, role=ADMIN)).json()
+
+    assert _preview(client, fact, token).status_code == 403
+    assert _remove(client, fact, preview, token).status_code == 403
+    assert _facts(client)[0]["value"] == MARKER
+
+
+def test_another_workspaces_admin_finds_no_fact_to_remove(clock, recorded) -> None:
+    client, fact = recorded
+    theirs = _jwt(MEMBER2, WS2, ADMIN)
+    assert _preview(client, fact, theirs).status_code == 404
+    assert _remove(client, fact, {"digest": "x"}, theirs).status_code == 404
+
+
+def test_what_changed_since_the_preview_is_shown_before_anything_goes(clock, recorded) -> None:
+    client, fact = recorded
+    admin = _jwt(MEMBER2, role=ADMIN)
+    preview = _preview(client, fact, admin).json()
+    other = client.post(
+        "/world/facts",
+        json={"subject": "Globex", "phrase": "ships from", "value": MARKER},
+    ).json()
+
+    resp = _remove(client, fact, preview, admin)
+
+    assert resp.status_code == 409
+    new = resp.json()["detail"]["preview"]
+    assert [item["id"] for item in new["optional"]] == [other["id"]]
+    assert len(_facts(client)) == 2
+    ticked = _preview(client, fact, admin, also_fact_ids=other["id"]).json()
+    assert {item["id"] for item in ticked["facts"]} == {fact["id"], other["id"]}
+    resp = _remove(client, fact, ticked, admin, also_fact_ids=[other["id"]])
+    assert resp.status_code == 200, resp.text
+    assert _facts(client) == []
+
+
+# --- versions of a document, and deleting it (#761) ----------------------------- #
+
+
+@pytest.fixture
+def library(factory, auth) -> tuple[TestClient, dict[str, str]]:
+    """A document with two versions in a synced source; the ids of both, and of a fact."""
+    now = FakeClock()
+    now.now = datetime.now(UTC)
+    with factory() as session:
+        source = KnowledgeSource(workspace_id=WS, kind="repo", name="docs", uri="docs")
+        session.add(source)
+        session.commit()
+        ref = document_ref(source.id, "guide.md")
+        PgVectorStore(factory, None).index(
+            str(source.id), [Chunk(content="guide.md\nOrion uses Postgres", path="guide.md")]
+        )
+        world = make_world_service(session, clock=now)
+        fact = world.assert_input(
+            WS,
+            StatementInput(subject_name="Orion", phrase="uses", value="Postgres"),
+            source_kind=SourceKind.DOCUMENT,
+            actor="scf:reading",
+        ).fact
+        ids = {"source": str(source.id), "fact": str(fact.id)}
+        for version in (1, 2):
+            row = WorldDocument(
+                workspace_id=WS,
+                knowledge_source_id=source.id,
+                source_ref=ref,
+                path="guide.md",
+                version=version,
+                content_hash=str(version),
+                text=f"# Guide {version}\n\nOrion uses Postgres.",
+                status="done",
+            )
+            session.add(row)
+            session.flush()
+            ids[f"v{version}"] = str(row.id)
+        world.repository.insert_evidence(
+            WS,
+            fact_id=fact.id,
+            source_ref=ref,
+            chunk_index=0,
+            quote="Orion uses Postgres",
+            start_offset=0,
+            end_offset=19,
+            doc_time=None,
+            document_id=uuid.UUID(ids["v1"]),
+            now=now(),
+        )
+        session.commit()
+    client = _client(factory, now, None)
+    client.headers.update(_bearer(_jwt()))
+    return client, ids
+
+
+def test_a_quote_names_the_version_it_was_read_from(library) -> None:
+    client, ids = library
+    [fact] = _facts(client)
+    assert [quote["document_id"] for quote in fact["evidence"]] == [ids["v1"]]
+
+    page = client.get(f"/world/documents/{ids['v1']}").json()
+    assert (page["version"], page["text"]) == (1, "# Guide 1\n\nOrion uses Postgres.")
+    assert page["read_facts"] == [
+        {
+            "id": ids["fact"],
+            "subject": "Orion",
+            "subject_id": fact["subject_id"],
+            "phrase": "uses",
+            "target": "Postgres",
+        }
+    ]
+    versions = client.get(f"/world/documents/{ids['v1']}/versions").json()["items"]
+    assert [item["version"] for item in versions] == [2, 1]
+    newest = client.get("/world/documents", params={"latest": True}).json()["items"]
+    assert [item["id"] for item in newest] == [ids["v2"]]
+
+    theirs = _bearer(_jwt(MEMBER2, WS2))
+    for path in ("", "/versions"):
+        got = client.get(f"/world/documents/{ids['v1']}{path}", headers=theirs)
+        assert got.status_code == 404
+    assert client.delete(f"/world/documents/{ids['v1']}", headers=theirs).status_code == 404
+
+
+def test_a_document_is_deleted_and_brought_back(factory, library) -> None:
+    client, ids = library
+    url = f"/world/documents/{ids['v2']}"
+
+    def paths() -> list[str | None]:
+        with factory() as session:
+            return list(session.scalars(select(RetrievalChunk.path)))
+
+    gone = client.delete(url)
+    assert gone.status_code == 200, gone.text
+    assert gone.json()["fact_ids"] == [ids["fact"]]
+    assert gone.json()["document"]["can_restore"] is True
+    assert (paths(), _facts(client)) == ([], [])
+    assert client.get(f"/world/documents/{ids['v1']}").json()["deleted_at"] is not None
+    assert client.delete(url).status_code == 409
+
+    back = client.post(f"{url}/restore")
+    assert back.status_code == 200, back.text
+    assert (back.json()["document"]["deleted_at"], len(back.json()["fact_ids"])) == (None, 1)
+    assert paths() == ["guide.md"]
+    assert [(f["phrase"], f["value"]) for f in _facts(client)] == [("uses", "Postgres")]
+    assert client.post(f"{url}/restore").status_code == 409
+    with factory() as session:
+        entries = session.scalars(select(AuditLog).where(AuditLog.target_type == "world_document"))
+        assert [(entry.action, entry.details) for entry in entries] == [
+            ("world.document_deleted", {"fact_ids": gone.json()["fact_ids"]}),
+            ("world.document_restored", {"fact_ids": back.json()["fact_ids"]}),
+        ]
+
+
+@pytest.mark.parametrize("who", ["viewer", "key", "agent"])
+def test_only_a_person_signed_in_with_write_access_deletes_a_document(library, auth, who) -> None:
+    client, ids = library
+    token = {
+        "viewer": lambda: _jwt(MEMBER2, role=UserRole.VIEWER),
+        "key": lambda: _key(auth, "person-bound"),
+        "agent": lambda: _key(auth, "agent"),
+    }[who]()
+    url = f"/world/documents/{ids['v1']}"
+    assert client.delete(url, headers=_bearer(token)).status_code == 403
+    assert client.post(f"{url}/restore", headers=_bearer(token)).status_code == 403
+    assert len(_facts(client)) == 1

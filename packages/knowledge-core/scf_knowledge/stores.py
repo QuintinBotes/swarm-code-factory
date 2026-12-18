@@ -44,6 +44,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -79,7 +80,11 @@ from scf_db.models import (
     RetrievalTermStat,
     RetrievalWorkspaceStat,
 )
+from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
+from scf_knowledge.interrupts import INTERRUPTS
+from scf_knowledge.redaction import redact_secrets
+from scf_knowledge.removed import RemovalKey, Removals, redacted_chunks
 from scf_knowledge.text import (
     cap_query_terms,
     chunk_tokens,
@@ -135,9 +140,9 @@ _TERM_INSERT_BATCH = 10_000
 #: ``retrieval_term_stats.term`` column width; longer terms are not tracked.
 _TERM_MAX_LEN = 255
 
-#: Tokens from :func:`~scf_knowledge.text.tokenize` are ``[a-z0-9_]+``, so
+#: Tokens from :func:`~scf_knowledge.text.tokenize` hold no quote or backslash, so
 #: they are safe inside a quoted tsvector/tsquery lexeme. Asserted at query time.
-_SAFE_LEXEME_RE = re.compile(r"[a-z0-9_]+")
+_SAFE_LEXEME_RE = re.compile(r"[^'\\]+")
 
 
 def _pages(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
@@ -512,9 +517,11 @@ class PgVectorStore:
         embedding_client: EmbeddingClient | None,
         *,
         search_timeout_ms: int | None = None,
+        removal_key: RemovalKey | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._embedding = embedding_client
+        self._removal_key = removal_key
         self._search_timeout_ms = search_timeout_ms
 
     @property
@@ -544,6 +551,21 @@ class PgVectorStore:
             if source is None:
                 raise KnowledgeSourceNotFoundError(source_id)
             workspace_id = source.workspace_id
+            # Masked by the sync already, but a fact may have been removed since it began.
+            removals = Removals.of(session, workspace_id, self._removal_key)
+            chunks = redacted_chunks(chunks, removals.mask)
+            # A document that a person deleted stays out (#761).
+            kept_out = set(
+                session.scalars(
+                    select(WorldDocument.path).where(
+                        WorldDocument.knowledge_source_id == source_uuid,
+                        WorldDocument.deleted_at.is_not(None),
+                        WorldDocument.deleted_by != SYNC_ACTOR,
+                    )
+                )
+            )
+            given = len(chunks)
+            chunks = [c for c in chunks if c.path is None or c.path not in kept_out]
             is_postgres = session.get_bind().dialect.name == "postgresql"
 
             # Only the paths being written: a sync writing batch by batch never
@@ -561,7 +583,7 @@ class PgVectorStore:
 
             pending: list[tuple[Chunk, str]] = []
             seen: set[tuple[str | None, str]] = set()
-            skipped = 0
+            skipped = given - len(chunks)
             for chunk in chunks:
                 key = (chunk.path, chunk.content_hash or _hash(chunk.content))
                 if key in existing or key in seen:
@@ -612,6 +634,15 @@ class PgVectorStore:
         return IndexResult(
             source_id=str(source_id), indexed=indexed, skipped=skipped, errors=errors
         )
+
+    def redactor(self, source_id: str) -> Callable[[str], str]:
+        """What masks text before it is stored: credentials, and words removed for good."""
+        with self._session_factory() as session:
+            source = session.get(KnowledgeSource, uuid.UUID(str(source_id)))
+            if source is None:
+                return redact_secrets
+            removals = Removals.of(session, source.workspace_id, self._removal_key)
+        return lambda text: removals.mask(redact_secrets(text))
 
     def _write_batch(
         self,
@@ -711,6 +742,8 @@ class PgVectorStore:
         try:
             vectors = self._embedding.embed([row.content for row in batch])
             return {row.id: list(v) for row, v in zip(batch, vectors, strict=True)}
+        except INTERRUPTS:
+            raise
         except Exception as exc:
             if len(batch) == 1:
                 errors.append(f"chunk {batch[0].id}: {type(exc).__name__}")
@@ -719,6 +752,34 @@ class PgVectorStore:
         for row in batch:
             out.update(self._embed_rows([row], errors))
         return out
+
+    def refresh_counts(self, source_id: str) -> None:
+        """Store this source's chunk and file counts on its row (#675).
+
+        ``GET /knowledge/sources`` reads them there, so the aggregate runs once
+        per sync instead of once per page load.
+        """
+        source_uuid = uuid.UUID(str(source_id))
+        with self._session_factory() as session:
+            chunks, embedded, files, newest = session.execute(
+                select(
+                    func.count(RetrievalChunk.id),
+                    func.count(RetrievalChunk.embedding),
+                    func.count(RetrievalChunk.path.distinct()),
+                    func.max(RetrievalChunk.created_at),
+                ).where(RetrievalChunk.knowledge_source_id == source_uuid)
+            ).one()
+            session.execute(
+                update(KnowledgeSource)
+                .where(KnowledgeSource.id == source_uuid)
+                .values(
+                    chunk_count=chunks,
+                    embedded_chunk_count=embedded,
+                    file_count=files,
+                    newest_chunk_at=newest,
+                )
+            )
+            session.commit()
 
     # -- introspection / deletion (foundation for sync, Task 1.4) -------- #
 
@@ -742,6 +803,33 @@ class PgVectorStore:
         """
         return self._delete_in(uuid.UUID(str(source_id)), RetrievalChunk.path, paths)
 
+    def documents_gone(self, source_id: str, paths: Iterable[str]) -> None:
+        """Mark the documents at ``paths`` as gone from their source (#761).
+
+        Only a mark: what reads documents withdraws their facts, or takes the mark off
+        again when the source turns out to have them.
+        """
+        with self._session_factory() as session:
+            for page in _pages(sorted(paths), _IN_PAGE):
+                session.execute(
+                    update(WorldDocument)
+                    .where(
+                        WorldDocument.knowledge_source_id == uuid.UUID(str(source_id)),
+                        WorldDocument.path.in_(list(page)),
+                        WorldDocument.deleted_at.is_(None),
+                    )
+                    .values(
+                        deleted_at=datetime.now(UTC),
+                        status=case((WorldDocument.status == "done", "done"), else_="cancelled"),
+                        lease_until=None,
+                    )
+                )
+            session.commit()
+
+    def delete_chunk_ids(self, source_id: str, ids: Iterable[uuid.UUID]) -> int:
+        """Delete these chunks of ``source_id``."""
+        return self._delete_in(uuid.UUID(str(source_id)), RetrievalChunk.id, ids)
+
     def delete_stale(self, source_id: str, current: Mapping[str, Collection[str]]) -> int:
         """Delete chunks at ``current``'s paths whose hash is not listed for that path.
 
@@ -762,6 +850,48 @@ class PgVectorStore:
                     row.id for row in rows if row.content_hash not in current.get(row.path, ())
                 )
         return self._delete_in(source_uuid, RetrievalChunk.id, stale)
+
+    def delete_source(
+        self, source_id: str, *, progress: Callable[[int], None] | None = None
+    ) -> int:
+        """Delete ``source_id``, its chunks and its sync history; how many chunks (#673).
+
+        Stopped part-way, the source stays and the next call carries on.
+        ``progress`` gets the chunks deleted so far.
+        """
+        removed = self.delete_chunks(source_id, progress=progress)
+        with self._session_factory() as session:
+            # The database cascades to the source's sync runs and resource ledger.
+            session.execute(
+                delete(KnowledgeSource).where(KnowledgeSource.id == uuid.UUID(str(source_id)))
+            )
+            session.commit()
+        return removed
+
+    def delete_chunks(
+        self, source_id: str, *, progress: Callable[[int], None] | None = None
+    ) -> int:
+        """Delete every chunk of ``source_id`` and keep the source; how many.
+
+        A page of chunks at a time, each page its own transaction that backs its
+        BM25 statistics out, so a large source never holds the workspace's
+        statistics locked for long.
+        """
+        source_uuid = uuid.UUID(str(source_id))
+        removed = 0
+        while True:
+            with self._session_factory() as session:
+                page = session.scalars(
+                    select(RetrievalChunk.id)
+                    .where(RetrievalChunk.knowledge_source_id == source_uuid)
+                    .limit(_IN_PAGE)
+                ).all()
+            if not page:
+                break
+            removed += self._delete_in(source_uuid, RetrievalChunk.id, page)
+            if progress is not None:
+                progress(removed)
+        return removed
 
     def _delete_in(self, source_uuid: uuid.UUID, column: Any, values: Iterable[Any]) -> int:
         """Delete this source's rows whose ``column`` is in ``values``; back out stats."""
@@ -959,7 +1089,7 @@ class Bm25Store:
         # token exactly as ``tokenize`` sees it (``retry`` never matches
         # ``retry_count``; ``__all__`` matches itself).
         assert all(_SAFE_LEXEME_RE.fullmatch(term) for term in query_terms), (
-            "query terms must be tokenizer output ([a-z0-9_]+)"
+            "query terms must be tokenizer output (no quote or backslash)"
         )
         ts_query = cast_(tsquery_literal(query_terms), TSQUERY)
         # ``tsv`` is set by every writer and backfilled for every pre-existing

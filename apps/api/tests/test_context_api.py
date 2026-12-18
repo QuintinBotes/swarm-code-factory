@@ -1,6 +1,6 @@
 """Context assembly + outcome feedback (spec J): REST, MCP, webhook e2e.
 
-Harness mirrors the world-router tests: hermetic SQLite, principal and
+Harness mirrors the world-router tests: both databases, principal and
 services injected via dependency overrides, a fake clock for the world
 service. The knowledge service is built with no embedder and no reranker,
 so every bundle must honestly report BM25-only legs (ADR-0018). One spec
@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import StaticPool, create_engine, select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.db import get_db
@@ -39,11 +39,11 @@ from scf_api.services.context_service import _spec_candidates
 from scf_api.services.world_service import get_world_service, make_world_service
 from scf_contracts import Chunk, Requirement, SpecManifest, UserRole
 from scf_contracts.enums import ChunkType, SpecStatus
-from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
     KnowledgeSource,
     RetrievalChunk,
+    User,
     Workspace,
     WorldEntity,
     WorldFactFeedback,
@@ -77,16 +77,13 @@ def clock() -> FakeClock:
 
 
 @pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    sf: sessionmaker[Session] = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+def factory(db_engine: Engine) -> sessionmaker[Session]:
+    sf: sessionmaker[Session] = sessionmaker(bind=db_engine, expire_on_commit=False, class_=Session)
     with sf() as session:
         session.add(Workspace(id=WS, name="Acme WS", slug="acme-ws"))
         session.add(Workspace(id=WS2, name="Other WS", slug="other-ws"))
         session.flush()
+        session.add(User(id=MEMBER, workspace_id=WS, email="context@test.local"))
         session.add(
             KnowledgeSource(
                 id=_source_id(WS), workspace_id=WS, kind="repo", name="api", uri="github.com/o/a"
@@ -102,8 +99,7 @@ def factory() -> Iterator[sessionmaker[Session]]:
             )
         )
         session.commit()
-    yield sf
-    engine.dispose()
+    return sf
 
 
 def _source_id(workspace_id: uuid.UUID) -> uuid.UUID:
@@ -207,6 +203,15 @@ def _based_in(
         valid_to=valid_to,
         confidence=confidence,
     )
+
+
+@pytest.mark.parametrize("mood", ["plan", "requirement", "condition", None])
+def test_a_fact_says_so_when_it_is_not_how_things_are(client: TestClient, mood: str | None) -> None:
+    _fact(client, subject="Acme", phrase="moves to", value="Berlin", mood=mood)
+    bundle = _assemble(client, task="Where is Acme?")
+    [item] = [item for item in bundle["items"] if item["kind"] == "fact"]
+    expected = f"{mood.upper()}, not how things are: Acme moves to" if mood else "Acme moves to"
+    assert item["text"].startswith(expected)
 
 
 def _memory(client: TestClient, phrase: str, value: str, *, confidence: float) -> dict:
@@ -491,7 +496,7 @@ def _record_pr(
 
 
 def _pr_webhook(
-    client: TestClient, *, number: int, merged: bool, head_ref: str = "forge/run-000000000000"
+    client: TestClient, *, number: int, merged: bool, head_ref: str = "scf/run-000000000000"
 ) -> int:
     body = json.dumps(
         {
@@ -604,7 +609,7 @@ def test_branch_fallback_and_unknown_pr_ignored(factory, clock, knowledge, engin
         assert run is not None
         run.inputs = {"context": {"repo_full_name": "org/api"}}
         session.commit()
-    _pr_webhook(member, number=404, merged=True, head_ref=f"forge/run-{run_id.hex[:12]}")
+    _pr_webhook(member, number=404, merged=True, head_ref=f"scf/run-{run_id.hex[:12]}")
     rows = _feedback_rows(factory)
     assert [(str(row.fact_id), row.outcome) for row in rows] == [(fact["id"], "reinforced")]
 

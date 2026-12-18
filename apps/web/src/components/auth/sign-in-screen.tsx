@@ -35,6 +35,10 @@ export const CALLBACK_ERROR_MESSAGES: Record<string, string> = {
   unavailable: "Sign-in through your identity provider is not available right now. Ask your administrator.",
 };
 
+/** How an administrator gets in without an identity provider; the arguments are placeholders. */
+const SIGN_IN_LINK_COMMAND =
+  "scf-cli admin sign-in-link --workspace <workspace> --email <administrator's email>";
+
 /** The message for the `error` the sign-in callback left on the address, if any. */
 function callbackError(): string | null {
   if (typeof window === "undefined") return null;
@@ -112,12 +116,24 @@ export function SignInScreen({
             </p>
           ) : null}
           {noProvider ? (
-            <p role="status" data-testid="sign-in-no-provider" className="text-sm text-muted-foreground">
-              No identity provider is set up for that address. Until one is, the
-              first administrator signs in with a single-use link printed by a
-              command on the server; once signed in, they can set one up under
-              Settings, SSO.
-            </p>
+            <div
+              role="status"
+              data-testid="sign-in-no-provider"
+              className="flex flex-col gap-2 text-sm text-muted-foreground"
+            >
+              <p>
+                No identity provider is set up for that address. Until one is, an
+                administrator signs in with a single-use link, which this command
+                prints in the API container:
+              </p>
+              <code className="select-all break-words rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground">
+                {SIGN_IN_LINK_COMMAND}
+              </code>
+              <p>
+                Open the link it prints. Once signed in, they can set up an identity
+                provider under Settings, SSO.
+              </p>
+            </div>
           ) : null}
           <Button type="submit" disabled={checking}>
             {checking ? <Loader2 aria-hidden className="animate-spin" /> : null}

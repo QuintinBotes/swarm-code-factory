@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from scf_contracts import WorkflowDefinition, WorkflowTransition
+from scf_contracts.autonomy import POLICY_SIGNAL
 from scf_workflow.exceptions import (
     AmbiguousTransitionError,
     InvalidTransitionError,
@@ -139,6 +140,10 @@ class TransitionGraph:
         retry_count: int,
         max_retries: int,
     ) -> bool:
+        if POLICY_SIGNAL in _triggers(transition):
+            # This engine does not know the change's risk class, so policy approves
+            # nothing here: it is for minimal and low work alone (ADR-0021).
+            return False
         if transition.condition and not evaluate_guard(
             transition.condition,
             context=context,

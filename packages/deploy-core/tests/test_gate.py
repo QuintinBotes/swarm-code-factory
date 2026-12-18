@@ -17,6 +17,7 @@ from conftest import (
 from sqlalchemy.orm import Session
 
 from scf_contracts.dtos import DeployRules
+from scf_db.models import FactoryPause, RepositoryConnection
 from scf_deploy.freeze import FakeClock
 from scf_deploy.gate import DeploymentGateEvaluator
 from scf_deploy.repository import DeploymentRepository
@@ -37,6 +38,7 @@ def _evaluator(session: Session, **kw) -> DeploymentGateEvaluator:
         policy=kw.get("policy", FakePolicyReader()),
         ci=kw.get("ci", FakeGitHub()),
         validation=kw.get("validation", FakeValidationReader()),
+        security=kw.get("security"),
         clock=kw.get("clock", WED_NOON),
     )
 
@@ -88,7 +90,7 @@ def test_ci_pending_blocks(session: Session, project_id) -> None:
     assert _check(ev, GateCheckName.CI_GREEN) == GateCheckStatus.FAILED
 
 
-def test_spec_validated_pass_and_skip(session: Session, project_id) -> None:
+def test_spec_validated_needs_a_passing_record(session: Session, project_id) -> None:
     seeded = seed_pipeline(
         session,
         project_id=project_id,
@@ -96,9 +98,11 @@ def test_spec_validated_pass_and_skip(session: Session, project_id) -> None:
     )
     make_deployment(session, seeded["env"]["dev"], "abc123", state=DeploymentState.SUCCEEDED)
     dep = make_deployment(session, seeded["env"]["staging"], "abc123")
-    # No validation -> skipped (does not block)
-    ev = _evaluator(session).evaluate(dep.id)
-    assert _check(ev, GateCheckName.SPEC_VALIDATED) == GateCheckStatus.SKIPPED
+    # No record, or no reader -> blocks
+    for validation in (FakeValidationReader(), None):
+        ev = _evaluator(session, validation=validation).evaluate(dep.id)
+        assert _check(ev, GateCheckName.SPEC_VALIDATED) == GateCheckStatus.FAILED
+        assert ev.can_proceed is False
     # validation pass
     ev2 = _evaluator(session, validation=FakeValidationReader("pass")).evaluate(dep.id)
     assert _check(ev2, GateCheckName.SPEC_VALIDATED) == GateCheckStatus.PASSED
@@ -107,15 +111,70 @@ def test_spec_validated_pass_and_skip(session: Session, project_id) -> None:
     assert _check(ev3, GateCheckName.SPEC_VALIDATED) == GateCheckStatus.FAILED
 
 
-def test_security_clean_skip_when_unavailable(session: Session, project_id) -> None:
+class _Broken:
+    """A reader whose source cannot be reached."""
+
+    def _fail(self, *args: object) -> None:
+        raise OSError("no route")
+
+    deploy_rules = get_combined_status = validation_status = critical_findings = _fail
+
+
+class _Findings:
+    def __init__(self, count: int | None) -> None:
+        self.count = count
+
+    def critical_findings(self, repo_id: str, commit_sha: str) -> int | None:
+        return self.count
+
+
+@pytest.mark.parametrize(
+    ("security", "status"),
+    [
+        (None, GateCheckStatus.FAILED),
+        (_Broken(), GateCheckStatus.FAILED),
+        (_Findings(None), GateCheckStatus.FAILED),
+        (_Findings(2), GateCheckStatus.FAILED),
+        (_Findings(0), GateCheckStatus.PASSED),
+    ],
+)
+def test_security_clean_needs_a_count_of_none(
+    session: Session, project_id, security, status: GateCheckStatus
+) -> None:
     seeded = seed_pipeline(
         session,
         project_id=project_id,
-        gate_overrides={"dev": {"required_checks": ["ci_green", "security_clean"]}},
+        gate_overrides={"dev": {"required_checks": ["security_clean"]}},
     )
     dep = make_deployment(session, seeded["env"]["dev"], "abc123")
-    ev = _evaluator(session).evaluate(dep.id)
-    assert _check(ev, GateCheckName.SECURITY_CLEAN) == GateCheckStatus.SKIPPED
+    ev = _evaluator(session, security=security).evaluate(dep.id)
+    assert _check(ev, GateCheckName.SECURITY_CLEAN) == status
+    assert ev.can_proceed is (status == GateCheckStatus.PASSED)
+
+
+@pytest.mark.parametrize("reader", ["policy", "ci", "validation"])
+@pytest.mark.parametrize("given", [None, _Broken()])
+def test_what_cannot_be_read_blocks_with_a_reason(
+    session: Session, project_id, reader: str, given
+) -> None:
+    required = {"required_checks": ["ci_green", "spec_validated"]}
+    seeded = seed_pipeline(session, project_id=project_id, gate_overrides={"dev": required})
+    dep = make_deployment(session, seeded["env"]["dev"], "abc123")
+    readers = {"validation": FakeValidationReader("pass"), reader: given}
+    ev = _evaluator(session, **readers).evaluate(dep.id)
+    assert ev.can_proceed is False
+    assert len(ev.blocking_reasons) == 1 and ev.blocking_reasons[0]
+
+
+@pytest.mark.parametrize("environment", ["dev", " Dev "])
+def test_an_environment_the_policy_restricts_needs_approval_whatever_the_pipeline_says(
+    session: Session, project_id, environment: str
+) -> None:
+    seeded = seed_pipeline(session, project_id=project_id)
+    dep = make_deployment(session, seeded["env"]["dev"], "abc123")
+    rules = DeployRules(allow_agent_deploy=True, restricted_environments=[environment])
+    ev = _evaluator(session, policy=FakePolicyReader(rules)).evaluate(dep.id)
+    assert (ev.can_proceed, ev.requires_human_approval) == (True, True)
 
 
 @pytest.mark.parametrize("env_requires_approval", [True, False])
@@ -188,6 +247,17 @@ def test_persist_writes_check_rows(session: Session, project_id) -> None:
     }
 
 
+def test_a_disabled_pipeline_passes_no_gate(session: Session, project_id) -> None:
+    seeded = seed_pipeline(session, project_id=project_id)
+    dep = make_deployment(session, seeded["env"]["dev"], "abc123")
+    assert _evaluator(session).evaluate(dep.id).can_proceed is True
+    seeded["pipeline"].enabled = False
+
+    ev = _evaluator(session).evaluate(dep.id)
+
+    assert (ev.can_proceed, ev.blocking_reasons) == (False, ["the pipeline is disabled"])
+
+
 def test_evaluate_is_total(session: Session, project_id) -> None:
     """Restricted-env cases always require approval; evaluation never raises."""
     seeded = seed_pipeline(session, project_id=project_id)
@@ -202,3 +272,69 @@ def test_evaluate_is_total(session: Session, project_id) -> None:
                 # Free the environment's active slot for the next iteration.
                 session.delete(dep)
                 session.flush()
+
+
+@pytest.mark.parametrize(
+    ("trigger", "waits"),
+    [
+        (DeploymentTrigger.AUTO_PROMOTE, True),
+        (DeploymentTrigger.AUTOMATION, True),
+        (DeploymentTrigger.MANUAL, False),
+    ],
+)
+@pytest.mark.parametrize("stopped_by", ["pause", "environment"])
+def test_a_stopped_factory_holds_what_no_person_asked_for(
+    session: Session,
+    project_id,
+    monkeypatch: pytest.MonkeyPatch,
+    trigger: DeploymentTrigger,
+    waits: bool,
+    stopped_by: str,
+) -> None:
+    """#610: a deploy released by policy waits for a person; a person's own does not."""
+    seeded = seed_pipeline(session, project_id=project_id)
+    dep = make_deployment(session, seeded["env"]["dev"], "abc123", trigger=trigger)
+    assert _evaluator(session).evaluate(dep.id).requires_human_approval is False
+    if stopped_by == "pause":
+        session.add(
+            FactoryPause(
+                workspace_id=WS_ID,
+                reason="r",
+                paused_by="user:a",
+                paused_at=datetime(2026, 6, 24, tzinfo=UTC),
+                cancel_in_flight=False,
+            )
+        )
+        session.flush()
+    else:
+        monkeypatch.setenv("SCF_AUTONOMY_DISABLED", "1")
+
+    assert _evaluator(session).evaluate(dep.id).requires_human_approval is waits
+
+
+@pytest.mark.parametrize("repo_id", ["github.com/org/api", "https://github.com/org/api.git"])
+def test_repository_pause_holds_an_automated_deployment_by_url(
+    session: Session, project_id: uuid.UUID, repo_id: str
+) -> None:
+    seeded = seed_pipeline(session, project_id=project_id)
+    seeded["pipeline"].repo_id = repo_id
+    dep = make_deployment(
+        session, seeded["env"]["dev"], "abc123", trigger=DeploymentTrigger.AUTOMATION
+    )
+    dep.repo_id = seeded["pipeline"].repo_id
+    connection = RepositoryConnection(workspace_id=WS_ID, repo_id="1", name="org/api")
+    session.add(connection)
+    session.flush()
+    assert not _evaluator(session).evaluate(dep.id).requires_human_approval
+
+    session.add(
+        FactoryPause(
+            workspace_id=WS_ID,
+            repository_connection_id=connection.id,
+            reason="maintenance",
+            paused_by="user:a",
+            paused_at=datetime(2026, 6, 24, tzinfo=UTC),
+        )
+    )
+    session.flush()
+    assert _evaluator(session).evaluate(dep.id).requires_human_approval

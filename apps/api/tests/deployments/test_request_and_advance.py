@@ -33,6 +33,19 @@ def test_request_dev_advances_without_approval(
     assert any(t["to_state"] == "deploying" for t in detail["transitions"])
 
 
+def test_request_cannot_declare_a_rollback(
+    client_factory: Callable[..., TestClient], project_id: uuid.UUID
+) -> None:
+    member = _setup(client_factory, project_id)
+    path = f"/projects/{project_id}/deployments"
+    resp = member.post(
+        path, json={"environment": "dev", "commit_sha": "abc123", "kind": "rollback"}
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "use the rollback endpoint"
+    assert member.get(path).json() == []
+
+
 def test_idempotent_request_returns_same(
     client_factory: Callable[..., TestClient], project_id: uuid.UUID
 ) -> None:

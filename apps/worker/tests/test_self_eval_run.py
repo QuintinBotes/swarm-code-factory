@@ -330,19 +330,55 @@ async def test_execute_records_via_real_service() -> None:
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     Base.metadata.create_all(engine)
-    service = SelfEvalService(
-        session_factory=sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-    )
+    factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    service = SelfEvalService(session_factory=factory)
 
     async def runner(_ws: uuid.UUID, _cfg: object) -> SelfEvalScorecard:
         return SelfEvalScorecard(total=4, resolved=3, resolution_rate=0.75)
 
+    from scf_db.models.benchmark import BenchmarkSuite
+
+    # Only a private suite's baseline is the self-eval gate's (#627).
+    suite = BenchmarkSuite(
+        slug="private-suite",
+        version="1.0.0",
+        title="t",
+        task_count=4,
+        content_hash="h",
+        private=True,
+    )
+    with factory() as session:
+        session.add(suite)
+        session.commit()
     ws = uuid.uuid4()
     await execute_self_eval_run(
         workspace_id=ws,
         proposed_config={"model": "claude-opus"},
-        benchmark_suite_id=uuid.uuid4(),
+        benchmark_suite_id=suite.id,
         runner=runner,
         record_baseline=service.record_baseline,
     )
     assert service.workspace_baseline(ws) == 0.75
+
+
+def test_self_eval_sandbox_refuses_worktree_outside_development(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside development the self-eval run refuses the host-process tier, as agent runs do."""
+    from scf_agent.sandbox.base import SandboxTierNotAllowed
+    from scf_worker.tasks.self_eval_run import _sandbox_provider
+
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "production")
+    with pytest.raises(SandboxTierNotAllowed):
+        _sandbox_provider()
+
+
+def test_self_eval_sandbox_uses_configured_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The self-eval run gets the configured sandbox tier, not a host-process one."""
+    from scf_agent.sandbox import ContainerSandboxProvider
+    from scf_worker.tasks.self_eval_run import _sandbox_provider
+
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "container")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "production")
+    assert isinstance(_sandbox_provider(), ContainerSandboxProvider)

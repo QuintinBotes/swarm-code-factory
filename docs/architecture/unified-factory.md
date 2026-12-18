@@ -79,7 +79,7 @@ decision(fact_ids, as_of) → drift = which of those facts are no longer live
 ## 4. Run lifecycle after G
 
 ```
-POST /agent/runs ─► agent_run row ─► enqueue forge.agent.run ─► worker
+POST /agent/runs ─► agent_run row ─► enqueue scf.agent.run ─► worker
   worker: vault model ─► sandbox (workspace minimum isolation) ─► tool belt for role
   loop: plan ─► act (policy gate per tool call) ─► observe ─► finalize      [budget checked per model call]
   finalize: push branch + open PR with per-run scoped token ─► pr approval gate ─► human merge

@@ -45,7 +45,7 @@ headers (also emitted on allowed responses so a client can self-throttle).
 
 | Env var | Default | Purpose |
 |---|---|---|
-| `SCF_RATE_LIMIT_ENABLED` | `true` | master switch (false = clean no-op) |
+| `SCF_RATELIMIT_ENABLED` | `true` | master switch (false = clean no-op) |
 | `SCF_RATELIMIT_RPM` | `120` | steady per-caller refill (requests/min) |
 | `SCF_RATELIMIT_BURST` | `60` | burst capacity |
 | `SCF_RATELIMIT_OVERRIDES` | `{}` | JSON `{route: "N/window"}` per-route budgets |
@@ -87,13 +87,71 @@ re-delivered Celery message returns a `{"deduplicated": true}` marker instead of
 re-running. This is what makes `task_acks_late` safe: an interrupted task can be
 re-queued and re-run without a double effect.
 
+A running task renews its claim, so the claim lapses a minute after its worker
+dies and the re-delivered message is no longer a duplicate. A re-delivered agent
+run that had already started is failed with `worker_lost` rather than run again.
+A retry after a transient error runs.
+
 | Env var | Default | Purpose |
 |---|---|---|
 | `SCF_WORKER_PREFETCH_MULTIPLIER` | `1` | bounded in-flight work (fair dispatch) |
 | `SCF_WORKER_CONCURRENCY` | `2` | prefork processes per worker (compose; the chart's `worker.concurrency`); Celery's own default is one per host CPU |
 | `SCF_WORKER_MAX_TASKS_PER_CHILD` | `200` | bounds worker memory growth |
-| `SCF_TASK_SOFT_TIME_LIMIT` / `SCF_TASK_TIME_LIMIT` | `300` / `360` | runaway-task limits (s) |
+| `SCF_TASK_SOFT_TIME_LIMIT` / `SCF_TASK_TIME_LIMIT` | `300` / `360` | runaway-task limits (s); a [knowledge sync](knowledge-sync.md#time-limit) has its own |
+| `SCF_AGENT_RUN_SOFT_TIME_LIMIT` / `SCF_AGENT_RUN_TIME_LIMIT` | the task limits, or `3000` with the local-CLI provider / soft + `60` | an inline agent run's own limits (s), see below |
 | `SCF_TASK_MAX_RETRIES` | `3` | transient-error retry budget (exp. backoff + jitter) |
+
+### Agent run time limit
+
+An inline agent run (`forge.agent.run`) makes many model calls, so it has its own
+limits instead of the task limits above. Unset, its soft limit is
+`SCF_TASK_SOFT_TIME_LIMIT`, or 3000 s when the worker's provider is the local
+CLI (one CLI call takes about a minute, so 300 s fits only a handful). The hard
+limit defaults to a minute past the soft limit, which leaves the run time to
+record its escalation. The worker logs a warning at startup when one model call
+may take as long as the whole run (`SCF_LOCAL_CLI_TIMEOUT_S` or
+`SCF_MODEL_TIMEOUT_S` at or above the soft limit).
+
+A run stopped by the soft limit is escalated with an error that says how long it
+had and which setting raises it, for example `soft_time_limit_exceeded: the run
+had 3000 s; raise SCF_AGENT_RUN_SOFT_TIME_LIMIT to give it longer`. It keeps
+the steps it made before the limit: they are stored on the run, and its step
+events were recorded as they happened.
+
+Tasks are acknowledged late, so Redis redelivers a task still running after the
+broker's visibility timeout (3600 s by default). When it starts, the worker sets
+the visibility timeout to at least five minutes past the longest hard limit of
+any of its tasks, the knowledge sync and the agent run included, so a raised
+limit raises it too. Keep the agent run limit below
+`SCF_INLINE_RUN_STALE_SECONDS` (4 h), or the stale-run sweep fails a run that is
+still going.
+
+### Setup and check time limits
+
+Installing a repository's dependencies and running its checks cold can take most of
+an hour (#693). Each step has a limit the repository sets in its policy, inside a
+limit of the deployment:
+
+| Step | The policy's limit (default) | Inside |
+|---|---|---|
+| Dependency setup, before each sandbox | `setup.timeout_seconds` (1800) | the stage it runs in |
+| One declared check, or one command of the agent's | `sandbox.exec_timeout_seconds` (1800) | the stage it runs in |
+| The end-to-end check | `e2e.timeout_seconds` (1800), up to `sandbox.exec_timeout_seconds` | the check stage |
+| The criterion proof: both setups and every test | `proof_timeout_seconds` (`SCF_CRITERION_PROOF_BUDGET_SECONDS`, 900) | the stage it runs in |
+
+The stages:
+
+- **The agent's run** (`forge.agent.run`): `SCF_AGENT_RUN_SOFT_TIME_LIMIT`, above. It
+  holds the setup, the agent's work and, on the development path, the proof and the
+  checks. Raise it to fit them all; the broker's visibility timeout follows it.
+- **A governed run's agent** (`forge.run_agent`): two hours.
+- **A governed run's checks** (`forge.run_checks`): `CHECKS_ACTIVITY_TIMEOUT`, 7200 s.
+  It holds the checks, the proof, the review, the red-team pass and the held-out
+  scenarios.
+
+In a governed stage, a command still running a minute before the stage's limit is
+stopped and recorded as timed out, so the run says what ran out of time instead of
+starting the stage again.
 
 ## Run executor
 
@@ -111,7 +169,7 @@ is combined with the `worktree` sandbox tier, when the executor and
 `SCF_RUN_TIME_LIMIT` or `SCF_RUN_RECONCILE_GRACE_SECONDS` is not a usable
 number of seconds.
 
-With a non-inline executor, `forge.agent.run` prepares the run in the worker,
+With a non-inline executor, `scf.agent.run` prepares the run in the worker,
 launches one unit for it, records the executor and unit under the run's
 `output.executor`, and returns without waiting. A redelivered message launches
 nothing. The unit is given only the environment a run process may hold, never

@@ -171,7 +171,7 @@ async def run_suite(
     for case in cases:
         result = stored.get(case.id)
         if result is None or result.outcome == CaseOutcome.INFRASTRUCTURE_ERROR:
-            result = await _run_case(case, solver, sandbox_provider)
+            result = await run_case(case, solver, sandbox_provider)
             if results_path is not None:
                 row = {"run": run_key, "result": result.model_dump(mode="json")}
                 with results_path.open("a", encoding="utf-8") as fh:
@@ -194,14 +194,22 @@ async def run_suite(
     )
 
 
-async def _run_case(
-    case: GoldenCase, solver: Solver, sandbox_provider: SandboxProvider
+async def run_case(
+    case: GoldenCase,
+    solver: Solver,
+    sandbox_provider: SandboxProvider,
+    *,
+    root: Path | None = None,
 ) -> BenchCaseResult:
+    """Run one case in a fresh checkout under ``root`` (default: the temporary directory)."""
     solver.last_cost_usd = None
     started = time.monotonic()
     regressed: list[str] = []
     reason: str | None = None
-    with tempfile.TemporaryDirectory(prefix="scf-bench-") as worktree:
+    # A sandbox may leave files here the caller cannot remove.
+    with tempfile.TemporaryDirectory(
+        prefix="scf-bench-", dir=root, ignore_cleanup_errors=True
+    ) as worktree:
         try:
             repo = parse_swe_case_fields(case).repo
             _apply_patch(Path(worktree), {f.path: f.content for f in repo})
@@ -262,5 +270,6 @@ __all__ = [
     "Solver",
     "empty_solver",
     "reference_solver",
+    "run_case",
     "run_suite",
 ]

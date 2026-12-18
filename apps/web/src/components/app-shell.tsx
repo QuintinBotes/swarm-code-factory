@@ -45,6 +45,8 @@ export interface NavItem {
   icon: LucideIcon;
   /** A live count shown beside the label (the inbox badge). */
   badge?: ComponentType;
+  /** The key that opens it, shown beside the label; the shell that sets it binds it. */
+  shortcut?: string;
 }
 
 export interface NavSection {
@@ -143,6 +145,7 @@ function NavLink({
     <Link
       href={item.href}
       aria-current={active ? "page" : undefined}
+      aria-keyshortcuts={item.shortcut}
       onClick={onNavigate}
       className={cn(
         "group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
@@ -163,12 +166,29 @@ function NavLink({
       <Icon aria-hidden className="h-4 w-4 shrink-0" />
       {item.label}
       {Badge ? <Badge /> : null}
+      {item.shortcut ? (
+        <kbd
+          aria-hidden
+          className="ml-auto rounded border border-border px-1 text-[11px] text-muted-foreground"
+        >
+          {item.shortcut}
+        </kbd>
+      ) : null}
     </Link>
   );
 }
 
+interface SidebarNav {
+  sections: NavSection[];
+  footer: NavItem[];
+}
+
 /** The sidebar body — reused by the desktop rail and the mobile drawer. */
-function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarContent({
+  sections,
+  footer,
+  onNavigate,
+}: SidebarNav & { onNavigate?: () => void }) {
   const pathname = usePathname();
   return (
     <>
@@ -183,9 +203,9 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       </div>
       <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-3">
-          {NAV_SECTIONS.map((section) => (
+          {sections.map((section) => (
             <div key={section.label} className="flex flex-col gap-1">
-              <h2 className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground/70">
+              <h2 className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 {section.label}
               </h2>
               {section.items.map((item) => (
@@ -200,7 +220,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           ))}
         </div>
         <div className="flex flex-col gap-1 border-t border-border px-3 py-3">
-          {NAV_FOOTER.map((item) => (
+          {footer.map((item) => (
             <NavLink
               key={item.href}
               item={item}
@@ -222,7 +242,10 @@ function CommandPaletteHint() {
     <>
       <span className="hidden sm:inline">Search or jump to…</span>
       <span className="sm:hidden">Search</span>
-      <kbd className="rounded border border-border bg-muted px-1 font-mono text-[11px] text-muted-foreground">
+      <kbd
+        aria-hidden
+        className="rounded border border-border bg-muted px-1 font-mono text-[11px] text-muted-foreground"
+      >
         ⌘K
       </kbd>
     </>
@@ -236,7 +259,6 @@ function CommandPaletteHint() {
     <button
       type="button"
       onClick={() => palette.setOpen(true)}
-      aria-label="Open command palette (Command K)"
       aria-keyshortcuts="Meta+K Control+K"
       className={className}
     >
@@ -245,7 +267,7 @@ function CommandPaletteHint() {
   );
 }
 
-export interface AppShellProps {
+export interface AppShellProps extends Partial<SidebarNav> {
   children: ReactNode;
   /** Optional slot rendered on the right of the top bar (e.g. user menu). */
   actions?: ReactNode;
@@ -256,7 +278,12 @@ export interface AppShellProps {
  * screens), a top bar with the discoverable command palette, and the main
  * content region. Includes a skip link and ARIA-labelled landmarks.
  */
-export function AppShell({ children, actions }: AppShellProps): ReactNode {
+export function AppShell({
+  children,
+  actions,
+  sections = NAV_SECTIONS,
+  footer = NAV_FOOTER,
+}: AppShellProps): ReactNode {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   // Close the mobile drawer on Escape.
@@ -287,7 +314,7 @@ export function AppShell({ children, actions }: AppShellProps): ReactNode {
       <div className="flex min-h-0 flex-1">
         {/* Desktop rail */}
         <aside className="hidden w-60 shrink-0 flex-col border-r border-border bg-card md:flex">
-          <SidebarContent />
+          <SidebarContent sections={sections} footer={footer} />
         </aside>
 
         {/* Mobile drawer */}
@@ -303,7 +330,11 @@ export function AppShell({ children, actions }: AppShellProps): ReactNode {
               aria-label="Primary navigation"
               className="absolute inset-y-0 left-0 flex w-64 max-w-[80%] flex-col border-r border-border bg-card shadow-xl"
             >
-              <SidebarContent onNavigate={() => setMobileOpen(false)} />
+              <SidebarContent
+                sections={sections}
+                footer={footer}
+                onNavigate={() => setMobileOpen(false)}
+              />
             </aside>
           </div>
         ) : null}

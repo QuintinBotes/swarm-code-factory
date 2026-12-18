@@ -1,4 +1,4 @@
-"""Schemas for the inbox (#389)."""
+"""Schemas for the inbox (#389, #617, #625)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,26 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from scf_contracts.exception_reasons import ExceptionReason
+
 __all__ = ["InboxCount", "InboxItem", "InboxItemStateIn", "InboxKind", "InboxPage"]
 
-InboxKind = Literal["approval", "run_parked", "run_failed", "run_needs_input", "changes_requested"]
+InboxKind = Literal[
+    "approval",
+    "run_parked",
+    "run_failed",
+    "run_needs_input",
+    "changes_requested",
+    "factory_paused",
+    "factory_resumed",
+    "deploy_gate",
+    "spec_question",
+    "incident",
+    "budget_over_cap",
+    "page",
+    "autonomy_proposal",
+    "autonomy_lowered",
+]
 
 
 class InboxItem(BaseModel):
@@ -18,8 +35,12 @@ class InboxItem(BaseModel):
     #: Derived from the source (``approval:<id>``, ``run:<id>:<n>``, ``review:<id>``).
     id: str
     kind: InboxKind
+    #: Why it needs a person: what the inbox groups by.
+    exception: ExceptionReason
     title: str
     reason: str
+    #: ``blocking`` when work waits on it.
+    urgency: Literal["blocking", "normal"]
     waiting_since: datetime
     #: Where to act, as a path in the web app.
     link: str
@@ -38,4 +59,5 @@ class InboxCount(BaseModel):
 
 
 class InboxItemStateIn(BaseModel):
-    state: Literal["done", "dismissed"]
+    #: ``open`` takes the mark back: the item is in the caller's inbox again (#726).
+    state: Literal["open", "done", "dismissed"]

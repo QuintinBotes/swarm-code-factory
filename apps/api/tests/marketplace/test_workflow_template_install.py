@@ -358,7 +358,7 @@ _SLACK = "xoxb-1234567890-abcdefghij"
             "reserved_name",
         ),
         (
-            {"dsl_yaml": LINE.replace("forge.confirm_red", "forge.no_such_service")},
+            {"dsl_yaml": LINE.replace("scf.confirm_red", "forge.no_such_service")},
             "line_invalid",
         ),
     ],

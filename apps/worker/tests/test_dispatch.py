@@ -50,12 +50,14 @@ def test_mirror_is_cloned_then_fetched(upstream: Path, tmp_path: Path) -> None:
     assert _git(path, "rev-parse", "main") == _git(upstream, "rev-parse", "main") != first
 
 
-def test_fetch_keeps_unpushed_run_branches(upstream: Path, tmp_path: Path) -> None:
+# The old prefix: a run branch made before the rename, still left alone until 0.2.0.
+@pytest.mark.parametrize("prefix", ["scf", "forge"])
+def test_fetch_keeps_unpushed_run_branches(upstream: Path, tmp_path: Path, prefix: str) -> None:
     root = tmp_path / "mirrors"
     path = ensure_mirror("acme/widgets", root=root, remote_url=str(upstream))
-    _git(path, "branch", "forge/run-unpushed", "main")
+    _git(path, "branch", f"{prefix}/run-unpushed", "main")
     ensure_mirror("acme/widgets", root=root, remote_url=str(upstream))
-    assert _git(path, "branch", "--list", "forge/run-unpushed")
+    assert _git(path, "branch", "--list", f"{prefix}/run-unpushed")
 
 
 @pytest.mark.parametrize("name", ["widgets", "acme/", "/widgets", "../x", "acme/.."])
@@ -237,6 +239,24 @@ def test_a_repository_whose_default_branch_is_not_main_runs_from_it(tmp_path: Pa
         branch = workspace.branch
     assert result.status == RunStatus.SUCCEEDED
     assert _git(mirror, "rev-parse", f"{branch}~1") == _git(mirror, "rev-parse", "develop")
+
+
+def test_mirrors_default_to_the_new_directory_and_read_the_old_one_while_only_it_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scf_worker import dispatch
+
+    new, old = tmp_path / "scf" / "mirrors", tmp_path / "forge" / "mirrors"
+    monkeypatch.delenv("SCF_REPO_MIRRORS_DIR", raising=False)
+    monkeypatch.setattr(dispatch, "DEFAULT_MIRRORS_DIR", new)
+    monkeypatch.setattr(dispatch, "LEGACY_MIRRORS_DIR", old)
+    assert dispatch.mirrors_dir() == new
+    old.mkdir(parents=True)
+    assert dispatch.mirrors_dir() == old  # a host set up before the rename
+    new.mkdir(parents=True)
+    assert dispatch.mirrors_dir() == new
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "set"))
+    assert dispatch.mirrors_dir() == tmp_path / "set"
 
 
 def _move_branches(upstream: Path, count: int) -> None:

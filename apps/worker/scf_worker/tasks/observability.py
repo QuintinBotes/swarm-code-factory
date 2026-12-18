@@ -7,7 +7,7 @@ writes one immutable ``cost.repriced`` audit row (the worker writes
 :class:`AuditLog` rows directly — it must not import ``scf_api``; same
 precedent as the F30 authz purge task).
 
-``obs.refresh_freshness_gauges`` samples ``forge_mcp_freshness_lag_seconds``
+``obs.refresh_freshness_gauges`` samples ``scf_mcp_freshness_lag_seconds``
 per MCP connection from each MCP-backed knowledge source's last sync timestamp
 (freshness lag is a sampled gauge, not an event). Runs on Celery beat.
 
@@ -28,7 +28,8 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from scf_db.models import AuditLog, KnowledgeSource, MCPConnection
+from scf_api.services import repairs
+from scf_db.models import AuditLog, KnowledgeSource, MCPConnection, Workspace
 from scf_db.session import create_session_factory
 from scf_obs.cost.pricing import DbPriceBook, PriceBook
 from scf_obs.cost.repository import SqlCostLedger
@@ -116,7 +117,7 @@ def run_refresh_freshness(
     metrics: ScfMetrics | None = None,
     now: datetime | None = None,
 ) -> dict[str, float]:
-    """Set ``forge_mcp_freshness_lag_seconds{connection}`` per MCP connection.
+    """Set ``scf_mcp_freshness_lag_seconds{connection}`` per MCP connection.
 
     A connection's lag is measured from the most-recent ``last_synced_at``
     across its MCP-backed knowledge sources; never-synced sources are skipped
@@ -156,7 +157,13 @@ def run_outcome_sweep(
     session_factory: sessionmaker[Session], *, now: datetime | None = None
 ) -> int:
     """Decide every open change verdict; returns how many changed."""
-    return SqlOutcomeStore(session_factory).sweep(now=now)
+    changed = SqlOutcomeStore(session_factory).sweep(now=now)
+    with session_factory() as session:
+        for workspace_id in session.scalars(select(Workspace.id)).all():
+            repairs.collect_failures(session, workspace_id)
+            repairs.reconcile(session, workspace_id)
+            session.commit()
+    return changed
 
 
 @celery_app.task(name=OUTCOME_SWEEP_TASK)

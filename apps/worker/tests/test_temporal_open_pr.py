@@ -1,4 +1,4 @@
-"""``forge.open_pr_with_spec_traceability`` opens the run's pull request once (#252).
+"""``scf.open_pr_with_spec_traceability`` opens the run's pull request once (#252).
 
 Only GitHub's HTTP layer is faked (an ``httpx.MockTransport``). git really pushes,
 to a local bare "remote" the credentials' ``git_base_url`` points at.
@@ -327,7 +327,7 @@ def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     # Production refuses in-memory stores at load (#366); these tests only read the environment.
     for name in DURABLE_STORE_BACKENDS:
         monkeypatch.setenv(f"SCF_{name.upper()}", "db")
-    monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
+    monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/scf/specs")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

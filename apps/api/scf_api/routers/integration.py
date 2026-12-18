@@ -58,7 +58,9 @@ from scf_api.schemas.repositories import RepositoryCreate, RepositoryOut, Reposi
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.change_outcomes import (
     ClientFactory,
+    Integration,
     Revision,
+    integration_for_delivery,
     record_change_event,
     record_revision,
     revision_for_review,
@@ -79,7 +81,12 @@ from scf_api.services.repositories import (
     update_repository,
     workspace_app,
 )
-from scf_api.services.slack_digest import DigestSettingIn, DigestSettingOut
+from scf_api.services.slack_digest import (
+    DigestSettingIn,
+    DigestSettingOut,
+    PagingSettingIn,
+    PagingSettingOut,
+)
 from scf_api.services.workflow_gate_hook import EngineFactory, _default_engine_factory
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
@@ -96,7 +103,7 @@ from scf_contracts import (
 )
 from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import APIKeyKind, ApprovalStatus, RepoProvider
-from scf_db.models import AgentRun, SlackDigestSetting
+from scf_db.models import AgentRun, PagingSetting, SlackDigestSetting
 from scf_integrations import (
     AuditSink,
     GitHubAuditEvent,
@@ -760,7 +767,7 @@ def _record_pr_feedback(
     factory: sessionmaker[Session],
     event: WebhookEvent,
     client_for: ClientFactory | None = None,
-) -> Revision | None:
+) -> Revision | Integration | None:
     """Write what a run's PR delivery says (spec J §2.5, spec 005 FR-009); else no-op.
 
     A ``pull_request`` ``closed``/``reopened``/``synchronize`` or
@@ -772,7 +779,8 @@ def _record_pr_feedback(
     idempotent under redelivery. A PR that maps to no run is ignored.
 
     A review that requests changes returns the revision to send the run back to
-    work with, when ``client_for`` can confirm the reviewer may write (#387).
+    work with, when ``client_for`` can confirm the reviewer may write (#387). A
+    merged governed run's pull request returns the integration to tell it of (#614).
     """
     event_type = (event.event_type or "").lower()
     payload: dict[str, Any] = event.payload or {}
@@ -813,6 +821,9 @@ def _record_pr_feedback(
         )
         if payload.get("action") == "closed":
             record_pull_request_outcome(session, run=run, merged=pull_request.get("merged") is True)
+            integration = integration_for_delivery(
+                session, run=run, pull_request=pull_request, repo_full_name=repo, number=number
+            )
         record_change_event(
             session,
             run=run,
@@ -821,6 +832,8 @@ def _record_pr_feedback(
             repo_full_name=repo,
             number=number,
         )
+        if payload.get("action") == "closed":
+            return integration
         review = payload.get("review")
         if (
             client_for is None
@@ -893,10 +906,22 @@ async def github_webhook(
     # Signature-verified by here: a closed PR writes outcome feedback for
     # the facts its run consumed (spec J §2.5). Every other event keeps
     # the long-standing pure CI-parsing behaviour and response.
-    revision = _record_pr_feedback(feedback_factory, event, client_for)
-    if revision is not None:
-        await _send_back_to_work(feedback_factory, engine_for, revision)
+    feedback = _record_pr_feedback(feedback_factory, event, client_for)
+    if isinstance(feedback, Integration):
+        await _complete_run(engine_for, feedback)
+    elif feedback is not None:
+        await _send_back_to_work(feedback_factory, engine_for, feedback)
     return parse_github_webhook(event)
+
+
+async def _complete_run(engine_for: EngineFactory, done: Integration) -> None:
+    """Tell the run's workflow its change is integrated: it waits for no one then (#614)."""
+    try:
+        with engine_for(done.workspace_id) as engine:
+            if hasattr(engine, "achange_integrated"):  # only the durable engine's runs wait
+                await engine.achange_integrated(done.workflow_run_id, done.change)
+    except Exception:  # the delivery is recorded all the same
+        logger.exception("run %s was not told its change is integrated", done.workflow_run_id)
 
 
 async def _send_back_to_work(
@@ -985,6 +1010,47 @@ def put_slack_digest(
     )
     session.commit()
     return _digest_out(row)
+
+
+def _paging_out(row: PagingSetting) -> PagingSettingOut:
+    return PagingSettingOut(workspace_id=row.workspace_id, enabled=row.enabled, channel=row.channel)
+
+
+@router.get("/slack/paging", response_model=PagingSettingOut, summary="Where pages go.")
+def get_slack_paging(principal: ReaderDep, session: DbSession) -> PagingSettingOut:
+    """404 until a workspace admin has set it: until then nothing is paged."""
+    row = session.scalar(
+        select(PagingSetting).where(PagingSetting.workspace_id == principal.workspace_id)
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no paging is set")
+    return _paging_out(row)
+
+
+@router.put("/slack/paging", response_model=PagingSettingOut, summary="Set where pages go.")
+def put_slack_paging(
+    principal: AdminDep, session: DbSession, body: PagingSettingIn
+) -> PagingSettingOut:
+    """Turn paging on or off and set its channel (admin)."""
+    row = session.scalar(
+        select(PagingSetting).where(PagingSetting.workspace_id == principal.workspace_id)
+    )
+    if row is None:
+        row = PagingSetting(workspace_id=principal.workspace_id, **body.model_dump())
+        session.add(row)
+    else:
+        row.enabled, row.channel = body.enabled, body.channel
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="integration.slack_paging.updated",
+            actor_id=principal.user_id,
+            target_type="paging_setting",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    return _paging_out(row)
 
 
 @router.post(

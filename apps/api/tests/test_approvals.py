@@ -15,8 +15,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 
+import scf_api.db
 from scf_api.db import get_db
 from scf_api.deps import Principal
 from scf_api.main import create_app
@@ -24,6 +26,7 @@ from scf_api.observability.redaction import redact_mapping
 from scf_api.services.approval_service import (
     build_gate_registry,
     get_approval_service,
+    requester_may_decide,
 )
 from scf_approval import (
     ApprovalAuthorizer,
@@ -33,7 +36,7 @@ from scf_approval import (
 )
 from scf_approval.providers import InMemoryGrantStore, action_fingerprint
 from scf_contracts import UserRole
-from scf_db.models import AgentRun
+from scf_db.models import AgentRun, AuditLog, Workspace
 
 OTHER_WORKSPACE = uuid.UUID("00000000-0000-0000-0000-0000000000f9")
 
@@ -41,18 +44,21 @@ OTHER_WORKSPACE = uuid.UUID("00000000-0000-0000-0000-0000000000f9")
 # these mirror conftest rather than importing it).
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 TEST_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+#: Raises the requests the suite's other callers decide: nobody decides their own.
+PRODUCER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b3")
 
 
 def make_test_principal(
     *,
     role: UserRole = UserRole.ADMIN,
     workspace_id: uuid.UUID = TEST_WORKSPACE_ID,
+    user_id: uuid.UUID = TEST_USER_ID,
 ) -> Principal:
     return Principal(
-        user_id=TEST_USER_ID,
+        user_id=user_id,
         workspace_id=workspace_id,
         role=role,
-        email="test-principal@forge.local",
+        email="test-principal@scf.local",
         auth_method="test",
         scopes=["*"],
     )
@@ -89,9 +95,12 @@ def make_client(
     def _make(
         role: UserRole = UserRole.ADMIN,
         workspace_id: uuid.UUID = TEST_WORKSPACE_ID,
+        user_id: uuid.UUID = TEST_USER_ID,
     ) -> TestClient:
         app = create_app()
-        authenticate_app(app, make_test_principal(role=role, workspace_id=workspace_id))
+        authenticate_app(
+            app, make_test_principal(role=role, workspace_id=workspace_id, user_id=user_id)
+        )
         app.dependency_overrides[get_approval_service] = lambda: service
         client = TestClient(app)
         client.__enter__()
@@ -101,6 +110,12 @@ def make_client(
     yield _make
     for client in stack:
         client.__exit__(None, None, None)
+
+
+@pytest.fixture
+def producer(make_client: Callable[..., TestClient]) -> TestClient:
+    """A member other than the deciders, raising the requests they decide."""
+    return make_client(role=UserRole.MEMBER, user_id=PRODUCER_ID)
 
 
 def _create(
@@ -113,7 +128,6 @@ def _create(
         # Not workflow_run: the engines alone open a run's spec/plan/pr gates.
         "subject_type": "changeset",
         "subject_id": str(uuid.uuid4()),
-        "requested_actor": f"agent:{uuid.uuid4()}",
         "title": f"{gate_type} gate",
     }
     body.update(over)
@@ -170,11 +184,12 @@ def test_inbox_scoped_and_sorted(make_client: Callable[..., TestClient]) -> None
     assert count.json()["count"] == 3
 
 
-def test_mine_filter_excludes_unresolvable(make_client: Callable[..., TestClient]) -> None:
+def test_mine_filter_excludes_unresolvable(
+    make_client: Callable[..., TestClient], producer: TestClient
+) -> None:
     """AC#18: mine=true keeps only gates the actor may resolve."""
-    admin = make_client(role=UserRole.ADMIN)
-    _create(admin, "pr")
-    _create(admin, "policy_override", risk_level="critical")
+    _create(producer, "pr")
+    _create(producer, "policy_override", risk_level="critical")
 
     member = make_client(role=UserRole.MEMBER)
     mine = member.get("/approvals", params={"mine": "true", "status": "pending"})
@@ -202,12 +217,14 @@ def test_cross_workspace_404(make_client: Callable[..., TestClient]) -> None:
     assert inbox.json() == []
 
 
-def test_decision_authz_matrix(make_client: Callable[..., TestClient]) -> None:
+def test_decision_authz_matrix(
+    make_client: Callable[..., TestClient], producer: TestClient
+) -> None:
     """AC#5/#6: viewer 403 (via the domain authorizer), agent-runner 403,
     member 403 on policy_override, admin 200."""
     admin = make_client(role=UserRole.ADMIN)
-    override = _create(admin, "policy_override")
-    pr = _create(admin, "pr")
+    override = _create(producer, "policy_override")
+    pr = _create(producer, "pr")
 
     viewer = make_client(role=UserRole.VIEWER)
     resp = viewer.post(f"/approvals/{pr['id']}/decision", json={"decision": "approve"})
@@ -229,9 +246,10 @@ def test_decision_authz_matrix(make_client: Callable[..., TestClient]) -> None:
 
 def test_already_resolved_and_duplicate_vote_409(
     make_client: Callable[..., TestClient],
+    producer: TestClient,
 ) -> None:
     client = make_client()
-    created = _create(client)
+    created = _create(producer)
     first = client.post(f"/approvals/{created['id']}/decision", json={"decision": "approve"})
     assert first.status_code == 200
     second = client.post(f"/approvals/{created['id']}/decision", json={"decision": "reject"})
@@ -239,7 +257,7 @@ def test_already_resolved_and_duplicate_vote_409(
 
 
 def test_approve_blocked_returns_reasons(
-    make_client: Callable[..., TestClient], service: ApprovalService
+    make_client: Callable[..., TestClient], producer: TestClient, service: ApprovalService
 ) -> None:
     """AC#11 (F08 approve-but-CI-red regression lock): status approved,
     completed False, blocking_reasons surfaced — no advance."""
@@ -258,7 +276,7 @@ def test_approve_blocked_returns_reasons(
             )
 
     client = make_client()
-    created = _create(client)
+    created = _create(producer)
     service._registry.register_hook(BlockedPrHook())
     resp = client.post(f"/approvals/{created['id']}/decision", json={"decision": "approve"})
     assert resp.status_code == 200
@@ -271,6 +289,7 @@ def test_approve_blocked_returns_reasons(
 
 def test_policy_override_approve_mints_consumable_grant(
     make_client: Callable[..., TestClient],
+    producer: TestClient,
     grant_store: InMemoryGrantStore,
     agent_session: Session,
 ) -> None:
@@ -280,11 +299,12 @@ def test_policy_override_approve_mints_consumable_grant(
     agent_run_id = uuid.uuid4()
     agent_session.add(AgentRun(id=agent_run_id, workspace_id=TEST_WORKSPACE_ID, status="running"))
     agent_session.commit()
-    client.app.dependency_overrides[get_db] = lambda: agent_session  # type: ignore[attr-defined]
+    for app in (client.app, producer.app):
+        app.dependency_overrides[get_db] = lambda: agent_session  # type: ignore[attr-defined]
     call = {"tool": "shell", "action": "restricted_action"}
     fingerprint = action_fingerprint(call)
     created = _create(
-        client,
+        producer,
         "policy_override",
         subject_type="agent_run",
         subject_id=str(agent_run_id),
@@ -318,11 +338,12 @@ def test_policy_override_approve_mints_consumable_grant(
 
 def test_escalate_keeps_pending_and_requires_admin(
     make_client: Callable[..., TestClient],
+    producer: TestClient,
 ) -> None:
     """AC#13 over HTTP: escalate -> pending + critical; member then refused."""
     member = make_client(role=UserRole.MEMBER)
     admin = make_client(role=UserRole.ADMIN)
-    created = _create(admin, "incident_remediation")
+    created = _create(producer, "incident_remediation")
 
     resp = member.post(f"/approvals/{created['id']}/decision", json={"decision": "escalate"})
     assert resp.status_code == 200
@@ -338,10 +359,12 @@ def test_escalate_keeps_pending_and_requires_admin(
     assert refused.status_code == 403
 
 
-def test_decision_body_cannot_forge_decider(make_client: Callable[..., TestClient]) -> None:
+def test_decision_body_cannot_forge_decider(
+    make_client: Callable[..., TestClient], producer: TestClient
+) -> None:
     """The resolver identity comes from the authenticated principal only."""
     client = make_client()
-    created = _create(client)
+    created = _create(producer)
     resp = client.post(
         f"/approvals/{created['id']}/decision",
         json={"decision": "approve", "resolver_user_id": str(uuid.uuid4())},
@@ -385,10 +408,76 @@ def test_callers_cannot_open_workflow_run_gates(make_client: Callable[..., TestC
             "subject_type": "workflow_run",
             "subject_id": str(uuid.uuid4()),
             "workflow_run_id": str(uuid.uuid4()),
-            "requested_actor": f"agent:{uuid.uuid4()}",
             "title": "forged merge gate",
             "gate_payload": {"ci_status_green": True, "spec_validated": True},
         },
     )
     assert resp.status_code == 422
     assert "workflow engine" in resp.text
+
+
+# --- a requester's own request ------------------------------------------------ #
+
+
+def test_the_caller_is_the_requester_and_cannot_decide_it(
+    make_client: Callable[..., TestClient],
+) -> None:
+    """A body cannot claim another requester; the one who raised it is refused, saying why."""
+    client = make_client(role=UserRole.ADMIN)
+    created = _create(client, requested_actor="system")
+    assert created["requested_actor"] == f"user:{TEST_USER_ID}"
+
+    resp = client.post(f"/approvals/{created['id']}/decision", json={"decision": "approve"})
+    assert resp.status_code == 403
+    assert "you raised this approval request" in resp.json()["detail"]
+
+    other = make_client(role=UserRole.MEMBER, user_id=PRODUCER_ID)
+    resp = other.post(f"/approvals/{created['id']}/decision", json={"decision": "approve"})
+    assert resp.status_code == 200, resp.text
+
+
+def test_a_workspace_setting_lets_requesters_decide_their_own_requests(
+    authenticate_app: Callable[..., FastAPI],
+    agent_session: Session,
+    grant_store: InMemoryGrantStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Off by default, admin-only and audited; on, the requester decides their own request."""
+    monkeypatch.setattr(
+        scf_api.db, "get_session_factory", lambda: sessionmaker(bind=agent_session.get_bind())
+    )
+    service = ApprovalService(
+        InMemoryApprovalRepository(),
+        build_gate_registry(grant_store),
+        ApprovalAuthorizer(requester_may_decide=requester_may_decide),
+    )
+
+    def client_as(role: UserRole) -> TestClient:
+        app = create_app()
+        authenticate_app(app, make_test_principal(role=role))
+        app.dependency_overrides[get_approval_service] = lambda: service
+        app.dependency_overrides[get_db] = lambda: agent_session
+        return TestClient(app)
+
+    admin, member = client_as(UserRole.ADMIN), client_as(UserRole.MEMBER)
+    assert member.get("/approvals/settings").json() == {"requester_may_decide": False}
+    first = _create(member)
+    refused = member.post(f"/approvals/{first['id']}/decision", json={"decision": "approve"})
+    assert refused.status_code == 403
+
+    on = {"requester_may_decide": True}
+    assert member.put("/approvals/settings", json=on).status_code == 403
+    assert admin.put("/approvals/settings", json={"bogus": True}).status_code == 422
+    resp = admin.put("/approvals/settings", json=on)
+    assert resp.status_code == 200, resp.text
+    assert member.get("/approvals/settings").json() == on
+
+    resp = member.post(f"/approvals/{first['id']}/decision", json={"decision": "approve"})
+    assert resp.status_code == 200, resp.text
+    agent_session.expire_all()
+    workspace = agent_session.get(Workspace, TEST_WORKSPACE_ID)
+    assert workspace is not None and workspace.settings["approvals"] == on
+    (row,) = agent_session.scalars(
+        select(AuditLog).where(AuditLog.action == "approvals.settings_updated")
+    ).all()
+    assert row.details == on

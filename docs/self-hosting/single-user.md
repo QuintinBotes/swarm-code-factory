@@ -6,6 +6,14 @@ need. It is the instance a desktop client such as tervin talks to (spec
 `specs/006-tervin-bridge`, FR-019). For a shared or internet-facing instance use
 the full stack instead ([docker-compose.md](docker-compose.md)).
 
+> **This profile cannot change a repository.** A run that would is refused with
+> `ungoverned_run_refused`: outside development such a run must be governed by the
+> workflow engine, which this profile does not start, and no setting allows it here
+> ([why](../trust-layer.md)). To take a task to a branch and a pull request, use
+> the full stack ([quickstart.md](quickstart.md)), or the development stack
+> (`make dev`, [getting-started.md](../getting-started.md)) to try it out on one
+> machine.
+
 The profile is [`deploy/docker-compose.single-user.yml`](../../deploy/docker-compose.single-user.yml).
 It has its own Compose project name, `scf-single-user`, so it can run beside the
 full stack or the development stack without sharing containers, volumes or ports.
@@ -56,7 +64,9 @@ Optional variables, read from the same file:
 | `SCF_MODEL_PROVIDER`, `SCF_MODEL_NAME` | unset | `anthropic` or `openai`. Unset, the API refuses agent runs (HTTP 503) |
 | `SCF_MODEL_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | unset | The model key (BYOK) |
 | `SCF_EMBEDDING_PROVIDER`, `SCF_EMBEDDING_MODEL`, `SCF_EMBEDDING_BASE_URL`, `SCF_EMBEDDING_DIMENSION`, `SCF_EMBEDDING_API_KEY` | unset | The embedder. Unset, knowledge search is keyword (BM25) only |
-| `POSTGRES_USER`, `POSTGRES_DB` | `forge` | Database user and name |
+| `SCF_OUTBOUND_ALLOWLIST` | `[]` | JSON list of private hostnames SCF may call, such as a code host or an embedder on your own network: `["embedder"]` ([security.md](security.md)) |
+| `SCF_SSRF_ALLOW_PRIVATE` | `false` | Let SCF call every private host on your network, not only listed ones ([security.md](security.md)) |
+| `POSTGRES_USER`, `POSTGRES_DB` | `scf` | Database user and name. An install from before the rename keeps `forge`: set both, or rename them ([the rename](rename-to-swarm-code-factory.md#data-names)) |
 | `SCF_VERSION` | `0.1.0` | Tag of the locally built `api` and `worker` images |
 | `SCF_SANDBOX_KIND` | `container` | The sandbox tier agent commands run in: `container`, `gvisor` or `microvm` ([Sandbox tier](#sandbox-tier)) |
 
@@ -95,7 +105,7 @@ first workspace and admin and print a one-time admin API key:
 docker compose -p scf-single-user exec -e SCF_SEED_ADMIN_KEY=1 api python -m scf_api.scripts.seed
 ```
 
-The seed creates the workspace `demo` and the admin `admin@forge.local`, and
+The seed creates the workspace `demo` and the admin `admin@scf.local`, and
 prints the key once. The `curl` example it prints names the development stack's
 address. On this profile use `http://127.0.0.1:8100` (no `/api` prefix):
 
@@ -131,7 +141,7 @@ docker compose -f deploy/docker-compose.single-user.yml --env-file deploy/.env.s
 Create the first admin as above, then print a sign-in link and open it:
 
 ```bash
-docker compose -p scf-single-user exec api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+docker compose -p scf-single-user exec api scf-cli admin sign-in-link --workspace demo --email admin@scf.local
 ```
 
 The link signs you in and takes you to the app; the board is at
@@ -141,6 +151,20 @@ only on the address in `SCF_PUBLIC_URL`. A client that uses a token still reache
 the API at `http://127.0.0.1:8100`.
 
 The edge speaks plain HTTP and listens on loopback only. Do not publish it.
+
+## Deciding your own requests
+
+By default, another member must decide an approval request you raise, such as
+the held action of an automation rule you wrote ([concepts](../concepts.md#approvals)).
+Gates an agent's run opens are not affected. If you're the only person on the
+instance, enable `requester_may_decide` once for your workspace. This also lets
+you approve a spec when you saved its latest version.
+
+```bash
+curl -fsS -X PUT http://127.0.0.1:8100/approvals/settings \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"requester_may_decide": true}'
+```
 
 ## What is left out
 
@@ -176,7 +200,7 @@ Docker Engine (26.1 or newer, for volume subpath mounts) and the curated sandbox
 images ([security.md](security.md#container-sandboxing-f19)).
 
 There is no egress proxy here, so a repository policy that asks for
-`network: egress` fails the run. `gvisor` and `microvm` work when the host
+`network: egress`, or declares a `setup` with `registries`, fails the run. `gvisor` and `microvm` work when the host
 daemon has those runtimes registered. Set `SCF_SANDBOX_KIND` in
 `deploy/.env.single-user` to choose one.
 

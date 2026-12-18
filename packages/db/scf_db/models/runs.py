@@ -392,7 +392,7 @@ class WorkflowStationVisit(WorkspaceScopedModel):
     """One visit of a station in a line run (spec K §4.3).
 
     ``id`` is the visit id, ``uuid5(run_id, f"{state}#{visit}")``. Written only by
-    ``forge.persist_station``, an idempotent upsert whose status only moves
+    ``scf.persist_station``, an idempotent upsert whose status only moves
     forward. ``definition_revision_id``, ``agent_run_id`` and
     ``approval_request_id`` are plain UUIDs (no DB-level FK; app-enforced).
     """

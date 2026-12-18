@@ -48,7 +48,7 @@ def _principal(workspace_id: uuid.UUID, user_id: uuid.UUID) -> Principal:
         user_id=user_id,
         workspace_id=workspace_id,
         role=UserRole.ADMIN,
-        email="admin@forge.local",
+        email="admin@scf.local",
         auth_method="test",
         scopes=["*"],
     )
@@ -74,7 +74,7 @@ def client_for(
         session.add(ws)
         session.flush()
         workspace_id = ws.id
-        admin = User(workspace_id=workspace_id, email="admin@forge.local", role=UserRole.ADMIN)
+        admin = User(workspace_id=workspace_id, email="admin@scf.local", role=UserRole.ADMIN)
         session.add(admin)
         session.flush()
         user_id = admin.id

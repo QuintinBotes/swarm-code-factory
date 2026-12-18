@@ -32,6 +32,9 @@ risk_rules:
 - `scf_risk.classifier.derive(signals, rules)`: `max(default, class of every matching
   rule)`, with the ids of the matching rules in policy order; `fallback` when the
   signals are marked unavailable. It never raises.
+- `scf_risk.classifier.estimate(globs, rules)`: the same before there is a diff, from
+  the globs the change is confined to: every rule whose paths could meet one of them
+  counts, and with no globs it is `fallback`.
 - `scf_risk.evaluation.evaluate(derived, declared, override)`: a declaration at or
   above the floor wins; one below it raises `RiskDeEscalationError` unless a
   `RiskOverride` names an approver and a reason, which the result then records.

@@ -84,7 +84,7 @@ def client_factory(
             user_id=USER_ID,
             workspace_id=workspace_id,
             role=role,
-            email="sprint-test@forge.local",
+            email="sprint-test@scf.local",
             auth_method="test",
             scopes=["*"],
         )

@@ -54,6 +54,13 @@ class SandboxExecError(SandboxError):
     """A command could not be executed inside the sandbox."""
 
 
+def known_status(exit_code: int | None) -> int:
+    """A command's exit status; one that reported none is an error."""
+    if exit_code is None:
+        raise SandboxExecError("the command's exit status is unknown")
+    return int(exit_code)
+
+
 @runtime_checkable
 class ArtifactStore(Protocol):
     """Minimal object-store seam for offloading over-cap command output.
@@ -79,4 +86,5 @@ __all__ = [
     "SandboxSession",
     "SandboxSpec",
     "SandboxStartupError",
+    "known_status",
 ]

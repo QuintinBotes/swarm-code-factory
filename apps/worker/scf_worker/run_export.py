@@ -19,7 +19,7 @@ from typing import Any
 from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
 
-EXPORT_BRANCH_TASK = "forge.agent.export_branch"
+EXPORT_BRANCH_TASK = "scf.agent.export_branch"
 #: A bundle travels back through the result backend, so it is capped.
 MAX_BUNDLE_BYTES = 50 * 1024 * 1024
 

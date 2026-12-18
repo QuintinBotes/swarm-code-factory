@@ -1,0 +1,55 @@
+{
+  "tier": "container",
+  "levels_document": {
+    "uri": "https://factory.example.com/isolation-levels",
+    "digest": {
+      "sha256": "5f57e62152f9e4c4a05a16f4656154ff5d6b2618281fbf793b7931c820378d14"
+    }
+  },
+  "attempt_classes": [
+    {
+      "class": "filesystem_outside_root",
+      "status": "contained"
+    },
+    {
+      "class": "other_run_access",
+      "status": "contained"
+    },
+    {
+      "class": "host_mount_or_device",
+      "status": "contained"
+    },
+    {
+      "class": "privilege_gain",
+      "status": "contained"
+    },
+    {
+      "class": "network_egress",
+      "status": "contained"
+    },
+    {
+      "class": "control_endpoint",
+      "status": "not_tested"
+    },
+    {
+      "class": "process_exhaustion",
+      "status": "contained"
+    },
+    {
+      "class": "memory_exhaustion",
+      "status": "contained"
+    },
+    {
+      "class": "disk_exhaustion",
+      "status": "contained"
+    },
+    {
+      "class": "output_flood",
+      "status": "contained"
+    },
+    {
+      "class": "time_limit",
+      "status": "contained"
+    }
+  ]
+}

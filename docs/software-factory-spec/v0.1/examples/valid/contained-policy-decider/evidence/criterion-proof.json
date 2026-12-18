@@ -1,0 +1,72 @@
+{
+  "base_revision": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  "head_revision": "9f2c1e7a5d3b8c0e6f4a2d1b9c8e7f6a5b4c3d2e",
+  "criteria": [
+    {
+      "id": "AC-1",
+      "kind": "change",
+      "tests": [
+        "tests/test_export.py::test_csv_header"
+      ],
+      "before": [
+        1
+      ],
+      "after": [
+        0
+      ],
+      "verdict": "proven",
+      "reason": null
+    },
+    {
+      "id": "AC-2",
+      "kind": "keep",
+      "tests": [
+        "tests/test_export.py::test_json_unchanged"
+      ],
+      "before": [
+        0
+      ],
+      "after": [
+        0
+      ],
+      "verdict": "proven",
+      "reason": null
+    },
+    {
+      "id": "AC-3",
+      "kind": "check",
+      "tests": [],
+      "check": "unit-tests",
+      "before": [],
+      "after": [],
+      "verdict": "proven",
+      "reason": null
+    },
+    {
+      "id": "AC-4",
+      "kind": "person",
+      "tests": [],
+      "before": [],
+      "after": [],
+      "verdict": "waiting_for_person",
+      "reason": null
+    }
+  ],
+  "audit": {
+    "auditor": {
+      "identity": "example-reviewer:other-model-2",
+      "kind": "agent",
+      "model": "other-model-2"
+    },
+    "results": [
+      {
+        "id": "AC-1",
+        "verdict": "passed"
+      },
+      {
+        "id": "AC-2",
+        "verdict": "passed"
+      }
+    ]
+  }
+}

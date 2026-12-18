@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.services.board_routes import routed_target, routes_of
+from scf_api.services.factory_pause import FactoryPaused, refuse_paused
 from scf_api.services.observability_analytics_service import (
     ObservabilityAnalyticsService,
     build_analytics_service,
@@ -51,6 +52,7 @@ from scf_contracts import (
 )
 from scf_contracts.pm import ExternalTask, RoutingFacts
 from scf_db.default_branch import stored_target, with_default_branch
+from scf_db.factory_pause import target_repos
 from scf_db.models import AgentRun, RepositoryConnection, Task, TaskDependency
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -73,9 +75,16 @@ SERVER_OWNED_CONTEXT = frozenset(
         "workflow_run_id",
         "failing_checks",
         "held_out_failed",
+        # Questions the clarifier answered (#625).
+        "clarifications",
+        # Set on a run no person started (#626).
+        "automatic",
+        "intake",
         # A revision's pull request branch and the review it answers (#387).
         "revision_branch",
         "requested_changes",
+        # The plan a person approved for the run (#821).
+        "approved_plan",
     }
 )
 
@@ -169,6 +178,8 @@ def refuse_ungoverned(objective: AgentObjective) -> None:
     """Raise ``UngovernedRunRefused`` for a repository-changing run outside development."""
     if objective.primary_repo_target is None or ungoverned_runs_allowed():
         return
+    if objective.run_kind == "report":  # it changes no repository (#649)
+        return
     if objective.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
         raise UngovernedRunRefused("supervised runs are not governed")
     raise UngovernedRunRefused("the durable engine is not selected")
@@ -258,13 +269,17 @@ def refuse_spent_caps(
     *,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None,
+    repository: str | None = None,
+    task_id: uuid.UUID | None = None,
     audit: AuditLog | None = None,
 ) -> None:
     """Raise ``SpendCapRefused`` when a hard cap covering the run is spent (#230).
 
     The refusal is audited with the cap's identity, its spend and its limit.
     """
-    refusal = caps.hard_cap_refusal(workspace_id=workspace_id, project_id=project_id)
+    refusal = caps.hard_cap_refusal(
+        workspace_id=workspace_id, project_id=project_id, repository=repository, task_id=task_id
+    )
     if refusal is None:
         return
     budget, spent = refusal.budget, refusal.status
@@ -313,7 +328,8 @@ def create_and_enqueue_run(
     This is the direct path: outside development a repository-changing run is
     refused here (``UngovernedRunRefused``), before anything is persisted (#277).
     So is a run under a spent hard spend cap (``SpendCapRefused``, #230); ``caps``
-    defaults to reading budgets and the ledger through ``session``.
+    defaults to reading budgets and the ledger through ``session``. So is a run while the
+    factory is paused for it (``FactoryPaused``, #610).
     """
     refuse_ungoverned(objective)
     project_id = None
@@ -324,10 +340,13 @@ def create_and_enqueue_run(
         refuse_blocked_task(session, task)
         objective = _with_task_spec(objective, task)
         project_id = task.project_id
+    refuse_paused(session, workspace_id, [t.repo for t in objective.repo_targets])
     refuse_spent_caps(
         caps or session_analytics(session),
         workspace_id=workspace_id,
         project_id=project_id,
+        repository=target.repo if (target := objective.primary_repo_target) else None,
+        task_id=objective.task_id,
         audit=audit,
     )
     run_id = uuid.uuid4()
@@ -347,6 +366,7 @@ def create_and_enqueue_run(
     row = AgentRun(
         id=run_id,
         workspace_id=workspace_id,
+        task_id=objective.task_id,
         inputs=objective.model_dump(mode="json"),
         skill_profile=objective.skill_profile.name if objective.skill_profile else None,
         is_supervisor=objective.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT,
@@ -390,15 +410,25 @@ _GOVERNED_FIELDS = frozenset(
 )
 
 
-def _unsupported_settings(objective: AgentObjective, task: Task) -> list[str]:
+#: Where a setting goes instead, when that is not the task's field of its name.
+_SETTING_GOES = {
+    "instructions": "put it in the task's description",
+    "repo_targets": "name one repository, and set its skill profile on the task",
+    "execution_mode": "set single_agent on the task",
+} | dict.fromkeys(("model", "run_kind", "confidence_threshold", "max_retries"), "leave it out")
+
+
+def _unsupported_settings(objective: AgentObjective, task: Task | None) -> list[str]:
     """The settings a governed run's agent would not apply, so must not be accepted."""
     unsupported = set(objective.model_dump(exclude_defaults=True)) - _GOVERNED_FIELDS
     targets = objective.repo_targets
     if len(targets) > 1 or (targets and targets[0].skill_profile):
         unsupported.add("repo_targets")  # one repository, with the task's skill profile
-    if task.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
+    if task is not None and task.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
         unsupported.add("execution_mode")  # the agent step refuses it (ADR-0007)
-    return sorted(unsupported)
+    return [
+        f"{name} ({_SETTING_GOES.get(name, 'set it on the task')})" for name in sorted(unsupported)
+    ]
 
 
 def start_governed_run(
@@ -413,7 +443,8 @@ def start_governed_run(
 
     The agent runs in the workflow, after its gates, on the objective's text kept
     on the run (as issue dispatch keeps it, #171) and the task's settings. A
-    request that sets anything else is refused rather than accepted and dropped.
+    request that sets anything else is refused rather than accepted and dropped, with
+    every problem it has in the one refusal (#724).
     Returns the workflow run's id and the id its first agent step will take.
     Server-owned and tracker context keys are stripped: ``server_context`` is
     SCF's own provenance for a tracker reference.
@@ -423,21 +454,46 @@ def start_governed_run(
     from scf_workflow.temporal.engine import TemporalWorkflowEngine
     from scf_workflow.temporal.ids import agent_run_id
 
+    problems: list[str] = []
+    task = None
     if objective.task_id is None:
-        raise GovernedRunRefused("governed_run_requires_task")
-    task = session.get(Task, objective.task_id)
-    if task is None or task.workspace_id != workspace_id:
-        raise TaskNotFound(str(objective.task_id))
-    refuse_blocked_task(session, task)
+        problems.append(
+            "governed_run_requires_task: create one with POST /board/tasks and send its id "
+            "as task_id"
+        )
+    else:
+        task = session.get(Task, objective.task_id)
+        if task is None or task.workspace_id != workspace_id:
+            raise TaskNotFound(str(objective.task_id))
+        try:
+            refuse_blocked_task(session, task)
+        except TaskBlocked as exc:
+            problems.append(exc.reason)
     unsupported = _unsupported_settings(objective, task)
     if unsupported:
-        raise GovernedRunRefused(f"governed_run_unsupported: {', '.join(unsupported)}")
-    for target in objective.repo_targets:
-        if not repo_connected(session, workspace_id, target.repo):
-            raise RepoNotConnected(target.repo)
+        problems.append(f"governed_run_unsupported: {', '.join(unsupported)}")
+    unconnected = [
+        target.repo
+        for target in objective.repo_targets
+        if not repo_connected(session, workspace_id, target.repo)
+    ]
+    if unconnected and not problems:
+        raise RepoNotConnected(unconnected[0])
+    problems += [f"repository {repo!r} is not connected to this workspace" for repo in unconnected]
     objective = with_default_branches(session, workspace_id, objective)
-    if not claim_task_repository(task, objective):
-        raise GovernedRunRefused("task_repository_mismatch")
+    # A refusal commits nothing, so the claim is not kept.
+    if task is not None and not claim_task_repository(task, objective):
+        problems.append("task_repository_mismatch")
+    if problems or task is None:
+        raise GovernedRunRefused("; ".join(problems))
+    refuse_spent_caps(  # as the direct path does, before any gate runs (#898)
+        session_analytics(session),
+        workspace_id=workspace_id,
+        project_id=task.project_id,
+        repository=target.repo if (target := objective.primary_repo_target) else None,
+        task_id=task.id,
+    )
+    refuse_paused(session, workspace_id, target_repos(task.repo_targets))
     objective = _with_task_spec(objective, task)
     own = {k: v for k, v in objective.context.items() if k not in STRIPPED_CONTEXT}
     trigger: dict[str, object] = {
@@ -585,7 +641,7 @@ def resolve_tracker_ref(
         if connection is None or connection.workspace_id != workspace_id:
             raise TrackerRefNotFound(tracker_ref)
         return ResolvedTrackerRef(
-            connection=connection, external_id=link.external_id, task_id=link.forge_task_id
+            connection=connection, external_id=link.external_id, task_id=link.scf_task_id
         )
 
     if provider is DbPMProvider.GITHUB_ISSUES:
@@ -622,6 +678,7 @@ __all__ = [
     "TRACKER_CONTEXT_KEYS",
     "AgentEnqueueFailed",
     "DurableEngineUnavailable",
+    "FactoryPaused",
     "GovernedRunRefused",
     "RepoNotConnected",
     "ResolvedTrackerRef",

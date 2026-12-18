@@ -27,6 +27,8 @@ from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_db.base import Base
 from scf_db.models import (
     KnowledgeSource,
+    KnowledgeSyncRun,
+    MCPIndexedResource,
     RetrievalChunk,
     RetrievalTermStat,
     RetrievalWorkspaceStat,
@@ -328,6 +330,22 @@ def test_parity_dotted_names_and_identifiers(
         corpus,
         [("retry", True), ("compute_rrf_score", True), ("self retry", True)],
     )
+
+
+def test_parity_accented_words(pg_session_factory: sessionmaker[Session]) -> None:
+    # #835: "café" was searched as "caf", "İ" lower-cases to two characters.
+    corpus = [
+        Chunk(content="le café est ouvert", path="cafe.md"),
+        Chunk(content="caf naming of the r sum module", path="caf.md"),
+        Chunk(content="İstanbul office", path="office.md"),
+    ]
+    workspace_id, source_id = _seed(pg_session_factory)
+    PgVectorStore(pg_session_factory, DeterministicEmbeddingClient()).index(
+        source_id=str(source_id), chunks=corpus
+    )
+    hits = Bm25Store(pg_session_factory).search("café", KnowledgeScope(workspace_id=workspace_id))
+    assert [hit.path for hit in hits] == ["cafe.md"]
+    _assert_parity(pg_session_factory, corpus, [("café", True), ("İstanbul", True)])
 
 
 def test_parity_symbol_definition_outranks_its_users(
@@ -950,3 +968,35 @@ def test_a_nul_chunk_fails_only_its_own_batch_on_postgres(
     assert result.errors and "f000.md" in result.errors[0]
     assert len(paths) == result.indexed > 0
     assert "f299.md" in paths and "f000.md" not in paths
+
+
+def test_delete_source_takes_its_chunks_runs_and_ledger_on_postgres(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    """#673: the database cascades to what else names the source."""
+    workspace_id, source_id = _seed(pg_session_factory)
+    store = PgVectorStore(pg_session_factory, DeterministicEmbeddingClient())
+    store.index(str(source_id), [Chunk(content=f"retry {i}", path=f"{i}.py") for i in range(3)])
+    with pg_session_factory() as session:
+        run = KnowledgeSyncRun(workspace_id=workspace_id, knowledge_source_id=source_id)
+        session.add(run)
+        session.flush()
+        session.add(
+            MCPIndexedResource(
+                workspace_id=workspace_id,
+                knowledge_source_id=source_id,
+                connection_slug="docs",
+                resource_uri="docs://a",
+                last_seen_sync_run_id=run.id,
+            )
+        )
+        session.commit()
+
+    assert store.delete_source(str(source_id)) == 3
+
+    with pg_session_factory() as session:
+        for model in (KnowledgeSource, RetrievalChunk, KnowledgeSyncRun, MCPIndexedResource):
+            assert session.scalars(select(model)).all() == [], model
+        assert session.scalars(select(RetrievalTermStat)).all() == []
+        totals = session.scalars(select(RetrievalWorkspaceStat)).one()
+        assert (totals.chunk_count, totals.total_tokens) == (0, 0)

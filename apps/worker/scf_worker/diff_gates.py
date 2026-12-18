@@ -1,6 +1,6 @@
 """The gates on a governed run's diff, beside its declared checks (#187, #316, #390, #396).
 
-``forge.run_checks`` judges the change from the merge base with the base branch to
+``scf.run_checks`` judges the change from the merge base with the base branch to
 the head commit: ``secret_scan``, ``dependency_check`` and ``sast`` (``scf_policy``'s
 secret, dependency and SAST gates), ``test_integrity``, which finds tests the change
 deletes, skips or hooks into, and ``scope``, which holds every changed path to the
@@ -79,6 +79,9 @@ _INSTRUCTION_FILES = (
     ".claude/**",
     ".cursor/rules/**",
     ".github/copilot-instructions.md",
+    "contributing.md",
+    ".github/contributing.md",
+    "docs/contributing.md",
 )
 
 _GIT_TIMEOUT = 60.0
@@ -289,7 +292,7 @@ def diff_gate_checks(
             )
         )
         if result.unavailable and pause is None:
-            pause = _masked(f"{name} could not verify: {'; '.join(result.unavailable)}", masked)
+            pause = _masked(f"could_not_verify: {name}: {'; '.join(result.unavailable)}", masked)
     if weakened and hold:
         pause = _masked(f"{TESTS_WEAKENED}: {_named(f.file for f in weakened)}", masked)
     if outside:

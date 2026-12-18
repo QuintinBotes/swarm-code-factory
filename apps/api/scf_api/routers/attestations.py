@@ -195,7 +195,8 @@ def _names_an_approver(row: Attestation) -> bool:
         statement = decode_statement(dict(row.envelope or {}).get("payload", ""))
     except (ValueError, TypeError):
         return False
-    return statement.predicate.get("human_approver") is not None
+    approvers = (statement.predicate.get(k) for k in ("human_approver", "policy_approver"))
+    return any(a is not None for a in approvers)
 
 
 __all__ = ["router"]

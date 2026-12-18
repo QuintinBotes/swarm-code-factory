@@ -14,6 +14,7 @@ import { useState } from "react";
 
 import { formatTimestamp, errorDetail } from "@/components/world/world-format";
 import { Button } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/ui/confirm-button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
@@ -22,6 +23,7 @@ import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary } from "@/lib/api/types";
 
 import { KnowledgeSearch } from "./knowledge-search";
+import { SourceReading } from "./source-reading";
 
 const SOURCES_KEY = ["knowledge", "sources"] as const;
 
@@ -185,6 +187,7 @@ function SourcesTable({
             <th scope="col" className="px-3 py-2 font-medium">Last synced</th>
             <th scope="col" className="px-3 py-2 font-medium">Newest chunk</th>
             <th scope="col" className="px-3 py-2 font-medium">Embedded</th>
+            <th scope="col" className="px-3 py-2 font-medium">Facts</th>
             {isAdmin ? (
               <th scope="col" className="px-3 py-2 font-medium">
                 <span className="sr-only">Actions</span>
@@ -202,7 +205,10 @@ function SourcesTable({
   );
 }
 
-/** One source; its own mutation, so a sync on one row never touches another. */
+/** How often the list is read again while the worker deletes a source. */
+const DELETING_POLL_MS = 3000;
+
+/** One source; its own mutations, so a sync on one row never touches another. */
 function SourceRow({
   source,
   client,
@@ -216,6 +222,16 @@ function SourceRow({
   const sync = useMutation({
     mutationFn: () => client.syncKnowledgeSource(source.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: SOURCES_KEY }),
+  });
+  const remove = useMutation({
+    mutationFn: () => client.deleteKnowledgeSource(source.id),
+  });
+  // The worker deletes it: read the list until this row, and its polling, are gone.
+  useQuery({
+    queryKey: SOURCES_KEY,
+    queryFn: () => client.listKnowledgeSources(),
+    enabled: remove.isSuccess,
+    refetchInterval: DELETING_POLL_MS,
   });
   const pct =
     source.chunk_count === 0
@@ -265,6 +281,9 @@ function SourceRow({
           {source.embedded_chunk_count} of {source.chunk_count} embedded
         </div>
       </td>
+      <td className="px-3 py-2">
+        <SourceReading source={source} client={client} isAdmin={isAdmin} />
+      </td>
       {isAdmin ? (
         <td className="px-3 py-2">
           {source.syncable ? (
@@ -292,6 +311,23 @@ function SourceRow({
               </div>
             </>
           ) : null}
+          {remove.isSuccess ? null : (
+            <ConfirmButton
+              label="Delete"
+              name={source.name}
+              pending={remove.isPending}
+              onConfirm={() => remove.mutate()}
+            />
+          )}
+          <div aria-live="polite" className="text-xs">
+            {remove.isError ? (
+              <span role="alert" className="text-danger">
+                {errorDetail(remove.error)}
+              </span>
+            ) : remove.isSuccess ? (
+              <span className="text-muted-foreground">Deleting…</span>
+            ) : null}
+          </div>
         </td>
       ) : null}
     </tr>

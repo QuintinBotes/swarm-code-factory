@@ -92,8 +92,9 @@ errors.
 |---|---|---|
 | `world_search` | `query`, `type?`, `at?`, `as_of?`, `limit?` | `WorldModelService.search_entities` |
 | `world_entity` | `entity_id`, `at?`, `as_of?` | `WorldModelService.entity_profile` |
-| `world_facts` | `subject_id?`, `predicate?`, `object_id?`, `layer?`, `at?`, `as_of?`, `limit?` | `WorldModelService.query_facts` |
-| `world_changes` | `entity_id`, `since?`, `until?` | `WorldModelService.changes` |
+| `world_facts` | `subject_id?`, `predicate?`, `object_id?`, `layer?`, `at?`, `as_of?`, `limit?`, `cursor?` | `WorldModelService.query_facts` |
+| `world_timeline` | `entity_id`, `limit?`, `cursor?` | `WorldModelService.timeline` |
+| `world_changes` | `entity_id?`, `since?`, `until?`, `limit?`, `cursor?` | `WorldModelService.changes` |
 | `world_conflicts` | `at?` | `WorldModelService.conflicts` |
 | `world_decision_drift` | `decision_id` | `WorldModelService.drift` |
 | `world_propose` *(write)* | `subject`, `phrase`, `object?` XOR `value?`, `valid_from?`, `valid_to?`, `rationale` | `WorldModelService.propose` |

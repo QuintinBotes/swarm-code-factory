@@ -24,8 +24,8 @@ from scf_contracts import (
     RuleEffect,
     evaluate_condition,
 )
-from scf_risk.classifier import derive
-from scf_risk.rules import matches
+from scf_risk.classifier import derive, estimate
+from scf_risk.rules import globs_meet, matches
 
 SEED = 192
 ITERATIONS = 500
@@ -316,7 +316,15 @@ def test_risk_rules_and_conditional_rules_agree_on_globs(glob: str, path: str) -
 # Purity (AC10)                                                                 #
 # --------------------------------------------------------------------------- #
 
-ALLOWED_IMPORTS = {"__future__", "collections", "pydantic", "scf_contracts", "scf_risk", "typing"}
+ALLOWED_IMPORTS = {
+    "__future__",
+    "collections",
+    "pydantic",
+    "re",
+    "scf_contracts",
+    "scf_risk",
+    "typing",
+}
 
 
 def test_scf_risk_imports_nothing_that_does_io() -> None:
@@ -329,3 +337,76 @@ def test_scf_risk_imports_nothing_that_does_io() -> None:
                 imported.add("scf_risk" if node.level else str(node.module).split(".")[0])
     assert imported, "no imports found; the scan is broken"
     assert imported <= ALLOWED_IMPORTS, imported - ALLOWED_IMPORTS
+
+
+# --------------------------------------------------------------------------- #
+# The estimate, before there is a diff (#615)                                  #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "meet"),
+    [
+        ("src/**", "src/auth/**", True),
+        ("src/auth/login.py", "src/auth/**", True),
+        ("src/web/**", "src/auth/**", False),
+        ("**/*.sql", "db/**", True),
+        ("**/*.sql", "db/*.py", False),
+        ("docs/a.md", "docs/b.md", False),
+        # A glob with no slash also matches a file's name anywhere.
+        ("Dockerfile", "deploy/**", True),
+        ("Dockerfile", "deploy/*.yaml", False),
+        ("src/?.py", "src/ab.py", False),
+        ("src/[ab].py", "src/a.py", True),
+        ("**", "anything/at/all", True),
+    ],
+)
+def test_whether_two_globs_meet(left: str, right: str, meet: bool) -> None:
+    assert globs_meet(left, right) is meet
+    assert globs_meet(right, left) is meet
+
+
+def test_an_estimate_is_the_highest_class_the_globs_could_derive() -> None:
+    rules = _rules(
+        _rule(["src/auth/**"], RiskClass.HIGH, "auth"),
+        _rule(["docs/**"], RiskClass.MINIMAL, "docs"),
+        _rule(["infra/**"], RiskClass.CRITICAL, "infra"),
+    )
+
+    wide = estimate(["src/**", "docs/guide.md"], rules)
+
+    assert (wide.risk_class, wide.matched_rule_ids) == (RiskClass.HIGH, ["auth", "docs"])
+    assert estimate(["src/web/**"], rules).risk_class is RiskClass.LOW
+    assert not wide.fallback_applied
+
+
+def test_with_no_globs_the_fallback_applies() -> None:
+    estimated = estimate([], RiskRules(default=RiskClass.LOW, fallback=RiskClass.CRITICAL))
+
+    assert estimated.risk_class is RiskClass.CRITICAL
+    assert estimated.fallback_applied
+
+
+def test_a_change_within_the_globs_never_derives_above_the_estimate() -> None:
+    """The property the estimate rests on, over random paths under random globs."""
+    rng = random.Random(SEED)
+    parts = ["a", "b", "*", "**", "?", "a*", "*.py"]
+    names = ["a", "b", "ab", "x.py"]
+
+    def glob_of(choices: list[str]) -> str:
+        return "/".join(rng.choice(choices) for _ in range(rng.randint(1, 3)))
+
+    held = 0
+    for _ in range(ITERATIONS * 10):
+        rules = _rules(_rule([glob_of(parts)], RiskClass.HIGH))
+        allowed, path = _rule([glob_of(parts)], RiskClass.LOW), glob_of(names)
+        if not matches(allowed, [path]):
+            continue
+        held += 1
+        signals = ChangeSignals(paths=[path])
+        assert derive(signals, rules).risk_class <= estimate(allowed.paths, rules).risk_class, (
+            path,
+            allowed.paths,
+            rules.derive,
+        )
+    assert held > ITERATIONS

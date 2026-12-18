@@ -162,8 +162,8 @@ def test_build_agent_runner_blank_bridge_token_really_raises_from_the_factory(
 def test_celery_task_is_registered() -> None:
     from scf_worker.celery_app import celery_app
 
-    assert "forge.agent.run" in celery_app.tasks
-    assert run_agent_task.name == "forge.agent.run"
+    assert "scf.agent.run" in celery_app.tasks
+    assert run_agent_task.name == "scf.agent.run"
 
 
 def test_run_agent_task_executes_and_serializes() -> None:
@@ -339,6 +339,36 @@ def test_supervised_mode_single_runner_never_built(
     assert result["status"] == RunStatus.SUCCEEDED.value
 
 
+def test_a_supervised_run_out_of_time_is_recorded_escalated(
+    monkeypatch: pytest.MonkeyPatch, sqlite_engine: Engine
+) -> None:
+    """#869: its row ends with the run, not at the stale sweep."""
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
+    monkeypatch.setenv("MULTI_AGENT_ENABLED", "1")
+    _use_sqlite(monkeypatch, sqlite_engine)
+    monkeypatch.setattr(
+        agent_runner_module, "create_session_factory", multi_agent.create_session_factory
+    )
+
+    def out_of_time(*_args: Any) -> AgentRunResult:
+        raise SoftTimeLimitExceeded
+
+    monkeypatch.setattr(multi_agent.Supervisor, "run", out_of_time)
+    parent_id = uuid.uuid4()
+
+    payload = _supervised_payload(_seed_workspace(sqlite_engine), parent_id)
+    out = run_agent_task({**payload, "task_id": None})  # no dedup, so no Redis
+
+    assert out["reason"] == "soft_time_limit_exceeded"
+    with Session(sqlite_engine) as session:
+        parent = session.get(AgentRun, parent_id)
+        assert parent is not None and parent.status is DbRunStatus.ESCALATED
+        assert parent.completed_at is not None
+        assert parent.output["error"].startswith("soft_time_limit_exceeded")
+
+
 def test_supervised_mode_disabled_gate_escalates_without_db(
     monkeypatch: pytest.MonkeyPatch, redis_url: str
 ) -> None:
@@ -464,8 +494,8 @@ def _closed_out_in_repo(
 
     monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     repo = tmp_path / "repo"
-    (repo / ".forge").mkdir(parents=True)
-    (repo / ".forge" / "policy.yaml").write_text(
+    (repo / ".scf").mkdir(parents=True)
+    (repo / ".scf" / "policy.yaml").write_text(
         "repo_id: r\nlanguages: [python]\ncommands:\n"
         f'  test: python -c "raise SystemExit({check_exit})"\n'
     )
@@ -519,3 +549,21 @@ def test_a_failing_declared_check_escalates_and_leaves_criteria_claimed(
     assert result.error == "declared checks failed: test"
     assert result.artifacts["criteria"] == {"proven": [], "claimed": ["AC-1"]}
     assert result.summary is not None and "declared checks failed: test" in result.summary
+
+
+def test_a_supervised_run_the_api_created_reads_running(sqlite_engine: Engine) -> None:
+    """#636: the worker that picks the run up marks it, as it marks a single-agent run."""
+    ws_id, run_id = _seed_workspace(sqlite_engine), uuid.uuid4()
+    with Session(sqlite_engine) as session:
+        session.add(AgentRun(id=run_id, workspace_id=ws_id, is_supervisor=True))
+        session.commit()
+    multi_agent._ensure_parent_agent_run(
+        lambda: Session(sqlite_engine),
+        parent_id=run_id,
+        workspace_id=ws_id,
+        objective=AgentObjective(objective="o"),
+    )
+    with Session(sqlite_engine) as session:
+        row = session.get(AgentRun, run_id)
+        assert row is not None
+        assert row.status is DbRunStatus.RUNNING and row.started_at is not None

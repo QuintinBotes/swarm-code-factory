@@ -1,7 +1,7 @@
 # Knowledge sync from checked-out repositories
 
 The knowledge index can be filled from a repository checkout that already sits
-on the server. This page covers the one setting that turns it on, the
+on the server. This page covers the setting that turns it on, the
 directory layout both the `api` and `worker` containers must share, the three
 calls that create a source, start a sync and follow its progress, and what a
 sync reads.
@@ -11,17 +11,22 @@ none of this: only a sync that reads a server path (`root`) does.
 
 ## The settings
 
+Set `SCF_KNOWLEDGE_SYNC_ROOT` on **both** `api` and `worker`, to the same path.
+The API checks a request's path against it, and the worker checks the path
+again before it reads it. With it set on only one of them, no checkout syncs.
+
 | Variable | Default | Read by | Meaning |
 | --- | --- | --- | --- |
-| `SCF_KNOWLEDGE_SYNC_ROOT` | unset | `api`, `worker` | Base directory of the checkouts a sync may read. Unset on `api`, any request with a `root` is refused with `403` (`reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)`). Unset on `worker`, such a sync's run fails with `the worker has no knowledge sync root (SCF_KNOWLEDGE_SYNC_ROOT)`. Give both the same value. |
+| `SCF_KNOWLEDGE_SYNC_ROOT` | unset | `api`, `worker` | Base directory of the checkouts a sync may read. Unset on `api`, any request with a `root` is refused with `403` (`reading a server path is disabled (SCF_KNOWLEDGE_SYNC_ROOT is unset)`). Unset on `worker`, such a sync's run fails with `the worker has no knowledge sync root (SCF_KNOWLEDGE_SYNC_ROOT)`. |
+| `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` | `3600` | `worker` | Seconds a sync may run before it is stopped (see [Time limit](#time-limit)). |
 | `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` | `3600` | `worker` | How long a sync run may go without progress before the sweep fails it (see [Stuck runs](#stuck-runs)). |
 
 The same directory also bounds the `repo_root` the `/policy` routes accept.
 
-A sync task has its own time limit, `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` (read by
-`worker`, default `3600` seconds), in place of the worker-wide 300 second one; the
-hard limit is 300 seconds later. A sync cut off by it ends `failed` with
-`time limit exceeded after N files`.
+The Compose files pass a container only the variables they name, so a value in
+`.env` alone does not reach it. Add these to the `environment` of the service
+that reads them, as the example under [Directory layout](#directory-layout)
+does.
 
 ## Directory layout
 
@@ -65,14 +70,14 @@ Check the mount before the first sync. On the production stack:
 
 ```bash
 docker compose -f deploy/docker-compose.yml exec worker \
-  ls /srv/forge/knowledge/00000000-0000-0000-0000-000000000001
+  ls /srv/scf/knowledge/00000000-0000-0000-0000-000000000001
 ```
 
 On the dev stack:
 
 ```bash
 docker compose -p forge-dev -f deploy/docker-compose.dev.yml exec worker \
-  ls /srv/forge/knowledge/00000000-0000-0000-0000-000000000001
+  ls /srv/scf/knowledge/00000000-0000-0000-0000-000000000001
 ```
 
 - Both images run as uid 1000. The checkouts must be readable by it. Git
@@ -90,14 +95,14 @@ setting and the mount on both `api` and `worker`:
 services:
   api:
     environment:
-      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
     volumes:
-      - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      - /srv/scf/knowledge:/srv/scf/knowledge:ro
   worker:
     environment:
-      SCF_KNOWLEDGE_SYNC_ROOT: /srv/forge/knowledge
+      SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
     volumes:
-      - /srv/scf/knowledge:/srv/forge/knowledge:ro
+      - /srv/scf/knowledge:/srv/scf/knowledge:ro
 ```
 
 **Helm.** The chart carries the same lines commented out in
@@ -117,7 +122,7 @@ API key whose role may write. The base URL depends on the stack:
 
 The example uses workspace `00000000-0000-0000-0000-000000000001` and a
 checkout of `example-app` at
-`/srv/forge/knowledge/00000000-0000-0000-0000-000000000001/example-app`.
+`/srv/scf/knowledge/00000000-0000-0000-0000-000000000001/example-app`.
 
 ### 1. `POST /knowledge/sources`: create the source
 
@@ -133,8 +138,11 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 The `root` is checked as a sync's is (see [Directory layout](#directory-layout)):
 outside the workspace's directory it is refused with `403`, and when it is
 missing or not a directory with `422`. The source keeps the root relative to
-that directory as its `uri`, and every sync resolves it again. One source per
-root; a second is refused with `409`.
+that directory as its `uri`, and every sync resolves it again.
+
+Two sources never cover the same files. A `root` that is the workspace's whole
+directory (`.`), or that is, contains or lies inside another source's root, is
+refused with `409`.
 
 Any role that may write can create a source this way through the API, as it
 can a source on a repository connection. The web app's knowledge page
@@ -210,9 +218,7 @@ curl -fsS "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1/sync"
 It returns the source's latest enqueued run (`null` before the first one).
 `status` moves from `pending` to `running` to `succeeded` or `failed`. While
 it runs, `resources_seen` (files read and written) and the chunk counts grow
-batch by batch; `resources_skipped` is set when it ends, with `files_skipped`
-counting those files per reason and `files_skipped_sample` listing up to 20 of
-them as `"<path> (<reason>)"`.
+batch by batch. The skipped files are set when it ends.
 
 ```json
 {
@@ -233,10 +239,33 @@ them as `"<path> (<reason>)"`.
 }
 ```
 
-`resources_skipped` counts files left out because they are too large, are not
-text, or sit under an excluded directory (see
-[What a sync reads](#what-a-sync-reads)). It is one total: the run does not
-record which reason applied to which file.
+`resources_skipped` is how many files the sync left out, and `files_skipped`
+counts them per reason:
+
+| Reason | The file |
+| --- | --- |
+| `too_large` | is over 1 MB |
+| `unreadable` | could not be opened |
+| `not_text` | is binary |
+| `encoding` | is text that is neither UTF-8 nor UTF-16 |
+| `nul` | is text that holds a NUL character |
+| `excluded_dir` | sits under an excluded directory (see [What a sync reads](#what-a-sync-reads)) |
+| `link` | is a link, to a file or a directory |
+| `special` | is a special file, such as a FIFO |
+
+`files_skipped_sample` lists up to 20 of them as `"<path> (<reason>)"`. For
+example, a run that left out one large file and two binaries ends with:
+
+```json
+{
+  "resources_skipped": 3,
+  "files_skipped": {"not_text": 2, "too_large": 1},
+  "files_skipped_sample": ["data/a.dat (not_text)", "data/b.dat (not_text)", "data/dump.sql (too_large)"]
+}
+```
+
+Files left out by name are not counted: lock files, media types, files git
+ignores, and files `knowledge_rules` leaves out.
 
 A failed run carries the reason in `error`. A git failure reads `git failed:`
 followed by git's first error line, with server paths replaced by `<path>`.
@@ -244,14 +273,44 @@ Other errors that may name a server path are reported by their type only. A
 run that ends `succeeded` with `resources_seen: 0` read nothing: check the
 worker's mount (see above).
 
+### 4. `DELETE /knowledge/sources/{id}`: remove the source
+
+```bash
+curl -fsS -X DELETE "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1" \
+  -H "Authorization: Bearer $KEY"
+```
+
+This deletes the source, its chunks and its sync history. Any role that may
+create a source may delete one, and the audit log records who did. The files
+in the checkout are left alone.
+
+It returns `202`: the worker deletes the chunks, and the source stays listed
+until it is done. The call in step 3 shows the deletion's run, then `404` once
+the source is gone. A deletion is refused with `409` while a sync is open, and
+no sync starts while a deletion is. When the run ends `failed`, delete the
+source again.
+
+The knowledge page offers it to admins as **Delete** on the source's row.
+
 ## Time limit
 
-A sync runs under the worker's task time limits, `SCF_TASK_SOFT_TIME_LIMIT`
-(300 s) and `SCF_TASK_TIME_LIMIT` (360 s), the same for every worker task
-(see [reliability.md](reliability.md)). A sync still going at the soft limit is
-stopped. Its run fails, or stays `running` until the sweep below ends it.
+A sync stops after `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` seconds, 3600 by default. The
+300 s limit most worker tasks have (`SCF_TASK_SOFT_TIME_LIMIT`, see
+[reliability.md](reliability.md)) does not apply to it. Its run ends `failed`
+with `time limit exceeded after N files`.
+
+The chunks written so far are kept, and the next full sync skips the ones that
+did not change. Raise the limit when a first sync of a large repository does
+not finish in time.
+
+A sync that does not stop within another 300 s is killed. Its run stays
+`running` until the sweep below ends it.
 
 ## Stuck runs
+
+A worker that is restarted or redeployed ends the syncs it runs: they fail with
+`abandoned: the worker was stopped`, and can be started again straight away. The
+next full sync skips the files already indexed.
 
 A worker that crashes or is killed mid-sync leaves its run `pending` or
 `running`. Until that run ends, every new sync of the source is refused with
@@ -283,7 +342,7 @@ special file such as a FIFO. Each one it meets is counted in `files_skipped`,
 under `link` or `special`.
 
 A repository can narrow the sync with a `knowledge_rules` block in
-`.forge/policy.yaml` at the sync root. A policy file that does not parse fails
+`.scf/policy.yaml` at the sync root. A policy file that does not parse fails
 the run with `policy file is not valid`.
 
 ```yaml
@@ -300,15 +359,114 @@ as `generated/**`, brings that directory back. `.git`, `.hg` and `.svn` never
 come back. A directory left out this way counts in `resources_skipped`: in a
 git checkout as the files git lists under it, elsewhere as one entry.
 
+## Reading documents for facts
+
+SCF can read a source's documents with the configured model and add what they
+state to the world model. Every source starts off. An admin switches one on
+with the switch under **Facts** on the Knowledge page, or with
+`PUT /knowledge/sources/{id}/reading` and `{"pages_per_day": 100}`; `0`
+switches it off again. This sends the documents' text to the model provider
+and costs tokens.
+
+- **What is read**: Markdown and plain-text files, tracker issues, and MCP
+  resources that are text. Code, commits and pull requests are not read, and
+  neither is a document over 200,000 characters.
+- **When**: the worker queues new and changed documents within a minute of a
+  sync, or of switching the source on. Search works before they are read. An
+  unchanged document is not read again, and of a changed one only the
+  paragraphs that changed.
+- **The daily limit** counts pages. A page is one model call over at most
+  6,000 characters. A document that does not fit in what is left of the day
+  waits until the next day (UTC). One with more pages than the whole limit
+  fails, and says so. Every try counts.
+- **Failures**: a reading that fails is tried again after 1, 5 and 25 minutes.
+  After that the Knowledge page shows the document as failed, with the reason.
+  Saving the limit again tries the failed and waiting documents once more.
+- **Cost**: each reading records its model, tokens and cost. The Knowledge
+  page shows a source's total, and `GET /world/documents` each document's.
+
+A document is data to the model: its text cannot call a tool. A reading adds
+facts and suggestions, and withdraws a fact only as described below.
+
+## Versions of a document
+
+A changed document keeps its earlier versions. A quote under a fact opens the
+version it was read from, scrolled to the quote. That page lists the other
+versions and the facts read from the document.
+
+After a changed document is read, a fact is withdrawn with the reason
+`unstated` when all of these hold:
+
+- None of its quotes is in the newest version that was read of any document,
+  ignoring spacing. The model is not asked, so a fact it fails to repeat stays.
+- It comes from documents alone: nobody entered, corrected or accepted it.
+- It has no end. A fact that a later value ended is history.
+
+A reading that fails withdraws nothing.
+
+**How many versions are kept**: the text of the newest 5 by default. An admin
+sets 1 to 50 for a source on the Knowledge page, or with `versions_kept` in
+`PUT /knowledge/sources/{id}/reading`. An older version keeps its text while a
+fact still quotes it.
+
+**Deleting a document**: anyone with write access who is signed in on the web
+can delete one, on its page or under **Documents** on the Knowledge page. It
+leaves search, the facts that only it states are withdrawn with the reason
+`source_deleted`, and later syncs leave it out. **Undo** brings all of it back
+for 30 days; its passages are found by meaning again after the next sync. Then
+its text is deleted. To leave no trace of a fact's words, use
+[Removing a fact for good](#removing-a-fact-for-good).
+
+**A document gone from its source** is treated the same way once a sync has
+removed it from the index, and it returns by itself when the source has it
+again. A sync that fails, stops half-way or reads nothing never counts, and
+neither does a file that is there but could not be read.
+
+## Removing a fact for good
+
+Withdrawing a fact keeps it readable at a past moment. When its words have to
+go, such as a person's data or a customer's after the agreement ends, an admin
+signed in on the web opens the thing on the Knowledge graph page and chooses
+**Remove for good** beside the fact. An API key, an agent and a member can't.
+
+The dialog lists what goes: the fact, its earlier and later versions, copies,
+facts worked out from it, their quotes, and the suggestions, stored documents
+and search passages that hold a quote. Other facts with the same value are
+listed unticked. The words are then blanked, in one transaction, and can't be
+brought back. What stays is which fact it was, who removed it, when, and the
+kind of reason. A read at a past moment says "Removed".
+
+Reading the same document again brings back neither the fact nor the passage,
+and a person who states the fact again is refused (`409`). A rewritten passage
+is found by its words at once, and by its meaning after the source's next sync.
+
+It does not reach:
+
+- **Older backups.** They still hold the words. Restoring one brings them back,
+  and the removal has to be repeated.
+- **The original document.** Whoever owns it has to change it.
+- **Records of past agent work** that used the fact: run transcripts, pull
+  requests and logs, and what the model provider keeps under its own terms.
+- **Audit entries from before this release**, which hold up to 200 characters
+  of a fact. They are chained and can't change. Later ones hold ids only.
+- **The same information in other words**, which is not recognised.
+
+What was removed is recognised by hashes made with the instance secret. After
+that secret changes, reading a document that still holds the words brings them
+back, and they have to be removed again.
+
 ## Credentials in indexed text
 
 Before a file's text is chunked and stored, a sync masks credentials in it
 with `[redacted]`: private-key blocks, bearer tokens, JWTs, cloud and provider
 tokens, the values of secret-named assignments (`password: "..."`,
-`clientSecret = "..."`, `API_TOKEN=...`), `;`-separated connection-string
-fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL parameter, and the
-`user:password@` part of a URL. A key name stays, so code that names a secret
-is still found by search.
+`clientSecret = "..."`, `signingKey: "..."`, `API_TOKEN=...`), `;`-separated
+connection-string fields (`AccountKey=...;`, `Pwd=...;`), a `sig=` URL
+parameter, the path of a chat webhook URL, and the `user:password@` part of a
+URL. The value of such a name is also masked as XML text or the `value` next to
+a `name` or `key`, on the line after it, as a `||` or `??` fallback, and after a
+command-line flag (`--password ...`). A key name stays, so code that names a
+secret is still found by search.
 
 Chunks already in the index keep the text they were stored with. After an
 upgrade that masks more shapes, run a full sync (`"mode": "full"`) of each

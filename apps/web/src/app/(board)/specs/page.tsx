@@ -1,3 +1,6 @@
+"use client";
+
+import { ProjectScope } from "@/components/project-scope";
 import { SpecDashboard } from "@/components/spec/spec-dashboard";
 
 /**
@@ -7,5 +10,5 @@ import { SpecDashboard } from "@/components/spec/spec-dashboard";
  * constitution alongside. Backed by the typed F02 `/spec` engine (F23).
  */
 export default function SpecsPage() {
-  return <SpecDashboard />;
+  return <ProjectScope>{(projectId) => <SpecDashboard projectId={projectId} />}</ProjectScope>;
 }

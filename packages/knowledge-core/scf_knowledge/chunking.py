@@ -187,7 +187,11 @@ def classify_path(path: str | None) -> ChunkType:
     ext = f".{ext}" if "." in name else ""
 
     # Policy files / AGENTS.md — highest freshness.
-    if name == "agents.md" or name in {"policy.yaml", "policy.yml"} or ".forge" in parts:
+    if (
+        name == "agents.md"
+        or name in {"policy.yaml", "policy.yml"}
+        or {".scf", ".forge"} & set(parts)
+    ):  # .forge: pre-rename repos
         return ChunkType.POLICY
 
     # README files.
@@ -453,6 +457,11 @@ def _split_long_block(
     return pieces
 
 
+def _prose_language(path: str) -> str | None:
+    """``markdown`` for a markdown file; any other file has no known language."""
+    return "markdown" if path.lower().endswith((".md", ".mdx", ".mdc", ".markdown")) else None
+
+
 def chunk_paragraphs(
     path: str,
     src: str,
@@ -510,7 +519,7 @@ def chunk_paragraphs(
                         path=path,
                         start_line=p_start + 1,
                         end_line=p_end + 1,
-                        language="markdown",
+                        language=_prose_language(path),
                         symbol=symbol,
                         weight=weight,
                         content_hash=_hash(piece),
@@ -526,7 +535,7 @@ def chunk_paragraphs(
                 path=path,
                 start_line=start + 1,
                 end_line=end + 1,
-                language="markdown",
+                language=_prose_language(path),
                 symbol=symbol,
                 weight=weight,
                 content_hash=_hash(content),
@@ -783,7 +792,7 @@ def chunk_markdown(
                     path=path,
                     start_line=start + 1,
                     end_line=end + 1,
-                    language="markdown",
+                    language=_prose_language(path),
                     symbol=section.title,
                     weight=weight,
                     content_hash=_hash(content),

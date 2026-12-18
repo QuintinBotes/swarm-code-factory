@@ -23,7 +23,7 @@ from scf_db.models.line_claims import LineIntegrationSlot, LinePathClaim
 #: Above the longest station (an agent's 4 h cap): a live run renews it at every
 #: station, so only a run that stopped moving lets its claims lapse.
 CLAIM_LEASE = timedelta(hours=5)
-#: Above ``forge.update_branch``'s longest timeout (1 h).
+#: Above ``scf.update_branch``'s longest timeout (1 h).
 SLOT_LEASE = timedelta(hours=2)
 
 

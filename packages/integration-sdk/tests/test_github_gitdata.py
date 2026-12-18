@@ -27,13 +27,13 @@ def test_create_branch_resolves_base_sha() -> None:
         return httpx.Response(404, json={})
 
     client = _client(handler)
-    base_sha = client.create_branch("org/api", new_branch="forge/smoke-1", from_ref="main")
+    base_sha = client.create_branch("org/api", new_branch="scf/smoke-1", from_ref="main")
     assert base_sha == "1111111111111111111111111111111111111111"
 
     create = rec.by_path("/git/refs")[-1]
     body = json.loads(create.content)
     assert body == {
-        "ref": "refs/heads/forge/smoke-1",
+        "ref": "refs/heads/scf/smoke-1",
         "sha": "1111111111111111111111111111111111111111",
     }
 
@@ -45,7 +45,7 @@ def test_push_files_blob_tree_commit_ref_sequence() -> None:
         rec.record(request)
         path = request.url.path
         method = request.method
-        if method == "GET" and path.endswith("/git/ref/heads/forge/smoke-1"):
+        if method == "GET" and path.endswith("/git/ref/heads/scf/smoke-1"):
             return httpx.Response(200, json=load_fixture("git_ref"))
         if method == "GET" and "/git/commits/" in path:
             return httpx.Response(200, json=load_fixture("git_commit"))
@@ -55,14 +55,14 @@ def test_push_files_blob_tree_commit_ref_sequence() -> None:
             return httpx.Response(201, json=load_fixture("git_tree_created"))
         if method == "POST" and path.endswith("/git/commits"):
             return httpx.Response(201, json=load_fixture("git_commit_created"))
-        if method == "PATCH" and "/git/refs/heads/forge/smoke-1" in path:
+        if method == "PATCH" and "/git/refs/heads/scf/smoke-1" in path:
             return httpx.Response(200, json={})
         return httpx.Response(404, json={"message": f"unexpected {method} {path}"})
 
     client = _client(handler)
     sha = client.push_files(
         "org/api",
-        branch="forge/smoke-1",
+        branch="scf/smoke-1",
         files={"docs/NOTE.md": "hello\n"},
         message="chore: smoke",
         base_ref="main",
@@ -115,7 +115,7 @@ def test_close_pr_sets_state_closed() -> None:
                 "number": 42,
                 "state": "closed",
                 "html_url": "https://github.com/org/api/pull/42",
-                "head": {"ref": "forge/smoke-1", "sha": "deadbeef"},
+                "head": {"ref": "scf/smoke-1", "sha": "deadbeef"},
                 "base": {"ref": "main"},
             },
         )
@@ -139,6 +139,6 @@ def test_delete_branch_is_idempotent_on_404() -> None:
 
     client = _client(handler)
     # Should not raise despite the 422.
-    client.delete_branch("org/api", "forge/smoke-1")
+    client.delete_branch("org/api", "scf/smoke-1")
     assert rec.last.method == "DELETE"
-    assert rec.last.url.path == "/repos/org/api/git/refs/heads/forge/smoke-1"
+    assert rec.last.url.path == "/repos/org/api/git/refs/heads/scf/smoke-1"

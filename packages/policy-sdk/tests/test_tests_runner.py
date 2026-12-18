@@ -36,7 +36,7 @@ def test_suite_reports_failure() -> None:
 
 def test_suite_path_for_naming() -> None:
     assert suite_path_for("foo.yaml").name == "foo.tests.yaml"
-    assert suite_path_for(Path(".forge/policy.yaml")).name == "policy.tests.yaml"
+    assert suite_path_for(Path(".scf/policy.yaml")).name == "policy.tests.yaml"
 
 
 def test_empty_suite_is_ok() -> None:

@@ -3,13 +3,13 @@
 Public surface (implements the frozen ``PolicyEvaluator`` contract):
 
 * :func:`load_policy` / :class:`RepoPolicyEvaluator.load` — parse
-  ``.forge/policy.yaml`` into a :class:`~scf_contracts.Policy`.
+  ``.scf/policy.yaml`` into a :class:`~scf_contracts.Policy`.
 * :func:`evaluate` / :class:`RepoPolicyEvaluator.evaluate` — the flat F04
   decision for a :class:`~scf_contracts.ToolCall`.
 * :class:`ConditionalPolicyEvaluator` — F29's conditional layer composed on top
   of the flat F04 base under a fail-closed precedence ladder, driven by a
   runtime-supplied :class:`PolicyContext`.
-* :func:`run_policy_tests` — run a ``.forge/policy.tests.yaml`` assertion suite.
+* :func:`run_policy_tests` — run a ``.scf/policy.tests.yaml`` assertion suite.
 """
 
 from __future__ import annotations

@@ -11,11 +11,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.services.self_eval_service import SelfEvalService
 from scf_db.base import Base
+from scf_db.models.benchmark import BenchmarkSuite
 
 WS = uuid.uuid4()
 OTHER_WS = uuid.uuid4()
 SUITE = uuid.uuid4()
 OTHER_SUITE = uuid.uuid4()
+SHARED_SUITE = uuid.uuid4()
 
 
 @pytest.fixture
@@ -24,6 +26,20 @@ def session_factory() -> Iterator[sessionmaker[Session]]:
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     Base.metadata.create_all(engine)
+    with Session(engine) as session:  # the gate reads private suites' baselines only
+        for suite_id, private in ((SUITE, True), (OTHER_SUITE, True), (SHARED_SUITE, False)):
+            session.add(
+                BenchmarkSuite(
+                    id=suite_id,
+                    slug=str(suite_id),
+                    version="1.0.0",
+                    title="suite",
+                    task_count=1,
+                    content_hash="x",
+                    private=private,
+                )
+            )
+        session.commit()
     try:
         yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     finally:
@@ -126,3 +142,16 @@ def test_config_is_stored_verbatim_but_isolated(service: SelfEvalService) -> Non
     )
     original["model"] = "mutated"  # must not affect the stored snapshot
     assert service.workspace_baseline(WS) == 1.0
+
+
+def test_a_shared_suites_baseline_is_not_the_gates(service: SelfEvalService) -> None:
+    """A scheduled benchmark's baseline (#627) never becomes the self-eval gate's bar."""
+    service.record_baseline(
+        workspace_id=WS,
+        benchmark_suite_id=SHARED_SUITE,
+        resolved=1,
+        total=1,
+        resolution_rate=1.0,
+        config={},
+    )
+    assert service.workspace_baseline(WS) is None

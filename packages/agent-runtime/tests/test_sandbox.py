@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from scf_agent.sandbox import (
+    INSTRUCTION_FILENAMES,
     SandboxError,
     WorktreeSandbox,
     _git,
@@ -106,13 +107,55 @@ def test_load_agents_md_caps_size_and_names_what_was_left_out(tmp_path: Path) ->
     assert "left out: AGENTS.md" in merged
 
 
+@pytest.mark.parametrize("name", INSTRUCTION_FILENAMES[1:])
+def test_a_missing_root_agents_md_falls_back_to_the_repositorys_conventions(
+    tmp_path: Path, name: str
+) -> None:
+    """#640: CLAUDE.md, then CONTRIBUTING.md and the .github docs, are conventions too."""
+    (tmp_path / name).parent.mkdir(exist_ok=True)
+    (tmp_path / name).write_text("use our trailer")
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "AGENTS.md").write_text("app rules")
+    merged = load_agents_md(tmp_path, subpaths=[])
+    assert merged == f"# {Path(name).name} ({name})\nuse our trailer"
+    merged = load_agents_md(tmp_path, subpaths=["app"])
+    assert merged is not None and merged.index("use our trailer") < merged.index("app rules")
+
+    (tmp_path / "AGENTS.md").write_text("root rules")
+    assert load_agents_md(tmp_path, subpaths=[]) == "root rules"
+
+
+def test_only_the_first_fallback_is_read_under_the_same_cap(tmp_path: Path) -> None:
+    (tmp_path / "CLAUDE.md").write_text("z" * 5000)
+    (tmp_path / "CONTRIBUTING.md").write_text("second")
+    merged = load_agents_md(tmp_path, subpaths=[], max_bytes=1000)
+    assert merged is not None and "second" not in merged
+    assert merged.count("z") < 1000 and "left out: CLAUDE.md" in merged
+
+
+def test_load_agents_md_reads_only_files_in_the_repository(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / "elsewhere.md").write_text("elsewhere")
+    for name in ("AGENTS.md", "CONTRIBUTING.md"):
+        (repo / name).symlink_to(tmp_path / "elsewhere.md")
+        assert load_agents_md(repo) is None
+        (repo / name).unlink()
+
+
+def test_a_conventions_file_that_is_not_utf8_is_still_read(tmp_path: Path) -> None:
+    (tmp_path / "CONTRIBUTING.md").write_bytes(b"caf\xe9 rules")
+    merged = load_agents_md(tmp_path)
+    assert merged is not None and merged.endswith("rules")
+
+
 def test_worktree_created_and_cleaned(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_repo(repo)
 
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    worktree = sandbox.create("forge/test-1")
+    worktree = sandbox.create("scf/test-1")
     assert worktree.exists()
     assert (worktree / "AGENTS.md").exists()
     assert load_agents_md(worktree) is not None
@@ -138,10 +181,10 @@ def test_create_twice_raises_already_created(tmp_path: Path) -> None:
     _init_repo(repo)
 
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    sandbox.create("forge/once")
+    sandbox.create("scf/once")
     try:
         with pytest.raises(SandboxError, match="already created"):
-            sandbox.create("forge/twice")
+            sandbox.create("scf/twice")
     finally:
         sandbox.cleanup()
 
@@ -152,7 +195,7 @@ def test_cleanup_is_idempotent(tmp_path: Path) -> None:
     _init_repo(repo)
 
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    worktree = sandbox.create("forge/clean")
+    worktree = sandbox.create("scf/clean")
     sandbox.cleanup()
     # A second cleanup on an already-removed sandbox is a no-op (no raise).
     sandbox.cleanup()
@@ -168,7 +211,7 @@ def test_a_failed_create_removes_its_holder(tmp_path: Path) -> None:
 
     sandbox = WorktreeSandbox(repo, base_branch="no-such-branch", root=root)
     with pytest.raises(SandboxError, match="failed"):
-        sandbox.create("forge/refused")
+        sandbox.create("scf/refused")
     assert list(root.iterdir()) == []
 
 
@@ -200,7 +243,7 @@ def test_verify_forbidden_shortcuts_passes_on_clean_change(tmp_path: Path) -> No
     repo.mkdir()
     _init_repo(repo)
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    worktree = sandbox.create("forge/clean")
+    worktree = sandbox.create("scf/clean")
     (worktree / "feature.py").write_text("def f() -> int:\n    return 1\n")
     try:
         result = sandbox.verify_forbidden_shortcuts(_FORBIDDEN)
@@ -214,7 +257,7 @@ def test_verify_forbidden_shortcuts_fails_on_banned_shortcut(tmp_path: Path) -> 
     repo.mkdir()
     _init_repo(repo)
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    worktree = sandbox.create("forge/dirty")
+    worktree = sandbox.create("scf/dirty")
     (worktree / "feature.py").write_text("x = 1  # type: ignore\n")
     try:
         result = sandbox.verify_forbidden_shortcuts(_FORBIDDEN)
@@ -235,7 +278,7 @@ def test_verify_forbidden_shortcuts_only_scans_change_set(tmp_path: Path) -> Non
         ["git", "-C", str(repo), "commit", "-m", "legacy"], check=True, capture_output=True
     )
     sandbox = WorktreeSandbox(repo, base_branch="main")
-    worktree = sandbox.create("forge/scoped")
+    worktree = sandbox.create("scf/scoped")
     (worktree / "feature.py").write_text("ok = True\n")
     try:
         assert sandbox.verify_forbidden_shortcuts(_FORBIDDEN).passed is True

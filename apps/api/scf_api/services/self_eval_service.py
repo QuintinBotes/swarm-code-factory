@@ -20,13 +20,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.enqueue import celery_app
-from scf_db.models.benchmark import SelfEvalBaseline
+from scf_db.models.benchmark import BenchmarkSuite, SelfEvalBaseline
 
 #: Must match ``apps/worker/scf_worker/tasks/self_eval_run.py``'s task name —
 #: duplicated (not imported) because ``forge-api`` cannot depend on
 #: ``forge-worker`` (the dependency runs the other way); mirrors the
 #: ``PROCESS_WEBHOOK_TASK`` pattern in ``pm_service.py``.
-SELF_EVAL_RUN_TASK = "forge.self_eval.run"
+SELF_EVAL_RUN_TASK = "scf.self_eval.run"
 
 
 _celery_app = celery_app  # the seam tests monkeypatch
@@ -38,7 +38,7 @@ def enqueue_self_eval_run(  # pragma: no cover - prod seam
     *,
     recorded_by: uuid.UUID | None = None,
 ) -> None:
-    """Enqueue the worker-owned private-suite run (``forge.self_eval.run``).
+    """Enqueue the worker-owned private-suite run (``scf.self_eval.run``).
 
     The run itself stays in the worker (minutes-long, agent-driven); this is the
     thin API->worker seam the settings panel's "run self-eval" action goes
@@ -82,7 +82,11 @@ class SelfEvalService:
         with self._session_factory() as session:
             stmt = (
                 select(SelfEvalBaseline.baseline_rate)
-                .where(SelfEvalBaseline.workspace_id == workspace_id)
+                # A private suite's: scheduled benchmarks (#627) keep theirs here too.
+                .join(BenchmarkSuite, BenchmarkSuite.id == SelfEvalBaseline.benchmark_suite_id)
+                .where(
+                    SelfEvalBaseline.workspace_id == workspace_id, BenchmarkSuite.private.is_(True)
+                )
                 .order_by(SelfEvalBaseline.updated_at.desc())
             )
             return session.scalars(stmt).first()

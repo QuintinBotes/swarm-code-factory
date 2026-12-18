@@ -41,4 +41,14 @@ describe("KanbanBoard", () => {
     fireEvent.click(within(card).getByRole("button", { name: /move back/i }));
     expect(onStatusChange).toHaveBeenCalledWith("t2", "ready_for_agent");
   });
+
+  it("links a task to its last run and names the branch", () => {
+    const run = { run_id: "r1", status: "escalated", branch: "scf/run-r1" };
+    render(<KanbanBoard tasks={[{ ...tasks[0]!, last_run: run }, tasks[1]!]} />);
+
+    const card = within(screen.getByTestId("card-t1"));
+    expect(card.getByRole("link", { name: "Run escalated" })).toHaveAttribute("href", "/runs/r1");
+    expect(card.getByText("scf/run-r1")).toBeInTheDocument();
+    expect(within(screen.getByTestId("card-t2")).queryByRole("link")).toBeNull();
+  });
 });

@@ -67,6 +67,15 @@ def sandbox_toolchain(languages: Iterable[str]) -> str:
 #: Where the container-backed tiers run (``SCF_SANDBOX_BACKEND``).
 SandboxBackend = Literal["docker", "kubernetes"]
 
+#: The default namespace and RuntimeClass names before the rename (#595 follow-up).
+#: A cluster set up then keeps working until 0.2.0: when the new object is missing and
+#: the old one exists, the Kubernetes backend uses the old one and logs the deprecation.
+LEGACY_K8S_NAMES = {
+    "scf-sandbox": "forge-sandbox",
+    "scf-gvisor": "forge-gvisor",
+    "scf-kata-fc": "forge-kata-fc",
+}
+
 DEFAULT_EGRESS_ALLOWLIST = (
     "pypi.org",
     "files.pythonhosted.org",
@@ -128,18 +137,20 @@ class SandboxSettings(BaseModel):
     image_dotnet: str = DEFAULT_IMAGE_DOTNET
     image_polyglot: str = DEFAULT_IMAGE_POLYGLOT
     allowed_images: tuple[str, ...] = ()
-    # kept: persistent name, renaming would orphan existing data
-    worktree_volume: str = "forge_repos"
+    worktree_volume: str = "scf_repos"
     #: Where the worker mounts ``worktree_volume``; run checkouts are made under it so a
     #: container sandbox can mount one run's directory. Empty: the system temp directory.
     worktree_root: str = ""
+    #: Mount the run's checkout read-only: set by a report run, never from env (#649).
+    read_only_workspace: bool = False
     cpus: float = 2.0
     memory_mb: int = 4096
     pids_limit: int = 512
     tmpfs_mb: int = 1024
     network: SandboxNetwork = SandboxNetwork.NONE
-    # kept: persistent name, renaming would orphan existing data
-    egress_network: str = "forge_sandbox_egress"
+    egress_network: str = "scf_sandbox_egress"
+    #: The allow-listing forward proxy on ``egress_network`` (compose: ``sandbox-proxy``).
+    egress_proxy: str = "http://sandbox-proxy:3128"
     egress_allowlist: tuple[str, ...] = DEFAULT_EGRESS_ALLOWLIST
     exec_timeout_seconds: int = 1800
     output_cap_bytes: int = 262144
@@ -156,11 +167,10 @@ class SandboxSettings(BaseModel):
     require_kvm: bool = True
     jailer_root: str = "/var/lib/scf/jailer"
     # --- Kubernetes pod backend (#233); ``worktree_volume`` names the PVC there ---
-    # kept: persistent name, renaming would orphan existing data (an operator-created namespace)
-    k8s_namespace: str = "forge-sandbox"
-    # kept: cluster RuntimeClass objects the operator installed under these names
-    k8s_gvisor_runtime_class: str = "forge-gvisor"
-    k8s_microvm_runtime_class: str = "forge-kata-fc"
+    # A default left unset falls back to its name in LEGACY_K8S_NAMES while only that exists.
+    k8s_namespace: str = "scf-sandbox"
+    k8s_gvisor_runtime_class: str = "scf-gvisor"
+    k8s_microvm_runtime_class: str = "scf-kata-fc"
     k8s_pod_start_timeout_seconds: int = 120
 
     def resolved_allowed_images(self) -> tuple[str, ...]:
@@ -217,6 +227,7 @@ class SandboxSettings(BaseModel):
             tmpfs_mb=int(e.get("SCF_SANDBOX_TMPFS_MB", defaults.tmpfs_mb)),
             network=SandboxNetwork(e.get("SCF_SANDBOX_NETWORK", defaults.network.value)),
             egress_network=e.get("SCF_SANDBOX_EGRESS_NETWORK", defaults.egress_network),
+            egress_proxy=e.get("SCF_SANDBOX_EGRESS_PROXY", defaults.egress_proxy),
             egress_allowlist=tuple(
                 _split_csv(e.get("SCF_SANDBOX_EGRESS_ALLOWLIST")) or DEFAULT_EGRESS_ALLOWLIST
             ),

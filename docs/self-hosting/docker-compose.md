@@ -2,7 +2,8 @@
 
 Swarm Code Factory ships three Compose files: a hardened single-node production stack, a
 lighter local-development stack, and a single-user profile that runs only the API, the
-worker and their data stores ([single-user.md](single-user.md)). This guide explains the
+worker and their data stores, and cannot change a repository
+([single-user.md](single-user.md)). This guide explains the
 production topology, the hardening applied, and how to operate it. To get running quickly
 first, see [quickstart.md](quickstart.md).
 
@@ -29,7 +30,7 @@ first, see [quickstart.md](quickstart.md).
 | `caddy` | `caddy:2.8-alpine` | TLS termination and reverse proxy |
 | `autoheal` | `willfarrell/autoheal` | Restarts containers that fail their healthcheck |
 | `docker-proxy` | `tecnativa/docker-socket-proxy:0.3.0` | Read-only-socket, verb-restricted Docker API proxy — the only component near the raw Docker socket, used by `worker` to create/exec/inspect per-task sandbox containers |
-| `sandbox-proxy` | `ubuntu/squid:6.6-24.04_edge` | Allow-listing forward proxy (squid) — the only egress route for sandboxed agent containers on the `network: egress` sandbox mode |
+| `sandbox-proxy` | `ubuntu/squid:6.6-24.04_edge` | Allow-listing forward proxy (squid) — the only egress route for sandboxed agent containers on the `network: egress` sandbox mode and for a policy's dependency `setup` |
 
 ## Hardening applied
 
@@ -65,9 +66,10 @@ The production file follows the spec's "Production Docker Compose Requirements":
   `deploy/.env.dev`; its `temporal` service is Temporal's single-process dev
   server, as in the chart's evaluation engine (#638).
 
-  `minio-data`, `forge-specs`, `forge_repos`, `caddy-data`, `caddy-config`) —
-  never bind mounts. `forge-specs` is the spec engine's document store, mounted
-  into `api`, `worker` and `mcp-gateway` so all three read the same specs;
+  `minio-data`, `scf-specs`, `scf_repos`, `caddy-data`, `caddy-config`) —
+  never bind mounts. `scf-specs` is the spec engine's document store, mounted
+  into `api`, `worker`, `temporal-worker` (read-only: a governed run reads its
+  task's spec) and `mcp-gateway` so all four read the same specs;
   without it each container keeps its own copy on its writable layer and loses
   every spec on redeploy. It is a **separate store from Postgres** and must be
   in your backups — see [backup.md](backup.md).
@@ -133,6 +135,7 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
 | Fail knowledge sync runs that reported no progress for `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
 | Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `SCF_SLACK_DIGEST_INTERVAL_SECONDS` |
+| Send due pages to Slack ([details](../integrations/slack-digest.md#pages)) | 60s | fixed |
 | Purge expired role grants | 300s | `SCF_AUTHZ_PURGE_INTERVAL_SECONDS` |
 | Re-enqueue tracker deliveries left unprocessed (older than `SCF_PM_REPROCESS_AFTER_SECONDS`, default 300; at most `SCF_PM_REPROCESS_BATCH`, default 100) | 300s | `SCF_PM_REPROCESS_INTERVAL_SECONDS` |
 | Poll tracker boards for items changed since the last poll | 900s | `SCF_PM_POLL_INTERVAL_SECONDS` |
@@ -177,22 +180,22 @@ check on cookie writes and to decide whether the session cookie is `Secure`.
 
 ## Run checkouts and repository mirrors
 
-The `worker` mounts the `forge_repos` volume at `/srv/forge/worktrees`. Each run's
+The `worker` mounts the `scf_repos` volume at `/srv/scf/worktrees`. Each run's
 checkout is a directory of its own under `SCF_SANDBOX_WORKTREE_ROOT`
-(`/srv/forge/worktrees`), and repository mirrors are under `SCF_REPO_MIRRORS_DIR`
-(`/srv/forge/worktrees/mirrors`). A container sandbox mounts only its run's
+(`/srv/scf/worktrees`), and repository mirrors are under `SCF_REPO_MIRRORS_DIR`
+(`/srv/scf/worktrees/mirrors`). A container sandbox mounts only its run's
 directory of that volume, which needs Docker Engine 26.1 or newer (volume
 subpath mounts); an older engine fails at preflight. Git metadata is not
 available inside the sandbox: the checkout's `.git` points at the mirror, which
 is not mounted, so a declared command that runs git fails.
 
-The worker image creates `/srv/forge/worktrees` owned by the worker user, and
+The worker image creates `/srv/scf/worktrees` owned by the worker user, and
 Docker copies that ownership into the volume when it is first created. A
-`forge_repos` volume created by an older release can be owned by root; give it
+`scf_repos` volume created by an older release can be owned by root; give it
 to the worker once:
 
 ```bash
-docker compose -f deploy/docker-compose.yml run --rm --user root --entrypoint chown worker 1000:1000 /srv/forge/worktrees
+docker compose -f deploy/docker-compose.yml run --rm --user root --entrypoint chown worker 1000:1000 /srv/scf/worktrees
 ```
 
 ## Known follow-ups

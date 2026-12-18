@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -40,7 +41,7 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], Non
             # Production refuses in-memory stores at load (#366); the app's are already built.
             for store in DURABLE_STORE_BACKENDS:
                 monkeypatch.setenv(f"SCF_{store.upper()}", "db")
-            monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/forge/specs")
+            monkeypatch.setenv("SCF_SPEC_ROOT", "/srv/scf/specs")
         get_settings.cache_clear()
 
     yield _set
@@ -234,3 +235,152 @@ def test_a_durable_engine_that_cannot_start_the_run_refuses_it(
     assert _nothing_ran(agent_session, enqueued)
     [run] = agent_session.scalars(select(WorkflowRun)).all()
     assert run.status.value == "failed"  # a start that reached Temporal is recorded failed
+
+
+# -- report runs (#649) ------------------------------------------------------------ #
+
+REPORT = {"objective": "Measure it", "run_kind": "report", "repo_targets": [{"repo": REPO}]}
+
+
+@pytest.mark.parametrize("backend", ["postgres_fsm", "temporal"])
+def test_a_report_run_goes_straight_to_the_worker_in_production(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    environment: Callable[[str], None],
+    fake_temporal: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    """It changes no repository, so no workflow gate applies to it."""
+    monkeypatch.setenv("WORKFLOW_ENGINE_BACKEND", backend)
+    environment("production")
+    _task(agent_session)
+
+    resp = client.post("/agent/runs", json=REPORT)
+
+    assert resp.status_code == 202, resp.text
+    assert resp.json()["workflow_run_id"] is None
+    [objective] = enqueued
+    assert objective.run_kind == "report"
+    assert fake_temporal.started == []
+    [row] = agent_session.scalars(select(AgentRun)).all()
+    assert row.inputs["run_kind"] == "report"
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ({"tracker_ref": "github_issues:acme/widgets#1"}, "not a tracker_ref"),
+        ({"task_id": str(uuid.uuid4())}, "task_id"),
+        ({"repo_targets": []}, "exactly one repository"),
+        ({"execution_mode": "supervised_multi_agent"}, "single_agent"),
+        ({"repo_targets": [{"repo": "acme/unknown"}]}, "not connected"),
+    ],
+)
+def test_a_report_run_the_api_cannot_honour_is_refused(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    environment: Callable[[str], None],
+    extra: dict[str, Any],
+    reason: str,
+) -> None:
+    environment("development")
+    _task(agent_session)
+
+    resp = client.post("/agent/runs", json={**REPORT, **extra})
+
+    assert resp.status_code == 422, resp.text
+    assert reason in resp.text
+    assert _nothing_ran(agent_session, enqueued)
+
+
+def test_a_report_run_reads_a_connected_repository_and_no_path_of_the_callers(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    environment: Callable[[str], None],
+) -> None:
+    environment("development")
+    _task(agent_session)
+
+    resp = client.post("/agent/runs", json={**REPORT, "context": {"repo_path": "/etc"}})
+
+    assert resp.status_code == 202, resp.text
+    assert "repo_path" not in enqueued[0].context
+
+
+# -- a report run on a local checkout (#649) ---------------------------------------- #
+
+LOCAL = {"objective": "Measure it", "run_kind": "report", "local_root": "sample"}
+
+
+@pytest.fixture
+def sync_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, environment: Callable[[str], None]
+) -> Path:
+    """The workspace's sync directory, holding the checkout ``sample``."""
+    (tmp_path / "sync" / str(TEST_WORKSPACE_ID) / "sample").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.setenv("SCF_KNOWLEDGE_SYNC_ROOT", str(tmp_path / "sync"))
+    environment("production")
+    return tmp_path / "sync"
+
+
+def test_a_report_run_on_a_local_checkout_goes_to_the_worker_with_no_repository(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    sync_dir: Path,
+) -> None:
+    resp = client.post("/agent/runs", json=LOCAL)
+
+    assert resp.status_code == 202, resp.text
+    [objective] = enqueued
+    assert objective.local_root == "sample" and objective.repo_targets == []
+    # The worker resolves the path itself; the API hands it none.
+    assert "repo_path" not in objective.context
+
+
+@pytest.mark.parametrize(
+    ("extra", "code", "reason"),
+    [
+        ({"local_root": "../../elsewhere"}, 403, "outside the workspace's sync directory"),
+        ({"local_root": "/etc"}, 403, "outside the workspace's sync directory"),
+        ({"local_root": "missing"}, 422, "missing or not a directory"),
+        ({"repo_targets": [{"repo": REPO}]}, 422, "exactly one repository"),
+        ({"run_kind": "change"}, 422, "only a report run"),
+    ],
+)
+def test_a_local_checkout_the_api_cannot_honour_is_refused(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    sync_dir: Path,
+    extra: dict[str, Any],
+    code: int,
+    reason: str,
+) -> None:
+    resp = client.post("/agent/runs", json={**LOCAL, **extra})
+
+    assert resp.status_code == code, resp.text
+    assert reason in resp.text
+    assert _nothing_ran(agent_session, enqueued)
+
+
+def test_without_a_sync_directory_no_local_checkout_is_read(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    environment: Callable[[str], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SCF_KNOWLEDGE_SYNC_ROOT", raising=False)
+    environment("development")
+
+    resp = client.post("/agent/runs", json=LOCAL)
+
+    assert resp.status_code == 403, resp.text
+    assert "SCF_KNOWLEDGE_SYNC_ROOT is unset" in resp.text
+    assert _nothing_ran(agent_session, enqueued)

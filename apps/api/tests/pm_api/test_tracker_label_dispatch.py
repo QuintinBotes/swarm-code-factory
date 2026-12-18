@@ -47,7 +47,7 @@ def _secret(pm_service, vault, connection_id: str) -> str:
 def _delivery(provider: str, secret: str) -> tuple[bytes, dict[str, str]]:
     if provider == "jira":
         body = (SDK_FIXTURES / "jira/webhooks/labels_added_with_status.json").read_bytes()
-        return body, {"X-Forge-PM-Secret": secret}
+        return body, {"X-Scf-PM-Secret": secret}
     if provider == "gitlab":
         body = (SDK_FIXTURES / "gitlab/webhooks/issue_label_added.json").read_bytes()
         return body, {"X-Gitlab-Token": secret}
@@ -77,7 +77,7 @@ def test_a_label_added_delivery_hands_its_trigger_to_the_worker(
 
     assert resp.status_code == 202, resp.text
     assert len(handed) == 1 and handed[0] is not None
-    assert handed[0]["trigger"]["labels_added"] == ["forge:run"]
+    assert handed[0]["trigger"]["labels_added"] == ["scf:run"]
     assert handed[0]["trigger"]["sender_id"] == sender
 
 
@@ -132,23 +132,23 @@ def test_scf_own_comment_echo_is_suppressed_at_intake(
 ) -> None:
     conn = _create(client, project_id, provider).json()
     secret = _secret(pm_service, vault, conn["id"])
-    adf = {"type": "doc", "content": [{"type": "text", "text": f"forge:run:{RUN_ID}"}]}
+    adf = {"type": "doc", "content": [{"type": "text", "text": f"scf:run:{RUN_ID}"}]}
     data = {
         "jira": {"webhookEvent": "comment_created", "comment": {"id": "1", "body": adf}},
         "linear": {
             "action": "create",
             "type": "Comment",
             "webhookTimestamp": int(time.time() * 1000),
-            "data": {"id": "c-1", "body": f"Done.\n\n`forge:run:{RUN_ID}`"},
+            "data": {"id": "c-1", "body": f"Done.\n\n`scf:run:{RUN_ID}`"},
         },
         "gitlab": {
             "object_kind": "note",
-            "object_attributes": {"id": 1, "note": f"Done.\n\n<!-- forge:run:{RUN_ID} -->"},
+            "object_attributes": {"id": 1, "note": f"Done.\n\n<!-- scf:run:{RUN_ID} -->"},
         },
     }[provider]
     body = json.dumps(data).encode()
     headers = {
-        "jira": {"X-Forge-PM-Secret": secret},
+        "jira": {"X-Scf-PM-Secret": secret},
         "linear": {"Linear-Signature": sign_linear(secret, body)},
         "gitlab": {"X-Gitlab-Token": secret},
     }[provider]

@@ -27,14 +27,15 @@ from __future__ import annotations
 import enum
 import uuid
 from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # The condition DSL is defined ONCE in ``scf_contracts.conditions`` (the shared,
 # whitelisted primitive lifted in F29). F21 previously carried its own drifted
 # ``ConditionOp`` copy; it now re-exports the shared enum so producers, the rule
 # engine, the API, and the policy engine all speak one vocabulary.
+from scf_contracts.autonomy import POLICY_SIGNAL
 from scf_contracts.conditions import ConditionOp
 
 
@@ -69,6 +70,7 @@ class AutomationActionType(enum.StrEnum):
     SEND_WORKFLOW_EVENT = "send_workflow_event"  # non-human-gate events ONLY
     SEND_NOTIFICATION = "send_notification"
     CREATE_TASK = "create_task"
+    DISPATCH_RUN = "dispatch_run"
     # -- F40-AUT-ACTIONS: external + incident + sprint + merge actions -------- #
     WEBHOOK_POST = "webhook_post"
     CREATE_EXTERNAL_ISSUE = "create_external_issue"  # via a connected PM adapter
@@ -76,6 +78,29 @@ class AutomationActionType(enum.StrEnum):
     DECLARE_INCIDENT = "declare_incident"  # wired to the incident service
     START_SPRINT = "start_sprint"  # auto-start the next planned sprint
     AUTO_MERGE = "auto_merge"  # DEFAULT OFF; double-gated (opt-in + policy)
+
+
+class IntakeSource(enum.StrEnum):
+    TRACKER_READY = "tracker_ready"
+    REPAIR = "repair"
+    FLAKY_CHECK = "flaky_check"
+    DEPENDENCY_UPDATE = "dependency_update"
+
+
+class DispatchRunAction(BaseModel):
+    """Ask for work on the triggering task. Only the worker resolves the evidence."""
+
+    model_config = ConfigDict(extra="forbid")
+    type: Literal[AutomationActionType.DISPATCH_RUN] = AutomationActionType.DISPATCH_RUN
+    source: IntakeSource
+
+
+class IntakeSettings(BaseModel):
+    """Opt-in sources and a separate daily allowance for each repository."""
+
+    model_config = ConfigDict(extra="forbid")
+    sources: list[IntakeSource] = Field(default_factory=list)
+    daily_cap: int = Field(default=1, ge=0, strict=True)
 
 
 @dataclass(frozen=True)
@@ -104,6 +129,7 @@ ACTION_IMPACT: dict[AutomationActionType, ActionImpact] = {
     AutomationActionType.ADD_COMMENT: _INTERNAL,
     AutomationActionType.CLOSE_LINKED_SPEC_TASKS: _INTERNAL,
     AutomationActionType.CREATE_TASK: _INTERNAL,
+    AutomationActionType.DISPATCH_RUN: _INTERNAL,
     AutomationActionType.DECLARE_INCIDENT: _INTERNAL,  # the in-process incident service
     AutomationActionType.SEND_WORKFLOW_EVENT: _INTERNAL_FINAL,  # a run does not step back
     AutomationActionType.START_SPRINT: _INTERNAL_FINAL,  # a started sprint is not unstarted
@@ -154,14 +180,15 @@ class AutomationEntityType(enum.StrEnum):
     SPRINT = "sprint"
 
 
-#: Workflow events that grant a human approval — an automation may NEVER send
+#: Workflow events that grant a gate's approval — an automation may NEVER send
 #: these (double-enforced at validate time + run time). Conforms to the real
-#: ``default_feature`` workflow's ``*_by_human`` gate events.
+#: ``default_feature`` workflow's ``*_by_human`` gate events, plus the policy's (#608).
 HUMAN_GATE_EVENTS: frozenset[str] = frozenset(
     {
         "spec_approved_by_human",
         "plan_approved_by_human",
         "review_approved_by_human",
+        POLICY_SIGNAL,
     }
 )
 
@@ -216,6 +243,9 @@ __all__ = [
     "AutomationTriggerSource",
     "AutomationTriggerType",
     "ConditionOp",
+    "DispatchRunAction",
+    "IntakeSettings",
+    "IntakeSource",
     "NullAutomationDispatcher",
     "action_impact",
 ]

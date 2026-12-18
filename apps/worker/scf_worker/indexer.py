@@ -27,7 +27,7 @@ from scf_knowledge import (
     build_reranker_from_settings,
     chunk_file,
 )
-from scf_knowledge.sync import embed_backlog
+from scf_knowledge.sync import embed_backlog, refresh_counts
 from scf_worker.celery_app import celery_app
 from scf_worker.reliability import ScfTask
 
@@ -52,6 +52,7 @@ def index_source(store: KnowledgeStore, source_id: str, files: Mapping[str, str]
     """Chunk ``files`` and index them into ``store`` for ``source_id``."""
     result = store.index(source_id, chunk_files(files))
     embedded, errors = embed_backlog(store, source_id)
+    refresh_counts(store, source_id)
     return result.model_copy(
         update={"updated": result.updated + embedded, "errors": [*result.errors, *errors]}
     )
@@ -103,6 +104,7 @@ def build_knowledge_service() -> KnowledgeService:
     """
     import os
 
+    from scf_api.services.world_service import removal_key
     from scf_api.settings import get_settings
     from scf_db import create_session_factory
 
@@ -121,10 +123,11 @@ def build_knowledge_service() -> KnowledgeService:
         rerank_candidates=settings.rerank_candidates,
         rerank_enabled=settings.rerank_enabled,
         rerank_budget_ms=settings.rerank_timeout_ms,
+        removal_key=removal_key,
     )
 
 
-@celery_app.task(bind=True, base=ScfTask, name="forge.knowledge.index_source")
+@celery_app.task(bind=True, base=ScfTask, name="scf.knowledge.index_source")
 def index_source_task(
     self: ScfTask,
     source_id: str,

@@ -6,7 +6,7 @@ falls back to ``default_feature``. A line (DSL v2) is refused with 503 on the V1
 engine; the Temporal engine validates it again (409 ``line_invalid``), refuses an
 explicit station model (409 ``model_not_allowed``) and a start past
 ``max_active_runs`` (409 ``line_concurrency_exceeded``), each before any run row is
-written or Temporal is contacted, and otherwise starts ``forge.StationWorkflow``. A
+written or Temporal is contacted, and otherwise starts ``scf.StationWorkflow``. A
 station run then takes only ``resume`` and ``cancel``. The V1 engine refuses states
 outside ``WorkflowState`` (409); the Temporal engine runs no other v1 definition
 than the bundled ``default_feature`` (503).
@@ -73,7 +73,7 @@ dsl_version: "2"
 initial: prepare
 terminals: {done: succeeded}
 stations:
-  prepare: {kind: service, service: forge.prepare_worktree}
+  prepare: {kind: service, service: scf.prepare_worktree}
 transitions:
   - {from: prepare, to: done, when: succeeded}
 """
@@ -86,7 +86,7 @@ INVALID_LINE = LINE.replace("to: done", "to: nowhere")
 
 #: Reads ``task.repo``, which a task with no single repository cannot give.
 REPO_LINE = LINE.replace(
-    "forge.prepare_worktree}", "forge.prepare_worktree, inputs: {repo: task.repo}}"
+    "scf.prepare_worktree}", "scf.prepare_worktree, inputs: {repo: task.repo}}"
 )
 
 #: Valid, but names a model, which no workspace allowlist admits yet.
@@ -171,6 +171,8 @@ class _LineHandle:
 
 class _LineClient:
     """Starts nothing; records the params started and what reaches a run's workflow."""
+
+    namespace = "scf"
 
     def __init__(self) -> None:
         self.started: list[object] = []
@@ -731,6 +733,8 @@ def test_temporal_start_carries_the_trigger_on_the_row_it_starts_from(
         result_run_id = "temporal-run-1"
 
     class _Client:
+        namespace = "scf"
+
         async def start_workflow(self, _fn: object, params, **_kw: object) -> _Handle:
             with workflow_db.factory() as other:
                 row = other.get(DbWorkflowRun, params.workflow_run_id)

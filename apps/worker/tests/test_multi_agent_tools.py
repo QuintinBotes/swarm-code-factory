@@ -87,8 +87,8 @@ def test_policy_denial_still_blocks_a_registered_tool(tmp_path: Path) -> None:
 
 
 def test_declared_test_command_runs_in_child_sandbox(tmp_path: Path) -> None:
-    (tmp_path / ".forge").mkdir()
-    (tmp_path / ".forge" / "policy.yaml").write_text("repo_id: test\ncommands:\n  test: pwd\n")
+    (tmp_path / ".scf").mkdir()
+    (tmp_path / ".scf" / "policy.yaml").write_text("repo_id: test\ncommands:\n  test: pwd\n")
     model = ScriptedModelClient([tool_response("run_tests"), finish_response("done")])
     result = _agent_factory(model)().run(
         _objective(tmp_path, SubAgentRole.TESTER, ["run_tests", "write_code"])

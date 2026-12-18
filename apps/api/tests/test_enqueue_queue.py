@@ -32,6 +32,8 @@ def test_every_deployed_worker_consumes_that_queue() -> None:
     ]
     assert queues
     assert all(enqueue.WORKER_QUEUE in q.split(",") for q in queues), queues
+    # Messages queued before the rename sit on "forge": every worker drains it until 0.2.0.
+    assert all("forge" in q.split(",") for q in queues), queues
 
 
 def test_no_other_api_module_builds_its_own_celery_client() -> None:

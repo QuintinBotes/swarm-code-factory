@@ -4,38 +4,65 @@
  * The focused entity's profile: its label, type and other names; the facts
  * stated about it (and the facts that reference it) as a table with valid
  * time on the world clock, recorded time on the system clock, confidence
- * and source; each fact's evidence quotes behind an expander; and the
- * entity's record-axis change timeline below.
+ * and source; each fact's evidence quotes, or how it was worked out, behind
+ * an expander; and the entity's record-axis change timeline below. Someone
+ * with write access can also put each of these right.
  */
 
 import { ChevronDown, ChevronRight } from "lucide-react";
+import Link from "next/link";
 import { Fragment, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
-import type { ChangeOut, EntityProfileOut, FactOut } from "@/lib/api/types";
-import { cn } from "@/lib/utils";
+import type { ScfApiClient } from "@/lib/api/client";
+import type {
+  ChangeOut,
+  EntityProfileOut,
+  FactOut,
+  WorldFactText,
+} from "@/lib/api/types";
 
+import { EntityEdits, FactEdits, THING_HEADING } from "./entity-edits";
 import {
   errorDetail,
+  factPhrase,
   formatConfidence,
+  formatRemoved,
   formatTimestamp,
+  formatUnknown,
   formatValidRange,
+  formatWithdrawn,
   shortId,
+  sourceName,
 } from "./world-format";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Why a fact follows from others, by the rule that says so. */
+const RULES: Record<string, string> = {
+  symmetric: "the relation works both ways",
+  inverse: "one relation is the inverse of the other",
+  sub_property: "one relation implies the other",
+  transitive: "the relation carries on from thing to thing",
+};
+
 export interface EntityProfileProps {
   profile: EntityProfileOut;
+  /** The facts each disputed fact disagrees with, by its id. */
+  disputes: Map<string, WorldFactText[]>;
   /** Best known label for an entity id (neighbour labels, search results). */
   resolveLabel: (entityId: string) => string;
   onFocusEntity: (entityId: string) => void;
+  /** What changes are made with; absent for someone who may not make any. */
+  editor?: ScfApiClient;
   changes?: ChangeOut[];
   changesIsLoading?: boolean;
   changesError?: unknown;
   onRetryChanges?: () => void;
+  /** Remove a fact for good; given to an admin only. */
+  onRemove?: (fact: FactOut) => void;
 }
 
 function FactValue({
@@ -66,20 +93,52 @@ function FactValue({
   return <span>{fact.value ?? "—"}</span>;
 }
 
+/** A link to another fact: to its row, or to the thing it is about. */
+function FactLink({
+  fact,
+  onFocusEntity,
+}: {
+  fact: WorldFactText;
+  onFocusEntity: (entityId: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        const row = document.getElementById(`fact-${fact.fact_id}`);
+        if (row) {
+          row.focus();
+        } else {
+          onFocusEntity(fact.subject_id);
+        }
+      }}
+      className="rounded-sm text-left text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {fact.text}
+    </button>
+  );
+}
+
 function FactsTable({
   facts,
+  disputes,
   linkEntityIdFor,
   resolveLabel,
   onFocusEntity,
+  editor,
   expanded,
   onToggleEvidence,
+  onRemove,
 }: {
   facts: FactOut[];
+  disputes: Map<string, WorldFactText[]>;
   linkEntityIdFor: (fact: FactOut) => string | null;
   resolveLabel: (entityId: string) => string;
   onFocusEntity: (entityId: string) => void;
+  editor?: ScfApiClient;
   expanded: Set<string>;
   onToggleEvidence: (factId: string) => void;
+  onRemove?: (fact: FactOut) => void;
 }) {
   if (facts.length === 0) {
     return (
@@ -109,18 +168,46 @@ function FactsTable({
             <th scope="col" className="py-2 pr-3 font-medium">
               Source
             </th>
-            <th scope="col" className="py-2 font-medium">
+            <th scope="col" className="py-2 pr-3 font-medium">
               Evidence
             </th>
+            {editor ? (
+              <th scope="col" className="py-2 font-medium">
+                Put right
+              </th>
+            ) : null}
+            {onRemove ? (
+              <th scope="col" className="py-2 pl-3">
+                <span className="sr-only">Remove</span>
+              </th>
+            ) : null}
           </tr>
         </thead>
         <tbody>
           {facts.map((fact) => {
+            if (fact.removed_at) {
+              return (
+                <tr key={fact.id} className="border-b border-border">
+                  <td
+                    colSpan={7 + (editor ? 1 : 0) + (onRemove ? 1 : 0)}
+                    className="py-2 italic text-muted-foreground"
+                  >
+                    {formatRemoved(fact)}
+                  </td>
+                </tr>
+              );
+            }
             const isExpanded = expanded.has(fact.id);
-            const relation = fact.phrase || fact.predicate_key || "—";
+            const relation = factPhrase(fact, disputes.has(fact.id));
+            const stored = formatConfidence(fact.confidence);
+            const now = formatConfidence(fact.effective_confidence);
             return (
               <Fragment key={fact.id}>
-                <tr className="border-b border-border align-top">
+                <tr
+                  id={`fact-${fact.id}`}
+                  tabIndex={-1}
+                  className="border-b border-border align-top focus:bg-accent focus:outline-none"
+                >
                   <td className="py-2 pr-3">{relation}</td>
                   <td className="py-2 pr-3">
                     <FactValue
@@ -129,6 +216,22 @@ function FactsTable({
                       resolveLabel={resolveLabel}
                       onFocusEntity={onFocusEntity}
                     />
+                    <div className="text-xs text-muted-foreground">
+                      {Object.entries(fact.qualifiers).map(([name, value]) => (
+                        <p key={name}>
+                          {name}: {formatUnknown(value)}
+                        </p>
+                      ))}
+                      {disputes.get(fact.id)?.map((other) => (
+                        <p key={other.fact_id}>
+                          Disagrees with{" "}
+                          <FactLink
+                            fact={other}
+                            onFocusEntity={onFocusEntity}
+                          />
+                        </p>
+                      ))}
+                    </div>
                   </td>
                   <td className="py-2 pr-3 whitespace-nowrap">
                     {formatValidRange(fact)}
@@ -137,7 +240,12 @@ function FactsTable({
                     {formatTimestamp(fact.recorded_at)}
                   </td>
                   <td className="py-2 pr-3">
-                    {formatConfidence(fact.confidence)}
+                    {now}
+                    {now === stored ? null : (
+                      <span className="block text-xs text-muted-foreground">
+                        {stored} when recorded
+                      </span>
+                    )}
                   </td>
                   <td className="py-2 pr-3" title={fact.actor}>
                     {fact.source_kind} ·{" "}
@@ -148,9 +256,13 @@ function FactsTable({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      disabled={fact.evidence.length === 0}
+                      disabled={!fact.why && fact.evidence.length === 0}
                       aria-expanded={isExpanded}
-                      aria-label={`Evidence for ${relation}: ${fact.evidence.length}`}
+                      aria-label={
+                        fact.why
+                          ? `Why ${relation}`
+                          : `Evidence for ${relation}: ${fact.evidence.length}`
+                      }
                       onClick={() => onToggleEvidence(fact.id)}
                     >
                       {isExpanded ? (
@@ -158,16 +270,66 @@ function FactsTable({
                       ) : (
                         <ChevronRight aria-hidden />
                       )}
-                      {fact.evidence.length}
+                      {fact.why ? "Why" : fact.evidence.length}
                     </Button>
                   </td>
+                  {editor ? (
+                    <td className="py-2">
+                      {/* One SCF worked out goes with the facts it follows from. */}
+                      {fact.layer === "derived" ? null : (
+                        <FactEdits
+                          fact={fact}
+                          object={
+                            fact.object_id
+                              ? resolveLabel(fact.object_id)
+                              : (fact.value ?? "")
+                          }
+                          client={editor}
+                        />
+                      )}
+                    </td>
+                  ) : null}
+                  {onRemove ? (
+                    <td className="py-2 pl-3 whitespace-nowrap">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onRemove(fact)}
+                      >
+                        Remove for good
+                        <span className="sr-only">: {relation}</span>
+                      </Button>
+                    </td>
+                  ) : null}
                 </tr>
                 {isExpanded ? (
                   <tr
                     key={`${fact.id}-evidence`}
                     className="border-b border-border"
                   >
-                    <td colSpan={7} className="py-2">
+                    <td
+                      colSpan={7 + (editor ? 1 : 0) + (onRemove ? 1 : 0)}
+                      className="py-2"
+                    >
+                      {fact.why ? (
+                        <div className="flex flex-col gap-1">
+                          <p className="text-sm text-foreground">
+                            SCF worked this out, because{" "}
+                            {RULES[fact.why.rule ?? ""] ?? fact.why.rule}, from:
+                          </p>
+                          <ul className="flex flex-col gap-1">
+                            {fact.why.premises.map((premise) => (
+                              <li key={premise.fact_id}>
+                                <FactLink
+                                  fact={premise}
+                                  onFocusEntity={onFocusEntity}
+                                />
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
                       <ul className="flex flex-col gap-2">
                         {fact.evidence.map((evidence) => (
                           <li key={evidence.id}>
@@ -175,7 +337,16 @@ function FactsTable({
                               “{evidence.quote}”
                             </blockquote>
                             <p className="font-mono text-xs text-muted-foreground">
-                              {evidence.source_ref}
+                              {evidence.document_id ? (
+                                <Link
+                                  href={`/world/documents/${evidence.document_id}#${new URLSearchParams({ quote: evidence.quote })}`}
+                                  className="text-primary underline-offset-4 hover:underline"
+                                >
+                                  {sourceName(evidence.source_ref)}
+                                </Link>
+                              ) : (
+                                sourceName(evidence.source_ref)
+                              )}
                             </p>
                           </li>
                         ))}
@@ -203,12 +374,15 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 export function EntityProfile({
   profile,
+  disputes,
   resolveLabel,
   onFocusEntity,
+  editor,
   changes,
   changesIsLoading = false,
   changesError,
   onRetryChanges,
+  onRemove,
 }: EntityProfileProps) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const { entity, names, facts, object_of: objectOf } = profile;
@@ -229,9 +403,16 @@ export function EntityProfile({
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-1">
-        <h2 className="font-display text-lg font-semibold tracking-tight text-foreground">
-          {entity.label}
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2
+            id={THING_HEADING}
+            tabIndex={-1}
+            className="font-display text-lg font-semibold tracking-tight text-foreground focus:outline-none"
+          >
+            {entity.label}
+          </h2>
+          {editor ? <EntityEdits entity={entity} client={editor} /> : null}
+        </div>
         {entity.type_key ? (
           <p className="text-sm text-muted-foreground">{entity.type_key}</p>
         ) : null}
@@ -250,11 +431,14 @@ export function EntityProfile({
       <Section title="Facts">
         <FactsTable
           facts={facts}
+          disputes={disputes}
           linkEntityIdFor={(fact) => fact.object_id}
           resolveLabel={resolveLabel}
           onFocusEntity={onFocusEntity}
+          editor={editor}
           expanded={expanded}
           onToggleEvidence={toggleEvidence}
+          onRemove={onRemove}
         />
       </Section>
 
@@ -262,11 +446,14 @@ export function EntityProfile({
         <Section title="Referenced by">
           <FactsTable
             facts={objectOf}
+            disputes={disputes}
             linkEntityIdFor={(fact) => fact.subject_id}
             resolveLabel={resolveLabel}
             onFocusEntity={onFocusEntity}
+            editor={editor}
             expanded={expanded}
             onToggleEvidence={toggleEvidence}
+            onRemove={onRemove}
           />
         </Section>
       ) : null}
@@ -300,9 +487,15 @@ export function EntityProfile({
                 <span className="text-muted-foreground">
                   {formatTimestamp(change.occurred_at)}
                 </span>
+                <span className="block text-foreground">
+                  {factPhrase(change.fact)}:{" "}
+                  {[change.old_value, change.new_value]
+                    .filter((value) => value !== null)
+                    .join(" → ")}
+                </span>
                 {change.reason ? (
-                  <span className={cn("block text-muted-foreground")}>
-                    {change.reason}
+                  <span className="block text-muted-foreground">
+                    {formatWithdrawn(change.reason)}
                   </span>
                 ) : null}
               </li>
