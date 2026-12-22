@@ -19,6 +19,8 @@ COPY pyproject.toml uv.lock README.md ./
 COPY packages ./packages
 COPY apps ./apps
 RUN uv sync --frozen --no-dev --no-editable
+# The guides of this version, for the help search (#753).
+COPY docs ./docs
 
 # Run as a non-root user (uid/gid 1000 matches the compose `user:` directive).
 RUN groupadd -g 1000 scf && useradd -u 1000 -g scf -m scf \

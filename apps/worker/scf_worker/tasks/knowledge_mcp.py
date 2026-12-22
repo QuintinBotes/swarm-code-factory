@@ -69,7 +69,7 @@ def build_mcp_fetcher(descriptor: dict[str, Any]) -> McpResourceFetcher:
 
     Imported lazily so importing this module stays hermetic.
     """
-    from scf_mcp import live_transport_factory
+    from scf_api.services.mcp_transport import connection_transport_factory
     from scf_mcp.client import MCPGatewayClient
 
     conn = MCPConnection(
@@ -81,11 +81,7 @@ def build_mcp_fetcher(descriptor: dict[str, Any]) -> McpResourceFetcher:
     )
     transport = None
     if os.environ.get("MCP_LIVE_TRANSPORT", "").strip().lower() in {"1", "true", "yes", "on"}:
-        transport = live_transport_factory(
-            token_resolver=lambda _conn: os.environ.get("MCP_TOKEN"),
-            timeout_s=float(os.environ.get("MCP_HTTP_TIMEOUT_S", "30")),
-            protocol_version=os.environ.get("MCP_PROTOCOL_VERSION", "2025-06-18"),
-        )(conn)
+        transport = connection_transport_factory()(conn, descriptor["workspace_id"])
     client = MCPGatewayClient(transport)
     client.connect(conn)
     return GatewayMcpResourceFetcher(client, connection_slug=conn.id)

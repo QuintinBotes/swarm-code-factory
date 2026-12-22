@@ -359,10 +359,10 @@ def test_caddy_exposes_admin_gated_temporal_route() -> None:
 
 
 def test_mcp_gateway_on_edge_network_with_proxy() -> None:
-    """The edge proxy can reach mcp-gateway for /mcp/*.
+    """The edge proxy can reach mcp-gateway for /mcp/health.
 
     Caddy (and the drop-in nginx alternative) sit only on `edge` and route
-    /mcp/* -> mcp-gateway:8001. If mcp-gateway is not also on `edge`, proxy and
+    /mcp/health -> mcp-gateway:8001. If mcp-gateway is not also on `edge`, proxy and
     gateway share no network and the route resolves nowhere (502). The mcp +
     backend memberships (in-cluster api/worker paths) must be preserved.
     """
@@ -409,6 +409,27 @@ def test_caddy_routes_realtime_websockets() -> None:
     assert "api:8000" in _caddy_block(caddy, "handle /ws/spec/* {"), (
         "/ws/spec/* must proxy to api:8000"
     )
+
+
+@pytest.mark.parametrize("name", ["Caddyfile", "Caddyfile.dev"])
+def test_caddy_publishes_only_the_gateways_health_route(name: str) -> None:
+    caddy = (DEPLOY / "caddy" / name).read_text(encoding="utf-8")
+    health = _caddy_block(caddy, "handle /mcp/health {")
+    assert "rewrite * /health\n" in health
+    assert "reverse_proxy mcp-gateway:8001" in health
+    assert caddy.count("reverse_proxy mcp-gateway") == 1
+    assert "\t@mcp path /mcp /mcp/*\n" in caddy
+    assert "respond 404" in _caddy_block(caddy, "handle @mcp {")
+
+
+def test_nginx_publishes_only_the_gateways_health_route() -> None:
+    nginx = (DEPLOY / "nginx" / "swarm-code-factory.conf").read_text(encoding="utf-8")
+    health = _caddy_block(nginx, "location = /mcp/health {")
+    assert "rewrite ^ /health break;" in health
+    assert "http://mcp-gateway:8001;" in health
+    assert nginx.count("http://mcp-gateway") == 1
+    for other in ("location = /mcp {", "location ^~ /mcp/ {"):
+        assert "return 404;" in _caddy_block(nginx, other)
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
