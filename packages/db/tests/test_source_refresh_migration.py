@@ -22,7 +22,7 @@ def test_source_refresh_upgrade_and_downgrade(tmp_path: Path) -> None:
         return {c["name"] for c in inspect(engine).get_columns("knowledge_source")}
 
     try:
-        command.upgrade(cfg, "0108_source_refresh")
+        command.upgrade(cfg, "0112_source_refresh")
         assert names <= columns()
         command.downgrade(cfg, "0096_repair_items")
         assert not names & columns()
@@ -59,7 +59,7 @@ def test_source_refresh_upgrade_and_downgrade(tmp_path: Path) -> None:
                         "minutes": minutes,
                     },
                 )
-        command.upgrade(cfg, "0108_source_refresh")
+        command.upgrade(cfg, "0112_source_refresh")
         with engine.connect() as conn:
             found = {
                 row.name: (row.refresh_minutes, row.next_refresh_at is not None, row.failures)
