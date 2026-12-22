@@ -9,11 +9,22 @@ A change the runner hands in with its result is delivered by SCF as a pull reque
 ([Delivery](#delivery), #261), and an attestation says that a runner made it
 ([Attestation](#attestation), #262). [What is still needed](#what-is-still-needed) lists the rest.
 
-## The switch
+## The switch and the opt-in
 
 `SCF_RUNNER_PROTOCOL_ENABLED` is off by default. While it is off, none of the routes below exist and a
-run that asks for an external runner is refused with `409 external_runner_disabled`. The API refuses
-to start with the switch on and `SCF_ENVIRONMENT=production`.
+run that asks for an external runner is refused with `409 external_runner_disabled`.
+
+With the switch on, each workspace must opt in too, except in development (`SCF_ENVIRONMENT`), where
+the switch alone is enough until an administrator sets the opt-in. An administrator, as a person, sets
+it with `PUT /runner/opt-in` `{enabled, any_runner?}` and reads it with `GET /runner/opt-in`. Until then
+(#263):
+
+- a run that asks for an external runner is refused with `409 external_runner_not_allowed` and is not
+  parked;
+- registering and leasing answer `403`, and a lease token opens nothing.
+
+Turning the opt-in off ends every parked and leased run of the workspace as `failed` with the stop
+reason `runner opt-in revoked`. A change whose bundle SCF had already accepted is still closed out.
 
 `SCF_RUNNER_LEASE_SECONDS` (300; 30 to 3,600) is how long a lease lasts without a renewal.
 `SCF_RUNNER_BUNDLE_MAX_BYTES` (16 MiB) bounds the git bundle a result carries.
@@ -40,19 +51,22 @@ model provider configured on the server, as every run does.
 
 | Route | Credential | Answer |
 |---|---|---|
-| `POST /runner/registrations` `{name}` | A person's session or token with `run_agent` | `201` with the runner's `id` and the observer its events will carry |
-| `POST /runner/leases` `{runner_id, run_id?}` | The same person's | `200` with the run's text, its repository target, the lease token and its expiry; `204` when no run is parked; `409` when `run_id` cannot be leased |
+| `POST /runner/registrations` `{name}` | A personal token with `runners:register` | `201` with the runner's `id` and the observer its events will carry |
+| `POST /runner/leases` `{runner_id, run_id?}` | A session or token with `run_agent` of the same person | `200` with the run's text, its repository target, the lease token and its expiry; `204` when no run is parked; `409` when `run_id` cannot be leased |
 | `POST /runner/runs/{run_id}/renew` | The lease token | `200` with the new expiry |
 | `POST /runner/runs/{run_id}/events` `{events}` | The lease token | `204`; up to 100 events |
 | `POST /runner/runs/{run_id}/result` `{status, summary?, bundle?, attestation?}` | The lease token | `204`; ends the run, or hands its bundle to the close-out |
 
 Lease rules:
 
-- A runner belongs to the person who registered it, and only that person leases with it. A key bound to
-  no person, and an agent's token, cannot register one.
-- Any runner of the workspace may lease any parked run of the workspace. One conditional update decides,
-  so of two requests one wins. `409` is one answer for a run that is leased, ended, held by a factory
-  pause, unknown or of another workspace.
+- A runner belongs to the person who registered it, and only that person leases with it. Only a
+  personal token minted with `"start_runs": true, "register_runners": true` registers one: no session,
+  API key or agent's token does.
+- A runner leases only the runs its owner started, unless the workspace's opt-in sets `any_runner`. One
+  conditional update decides, so of two requests one wins. `409` is one answer for a run that is leased,
+  ended, held by a factory pause, unknown, started by another person or of another workspace.
+- The audit chain records each registration, each lease, each refused lease and each change of the
+  opt-in, with the person, the runner and the run, and never a token.
 - The lease token is returned once, and SCF keeps only its SHA-256. It opens the three routes of its own
   run and nothing else, until the lease ends or its owner may no longer run agents. Every refusal is the
   same `401`.
@@ -91,6 +105,10 @@ the pull request with its own credentials, or records `no_changes`, `not_configu
 `ungoverned_refused`. The pull request names the runner as the executor. A close-out happens once; one
 whose worker stopped is taken up again, at most three times, and reuses the branch and the pull request
 the earlier attempt made.
+
+Every change SCF delivers for a runner opens a `pr` gate for a person, whatever the repository's policy
+says, and is never eligible for automatic integration. Until runs governed by a workflow can reach a
+runner, SCF does not merge or close the pull request on that decision: it records it.
 
 What SCF does not verify: that the change does what the run asked, that the runner ran any test, or who
 or what wrote the commits. The commits' author names and dates are the runner's claim. Because a result
@@ -147,7 +165,6 @@ a workflow applied to it.
 - **Registrations.** No route lists or removes a registered runner.
 - **Unattended execution.** Whether a desktop leases runs while nobody is there is the runner's concern.
   SCF does not see it, and has no rule for it.
-- **Production.** The conditions under which a workspace may use the protocol there are in #263.
 - **Governed runs.** With the Temporal backend a run that names a repository runs inside a workflow, and
   its agent step cannot be parked for a runner. Such a run is refused with
   `external_runner_unsupported`. Outside development a run that changes a repository must be governed

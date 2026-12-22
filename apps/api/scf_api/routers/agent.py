@@ -61,6 +61,7 @@ from scf_api.services.agent_dispatch import (
     start_governed_run,
 )
 from scf_api.services.board_routes import NotRouted, board_repositories, routed_target
+from scf_api.services.external_runs import runners_allowed
 from scf_api.services.fork_service import (
     PromptOverrideModelClient,
     fork_recording,
@@ -534,6 +535,10 @@ def run(
     external = body.execution_target == "external_runner"
     if external and not settings.runner_protocol_enabled:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="external_runner_disabled")
+    if external and not runners_allowed(
+        store.session, principal.workspace_id, settings.environment
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="external_runner_not_allowed")
     if external and body.tracker_ref:  # its write-back runs in the worker
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,

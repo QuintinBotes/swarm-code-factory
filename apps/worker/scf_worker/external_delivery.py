@@ -9,6 +9,7 @@ closes out as a worker-executed one does, once.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import subprocess
@@ -21,14 +22,17 @@ from typing import Any, cast
 from sqlalchemy import CursorResult, or_, select, update
 from sqlalchemy.orm import undefer
 
+from scf_api.realtime.approval_events import create_published, relay_url
 from scf_api.services.external_runs import end_external_run
+from scf_approval.models import GateType
 from scf_contracts import AgentObjective, AgentRunResult, RepoChangeSet, RunStatus
 from scf_contracts.legacy_names import BRANCH_PREFIX
 from scf_contracts.run_events import OBSERVED_BY_SCF
-from scf_db.models import AgentRun, ExternalRun
+from scf_db.models import AgentRun, ApprovalGate, ApprovalRequest, ExternalRun
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
 from scf_worker.agent_runner import PreparedRun, _default_redactor, _event_sink, close_out_run
+from scf_worker.approval_activity import build_approval_service
 from scf_worker.dispatch import resolve_run_repository
 from scf_worker.launched_runs import _close_out_lease
 from scf_worker.review_rules import POLICY_COMMIT_KEY, _commit, base_branch
@@ -205,6 +209,33 @@ def _imported(row: ExternalRun, objective: AgentObjective, result: AgentRunResul
         ]
 
 
+def _delivered(artifacts: dict[str, Any]) -> str | None:
+    """What the close-out handed to the code host: the pull request, or the branch."""
+    pull_request = artifacts.get("pull_request") or {}
+    if pull_request.get("status") == "opened":
+        return str(pull_request.get("url"))
+    if (artifacts.get("delivery") or {}).get("status") == "pushed":
+        return str(artifacts.get("branch"))
+    return None
+
+
+async def _open_pr_gate(
+    run_id: uuid.UUID, workspace_id: uuid.UUID, row: ExternalRun, delivered: str
+) -> None:
+    """A person always decides on a runner's change (#263); no policy is asked."""
+    await create_published(
+        build_approval_service(create_session_factory()),
+        redis_url=relay_url(),
+        workspace_id=workspace_id,
+        gate_type=GateType.PR,
+        subject_type="agent_run",
+        subject_id=run_id,
+        agent_run_id=run_id,
+        title=f"A change an external runner made: {delivered}",
+        gate_payload={"executed_by": (row.result or {})["artifacts"]["executed_by"]},
+    )
+
+
 def close_out_external_run(run_id: uuid.UUID) -> bool:
     """Import, deliver and end a run whose runner handed in a bundle; ``False`` if not ours.
 
@@ -250,6 +281,15 @@ def close_out_external_run(run_id: uuid.UUID) -> bool:
         if run is None or run.completed_at is None:
             logger.error("external run %s recorded no outcome; its close-out is retried", run_id)
             return False
+        delivered = _delivered((run.output or {}).get("artifacts") or {})
+        gated = session.scalar(
+            select(ApprovalRequest.id).where(
+                ApprovalRequest.agent_run_id == run_id, ApprovalRequest.gate == ApprovalGate.PR
+            )
+        )
+    if delivered and gated is None:  # before the bundle goes: a failure here is retried
+        asyncio.run(_open_pr_gate(run_id, workspace_id, row, delivered))
+    with create_session_factory()() as session:
         session.execute(
             update(ExternalRun)
             .where(ExternalRun.agent_run_id == run_id)

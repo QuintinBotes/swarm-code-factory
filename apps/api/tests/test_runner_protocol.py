@@ -33,11 +33,13 @@ from scf_db.models import (
     AgentRunEvent,
     ExternalRun,
     ExternalRunner,
+    ExternalRunnerOptIn,
     FactoryPause,
     RepositoryConnection,
     User,
     Workspace,
 )
+from scf_db.models.audit import AuditLog
 from scf_db.models.enums import RunStatus
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests" / "security"))
@@ -81,8 +83,9 @@ def db(workflow_db: Any) -> Any:
 class Api:
     """The scripted runner and the person who starts runs, over HTTP."""
 
-    def __init__(self, client: TestClient, enqueued: list[Any]) -> None:
+    def __init__(self, client: TestClient, enqueued: list[Any], auth: AuthService) -> None:
         self.http = client
+        self.auth = auth
         self.enqueued = enqueued
         #: The runs whose bundle was handed to the worker.
         self.closing: list[uuid.UUID] = []
@@ -96,10 +99,21 @@ class Api:
         assert resp.status_code == 202, resp.text
         return uuid.UUID(resp.json()["run_id"])
 
-    def register(self, user: uuid.UUID = OWNER, ws: uuid.UUID = WS) -> str:
-        resp = self.http.post(
-            "/runner/registrations", headers=bearer(user, ws), json={"name": "laptop"}
+    def token(self, user: uuid.UUID, ws: uuid.UUID, *scopes: str) -> dict[str, str]:
+        """A personal token with ``scopes`` beside ``read``."""
+        _, token = self.auth.api_keys.mint(
+            workspace_id=ws,
+            name="runner",
+            role=UserRole.VIEWER,
+            user_id=user,
+            scopes=["read", *scopes],
+            surface="cli",
         )
+        return {"Authorization": f"Bearer {token}"}
+
+    def register(self, user: uuid.UUID = OWNER, ws: uuid.UUID = WS) -> str:
+        headers = self.token(user, ws, "runs:execute", "runners:register")
+        resp = self.http.post("/runner/registrations", headers=headers, json={"name": "laptop"})
         assert resp.status_code == 201, resp.text
         assert resp.json()["observed_by"] == f"runner:{resp.json()['id']}"
         return str(resp.json()["id"])
@@ -133,7 +147,7 @@ def api(auth: AuthService, db: Any) -> Iterator[Api]:
     app.dependency_overrides[get_agent_enqueue] = lambda: enqueued.append
     app.dependency_overrides[get_run_event_session_factory] = lambda: db.factory
     with TestClient(app) as client:
-        scripted = Api(client, enqueued)
+        scripted = Api(client, enqueued, auth)
         app.dependency_overrides[get_external_prepare] = lambda: enqueued.append
         app.dependency_overrides[get_close_out_enqueue] = lambda: scripted.closing.append
         yield scripted
@@ -162,6 +176,8 @@ def _table(**settings: Any) -> set[tuple[str, str]]:
 def test_without_the_switch_no_runner_route_is_registered() -> None:
     off, on = _table(), _table(runner_protocol_enabled=True)
     assert on - off == {
+        ("GET", "/runner/opt-in"),
+        ("PUT", "/runner/opt-in"),
         ("POST", "/runner/registrations"),
         ("POST", "/runner/leases"),
         ("POST", "/runner/runs/{run_id}/renew"),
@@ -169,11 +185,6 @@ def test_without_the_switch_no_runner_route_is_registered() -> None:
         ("POST", "/runner/runs/{run_id}/result"),
     }
     assert off < on
-
-
-def test_production_refuses_to_start_with_the_switch_on() -> None:
-    with pytest.raises(ValueError, match="SCF_RUNNER_PROTOCOL_ENABLED is refused in production"):
-        Settings(environment="production", runner_protocol_enabled=True)
 
 
 def test_without_the_switch_a_run_for_a_runner_is_refused(auth: AuthService, db: Any) -> None:
@@ -302,12 +313,18 @@ def test_a_lease_stays_in_its_workspace_and_with_the_runners_owner(api: Api) -> 
     assert api.lease(runner, run).status_code == 200
 
 
-def test_registering_needs_a_person_who_may_run_agents(
+def test_registering_needs_a_personal_token_with_the_runner_scope(
     api: Api, auth: AuthService, db: Any
 ) -> None:
     _, unbound = auth.bootstrap_key(workspace_id=WS, name="ci", role=UserRole.ADMIN)
     _, agent = auth.mint_agent_token(workspace_id=WS, name="run", user_id=OWNER)
+    _, own_key = auth.bootstrap_key(workspace_id=WS, name="me", role=UserRole.ADMIN, user_id=OWNER)
     credentials = [
+        bearer(OWNER),  # a session, and an unscoped key of the same person
+        {"Authorization": f"Bearer {own_key}"},
+        api.token(OWNER, WS, "runs:execute"),
+        api.token(OWNER, WS),
+        api.token(VIEWER, WS, "runs:execute", "runners:register"),
         bearer(VIEWER, role=UserRole.VIEWER),
         {"Authorization": f"Bearer {unbound}"},
         {"Authorization": f"Bearer {agent}"},
@@ -684,3 +701,174 @@ def test_the_token_is_stored_only_as_a_hash(api: Api, db: Any) -> None:
         kept = [lease.token_sha256, repr(_run(db, run).output), repr(_run(db, run).inputs)]
     kept += [e.summary + json.dumps(e.payload) for e in _events(db, run)]
     assert not [k for k in kept if secret in (k or "")]
+
+
+# --- in production, behind a workspace opt-in (#263) ------------------------------ #
+
+ADMIN = uuid.UUID("00000000-0000-0000-0000-00000000b086")
+MATE = uuid.UUID("00000000-0000-0000-0000-00000000b087")
+
+
+@pytest.fixture
+def production(api: Api, db: Any) -> Api:
+    """The same app, asked as a production environment, with an administrator and a colleague."""
+    settings = Settings(runner_protocol_enabled=True).model_copy(
+        update={"environment": "production"}
+    )
+    api.http.app.dependency_overrides[get_settings] = lambda: settings  # type: ignore[attr-defined]
+    with db.factory() as s:
+        s.add(User(id=ADMIN, workspace_id=WS, email="a@a.test", role=UserRole.ADMIN))
+        s.add(User(id=MATE, workspace_id=WS, email="m@a.test", role=UserRole.MEMBER))
+        s.commit()
+    return api
+
+
+def _opt(api: Api, *, enabled: bool = True, **body: Any) -> None:
+    resp = api.http.put(
+        "/runner/opt-in",
+        headers=bearer(ADMIN, role=UserRole.ADMIN),
+        json={"enabled": enabled, **body},
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def _audit(db: Any, action: str) -> list[AuditLog]:
+    with db.factory() as s:
+        return list(
+            s.scalars(
+                select(AuditLog)
+                .where(AuditLog.action == f"external_runner.{action}")
+                .order_by(AuditLog.seq)
+            )
+        )
+
+
+def test_the_switch_no_longer_stops_a_production_start() -> None:
+    settings = Settings(environment="production", runner_protocol_enabled=True)
+    assert settings.runner_protocol_enabled
+
+
+def test_without_an_opt_in_every_runner_route_refuses(production: Api, db: Any) -> None:
+    resp = production.http.post(
+        "/agent/runs",
+        headers=bearer(OWNER),
+        json={"objective": "x", "execution_target": "external_runner"},
+    )
+    assert (resp.status_code, resp.json()["detail"]) == (409, "external_runner_not_allowed")
+    with db.factory() as s:
+        assert s.scalars(select(AgentRun)).all() == []
+    headers = production.token(OWNER, WS, "runs:execute", "runners:register")
+    resp = production.http.post("/runner/registrations", headers=headers, json={"name": "x"})
+    assert resp.status_code == 403 and "external_runner_not_allowed" in resp.json()["detail"]
+    assert production.lease(str(uuid.uuid4())).status_code == 403
+
+
+def test_a_live_lease_is_refused_once_the_workspace_is_not_opted_in(
+    production: Api, db: Any
+) -> None:
+    _opt(production)
+    run, _, token = production.leased()
+    with db.factory() as s:  # as if the opt-in went while nothing had ended the lease yet
+        s.execute(update(ExternalRunnerOptIn).values(enabled=False))
+        s.commit()
+    for what, body in (
+        ("renew", None),
+        ("events", {"events": [MESSAGE]}),
+        ("result", {"status": "succeeded"}),
+    ):
+        assert production.post(run, what, token, body).status_code == 401
+
+
+def test_the_opt_in_is_an_administrators_and_audited(production: Api, db: Any) -> None:
+    admin = bearer(ADMIN, role=UserRole.ADMIN)
+    assert production.http.get("/runner/opt-in", headers=admin).json() == {
+        "enabled": False,
+        "any_runner": False,
+    }
+    member = production.http.put("/runner/opt-in", headers=bearer(OWNER), json={"enabled": True})
+    _, unbound = production.auth.bootstrap_key(workspace_id=WS, name="ci", role=UserRole.ADMIN)
+    machine = production.http.put(
+        "/runner/opt-in", headers={"Authorization": f"Bearer {unbound}"}, json={"enabled": True}
+    )
+    assert member.status_code == machine.status_code == 403
+
+    _opt(production)
+    _opt(production, enabled=False)
+    changes = _audit(db, "opt_in.updated")
+    assert [(c.actor_id, c.details["enabled"]) for c in changes] == [(ADMIN, True), (ADMIN, False)]
+    assert all(c.created_at for c in changes)
+
+
+def test_only_the_starters_own_runner_leases_unless_the_opt_in_widens_it(
+    production: Api, db: Any
+) -> None:
+    _opt(production)
+    run, theirs = production.start(), production.register(MATE)
+    unknown = production.lease(theirs, uuid.uuid4(), MATE)
+    refused = production.lease(theirs, run, MATE)
+    assert (refused.status_code, refused.json()) == (unknown.status_code, unknown.json())
+    assert refused.status_code == 409
+    assert production.lease(theirs, None, MATE).status_code == 204
+
+    _opt(production, any_runner=True)
+    assert production.lease(theirs, run, MATE).status_code == 200
+
+
+def test_turning_the_opt_in_off_ends_the_parked_and_leased_runs(production: Api, db: Any) -> None:
+    _opt(production)
+    leased, runner, token = production.leased()
+    parked = production.start()
+
+    _opt(production, enabled=False)
+
+    for run in (leased, parked):
+        row = _run(db, run)
+        assert row.status is RunStatus.FAILED and row.completed_at
+        assert row.output["stop_detail"] == row.output["error"] == "runner opt-in revoked"
+    assert _run(db, leased).output["artifacts"]["executed_by"] == f"runner:{runner}"
+    assert production.post(leased, "result", token, {"status": "succeeded"}).status_code == 401
+
+
+def test_the_sweep_ends_a_run_that_came_in_as_the_opt_in_went(production: Api, db: Any) -> None:
+    _opt(production)
+    run = production.start()
+    with db.factory() as s:
+        s.execute(update(ExternalRunnerOptIn).values(enabled=False))
+        s.commit()
+        assert external_runs.end_revoked_runs(s) == 1
+        assert external_runs.end_revoked_runs(s) == 0
+    assert _run(db, run).status is RunStatus.FAILED
+
+
+def test_registrations_and_leases_are_audited_without_a_token(production: Api, db: Any) -> None:
+    _opt(production)
+    run, runner, token = production.leased()
+    assert production.lease(runner, run).status_code == 409
+
+    [registered] = _audit(db, "registered")
+    [leased] = _audit(db, "leased")
+    [refused] = _audit(db, "lease_refused")
+    assert (registered.target_id, registered.actor_id) == (uuid.UUID(runner), OWNER)
+    for entry in (leased, refused):
+        assert (entry.workspace_id, entry.target_id, entry.actor_id) == (WS, run, OWNER)
+        assert entry.details["runner_id"] == runner
+    assert (leased.result, refused.result) == ("success", "denied")
+    with db.factory() as s:
+        entries = s.scalars(select(AuditLog)).all()
+        assert not any("scf_" in json.dumps(e.details) for e in entries)
+        assert token not in str([e.details for e in entries])
+
+
+def test_a_personal_token_registers_runners_only_when_asked(production: Api) -> None:
+    def mint(**body: Any) -> Any:
+        return production.http.post(
+            "/auth/personal-tokens",
+            headers=bearer(OWNER),
+            json={"name": "laptop", "surface": "cli", **body},
+        )
+
+    assert mint(register_runners=True).status_code == 422
+    assert mint(register_runners=True, start_runs=True, decide=True).status_code == 422
+    minted = mint(register_runners=True, start_runs=True)
+    assert minted.status_code == 201
+    assert minted.json()["scopes"] == ["read", "runners:register", "runs:execute"]

@@ -29,6 +29,7 @@ from pydantic import (
 )
 from sqlalchemy import func, select
 
+from scf_api.auth.apikeys import RUNNERS_REGISTER
 from scf_api.auth.rbac import Permission
 from scf_api.deps import DbSession, Principal, SettingsDep
 from scf_api.enqueue import WORKER_QUEUE, celery_app
@@ -40,16 +41,20 @@ from scf_api.services.external_runs import (
     RunnerCaller,
     claim_end,
     end_external_run,
+    end_revoked_runs,
     lease_run,
     may_run,
     observer_of,
     renew_lease,
     runner_sink,
+    runners_allowed,
     verify_runner_token,
 )
 from scf_contracts import ENFORCEMENT, AgentRunResult, RunEventDraft, RunEventType, RunStatus
+from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import RunStopReason
-from scf_db.models import AgentRunEvent, ExternalRunner, User
+from scf_db.audit.writer import SqlAuditWriter
+from scf_db.models import AgentRunEvent, ExternalRunner, ExternalRunnerOptIn, User
 
 logger = logging.getLogger("scf_api.routers.runner")
 
@@ -72,10 +77,12 @@ RUNNER_EVENT_TYPES = frozenset(
 #: A NUL as ``json.dumps`` writes it, and not the text ``\\u0000`` itself.
 _NUL = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")
 MAX_BATCH = 100
+RUNNERS_NOT_ALLOWED = "external_runner_not_allowed: this workspace has not opted in"
 MAX_PAYLOAD_BYTES = 65_536
 #: Events one run may hold: a runner is not trusted to stop by itself.
 MAX_RUN_EVENTS = 10_000
 
+AdminDep = Annotated[Principal, Depends(require_permission(Permission.ADMIN))]
 RunnerPrincipalDep = Annotated[Principal, Depends(require_permission(Permission.RUN_AGENT))]
 
 
@@ -103,6 +110,61 @@ def _person(principal: Principal, session: DbSession) -> uuid.UUID:
     return principal.user_id
 
 
+class RunnerOptIn(_Body):
+    """Whether the workspace allows external runners (#263)."""
+
+    enabled: bool = False
+    #: Let any registered runner of the workspace lease any run, not only its starter's.
+    any_runner: bool = False
+
+
+@router.get("/opt-in", response_model=RunnerOptIn, summary="Whether external runners are allowed.")
+def get_opt_in(principal: AdminDep, session: DbSession, settings: SettingsDep) -> RunnerOptIn:
+    row = session.scalar(
+        select(ExternalRunnerOptIn).where(
+            ExternalRunnerOptIn.workspace_id == principal.workspace_id
+        )
+    )
+    return RunnerOptIn(
+        enabled=runners_allowed(session, principal.workspace_id, settings.environment),
+        any_runner=row is not None and row.any_runner,
+    )
+
+
+@router.put("/opt-in", response_model=RunnerOptIn, summary="Allow or refuse external runners.")
+def put_opt_in(body: RunnerOptIn, principal: AdminDep, session: DbSession) -> RunnerOptIn:
+    """An administrator's own decision. Turning it off ends every parked and leased run."""
+    person = _person(principal, session)
+    row = session.scalar(
+        select(ExternalRunnerOptIn).where(
+            ExternalRunnerOptIn.workspace_id == principal.workspace_id
+        )
+    )
+    if row is None:
+        row = ExternalRunnerOptIn(workspace_id=principal.workspace_id)
+        session.add(row)
+    row.enabled, row.any_runner = body.enabled, body.any_runner
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="external_runner.opt_in.updated",
+            actor_id=person,
+            target_type="external_runner_opt_in",
+            severity="notice",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    if not body.enabled:
+        end_revoked_runs(session, principal.workspace_id)
+    return body
+
+
+def _allowed(principal: Principal, session: DbSession, settings: SettingsDep) -> None:
+    if not runners_allowed(session, principal.workspace_id, settings.environment):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=RUNNERS_NOT_ALLOWED)
+
+
 class RegisterRunner(_Body):
     name: str = Field(min_length=1, max_length=255)
 
@@ -123,14 +185,36 @@ class RegisteredRunner(BaseModel):
     summary="Register an external runner of the caller.",
 )
 def register(
-    body: RegisterRunner, principal: RunnerPrincipalDep, session: DbSession
+    body: RegisterRunner,
+    principal: RunnerPrincipalDep,
+    session: DbSession,
+    settings: SettingsDep,
 ) -> RegisteredRunner:
+    """Only a personal token minted with ``register_runners`` may (#263)."""
+    owner = _person(principal, session)
+    if not principal.registers_runners:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail=f"registering a runner needs a personal token with {RUNNERS_REGISTER}",
+        )
+    _allowed(principal, session, settings)
     runner = ExternalRunner(
+        id=uuid.uuid4(),
         workspace_id=principal.workspace_id,
-        owner_user_id=_person(principal, session),
+        owner_user_id=owner,
         name=redact_text(body.name),
     )
     session.add(runner)
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="external_runner.registered",
+            actor_id=owner,
+            target_type="external_runner",
+            target_id=runner.id,
+            details={"runner_id": str(runner.id), "name": runner.name},
+        )
+    )
     session.commit()
     return RegisteredRunner(id=runner.id, name=runner.name, observed_by=observer_of(runner.id))
 
@@ -173,6 +257,26 @@ def lease(
     response: Response,
 ) -> Any:
     owner = _person(principal, session)
+
+    def refused(reason: str) -> None:
+        """Audit a refused lease; what was asked for, never whether it exists."""
+        SqlAuditWriter(session).emit(
+            AuditEvent(
+                workspace_id=principal.workspace_id,
+                action="external_runner.lease_refused",
+                actor_id=owner,
+                target_type="agent_run",
+                target_id=body.run_id,
+                result="denied",
+                reason=reason,
+                details={"runner_id": str(body.runner_id)},
+            )
+        )
+        session.commit()
+
+    if not runners_allowed(session, principal.workspace_id, settings.environment):
+        refused("not_opted_in")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=RUNNERS_NOT_ALLOWED)
     runner = session.scalar(
         select(ExternalRunner).where(
             ExternalRunner.id == body.runner_id,
@@ -181,12 +285,15 @@ def lease(
         )
     )
     if runner is None:
+        refused("runner_not_found")
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="runner not found")
     leased = lease_run(session, runner, run_id=body.run_id, seconds=settings.runner_lease_seconds)
     if leased is None:
         if body.run_id is None:
             return Response(status_code=status.HTTP_204_NO_CONTENT)
-        # One answer for a run leased, ended, paused, unknown or of another workspace.
+        # One answer for a run leased, ended, paused, unknown, of another workspace or
+        # started by another person.
+        refused("run_not_leasable")
         raise HTTPException(status.HTTP_409_CONFLICT, detail="this run cannot be leased")
     response.headers["Cache-Control"] = "no-store"  # the token: no replay store keeps it
     inputs = leased.run.inputs or {}
@@ -210,6 +317,7 @@ def lease(
 def require_lease(
     run_id: uuid.UUID,
     session: DbSession,
+    settings: SettingsDep,
     authorization: Annotated[str | None, Header()] = None,
 ) -> RunnerCaller:
     """Accept only the live lease token of the run in the path; every refusal is one 401."""
@@ -217,7 +325,7 @@ def require_lease(
     caller = (
         verify_runner_token(session, token.strip(), run_id) if scheme.lower() == "bearer" else None
     )
-    if caller is None:
+    if caller is None or not runners_allowed(session, caller.workspace_id, settings.environment):
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             detail="this route accepts only its own run's live lease token",
