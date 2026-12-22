@@ -40,6 +40,7 @@ from scf_api.services.mcp_transport import connection_transport_factory
 from scf_contracts import (
     ApprovalRequiredError,
     MCPAuditEntry,
+    MCPAuthType,
     MCPConnection,
     MCPResource,
     MCPResourceContent,
@@ -83,7 +84,8 @@ router = APIRouter(
 # owns the connection (cross-tenant enumeration/read/call/audit is impossible):
 #
 # * READ      — list/read resources + audit (all roles hold READ),
-# * WRITE     — register a connection (config mutation; viewer/agent-runner 403),
+# * WRITE     — register a connection (config mutation; viewer/agent-runner 403;
+#               one with authentication is admin-only),
 # * RUN_AGENT — call a tool (an action; member/agent-runner/admin, viewer 403).
 ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
@@ -256,7 +258,23 @@ def list_connections(manager: ManagerDep, principal: ReaderDep) -> list[MCPConne
 def create_connection(
     manager: ManagerDep, principal: WriterDep, connection: MCPConnection
 ) -> MCPConnection:
-    """Register an MCP connection (read-only by default; RFC 8707 bound on connect)."""
+    """Register an MCP connection (read-only by default; RFC 8707 bound on connect).
+
+    An admin's action when it, or the one it replaces, authenticates: that decides where
+    a stored token goes.
+    """
+    replaced = [
+        c
+        for c in manager.list_connections(workspace_id=principal.workspace_id)
+        if c.id == connection.id
+    ]
+    if any(c.auth.type is not MCPAuthType.NONE for c in [connection, *replaced]) and not can(
+        principal.role, Permission.ADMIN
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="registering an authenticated MCP connection requires the admin role",
+        )
     with _mcp_errors():
         return manager.register(connection, workspace_id=principal.workspace_id)
 

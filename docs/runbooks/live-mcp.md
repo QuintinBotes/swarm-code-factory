@@ -132,7 +132,8 @@ curl -X POST "$SCF_API_URL/auth/secrets" -H "Authorization: Bearer $SCF_API_KEY"
   -d '{"name": "mcp/confluence", "kind": "mcp_token", "secret": "<server token>"}'
 ```
 
-Then register the connection with `"token_ref": "secret://mcp/confluence"`. Without a
+Then register the connection with `"token_ref": "secret://mcp/confluence"`. Registering or
+replacing a connection whose `auth.type` is not `none` needs the admin role. Without a
 usable secret of that name in the same workspace, registering answers **422**. After you
 rotate the secret, register the connection again; a sync always reads the current value.
 
