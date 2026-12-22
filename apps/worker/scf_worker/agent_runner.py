@@ -1014,6 +1014,7 @@ def close_out_run(
             _prove_criteria_on_candidate(run, result)
             _escalate_unproven_work(run.objective, result)
             _check_claimed_criteria(run, result)
+        note_unchecked_change(result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -1120,6 +1121,25 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
     result.acceptance_criteria_satisfied = [p.id for p in proofs if p.verdict == PROVEN]
     if len(result.acceptance_criteria_satisfied) < len(proofs):
         _escalate(result, proof_summary(proofs))
+
+
+#: What an ungoverned run's result says when no declared check judged its change (#928).
+CHECKS_NOT_RUN = (
+    "The repository's declared checks (`commands` in .scf/policy.yaml) were not run on this "
+    "change. This run had no workflow run, and outside one they run only to judge the "
+    "acceptance criteria the agent claims. The governed path (WORKFLOW_ENGINE_BACKEND=temporal) "
+    "runs them on every change."
+)
+
+
+def note_unchecked_change(result: AgentRunResult) -> None:
+    """Say on the result that no declared check ran, so a success never reads as verified."""
+    head = result.artifacts.get("head_commit")
+    changed = head is not None and head != result.artifacts.get("base_commit")
+    if not changed or "declared_checks" in result.artifacts:
+        return
+    result.artifacts["checks_not_run"] = CHECKS_NOT_RUN
+    result.summary = f"{result.summary}\n\n{CHECKS_NOT_RUN}" if result.summary else CHECKS_NOT_RUN
 
 
 def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:

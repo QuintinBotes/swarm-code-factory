@@ -313,7 +313,10 @@ binds every activity except `scf.resume_agent`:
     with no workflow run gets `pull_request: {"status": "ungoverned_refused"}`.
   - In development without the durable engine, the direct path runs as before.
     Its pull request body says the run was ungoverned, and every run with no
-    workflow run records `governance: none` in its artifacts.
+    workflow run records `governance: none` in its artifacts. The repository's
+    declared checks run there only to judge acceptance criteria the agent claims;
+    a change none of them judged says so in `artifacts.checks_not_run`, its summary
+    and its pull request (#928).
   - Deployment: the production compose file passes `WORKFLOW_ENGINE_BACKEND`
     (default `temporal`) and the `TEMPORAL_*` settings to the API and the
     Celery worker, and starts the Temporal server and worker without a profile;
