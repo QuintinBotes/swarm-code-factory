@@ -43,6 +43,6 @@ spec:
                 values: [{{ .Release.Name }}]
               - key: app.kubernetes.io/component
                 operator: In
-                values: [api, worker, beat{{ if .Values.temporal.enabled }}, temporal-worker{{ end }}{{ if .Values.backup.enabled }}, backup{{ end }}]
+                values: [api, worker, beat{{ if .Values.temporal.enabled }}, temporal-worker{{ end }}]
 {{- end }}
 {{- end }}

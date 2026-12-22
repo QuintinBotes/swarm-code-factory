@@ -1,10 +1,10 @@
 """Print every image an install can pull, one reference per line (#370).
 
 The list covers the Helm chart with every optional part switched on (bundled
-datastores, reranker, OTel collector, backups, durable engine, Temporal dev server,
-the `helm test` pod) and the production and single-user compose stacks, including the
-sandbox images the worker starts. Air-gapped operators mirror this list; the release
-attaches it as ``images.txt``.
+datastores, reranker, durable engine, Temporal dev server, the `helm test` pod) and
+the production and single-user compose stacks, including the sandbox images the
+worker starts. Air-gapped operators mirror this list; the release attaches it as
+``images.txt``.
 
     python3 deploy/scripts/images_txt.py [--version X] [--resolve] > images.txt
 
@@ -37,10 +37,6 @@ COMPOSE_FILES = [
 # digest, once the release sets it); the other profiles add no third-party image.
 CHART_ARGS = [
     "--set", "reranker.enabled=true",
-    "--set", "otelCollector.enabled=true",
-    "--set", "backup.enabled=true",
-    "--set", "backup.withoutKeys=true",
-    "--set", "backup.existingClaim=backups",
     "--set", "temporal.enabled=true",
     "--set", "temporal.dev.enabled=true",
     "--set", "secrets.data.TEMPORAL_CODEC_KEY=images-txt",

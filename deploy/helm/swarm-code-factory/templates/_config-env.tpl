@@ -53,11 +53,6 @@ TEMPORAL_TASK_QUEUE: {{ .Values.temporal.taskQueue | quote }}
 TEMPORAL_LEGACY_NAMESPACE: {{ .Values.temporal.legacyNamespace | default "" | quote }}
 TEMPORAL_LEGACY_TASK_QUEUE: {{ .Values.temporal.legacyTaskQueue | default "" | quote }}
 {{- end }}
-{{- if .Values.otelCollector.enabled }}
-# --- Traces, and the libraries' own metrics, go to the chart's collector ---
-OBS_ENABLED: "true"
-OTEL_EXPORTER_OTLP_ENDPOINT: {{ printf "http://%s-otel-collector:4318" (include "swarm-code-factory.fullname" .) | quote }}
-{{- end }}
 MCP_GATEWAY_URL: {{ printf "http://%s-mcp-gateway:%d" (include "swarm-code-factory.fullname" .) (int .Values.mcpGateway.service.port) | quote }}
 # --- BYOK vault: the ACTIVE key VERSION is non-secret; the key MATERIAL
 #     (SCF_VAULT_KEYS) is in the Secret only (F37). ---

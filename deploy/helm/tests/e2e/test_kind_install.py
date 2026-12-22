@@ -27,17 +27,14 @@ Reuse an existing cluster (skip create/delete):
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import shutil
 import subprocess
 import sys
 import time
-import urllib.request
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
@@ -48,9 +45,8 @@ pytestmark = pytest.mark.kind
 
 E2E_DIR = Path(__file__).resolve().parent
 CHART_DIR = E2E_DIR.parents[1] / "swarm-code-factory"
-E2E_VALUES = CHART_DIR / "tests" / "e2e"
-VALUES_KIND = E2E_VALUES / "values.kind.yaml"
-DATASTORES = E2E_VALUES / "datastores.yaml"
+VALUES_KIND = CHART_DIR / "tests" / "e2e" / "values.kind.yaml"
+DATASTORES = CHART_DIR / "tests" / "e2e" / "datastores.yaml"
 
 NAMESPACE = "scf"
 RELEASE = "scf"
@@ -369,161 +365,6 @@ def _revisions(ctx: str, which: str) -> list[str]:
     )
     assert out.returncode == 0, out.stderr
     return sorted(line.split()[0] for line in out.stdout.splitlines() if line.strip())
-
-
-# --------------------------------------------------------------------------- #
-# #943: a real Prometheus and collector take what the chart installs.         #
-# --------------------------------------------------------------------------- #
-OPERATOR_BUNDLE = (
-    "https://github.com/prometheus-operator/prometheus-operator/releases/download/v0.96.0/bundle.yaml",
-    "c376a7be496538663958e2ac55ac726857f6b785384af9aa69f2bf4499b42be2",
-)
-
-
-def _prometheus(ctx: str, path: str) -> dict[str, Any]:
-    asked = _run(
-        [KUBECTL, "--context", ctx, "-n", "monitoring", "exec", "prometheus-main-0",
-         "-c", "prometheus", "--", "wget", "-qO-", f"http://localhost:9090/api/v1/{path}"]
-    )  # fmt: skip
-    return json.loads(asked.stdout)["data"] if asked.returncode == 0 else {}
-
-
-def _until(what: str, found: Callable[[], Any], expected: Any, seconds: int = 180) -> None:
-    deadline = time.monotonic() + seconds
-    while (last := found()) != expected:
-        assert time.monotonic() < deadline, f"{what}: {last!r}, not {expected!r}"
-        time.sleep(5)
-
-
-@requires_kind
-def test_monitoring_scrapes_loads_the_rules_and_collects_traces(
-    cluster: str, tmp_path: Path
-) -> None:
-    ctx = cluster
-    url, checksum = OPERATOR_BUNDLE
-    with urllib.request.urlopen(url, timeout=60) as response:
-        manifest = response.read()
-    assert hashlib.sha256(manifest).hexdigest() == checksum
-    bundle = tmp_path / "bundle.yaml"
-    bundle.write_bytes(manifest)
-    apply = [KUBECTL, "--context", ctx, "apply", "--server-side", "-f"]
-    for step in (
-        [*apply, str(bundle)],
-        [KUBECTL, "--context", ctx, "wait", "--for=condition=Established", "--timeout=60s",
-         "crd/prometheuses.monitoring.coreos.com"],
-        [*apply, str(E2E_VALUES / "monitoring.yaml")],
-    ):  # fmt: skip
-        done = _run(step)
-        assert done.returncode == 0, done.stderr
-
-    upgrade = _helm(
-        ctx, "upgrade", "--install", RELEASE, str(CHART_DIR), "-f", str(VALUES_KIND),
-        "-f", str(E2E_VALUES / "values.monitoring.yaml"), "--wait", "--timeout", "10m",
-    )  # fmt: skip
-    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
-
-    def jobs_up() -> dict[str, str]:
-        targets = _prometheus(ctx, "targets?state=active").get("activeTargets", [])
-        return {target["labels"]["job"]: target["health"] for target in targets}
-
-    jobs = ("scf-api", "scf-mcp-gateway", "otel-collector")
-    _until("scraped jobs", jobs_up, dict.fromkeys(jobs, "up"), seconds=300)
-
-    files = (CHART_DIR / "files" / "prometheus-rules").glob("*.yml")
-    groups = [group for file in files for group in yaml.safe_load(file.read_text())["groups"]]
-
-    def rules() -> dict[str, str]:
-        loaded = _prometheus(ctx, "rules").get("groups", [])
-        return {rule["name"]: rule["health"] for group in loaded for rule in group["rules"]}
-
-    names = {rule.get("alert") or rule["record"] for group in groups for rule in group["rules"]}
-    _until("rules", rules, dict.fromkeys(names, "ok"))
-
-    # A tenth of the traces are kept: none of 200 is as good as impossible.
-    with _api_url(ctx) as base:
-        for _ in range(200):
-            urllib.request.urlopen(f"{base}/health", timeout=10).close()
-
-    def traced() -> bool:
-        logs = _kubectl(ctx, "logs", f"deploy/{RELEASE}-otel-collector", "--tail=-1").stdout
-        return "ResourceSpans" in logs and "service.name: Str(scf-api)" in logs
-
-    _until("spans from the api", traced, True, seconds=60)
-
-
-# --------------------------------------------------------------------------- #
-# #939: the scheduled backup, run now, restores a wiped database and store.   #
-# --------------------------------------------------------------------------- #
-def _backup_job(ctx: str, name: str, *args: str) -> str:
-    """Run the CronJob's pod once, with ``args``, and return its log."""
-    made = _kubectl(
-        ctx, "create", "job", name, f"--from=cronjob/{RELEASE}-backup", "--dry-run=client",
-        "-o", "json",
-    )  # fmt: skip
-    assert made.returncode == 0, made.stderr
-    job = json.loads(made.stdout)
-    job["spec"]["template"]["spec"]["containers"][0]["args"] = list(args)
-    apply = [KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", "-"]
-    assert _run(apply, input=json.dumps(job)).returncode == 0
-
-    def ended() -> bool:
-        got = _kubectl(ctx, "get", "job", name, "-o", "jsonpath={.status.conditions[*].type}")
-        return "Complete" in got.stdout or "Failed" in got.stdout
-
-    _until(f"job {name} ended", ended, True, seconds=300)
-    log = _kubectl(ctx, "logs", f"job/{name}")
-    done = _kubectl(ctx, "get", "job", name, "-o", "jsonpath={.status.succeeded}")
-    assert done.stdout == "1", log.stdout + log.stderr
-    return log.stdout
-
-
-@requires_kind
-def test_a_scheduled_backup_restores_a_wiped_install(cluster: str, tmp_path: Path) -> None:
-    ctx = cluster
-    certificate = tmp_path / "backup-certificate.pem"
-    made = _run(
-        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=scf-backup",
-         "-keyout", str(tmp_path / "private.pem"), "-out", str(certificate)]
-    )  # fmt: skip
-    assert made.returncode == 0, made.stderr
-    claim = {
-        "apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "scf-backups"},
-        "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}},
-    }  # fmt: skip
-    apply = [KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", "-"]
-    assert _run(apply, input=json.dumps(claim)).returncode == 0
-    upgrade = _helm(
-        ctx, "upgrade", "--install", RELEASE, str(CHART_DIR), "-f", str(VALUES_KIND),
-        "--set", "backup.enabled=true", "--set-file", f"backup.certificate={certificate}",
-        "--set", "backup.existingClaim=scf-backups", "--wait", "--timeout", "10m",
-    )  # fmt: skip
-    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
-
-    token, state = _admin_token(ctx), tmp_path / "seed.json"
-    with _api_url(ctx) as base:
-        _seed("seed", base, token, state)
-    log = _backup_job(ctx, "backup-now", "once")
-    assert "==> encryption keys" in log
-    name = next(line for line in log.splitlines() if line.startswith("OK: ")).rpartition("/")[2]
-
-    def psql(statement: str) -> str:
-        pod = "deploy/scf-ext-postgres"
-        done = _kubectl(ctx, "exec", pod, "--", "psql", "-U", "scf", "-d", "scf", "-tAc", statement)
-        assert done.returncode == 0, done.stderr
-        return done.stdout.strip()
-
-    assert psql("SELECT current_setting('scf.backup_ok')") == "1"
-    psql("DROP SCHEMA public CASCADE")
-    psql("CREATE SCHEMA public")
-    wipe = "find /srv/scf/specs -mindepth 1 -delete"
-    assert _kubectl(ctx, "exec", f"deploy/{RELEASE}-api", "--", "sh", "-c", wipe).returncode == 0
-
-    _backup_job(ctx, "restore-now", "restore", name)
-    _kubectl(ctx, "rollout", "restart", f"deploy/{RELEASE}-api")
-    rolled = _kubectl(ctx, "rollout", "status", f"deploy/{RELEASE}-api", "--timeout=180s")
-    assert rolled.returncode == 0, rolled.stderr
-    with _api_url(ctx) as base:
-        _seed("verify", base, token, state)
 
 
 @requires_kind

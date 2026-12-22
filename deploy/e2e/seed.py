@@ -155,17 +155,7 @@ def verify(call: Call, state: dict[str, Any]) -> list[str]:
     )
     spec = state["spec"]
     check("spec", lambda: call("GET", f"/spec/specs/{spec['id']}")["name"] == spec["name"])
-    for fact in state.get("facts", []):  # only when seed_fact.py ran too
-        check(f"fact {fact['id']}", lambda f=fact: _fact_as_seeded(call, f))
     return failures
-
-
-def _fact_as_seeded(call: Call, fact: dict[str, Any]) -> bool:
-    changes = call("GET", f"/world/entities/{fact['entity_id']}/changes")["items"]
-    found = next(change["fact"] for change in changes if change["fact_id"] == fact["id"])
-    quotes = [evidence["quote"] for evidence in found["evidence"]]
-    reason = "retracted" if fact["withdrawn"] else None
-    return quotes == [fact["quote"]] and found["invalidated_reason"] == reason
 
 
 def main(argv: list[str] | None = None) -> int:

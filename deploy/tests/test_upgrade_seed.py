@@ -56,28 +56,6 @@ def test_verify_passes_when_everything_survived() -> None:
     assert seed_mod.verify(api, seed_mod.seed(api)) == []
 
 
-def test_verify_checks_a_fact_its_quote_and_that_it_is_withdrawn() -> None:
-    api = FakeApi()
-    state = seed_mod.seed(api)
-    state["facts"] = [
-        {"id": "kept", "entity_id": "e", "quote": "It is so.", "withdrawn": False},
-        {"id": "gone", "entity_id": "e", "quote": "It was so.", "withdrawn": True},
-    ]
-
-    def stored(fact_id: str, quote: str, reason: str | None) -> dict[str, Any]:
-        fact = {"evidence": [{"quote": quote}], "invalidated_reason": reason}
-        return {"fact_id": fact_id, "fact": fact}
-
-    changes = {
-        "items": [stored("kept", "It is so.", None), stored("gone", "It was so.", "retracted")]
-    }
-    api.objects["/world/entities/e/changes"] = changes
-    assert seed_mod.verify(api, state) == []
-
-    changes["items"] = [stored("kept", "", None), stored("gone", "It was so.", None)]
-    assert seed_mod.verify(api, state) == ["fact kept: wrong value", "fact gone: wrong value"]
-
-
 def test_verify_names_each_lost_item() -> None:
     api = FakeApi()
     state = seed_mod.seed(api)

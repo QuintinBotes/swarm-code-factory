@@ -104,8 +104,6 @@ INSTRUMENT_CATALOG: dict[str, Instrument] = {
         Instrument("scf_dependency_up", "gauge", ("dependency",)),
         Instrument("scf_database_connections_ratio", "gauge", ()),
         Instrument("scf_health_sampled_at_seconds", "gauge", ()),
-        Instrument("scf_backup_ok", "gauge", ()),
-        Instrument("scf_backup_due_timestamp_seconds", "gauge", ()),
     )
 }
 

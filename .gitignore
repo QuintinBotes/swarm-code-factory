@@ -44,8 +44,6 @@ pnpm-debug.log*
 # operators know which files to drop in (e.g. github-app.pem).
 deploy/secrets/*
 !deploy/secrets/README.md
-# deploy/scripts/backup.sh writes here by default.
-/backups/
 
 # Docker / local data
 deploy/docker-compose.override.yml

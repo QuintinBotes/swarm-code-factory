@@ -96,17 +96,3 @@ spec:
   selector: { app: scf-ext-redis }
   ports:
     - { port: 6379, targetPort: 6379 }
----
-# The chart's default-deny policy covers the whole namespace; these stand for stores
-# outside it.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: scf-ext-datastores
-spec:
-  podSelector:
-    matchExpressions:
-      - {key: app, operator: In, values: [scf-ext-postgres, scf-ext-redis]}
-  policyTypes: [Ingress]
-  ingress:
-    - {}

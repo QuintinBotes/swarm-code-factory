@@ -69,9 +69,11 @@ def test_values_with_shell_characters_are_copied_verbatim() -> None:
 
 def test_every_script_that_reads_a_project_variable_sources_the_helper() -> None:
     readers = [
+        "deploy/scripts/backup.sh",
         "deploy/scripts/install-runtimes.sh",
         "deploy/scripts/pin-digests.sh",
         "deploy/scripts/preflight.sh",
+        "deploy/scripts/restore.sh",
         "deploy/scripts/sbom.sh",
         "scripts/dev.sh",
     ]

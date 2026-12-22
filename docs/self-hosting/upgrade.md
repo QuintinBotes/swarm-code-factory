@@ -10,7 +10,7 @@ immediately before** and a **pinned version you can roll back to**.
 2. Take a full backup and confirm it completed — see [backup.md](backup.md):
 
    ```bash
-   deploy/scripts/backup.sh ./backups      # must end with OK, and exit 0
+   deploy/scripts/backup.sh ./backups
    ```
 
 3. Record the version you are on so you can roll back to it:

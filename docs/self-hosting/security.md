@@ -20,8 +20,8 @@ the encrypted BYOK vault in Postgres.
 
 - **`SECRET_KEY` is the master key.** The BYOK vault is encrypted at rest with
   it. If it leaks, rotate it and re-encrypt the vault. If it is lost, the vault
-  is unrecoverable. Scheduled backups hold it encrypted to a key only you have
-  ([backup.md](backup.md#encryption-keys)); it must never lie next to one in plain text.
+  is unrecoverable — keep an off-host copy with your backups' twin (never in the
+  same archive; see [backup.md](backup.md)).
 - **Never commit `.env`.** It is git-ignored by default. Restrict it on disk:
   `chmod 600 .env`.
 - **Secrets are redacted everywhere.** SCF redacts secret values from logs,
@@ -1059,7 +1059,7 @@ accidentally publishes internal benchmark scores. Before opting in:
 
 - [ ] All four core secrets are unique 32-byte random values.
 - [ ] `.env` is `chmod 600` and excluded from version control and backups.
-- [ ] Backups hold `SCF_SECRET_KEY` encrypted, and the private key that opens it is off the host and tried out.
+- [ ] An off-host copy of `SECRET_KEY` exists, stored apart from data backups.
 - [ ] Only `caddy` publishes host ports; `data` network is `internal`.
 - [ ] `DOMAIN` is set and Caddy has issued a valid certificate.
 - [ ] A credential rotation schedule is documented and owned.
