@@ -21,7 +21,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from scf_contracts import ModelMessage, ModelRequest
 from scf_world.ledger import Mood
-from scf_world.time import WorldBound, parse_bound, period_end
+from scf_world.time import (
+    DocumentDate,
+    WorldBound,
+    parse_bound,
+    period_end,
+    resolve_relative,
+)
 
 #: A statement given this many times in one reply: the model is going round in circles.
 MAX_REPEATS = 3
@@ -189,8 +195,12 @@ Field rules:
 - "time" says when the statement was true. Use "YYYY", "YYYY-MM",
   "YYYY-MM-DD" or a full ISO-8601 instant for "from" and "to", and copy
   into "words" the exact words inside the quote that carry that timing.
-  Leave a bound null when the quote does not state it. Relative wording
-  such as "last year" goes in "words" only, with both bounds null.
+  Leave a bound null when the quote does not state it. Copy relative wording
+  such as "last year" or "two months ago" into the bound it stands for just as
+  it is written, and never work out the date yourself.
+- When the text says what kind of thing something is ("Acme is a supplier"),
+  give "is a" as the phrase and the kind as the value, in the singular and
+  without an article ("supplier").
 - "mood" is null for plain claims. Use "plan" for intentions, "requirement"
   for obligations, and "condition" for hypotheticals.
 - "qualifiers" holds any extra detail that narrows the statement, as an
@@ -231,7 +241,7 @@ def build_request(
     )
 
 
-def _strip_fences(content: str) -> str:
+def strip_fences(content: str) -> str:
     text = content.strip()
     if text.startswith("```"):
         lines = text.splitlines()
@@ -304,7 +314,7 @@ def parse_reply(content: str) -> tuple[list[RawStatement], list[ExtractionDrop]]
     all drops the chunk as ``truncated_reply`` (it began like JSON) or
     ``malformed_item``.
     """
-    text = _strip_fences(content)
+    text = strip_fences(content)
     if not text:
         return [], [ExtractionDrop(DropReason.TRUNCATED_REPLY, {"text": ""})]
     try:
@@ -327,15 +337,23 @@ def parse_reply(content: str) -> tuple[list[RawStatement], list[ExtractionDrop]]
     return [], [ExtractionDrop(DropReason.MALFORMED_ITEM, {"text": text[:512]})]
 
 
-def _parse_stated_bound(text: str | None, *, is_end: bool, words: str | None = None) -> WorldBound:
+def _parse_stated_bound(
+    text: str | None,
+    *,
+    is_end: bool,
+    quote: str,
+    words: str | None = None,
+    document_date: DocumentDate | None = None,
+) -> WorldBound:
     if text is None:
         return WorldBound.unknown()
     try:
         bound = parse_bound(text, is_end=is_end)
     except ValueError:
-        # Relative words ("last year") stay unknown until a later pass can
-        # resolve them against the document's own date.
-        return WorldBound.unknown()
+        # Relative words ("last year") count from the document's date, when the quote has them.
+        if text.casefold() not in quote.casefold():
+            return WorldBound.unknown()
+        return resolve_relative(text, document_date, is_end=is_end)
     # The stated bound must be the date the quote's own words carry: its
     # year (from the text, since end bounds shift to the next period)
     # must appear in ``words``. Year only, so "2020-03" satisfies the
@@ -350,12 +368,15 @@ def verify(
     doc_head: str,
     items: Sequence[RawStatement],
     known_names: Sequence[str] = (),
+    *,
+    document_date: DocumentDate | None = None,
 ) -> tuple[list[VerifiedStatement], list[ExtractionDrop]]:
     """Check each raw statement against the chunk; keep only verbatim ones.
 
     ``known_names`` are names already recorded from earlier chunks of the
     same document (the prompt tells the model to resolve references to
-    them), so they count as present in the text for the name check.
+    them), so they count as present in the text for the name check. Dates in
+    words are worked out from ``document_date``.
     """
     haystack = "\n".join([doc_head, chunk_text, *known_names]).casefold()
     accepted: list[VerifiedStatement] = []
@@ -384,10 +405,19 @@ def verify(
             drops.append(ExtractionDrop(DropReason.TIME_NOT_IN_QUOTE, raw))
             continue
         words = time.words if time else None
-        from_bound = _parse_stated_bound(
-            time.from_text if time else None, is_end=False, words=words
+        from_bound, to_bound = (
+            _parse_stated_bound(
+                bound,
+                is_end=is_end,
+                quote=item.quote,
+                words=words,
+                document_date=document_date,
+            )
+            for bound, is_end in (
+                (time.from_text if time else None, False),
+                (time.to_text if time else None, True),
+            )
         )
-        to_bound = _parse_stated_bound(time.to_text if time else None, is_end=True, words=words)
         if (
             from_bound.instant is not None
             and to_bound.instant is not None

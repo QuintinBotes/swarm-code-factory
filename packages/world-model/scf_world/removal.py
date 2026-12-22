@@ -36,6 +36,7 @@ from scf_db.models.world import (
     WorldExtractionDrop,
     WorldFact,
     WorldMessage,
+    WorldFactLink,
     WorldProposal,
     WorldRemoval,
 )
@@ -223,6 +224,15 @@ class _Planner:
         ):
             for premise in premises:
                 proofs.setdefault(uuid.UUID(str(premise)), set()).add(derived)
+
+        # And a fact in a document's words with the one it gave in the vocabulary's (#762).
+        for said, given in self.session.execute(
+            select(WorldFactLink.open_fact_id, WorldFactLink.typed_fact_id).where(
+                WorldFactLink.workspace_id == self.workspace_id
+            )
+        ):
+            proofs.setdefault(said, set()).add(given)
+            proofs.setdefault(given, set()).add(said)
 
         covered: dict[uuid.UUID, FactData] = {}
         chosen: set[uuid.UUID] = set()

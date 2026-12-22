@@ -115,7 +115,12 @@ def db(workflow_db: Any) -> Any:
 
 
 def _client(db: Any, **settings: Any) -> TestClient:
-    config = Settings(ratelimit_enabled=False, public_leaderboard_enabled=True, **settings)
+    config = Settings(
+        ratelimit_enabled=False,
+        public_leaderboard_enabled=True,
+        runner_protocol_enabled=True,
+        **settings,
+    )
     app = db.install(create_app(config))
     benchmarks = BenchmarkService(session_factory=db.factory)  # the public leaderboard's reads
     app.dependency_overrides[get_benchmark_service] = lambda: benchmarks

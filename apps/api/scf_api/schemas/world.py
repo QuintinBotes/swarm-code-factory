@@ -25,7 +25,8 @@ class StatementIn(BaseModel):
     """A claim as callers state it: entities by id or by name.
 
     ``valid_from``/``valid_to`` take ``YYYY``, ``YYYY-MM``, ``YYYY-MM-DD``
-    or a full ISO-8601 instant (precision comes from the form); omitted
+    (also ``YYYY-Qn`` and ``YYYY-Wnn``) or a full ISO-8601 instant (precision comes from
+    the form); omitted
     means unknown/open.
     """
 
@@ -112,6 +113,10 @@ class FactOut(BaseModel):
     valid_from_precision: str
     valid_to: datetime | None
     valid_to_precision: str
+    #: For a fact whose start nobody knows: the day a document said it was so. It holds from
+    #: then on; before, SCF doesn't know. It is not when the fact started (``valid_from``).
+    known_on: datetime | None
+    known_on_precision: str
     end_derived: bool
     end_after_period: bool
     source_kind: str
@@ -125,6 +130,8 @@ class FactOut(BaseModel):
     removed_at: datetime | None = None
     removed_reason: str | None = None
     evidence: list[EvidenceOut] = Field(default_factory=list)
+    #: How documents put it, for a fact that a link gave (reads only).
+    words: list[str] = Field(default_factory=list)
     #: How it was worked out from other facts (reads only).
     why: WhyOut | None = None
 
@@ -250,6 +257,9 @@ class EntityProfileOut(BaseModel):
     #: The other things in the facts, by the id the fact gives. A merged thing is given as
     #: the one it became.
     neighbours: dict[uuid.UUID, NeighbourOut]
+    #: Facts, at either end, whose ``known_on`` is after ``at``: SCF doesn't know whether they
+    #: were so at that moment.
+    unknown: list[FactOut]
 
 
 class ChangeOut(BaseModel):
@@ -289,7 +299,7 @@ class TimelineOut(BaseModel):
 class IngestIn(BaseModel):
     source_ref: str = Field(min_length=1)
     title: str = ""
-    #: Bounded (422 past it): ingest runs in the request, one model call per batch.
+    #: Bounded (422 past it): one model call per page.
     text: str = Field(max_length=MAX_INGEST_CHARS)
     doc_time: datetime | None = None
 
@@ -307,6 +317,18 @@ class IngestOut(BaseModel):
     facts_withdrawn: int
 
 
+class IngestQueuedOut(BaseModel):
+    """A document of more than one page is read in the background (#932).
+
+    Poll ``GET /world/documents/{document_id}`` until ``status`` is ``done`` or ``failed``.
+    """
+
+    source_ref: str
+    document_id: uuid.UUID
+    status: str
+    pages: int
+
+
 class DocumentOut(BaseModel):
     """One version of a document read for facts (#760); never its text."""
 
@@ -317,6 +339,10 @@ class DocumentOut(BaseModel):
     source_ref: str
     path: str | None
     version: int
+    #: When the document says it was written, how exactly, and the words it was read from.
+    doc_date: datetime | None
+    doc_date_precision: str | None
+    doc_date_words: str | None
     status: str
     error: str | None
     attempts: int
@@ -413,11 +439,43 @@ class ProposalListOut(BaseModel):
 class ProposalDecisionIn(BaseModel):
     accept: bool
     reason: str | None = None
+    #: For a link: accept it, but to this relation or kind, or in this direction.
+    target_key: str | None = None
+    inverse: bool | None = None
 
 
 class ProposalDecisionOut(BaseModel):
     proposal: ProposalOut
     fact: FactOut | None = None
+
+
+class PhraseLinkOut(BaseModel):
+    """What a phrase, or a word for a kind, in documents means in the vocabulary."""
+
+    id: uuid.UUID
+    #: ``relation`` or ``class``.
+    kind: str
+    phrase: str
+    target_key: str
+    #: The phrase says the relation the other way round.
+    inverse: bool
+    state: str
+    #: Who decided it; ``scf:link`` for the vocabulary's own words.
+    decided_by: str
+    decided_by_name: str | None
+    created_at: datetime
+
+
+class PhraseLinksOut(BaseModel):
+    items: list[PhraseLinkOut]
+
+
+class PhraseLinkUndoneOut(BaseModel):
+    """A link taken back, and how many facts and kinds of things went with it."""
+
+    link: PhraseLinkOut
+    facts_withdrawn: int
+    things_changed: int
 
 
 class EntityEditIn(BaseModel):
@@ -642,6 +700,15 @@ class DriftOut(BaseModel):
 RUN_LESSONS_SETTING = "run_lessons"
 
 
+class UpkeepSettings(BaseModel):
+    """How many model calls a day may be spent on keeping the world model up (#762)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: 0, the default, is off.
+    calls_per_day: int = Field(default=0, ge=0, le=100_000)
+
+
 class RunLessonsSettings(BaseModel):
     """Whether finished runs that learned the hard way propose memory lessons (#400)."""
 
@@ -674,8 +741,12 @@ __all__ = [
     "FactWriteOut",
     "IngestIn",
     "IngestOut",
+    "IngestQueuedOut",
     "MergeIn",
     "MergeOut",
+    "PhraseLinkOut",
+    "PhraseLinkUndoneOut",
+    "PhraseLinksOut",
     "ProposalDecisionIn",
     "ProposalDecisionOut",
     "ProposalIn",
@@ -688,6 +759,7 @@ __all__ = [
     "RevertIn",
     "RunLessonsSettings",
     "StatementIn",
+    "UpkeepSettings",
     "ViolationOut",
     "VocabularyCheckOut",
     "VocabularyProblemOut",

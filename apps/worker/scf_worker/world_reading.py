@@ -8,6 +8,9 @@ A document is untrusted (ADR-0014): the model gets no tools, and its reply can o
 become facts and thrown-out items. A reading never changes a fact that is already
 recorded, and withdraws one only when its words are in no document any more (#761).
 
+A document of more than one page handed to ``POST /world/ingest`` is read here too (#932),
+and stored as the request stores a short one.
+
 The sweep also follows what the syncs found gone: a document that its source no longer
 has takes its facts with it, and brings them back when it returns.
 """
@@ -17,11 +20,11 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from scf_agent.providers import ModelClientConfig, build_model_client
 from scf_agent.providers.router import ModelRouter
@@ -39,8 +42,12 @@ from scf_obs.cost.repository import SqlCostLedger
 from scf_worker.beat import WORLD_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_world.documents import (
+    LEASE,
+    RETRY_AFTER,
     Claim,
+    _due,
     claim_document,
+    document_date_columns,
     due_documents,
     fail_document,
     prune_versions,
@@ -50,7 +57,7 @@ from scf_world.documents import (
     used_today,
     versions_kept,
 )
-from scf_world.reading import read_pages
+from scf_world.reading import find_document_date, given_document_date, read_pages, split_pages
 from scf_world.versions import changed_by_syncs, follow_sync, forget_deleted
 
 if TYPE_CHECKING:
@@ -65,21 +72,28 @@ PHASE = "world_read"
 MAX_READINGS = 2
 #: Seconds a reading may take; the lease on its document is five minutes longer.
 TIME_LIMIT = 1_800
-_MAX_TOKENS = 4_096
+MAX_TOKENS = 4_096
 
 #: A model client, its cheap tier model and its provider.
 Reader = tuple[ModelClient, str, str]
+
+
+@dataclass(frozen=True)
+class HandedClaim(Claim):
+    """A claimed document that was handed in, with what came with it."""
+
+    handed: dict[str, Any]
 
 
 class _NoLongerHeldError(Exception):
     """The document was taken away from this reading while it read."""
 
 
-def _utc_now() -> datetime:
+def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _default_reader() -> Reader | None:  # pragma: no cover - prod seam
+def default_reader() -> Reader | None:  # pragma: no cover - prod seam
     config = ModelClientConfig.from_env()
     if config is None:
         return None
@@ -114,10 +128,58 @@ def sweep(
             for source_id, limit in sources.items()
             if used_today(session, source_id, now=now) < limit
         ]
-        due = due_documents(session, open_today, now=now, limit=MAX_READINGS)
+        due = _due_handed(session, now)  # first: a person waits for these
+        due += due_documents(session, open_today, now=now, limit=MAX_READINGS - len(due))
     for document_id in due:
         start(str(document_id))
     return [str(document_id) for document_id in due]
+
+
+def _due_handed(session: Session, now: datetime) -> list[uuid.UUID]:
+    running = session.scalar(
+        select(func.count()).where(
+            WorldDocument.status == "running", WorldDocument.lease_until >= now
+        )
+    )
+    return list(
+        session.scalars(
+            select(WorldDocument.id)
+            .where(WorldDocument.handed.is_not(None), _due(now))
+            .order_by(WorldDocument.created_at, WorldDocument.id)
+            .limit(max(0, MAX_READINGS - (running or 0)))
+        )
+    )
+
+
+def _claim_handed(session: Session, document_id: uuid.UUID, *, now: datetime) -> Claim | None:
+    """Claim a due document that was handed in: it has no source, so no daily limit either."""
+    row = session.scalar(
+        select(WorldDocument)
+        .where(WorldDocument.id == document_id, WorldDocument.handed.is_not(None), _due(now))
+        .with_for_update(skip_locked=True)
+    )
+    if row is None or row.text is None or row.handed is None:
+        return None
+    row.attempts += 1
+    if row.attempts > len(RETRY_AFTER) + 1:
+        row.status, row.lease_until, row.handed = "failed", None, None
+        row.error = "the reading was interrupted every time it was tried"
+        return None
+    row.status, row.lease_until, row.next_attempt_at, row.error = "running", now + LEASE, None, None
+    pages = tuple(split_pages(row.source_ref, row.text))
+    row.pages = len(pages)
+    removals = make_world_service(session).repository.removals(row.workspace_id)
+    session.flush()
+    return HandedClaim(
+        document_id,
+        row.workspace_id,
+        row.source_ref,
+        removals.mask(str(row.handed["title"])),
+        row.text,
+        pages,
+        row.attempts,
+        row.handed,
+    )
 
 
 def _follow_syncs(factory: sessionmaker[Session], now: datetime) -> None:
@@ -154,7 +216,7 @@ def read_document(
     reader: Reader,
     *,
     meter: UsageMeter | None = None,
-    clock: Callable[[], datetime] = _utc_now,
+    clock: Callable[[], datetime] = utc_now,
 ) -> str:
     """Read one document: ``not_due``, ``done``, ``failed`` or ``dropped``; never raises.
 
@@ -162,7 +224,10 @@ def read_document(
     and marks the document done.
     """
     with factory() as session:
-        claim = claim_document(session, document_id, now=clock())
+        now = clock()
+        claim = _claim_handed(session, document_id, now=now) or claim_document(
+            session, document_id, now=now
+        )
         session.commit()
     if claim is None:
         return "not_due"
@@ -174,6 +239,11 @@ def read_document(
         logger.warning("reading document %s failed", document_id, exc_info=True)
         with factory() as session:
             fail_document(session, claim, f"{type(exc).__name__}: {exc}", now=clock())
+            session.execute(
+                update(WorldDocument)
+                .where(WorldDocument.id == document_id, WorldDocument.status == "failed")
+                .values(handed=None)
+            )
             session.commit()
         return "failed"
     return "done"
@@ -194,7 +264,7 @@ def _read(
     def complete(request: ModelRequest) -> ModelResponse:
         nonlocal calls
         calls += 1
-        response = client.complete(request.model_copy(update={"max_tokens": _MAX_TOKENS}))
+        response = client.complete(request.model_copy(update={"max_tokens": MAX_TOKENS}))
         usage = response.usage
         tokens_in = usage.input_tokens if usage else 0
         tokens_out = usage.output_tokens if usage else 0
@@ -224,6 +294,12 @@ def _read(
             raise _NoLongerHeldError
         return response
 
+    handed = claim.handed if isinstance(claim, HandedClaim) else {}
+    dated = (
+        given_document_date(datetime.fromisoformat(handed["doc_time"]))
+        if handed.get("doc_time")
+        else find_document_date(claim.text)
+    )
     reading = read_pages(
         claim.pages,
         title=claim.path,
@@ -231,6 +307,7 @@ def _read(
         complete=complete,
         model=model,
         strict=True,
+        document_date=dated,
     )
     with factory() as session:
         world = make_world_service(session, clock=clock)
@@ -241,16 +318,18 @@ def _read(
             session,
             claim,
             status="done",
+            handed=None,
             lease_until=None,
             facts=len(reading.statements),
             drops=len(reading.drops),
+            **document_date_columns(dated),
         ):
             raise _NoLongerHeldError
         result = world.store_reading(
             claim.workspace_id,
             reading,
             source_ref=claim.source_ref,
-            actor=ACTOR,
+            actor=handed.get("actor", ACTOR),
             document_id=claim.document_id,
         )
         _prune(session, claim)
@@ -289,22 +368,25 @@ def _prune(session: Session, claim: Claim) -> None:
 
 def _sweep_task() -> list[str]:  # pragma: no cover - prod seam
     from scf_worker.tasks.pm_dispatch import _session_factory
+    from scf_worker.world_upkeep import RUN_JOB_TASK, sweep_jobs
 
-    return sweep(
-        _session_factory(),
-        # A worker too busy to start one in ten minutes is asked again by a later sweep.
-        lambda document_id: celery_app.send_task(
-            READ_DOCUMENT_TASK, args=[document_id], expires=600
-        ),
-        reader_configured=ModelClientConfig.from_env() is not None,
-        now=_utc_now(),
-    )
+    factory, now = _session_factory(), utc_now()
+    configured = ModelClientConfig.from_env() is not None
+
+    # A worker too busy to start one in ten minutes is asked again by a later sweep.
+    def start(task: str) -> Callable[[str], object]:
+        return lambda row_id: celery_app.send_task(task, args=[row_id], expires=600)
+
+    return [
+        *sweep(factory, start(READ_DOCUMENT_TASK), reader_configured=configured, now=now),
+        *sweep_jobs(factory, start(RUN_JOB_TASK), model_configured=configured, now=now),
+    ]
 
 
 def _read_document_task(document_id: str) -> str:  # pragma: no cover - prod seam
     from scf_worker.tasks.pm_dispatch import _session_factory
 
-    reader = _default_reader()
+    reader = default_reader()
     if reader is None:
         return "no_model"
     return read_document(_session_factory(), uuid.UUID(document_id), reader)

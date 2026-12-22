@@ -122,7 +122,12 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     (
         "ApprovalRequest",
         "ApprovalRequest",
-        {"gate": "spec", "workflow_run_id": "{WorkflowRun}", "project_id": "{Project}"},
+        {
+            "gate": "spec",
+            "workflow_run_id": "{WorkflowRun}",
+            "project_id": "{Project}",
+            "agent_run_id": "{AgentRun}",
+        },
     ),
     ("ChangeAudit", "ChangeAudit", {"workflow_run_id": "{WorkflowRun}", "reason": "sampled"}),
     (
@@ -184,6 +189,9 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("SpecTask", f"={task_id_for('SPEC-1', 'SPEC-1-T1')}", {}),
     ("Constitution", "POST /spec/constitution", {"project_id": "{Project}"}),
     ("AgentRunLive", "AgentRun", {"status": "running"}),
+    ("ExternalRunner", "ExternalRunner", {"owner_user_id": "{User}", "name": "a-runner"}),
+    ("AgentRunParked", "AgentRun", {"inputs": {"objective": "a"}}),
+    ("ExternalRun", "ExternalRun", {"agent_run_id": "{AgentRunParked}", "started_by": "{User}"}),
     (
         "RunRecording",
         "RunRecording",
@@ -213,6 +221,17 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     ),
     ("WorldRelation", "POST /world/ontology/relations", {"key": "a_rel", "label": "A"}),
+    (
+        "WorldPhraseLink",
+        "WorldPhraseLink",
+        {
+            "kind": "relation",
+            "phrase_norm": "a phrase",
+            "target_key": "a_rel",
+            "target_fingerprint": "f",
+            "decided_by": "scf:link",
+        },
+    ),
     ("RelationKey", "=a_rel", {}),
     ("WorkflowDefinition", "POST /workflow/editor/definitions#name", {"name": "a_flow"}),
     ("RegistrySlug", "=a-reg", {}),
@@ -503,6 +522,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
     "POST /world/documents/{document_id}/restore": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
+    "DELETE /world/links/{link_id}": ("WorldPhraseLink",),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
     "PUT /world/ontology/classes/{key}": ("ClassKey",),
     "DELETE /world/ontology/classes/{key}": ("ClassKey",),
@@ -623,7 +643,6 @@ ROUTES: dict[str, tuple[str, ...]] = {
     ),
     **dict.fromkeys(
         [
-            "POST /integration/slack/approvals/{approval_id}/notify",
             "GET /approvals/{approval_id}",
             "GET /approvals/{approval_id}/context",
             "GET /approvals/{approval_id}/decisions",
@@ -792,6 +811,8 @@ NAMED: dict[str, str] = {
     # Before B makes a spec of its own (B's SPEC-1 has the same id as A's).
     "POST /context/assemble spec_ids": "Spec",
     "POST /context/assemble agent_run_id": "AgentRunLive",
+    "POST /runner/leases runner_id": "ExternalRunner",
+    "POST /runner/leases run_id": "AgentRunParked",
     "GET /board/tasks project_id": "Project",
     "GET /board/tasks epic_id": "Epic",
     "GET /board/tasks sprint_id": "Sprint",
@@ -870,6 +891,7 @@ NAMED: dict[str, str] = {
     "POST /approvals task_id": "Task",
     "POST /approvals agent_run_id": "AgentRun",
     "POST /approvals workflow_run_id": "WorkflowRun",
+    "GET /approvals agent_run_id": "AgentRun",
     "GET /approvals project_id": "Project",
     "GET /attestations agent_run_id": "AgentRun",
     "GET /attestations workflow_run_id": "WorkflowRun",
@@ -942,6 +964,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/drops": ("WorldExtractionDrop",),
     "GET /world/merges": ("WorldEntityMerge",),
     "GET /world/facts": ("WorldFact",),
+    "GET /world/links": ("WorldPhraseLink",),
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
     "GET /world/ontology/relations": ("WorldRelation",),
@@ -1020,6 +1043,7 @@ BODIES: dict[str, Any] = {
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
+    "POST /runner/leases run_id": {"runner_id": "{ExternalRunner}"},
     "POST /approvals": {"gate_type": "spec", "subject_type": "task"},
     # The caller's own project, so the commander and repository are what decide the answer.
     "POST /incidents": {"title": "x", "project_id": "{Project}"},
@@ -1106,6 +1130,7 @@ QUERIES: dict[str, dict[str, Any]] = {
 #: The types workspace B makes too, so B's own calls name B's parents. Types a workspace
 #: names itself (spec key, definition name, connection id, slug) are left out.
 B_SEEDS = {
+    "ExternalRunner",
     "Project",
     "MarketplaceRegistry",
     "RegistrySlug",
@@ -1210,6 +1235,10 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorldEvidence": ("GET /world/entities/{entity_id}",),
     "WorldExtractionDrop": ("POST /world/ingest",),
     "WorldFactFeedback": ("GET /world/facts",),
+    "WorldFactLink": ("GET /world/facts",),
+    # What was decided about a phrase: written with the decision, and listed nowhere.
+    "WorldCheck": ("POST /world/proposals/{proposal_id}/decision",),
+    "WorldJob": ("PUT /world/settings/upkeep",),
     "WorldRemoval": ("GET /world/facts", "POST /world/facts/{fact_id}/removal"),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
@@ -1218,6 +1247,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
         "GET /observability/analytics/lead-time",
         "GET /observability/analytics/outcomes",
     ),
+    "ExternalRun": ("POST /runner/leases",),
+    "ExternalRunnerOptIn": ("GET /runner/opt-in", "PUT /runner/opt-in"),
     "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
     # The caller's own marks, for the caller's own workspace and user (no identifier taken).
@@ -1228,6 +1259,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 NO_API_SURFACE: dict[str, str] = {
     "LineIntegrationSlot": "Taken and given up only by a line run's update_branch service "
     "body, for its own run's repository; no route serves it",
+    "AutomationTrigger": "Written by the producer of a trigger in its own workspace and read by "
+    "the worker's evaluation and sweep (#415); no route serves it",
     "HeldAutomationAction": "Read only by the release hook of its approval request, in that "
     "request's workspace (swept as ApprovalRequest); no route serves it",
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
@@ -1287,6 +1320,15 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
         "Run token only (require_run_token): every credential but the live token of the run "
         "in the path gets the same 401, so B's admin is refused whatever it names; "
         "test_run_token.py refuses another workspace's run token alike for any run id",
+    ),
+    **dict.fromkeys(
+        [
+            "POST /runner/runs/{run_id}/renew",
+            "POST /runner/runs/{run_id}/events",
+            "POST /runner/runs/{run_id}/result",
+        ],
+        "Lease token only (require_lease): every credential but the live lease token of the "
+        "run in the path gets the same 401 (test_runner_protocol.py)",
     ),
     "POST /integrations/pm/webhooks/{provider}/{connection_id}": (
         "Webhook (a non-goal of #189): authenticated by the connection's own shared secret"
@@ -1370,6 +1412,8 @@ NOT_NAMED: dict[str, str] = {
     "(test_the_handoff_is_stored_under_its_own_run_whatever_the_body_says)",
     "POST /agent/runs/{run_id}/record/handoff task_id": "Kept only in the run's own handoff; "
     "close-out acts on the task in the run's stored objective, never on this field",
+    "POST /runner/runs/{run_id}/events events[].event_id": "The runner's own idempotency key, "
+    "scoped to its leased run",
     "POST /agent/runs/{run_id}/record/usage request_id": "The call's own idempotency key, "
     "unique only inside the run token's workspace; the ledger keys are the token's run",
     "GET /observability/audit connection_id": "An MCP connection's id: a name its workspace "
@@ -1502,7 +1546,7 @@ def coverage() -> list[str]:
     from scf_api.main import create_app
     from scf_api.settings import Settings
 
-    app = create_app(Settings(public_leaderboard_enabled=True))
+    app = create_app(Settings(public_leaderboard_enabled=True, runner_protocol_enabled=True))
     spec = app.openapi()
     wrong: list[str] = []
     models = workspace_scoped_models()
@@ -1605,7 +1649,6 @@ class Tenants:
         self.client = client
         self.factory = factory
         self.database = database
-        self.stores: dict[str, Any] = {}
         self.spec: dict[str, Any] = client.app.openapi()  # type: ignore[attr-defined]
         self.ids: dict[uuid.UUID, dict[str, Any]] = {WORKSPACE_A: {}, WORKSPACE_B: {}}
         self.workspace = WORKSPACE_A
@@ -1639,8 +1682,6 @@ def tenants() -> Iterator[Tenants]:
     from scf_api.routers.agent import get_agent_enqueue
     from scf_api.routers.factory import get_wake_worker
     from scf_api.routers.integration import (
-        ApprovalStore,
-        get_approval_store,
         get_github_client,
         get_slack_notifier,
     )
@@ -1663,6 +1704,7 @@ def tenants() -> Iterator[Tenants]:
             "SCF_RATELIMIT_ENABLED": "false",
             "SCF_ALLOW_SCRIPTED_AGENT": "true",
             "SCF_DEV_INSECURE": "1",
+            "SCF_RUNNER_PROTOCOL_ENABLED": "true",
             **{f"SCF_{name}_BACKEND": "db" for name in _BACKENDS},
         }
         engine = create_engine(url)
@@ -1719,9 +1761,6 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_wake_worker] = lambda: lambda _resumed: None
                     app.dependency_overrides[get_readiness_check] = lambda: lambda *_: []
                     app.dependency_overrides[get_risk_rules_fetch] = lambda: lambda *_: None
-                    # The Slack approval routes resolve ids in this store.
-                    world.stores = {"approvals": ApprovalStore()}
-                    app.dependency_overrides[get_approval_store] = lambda: world.stores["approvals"]
                     notifier = mock.Mock()
                     notifier.notify_approval.return_value = SlackDeliveryResult(ok=False)
                     app.dependency_overrides[get_slack_notifier] = lambda: notifier
@@ -1852,15 +1891,6 @@ def seed(world: Tenants, workspace: uuid.UUID, names: set[str] | None = None) ->
             session.add(row)
             session.commit()
         ids[name] = row.id
-
-
-def seed_stores(world: Tenants, workspace: uuid.UUID) -> None:
-    """Put ``workspace``'s gate in the approval routes' in-memory store."""
-    from scf_contracts import ApprovalGate, ApprovalRequest
-
-    ids = world.ids[workspace]
-    gate = ApprovalRequest(id=ids["ApprovalRequest"], gate=ApprovalGate.SPEC)
-    world.stores["approvals"].create(gate, workspace_id=workspace)
 
 
 @contextmanager
@@ -1996,7 +2026,7 @@ def sweep(world: Tenants) -> list[str]:
         wrong += [f"{key}: A's list lacks its {n}" for n in names if str(theirs[n]) not in text]
     # Every write first answers A's own identifier unlike one that names nothing, so B's
     # refusal there proves something. Each probe starts from the seeds and puts them back
-    # (database and spec files; deletes last for the in-memory stores).
+    # (database and spec files).
     probes = [(key, None, None) for key in paths.keys() - set(reads) - UPSERTS.keys()]
     probes += [entry for entry in writes if f"{entry[0]} {entry[1]}" not in UPSERTS]
     for key, param, name in sorted(probes, key=lambda p: (p[0].startswith("DELETE"), p[0])):
@@ -2170,6 +2200,5 @@ def mcp_sweep(world: Tenants) -> list[str]:
 def run() -> list[str]:
     with tenants() as world:
         seed(world, WORKSPACE_A)
-        seed_stores(world, WORKSPACE_A)
         seed(world, WORKSPACE_B, B_SEEDS)
         return sweep(world)

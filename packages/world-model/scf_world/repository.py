@@ -33,7 +33,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import InstrumentedAttribute, Session
+from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
 from sqlalchemy.sql.elements import ColumnElement
 
 from scf_contracts.redaction import REDACTED, redact_secrets
@@ -48,11 +48,14 @@ from scf_db.models.world import (
     WorldExtractionDrop,
     WorldFact,
     WorldFactFeedback,
+    WorldFactLink,
+    WorldPhraseLink,
     WorldProposal,
     WorldRelation,
     WorldRemoval,
 )
 from scf_knowledge.removed import RemovalKey, Removals
+from scf_world.jobs import note_change
 from scf_world.ledger import (
     KNOWN_AS_KEY,
     ClassDef,
@@ -135,6 +138,11 @@ def _holds_at_sql(at: datetime) -> ColumnElement[bool]:
     moment = ensure_utc(at)
     return and_(
         or_(WorldFact.valid_from.is_(None), WorldFact.valid_from <= moment),
+        or_(
+            WorldFact.valid_from.is_not(None),
+            WorldFact.known_on.is_(None),
+            WorldFact.known_on <= moment,
+        ),
         or_(WorldFact.valid_to.is_(None), WorldFact.valid_to > moment),
     )
 
@@ -146,6 +154,29 @@ def _held_at_sql(as_of: datetime) -> ColumnElement[bool]:
         WorldFact.created_at <= moment,
         or_(WorldFact.invalidated_at.is_(None), WorldFact.invalidated_at > moment),
     )
+
+
+def _shown_sql(as_of: datetime | None = None) -> ColumnElement[bool]:
+    """Leaves out a fact in a document's own words while the one it gave in the vocabulary's
+    words is held: at ``as_of``, or now (#762)."""
+    typed = aliased(WorldFact)
+    held: list[ColumnElement[bool]] = [typed.invalidated_at.is_(None)]
+    if as_of is not None:
+        moment = ensure_utc(as_of)
+        held = [
+            typed.created_at <= moment,
+            or_(typed.invalidated_at.is_(None), typed.invalidated_at > moment),
+        ]
+    return ~exists(
+        select(WorldFactLink.id)
+        .join(typed, typed.id == WorldFactLink.typed_fact_id)
+        .where(WorldFactLink.open_fact_id == WorldFact.id, *held)
+    )
+
+
+def _known_after_sql(at: datetime) -> ColumnElement[bool]:
+    """Facts first known true after ``at``: whether they were at ``at``, nobody knows."""
+    return and_(WorldFact.valid_from.is_(None), WorldFact.known_on > ensure_utc(at))
 
 
 def _entity_as_of(
@@ -199,6 +230,8 @@ def _fact_data(row: WorldFact) -> FactData:
             InvalidatedReason(row.invalidated_reason) if row.invalidated_reason else None
         ),
         removed_at=ensure_utc(row.removed_at) if row.removed_at else None,
+        known_on=ensure_utc(row.known_on) if row.known_on else None,
+        known_on_precision=Precision(row.known_on_precision),
     )
 
 
@@ -338,6 +371,7 @@ class WorldRepository:
         )
         self._session.add(row)
         self._session.flush()
+        note_change(self._session, workspace_id)
         return _class_def(row)
 
     def get_class(self, workspace_id: uuid.UUID, key: str) -> ClassDef | None:
@@ -376,6 +410,7 @@ class WorldRepository:
         )
         self._session.add(row)
         self._session.flush()
+        note_change(self._session, workspace_id)
         return _relation_def(row)
 
     def get_relation(self, workspace_id: uuid.UUID, key: str) -> RelationDef | None:
@@ -409,6 +444,7 @@ class WorldRepository:
         row.iri = definition.iri
         row.updated_at = now
         self._session.flush()
+        note_change(self._session, workspace_id)
         return _class_def(row)
 
     def update_relation(
@@ -433,6 +469,7 @@ class WorldRepository:
         row.iri = definition.iri
         row.updated_at = now
         self._session.flush()
+        note_change(self._session, workspace_id)
         return _relation_def(row)
 
     def delete_class(self, workspace_id: uuid.UUID, key: str) -> None:
@@ -736,8 +773,8 @@ class WorldRepository:
         workspace_id: uuid.UUID,
         entity_id: uuid.UUID,
         *,
-        type_key: str,
-        source: str,
+        type_key: str | None,
+        source: str | None,
         now: datetime,
     ) -> EntityData:
         """Set an entity's type; a person-set type is final for models.
@@ -803,6 +840,8 @@ class WorldRepository:
             valid_from_precision=statement.valid_from.precision.value,
             valid_to=statement.valid_to.instant,
             valid_to_precision=statement.valid_to.precision.value,
+            known_on=statement.known_on.instant,
+            known_on_precision=statement.known_on.precision.value,
             end_derived=statement.end_derived,
             end_after_period=statement.valid_to.end_after_period,
             source_kind=source_kind.value,
@@ -828,6 +867,7 @@ class WorldRepository:
             if existing is None:
                 raise
             return _fact_data(existing), False
+        note_change(self._session, workspace_id)
         return _fact_data(row), True
 
     def _refuse_removed(self, workspace_id: uuid.UUID, statement: Statement) -> None:
@@ -888,6 +928,7 @@ class WorldRepository:
         if (result.rowcount or 0) != 1:
             raise ConflictError(f"fact {fact_id} is already invalidated")
         self._session.flush()
+        note_change(self._session, workspace_id)
         self._session.refresh(row)
         return _fact_data(row)
 
@@ -909,6 +950,7 @@ class WorldRepository:
             WorldFact.workspace_id == workspace_id,
             _holds_at_sql(at),
             _held_at_sql(as_of),
+            _shown_sql(as_of),
         )
         if subject_ids is not None:
             stmt = stmt.where(WorldFact.subject_id.in_(list(subject_ids)))
@@ -924,6 +966,28 @@ class WorldRepository:
         if offset:
             stmt = stmt.offset(offset)
         return [_fact_data(row) for row in self._session.scalars(stmt).all()]
+
+    def facts_known_later(
+        self,
+        workspace_id: uuid.UUID,
+        entity_ids: Sequence[uuid.UUID],
+        *,
+        at: datetime,
+        as_of: datetime,
+    ) -> list[FactData]:
+        """Facts about the things that SCF knows to hold only from some day after ``at``."""
+        rows = self._session.scalars(
+            select(WorldFact)
+            .where(
+                WorldFact.workspace_id == workspace_id,
+                _about(entity_ids),
+                _known_after_sql(at),
+                _held_at_sql(as_of),
+                _shown_sql(as_of),
+            )
+            .order_by(WorldFact.created_at, WorldFact.id)
+        )
+        return [_fact_data(row) for row in rows]
 
     def links(
         self,
@@ -948,6 +1012,7 @@ class WorldRepository:
                 WorldFact.mood.is_(None),
                 _holds_at_sql(at),
                 _held_at_sql(as_of),
+                _shown_sql(as_of),
                 WorldFact.object_id.is_not(None),
                 _about(entity_ids),
             )
@@ -974,6 +1039,7 @@ class WorldRepository:
                 WorldFact.workspace_id == workspace_id,
                 _holds_at_sql(at),
                 _held_at_sql(as_of),
+                _shown_sql(as_of),
                 func.coalesce(WorldFact.predicate_key, "") != "known_as",
                 _about(entity_ids),
             )
@@ -1036,12 +1102,13 @@ class WorldRepository:
     ) -> list[FactData]:
         """Every fact (any status) with one of ``entity_ids`` at either end, in date order.
 
-        A fact with only an end goes by that; one with no date at all comes last.
+        A fact without a start goes by the day it was known true on, or else by its end; one
+        with no date at all comes last.
         """
-        date = func.coalesce(WorldFact.valid_from, WorldFact.valid_to)
+        date = func.coalesce(WorldFact.valid_from, WorldFact.known_on, WorldFact.valid_to)
         rows = self._session.scalars(
             select(WorldFact)
-            .where(WorldFact.workspace_id == workspace_id, _about(entity_ids))
+            .where(WorldFact.workspace_id == workspace_id, _about(entity_ids), _shown_sql())
             .order_by(date.is_(None), date, WorldFact.created_at, WorldFact.id)
             .limit(limit)
             .offset(offset)
@@ -1066,7 +1133,7 @@ class WorldRepository:
         def events(kind: str, moment: InstrumentedAttribute[Any]) -> Select[str, uuid.UUID, Any]:
             stmt = select(
                 literal(kind).label("kind"), WorldFact.id.label("id"), moment.label("moment")
-            ).where(WorldFact.workspace_id == workspace_id, moment.is_not(None))
+            ).where(WorldFact.workspace_id == workspace_id, moment.is_not(None), _shown_sql())
             if entity_ids is not None:
                 stmt = stmt.where(_about(entity_ids))
             if since is not None:
@@ -1086,6 +1153,102 @@ class WorldRepository:
             .offset(offset)
         ).all()
         return [(kind, fact_id, ensure_utc(moment)) for kind, fact_id, moment in rows]
+
+    # --- words linked to the vocabulary (#762) -------------------------- #
+
+    def open_phrases(self, workspace_id: uuid.UUID) -> dict[str, int]:
+        """Each phrase, as written, that a live fact has instead of a relation; how many do."""
+        rows = self._session.execute(
+            select(WorldFact.phrase, func.count().label("uses"))
+            .where(*self._open(workspace_id))
+            .group_by(WorldFact.phrase)
+        )
+        return {row.phrase: row.uses for row in rows}
+
+    def open_facts(
+        self, workspace_id: uuid.UUID, phrases: Iterable[str], *, limit: int | None = None
+    ) -> list[FactData]:
+        """The live facts that say one of ``phrases``, as written, instead of a relation."""
+        rows = self._session.scalars(
+            select(WorldFact)
+            .where(*self._open(workspace_id), WorldFact.phrase.in_(list(phrases)))
+            .order_by(WorldFact.created_at, WorldFact.id)
+            .limit(limit)
+        )
+        return [_fact_data(row) for row in rows]
+
+    @staticmethod
+    def _open(workspace_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+        return (
+            WorldFact.workspace_id == workspace_id,
+            WorldFact.invalidated_at.is_(None),
+            WorldFact.layer == Layer.OPEN.value,
+        )
+
+    def phrase_links(self, workspace_id: uuid.UUID) -> list[WorldPhraseLink]:
+        return list(
+            self._session.scalars(
+                select(WorldPhraseLink)
+                .where(WorldPhraseLink.workspace_id == workspace_id)
+                .order_by(WorldPhraseLink.kind, WorldPhraseLink.phrase_norm)
+            )
+        )
+
+    def insert_fact_link(
+        self,
+        workspace_id: uuid.UUID,
+        *,
+        open_fact_id: uuid.UUID,
+        typed_fact_id: uuid.UUID,
+        phrase_link_id: uuid.UUID,
+        now: datetime,
+    ) -> None:
+        """Record that a fact in a document's words gave one in the vocabulary's, once."""
+        pair = select(WorldFactLink.id).where(
+            WorldFactLink.open_fact_id == open_fact_id,
+            WorldFactLink.typed_fact_id == typed_fact_id,
+        )
+        if self._session.scalar(pair) is not None:
+            return
+        self._session.add(
+            WorldFactLink(
+                workspace_id=workspace_id,
+                open_fact_id=open_fact_id,
+                typed_fact_id=typed_fact_id,
+                phrase_link_id=phrase_link_id,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        self._session.flush()
+
+    def fact_links_of(
+        self, workspace_id: uuid.UUID, typed_fact_ids: Sequence[uuid.UUID] | None = None
+    ) -> list[WorldFactLink]:
+        """Where these facts in the vocabulary's words came from; without ids, the live ones."""
+        stmt = select(WorldFactLink).where(WorldFactLink.workspace_id == workspace_id)
+        if typed_fact_ids is None:
+            stmt = stmt.join(WorldFact, WorldFact.id == WorldFactLink.typed_fact_id).where(
+                WorldFact.invalidated_at.is_(None)
+            )
+        else:
+            stmt = stmt.where(WorldFactLink.typed_fact_id.in_(list(typed_fact_ids)))
+        return list(
+            self._session.scalars(stmt.order_by(WorldFactLink.created_at, WorldFactLink.id))
+        )
+
+    def carry_fact_links(
+        self, workspace_id: uuid.UUID, old_id: uuid.UUID, new_id: uuid.UUID, *, now: datetime
+    ) -> None:
+        """Have a fact's corrected copy come from the same words."""
+        for link in self.fact_links_of(workspace_id, [old_id]):
+            self.insert_fact_link(
+                workspace_id,
+                open_fact_id=link.open_fact_id,
+                typed_fact_id=new_id,
+                phrase_link_id=link.phrase_link_id,
+                now=now,
+            )
 
     def successors(
         self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
@@ -1379,10 +1542,13 @@ class WorldRepository:
         workspace_id: uuid.UUID,
         *,
         status: ProposalStatus | None = None,
+        kind: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[ProposalData]:
         stmt = select(WorldProposal).where(WorldProposal.workspace_id == workspace_id)
+        if kind is not None:
+            stmt = stmt.where(WorldProposal.kind == kind)
         if status is not None:
             stmt = stmt.where(WorldProposal.status == status.value)
         rows = self._session.scalars(

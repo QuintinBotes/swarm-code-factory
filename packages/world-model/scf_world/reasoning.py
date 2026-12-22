@@ -66,6 +66,7 @@ class DerivedFact:
     rule: str
     premise_ids: tuple[uuid.UUID, ...]
     depth: int
+    known_on: WorldBound = field(default_factory=WorldBound.unknown)
 
     def to_statement(self) -> Statement:
         return Statement(
@@ -78,6 +79,7 @@ class DerivedFact:
             confidence=self.confidence,
             valid_from=self.valid_from,
             valid_to=self.valid_to,
+            known_on=self.known_on,
         )
 
 
@@ -111,6 +113,7 @@ class _Work:
     confidence: float
     depth: int
     asserted: bool
+    known_on: WorldBound
 
     def target(self) -> tuple[str, str]:
         if self.object_id is not None:
@@ -158,13 +161,18 @@ def _from_asserted(fact: FactData) -> _Work:
         confidence=fact.confidence,
         depth=0,
         asserted=True,
+        known_on=fact.known_bound,
     )
 
 
 def _intersect(
     premises: Sequence[_Work],
-) -> tuple[WorldBound, WorldBound] | None:
-    """Interval intersection with precision provenance; None when empty."""
+) -> tuple[WorldBound, WorldBound, WorldBound] | None:
+    """Interval intersection with precision provenance; None when empty.
+
+    The third is the day it is known true on, when some premise is known true only from a
+    day after every known start: then its own start is unknown.
+    """
     froms: list[tuple[datetime, Precision]] = []
     tos: list[tuple[datetime, Precision]] = []
     for premise in premises:
@@ -188,7 +196,16 @@ def _intersect(
         and from_bound.instant >= to_bound.instant
     ):
         return None
-    return from_bound, to_bound
+    days = [(p.known_on.instant, p.known_on) for p in premises if p.known_on.instant is not None]
+    known_on = max(days, key=lambda pair: pair[0])[1] if days else WorldBound.unknown()
+    if known_on.instant is not None:
+        if to_bound.instant is not None and known_on.instant >= to_bound.instant:
+            return None
+        if from_bound.instant is not None and from_bound.instant >= known_on.instant:
+            known_on = WorldBound.unknown()
+        else:
+            from_bound = WorldBound.unknown()
+    return from_bound, to_bound, known_on
 
 
 @dataclass(frozen=True)
@@ -203,6 +220,7 @@ class _Candidate:
     rule: str
     premise_ids: tuple[uuid.UUID, ...]
     depth: int
+    known_on: WorldBound
 
     def identity(self) -> tuple[str, str, str, str, str]:
         target = (
@@ -219,7 +237,9 @@ class _Candidate:
         )
 
     def sort_key(self) -> tuple[str, ...]:
-        return (*self.identity(), self.rule, ",".join(str(p) for p in self.premise_ids))
+        known_on = self.known_on.instant.isoformat() if self.known_on.instant else ""
+        premises = ",".join(str(p) for p in self.premise_ids)
+        return (*self.identity(), known_on, self.rule, premises)
 
     def key(
         self,
@@ -254,7 +274,7 @@ def _candidate(
     bounds = _intersect(premises)
     if bounds is None:
         return None
-    from_bound, to_bound = bounds
+    from_bound, to_bound, known_on = bounds
     return _Candidate(
         subject_id=subject_id,
         predicate_key=predicate_key,
@@ -266,6 +286,7 @@ def _candidate(
         rule=rule,
         premise_ids=tuple(p.id for p in premises),
         depth=depth,
+        known_on=known_on,
     )
 
 
@@ -490,6 +511,7 @@ def derive(
                 rule=candidate.rule,
                 premise_ids=candidate.premise_ids,
                 depth=candidate.depth,
+                known_on=candidate.known_on,
             )
             derived.append(fact)
             per_predicate[candidate.predicate_key] = (
@@ -508,6 +530,7 @@ def derive(
                 confidence=candidate.confidence,
                 depth=candidate.depth,
                 asserted=False,
+                known_on=candidate.known_on,
             )
             work.append(new_entry)
             next_frontier.append(new_entry)

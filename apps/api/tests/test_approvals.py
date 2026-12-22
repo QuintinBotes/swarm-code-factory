@@ -8,6 +8,7 @@ process-wide singleton performs.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -34,6 +35,7 @@ from scf_approval import (
     InMemoryActivityBus,
     InMemoryApprovalRepository,
 )
+from scf_approval.models import GateType
 from scf_approval.providers import InMemoryGrantStore, action_fingerprint
 from scf_contracts import UserRole
 from scf_db.models import AgentRun, AuditLog, Workspace
@@ -481,3 +483,26 @@ def test_a_workspace_setting_lets_requesters_decide_their_own_requests(
         select(AuditLog).where(AuditLog.action == "approvals.settings_updated")
     ).all()
     assert row.details == on
+
+
+def test_the_agent_run_filter_reaches_the_service(
+    make_client: Callable[..., TestClient], service: ApprovalService
+) -> None:
+    run = uuid.uuid4()
+
+    async def open_gate(workspace_id: uuid.UUID, agent_run_id: uuid.UUID | None) -> str:
+        gate = await service.create(
+            workspace_id=workspace_id,
+            gate_type=GateType.PR,
+            subject_type="changeset",
+            subject_id=uuid.uuid4(),
+            agent_run_id=agent_run_id,
+        )
+        return str(gate.id)
+
+    of_run = asyncio.run(open_gate(TEST_WORKSPACE_ID, run))
+    asyncio.run(open_gate(TEST_WORKSPACE_ID, None))
+    asyncio.run(open_gate(OTHER_WORKSPACE, run))
+    listed = make_client().get("/approvals", params={"agent_run_id": str(run)})
+    assert [row["id"] for row in listed.json()] == [of_run]
+    assert make_client().get("/approvals", params={"agent_run_id": "x"}).status_code == 422

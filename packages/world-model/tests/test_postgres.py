@@ -363,6 +363,7 @@ def test_sql_and_python_agree_on_what_is_true_and_known(
                 layer=Layer.OPEN.value,
                 valid_from=start,
                 valid_to=end,
+                known_on=known,
                 end_derived=end_derived,
                 source_kind=SourceKind.PERSON.value,
                 actor="u1",
@@ -372,8 +373,9 @@ def test_sql_and_python_agree_on_what_is_true_and_known(
                 invalidated_at=withdrawn,
                 invalidated_reason="retracted" if withdrawn else None,
             )
-            for start, end, end_derived, recorded, withdrawn in product(
-                (None, d1, d2), (None, d2, d3), (False, True), (d1, d2), (None, d2, d3)
+            for start, end, known, end_derived, recorded, withdrawn in product(
+                *((None, d1, d2), (None, d2, d3), (None, d1, d2)),
+                *((False, True), (d1, d2), (None, d2, d3)),
             )
         ]
         session.add_all(rows)
@@ -613,7 +615,13 @@ def _load_migration() -> ModuleType:
 def test_migration_upgrades_and_downgrades_cleanly(pg_engine: Engine) -> None:
     Base.metadata.create_all(pg_engine)
     # Later tables with FKs to 0041's must go before those can drop.
-    later = ["world_fact_feedback", "world_entity_past"]
+    later = [
+        "world_fact_feedback",
+        "world_entity_past",
+        "world_fact_link",
+        "world_phrase_link",
+        "world_check",
+    ]
     world_tables = [Base.metadata.tables[name] for name in [*WORLD_TABLES, *later]]
     Base.metadata.drop_all(bind=pg_engine, tables=world_tables)
     assert not (set(WORLD_TABLES) & set(inspect(pg_engine).get_table_names()))
@@ -881,7 +889,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
 
     clock.tick(days=1)
     plan = plan_removal(world, WS, fact_id)
-    assert {fact.layer for fact in plan.facts} == {Layer.TYPED, Layer.MEMORY, Layer.DERIVED}
+    assert {fact.layer for fact in plan.facts} == set(Layer)
     request_id, _ = remove_fact(
         world, WS, fact_id, digest=plan.digest, reason_kind="personal_data", actor="user:admin"
     )
@@ -895,7 +903,8 @@ def test_removing_a_fact_leaves_its_words_nowhere(
     assert len(session.scalars(select(RetrievalChunk.id)).all()) == passages
     assert session.scalar(select(func.count()).select_from(IdempotencyKey)) == 1
     terms = {t.term: t.df for t in session.scalars(select(RetrievalTermStat))}
-    rebuild_bm25_stats(session, WS)
+    rebuild_bm25_stats(sessionmaker(session.get_bind()), WS)
+    session.expire_all()
     assert {t.term: t.df for t in session.scalars(select(RetrievalTermStat))} == terms
 
     record = session.scalars(select(WorldRemoval).where(WorldRemoval.target_id == fact_id)).one()
@@ -1303,3 +1312,76 @@ def test_what_was_removed_for_good_stays_away_when_a_document_comes_back(
     session.commit()
     live = [f for f in world.query_facts(WS) if f.predicate_key != "known_as"]
     assert [(f.phrase, f.value) for f in live] == [("costs", "40")]
+
+
+# --- dates (#764) ------------------------------------------------------------ #
+
+
+def test_an_undated_fact_is_known_true_on_the_day_its_document_was_written(
+    library: Library,
+) -> None:
+    document = library.read("notes", "# Notes, 3 May 2026", "Orion uses Postgres.")
+    assert (document.doc_date, document.doc_date_precision, document.doc_date_words) == (
+        datetime(2026, 5, 3, tzinfo=UTC),
+        "day",
+        "3 May 2026",
+    )
+    [orion] = library.world.search_entities(WS, q="Orion")
+
+    def at(day: datetime) -> tuple[list[str | None], list[str | None]]:
+        profile = library.world.get_entity_profile(WS, orion.id, at=day)
+        return (
+            [fact.value for fact in profile.facts if fact.predicate_key != "known_as"],
+            [fact.value for fact in profile.unknown],
+        )
+
+    assert at(datetime(2026, 5, 3, tzinfo=UTC)) == (["Postgres"], [])
+    assert at(datetime(2026, 5, 2, tzinfo=UTC)) == ([], ["Postgres"])
+
+    # One that says no date gives none, whenever it was read.
+    undated = library.read("undated", "Orion employs Ada.")
+    assert undated.doc_date is None
+    assert "Ada" in at(datetime(2020, 1, 1, tzinfo=UTC))[0]
+
+
+def test_an_older_document_moves_the_day_a_fact_was_known_back(library: Library) -> None:
+    known = select(WorldFact.known_on, WorldFact.id).where(
+        WorldFact.phrase == "uses", WorldFact.invalidated_at.is_(None)
+    )
+    library.read("may", "# May, 3 May 2026", "Orion uses Postgres.")
+    library.read("june", "# June, 1 June 2026", "Orion uses Postgres.")
+    assert library.session.execute(known).one()[0] == datetime(2026, 5, 3, tzinfo=UTC)
+    library.read("april", "# April, 1 April 2026", "Orion uses Postgres.")
+    day, fact_id = library.session.execute(known).one()
+    assert day == datetime(2026, 4, 1, tzinfo=UTC)
+    quotes = library.world.evidence_for(WS, [fact_id])[fact_id]
+    assert {quote.source_ref for quote in quotes} == {"may", "june", "april"}
+
+
+def test_what_follows_moves_back_with_the_day_its_premise_was_known(library: Library) -> None:
+    world = library.world
+    world.create_relation(WS, key="uses", label="uses", kind=RelationKind.EVENT)
+    world.create_relation(WS, key="has", label="has", kind=RelationKind.EVENT)
+    relation = world.get_relation(WS, "uses")
+    assert relation is not None
+    world.update_relation(WS, replace(relation, sub_property_of="has"))
+    for ref, day in (("may", "3 May 2026"), ("april", "1 April 2026")):
+        library.read(ref, f"# {ref}, {day}", "Orion uses Postgres.")
+        world.derive(WS, actor="rules")
+    [derived] = world.query_facts(WS, layer=Layer.DERIVED, at=datetime(2026, 6, 1, tzinfo=UTC))
+    assert derived.known_on == datetime(2026, 4, 1, tzinfo=UTC)
+    assert world.derive(WS, actor="rules").created == 0
+
+
+def test_removing_a_fact_blanks_the_day_it_was_known(library: Library) -> None:
+    library.read("may", "# May, 3 May 2026", "Orion uses Postgres.")
+    [fact] = [f for f in library.world.query_facts(WS, at=FUTURE) if f.phrase == "uses"]
+    assert fact.known_on is not None
+    plan = plan_removal(library.world, WS, fact.id)
+    remove_fact(library.world, WS, fact.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    library.session.commit()
+    row = library.session.get_one(WorldFact, fact.id, populate_existing=True)
+    assert (row.known_on, row.known_on_precision) == (None, "unknown")
+
+
+FUTURE = datetime(2030, 1, 1, tzinfo=UTC)

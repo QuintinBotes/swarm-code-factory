@@ -85,6 +85,7 @@ def make_fact(
     invalidated_reason: InvalidatedReason | None = None,
     fact_id: uuid.UUID | None = None,
     qualifiers: Mapping[str, Any] | None = None,
+    known_on: datetime | None = None,
 ) -> FactData:
     """Build a FactData for pure-module tests (no database involved)."""
     return FactData(
@@ -114,6 +115,8 @@ def make_fact(
         recorded_at=recorded_at,
         invalidated_at=invalidated_at,
         invalidated_reason=invalidated_reason,
+        known_on=known_on,
+        known_on_precision=Precision.DAY if known_on is not None else Precision.UNKNOWN,
     )
 
 

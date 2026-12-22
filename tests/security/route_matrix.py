@@ -93,7 +93,6 @@ UNGUARDED: dict[str, str] = {
         [
             "POST /integration/github/webhooks",
             "POST /integration/slack/commands",
-            "POST /integration/slack/interactions",
             "POST /integrations/alerts/{provider}/webhook",
             "POST /integrations/pm/webhooks/{provider}/{connection_id}",
         ],
@@ -151,6 +150,16 @@ UNGUARDED: dict[str, str] = {
         "Run record (#256): require_run_token accepts only the live run token of the run in "
         "the path; every API key, session and personal token gets 401 "
         "(apps/api/tests/test_run_token.py)",
+    ),
+    **dict.fromkeys(
+        [
+            "POST /runner/runs/{run_id}/renew",
+            "POST /runner/runs/{run_id}/events",
+            "POST /runner/runs/{run_id}/result",
+        ],
+        "External runner (#208), mounted only when SCF_RUNNER_PROTOCOL_ENABLED is on: "
+        "require_lease accepts only the live lease token of the run in the path; every other "
+        "credential gets 401 (apps/api/tests/test_runner_protocol.py)",
     ),
     "WS /ws": "Pushes the workspace's events to the caller; what the client sends is ignored",
     "WS /ws/spec/{spec_id}": "Closes a socket that sends an edit without write "
@@ -271,6 +280,7 @@ DECLARED: dict[str, Permission] = {
             "DELETE /world/documents/{document_id}",
             "POST /world/documents/{document_id}/restore",
             "POST /world/proposals/{proposal_id}/decision",
+            "DELETE /world/links/{link_id}",
             "POST /world/merges",
             "POST /world/merges/{merge_id}/revert",
             "POST /world/derive",
@@ -293,7 +303,6 @@ DECLARED: dict[str, Permission] = {
             "POST /integration/github/repos/{connection_id}/sync",
             "POST /integration/github/pull-requests",
             "POST /integration/slack/notify",
-            "POST /integration/slack/approvals/{approval_id}/notify",
             "POST /approvals",
             "POST /tasks/{task_id}/held-out-scenarios",
             "GET /tasks/{task_id}/held-out-scenarios",
@@ -357,6 +366,7 @@ DECLARED: dict[str, Permission] = {
             "GET /world/facts/{fact_id}/feedback",
             "GET /world/facts/{fact_id}/why",
             "GET /world/proposals",
+            "GET /world/links",
             "GET /world/conflicts",
             "GET /world/drops",
             "GET /world/merges",
@@ -376,6 +386,7 @@ DECLARED: dict[str, Permission] = {
             "GET /world/conversations/{conversation_id}",
             "PATCH /world/conversations/{conversation_id}",
             "DELETE /world/conversations/{conversation_id}",
+            "GET /world/settings/upkeep",
             "GET /world/documents",
             "GET /world/documents/{document_id}",
             "GET /world/documents/{document_id}/versions",
@@ -519,6 +530,7 @@ DECLARED: dict[str, Permission] = {
             "PUT /ao/settings",
             "PUT /world/settings/run-lessons",
             "PUT /world/settings/chat",
+            "PUT /world/settings/upkeep",
             "GET /world/facts/{fact_id}/removal",
             "POST /world/facts/{fact_id}/removal",
             "POST /world/databases",
@@ -578,6 +590,8 @@ DECLARED: dict[str, Permission] = {
             "PUT /repositories/{connection_id}/autonomy/security-work",
             "PUT /integration/slack/digest",
             "PUT /integration/slack/paging",
+            "GET /runner/opt-in",
+            "PUT /runner/opt-in",
             "POST /observability/analytics/budgets",
             "PUT /observability/analytics/budgets/{budget_id}",
             "DELETE /observability/analytics/budgets/{budget_id}",
@@ -587,6 +601,8 @@ DECLARED: dict[str, Permission] = {
     **dict.fromkeys(
         [
             "POST /agent/runs",
+            "POST /runner/registrations",
+            "POST /runner/leases",
             "POST /agent/runs/{run_id}/fork",
             "POST /policy/simulate",
             "POST /policy/static-gate",

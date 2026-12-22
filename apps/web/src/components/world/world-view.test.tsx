@@ -22,6 +22,7 @@ import type {
 } from "@/lib/api/types";
 
 import { DocumentView } from "./document-view";
+import { formatValidBound } from "./world-format";
 import { WorldView } from "./world-view";
 
 let mockSearchParams = new URLSearchParams();
@@ -60,6 +61,8 @@ function fact(over: Partial<FactOut> = {}): FactOut {
     valid_from_precision: "year",
     valid_to: null,
     valid_to_precision: "unknown",
+    known_on: null,
+    known_on_precision: "unknown",
     end_derived: false,
     end_after_period: false,
     source_kind: "agent",
@@ -124,6 +127,7 @@ function profileFor(id: string): EntityProfileOut {
         }),
       ],
       neighbours: { ...neighbour(engine), ...neighbour(babbage) },
+      unknown: [],
     };
   }
   if (id === "e2") {
@@ -134,6 +138,7 @@ function profileFor(id: string): EntityProfileOut {
       facts: [],
       object_of: [fact()],
       neighbours: neighbour(ada),
+      unknown: [],
     };
   }
   if (id === "e3") {
@@ -153,6 +158,7 @@ function profileFor(id: string): EntityProfileOut {
       ],
       object_of: [],
       neighbours: neighbour(ada),
+      unknown: [],
     };
   }
   throw new ApiError(404, "GET /world/entities failed with 404", {
@@ -307,6 +313,52 @@ describe("WorldView", () => {
     );
   });
 
+  it("shows when a fact was known true as different from since when it holds", async () => {
+    const known = {
+      valid_from: null,
+      valid_from_precision: "unknown" as const,
+      known_on: "2026-04-14T00:00:00Z",
+      known_on_precision: "day" as const,
+    };
+    await selectAda(
+      makeClient({
+        getWorldEntity: vi.fn(() =>
+          Promise.resolve({
+            ...profileFor("e1"),
+            facts: [fact(), fact({ id: "f5", ...known })],
+            unknown: [
+              fact({
+                id: "f6",
+                ...known,
+                known_on: "2026-04-13T00:00:00Z",
+                known_on_precision: "week",
+              }),
+            ],
+          }),
+        ),
+      }),
+    );
+    expect(screen.getAllByText("1843 – open").length).toBeGreaterThan(0);
+    expect(screen.getByText("known true on 2026-04-14")).toBeInTheDocument();
+    const later = screen
+      .getByRole("heading", { name: "Not known for this time" })
+      .closest("section")!;
+    expect(
+      within(later).getByText(
+        "Ada Lovelace worked on Analytical Engine, known true on 2026-W16",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["2026-04-01", "quarter", "2026-Q2"],
+    ["2026-04-13", "week", "2026-W16"],
+    ["2024-12-30", "week", "2025-W01"],
+    ["2020-12-28", "week", "2020-W53"],
+  ] as const)("formats %s to the %s as %s", (day, precision, text) => {
+    expect(formatValidBound(`${day}T00:00:00Z`, precision)).toBe(text);
+  });
+
   it("says in words that a fact is a plan or a requirement", async () => {
     const client = makeClient({
       getWorldEntity: vi.fn(() =>
@@ -336,6 +388,20 @@ describe("WorldView", () => {
     expect(
       screen.getByRole("button", { name: /Ada Lovelace — plan: worked on →/ }),
     ).toBeInTheDocument();
+  });
+
+  it("shows a document's own words under the relation they were linked to", async () => {
+    const client = makeClient({
+      getWorldEntity: vi.fn((id: string) =>
+        Promise.resolve({
+          ...profileFor(id),
+          facts: [fact({ words: ["was busy with"] })],
+        }),
+      ),
+    });
+    await selectAda(client);
+    const words = screen.getByText("“was busy with”");
+    expect(words.closest("td")).toHaveTextContent(/^worked on/);
   });
 
   it("marks worked-out and disputed facts, and leads to why", async () => {
@@ -1562,6 +1628,8 @@ const memoir = {
   created_at: "2026-01-01T00:00:00Z",
   deleted_at: null,
   can_restore: false,
+  doc_date: null,
+  doc_date_precision: null,
 };
 
 function renderDocument(over: Record<string, unknown> = {}) {

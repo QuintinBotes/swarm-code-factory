@@ -21,7 +21,9 @@ class Precision(enum.StrEnum):
     """How precisely a world bound is known (the precision ladder)."""
 
     YEAR = "year"
+    QUARTER = "quarter"
     MONTH = "month"
+    WEEK = "week"
     DAY = "day"
     HOUR = "hour"
     MINUTE = "minute"
@@ -70,8 +72,14 @@ def bucket_start(instant: datetime, precision: Precision) -> datetime:
     match precision:
         case Precision.YEAR:
             return value.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+        case Precision.QUARTER:
+            first = value.month - (value.month - 1) % 3
+            return value.replace(month=first, day=1, hour=0, minute=0, second=0, microsecond=0)
         case Precision.MONTH:
             return value.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        case Precision.WEEK:  # from Monday
+            day = value.replace(hour=0, minute=0, second=0, microsecond=0)
+            return day - timedelta(days=day.weekday())
         case Precision.DAY:
             return value.replace(hour=0, minute=0, second=0, microsecond=0)
         case Precision.HOUR:
@@ -82,6 +90,12 @@ def bucket_start(instant: datetime, precision: Precision) -> datetime:
             return value.replace(microsecond=0)
         case Precision.UNKNOWN:
             raise ValueError("an unknown-precision bound has no bucket")
+
+
+def _add_months(first: datetime, months: int) -> datetime:
+    """The first day of a month, moved by ``months``."""
+    years, month = divmod(first.month - 1 + months, 12)
+    return first.replace(year=first.year + years, month=month + 1)
 
 
 def period_end(start: datetime, precision: Precision) -> datetime:
@@ -95,10 +109,12 @@ def period_end(start: datetime, precision: Precision) -> datetime:
     match precision:
         case Precision.YEAR:
             return value.replace(year=value.year + 1)
+        case Precision.QUARTER:
+            return _add_months(value, 3)
         case Precision.MONTH:
-            if value.month == 12:
-                return value.replace(year=value.year + 1, month=1)
-            return value.replace(month=value.month + 1)
+            return _add_months(value, 1)
+        case Precision.WEEK:
+            return value + timedelta(weeks=1)
         case Precision.DAY:
             return value + timedelta(days=1)
         case Precision.HOUR:
@@ -117,6 +133,8 @@ def bucket_end(instant: datetime, precision: Precision) -> datetime:
 
 
 _YEAR_RE = re.compile(r"^(\d{4})$")
+_QUARTER_RE = re.compile(r"^(\d{4})-Q([1-4])$")
+_WEEK_RE = re.compile(r"^(\d{4})-W(\d{2})$")
 _MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
 _DAY_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 # An ISO time-of-day tail: THH, THH:MM or THH:MM:SS (space separator allowed).
@@ -126,8 +144,8 @@ _TIME_TAIL_RE = re.compile(r"[Tt ](\d{2})(?::(\d{2}))?(?::(\d{2}))?")
 def parse_bound(text: str | None, *, is_end: bool = False) -> WorldBound:
     """Parse a stated time into a stored :class:`WorldBound`.
 
-    Accepts ``YYYY``, ``YYYY-MM``, ``YYYY-MM-DD`` or a full ISO-8601 instant;
-    precision comes from the form. A start bound is stored at its bucket
+    Accepts ``YYYY``, ``YYYY-Qn``, ``YYYY-MM``, ``YYYY-Wnn``, ``YYYY-MM-DD`` or a full
+    ISO-8601 instant; precision comes from the form. A start bound is stored at its bucket
     start; an end bound (``is_end=True``) at its bucket's exclusive end with
     ``end_after_period=True``. ``None``/empty yields the unknown bound.
     Anything else (relative words like "last year", garbage) raises
@@ -142,6 +160,14 @@ def parse_bound(text: str | None, *, is_end: bool = False) -> WorldBound:
     if match := _YEAR_RE.match(value):
         precision = Precision.YEAR
         start = datetime(int(match.group(1)), 1, 1, tzinfo=UTC)
+    elif match := _QUARTER_RE.match(value):
+        precision = Precision.QUARTER
+        start = datetime(int(match.group(1)), 3 * int(match.group(2)) - 2, 1, tzinfo=UTC)
+    elif match := _WEEK_RE.match(value):
+        precision = Precision.WEEK
+        start = datetime.fromisocalendar(int(match.group(1)), int(match.group(2)), 1).replace(
+            tzinfo=UTC
+        )
     elif match := _MONTH_RE.match(value):
         precision = Precision.MONTH
         start = datetime(int(match.group(1)), int(match.group(2)), 1, tzinfo=UTC)
@@ -176,6 +202,71 @@ def parse_bound(text: str | None, *, is_end: bool = False) -> WorldBound:
     return WorldBound(instant=start, precision=precision)
 
 
+@dataclass(frozen=True)
+class DocumentDate:
+    """When a document was written, no more exact than it says."""
+
+    #: The start of its ``precision`` bucket.
+    instant: datetime
+    precision: Precision
+    #: What it was read from; ``None`` when the caller gave it.
+    words: str | None = None
+
+
+#: From the longest unit to the shortest: a document's date gives nothing shorter than itself.
+_UNITS = (Precision.YEAR, Precision.QUARTER, Precision.MONTH, Precision.WEEK, Precision.DAY)
+_COUNTS = {
+    **{"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6},
+    **{"seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12},
+}
+_NAMED_DAYS = {"yesterday": -1, "today": 0, "tomorrow": 1}
+_UNIT = r"(?P<unit>year|quarter|month|week|day)"
+_LEAD_IN_RE = re.compile(r"^(?:(?:since|from|until|till|by|during|earlier|later)\s+)+")
+_NEAR_RE = re.compile(rf"^(?P<which>last|this|next)\s+{_UNIT}$")
+_COUNTED_RE = re.compile(
+    rf"^(?P<in>in\s+)?(?P<count>\d{{1,3}}|{'|'.join(_COUNTS)})\s+{_UNIT}s?"
+    r"(?:\s+(?P<way>ago|from\s+now))?$"
+)
+
+
+def resolve_relative(
+    text: str, document_date: DocumentDate | None, *, is_end: bool = False
+) -> WorldBound:
+    """The date that English words such as "last year" or "two months ago" stand for.
+
+    Worked out from the date of the document they are in, and as exact as their own unit:
+    "last year" is a year. Unknown without such a date, when that date is not as exact as the
+    words, and for words that name no date ("recently", "currently").
+    """
+    words = _LEAD_IN_RE.sub("", " ".join(text.casefold().split()))
+    if words in _NAMED_DAYS:
+        unit, steps = Precision.DAY, _NAMED_DAYS[words]
+    elif match := _NEAR_RE.match(words):
+        unit = Precision(match["unit"])
+        steps = {"last": -1, "this": 0, "next": 1}[match["which"]]
+    elif (match := _COUNTED_RE.match(words)) and bool(match["in"]) != bool(match["way"]):
+        unit = Precision(match["unit"])
+        count = match["count"]
+        steps = int(count) if count.isdigit() else _COUNTS[count]
+        steps = -steps if match["way"] == "ago" else steps
+    else:
+        return WorldBound.unknown()
+    if document_date is None or _UNITS.index(document_date.precision) < _UNITS.index(unit):
+        return WorldBound.unknown()
+    start = bucket_start(document_date.instant, unit)
+    try:
+        if unit is Precision.WEEK or unit is Precision.DAY:
+            start += timedelta(days=steps * (7 if unit is Precision.WEEK else 1))
+        else:
+            months = {Precision.YEAR: 12, Precision.QUARTER: 3, Precision.MONTH: 1}[unit]
+            start = _add_months(start, steps * months)
+        if is_end:
+            return WorldBound(period_end(start, unit), unit, end_after_period=True)
+    except (ValueError, OverflowError):  # before the year 1, or after 9999
+        return WorldBound.unknown()
+    return WorldBound(start, unit)
+
+
 def bound_from_stored(
     instant: datetime | None, precision: str, *, end_after_period: bool = False
 ) -> WorldBound:
@@ -190,12 +281,14 @@ def bound_from_stored(
 
 
 class FactTimes(Protocol):
-    """The four timestamps the two predicates read (structural, no import)."""
+    """The timestamps the two predicates read (structural, no import)."""
 
     @property
     def valid_from(self) -> datetime | None: ...
     @property
     def valid_to(self) -> datetime | None: ...
+    @property
+    def known_on(self) -> datetime | None: ...
     @property
     def recorded_at(self) -> datetime: ...
     @property
@@ -206,10 +299,12 @@ def holds_at(fact: FactTimes, at: datetime) -> bool:
     """World clock: was the fact true at instant ``at``?
 
     ``(valid_from is None or valid_from <= at) and (valid_to is None or at <
-    valid_to)`` — start-inclusive, end-exclusive.
+    valid_to)`` — start-inclusive, end-exclusive. One whose start is unknown but that was
+    ``known_on`` a day holds from that day; before it, nobody knows.
     """
     moment = ensure_utc(at)
-    if fact.valid_from is not None and ensure_utc(fact.valid_from) > moment:
+    since = fact.valid_from or fact.known_on
+    if since is not None and ensure_utc(since) > moment:
         return False
     return fact.valid_to is None or moment < ensure_utc(fact.valid_to)
 
@@ -243,6 +338,7 @@ def intervals_overlap(
 
 
 __all__ = [
+    "DocumentDate",
     "FactTimes",
     "Precision",
     "WorldBound",
@@ -255,4 +351,5 @@ __all__ = [
     "intervals_overlap",
     "parse_bound",
     "period_end",
+    "resolve_relative",
 ]

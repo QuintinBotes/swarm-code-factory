@@ -25,7 +25,10 @@ function source(over: Partial<KnowledgeSourceSummary> = {}): KnowledgeSourceSumm
     tracker: null,
     syncable: false,
     sync_mode: "full",
+    sync_status: null,
+    sync_error: null,
     last_synced_at: "2026-11-01T00:00:00Z",
+    last_synced_commit: "0123456789abcdef0123456789abcdef01234567",
     freshness_sla_minutes: 60,
     stale: true,
     chunk_count: 340,
@@ -55,6 +58,7 @@ const tracker = source({
   tracker: "github",
   syncable: true,
   last_synced_at: null,
+  last_synced_commit: null,
   stale: false,
   freshness_sla_minutes: null,
   chunk_count: 0,
@@ -90,6 +94,7 @@ const searchResponse: KnowledgeSearchResponse = {
       source_uri: "https://github.com/o/forge",
       path: "issues/9",
       content: hostile,
+      url: "https://github.com/o/forge/issues/9",
       metadata: { source_kind: "url" },
       source: "url:https://github.com/o/forge:issues/9",
     }),
@@ -180,6 +185,7 @@ describe("KnowledgeView", () => {
       within(row).getByRole("meter", { name: "Embedding coverage for forge repo" }),
     ).toHaveAttribute("aria-valuenow", "4");
     expect(within(row).getByText("Stale")).toBeInTheDocument();
+    expect(within(row).getByText("0123456789ab")).toBeInTheDocument();
 
     const trackerRow = screen.getByText("forge tracker").closest("tr") as HTMLElement;
     expect(within(trackerRow).queryByText("Stale")).toBeNull();
@@ -343,6 +349,67 @@ describe("KnowledgeView", () => {
     renderView(member, <RoleProbe client={member} />);
     await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("member"));
     expect(screen.queryByLabelText("Checkout path")).toBeNull();
+  });
+
+  it("adds the issues and pull requests of a connected GitHub repository", async () => {
+    const repo = (id: string, path: string, over = {}) => ({
+      id,
+      provider: "github",
+      host: "github.com",
+      path,
+      repo_id: "1",
+      installation_id: null,
+      default_branch: "main",
+      policy_profile_id: null,
+      is_active: true,
+      ...over,
+    });
+    const created = source({ id: "s6", name: "acme/widgets issues", tracker: "github" });
+    const createIssuesKnowledgeSource = vi.fn(() => Promise.resolve(created));
+    const client = makeClient({
+      me: asAdmin(),
+      createIssuesKnowledgeSource,
+      listRepositories: vi.fn(() =>
+        Promise.resolve([
+          repo("r1", "acme/widgets"),
+          repo("r2", "acme/old", { is_active: false }),
+          repo("r3", "acme/elsewhere", { provider: "gitlab" }),
+        ]),
+      ),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+
+    const what = await screen.findByLabelText("What to read");
+    expect(within(what).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Files",
+      "Issues and pull requests",
+    ]);
+    await user.selectOptions(what, "Issues and pull requests");
+    expect(screen.queryByLabelText("Checkout path")).toBeNull();
+    await screen.findByRole("option", { name: "acme/widgets" });
+    expect(screen.queryByRole("option", { name: "acme/old" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "acme/elsewhere" })).toBeNull();
+    await user.selectOptions(screen.getByLabelText("Repository"), "acme/widgets");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+
+    expect(createIssuesKnowledgeSource).toHaveBeenCalledWith("r1", undefined);
+    expect(await screen.findByText(/Added acme\/widgets issues\./)).toBeInTheDocument();
+  });
+
+  it("shows why the last sync of a source failed", async () => {
+    renderView(
+      makeClient({
+        listKnowledgeSources: vi.fn(() =>
+          Promise.resolve([
+            { ...tracker, sync_status: "failed", sync_error: "tracker_not_connected: no GitHub" },
+          ]),
+        ),
+      }),
+    );
+    expect(
+      await screen.findByText("Last sync failed: tracker_not_connected: no GitHub"),
+    ).toBeInTheDocument();
   });
 
   it("shows a sync refusal on its row", async () => {
@@ -637,6 +704,11 @@ describe("KnowledgeView", () => {
     expect((window as unknown as { pwned?: boolean }).pwned).toBeUndefined();
     expect(within(items[1]).getByText("forge tracker")).toBeInTheDocument();
     expect(within(items[1]).getByText("External content (tracker item)")).toBeInTheDocument();
+    expect(within(items[1]).getByRole("link", { name: "Open on GitHub issues/9" })).toHaveAttribute(
+      "href",
+      "https://github.com/o/forge/issues/9",
+    );
+    expect(within(items[0]).queryByRole("link")).toBeNull();
     expect(within(items[2]).getByText("External content (commit message)")).toBeInTheDocument();
   });
 
