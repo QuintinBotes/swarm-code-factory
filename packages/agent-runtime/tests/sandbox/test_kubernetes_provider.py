@@ -9,7 +9,11 @@ backends. A live kind test belongs to #234 and the pod escape suite to #243.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import shlex
+import shutil
+import socket
+import subprocess
 import sys
 import uuid
 from dataclasses import dataclass, field
@@ -36,6 +40,7 @@ from scf_agent.sandbox import (
 )
 from scf_agent.sandbox import kubernetes as kubernetes_module
 from scf_agent.sandbox import microvm as microvm_module
+from scf_agent.sandbox.kubernetes import _POLICY_CHECK
 from scf_contracts import (
     SANDBOX_KIND_RANK,
     PolicySandboxBlock,
@@ -162,6 +167,12 @@ class FakeKubernetes:
     created: list[dict[str, Any]] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     exec_calls: list[dict[str, Any]] = field(default_factory=list)
+    #: What the check for the pod's network policy finds, and each command that ran it.
+    policy_check: FakeExec = field(default_factory=lambda: FakeExec(stdout=b"blocked\n"))
+    policy_checks: list[str] = field(default_factory=list)
+    #: Whether the worker reaches the checked address, per connection (then: yes).
+    worker_reaches: list[bool] = field(default_factory=list)
+    connected: list[tuple[str, int]] = field(default_factory=list)
 
     def _api(self) -> None:
         if not self.reachable:
@@ -218,11 +229,33 @@ class FakeKubernetes:
         )
 
     def pod_exec(self, name: str, namespace: str, **kwargs: Any) -> FakeWS:
+        if "/dev/tcp/" in kwargs["command"][-1]:
+            assert self.exec_calls == []  # nothing runs before the policy is in effect
+            self.policy_checks.append(kwargs["command"][-1])
+            return FakeWS(self.policy_check)
         self.exec_calls.append({"name": name, "namespace": namespace, **kwargs})
         return FakeWS(self.exec_results.pop(0) if self.exec_results else FakeExec())
 
+    def connect(self, address: tuple[str, int], timeout: float) -> Any:
+        self.connected.append(address)
+        if self.worker_reaches and not self.worker_reaches.pop(0):
+            raise ConnectionRefusedError("connection refused")
+        peer = SimpleNamespace(getpeername=lambda: ("10.96.0.1", address[1]))
+        return contextlib.nullcontext(peer)
+
     def clients(self) -> dict[str, Any]:
-        return {"core_api": self, "node_api": self, "pod_exec": self.pod_exec}
+        return {
+            "core_api": self,
+            "node_api": self,
+            "pod_exec": self.pod_exec,
+            "connect": self.connect,
+        }
+
+
+@pytest.fixture(autouse=True)
+def _in_a_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "443")
 
 
 def _provider(
@@ -265,6 +298,7 @@ def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
             "SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS": "gv",
             "SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS": "kata",
             "SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS": "30",
+            "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS": "probe.example:80",
         }
     )
     assert settings.backend == "kubernetes"
@@ -272,6 +306,7 @@ def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
     assert settings.k8s_gvisor_runtime_class == "gv"
     assert settings.k8s_microvm_runtime_class == "kata"
     assert settings.k8s_pod_start_timeout_seconds == 30
+    assert settings.k8s_policy_check_address == "probe.example:80"
 
 
 def test_an_unknown_backend_is_refused() -> None:
@@ -627,6 +662,79 @@ async def test_a_pod_still_pending_at_the_deadline_fails_and_is_deleted() -> Non
     with pytest.raises(SandboxStartupError, match="did not start"):
         await _provider(kube, pod_start_timeout_seconds=0).create(_spec())
     assert kube.pods == {}
+
+
+# -- 5b. no session before the pod's network policy is in effect ------------------- #
+
+
+@pytest.mark.parametrize("network", list(SandboxNetwork))
+async def test_a_session_waits_until_the_network_policy_is_in_effect(
+    network: SandboxNetwork,
+) -> None:
+    kube = FakeKubernetes()
+    session = await _provider(kube).create(_spec(network=network, setup_commands=["make setup"]))
+    [check] = kube.policy_checks
+    assert "10.96.0.1 443" in check
+    assert kube.connected == [("10.96.0.1", 443)] * 2  # the worker reaches it before and after
+    assert len(kube.exec_calls) == 1  # the setup command, after the check
+    assert list(kube.pods) == [session.sandbox_id]
+
+
+@pytest.mark.parametrize(
+    ("check", "reason"),
+    [
+        (FakeExec(stdout=b"open\n"), "still reaches 10.96.0.1 port 443"),
+        (FakeExec(stdout=b"unknown\n"), "needs bash and timeout"),
+        (FakeExec(exit_code=127, stderr=b"bash: not found"), "bash: not found"),
+        (FakeExec(exit_code=None), "exit status is unknown"),
+    ],
+    ids=["no-policy-in-time", "no-connection-tried", "no-bash", "exec-failed"],
+)
+async def test_a_pod_without_its_network_policy_is_refused_and_deleted(
+    check: FakeExec, reason: str
+) -> None:
+    kube = FakeKubernetes(policy_check=check)
+    with pytest.raises(SandboxStartupError, match=reason):
+        await _provider(kube).create(_spec(setup_commands=["make setup"]))
+    assert kube.exec_calls == []
+    assert len(kube.deleted) == 1 and kube.pods == {}
+
+
+async def test_an_address_that_stops_answering_does_not_pass_for_a_blocked_one() -> None:
+    kube = FakeKubernetes(worker_reaches=[True, False])
+    with pytest.raises(SandboxStartupError, match=r"cannot reach 10\.96\.0\.1 port 443 either"):
+        await _provider(kube).create(_spec())
+    assert len(kube.deleted) == 1 and kube.pods == {}
+
+
+async def test_no_pod_starts_when_the_policy_could_not_be_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kube = FakeKubernetes(worker_reaches=[False])
+    with pytest.raises(SandboxStartupError, match="cannot reach"):
+        await _provider(kube).create(_spec())
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST")
+    with pytest.raises(SandboxStartupError, match="SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS"):
+        await _provider(kube).create(_spec())
+    assert kube.created == []
+    await _provider(kube, policy_check_address="scf-api.scf:8000").create(_spec())
+    assert kube.connected[-2:] == [("scf-api.scf", 8000), ("10.96.0.1", 8000)]
+
+
+def test_the_policy_check_tells_an_open_address_from_a_closed_one() -> None:
+    bash = shutil.which("bash")
+    assert bash is not None
+
+    def check(port: int, *, path: str | None = None) -> str:
+        command = [bash, "-c", _POLICY_CHECK, "_", "127.0.0.1", str(port), "2"]
+        env = {"PATH": path} if path else None
+        return subprocess.run(command, capture_output=True, text=True, env=env).stdout.strip()
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        assert check(port) == "open"
+    assert check(port) == "blocked"
+    assert check(port, path="/nowhere") == "unknown"  # no timeout: nothing was tried
 
 
 async def test_a_missing_client_library_fails_closed(monkeypatch) -> None:
