@@ -148,6 +148,7 @@ from scf_worker.run_workspace import (
     run_declared_checks,
     run_e2e_check,
 )
+from scf_worker.station_agent import run_station_agent
 from scf_worker.tasks.approvals import _expire_gate, _to_domain
 from scf_workflow.red_team_gate import (
     RED_TEAM_REQUIRED,
@@ -941,15 +942,17 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
     """
 
     def run(inp: RunAgentInput) -> AgentRunResultDTO:
+        executor = configured_executor()
         if inp.station_visit_id is not None:
-            # shortcut: no station agent body yet (role tools, objective, token cap,
-            # decision), so a line's agent station must not run the task's agent; bind
-            # one here when station agents ship. The station reads ``not_configured``.
-            raise ApplicationError(
-                "scf.run_agent does not serve line station inputs on this worker yet (ADR-0007)",
-                type="ActivityNotConfigured",
-                non_retryable=True,
-            )
+            if executor != INLINE:
+                # shortcut: a unit works on its own clone, and a line's stations share the
+                # worker's worktree; launch one per station when a unit can take that branch.
+                raise ApplicationError(
+                    f"a line's agent station needs SCF_RUN_EXECUTOR=inline, not {executor}",
+                    type="ActivityNotConfigured",
+                    non_retryable=True,
+                )
+            return run_station_agent(factory, inp, _owned_run)
         agent_run_id = uuid.uuid5(inp.workflow_run_id, inp.idempotency_key)
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
@@ -1044,7 +1047,6 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                 )
             )
             session.commit()
-        executor = configured_executor()
         if executor != INLINE:  # the run's own unit runs the loop (#240)
             return _workflow_result(agent_run_id, run_in_unit(objective, executor))
         result, _ = run_agent_objective(objective, deliver=False)

@@ -81,7 +81,7 @@ def test_live_notify_posts_to_test_channel(notifier: SlackNotifier) -> None:
 
 
 def test_live_notify_approval_block_kit(notifier: SlackNotifier) -> None:
-    """AC2: a real Block Kit approval message posts with the action buttons."""
+    """AC2: a real approval message posts."""
     channel = os.environ["SLACK_TEST_CHANNEL"]
     token = os.environ["SLACK_BOT_TOKEN"]
     request = ApprovalRequest(

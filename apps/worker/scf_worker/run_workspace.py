@@ -28,7 +28,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import cast
+from typing import Any, cast
 
 from temporalio import activity
 
@@ -41,9 +41,10 @@ from scf_agent.sandbox import (
     _git,
     build_sandbox_provider,
     resolve_sandbox_settings,
+    worktree_git_dir,
 )
 from scf_agent.sandbox.settings import SandboxSettings, sandbox_toolchain
-from scf_agent.tools import ToolRegistry, agent_tool_belt
+from scf_agent.tools import Tool, ToolRegistry, ToolResult, agent_tool_belt
 from scf_contracts import (
     CONTAINER_BACKED_KINDS,
     AgentObjective,
@@ -57,6 +58,7 @@ from scf_contracts import (
     SandboxSpec,
 )
 from scf_contracts.legacy_names import BRANCH_PREFIX, LEGACY_BRANCH_PREFIX, warn_once
+from scf_policy.diff_gate import is_test_file
 from scf_worker.deps_cache import DepsCache
 from scf_worker.review_rules import policy_at, policy_ref, run_policy
 
@@ -80,6 +82,9 @@ class RunWorkspace:
 #: Server-owned objective context: the pull request branch and pushed head a revision
 #: continues from (#387).
 REVISION_BRANCH_KEY = "revision_branch"
+
+#: Server-owned objective context of a line's agent station: its tools and token cap (#327).
+STATION_KEY = "station"
 
 
 class ToolchainMissing(RuntimeError):
@@ -194,6 +199,71 @@ def existing_run_branch(repo: Path, run_id: uuid.UUID) -> str:
     return new
 
 
+def run_worktree(mirror: Path, branch: str) -> Path | None:
+    """The worktree of ``mirror`` checked out on ``branch``, if there is one."""
+    for entry in _git_out(mirror, "worktree", "list", "--porcelain").split("\n\n"):
+        fields = dict(line.partition(" ")[::2] for line in entry.splitlines())
+        if fields.get("branch") == f"refs/heads/{branch}":
+            return Path(fields["worktree"])
+    return None
+
+
+def ensure_run_worktree(mirror: Path, branch: str, base: str) -> Path:
+    """A line run's one worktree, on ``branch``; made, from ``base`` if the branch is new.
+
+    Removed when the run finishes or is cancelled; the holder's prefix is what that
+    cleanup removes.
+    """
+    _git_out(mirror, "worktree", "prune")  # one whose directory a restart took away
+    if (existing := run_worktree(mirror, branch)) is not None:
+        return existing
+    # Where every run's worktree goes: a container sandbox mounts it from there.
+    root = SandboxSettings.from_env().worktree_root or None
+    holder = Path(tempfile.mkdtemp(prefix="scf-wt-", dir=root))
+    tree = holder / "tree"
+    no_hooks = ("-c", "core.hooksPath=/dev/null")
+    exists = not subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
+        ["git", *no_hooks, "-C", str(mirror), "rev-parse", "-q", "--verify", branch],
+        capture_output=True,
+    ).returncode
+    args = [str(tree), branch] if exists else ["-b", branch, str(tree), base]
+    try:
+        _git_out(mirror, "worktree", "add", *args)
+    except subprocess.CalledProcessError:
+        shutil.rmtree(holder, ignore_errors=True)  # no empty holder left behind (#533)
+        raise
+    return tree
+
+
+def station_belt(belt: ToolRegistry, allowed: Iterable[str], root: Path) -> ToolRegistry:
+    """The tools of ``belt`` whose action is in ``allowed``.
+
+    ``write_tests`` without ``write_code`` keeps the writing tools for test files only.
+    """
+    actions, kept = set(allowed), ToolRegistry()
+    for name in belt.names():
+        tool = belt.get(name)
+        assert tool is not None  # named by the registry itself
+        if tool.policy_action in actions:
+            kept.register(tool)
+        elif tool.policy_action == "write_code" and "write_tests" in actions:
+            kept.register(replace(tool, action="write_tests", handler=_tests_only(tool, root)))
+    return kept
+
+
+def _tests_only(tool: Tool, root: Path) -> Callable[[dict[str, Any]], ToolResult]:
+    def handler(args: dict[str, Any]) -> ToolResult:
+        if "path" in args:  # git_commit names none
+            path = (root / str(args["path"])).resolve()
+            if not path.is_relative_to(root.resolve()) or not is_test_file(
+                path.relative_to(root.resolve()).as_posix()
+            ):
+                return ToolResult(ok=False, error=f"not a test file: {args['path']}")
+        return tool.run(args)
+
+    return handler
+
+
 def remove_run_worktrees(
     repos: Iterable[Path], run_ids: Iterable[uuid.UUID], *, deadline: float | None = None
 ) -> list[Path]:
@@ -295,15 +365,25 @@ def prepared_workspace(
     if isinstance(revision, dict) and revision.get("branch") and revision.get("head"):
         base_branch, branch = str(revision["head"]), str(revision["branch"])
     settings = settings or SandboxSettings.from_env()
-    worktree_sandbox = WorktreeSandbox(
-        repo_path,
-        base_branch=base_branch,
-        branch_prefix=prefix,
-        root=settings.worktree_root or None,
-    )
-    worktree = worktree_sandbox.create(branch=branch, reset=branch != fresh)
-    git_dir = worktree_sandbox.git_dir
-    assert git_dir is not None  # set by create()
+    station = objective.context.get(STATION_KEY)
+    worktree_sandbox: WorktreeSandbox | None = None
+    if isinstance(station, dict):
+        # A line's stations share one worktree, which the run's cleanup removes (#327).
+        repo = Path(str(repo_path))
+        branch = existing_run_branch(repo, uuid.UUID(str(objective.context["workflow_run_id"])))
+        worktree = ensure_run_worktree(repo, branch, base_branch)
+        git_dir = worktree_git_dir(repo, worktree)
+        shutil.rmtree(worktree.parent / "deps", ignore_errors=True)  # the last station's setup
+    else:
+        worktree_sandbox = WorktreeSandbox(
+            repo_path,
+            base_branch=base_branch,
+            branch_prefix=prefix,
+            root=settings.worktree_root or None,
+        )
+        worktree = worktree_sandbox.create(branch=branch, reset=branch != fresh)
+        assert worktree_sandbox.git_dir is not None  # set by create()
+        git_dir = worktree_sandbox.git_dir
     try:
         base_commit = _git(worktree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
         # From the base branch at the pinned commit, as every later reader (#681): never the
@@ -327,10 +407,11 @@ def prepared_workspace(
                 git_dir=git_dir,
                 identity=policy.commit_identity if policy else None,
             )
-            assert worktree_sandbox.branch is not None  # set by create()
+            if isinstance(station, dict):
+                tools = station_belt(tools, station["tools"], worktree)
             yield RunWorkspace(
                 path=worktree,
-                branch=worktree_sandbox.branch,
+                branch=branch,
                 tools=tools,
                 base_commit=base_commit,
                 sandbox_kind=sandbox_kind,
@@ -338,7 +419,8 @@ def prepared_workspace(
                 setup=setup,
             )
     finally:
-        worktree_sandbox.cleanup()
+        if worktree_sandbox is not None:
+            worktree_sandbox.cleanup()
 
 
 def _volume_subpath(worktree: Path, settings: SandboxSettings) -> str:

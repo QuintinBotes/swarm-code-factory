@@ -161,6 +161,10 @@ per run) or `kubernetes` (one Job per run). Unset means `inline`. A run whose un
 cannot be launched fails with an error that names the executor and the reason. The
 worker never runs the loop itself in place of a failed executor.
 
+An automation line's agent stations need `inline`: they share one worktree in the
+worker, which a unit does not see. With another executor the station is refused
+before its agent starts, and reads `not_configured`.
+
 The worker refuses to start when the value is unknown, when a non-inline executor
 is combined with the `worktree` sandbox tier, when the executor and
 `SCF_SANDBOX_BACKEND` name different platforms (an unset backend means

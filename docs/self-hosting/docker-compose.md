@@ -217,7 +217,9 @@ a repository), which waits for the container and leaves the pull request to the
 workflow. The workflow's checks, reviews and clarifier run in `temporal-worker`,
 their commands in sandbox containers as before. Two things differ from `inline`: a run
 container cannot store a recording (`SCF_RECORD_RUNS`), and the packages its
-policy's `setup` downloads are not kept for later runs.
+policy's `setup` downloads are not kept for later runs. An automation line's
+agent stations do not run in a container of their own: they need `inline`, and read
+`not_configured` otherwise.
 
 The development stack (`docker-compose.dev.yml`) and the single-user profile
 (`docker-compose.single-user.yml`) are unchanged and run the loop inline.
