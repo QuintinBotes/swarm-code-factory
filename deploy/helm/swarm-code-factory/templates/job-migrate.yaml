@@ -1,6 +1,7 @@
 {{- if .Values.migrations.enabled }}
 # Pre-install / pre-upgrade hook: run the Alembic chain to completion BEFORE any
-# app pod serves traffic. On upgrade, if this fails the workloads do not roll and
+# app pod serves traffic (with the bundled Postgres, which a pre-install hook would
+# wait for in vain, the install runs it right after creating the pods). On upgrade, if this fails the workloads do not roll and
 # the operator runs `helm rollback`. The shared ConfigMap/Secret are created as
 # earlier-weighted (-10) hooks so they exist when this Job (-5) runs.
 apiVersion: batch/v1
@@ -10,7 +11,7 @@ metadata:
   labels:
     {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "db-migrate") | nindent 4 }}
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": {{ .Values.postgresql.enabled | ternary "post-install" "pre-install" }},pre-upgrade
     "helm.sh/hook-weight": "-5"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
@@ -25,6 +26,16 @@ spec:
       {{- include "swarm-code-factory.imagePullSecrets" . | nindent 6 }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.postgresql.enabled }}
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ include "swarm-code-factory.datastoreImage" (dict "ctx" . "image" .Values.postgresql.image) }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          command: ["sh", "-c", {{ printf "until pg_isready -h %s; do sleep 2; done" (include "swarm-code-factory.postgresHost" .) | quote }}]
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+      {{- end }}
       containers:
         - name: migrate
           # The api image carries packages/db + alembic.ini (alembic on PATH),

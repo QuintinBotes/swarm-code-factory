@@ -41,7 +41,7 @@ Edit `.env` and set, at minimum:
 
 - `SCF_SECRET_KEY` and `AUTH_SECRET` — long random strings
   (`openssl rand -hex 32`).
-- `POSTGRES_PASSWORD` and `MINIO_ROOT_PASSWORD` — strong unique secrets.
+- `POSTGRES_PASSWORD` — a strong unique secret.
 - `DOMAIN` — `localhost` for a local run.
 
 To run agent work, also set your model provider:
@@ -69,7 +69,7 @@ make dev
 ```
 
 `make dev` builds and starts the full local stack — Postgres (pgvector), Redis,
-MinIO, the API, worker, MCP gateway, web UI, and the Caddy edge proxy — then runs
+the API, worker, MCP gateway, web UI, and the Caddy edge proxy — then runs
 migrations and seeds a demo workspace. When it reports healthy:
 
 - **SCF:** <http://localhost:8080>

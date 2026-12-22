@@ -23,7 +23,6 @@ def _secret(*sets: str) -> dict[str, str]:
     result = _render(*sets)
     assert result.returncode == 0, result.stderr
     docs = [d for d in yaml.safe_load_all(result.stdout) if d]
-    # The chart's own Secret; the bundled datastores' subcharts render theirs too.
     return next(d["stringData"] for d in docs if d["kind"] == "Secret" and "stringData" in d)
 
 

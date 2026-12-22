@@ -115,41 +115,6 @@ services:
         max-size: 100m
         max-file: "5"
 
-  minio:
-    # Chainguard's MinIO build (RELEASE.2026-11-09T00-10-40Z): MinIO's own images
-    # are no longer anonymously pullable. The -dev variant carries the sh, wget and
-    # mc that the healthcheck and deploy/scripts/backup.sh use.
-    image: cgr.dev/chainguard/minio:latest-dev@sha256:a528be9d4779833156f611086b00ce3e6c3663983e6ee4b53038cd50b0346fbb
-    # Root, as the previous image ran: existing minio-data volumes are root-owned
-    # and the image's default nonroot user cannot write to them.
-    user: "0:0"
-    restart: unless-stopped
-    command: ["server", "/data", "--console-address", ":9001"]
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-scf}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-scf-change-me}
-    volumes:
-      - minio-data:/data
-    networks:
-      - data
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://localhost:9000/minio/health/live || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-    labels:
-      - autoheal=true
-    deploy:
-      resources:
-        limits:
-          cpus: "1.0"
-          memory: 1g
-    logging:
-      driver: json-file
-      options:
-        max-size: 100m
-        max-file: "5"
-
   # --------------------------------------------------------------------- #
   # Application tier                                                      #
   # --------------------------------------------------------------------- #
@@ -213,7 +178,6 @@ services:
       # <root>/<workspace_id>/. Mount the same path in the worker (see volumes;
       # docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
       # SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
-      MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       # #277/#377: the API and the Celery worker see the engine the Temporal worker
       # runs. The durable engine is on by default: outside development a repository
@@ -357,7 +321,6 @@ services:
       # Knowledge sync: the same value as the api's; the worker checks the root again
       # before it reads it. Unset here, a sync of a checkout fails.
       # SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
-      MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       # #277/#377: the API and the Celery worker see the engine the Temporal worker
       # runs. The durable engine is on by default: outside development a repository
@@ -1207,7 +1170,6 @@ networks:
 volumes:
   db-data:
   redis-data:
-  minio-data:
   caddy-data:
   caddy-config:
   # Worktrees, mounted by the worker and (subpath) by sandbox containers. Named

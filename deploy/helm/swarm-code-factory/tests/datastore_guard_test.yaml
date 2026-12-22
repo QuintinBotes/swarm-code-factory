@@ -7,7 +7,7 @@ tests:
       externalDatabase.host: db.managed.example.com
     asserts:
       - failedTemplate:
-          errorMessage: "Configure either bundled or external postgres, not both: set postgresql.enabled=false when externalDatabase.host is set."
+          errorMessage: "Configure either bundled or external postgres, not both: set postgresql.enabled=false when externalDatabase.host is set. The bundled one is for evaluation only; production uses managed datastores (docs/self-hosting/kubernetes.md#managed-datastores)."
   - it: fails when neither bundled nor external postgres is configured
     template: templates/configmap-env.yaml
     set:
@@ -21,14 +21,7 @@ tests:
       externalRedis.host: redis.managed.example.com
     asserts:
       - failedTemplate:
-          errorMessage: "Configure either bundled or external redis, not both: set redis.enabled=false when externalRedis.host is set."
-  - it: fails when both bundled and external object store are configured
-    template: templates/configmap-env.yaml
-    set:
-      externalObjectStore.endpoint: https://s3.example.com
-    asserts:
-      - failedTemplate:
-          errorMessage: "Configure either bundled or external object store, not both: set minio.enabled=false when externalObjectStore.endpoint is set."
+          errorMessage: "Configure either bundled or external redis, not both: set redis.enabled=false when externalRedis.host is set. The bundled one is for evaluation only; production uses managed datastores (docs/self-hosting/kubernetes.md#managed-datastores)."
   - it: production (external) profile renders without the guard firing
     template: templates/configmap-env.yaml
     values:
@@ -38,3 +31,12 @@ tests:
       - equal:
           path: data.POSTGRES_HOST
           value: scf-postgres.managed.example.com
+  - it: refuses the bundled Postgres on the production profile, naming managed datastores
+    template: templates/configmap-env.yaml
+    values:
+      - ../values-production.yaml
+    set:
+      postgresql.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "production uses managed datastores"

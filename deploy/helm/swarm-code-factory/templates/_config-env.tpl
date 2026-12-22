@@ -102,11 +102,6 @@ REDIS_PORT: {{ $r.port | quote }}
 # refuses a rediss:// URL without ssl_cert_reqs. The operator Secret's URL wins.
 SCF_REDIS_URL: {{ ternary (printf "rediss://%s:%v/0?ssl_cert_reqs=required" $r.host $r.port) (printf "redis://%s:%v/0" $r.host $r.port) $r.tls.enabled | quote }}
 {{- end }}
-# --- Object store: endpoint/bucket/region env is PARKED with the object-storage
-#     scope. No code reads MINIO_ENDPOINT / MINIO_BUCKET / MINIO_REGION yet, so
-#     they are omitted until wired. Object-store CREDENTIALS still flow via the
-#     Secret (MINIO_ROOT_USER/PASSWORD) + the minio subchart / externalObjectStore
-#     config; only the dead app-facing knobs are dropped here. ---
 # --- retrieval / reranker (F05) ---
 RERANK_ENABLED: {{ .Values.config.rerankEnabled | quote }}
 {{- with include "swarm-code-factory.rerankerUrl" . }}
