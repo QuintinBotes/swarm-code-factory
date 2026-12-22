@@ -64,6 +64,27 @@ def _development() -> bool:
     return get_settings().environment == "development"
 
 
+def _at_deployment_github(credentials: GitHubAppCredentials) -> GitHubAppCredentials:
+    """``credentials`` for the GitHub server the deployment names (``SCF_GITHUB_API_URL``).
+
+    Only the operator's setting picks the server, never anything a workspace stored.
+    """
+    from scf_api.security.ssrf import SsrfBlockedError, assert_safe_url
+    from scf_api.settings import get_settings
+
+    settings = get_settings()
+    api = settings.github_api_url.rstrip("/")
+    if api == credentials.api_base_url:
+        return credentials
+    try:
+        assert_safe_url(
+            api, allow_private=settings.ssrf_allow_private, allowlist=settings.outbound_allowlist
+        )
+    except SsrfBlockedError as exc:
+        raise GitHubError(f"SCF_GITHUB_API_URL cannot be used: {exc}") from None
+    return credentials.at_server(api)
+
+
 def workspace_credentials(
     workspace_id: uuid.UUID,
     repo_full_name: str | None = None,
@@ -75,14 +96,15 @@ def workspace_credentials(
     The installation is the one the workspace's active connection of
     ``repo_full_name`` names, else the stored one. Only development falls back to
     the process-wide ``SCF_GITHUB_*`` variables; anywhere else a workspace that
-    stored no credentials has none.
+    stored no credentials has none. Either way the GitHub server is the deployment's.
     """
     vault = _workspace_vault()
     stored = next(
         (s for s in vault.list_secrets(workspace_id) if s.name == WORKSPACE_SECRET_NAME), None
     )
     if stored is None:
-        return GitHubAppCredentials.from_env() if _development() else None
+        fallback = GitHubAppCredentials.from_env() if _development() else None
+        return _at_deployment_github(fallback) if fallback else None
     try:
         data = json.loads(vault.get_secret(workspace_id, stored.id))
         app_id, key = str(data["app_id"]), str(data["private_key_pem"])
@@ -105,7 +127,9 @@ def workspace_credentials(
     installation = str(installation or data.get("installation_id") or "")
     if not _INSTALLATION_ID.fullmatch(installation):
         return None
-    return GitHubAppCredentials(app_id=app_id, installation_id=installation, private_key_pem=key)
+    return _at_deployment_github(
+        GitHubAppCredentials(app_id=app_id, installation_id=installation, private_key_pem=key)
+    )
 
 
 def mint_token(
@@ -138,7 +162,9 @@ def mint_token(
         token = provider.token()
         expires_at = datetime.fromtimestamp(provider.expires_at, UTC).isoformat()
     except GitHubError as exc:
-        named = unreachable_repository(exc, credentials.installation_id, repo_full_name)
+        named = unreachable_repository(
+            exc, credentials.installation_id, repo_full_name, credentials.git_base_url
+        )
         if named is None:
             raise
         raise named from exc

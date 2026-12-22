@@ -7,7 +7,7 @@ hermetic and never falls back to a fake on this lane.
 
 Run them (once real creds exist):
 
-    uv sync --extra providers
+    uv sync --group providers
     cp .env.integration.example .env.integration   # then fill ANTHROPIC_API_KEY/OPENAI_API_KEY
     set -a && source .env.integration && set +a
     export SCF_MODEL_PROVIDER=anthropic SCF_MODEL_MAX_TOKENS=1024

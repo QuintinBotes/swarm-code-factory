@@ -25,6 +25,7 @@ Start here and follow the path that fits you.
 | **[Paired test: watch and approve in tervin](./integrations/tervin-paired-test.md)** · **[tervin as a runner](./integrations/tervin-runner-paired-test.md)** | Step-by-step scripts a person follows on a Mac; not run yet |
 | **[Runner protocol](./architecture/runner-protocol.md)** | How an external runner leases a parked run and reports back; off by default |
 | **[Deploy providers and health checks](./integrations/deploy-providers.md)** | What a project deploys with, and what decides that the deploy worked |
+| **[A2A](./integrations/a2a.md)** | The Agent Card and the interface other agent platforms use to start and follow governed runs |
 | **[Runbooks](./runbooks)** | Live setup for GitHub App, model providers, reranker, MCP, and Slack |
 | **[Examples](../examples/README.md)** | Copy-paste, schema-validated policies, skills, workflows, MCP connectors, and specs |
 

@@ -126,6 +126,21 @@ def test_creates_a_repo_source_bound_to_the_connection(
     assert [s["id"] for s in client.get("/knowledge/sources").json()] == [body["id"]]
 
 
+def test_a_repository_on_another_github_server_is_still_indexed(
+    client: TestClient, factory: sessionmaker[Session]
+) -> None:
+    """Runs refuse it, but indexing its files reaches no GitHub server."""
+    connection = _connection(factory, WORKSPACE_ID, host="git.example.test")
+    made = client.post("/knowledge/sources", json={"repository_connection_id": str(connection)})
+    files = {"a.py": "def a():\n    return 1\n"}
+
+    synced = client.post("/knowledge/sync", json={"source_id": made.json()["id"], "files": files})
+
+    assert synced.status_code == 200, synced.text
+    [source] = client.get("/knowledge/sources").json()
+    assert source["chunk_count"] > 0
+
+
 def test_name_overrides_the_connection_name_and_a_second_source_conflicts(
     client: TestClient, factory: sessionmaker[Session]
 ) -> None:

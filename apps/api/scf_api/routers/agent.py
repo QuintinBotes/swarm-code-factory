@@ -80,6 +80,7 @@ from scf_api.settings import Settings, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
 from scf_db.models import AgentRun, RunRecording
 from scf_db.models.enums import RunStatus as DbRunStatus
+from scf_integrations.code_hosts import RepositoryOnOtherServer
 from scf_integrations.pm.errors import ExternalNotFound
 from scf_policy import (
     SkillProfileNotAllowedError,
@@ -602,6 +603,8 @@ def run(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"repository {exc.args[0]!r} is not connected to this workspace",
         ) from exc
+    except RepositoryOnOtherServer as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except AgentEnqueueFailed as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
