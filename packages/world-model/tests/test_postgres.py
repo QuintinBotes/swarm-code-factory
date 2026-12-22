@@ -42,6 +42,7 @@ from scf_db.models import (
     Workspace,
     WorldAllowance,
     WorldConversation,
+    WorldDatabaseQuestion,
     WorldDocument,
     WorldFact,
     WorldMessage,
@@ -862,6 +863,15 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
                 sources=sources,
             )
         )
+    session.add(
+        WorldDatabaseQuestion(
+            workspace_id=WS,
+            database_id=uuid.uuid4(),
+            question="When did Zanzibarite Ltd order?",
+            parameters=["Zanzibarite Ltd"],
+            error="'zanzibarite ltd' is not a table",
+        )
+    )
     session.commit()
     return newest.id
 
@@ -890,6 +900,9 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_message.text",
         "world_message.sources",
         "world_conversation.title",
+        "world_database_question.question",
+        "world_database_question.parameters",
+        "world_database_question.error",
         "retrieval_chunk.content",
         "retrieval_chunk.tsv",
         "retrieval_term_stats.term",

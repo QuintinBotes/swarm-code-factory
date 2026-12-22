@@ -137,7 +137,7 @@ function DatabaseCard({
                 <EntryForm
                   {...form}
                   title={`Remove ${item.name}`}
-                  description="SCF forgets the connection and its password. The database itself doesn't change."
+                  description="SCF forgets the connection and its password. The database itself doesn't change. Rows that saved chats show stay in those chats."
                   submitLabel="Remove"
                   onSubmit={() => onSubmit((api) => api.removeWorldDatabase(item.id))}
                 >

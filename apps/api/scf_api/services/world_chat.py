@@ -169,6 +169,7 @@ class Chat:
         self._principal = principal
         self._model = model
         self._tools = reading_tools(registry, principal)
+        self._stop = stop or Event()
         #: What the connected databases hold, for a person: an agent doesn't ask them.
         self._databases = ""
         if principal.web_session:
@@ -181,10 +182,9 @@ class Chat:
                 self._databases = described(row for row in rows if row.tables)
             if self._databases:
                 visible = self._tools.visible(principal)
-                self._tools = ToolRegistry([*visible, database_tool(self._question)])
+                self._tools = ToolRegistry([*visible, database_tool(self._question, self._stop)])
         self._factory = factory
         self._overrides = overrides or {}
-        self._stop = stop or Event()
         self._keep_answer = keep
         self._id = uuid.uuid4()
         self._calls = 0

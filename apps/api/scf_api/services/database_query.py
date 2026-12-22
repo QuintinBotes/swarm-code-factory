@@ -1,22 +1,31 @@
 """Read a person's own Postgres database, behind three walls (#786, ADR-0014).
 
-1. The login: :func:`check_login` refuses one that is a superuser or can write.
+1. The login: :func:`check_login` refuses one that can write, or could let itself.
 2. The form: a :class:`DatabaseQuery` names a table, columns and conditions. Each name is
    looked up among those an admin ticked, and :func:`compile_query` writes the one
    ``SELECT``. No SQL and no function comes from a model or a person.
 3. The session: :func:`reading` and :func:`fetch` run it in a read-only transaction that is
    rolled back, for a few seconds and a number of rows at most.
 
-Each wall holds without the other two; the tests try them one at a time.
+Each keeps a question from changing a table without the other two; the tests try them one at a
+time. None sees into what an admin ticks: a view, and a type with its own way to be written as
+text, run their owner's functions. Those run with the login's rights in the read-only session,
+or in a view with its owner's.
+
+The time is kept on this side too: :func:`connect` breaks the connection off when it is up.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import socket
 import ssl
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from threading import Event, Thread
 from time import monotonic
 from typing import Any, Literal
 
@@ -31,6 +40,7 @@ from scf_contracts.conditions import Condition, ConditionGroup, ConditionOp
 __all__ = [
     "MAX_ROWS",
     "SECONDS",
+    "UNSTORABLE",
     "Catalogue",
     "DatabaseQuery",
     "DatabaseRefusedError",
@@ -47,7 +57,7 @@ __all__ = [
     "tick",
 ]
 
-#: The longest that one question may keep the database busy.
+#: The longest that one question may take, from connecting to its last row.
 SECONDS = 10.0
 MAX_ROWS = 1_000
 MAX_BYTES = 1_000_000
@@ -57,6 +67,8 @@ MAX_CATALOGUE_COLUMNS = 20_000
 _BATCH = 100
 _MAX_CONDITIONS, _MAX_DEPTH, _MAX_LIST = 50, 5, 200
 #: No "/" (a socket on this machine) and no "," (libpq then tries several hosts).
+#: What Postgres can't hold: NUL, and half of a surrogate pair.
+UNSTORABLE = re.compile("[\0\ud800-\udfff]")
 _HOST = re.compile(r"[A-Za-z0-9:][A-Za-z0-9._:-]{0,254}")
 
 
@@ -87,13 +99,19 @@ class Login:
 
 @contextmanager
 def connect(
-    login: Login, *, allowlist: Sequence[str] = (), allow_private: bool = False
+    login: Login,
+    *,
+    allowlist: Sequence[str] = (),
+    allow_private: bool = False,
+    stop: Event | None = None,
 ) -> Iterator[psycopg.Connection[Any]]:
     """A connection to the address that was checked, with the certificate checked by name.
 
-    shortcut: a database that accepts and then says nothing holds the caller's thread until
-    TCP gives up; add a watchdog when one does.
+    It is broken after :data:`SECONDS`, or once ``stop`` is set, whatever the server does.
+    shortcut: the lookup of the host's name counts but can't be broken off; give it its own
+    thread when a resolver is slow.
     """
+    ends = monotonic() + SECONDS
     host = login.host
     if not _HOST.fullmatch(host):
         raise DatabaseRefusedError("The host must be one name or one address.")
@@ -115,35 +133,93 @@ def connect(
         )
     # The system's authorities, or the operator's SSL_CERT_FILE.
     authorities = ssl.get_default_verify_paths().cafile or certifi.where()
-    options: dict[str, Any] = {"hostaddr": str(address)} if address is not None else {}
-    try:
-        connection = psycopg.connect(
-            host=host,
-            port=login.port,
-            dbname=login.database,
-            user=login.username,
-            password=login.password,
-            sslmode=login.tls,
-            sslrootcert=authorities,
-            gssencmode="disable",
-            connect_timeout=10,
-            tcp_user_timeout=15_000,
-            application_name="scf",
-            **options,
-        )
-    except psycopg.Error as exc:
-        raise DatabaseRefusedError("SCF could not connect to the database.", str(exc)) from exc
+    connection = _opened(
+        [str(address)] if address is not None else _addresses(host, login.port),
+        ends,
+        host=host,
+        port=login.port,
+        dbname=login.database,
+        user=login.username,
+        password=login.password,
+        sslmode=login.tls,
+        sslrootcert=authorities,
+        gssencmode="disable",
+        client_encoding="utf8",
+        application_name="scf",
+    )
+    over, broken = Event(), Event()
+    watch = Thread(target=_break_off, args=(connection, ends, stop, over, broken), daemon=True)
+    watch.start()
     try:
         yield connection
     except psycopg.Error as exc:
+        if broken.is_set():
+            raise _too_long(stop) from exc
         raise _refusal(exc) from exc
+    except UnicodeError as exc:
+        raise DatabaseRefusedError("The database holds text that SCF can't read.") from exc
     finally:
+        over.set()
+        watch.join()
         connection.close()
+
+
+def _addresses(host: str, port: int) -> list[str]:
+    """Where an allowlisted host is. psycopg would give each address the whole time."""
+    try:
+        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise DatabaseRefusedError("SCF could not connect to the database.", str(exc)) from exc
+    return list(dict.fromkeys(str(address[0]) for *_, address in found))
+
+
+def _opened(addresses: Sequence[str], ends: float, **login: Any) -> psycopg.Connection[Any]:
+    """A connection to the first address that answers, in the time that is left."""
+    failed: psycopg.Error | None = None
+    for address in addresses:
+        if (left := ends - monotonic()) <= 0:
+            break
+        try:
+            # Whole seconds, and never less than two: psycopg's own least.
+            return psycopg.connect(hostaddr=address, connect_timeout=max(2, int(left)), **login)
+        except psycopg.Error as exc:
+            failed = exc
+    raise DatabaseRefusedError(
+        "SCF could not connect to the database.", str(failed) if failed else None
+    ) from failed
+
+
+def _break_off(
+    connection: psycopg.Connection[Any],
+    ends: float,
+    stop: Event | None,
+    over: Event,
+    broken: Event,
+) -> None:
+    """End what runs on ``connection`` when its time is up, or its asker stops."""
+    while not over.wait(max(0.0, min(0.25, ends - monotonic()))):
+        if monotonic() >= ends or (stop is not None and stop.is_set()):
+            broken.set()
+            # A server that listens stops the query. One that doesn't loses the connection.
+            with suppress(Exception):
+                connection.cancel_safe(timeout=1)
+            with (
+                suppress(OSError, psycopg.Error),
+                socket.socket(fileno=os.dup(connection.fileno())) as same,
+            ):
+                same.shutdown(socket.SHUT_RDWR)
+            return
+
+
+def _too_long(stop: Event | None = None) -> DatabaseRefusedError:
+    if stop is not None and stop.is_set():
+        return DatabaseRefusedError("The question was stopped.")
+    return DatabaseRefusedError(f"The database took longer than {SECONDS:.0f} seconds.")
 
 
 def _refusal(exc: psycopg.Error) -> DatabaseRefusedError:
     if isinstance(exc, errors.QueryCanceled):
-        return DatabaseRefusedError(f"The database took longer than {SECONDS:.0f} seconds.")
+        return _too_long()
     if isinstance(exc, errors.LockNotAvailable):
         return DatabaseRefusedError("The table is locked by something else. Try again later.")
     if isinstance(exc, errors.InsufficientPrivilege):
@@ -158,28 +234,68 @@ def _refusal(exc: psycopg.Error) -> DatabaseRefusedError:
 
 _POWERFUL = ["pg_execute_server_program", "pg_read_server_files", "pg_write_server_files"]
 
+#: The tables that are asked about, with what they inherit from and what inherits from them:
+#: their partitions among others. A change to one is a change to the other.
+_RELATED = sql.SQL(
+    "WITH RECURSIVE family AS ("
+    "SELECT c.oid FROM pg_catalog.pg_class c "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname || '.' || c.relname = ANY(%s) "
+    "UNION SELECT CASE WHEN i.inhparent = f.oid THEN i.inhrelid ELSE i.inhparent END "
+    "FROM family f JOIN pg_catalog.pg_inherits i ON f.oid IN (i.inhparent, i.inhrelid)), "
+    "related AS (SELECT c.oid, c.relowner, n.nspname, n.nspowner, "
+    "n.nspname || '.' || c.relname AS name FROM family f "
+    "JOIN pg_catalog.pg_class c ON c.oid = f.oid "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace) "
+)
+
 
 def check_login(connection: psycopg.Connection[Any], tables: Iterable[str] = ()) -> None:
-    """Refuse a login that is more than a reader of ``tables``, or could become more."""
+    """Refuse a login that is more than a reader of ``tables``, or could become more.
+
+    Whatever a role it may take on can do counts as its own.
+    """
     [(strong,)] = connection.execute(
-        "SELECT pg_catalog.bool_or(r.rolsuper OR r.rolname = ANY(%s)) "
+        "SELECT pg_catalog.bool_or(r.rolsuper OR r.rolcreaterole OR r.rolreplication "
+        "OR r.rolbypassrls OR r.rolname = ANY(%s)) "
         "FROM pg_catalog.pg_roles r "
         "WHERE pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER')",
         [_POWERFUL],
     ).fetchall()
     if strong:
         raise DatabaseRefusedError(
-            "This login can do too much: it is a superuser, or reaches the server's files. "
+            "This login can do too much: it is a superuser, makes roles, copies the whole "
+            "database, passes by the rules on rows or reaches the server's files. "
             "Make one that can only read."
         )
+    names = [list(tables)]
+    owned = connection.execute(
+        _RELATED
+        + sql.SQL(
+            "SELECT DISTINCT o.what FROM ("
+            "SELECT 'the database' AS what, d.datdba AS owner FROM pg_catalog.pg_database d "
+            "WHERE d.datname = pg_catalog.current_database() "
+            "UNION ALL SELECT 'the schema ' || r.nspname, r.nspowner FROM related r "
+            "UNION ALL SELECT r.name, r.relowner FROM related r) o "
+            "WHERE pg_catalog.pg_has_role(session_user, o.owner, 'MEMBER') ORDER BY 1"
+        ),
+        names,
+    ).fetchall()
+    if owned:
+        raise DatabaseRefusedError(
+            f"This login owns {', '.join(what for (what,) in owned[:5])}, so it can give itself "
+            "more. Use one that can only read."
+        )
     writable = connection.execute(
-        "SELECT DISTINCT n.nspname || '.' || c.relname FROM pg_catalog.pg_class c "
-        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-        "JOIN pg_catalog.pg_roles r ON pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER') "
-        "WHERE n.nspname || '.' || c.relname = ANY(%s) AND ("
-        "pg_catalog.has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE') "
-        "OR pg_catalog.has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE')) ORDER BY 1",
-        [list(tables)],
+        _RELATED
+        + sql.SQL(
+            "SELECT DISTINCT c.name FROM related c "
+            "JOIN pg_catalog.pg_roles r ON pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER') "
+            "WHERE pg_catalog.has_table_privilege("
+            "r.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER') "
+            "OR pg_catalog.has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE') ORDER BY 1"
+        ),
+        names,
     ).fetchall()
     if writable:
         raise DatabaseRefusedError(
@@ -276,9 +392,13 @@ def tick(
     A foreign key counts only when a person chose the columns at both its ends.
     """
     wanted = {table: set(columns) for table, columns in chosen.items()}
+    there = [table for table in there if table.table in wanted]
+    # "a"."b.c" and "a.b"."c" are both written a.b.c.
+    if double := [name for name, n in Counter(t.table for t in there).items() if n > 1]:
+        raise DatabaseRefusedError(f"Two tables are written {double[0]!r}, so neither is read.")
     tables = []
     for table in there:
-        columns = [c for c in table.columns if c.name in wanted.get(table.table, ())]
+        columns = [c for c in table.columns if c.name in wanted[table.table]]
         if columns:
             links = [
                 link
@@ -325,7 +445,9 @@ class DatabaseOrder(BaseModel):
 
 class DatabaseQuery(BaseModel):
     """What to read. Tables are written ``schema.table`` and columns ``schema.table.column``,
-    exactly as they are listed."""
+    exactly as they are listed. In where, each field is a column, and dates are written
+    YYYY-MM-DD. Its operators: eq, ne, in, not_in, lt, lte, gt, gte, contains, not_contains,
+    is_null, is_not_null."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -337,11 +459,8 @@ class DatabaseQuery(BaseModel):
         description="What to show; with totals, what to group them by.",
     )
     totals: list[DatabaseTotal] = Field(default_factory=list, max_length=5)
-    where: ConditionGroup = Field(
-        default_factory=ConditionGroup,
-        description="Each field is a column. Dates are written YYYY-MM-DD. Operators: eq, ne, "
-        "in, not_in, lt, lte, gt, gte, contains, not_contains, is_null, is_not_null.",
-    )
+    # What it takes is said above: here pydantic would write it on the shared ConditionGroup.
+    where: ConditionGroup = Field(default_factory=ConditionGroup)
     order: list[DatabaseOrder] = Field(default_factory=list, max_length=5)
     limit: int = Field(default=50, ge=1, le=MAX_ROWS)
 
@@ -528,7 +647,7 @@ def _value(value: Any) -> str:
     if not isinstance(value, (str, int, float)):
         raise DatabaseRefusedError("A condition needs one text, number or yes/no.")
     text = str(value)
-    if len(text) > MAX_VALUE or "\0" in text:
+    if len(text) > MAX_VALUE or UNSTORABLE.search(text):
         raise DatabaseRefusedError("A value in a condition is too long, or can't be used.")
     return text
 

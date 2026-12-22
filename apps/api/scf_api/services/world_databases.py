@@ -2,6 +2,11 @@
 
 An admin connects a database and ticks what may be read; any member may ask. The password is
 in the vault. Rows go to who asked and are not kept, except in the chat answer that shows them.
+The audit log keeps the query without its values. Those and the question are in a row of their
+own, which a removal for good (#759) blanks.
+
+The other server can be slow or silent, so nothing of SCF's own database is held while it is
+waited for.
 """
 
 from __future__ import annotations
@@ -9,15 +14,17 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from threading import Event
 from time import monotonic
 from typing import Any
 
 import psycopg
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission, can
@@ -32,6 +39,8 @@ from scf_api.schemas.world_databases import (
     DatabaseOut,
 )
 from scf_api.services.database_query import (
+    SECONDS,
+    UNSTORABLE,
     Catalogue,
     Compiled,
     DatabaseQuery,
@@ -47,11 +56,13 @@ from scf_api.services.database_query import (
     shown_sql,
     tick,
 )
+from scf_api.services.world_service import make_world_service
 from scf_api.settings import Settings, get_settings
 from scf_contracts import APIKeyKind
 from scf_contracts.audit import AuditEvent
 from scf_db.audit.writer import SqlAuditWriter
-from scf_db.models import WorldDatabase
+from scf_db.models import WorldDatabase, WorldDatabaseQuestion, WorldRemoval
+from scf_db.models.world import REMOVED_TEXT
 from scf_knowledge.redaction import redact_secrets
 from scf_world import ConflictError, NotFoundError
 
@@ -59,6 +70,9 @@ logger = logging.getLogger(__name__)
 
 #: Characters of rows that one question in a chat gives.
 MAX_CHAT_CHARS = 15_000
+#: After this long another question may be asked, though the last one was never recorded.
+_LEASE = timedelta(seconds=SECONDS + 20)
+_WHERE = ("host", "port", "database", "username", "tls")
 
 
 class WorldDatabases:
@@ -89,7 +103,9 @@ class WorldDatabases:
             WorldDatabase.workspace_id == self._principal.workspace_id,
         )
         if hold:
-            statement = statement.with_for_update(nowait=True, key_share=True)
+            statement = statement.with_for_update(key_share=True).execution_options(
+                populate_existing=True
+            )
         row = self._session.scalars(statement).one_or_none()
         if row is None:
             raise NotFoundError("no such database")
@@ -100,15 +116,14 @@ class WorldDatabases:
         found = DatabaseOut.model_validate(row, from_attributes=True)
         if can(self._principal.role, Permission.ADMIN):
             return found
-        where = dict.fromkeys(["host", "port", "database", "username", "tls"])
-        return found.model_copy(update=where)
+        return found.model_copy(update=dict.fromkeys(_WHERE))
 
     # --- an admin's changes ------------------------------------------------ #
 
     def create(self, body: DatabaseIn) -> WorldDatabase:
         self._free(body.name)
         password = body.password.get_secret_value()
-        where = body.model_dump(include={"host", "port", "database", "username", "tls"})
+        where = body.model_dump(include=set(_WHERE))
         with self._reading(Login(password=password, **where)) as connection:
             check_login(connection)
         secret = self._vault.put_secret(
@@ -133,32 +148,43 @@ class WorldDatabases:
             self._session.rollback()
             self._vault.delete_secret(self._principal.workspace_id, secret.id)
             raise ConflictError(f"a database is already called {body.name!r}") from exc
-        self._audit("created", row, {"host": row.host, "username": row.username, "tls": row.tls})
+        self._audit(
+            "created",
+            row.id,
+            row.name,
+            {"host": row.host, "username": row.username, "tls": row.tls},
+        )
         return row
 
     def edit(self, database_id: uuid.UUID, body: DatabaseEditIn) -> WorldDatabase:
         row = self.row(database_id)
         if body.name is not None and body.name != row.name:
             self._free(body.name)
-        for field in ("name", "host", "port", "database", "username", "tls", "row_limit"):
-            if (value := getattr(body, field)) is not None:
-                setattr(row, field, value)
+        fields = ("name", *_WHERE, "row_limit")
+        changed = {f: value for f in fields if (value := getattr(body, f)) is not None}
         if body.moves & {"host", "port", "database"}:
-            row.tables = []  # They were chosen in another database.
+            changed["tables"] = []  # They were chosen in another database.
         password = body.password.get_secret_value() if body.password else None
         chosen = (
             {table.table: table.columns for table in body.tables}
             if body.tables is not None
-            else _names(_ticked(row))
+            else _names([] if "tables" in changed else _ticked(row))
         )
+        seen = row.updated_at
         if password is not None or body.tables is not None:
-            with self._reading(self._login(row, password)) as connection:
+            login = self._login(row, password, changed)
+            with self._reading(login) as connection:
                 check_login(connection, chosen)
                 tables, missing = tick(catalogue(connection, chosen).tables, chosen)
             if missing and body.tables is not None:
                 raise DatabaseRefusedError(f"The login can't read {', '.join(missing[:5])}.")
             if body.tables is not None:
-                row.tables = [table.model_dump() for table in tables]
+                changed["tables"] = [table.model_dump() for table in tables]
+        row = self.row(database_id, hold=True)
+        if row.updated_at != seen:
+            raise ConflictError("Someone else changed this database meanwhile. Look at it again.")
+        for field, value in changed.items():
+            setattr(row, field, value)
         try:
             self._session.flush()
         except IntegrityError as exc:
@@ -173,14 +199,14 @@ class WorldDatabases:
         details: dict[str, Any] = {"changed": sorted(body.model_fields_set)}
         if body.tables is not None:
             details["tables"] = chosen
-        self._audit("updated", row, details)
+        self._audit("updated", row.id, row.name, details)
         return row
 
     def delete(self, database_id: uuid.UUID) -> None:
         """Remove the connection. The caller commits, then calls :meth:`forget`."""
         row = self.row(database_id)
         self._session.delete(row)
-        self._audit("removed", row, {})
+        self._audit("removed", row.id, row.name, {})
 
     def forget(self, secret_ref: str) -> None:
         try:
@@ -196,41 +222,64 @@ class WorldDatabases:
 
     # --- a question -------------------------------------------------------- #
 
-    def ask(self, database_id: uuid.UUID, question: str, query: DatabaseQuery) -> DatabaseAnswer:
-        """The rows for ``query``. The question, the query and how it went are recorded."""
+    def ask(
+        self,
+        database_id: uuid.UUID,
+        question: str,
+        query: DatabaseQuery,
+        *,
+        stop: Event | None = None,
+    ) -> DatabaseAnswer:
+        """The rows for ``query``. The question, the query and how it went are recorded.
+
+        Set ``stop`` to break it off.
+        """
+        lease = self._lease(database_id)
+        row = self.row(database_id)
+        name, row_limit, ticked = row.name, row.row_limit, _ticked(row)
+        details: dict[str, Any] = {}
+        parameters: list[str] = []
+        began, started = datetime.now(UTC), monotonic()
+
+        def record(error: Exception | None = None, rows: int | None = None) -> None:
+            # Its class only: the words can repeat the question's.
+            how = {"rows": rows} if error is None else {"error": type(error).__name__}
+            asked = WorldDatabaseQuestion(
+                id=uuid.uuid4(),
+                workspace_id=self._principal.workspace_id,
+                database_id=database_id,
+                question=redact_secrets(UNSTORABLE.sub("\ufffd", question)),
+                parameters=parameters,
+                error=str(error) if isinstance(error, DatabaseRefusedError) else None,
+            )
+            self._record(asked, name, details | how | {"ms": _since(started)}, began, lease)
+
         try:
-            # Held until the audit entry is committed: one question at a time.
-            row = self.row(database_id, hold=True)
-        except OperationalError as exc:
-            self._session.rollback()
-            raise ConflictError("Someone else is asking this database. Try again shortly.") from exc
-        ticked = _ticked(row)
-        details: dict[str, Any] = {"question": redact_secrets(question), "database": row.name}
-        started = monotonic()
-        try:
-            chosen = _names(ticked)
+            if UNSTORABLE.search(question):
+                raise DatabaseRefusedError("The question holds a character that can't be used.")
             if not ticked:
                 raise DatabaseRefusedError("No table of this database may be read yet.")
-            with self._reading(self._login(row)) as connection:
+            chosen = _names(ticked)
+            with self._reading(self._login(row), stop) as connection:
                 check_login(connection, chosen)
                 tables, missing = tick(catalogue(connection, chosen).tables, chosen)
-                compiled = _compiled(query, tables, missing, row.row_limit)
+                # Another table can be written the same as the one that was ticked.
+                own = {(table.schema_name, table.name) for table in ticked}
+                tables = [table for table in tables if (table.schema_name, table.name) in own]
+                compiled = _compiled(query, tables, missing, row_limit)
                 text = shown_sql(compiled)
                 parameters = [redact_secrets(value) for value in compiled.parameters]
-                details |= {"sql": text, "parameters": parameters}
+                details |= {"sql": text, "columns": compiled.columns}
                 found = fetch(
                     connection, compiled.statement, compiled.parameters, limit=compiled.limit
                 )
-        except DatabaseRefusedError as exc:
-            details |= {"reason": str(exc), "ms": _since(started)}
-            self._audit("asked", row, details, result="failure")
-            self._session.commit()
+        except Exception as exc:
+            record(exc)
             raise
-        self._audit("asked", row, details | {"rows": len(found.rows), "ms": _since(started)})
-        self._session.commit()
+        record(rows=len(found.rows))
         return DatabaseAnswer(
-            database_id=row.id,
-            database=row.name,
+            database_id=database_id,
+            database=name,
             sql=text,
             parameters=parameters,
             columns=compiled.columns,
@@ -239,21 +288,89 @@ class WorldDatabases:
             missing=missing,
         )
 
+    def _lease(self, database_id: uuid.UUID) -> datetime:
+        """Ask alone, until :meth:`_record` ends it: one question at a time."""
+        now = datetime.now(UTC)
+        until = now + _LEASE
+        of = WorldDatabase
+        taken = self._session.scalar(
+            update(of)
+            .where(
+                of.id == self.row(database_id).id,
+                or_(of.asking_until.is_(None), of.asking_until < now),
+            )
+            .values(asking_until=until, updated_at=of.updated_at)
+            .returning(of.id)
+        )
+        self._session.commit()
+        if taken is None:
+            raise ConflictError("Someone else is asking this database. Try again shortly.")
+        return until
+
+    def _record(
+        self,
+        asked: WorldDatabaseQuestion,
+        name: str,
+        details: dict[str, Any],
+        began: datetime,
+        lease: datetime,
+    ) -> None:
+        """Keep the question, the audit entry that names it, and end the lease."""
+        session = self._session
+        session.rollback()  # It may have failed.
+        # A removal for good and this go one after the other, so neither misses the other.
+        make_world_service(session).repository.lock_names(asked.workspace_id)
+        meanwhile = session.scalar(
+            select(WorldRemoval.id)
+            .where(
+                WorldRemoval.workspace_id == asked.workspace_id, WorldRemoval.created_at >= began
+            )
+            .limit(1)
+        )
+        if meanwhile:
+            asked.question, asked.parameters = REMOVED_TEXT, []
+            asked.error = asked.error and REMOVED_TEXT
+        session.add(asked)
+        of = WorldDatabase
+        session.execute(
+            update(of)
+            .where(of.id == asked.database_id, of.asking_until == lease)
+            .values(asking_until=None, updated_at=of.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+        self._audit(
+            "asked",
+            asked.database_id,
+            name,
+            {"question_id": str(asked.id), **details},
+            result="failure" if "error" in details else "success",
+        )
+        session.commit()
+
     # --- helpers ----------------------------------------------------------- #
 
     @contextmanager
-    def _reading(self, login: Login) -> Iterator[psycopg.Connection[Any]]:
+    def _reading(
+        self, login: Login, stop: Event | None = None
+    ) -> Iterator[psycopg.Connection[Any]]:
+        self._session.commit()  # No transaction stays open while the other server is waited for.
         with (
             connect(
                 login,
                 allowlist=self._settings.outbound_allowlist,
                 allow_private=self._settings.ssrf_allow_private,
+                stop=stop,
             ) as connection,
             reading(connection),
         ):
             yield connection
 
-    def _login(self, row: WorldDatabase, password: str | None = None) -> Login:
+    def _login(
+        self,
+        row: WorldDatabase,
+        password: str | None = None,
+        changed: Mapping[str, Any] | None = None,
+    ) -> Login:
         if password is None:
             try:
                 password = self._vault.get_secret(row.workspace_id, uuid.UUID(row.secret_ref))
@@ -261,14 +378,23 @@ class WorldDatabases:
                 raise DatabaseRefusedError(
                     "The password of this database is gone. An admin can set it again."
                 ) from exc
-        return Login(row.host, row.port, row.database, row.username, password, row.tls)
+        where = {field: getattr(row, field) for field in _WHERE} | {
+            field: value for field, value in (changed or {}).items() if field in _WHERE
+        }
+        return Login(password=password, **where)
 
     def _free(self, name: str) -> None:
         if any(row.name == name for row in self.rows()):
             raise ConflictError(f"a database is already called {name!r}")
 
     def _audit(
-        self, action: str, row: WorldDatabase, details: dict[str, Any], *, result: str = "success"
+        self,
+        action: str,
+        database_id: uuid.UUID,
+        name: str,
+        details: dict[str, Any],
+        *,
+        result: str = "success",
     ) -> None:
         SqlAuditWriter(self._session).emit(
             AuditEvent(
@@ -276,9 +402,9 @@ class WorldDatabases:
                 action=f"world.database_{action}",
                 actor_id=self._principal.user_id,
                 target_type="world_database",
-                target_id=row.id,
+                target_id=database_id,
                 result=result,
-                details={"name": row.name, **details},
+                details={"name": name, **details},
             )
         )
 
@@ -328,8 +454,10 @@ class DatabaseToolIn(BaseModel):
     query: DatabaseQuery
 
 
-def database_tool(question: str) -> McpTool:
-    """What chat asks a database with, for the person who put ``question``. Not over MCP."""
+def database_tool(question: str, stop: Event) -> McpTool:
+    """What chat asks a database with, for the person who put ``question``. Not over MCP.
+
+    Setting ``stop`` breaks a query off."""
 
     def handler(ctx: ToolContext, given: DatabaseToolIn) -> BaseModel:
         databases = WorldDatabases(
@@ -339,7 +467,7 @@ def database_tool(question: str) -> McpTool:
             ctx.provide(get_settings),
         )
         try:
-            answer = databases.ask(given.database_id, question, given.query)
+            answer = databases.ask(given.database_id, question, given.query, stop=stop)
         except (DatabaseRefusedError, NotFoundError, ConflictError) as exc:
             raise ToolError(str(exc)) from exc
         # What the model doesn't read, the answer can't rest on, and a saved chat doesn't keep.

@@ -5,11 +5,18 @@ columns that may be read. After that, any member can ask about them in **Chat**.
 query and the rows it rests on.
 
 SCF never writes to the database, and keeps no copy of it. The rows that a saved chat answer shows are
-the only ones it stores.
+the only ones it stores. They stay in that chat when you untick a table or remove the connection:
+delete the chat to delete them.
 
 ## Make a login that can only read
 
-SCF refuses a superuser, and a login that can write to a table you choose. Make one for SCF:
+SCF refuses a login that can do more than read, or could give itself that right:
+
+- a superuser, or a role that can make roles, replicate or pass by row security;
+- the owner of the database, or of a table you choose or its schema;
+- one that can write to a table you choose, to one of its partitions, or put a trigger on it.
+
+What it could do by taking on another role counts too. Make a login for SCF:
 
 ```sql
 CREATE ROLE scf_reader LOGIN PASSWORD 'a long password';
@@ -25,13 +32,18 @@ GRANT SELECT ON public.orders, public.customers TO scf_reader;
   foreign keys, totals and an order. Every name must be one you ticked. To allow a join, tick the
   columns at both ends of the foreign key.
 - **The session** is read-only and always rolled back. One question takes 10 seconds, 1 MB and the
-  number of rows you set at most (200 to begin with, 1,000 at most). A database gets one question at
-  a time.
+  number of rows you set at most (200 to begin with, 1,000 at most). After that time SCF breaks the
+  connection off, even when the database says nothing any more. Stopping an answer in Chat does the
+  same. A database gets one question at a time.
 
-A view you tick runs whatever its owner put in it, so look at the view before you tick it. Subqueries
-and window functions can't be asked for.
+Each of the three keeps a question from changing a table without the other two. None of them looks
+inside what you tick. A view runs whatever its owner put in it, and a column whose type has its own
+cast to text runs that function, so look at both before you tick them. Subqueries and window functions
+can't be asked for.
 
-Every question is in the audit log, with its query, its values and the number of rows, but not the rows.
+Every question is in the audit log: who asked, when, the query without its values, the number of rows
+and the time it took. The question and its values are stored apart from it, because an audit entry can
+never be changed: when you remove a fact for good, SCF also removes the questions that repeat it.
 
 ## Where SCF may connect
 

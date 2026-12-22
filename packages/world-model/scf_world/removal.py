@@ -26,6 +26,7 @@ from scf_db.models.world import (
     REMOVAL_BLANKS,
     REMOVED_TEXT,
     WorldConversation,
+    WorldDatabaseQuestion,
     WorldDecision,
     WorldDerivation,
     WorldDocument,
@@ -174,6 +175,7 @@ class _Planner:
         edits["world_message"], edits["world_conversation"] = self._chats(
             covered, match._replace(values=match.values | lost)
         )
+        edits["world_database_question"] = self._asked(covered, names, lost, match)
         edits["retrieval_chunk"] = self._passages(match, list(edits["world_document"]))
         found = {
             table: tuple(sorted(set(ids) - self.recorded, key=str)) for table, ids in rows.items()
@@ -540,6 +542,49 @@ class _Planner:
             {row_id: REMOVED_TEXT for row_id, title in titles if goes(title)},
         )
 
+    def _asked(
+        self,
+        covered: dict[uuid.UUID, FactData],
+        names: dict[uuid.UUID, set[str]],
+        lost: set[str],
+        match: _Match,
+    ) -> dict[uuid.UUID, str]:
+        """The questions to a connected database that repeat what goes (#786).
+
+        That is a quote, a name that goes, or a fact: its value with its subject. A value
+        alone, such as 40, can be about anything.
+        """
+        of = WorldDatabaseQuestion
+        gone = lost | {
+            words(fact.value or "")
+            for fact in covered.values()
+            if fact.predicate_key == KNOWN_AS_KEY
+        }
+        named = match._replace(values=frozenset(gone))
+        facts = [
+            (
+                match._replace(values=frozenset(map(words, names[fact.subject_id]))),
+                match._replace(values=frozenset(map(words, self._targets(fact, names)))),
+            )
+            for fact in covered.values()
+        ]
+        rows = self.session.scalars(
+            select(of).where(
+                of.workspace_id == self.workspace_id,
+                holds_any(
+                    [*match.all_needles, *map(needle, gone)], of.question, of.parameters, of.error
+                ),
+            )
+        )
+        texts = {row.id: (row.question, row.parameters, row.error or "") for row in rows}
+        return {
+            row_id: REMOVED_TEXT
+            for row_id, said in texts.items()
+            if match.holds(said)
+            or named.says_any(said)
+            or any(subject.says_any(said) and value.says_any(said) for subject, value in facts)
+        }
+
     def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
         """The search passages that hold a quote, or part of one cut between two of them."""
         if not match.needles:
@@ -694,6 +739,13 @@ def remove_fact(
         .where(WorldConversation.id.in_(plan.rows["world_conversation"]))
         .values(title=REMOVED_TEXT, updated_at=now)
     )
+    for asked in session.scalars(
+        select(WorldDatabaseQuestion).where(
+            WorldDatabaseQuestion.id.in_(plan.rows["world_database_question"])
+        )
+    ):
+        asked.question, asked.parameters = REMOVED_TEXT, []
+        asked.error = asked.error and REMOVED_TEXT
     session.flush()
     _rewrite_passages(world, plan)
     _forget_responses(session, plan)
