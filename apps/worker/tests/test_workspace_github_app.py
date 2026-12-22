@@ -789,3 +789,21 @@ def test_an_address_the_outbound_guard_refuses_is_not_used(
 
     with pytest.raises(GitHubError, match="SCF_GITHUB_API_URL cannot be used"):
         workspace_credentials(WS_A)
+
+
+def test_a_queued_run_on_another_github_server_never_reaches_the_deployments(
+    github: FakeGitHub,
+    two_workspaces: None,
+    factory: sessionmaker[Session],
+    mirrors: list[tuple[str, str]],
+) -> None:
+    """The same refusal as at run start; readiness and admission show it as their gap."""
+    with factory() as session:
+        for row in session.scalars(select(RepositoryConnection)):
+            row.host = "git.example.test"
+        session.commit()
+
+    with pytest.raises(RepositoryUnavailable, match=r"git\.example\.test.*SCF_GITHUB_API_URL"):
+        _fetch(WS_A, uuid.uuid4())
+
+    assert github.mints == [] and mirrors == []

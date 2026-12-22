@@ -21,6 +21,16 @@ from scf_integrations.errors import GitHubError
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient
 
 
+def git_base_url(api_url: str) -> str:
+    """Where the server at ``api_url`` hosts its git repositories.
+
+    GitHub Enterprise Server serves its API at ``<host>/api/v3``, github.com at
+    ``api.<host>``.
+    """
+    git = api_url.removesuffix("/api/v3")
+    return git if git != api_url else api_url.replace("://api.", "://", 1)
+
+
 @dataclass(frozen=True, repr=False)
 class GitHubAppCredentials:
     app_id: str
@@ -48,15 +58,8 @@ class GitHubAppCredentials:
         )
 
     def at_server(self, api_url: str) -> GitHubAppCredentials:
-        """The same App on the server at ``api_url``, which also hosts its git repositories.
-
-        GitHub Enterprise Server serves its API at ``<host>/api/v3``, github.com at
-        ``api.<host>``.
-        """
-        git = api_url.removesuffix("/api/v3")
-        if git == api_url:
-            git = api_url.replace("://api.", "://", 1)
-        return replace(self, api_base_url=api_url, git_base_url=git)
+        """The same App on the server at ``api_url``, which also hosts its git repositories."""
+        return replace(self, api_base_url=api_url, git_base_url=git_base_url(api_url))
 
 
 #: Completed conclusions that do not fail CI; any other (failure, cancelled,
@@ -175,6 +178,7 @@ __all__ = [
     "GitHubCodeHost",
     "Minter",
     "check_runs_verdict",
+    "git_base_url",
     "git_env",
     "unreachable_repository",
 ]

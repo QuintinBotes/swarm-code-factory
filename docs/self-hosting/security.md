@@ -204,6 +204,11 @@ sets it; nothing a workspace stores changes it. The outbound guard checks the ad
 so a server on a private network also needs `SCF_OUTBOUND_ALLOWLIST` (below) on the
 API and the workers.
 
+A repository on another GitHub server can still be registered, and its files indexed
+from a checkout. A run on it is refused at its start, with both servers and this
+setting named; so is a run on a repository registered on both servers. Issues of a
+github.com repository are always read from github.com.
+
 **Upgrade in this order**, so delivery never fails in between:
 
 1. Upgrade the API, which adds the route.
