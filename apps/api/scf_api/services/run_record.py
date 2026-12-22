@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_contracts import AgentRunResult, RunEvent, RunEventDraft, Step, events_for_step
+from scf_contracts.run_events import GATED_BY, OBSERVED_BY_SCF
 from scf_db.models import AgentRun, AgentRunEvent, Task
 from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import ModelUsage
@@ -56,14 +57,18 @@ def _clean(value: Any, redact: Callable[[str], str]) -> Any:
         text = redact(value)
         return text if len(text) <= MAX_TEXT else f"{text[: MAX_TEXT - 1]}…"
     if isinstance(value, dict):
-        return {str(key): _clean(item, redact) for key, item in value.items()}
+        return {redact(str(key)): _clean(item, redact) for key, item in value.items()}
     if isinstance(value, list | tuple):
         return [_clean(item, redact) for item in value]
     return value
 
 
 class RunEventSink:
-    """Numbers, redacts and stores one run's events."""
+    """Numbers, redacts and stores one run's events.
+
+    ``observed_by`` names an external runner whose report these are (ADR-0022); such an
+    event is never stored as gated by SCF, whatever its type.
+    """
 
     def __init__(
         self,
@@ -72,7 +77,9 @@ class RunEventSink:
         *,
         session_factory: Callable[[], Session],
         redact: Callable[[str], str],
+        observed_by: str = OBSERVED_BY_SCF,
     ) -> None:
+        self._observed_by = observed_by
         self._run_id = run_id
         self._workspace_id = workspace_id
         self._factory = session_factory
@@ -83,22 +90,28 @@ class RunEventSink:
         for draft in events_for_step(step):
             self.emit(draft)
 
-    def emit(self, draft: RunEventDraft, *, idempotency_key: str | None = None) -> bool:
+    def emit(
+        self, draft: RunEventDraft, *, idempotency_key: str | None = None, gated: bool = False
+    ) -> bool:
         """Store one event; ``False`` (logged, never raised) when it was not stored.
 
         Events carrying the same ``idempotency_key`` are stored once: the key names the
-        row's id, so a repeat finds it however long after the first it comes.
+        row's id, so a repeat finds it however long after the first it comes. ``gated``
+        is an external runner's word that its own rules decided or did this.
         """
         event_id = uuid.uuid5(self._run_id, idempotency_key) if idempotency_key else None
         try:
-            return self._write(draft, event_id)
+            return self._write(draft, event_id, gated)
         except SoftTimeLimitExceeded:
             raise  # the run is out of time, so it must stop and escalate
         except Exception:
             logger.exception("could not record %s for run %s", draft.type.value, self._run_id)
             return False
 
-    def _write(self, draft: RunEventDraft, event_id: uuid.UUID | None) -> bool:
+    def _write(self, draft: RunEventDraft, event_id: uuid.UUID | None, gated: bool) -> bool:
+        payload = _clean(draft.payload, self._redact)
+        if self._observed_by != OBSERVED_BY_SCF:
+            payload = {**payload, GATED_BY: self._observed_by if gated else "none"}
         for _attempt in range(2):
             with self._factory() as session:
                 if self._next is None:
@@ -112,11 +125,12 @@ class RunEventSink:
                     RunEventDraft(
                         type=draft.type,
                         summary=_clean(draft.summary, self._redact),
-                        payload=_clean(draft.payload, self._redact),
+                        payload=payload,
                     ),
                     run_id=self._run_id,
                     seq=self._next,
                     ts=datetime.now(UTC),
+                    observed_by=self._observed_by,
                 )
                 session.add(
                     AgentRunEvent(

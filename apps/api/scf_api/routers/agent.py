@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime
 from functools import lru_cache
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -47,6 +47,7 @@ from scf_api.services.agent_dispatch import (
     SERVER_OWNED_CONTEXT,  # noqa: F401  (re-export: historical import path)
     AgentEnqueueFailed,
     DurableEngineUnavailable,
+    ExternalRunRefused,
     FactoryPaused,
     GovernedRunRefused,
     RepoNotConnected,
@@ -399,6 +400,8 @@ class CreateRunRequest(AgentObjective):
 
     objective: str = ""
     tracker_ref: str | None = None
+    #: Who executes the run: SCF's worker, or an external runner that leases it (#208).
+    execution_target: Literal["worker", "external_runner"] = "worker"
 
 
 class CreateRunResponse(AgentRunResult):
@@ -515,6 +518,14 @@ def run(
     402 and a detail naming the cap (#230).
     """
     server_context: dict | None = None
+    external = body.execution_target == "external_runner"
+    if external and not settings.runner_protocol_enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="external_runner_disabled")
+    if external and body.tracker_ref:  # its write-back runs in the worker
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="a run for an external runner takes an objective, not a tracker_ref",
+        )
     if body.tracker_ref and body.run_kind == "report":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -532,7 +543,7 @@ def run(
             )
         # Unset fields stay unset, so admission can tell a base branch nobody named (#515).
         objective = AgentObjective.model_validate(
-            body.model_dump(exclude={"tracker_ref"}, exclude_unset=True)
+            body.model_dump(exclude={"tracker_ref", "execution_target"}, exclude_unset=True)
         )
         _enforce_skill_profiles(objective, settings, principal)
         if objective.local_root is not None:
@@ -552,6 +563,8 @@ def run(
     )
     try:
         if governable and resolve_backend() == "temporal":
+            if external:  # no agent step of a workflow can be parked: no path around its gates
+                raise ExternalRunRefused("external_runner_unsupported: this run is governed")
             workflow_run_id, agent_run_id = start_governed_run(
                 store.session,
                 workspace_id=principal.workspace_id,
@@ -568,6 +581,7 @@ def run(
             objective=objective,
             enqueue=enqueue,
             server_context=server_context,
+            park_for=principal.user_id if external else None,
         )
     except RepoNotConnected as exc:
         raise HTTPException(
