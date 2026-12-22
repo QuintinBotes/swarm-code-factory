@@ -122,6 +122,15 @@ def test_a_document_opens_as_it_was(client: TestClient) -> None:
     assert read(path="other.md", at="2026-03-15T00:00:00Z").status_code == 404
 
 
+@pytest.mark.parametrize("at", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-12:00"])
+def test_a_moment_that_is_out_of_range_is_refused(client: TestClient, at: str) -> None:
+    for body in ({"at": at}, {"scope": {"at": at}}, {"scope": {"indexed_after": at}}):
+        assert client.post("/knowledge/search", json={"query": "x", **body}).status_code == 422
+    params = {"source": "docs", "path": "plan.md", "at": at}
+    assert client.get("/knowledge/document", params=params).status_code == 422
+    assert client.post("/context/assemble", json={"task": "x", "at": at}).status_code == 422
+
+
 def test_the_agent_tools_take_a_date() -> None:
     for tool in KNOWLEDGE_TOOLS:
         assert "at" in tool.input_model.model_json_schema()["properties"], tool.name

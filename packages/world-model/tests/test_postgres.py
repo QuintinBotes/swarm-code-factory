@@ -18,7 +18,9 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from itertools import product
 from pathlib import Path
+from random import Random
 from types import ModuleType
+from typing import Any
 
 import pytest
 from alembic.migration import MigrationContext
@@ -46,7 +48,8 @@ from scf_db.models import (
     WorldFact,
     WorldRemoval,
 )
-from scf_knowledge.stores import PgVectorStore, rebuild_bm25_stats
+from scf_knowledge.removed import Removals
+from scf_knowledge.stores import PgVectorStore, in_document, rebuild_bm25_stats
 from scf_knowledge.sync import full_sync
 from scf_world import (
     ConflictError,
@@ -64,9 +67,18 @@ from scf_world import (
     held_at,
     holds_at,
 )
-from scf_world.documents import claim_document, document_ref, prune_versions, reserve
+from scf_world import removal as removal_module
+from scf_world.documents import claim_document, document_ref, needle, prune_versions, reserve
 from scf_world.reading import Reading
-from scf_world.removal import RemovalChangedError, plan_removal, remove_fact
+from scf_world.removal import (
+    RemovalChangedError,
+    _masked,
+    _masked_then,
+    _Match,
+    _rewrite_passages,
+    plan_removal,
+    remove_fact,
+)
 from scf_world.time import WorldBound
 from scf_world.versions import delete_document, forget_deleted, restore_document
 
@@ -923,6 +935,179 @@ def test_a_removed_quote_that_ran_over_two_past_passages_is_found_at_no_date(
     session.commit()
     left = session.scalars(select(RetrievalChunkPast.content)).all()
     assert left == ["Another paragraph."]
+
+
+def test_a_passage_that_a_sync_moved_during_a_removal_goes_too(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    session, world, clock = removal
+    plan = plan_removal(world, WS, _spread(session, world, clock))
+    session.commit()
+    store = PgVectorStore(lambda: Session(session.get_bind()), None, removal_key=lambda: KEY)
+    store.delete_source_paths(str(SOURCE), ["copy.md"])
+    past = select(RetrievalChunkPast.content).where(RetrievalChunkPast.path == "copy.md")
+    assert MARKER in session.scalars(past).one().lower()
+
+    _rewrite_passages(world, plan)
+    session.commit()
+    assert session.scalars(past).all() == []
+
+
+def test_a_passage_written_during_a_removal_is_not_kept_as_past(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    session, world, clock = removal
+    fact_id = _spread(session, world, clock)
+    plan = plan_removal(world, WS, fact_id)
+    remove_fact(world, WS, fact_id, digest=plan.digest, reason_kind="other", actor="user:admin")
+    words = QUOTE.split()
+    pieces = {
+        "whole.md": [f"Late: {QUOTE}."],
+        "mcp://wiki/cut": [" ".join(words[:5]), " ".join(words[5:]), "Another paragraph."],
+    }
+    for path, texts in pieces.items():
+        for number, content in enumerate(texts):
+            session.add(
+                RetrievalChunk(
+                    id=uuid.UUID(int=900 - 10 * number + len(texts)),  # not in their order
+                    workspace_id=WS,
+                    knowledge_source_id=SOURCE,
+                    chunk_type="mcp_resource",
+                    path=path,
+                    content=content,
+                    content_hash=content,
+                    chunk_metadata={"chunk_index": number},
+                )
+            )
+    session.commit()
+    store = PgVectorStore(lambda: Session(session.get_bind()), None, removal_key=lambda: KEY)
+    store.delete_source_paths(str(SOURCE), list(pieces))
+    assert session.scalars(select(RetrievalChunkPast.content)).all() == ["Another paragraph."]
+
+
+def test_a_later_quote_is_no_evidence_at_an_earlier_moment(library: Library) -> None:
+    library.read("a", "Orion uses Postgres.")
+    then = library.clock.now
+    library.read("b", "Orion uses Postgres.")
+    [fact] = [f for f in library.world.query_facts(WS) if f.phrase == "uses"]
+    evidence = library.world.evidence_for
+    assert [q.source_ref for q in evidence(WS, [fact.id])[fact.id]] == ["a", "b"]
+    assert [q.source_ref for q in evidence(WS, [fact.id], as_of=then)[fact.id]] == ["a"]
+
+
+def test_a_quote_over_two_pieces_without_lines_is_found(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    session, world, clock = removal
+    fact_id = _spread(session, world, clock)
+    words = QUOTE.split()
+    for number, content in enumerate((" ".join(words[:5]), " ".join(words[5:]), "More.")):
+        session.add(
+            RetrievalChunk(
+                id=uuid.UUID(int=900 - number),
+                workspace_id=WS,
+                knowledge_source_id=SOURCE,
+                chunk_type="mcp_resource",
+                path="mcp://wiki/cut",
+                content=content,
+                content_hash=content,
+                chunk_metadata={"chunk_index": number},
+            )
+        )
+    session.commit()
+    plan = plan_removal(world, WS, fact_id)
+    assert {uuid.UUID(int=900), uuid.UUID(int=899)} <= set(plan.rows["retrieval_chunk"])
+    assert uuid.UUID(int=898) not in plan.rows["retrieval_chunk"]
+
+
+def _match_of(*quotes: str) -> _Match:
+    hashes = [digest for quote in quotes for digest in Removals(KEY).quote(quote)]
+    return _Match(
+        Removals(KEY, [{"quotes": hashes}]), frozenset(), frozenset(), [needle(q) for q in quotes]
+    )
+
+
+def _versions(random: Random, count: int) -> list[RetrievalChunkPast | RetrievalChunk]:
+    """The passages of one document of which every version changes a piece or two."""
+    words = ["one", "two", "three", "four", "five", "six"]
+    current: list[dict[str, Any]] = []
+    rows: list[RetrievalChunkPast | RetrievalChunk] = []
+    for version in range(count):
+        now = T0 + timedelta(days=version)
+        for _ in range(random.randint(1, 2)):
+            line = random.randint(1, 5)
+            for old in [one for one in current if one["start_line"] == line]:
+                current.remove(old)
+                rows.append(RetrievalChunkPast(**old, gone_at=now))
+            if random.random() < 0.8:
+                said = " ".join(random.choices(words, k=random.randint(1, 4)))
+                head = random.choice(["", "a.md > Top\n"])
+                current.append(
+                    {
+                        "id": uuid.uuid4(),
+                        "content": head + said,
+                        "start_line": line,
+                        "created_at": now,
+                        "chunk_metadata": {},
+                    }
+                )
+    return rows + [RetrievalChunk(**one) for one in current]
+
+
+def test_the_short_way_through_the_versions_finds_what_the_long_one_does() -> None:
+    match = _match_of("one two three", "four five six one")
+    found = 0
+    for seed in range(60):
+        rows = _versions(Random(seed), 25)
+        past = {row.id for row in rows if isinstance(row, RetrievalChunkPast)}
+        everywhere: set[uuid.UUID] = set()
+        for moment in {row.created_at for row in rows} | {
+            row.gone_at for row in rows if isinstance(row, RetrievalChunkPast)
+        }:
+            then = [
+                row
+                for row in rows
+                if row.created_at <= moment
+                and (not isinstance(row, RetrievalChunkPast) or moment < row.gone_at)
+            ]
+            everywhere |= set(_masked(match, "a.md", sorted(then, key=in_document)))
+        assert set(_masked_then(match, "a.md", rows)) == everywhere & past, seed
+        found += len(everywhere & past)
+    assert found > 20
+
+
+def test_thousands_of_versions_are_not_each_read_in_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    def row(line: int, text: str, day: int) -> dict[str, Any]:
+        return {
+            "id": uuid.uuid4(),
+            "content": text,
+            "start_line": line,
+            "created_at": T0 + timedelta(days=day),
+            "chunk_metadata": {},
+        }
+
+    filler = "other words " * 20
+    rows: list[Any] = [
+        RetrievalChunkPast(**row(0, f"Once: {QUOTE}. {filler}", 0), gone_at=T0 + timedelta(days=9)),
+        *(RetrievalChunk(**row(line, filler, 0)) for line in range(1, 20)),
+        *(
+            RetrievalChunkPast(
+                **row(20, f"{filler} {day}", day), gone_at=T0 + timedelta(days=day + 1)
+            )
+            for day in range(3000)
+        ),
+    ]
+    read = 0
+    real = removal_module._masked
+
+    def counted(match: _Match, path: str | None, near: Any) -> dict[uuid.UUID, str]:
+        nonlocal read
+        read += len(near)
+        return real(match, path, near)
+
+    monkeypatch.setattr(removal_module, "_masked", counted)
+    assert set(_masked_then(_match_of(QUOTE), "a.md", rows)) == {rows[0].id}
+    assert read <= 4
 
 
 def test_what_was_removed_does_not_come_back(

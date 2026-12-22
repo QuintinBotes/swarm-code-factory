@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from scf_api.schemas.knowledge import KnowledgeHistoryStart
+from scf_contracts.dtos import Moment
 
 #: Bundle section names, in priority order (spec J §2.1).
 SectionName = Literal["facts", "knowledge", "specs", "memories", "instructions"]
@@ -41,7 +42,7 @@ class AssembleIn(BaseModel):
     repos: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
         default=None, max_length=20
     )
-    at: datetime | None = Field(
+    at: Moment | None = Field(
         default=None,
         description="A past moment: the facts and passages as SCF had them then (default now)",
     )

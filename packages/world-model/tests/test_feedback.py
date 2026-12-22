@@ -147,14 +147,18 @@ def test_effective_confidences_move_with_feedback_and_age(
     assert before[memory_id] == pytest.approx(0.8)
     assert before[plain_id] == pytest.approx(0.5)
 
+    clock.tick(minutes=1)
     service.record_feedback(
         WS, run_id=run_id, fact_ids=[plain_id], outcome=FeedbackOutcome.REINFORCED
     )
     session.commit()
-    clock.tick(days=30)
+    clock.tick(days=30, minutes=-1)
     after = service.effective_confidences(WS, list(facts.values()))
     assert after[plain_id] == pytest.approx(0.55)  # reinforced, no decay
     assert after[memory_id] == pytest.approx(0.4)  # one half-life of decay
+    # At a moment before the feedback, it doesn't count.
+    then = service.effective_confidences(WS, list(facts.values()), now=T0)
+    assert then == before
     # The stored confidence never moves.
     assert service.get_fact(WS, memory_id).confidence == 0.8
     assert datetime.now(UTC) is not None  # (clock is fake; nothing here uses wall time)

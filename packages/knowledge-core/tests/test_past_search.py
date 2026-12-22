@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import Engine, event, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -14,6 +16,7 @@ from scf_contracts.enums import ChunkType
 from scf_db.models import KnowledgeSource, RetrievalChunk, RetrievalChunkPast, Workspace
 from scf_knowledge import DeterministicEmbeddingClient, KnowledgeService
 from scf_knowledge.history import HISTORY_SETTING, forget_past
+from scf_knowledge.sync import sync_source
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000ab01")
 MARCH, APRIL, MAY, JUNE = (datetime(2026, month, 1, tzinfo=UTC) for month in (3, 4, 5, 6))
@@ -222,3 +225,54 @@ def test_a_date_without_a_zone_is_utc_and_another_zone_is_followed(index: Index)
     assert index.search("launch", at=datetime(2026, 4, 1)) == ["The launch is planned for summer."]
     tokyo = datetime.fromisoformat("2026-04-01T08:00:00+09:00")  # still March in UTC
     assert index.search("launch", at=tokyo) == ["The launch is planned for spring."]
+
+
+def test_what_must_not_be_stored_is_not_kept_as_past(index: Index) -> None:
+    key = "ghp_" + "a1B2c3" * 6  # as if written before SCF knew what such a key looks like
+    with index.factory() as session:
+        for path, content, title in (
+            ("key.md", f"The zeppelin key is {key}", None),
+            ("title.md", "The zeppelin of the title", key),
+            ("fine.md", "The zeppelin is fine", "Fine"),
+        ):
+            session.add(
+                RetrievalChunk(
+                    workspace_id=WS,
+                    knowledge_source_id=uuid.UUID(index.source_id),
+                    chunk_type="markdown",
+                    path=path,
+                    content=content,
+                    content_hash=path,
+                    chunk_metadata={"title": title},
+                )
+            )
+        session.commit()
+    for path in ("key.md", "title.md", "fine.md"):
+        index.drop(APRIL, path)
+    with index.factory() as session:
+        assert session.scalars(select(RetrievalChunkPast.path)).all() == ["fine.md"]
+
+
+def test_a_path_that_is_left_out_leaves_the_past_too(index: Index, tmp_path: Path) -> None:
+    index.write(MARCH, "docs/a.md", "The zeppelin was red.")
+    index.write(MARCH, "notes/b.md", "The zeppelin was green.")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "docs/a.md").write_text("The zeppelin is blue.")
+    (tmp_path / "notes/b.md").write_text("The zeppelin is grey.")
+    sync_source(index.service, index.source_id, tmp_path)
+    index._stamp(APRIL)
+    assert len(index.search("zeppelin", at=MARCH)) == 2
+
+    policy = tmp_path / ".scf/policy.yaml"
+    policy.parent.mkdir()
+    policy.write_text("knowledge_rules: {exclude_paths: ['notes/**']}\n")
+    sync_source(index.service, index.source_id, tmp_path)
+    assert index.search("zeppelin", at=MARCH) == ["The zeppelin was red."]
+
+
+@pytest.mark.parametrize("name", ["at", "indexed_after", "indexed_before"])
+def test_a_moment_that_is_out_of_range_is_refused(name: str) -> None:
+    for moment in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-12:00"):
+        with pytest.raises(ValidationError, match="out of range"):
+            KnowledgeScope.model_validate({name: moment})

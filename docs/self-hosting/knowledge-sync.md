@@ -374,6 +374,9 @@ knowledge_rules:
 - `index_paths`: when given, only files that match one of these globs are read.
 - `exclude_paths`: files that match one of these globs are left out.
 
+The next sync takes the files that these rules now leave out from the index, and
+from what a [search at a past date](#searching-a-past-date) finds.
+
 An `index_paths` glob that names an excluded directory as a path segment, such
 as `generated/**`, brings that directory back. `.git`, `.hg` and `.svn` never
 come back. A directory left out this way counts in `resources_skipped`: in a
@@ -486,8 +489,12 @@ specs are today's.
 - **How long**: 365 days. An admin changes it under the search box, or with
   `PUT /knowledge/settings/history` and `{"days": 90}`. What is older is deleted
   the next night, about 8 KB for each passage that is searched by meaning.
-- Deleting a source deletes its past too. A document that a person deleted is
-  found at earlier dates for 30 days, as long as it can be brought back.
+- Deleting a source deletes its past too. Leaving out a path with
+  `knowledge_rules` deletes the past of that path at the next sync. A document
+  that a person deleted is found at earlier dates for 30 days, as long as it can
+  be brought back.
+- A passage that SCF would mask today, because it holds a removed quote or what
+  looks like a credential, is not kept when it leaves the index.
 - A passage that was replaced before it got its vector is found by its words
   only.
 

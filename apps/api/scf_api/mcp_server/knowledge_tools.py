@@ -10,8 +10,6 @@ source label (ADR-0014).
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from pydantic import BaseModel, Field
 
 from scf_api.mcp_server.registry import McpTool, ToolContext
@@ -20,6 +18,7 @@ from scf_api.routers import knowledge as knowledge_router
 from scf_api.routers.knowledge import MAX_DOCUMENT_TOKENS, MAX_SEARCH_K, get_knowledge_service
 from scf_api.schemas.knowledge import KnowledgeDocumentResponse, KnowledgeSearchResponse
 from scf_contracts import KnowledgeScope
+from scf_contracts.dtos import Moment
 from scf_contracts.enums import KnowledgeSourceKind
 
 
@@ -29,7 +28,7 @@ class KnowledgeSearchIn(BaseModel):
     kinds: list[KnowledgeSourceKind] | None = Field(
         default=None, description="Only these source kinds (repo, mcp, document, url)"
     )
-    at: datetime | None = Field(
+    at: Moment | None = Field(
         default=None, description="Search what the documents said at this moment (default now)"
     )
     source: str | None = Field(
@@ -42,12 +41,12 @@ class KnowledgeSearchIn(BaseModel):
         description="Only this path and what is under it, or a pattern: * is any text, ? one "
         "character (docs/, *.md, */tests/*)",
     )
-    indexed_after: datetime | None = Field(
+    indexed_after: Moment | None = Field(
         default=None,
         description="Only passages indexed as new or changed since this time (ISO 8601, UTC "
         "without a zone)",
     )
-    indexed_before: datetime | None = Field(
+    indexed_before: Moment | None = Field(
         default=None, description="Only passages indexed before this time"
     )
     offset: int = Field(
@@ -62,7 +61,7 @@ class KnowledgeDocumentIn(BaseModel):
     )
     path: str = Field(min_length=1, description="Document path, as search results show it")
     max_tokens: int = Field(default=8_000, ge=1, le=MAX_DOCUMENT_TOKENS)
-    at: datetime | None = Field(
+    at: Moment | None = Field(
         default=None, description="The document as it was at this moment (default now)"
     )
     cursor: str | None = Field(

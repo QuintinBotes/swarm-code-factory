@@ -281,7 +281,7 @@ def _fact_candidates(
                 continue  # names identify entities; they are not bundle content
             facts_by_id.setdefault(fact.id, fact)
     facts = list(facts_by_id.values())
-    evidence = world.evidence_for(workspace_id, [fact.id for fact in facts])
+    evidence = world.evidence_for(workspace_id, [fact.id for fact in facts], as_of=at)
     effective = world.effective_confidences(workspace_id, facts, now=at)
     conflict_details: dict[uuid.UUID, str] = {}
     conflict_group_of: dict[uuid.UUID, str] = {}

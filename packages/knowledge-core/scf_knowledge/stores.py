@@ -86,7 +86,7 @@ from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.interrupts import INTERRUPTS
 from scf_knowledge.redaction import redact_secrets
-from scf_knowledge.removed import RemovalKey, Removals, redacted_chunks
+from scf_knowledge.removed import RemovalKey, Removals, mask_passages, redacted_chunks
 from scf_knowledge.text import (
     cap_query_terms,
     chunk_tokens,
@@ -102,10 +102,12 @@ __all__ = [
     "HISTORY_FROM",
     "Bm25Store",
     "KnowledgeSourceNotFoundError",
+    "Passage",
     "PgVectorStore",
     "SearchTimeoutError",
     "VectorLegUnconfiguredError",
     "bm25_score",
+    "in_document",
     "passage_tables",
     "rebuild_bm25_stats",
     "source_filter",
@@ -119,9 +121,11 @@ SessionFactory = Callable[[], Session]
 #: A passage: one in the index, or one that left it.
 Passage = RetrievalChunk | RetrievalChunkPast
 
+_NO_DOCUMENT = (DbChunkType.CODE, DbChunkType.SUMMARY)
+
 #: The passages that history keeps (#781): documents. Git has the past of code and commits.
 _KEPT_AS_PAST = (
-    RetrievalChunk.chunk_type.not_in((DbChunkType.CODE, DbChunkType.SUMMARY)),
+    RetrievalChunk.chunk_type.not_in(_NO_DOCUMENT),
     or_(RetrievalChunk.path.is_(None), RetrievalChunk.path.not_like("commits/%")),
 )
 
@@ -383,6 +387,12 @@ def source_filter(scope: KnowledgeScope) -> list[ColumnElement[bool]]:
     return where
 
 
+def in_document(row: Any) -> tuple[int, int, int, str]:
+    """Where a passage stands in its document: by its line, or its number where it has none."""
+    index = (row.chunk_metadata or {}).get("chunk_index", 0)
+    return row.start_line or 0, index, row.end_line or 0, str(row.id)
+
+
 def passage_tables(at: datetime | None) -> tuple[type[Passage], ...]:
     """What to read: the past passages only when a moment is asked for (#781)."""
     return (RetrievalChunk,) if at is None else (RetrievalChunk, RetrievalChunkPast)
@@ -616,6 +626,24 @@ def rebuild_bm25_stats(session_factory: SessionFactory, workspace_id: uuid.UUID)
             )
             session.commit()
     return chunk_count
+
+
+def _unstorable(rows: Sequence[Any], removals: Removals) -> list[uuid.UUID]:
+    """The passages with words, in their text or their title, that must not be stored."""
+    by_path: dict[str | None, list[Any]] = {}
+    for row in sorted(rows, key=in_document):
+        by_path.setdefault(row.path, []).append(row)
+    found = []
+    for path, of_path in by_path.items():
+        masked = mask_passages(removals, path, [row.content for row in of_path])
+        for row, clean in zip(of_path, masked, strict=True):
+            title = (row.chunk_metadata or {}).get("title") or ""
+            if clean != row.content or any(
+                redact_secrets(said) != said or removals.mask(said) != said
+                for said in (row.content, title)
+            ):
+                found.append(row.id)
+    return found
 
 
 class PgVectorStore:
@@ -913,6 +941,22 @@ class PgVectorStore:
         """
         return self._delete_in(uuid.UUID(str(source_id)), RetrievalChunk.path, paths)
 
+    def forget_past(self, source_id: str, gone: Callable[[str], bool]) -> None:
+        """Delete the past passages of ``source_id`` at the paths that ``gone`` names (#781)."""
+        source_uuid = uuid.UUID(str(source_id))
+        past = RetrievalChunkPast
+        with self._session_factory() as session:
+            paths = session.scalars(
+                select(past.path).where(past.knowledge_source_id == source_uuid).distinct()
+            ).all()
+            for page in _pages(sorted(p for p in paths if p and gone(p)), _IN_PAGE):
+                session.execute(
+                    delete(past)
+                    .where(past.knowledge_source_id == source_uuid, past.path.in_(list(page)))
+                    .execution_options(synchronize_session=False)
+                )
+            session.commit()
+
     def documents_gone(self, source_id: str, paths: Iterable[str]) -> None:
         """Mark the documents at ``paths`` as gone from their source (#761).
 
@@ -1016,7 +1060,8 @@ class PgVectorStore:
         """Delete this source's rows whose ``column`` is in ``values``; back out stats.
 
         With ``keep``, the documents' passages among them stay to be searched at a past
-        date (#781), written in the same transaction.
+        date (#781), written in the same transaction. Not one with words that must not be
+        stored: it may be older than the rule, or than the removal, that masks them.
         """
         # Sorted, so concurrent deletes page through rows in the same order.
         value_list = sorted(set(values))
@@ -1030,6 +1075,7 @@ class PgVectorStore:
             df_by_workspace: dict[uuid.UUID, Counter[str]] = {}
             totals_by_workspace: dict[uuid.UUID, tuple[int, int]] = {}
             removed = 0
+            removals = None
             for page in _pages(value_list, _IN_PAGE):
                 gone = (
                     RetrievalChunk.knowledge_source_id == source_uuid,
@@ -1051,13 +1097,28 @@ class PgVectorStore:
                     delete(RetrievalChunk)
                     .where(*gone)
                     .returning(
+                        RetrievalChunk.id,
                         RetrievalChunk.workspace_id,
+                        RetrievalChunk.chunk_type,
                         RetrievalChunk.content,
                         RetrievalChunk.path,
+                        RetrievalChunk.start_line,
+                        RetrievalChunk.end_line,
+                        RetrievalChunk.chunk_metadata,
                         RetrievalChunk.token_count,
                     )
                 ).all()
                 removed += len(rows)
+                kept = [r for r in rows if keep and r.chunk_type not in _NO_DOCUMENT]
+                if kept:
+                    if removals is None:
+                        removals = Removals.of(session, kept[0].workspace_id, self._removal_key)
+                    if unstorable := _unstorable(kept, removals):
+                        session.execute(
+                            delete(RetrievalChunkPast)
+                            .where(RetrievalChunkPast.id.in_(unstorable))
+                            .execution_options(synchronize_session=False)
+                        )
                 for row in rows:
                     tokens = chunk_tokens(row.content, row.path)
                     df_by_workspace.setdefault(row.workspace_id, Counter()).update(set(tokens))

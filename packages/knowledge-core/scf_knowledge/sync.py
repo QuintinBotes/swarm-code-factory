@@ -274,6 +274,13 @@ class DocumentStore(Protocol):
     def documents_gone(self, source_id: str, paths: Iterable[str]) -> None: ...
 
 
+@runtime_checkable
+class PastStore(Protocol):
+    """A store that keeps what documents said before (#781)."""
+
+    def forget_past(self, source_id: str, gone: Callable[[str], bool]) -> None: ...
+
+
 def documents_gone(store: object, source_id: str, paths: Collection[str]) -> None:
     """Note, if the store can, that ``source_id`` no longer has the documents at ``paths``.
 
@@ -527,8 +534,7 @@ def _walk(
             if (
                 (paths is not None and rel_path not in paths)
                 or (listed is not None and rel_path not in listed)
-                or (index_paths and not matches_glob(rel_path, index_paths))
-                or matches_glob(rel_path, exclude_paths)
+                or _ruled_out(rel_path, index_paths, exclude_paths)
             ):
                 continue
             try:
@@ -540,6 +546,13 @@ def _walk(
                 yield rel_path, text
             elif skipped is not None and reason is not None:
                 skipped.setdefault(reason, []).append(rel_path)
+
+
+def _ruled_out(path: str, index_paths: list[str], exclude_paths: list[str]) -> bool:
+    """Whether a repository's ``knowledge_rules`` leave ``path`` out."""
+    return (bool(index_paths) and not matches_glob(path, index_paths)) or matches_glob(
+        path, exclude_paths
+    )
 
 
 def _files_under(
@@ -554,9 +567,7 @@ def _files_under(
     for path in itertools.islice(tracked, bisect.bisect_left(tracked, under), None):
         if not path.startswith(under):
             break  # sorted: the paths under one directory are contiguous
-        if (not index_paths or matches_glob(path, index_paths)) and not matches_glob(
-            path, exclude_paths
-        ):
+        if not _ruled_out(path, index_paths, exclude_paths):
             found.append(path)
     return found
 
@@ -1088,6 +1099,7 @@ def sync_source(
         result = _reconcile(
             store, source_id, batches, prune=prune, progress=progress, skipped_files=skipped
         )
+        _forget_ruled_out(store, source_id, rules, result)
         return _with_skipped(result, skipped)
 
     if mode == SyncMode.INCREMENTAL:
@@ -1100,9 +1112,21 @@ def sync_source(
         result = _incremental(
             store, source_id, files, changes, DEFAULT_MAX_CHARS, history, progress, redact, skipped
         )
+        _forget_ruled_out(store, source_id, rules, result)
         return _with_skipped(result, skipped, changed)
 
     raise ValueError(f"unsupported sync mode for filesystem source: {mode}")
+
+
+def _forget_ruled_out(
+    store: object, source_id: str, rules: KnowledgeRules | None, result: IndexResult
+) -> None:
+    """Nobody expects a path they excluded to be found at a past date for another year."""
+    if rules is None or result.errors or not isinstance(store, PastStore):
+        return
+    index_paths, exclude_paths = rules.index_paths, rules.exclude_paths
+    if index_paths or exclude_paths:
+        store.forget_past(source_id, lambda path: _ruled_out(path, index_paths, exclude_paths))
 
 
 # --------------------------------------------------------------------------- #

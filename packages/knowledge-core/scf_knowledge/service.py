@@ -251,6 +251,10 @@ class KnowledgeService:
         """Delete every indexed chunk of ``source_id`` whose path is in ``paths``."""
         return self._require_store().delete_source_paths(source_id, paths)
 
+    def forget_past(self, source_id: str, gone: Callable[[str], bool]) -> None:
+        """Delete the past passages at the paths that ``gone`` names (see the store)."""
+        self._require_store().forget_past(source_id, gone)
+
     def documents_gone(self, source_id: str, paths: Iterable[str]) -> None:
         """Note that a source no longer has the documents at ``paths`` (see the store)."""
         self._require_store().documents_gone(source_id, paths)

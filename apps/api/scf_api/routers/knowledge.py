@@ -81,6 +81,7 @@ from scf_contracts import (
 )
 from scf_contracts import ChunkType as ContractChunkType
 from scf_contracts.audit import AuditEvent
+from scf_contracts.dtos import Moment
 from scf_contracts.enums import SyncMode
 from scf_contracts.env import getenv
 from scf_contracts.protocols import EmbeddingClient
@@ -125,7 +126,6 @@ from scf_world.documents import (
     used_today,
     versions_kept,
 )
-from scf_world.time import ensure_utc
 
 router = APIRouter(
     prefix="/knowledge",
@@ -324,7 +324,7 @@ class SearchRequest(BaseModel):
     # configured embedder refuses with 503 instead of answering BM25-only.
     require_vector: bool = False
     #: Search what the documents said at this moment instead of now (#781).
-    at: datetime | None = None
+    at: Moment | None = None
 
 
 class IndexRequest(BaseModel):
@@ -1059,9 +1059,7 @@ def document(
     source: Annotated[str, Query(min_length=1, description="Knowledge source id, name or uri")],
     path: Annotated[str, Query(min_length=1, description="Document path in that source")],
     max_tokens: Annotated[int, Query(ge=1, le=MAX_DOCUMENT_TOKENS)] = 8_000,
-    at: Annotated[
-        datetime | None, Query(description="The document as it was at this moment")
-    ] = None,
+    at: Annotated[Moment | None, Query(description="The document as it was at this moment")] = None,
     cursor: Annotated[
         str | None, Query(max_length=64, description="next_cursor of the part before")
     ] = None,
@@ -1079,9 +1077,8 @@ def document(
     ``at``, the document as SCF had it at that moment (#781).
     """
     found = workspace_source(session, principal.workspace_id, source)
-    moment = ensure_utc(at) if at is not None else None
     rows: list[RetrievalChunk | RetrievalChunkPast] = []
-    for of in passage_tables(moment):
+    for of in passage_tables(at):
         rows += session.scalars(
             select(of)
             .join(KnowledgeSource, KnowledgeSource.id == of.knowledge_source_id)
@@ -1090,15 +1087,15 @@ def document(
                 of.workspace_id == principal.workspace_id,
                 of.path == path,
                 of.chunk_type != ChunkType.SUMMARY,
-                *there_at(of, moment),
+                *there_at(of, at),
             )
             .order_by(of.start_line.asc().nulls_last(), of.end_line, of.content_hash)
         )
-    if moment is not None:
+    if at is not None:
         rows.sort(key=lambda r: (r.start_line is None, r.start_line, r.end_line, r.content_hash))
     if not rows:
         detail = "document not found"
-        scope = KnowledgeScope(workspace_id=principal.workspace_id, at=moment)
+        scope = KnowledgeScope(workspace_id=principal.workspace_id, at=at)
         for start in history_starts(session, scope):
             if start.source_id == str(found.id):
                 detail = f"history for this source starts on {start.starts_at:%Y-%m-%d %H:%M} UTC"
