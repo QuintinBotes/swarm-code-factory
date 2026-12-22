@@ -22,7 +22,6 @@ first, see [quickstart.md](quickstart.md).
 |---|---|---|
 | `db` | `pgvector/pgvector:pg16` | Postgres with the pgvector extension |
 | `redis` | `redis:7.4-alpine` | Queue, cache, and session store |
-| `minio` | `cgr.dev/chainguard/minio` | S3-compatible object storage for artifacts. MinIO's own images on Docker Hub and quay.io are no longer anonymously pullable, so this is Chainguard's public MinIO build (the `-dev` variant, which has the `sh`, `wget` and `mc` that the healthcheck and backup script use). It runs as root, as the previous image did, so existing `minio-data` volumes keep working |
 | `api` | built from `deploy/docker/api.Dockerfile` | FastAPI application |
 | `worker` | built from `deploy/docker/worker.Dockerfile` | Celery worker (indexer, syncer, agent runner) and the stack's one beat scheduler (`-B`, see [Periodic jobs](#periodic-jobs-celery-beat)) |
 | `mcp-gateway` | built from `deploy/docker/mcp-gateway.Dockerfile` | MCP client manager |
@@ -43,7 +42,7 @@ The production file follows the spec's "Production Docker Compose Requirements":
   unhealthy.
 - **Resource limits** — CPU and memory limits on every container.
 - **Named volumes** for all stateful data (`db-data`, `redis-data`,
-  `minio-data`, `caddy-data`, `caddy-config`) — never bind mounts.
+  `caddy-data`, `caddy-config`) — never bind mounts.
 - **Segmented networks** — eight networks: `edge`, `backend`, `data`, `mcp`,
   `sandbox_ctl`, `sandbox_egress`, `run_units` and `observability`. `data`, `sandbox_ctl`,
   `sandbox_egress`, and `observability` are marked `internal` (no route to the
@@ -69,7 +68,7 @@ The production file follows the spec's "Production Docker Compose Requirements":
   `deploy/.env.dev`; its `temporal` service is Temporal's single-process dev
   server, as in the chart's evaluation engine (#638).
 
-  `minio-data`, `scf-specs`, `scf_repos`, `caddy-data`, `caddy-config`) —
+  `scf-specs`, `scf_repos`, `caddy-data`, `caddy-config`) —
   never bind mounts. `scf-specs` is the spec engine's document store, mounted
   into `api`, `worker`, `temporal-worker` (read-only: a governed run reads its
   task's spec) and `mcp-gateway` so all four read the same specs;

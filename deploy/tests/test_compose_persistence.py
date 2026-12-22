@@ -1,6 +1,6 @@
-"""Compose contract: durable persistence and a pullable object store.
+"""Compose contract: durable persistence.
 
-Two structural guarantees, both from the 2026-09-17 self-host evaluation:
+A structural guarantee from the 2026-09-17 self-host evaluation:
 
 * **Persistence selection.** Every ``SCF_*_BACKEND`` seam defaults to
   ``memory`` in ``scf_api.settings`` so the unit suite stays Postgres-free.
@@ -9,11 +9,6 @@ Two structural guarantees, both from the 2026-09-17 self-host evaluation:
   the API process and loses them on restart — which is how an evaluator lost an
   afternoon minting keys that never reached the database. The compose files are
   the composition root; these tests hold them to selecting ``db``.
-
-* **A pullable MinIO.** MinIO no longer publishes anonymously pullable images:
-  ``docker.io/minio/minio`` 401s, and ``quay.io/minio/minio`` went private in
-  late 2026, so a stack pinned to either cannot start at all. Chainguard's
-  ``cgr.dev/chainguard/minio`` build is anonymously pullable.
 """
 
 from __future__ import annotations
@@ -95,22 +90,9 @@ def test_the_documented_defaults_match_the_compose_files() -> None:
 
 
 @pytest.mark.parametrize("path", [PROD, DEV], ids=["production", "dev"])
-def test_minio_is_pinned_to_the_public_registry(path: Path) -> None:
-    image = _compose(path)["services"]["minio"]["image"]
-    assert image.startswith("cgr.dev/chainguard/minio:"), (
-        "docker.io/minio/minio and quay.io/minio/minio are not anonymously "
-        f"pullable, so this stack cannot start. Got: {image}"
-    )
-    assert "@sha256:" in image, "pulled images stay digest-pinned (HARD-07)"
-
-
-def test_the_build_manifest_records_the_same_minio() -> None:
-    import json
-
-    manifest = json.loads((DEPLOY / "build-manifest.json").read_text(encoding="utf-8"))
-    image = _compose(PROD)["services"]["minio"]["image"]
-    bare, _, digest = image.partition("@")
-    assert manifest["images"][bare]["digest"] == digest
+def test_no_stack_ships_an_object_store_nothing_reads(path: Path) -> None:
+    """#382: SCF stores no objects, so an object store is a server to patch for nothing."""
+    assert "minio" not in path.read_text(encoding="utf-8").lower()
 
 
 # --- the edge is the single origin ------------------------------------------ #

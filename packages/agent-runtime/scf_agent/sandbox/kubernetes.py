@@ -345,6 +345,11 @@ class KubernetesSandboxProvider:
                     f"the {kind or self.kind} tier needs RuntimeClass {runtime_class!r}, "
                     "which does not exist in the cluster"
                 ) from exc
+            if status == 403:
+                # RuntimeClasses are cluster-scoped and the chart grants nothing cluster-wide.
+                # Still fails closed: the API server refuses a pod that names a missing one.
+                logger.warning("not allowed to read RuntimeClass %r: not verified", runtime_class)
+                return
             raise SandboxRuntimeUnavailable(
                 f"cannot verify RuntimeClass {runtime_class!r}: "
                 f"{f'HTTP {status}' if status else exc}"

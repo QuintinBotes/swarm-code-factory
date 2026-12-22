@@ -1,20 +1,19 @@
 # Backups
 
-Swarm Code Factory keeps durable state in four places, and a complete backup must capture
-all four together:
+Swarm Code Factory keeps durable state in three places, and a complete backup must capture
+all three together:
 
 | State | Where it lives | What you lose without it |
 |---|---|---|
 | Relational data | Postgres (`db` service, `db-data` volume) | Boards, runs, audit log, users, spec version history |
 | Spec documents | The `scf-specs` volume (`SCF_SPEC_ROOT`, shared by `api`/`worker`/`temporal-worker`/`mcp-gateway`) | Every live spec |
-| Artifacts | MinIO (`minio` service, `minio-data` volume) | Run artifacts, logs, spec snapshots |
 | Secrets | `.env` in the repo root + the BYOK vault rows in Postgres | The keys needed to decrypt the vault |
 
 **Spec documents are a separate store, not a copy of the database.** The spec
 engine is filesystem backed. Postgres holds each spec's *version history* in
 `spec_version`, but the live document — what `GET /spec/specs/{id}` returns and
 what the implementation gate reads before allowing a run — is a file on the
-`scf-specs` volume. A Postgres-and-MinIO backup restores a stack whose specs
+`scf-specs` volume. A Postgres-only backup restores a stack whose specs
 all 404, and whose key allocator starts again at `SPEC-1`.
 
 The BYOK secrets vault is encrypted at rest using `SECRET_KEY` from `.env`. A
@@ -35,11 +34,10 @@ deploy/scripts/backup.sh ./backups
 It writes a timestamped directory `./backups/<UTC-timestamp>/` containing:
 
 - `postgres.dump` — a compressed custom-format dump (`pg_dump -Fc`).
-- `minio/` — a mirror of the artifact bucket (`forge-artifacts` by default).
 - `specs/` — the spec engine's documents, copied out of the `scf-specs`
   volume (`SCF_SPEC_ROOT`, `/srv/scf/specs` by default).
 
-The script reads `POSTGRES_USER`, `POSTGRES_DB`, and `MINIO_BUCKET` from the
+The script reads `POSTGRES_USER` and `POSTGRES_DB` from the
 environment and falls back to the defaults in
 [../../.env.example](../../.env.example).
 
@@ -49,11 +47,6 @@ environment and falls back to the defaults in
 # Postgres: logical dump in custom format (compressed, restorable selectively)
 docker compose -f deploy/docker-compose.yml exec -T db \
   pg_dump -U scf -d scf -Fc > backups/<stamp>/postgres.dump
-
-# MinIO: mirror the artifact bucket out of the container
-docker compose -f deploy/docker-compose.yml exec -T minio sh -c \
-  'mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" \
-   && mc mirror --overwrite local/forge-artifacts /tmp/minio-backup'
 ```
 
 ## Back up your secrets
@@ -66,7 +59,7 @@ cp .env /secure/offsite/forge.env.$(date -u +%Y%m%d)
 ```
 
 Anything that can decrypt the vault must be treated as a crown-jewel secret:
-`SECRET_KEY`, `AUTH_SECRET`, `POSTGRES_PASSWORD`, and `MINIO_ROOT_PASSWORD`.
+`SECRET_KEY`, `AUTH_SECRET` and `POSTGRES_PASSWORD`.
 
 ## Scheduling
 
@@ -92,7 +85,7 @@ procedure is in [restore.md](restore.md). Schedule a quarterly restore drill.
 
 - `pg_dump` takes a consistent MVCC snapshot, so the Postgres dump is internally
   consistent without stopping the database.
-- The Postgres dump and the MinIO mirror are taken seconds apart, not in a
+- The Postgres dump and the spec documents are taken seconds apart, not in a
   single transaction. For a strictly point-in-time-consistent pair, run the
   backup during a quiet window or briefly pause the `worker` service:
   `docker compose -f deploy/docker-compose.yml stop worker` before, and

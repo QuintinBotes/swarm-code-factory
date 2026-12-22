@@ -67,14 +67,9 @@ KUBECONFORM = shutil.which("kubeconform")
 
 
 def require_helm() -> str:
-    """Return the helm path or skip (parked) when helm/subcharts are unavailable."""
+    """Return the helm path or skip (parked) when helm is unavailable."""
     if HELM is None:
         pytest.skip("PARKED: `helm` not on PATH — chart render tests run in CI.")
-    if not (CHART_DIR / "charts").is_dir():
-        pytest.skip(
-            "PARKED: chart dependencies not built — run "
-            f"`helm dependency build {CHART_DIR}` (needs network) first."
-        )
     return HELM
 
 

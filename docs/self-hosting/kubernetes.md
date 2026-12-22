@@ -39,9 +39,9 @@ worker image and environment, has exactly one replica and is replaced with the
 every job twice. Do not scale it; scale the `worker` Deployment instead. Its
 resources are `worker.beat.resources`.
 
-Datastores run in **bundled mode** (pinned `pgvector`/`redis`/`minio` subcharts
-with PVCs) for evaluation, or **external/managed mode** (managed Postgres with
-the `vector` extension, managed Redis, S3) for production.
+Datastores run in **bundled mode** (one `pgvector` and one `redis` pod with a PVC
+each, no backups and no failover: evaluation only) or **external/managed mode**
+(managed Postgres with the `vector` extension, managed Redis) for production.
 
 ## Prerequisites
 
@@ -54,15 +54,13 @@ the `vector` extension, managed Redis, S3) for production.
 - A NetworkPolicy-enforcing CNI (Calico/Cilium) for network segmentation.
 - (Recommended) cert-manager for automatic TLS.
 - (Optional) the KEDA operator for Redis-queue-length worker autoscaling.
-- (Production) managed Postgres with `CREATE EXTENSION vector`, managed Redis,
-  and an S3 bucket.
+- (Production) managed Postgres with `CREATE EXTENSION vector` and managed Redis.
 - A storage class for the spec store (below). On more than one node it must
   offer `ReadWriteMany`.
 
 ## Quick evaluation install (bundled datastores)
 
 ```bash
-helm dependency build deploy/helm/swarm-code-factory          # pulls pinned subcharts
 kubectl create namespace scf
 helm install scf deploy/helm/swarm-code-factory -n scf \
   --set scf.domain=scf.example.com \
@@ -85,18 +83,11 @@ if you set them instead.
 
 The pre-install hook runs the Alembic chain (`alembic -c packages/db/alembic.ini
 upgrade head`, the same command as `make migrate`) to completion before any app
-pod serves traffic; readiness is gated on `/readyz`. Override `migrations.command`
+pod serves traffic; readiness is gated on `/readyz`. With the bundled Postgres it
+runs right after the install creates the pods instead, because the database is one of
+them; until it is done the app pods may restart. Override `migrations.command`
 to drop in a different entrypoint (e.g. a future `scf-cli db migrate`) without
 re-templating.
-
-> **Bundled subchart images.** The bundled `postgresql`/`redis`/`minio`
-> subcharts are Bitnami charts. Bitnami withdrew its versioned public Docker Hub
-> images in its 2025 catalog deprecation, so a bundled install may need the image
-> overridden to the retained `docker.io/bitnamilegacy/*` repo (e.g.
-> `--set postgresql.image.repository=bitnamilegacy/postgresql`), or — recommended
-> — use managed/external datastores (below). The local kind smoke
-> (`deploy/helm/swarm-code-factory/tests/e2e/`) runs the **external** path against in-cluster
-> official `pgvector`/`redis` images for exactly this reason.
 
 ## Install from the registry
 
@@ -137,7 +128,7 @@ Copy them into your registry (for example with `crane copy`), download the chart
 with `helm pull oci://ghcr.io/quintinbotes/charts/swarm-code-factory --version 0.2.0`,
 and install the `.tgz` with `--set global.imageRegistry=registry.internal`. With
 that set, the chart pulls the first-party images as `registry.internal/api` (and
-`worker`, `web`, `mcp-gateway`) and the reranker and bundled subchart images as
+`worker`, `web`, `mcp-gateway`) and the reranker and bundled datastore images as
 `registry.internal/<repository>`, so copy them to those paths. `image.registry`
 moves only the four first-party images. The Temporal dev server takes its own
 `temporal.dev.image.repository`; the `helm test` pod always pulls
@@ -145,7 +136,7 @@ moves only the four first-party images. The Temporal dev server takes its own
 
 ## Production install (managed datastores)
 
-Provision managed Postgres (with `vector`), Redis and an S3 bucket, store every
+Provision managed Postgres (with `vector`) and Redis, store every
 secret in an operator-managed `Secret` (e.g. via External Secrets Operator /
 sealed-secrets / Vault CSI), then:
 
@@ -154,8 +145,8 @@ helm install scf deploy/helm/swarm-code-factory -n scf -f values-production.yaml
 ```
 
 [`../../deploy/helm/swarm-code-factory/values-production.yaml`](../../deploy/helm/swarm-code-factory/values-production.yaml)
-sets `postgresql.enabled=false`, `redis.enabled=false`, `minio.enabled=false`,
-points `externalDatabase`/`externalRedis`/`externalObjectStore` at the managed
+sets `postgresql.enabled=false` and `redis.enabled=false`,
+points `externalDatabase`/`externalRedis` at the managed
 endpoints, sets `secrets.existingSecret`, and pins every image by `@sha256`
 digest. No bundled stateful pods are rendered; the only claim is the spec store.
 
@@ -344,15 +335,74 @@ Key blocks:
 | `api`/`worker`/`web`/`mcpGateway` | Replicas, resources, probes, `autoscaling`, `pdb`. |
 | `worker.keda` | Redis-list autoscaling for the Celery worker. |
 | `secrets.create` / `secrets.existingSecret` / `secrets.data` | In-chart Secret (dev) vs operator-managed Secret (prod). |
-| `postgresql` / `externalDatabase` | Bundled XOR external Postgres. |
-| `redis` / `externalRedis` | Bundled XOR external Redis. |
-| `minio` / `externalObjectStore` | Bundled XOR external object store. |
+| `postgresql` / `externalDatabase` | Bundled (evaluation only) XOR external Postgres. |
+| `redis` / `externalRedis` | Bundled (evaluation only) XOR external Redis. |
 | `ingress` | Edge: `api` (ingress or gateway), routing table, class, Gateway, TLS (cert-manager or `secretName`). |
 | `networkPolicy` | Data-tier segmentation; `edgeFrom` names where edge traffic comes from. |
 | `migrations` / `createAdmin` | Migration hook + opt-in first-admin hook. |
-| `metrics.serviceMonitor.enabled` | Prometheus Operator scraping. |
+| `metrics.serviceMonitor.enabled` | Prometheus Operator scraping of the api and the MCP gateway, on port 9100. |
+| `metrics.serviceMonitor.namespace` | The namespace Prometheus runs in, `monitoring` by default: the network policies let only it reach port 9100. |
 | `specs.persistence` | The spec-store claim (see [Durable state and the spec store](#durable-state-and-the-spec-store)). |
-| `sandbox` | F34 kernel-boundary isolation: workspace minimum `kind`, runtime names, `RuntimeClass` renderings (below). |
+| `sandbox` | Agent sandboxes: workspace minimum `kind`, [sandbox pods](#sandbox-pods) (`kubernetes`), runtime names, `RuntimeClass` renderings (below). |
+
+## Sandbox pods
+
+An agent runs a repository's commands in a sandbox. With the pod backend each sandbox is
+one pod in a namespace of its own, and no container daemon is needed:
+
+```yaml
+sandbox:
+  kind: container
+  kubernetes:
+    enabled: true
+    namespace: scf-sandbox      # created by the chart; createNamespace: false to use yours
+    worktreeClaim: scf-worktrees
+```
+
+**Storage comes first.** The worker and the sandbox pod both mount the run's checkout, so
+they need one ReadWriteMany volume (EFS, Filestore, Azure Files, NFS). A claim belongs to
+one namespace: create two claims named `worktreeClaim`, one in the release namespace and
+one in the sandbox namespace, each bound to a PersistentVolume over the same export or
+access point. The workers and the sandboxes write to it as uid 10001. Without a claim name
+the chart does not render. On first install, create the sandbox namespace's claim right
+after `helm install`, or create the namespace yourself and set `createNamespace: false`.
+
+What the chart adds when it is enabled:
+
+- The sandbox namespace, labelled for the `restricted` Pod Security Standard, which the
+  sandbox pods meet. An uninstall leaves it: deleting it would delete your claim.
+- A service account that only the Celery and Temporal workers use, and a Role in the
+  sandbox namespace: create, get, list, watch and delete pods, exec into them, and read
+  that one namespace object. Nothing cluster-wide, and nothing on secrets. With
+  `serviceAccount.create: false` your own account is bound, which the other workloads
+  use too.
+- Network policies on the sandbox pods: no traffic in and none out. A sandbox whose
+  network is `egress` may also reach cluster DNS and the pods that
+  `sandbox.kubernetes.egressTo` selects, for example a forward proxy. It takes pod and
+  namespace selectors only, never an address range, so it cannot open the API server or
+  the cloud metadata address. Your cluster's network plugin has to enforce
+  NetworkPolicy; without one, a sandbox pod has the network of any other pod.
+
+What it isolates, and what it does not:
+
+- A sandbox pod runs as a non-root user with a read-only root filesystem, no
+  capabilities, no service account token and only its own run's checkout
+  ([details](security.md#kubernetes-pod-backend-233)).
+- What the escape suite proves for each tier and backend is published in
+  [Sandbox isolation levels](../security/isolation-levels.md).
+- On the `container` tier it shares the node's kernel with the node's other pods. Use the
+  `gvisor` or `microvm` tier for code you do not trust; each needs its RuntimeClass, below.
+- A pod has no process limit of its own. Set the kubelet's `podPidsLimit` on the nodes that
+  run sandboxes.
+- The worker may create, delete and exec into any pod in the sandbox namespace, other runs'
+  sandboxes included, and a pod it creates can mount any claim or secret there. Keep nothing
+  else in that namespace.
+- The chart gives the worker no right to read RuntimeClasses, so a missing class is
+  reported when the API server refuses the pod, not before. No run falls back to a weaker
+  tier.
+- A policy's `setup` block needs the Docker backend; on pods such a run fails.
+- A private registry for the sandbox images needs a pull secret on the sandbox
+  namespace's `default` service account.
 
 ## Stronger sandbox isolation (gVisor / Kata-Firecracker) — F34
 
@@ -380,9 +430,8 @@ sandbox:
   workspace minimum a repo policy may strengthen but never weaken. A missing
   runtime fails loudly (never a silent downgrade); see
   [security.md](security.md#kernel-boundary-sandboxing-f34).
-- The per-task **launch path** on Kubernetes still goes through the Docker
-  sandbox substrate; a native per-task Pod launcher with `runtimeClassName` is
-  tracked with the Kubernetes sandbox work (F34 §12).
+- These classes are used by [sandbox pods](#sandbox-pods). With
+  `sandbox.kubernetes.enabled: false` the workers look for a Docker daemon instead.
 
 ## Secrets and the BYOK vault
 
@@ -548,7 +597,7 @@ See [troubleshooting.md](troubleshooting.md). Common Kubernetes-specific issues:
 
 - **Pods `CrashLoopBackOff` immediately**: a boot-critical secret is missing from
   `secrets.existingSecret`. Confirm all keys listed above are present.
-- **`/readyz` never passes**: Postgres/Redis/S3 unreachable — check
-  `externalDatabase`/`externalRedis`/`externalObjectStore` and NetworkPolicy.
+- **`/readyz` never passes**: Postgres/Redis unreachable — check
+  `externalDatabase`/`externalRedis` and NetworkPolicy.
 - **NetworkPolicies have no effect**: the cluster CNI does not enforce them
   (install Calico/Cilium).
