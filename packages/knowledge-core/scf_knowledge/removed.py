@@ -24,6 +24,7 @@ __all__ = [
     "REMOVED_TEXT",
     "RemovalKey",
     "Removals",
+    "mask_passages",
     "redacted_chunks",
     "strings",
     "widened",
@@ -168,12 +169,33 @@ class Removals:
         return not self._statements.isdisjoint(hashes)
 
     @property
+    def longest(self) -> int:
+        """How many words the longest removed quote has."""
+        return max(self._quotes, default=0)
+
+    @property
     def any_statements(self) -> bool:
         return bool(self._statements)
 
     def _hash(self, kind: str, parts: Sequence[str]) -> str:
         message = "\0".join((kind, *parts)).encode()
         return hmac.digest(self._key, message, "sha256").hex()
+
+
+def mask_passages(removals: Removals, path: str | None, texts: Sequence[str]) -> list[str]:
+    """One document's passages, in their order, with every removed quote replaced: also one
+    that runs from one passage into the next."""
+    masked = [removals.mask(text) for text in texts]
+    if path is None:
+        return masked
+    # Past the line each piece repeats, so that a quote runs on.
+    starts, header = [], None
+    for text in masked:
+        first = text.partition("\n")[0]
+        repeated = first == header or first.startswith(path)
+        starts.append(len(first) if repeated else 0)
+        header = first
+    return removals.mask_pieces(masked, starts)
 
 
 def _cut(text: str, spans: list[tuple[int, int]]) -> str:

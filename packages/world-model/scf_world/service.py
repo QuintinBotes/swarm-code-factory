@@ -1551,9 +1551,15 @@ class WorldModelService:
         )
 
     def evidence_for(
-        self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
+        self,
+        workspace_id: uuid.UUID,
+        fact_ids: Sequence[uuid.UUID],
+        *,
+        as_of: datetime | None = None,
     ) -> dict[uuid.UUID, list[EvidenceData]]:
-        return self._repo.evidence_for(workspace_id, fact_ids)
+        return self._repo.evidence_for(
+            workspace_id, fact_ids, as_of=ensure_utc(as_of) if as_of is not None else None
+        )
 
     # --- outcome feedback (spec J §2.5) --------------------------------- #
 
@@ -1611,13 +1617,16 @@ class WorldModelService:
         *,
         now: datetime | None = None,
     ) -> dict[uuid.UUID, float]:
-        """Every fact's effective confidence at ``now`` (default: the clock).
+        """Every fact's effective confidence at ``now`` (default: the clock), from the
+        feedback there was by then.
 
         One grouped feedback read for the whole batch; the decay/feedback
         arithmetic is :func:`scf_world.ledger.effective_confidence`.
         """
         moment = ensure_utc(now) if now is not None else self._now()
-        counts = self._repo.feedback_counts(workspace_id, [fact.id for fact in facts])
+        counts = self._repo.feedback_counts(
+            workspace_id, [fact.id for fact in facts], as_of=moment if now is not None else None
+        )
         result: dict[uuid.UUID, float] = {}
         for fact in facts:
             reinforced, weakened = counts.get(fact.id, (0, 0))

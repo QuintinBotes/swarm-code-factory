@@ -74,9 +74,12 @@ def provenance_uri(connection_slug: str, resource_uri: str) -> str:
     return f"mcp://{connection_slug}/{resource_uri}" if connection_slug else resource_uri
 
 
-def _hash(path: str, index: int, content: str) -> str:
-    """Per-resource-unique content hash (path + index keep identical bodies distinct)."""
-    return hashlib.sha256(f"{path}\0{index}\0{content}".encode()).hexdigest()
+def _hash(path: str, index: int, title: str | None, content: str) -> str:
+    """Per-resource-unique content hash (path + index keep identical bodies distinct).
+
+    The title is kept with each chunk, so another one makes another chunk.
+    """
+    return hashlib.sha256(f"{path}\0{index}\0{title}\0{content}".encode()).hexdigest()
 
 
 def _normalise_mime(mime_type: str | None) -> str:
@@ -141,7 +144,7 @@ class McpResourceChunker:
                     path=path,
                     language=mime or None,
                     weight=_MCP_WEIGHT,
-                    content_hash=_hash(path, index, content),
+                    content_hash=_hash(path, index, snapshot.title, content),
                     metadata=metadata,
                 )
             )

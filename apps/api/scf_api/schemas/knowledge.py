@@ -22,6 +22,7 @@ from scf_contracts import RetrievedChunk
 
 __all__ = [
     "KnowledgeDocumentResponse",
+    "KnowledgeHistoryStart",
     "KnowledgePassage",
     "KnowledgeReading",
     "KnowledgeReadingIn",
@@ -52,6 +53,15 @@ class KnowledgePassage(RetrievedChunk):
 _TRACKER_ITEM = re.compile(r"(issues|pulls)/([0-9]+)")
 
 
+class KnowledgeHistoryStart(BaseModel):
+    """A source that can't say what it held at the moment asked for (#781)."""
+
+    source_id: str
+    name: str
+    #: The first moment it can be searched at.
+    starts_at: datetime
+
+
 class KnowledgeSearchResponse(BaseModel):
     """Envelope for ``POST /knowledge/search``."""
 
@@ -59,6 +69,10 @@ class KnowledgeSearchResponse(BaseModel):
     legs: list[str] = Field(default_factory=lambda: ["bm25"])
     vector_leg: str = "unconfigured"
     rerank: str = "off"
+    #: The moment that was searched, null for now; and the sources whose history begins
+    #: only after it, of which nothing is in ``results``.
+    at: datetime | None = None
+    history_starts: list[KnowledgeHistoryStart] = Field(default_factory=list)
     #: The ``offset`` of the next page; ``None`` after the last one.
     next_offset: int | None = None
 

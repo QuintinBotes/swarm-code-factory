@@ -115,6 +115,7 @@ from scf_db.models.knowledge import (
     EMBEDDING_DIM,
     KnowledgeSource,
     RetrievalChunk,
+    RetrievalChunkPast,
     RetrievalTermStat,
     RetrievalWorkspaceStat,
 )
@@ -370,6 +371,7 @@ __all__ = [
     "RepositoryAutonomy",
     "RepositoryConnection",
     "RetrievalChunk",
+    "RetrievalChunkPast",
     "RetrievalTermStat",
     "RetrievalWorkspaceStat",
     "RevisionStatus",

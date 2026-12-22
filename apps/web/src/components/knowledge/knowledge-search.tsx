@@ -130,6 +130,35 @@ function LegsLine({ data }: { data: KnowledgeSearchResponse }) {
   );
 }
 
+/** The last moment of a day, in the reader's own time zone. */
+function endOf(day: string): string {
+  return new Date(`${day}T23:59:59.999`).toISOString();
+}
+
+function formatDay(iso: string): string {
+  return new Date(iso).toLocaleDateString(undefined, { dateStyle: "long" });
+}
+
+/** Stays above the results while a date is set, so that old text is never taken for today's. */
+function PastNotice({ at, data }: { at: string; data: KnowledgeSearchResponse }) {
+  return (
+    <div
+      role="status"
+      className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground"
+    >
+      <p>
+        This is what the documents said at the end of {formatDay(at)}, not what they say now. Code
+        that changed since is not found: git has it.
+      </p>
+      {(data.history_starts ?? []).map((source) => (
+        <p key={source.source_id}>
+          History for {source.name} starts on {formatDay(source.starts_at)}.
+        </p>
+      ))}
+    </div>
+  );
+}
+
 const FIELD =
   "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -175,9 +204,11 @@ function OriginalLink({ passage }: { passage: KnowledgePassage }) {
 export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   const [text, setText] = useState("");
   const [filters, setFilters] = useState(NO_FILTERS);
+  const [day, setDay] = useState("");
   const [submitted, setSubmitted] = useState<{
     query: string;
     scope?: KnowledgeScope;
+    at?: string;
   } | null>(null);
   const [open, setOpen] = useState<KnowledgePassage | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -195,6 +226,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
       client.searchKnowledge({
         query: submitted?.query ?? "",
         scope: submitted?.scope,
+        at: submitted?.at,
         offset: pageParam,
       }),
     initialPageParam: undefined as number | undefined,
@@ -204,9 +236,12 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   const found = search.data?.pages.flatMap((page) => page.results) ?? [];
 
   const doc = useInfiniteQuery({
-    queryKey: ["knowledge", "document", open?.source_id, open?.path],
+    queryKey: ["knowledge", "document", open?.source_id, open?.path, submitted?.at],
     queryFn: ({ pageParam }) =>
-      client.getKnowledgeDocument(open?.source_id ?? "", open?.path ?? "", pageParam),
+      client.getKnowledgeDocument(open?.source_id ?? "", open?.path ?? "", {
+        cursor: pageParam,
+        at: submitted?.at,
+      }),
     initialPageParam: undefined as string | undefined,
     // A part without passages would be asked for again and again.
     getNextPageParam: (part) =>
@@ -220,7 +255,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
     event.preventDefault();
     const query = text.trim();
     if (query !== "") {
-      setSubmitted({ query, scope: toScope(filters) });
+      setSubmitted({ query, scope: toScope(filters), at: day ? endOf(day) : undefined });
     }
   };
 
@@ -251,6 +286,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   } else if (search.data) {
     results = (
       <div className="flex flex-col gap-3">
+        {submitted.at ? <PastNotice at={submitted.at} data={search.data.pages[0]} /> : null}
         <LegsLine data={search.data.pages[0]} />
         {found.length === 0 ? (
           <EmptyState
@@ -399,6 +435,18 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             />
           </div>
         ))}
+        <div className="flex flex-col gap-1">
+          <label htmlFor="knowledge-day" className="text-sm font-medium text-foreground">
+            On a past date (optional)
+          </label>
+          <input
+            id="knowledge-day"
+            type="date"
+            value={day}
+            onChange={(event) => setDay(event.target.value)}
+            className={FIELD}
+          />
+        </div>
         <Button type="submit">Search</Button>
       </form>
       {results}
@@ -416,6 +464,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             <DialogTitle className="break-all pr-6">{open?.path}</DialogTitle>
             <DialogDescription className="break-all">
               {open ? `${sourceName(open)} · ${open.source}` : null}
+              {submitted?.at ? ` · as it was at the end of ${formatDay(submitted.at)}` : null}
             </DialogDescription>
           </DialogHeader>
           {open ? <ExternalBadge passage={open} /> : null}

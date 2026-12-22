@@ -20,6 +20,7 @@ from mcp_fakes import (
     FakeRunRecorder,
 )
 
+from scf_contracts.dtos import Chunk, IndexResult
 from scf_knowledge.mcp_chunking import McpResourceChunker, provenance_uri
 from scf_knowledge.mcp_indexer import McpSyncIndexer, SyncDirection
 
@@ -395,3 +396,61 @@ def test_a_title_is_masked_like_the_text_and_cut() -> None:
     assert row.title is not None
     assert row.title.startswith("[removed]'s page")
     assert len(row.title) == 1000
+
+
+@pytest.mark.parametrize("mode", list(SyncDirection))
+def test_another_change_token_alone_leaves_the_index_untouched(mode: SyncDirection) -> None:
+    fetcher = FakeMcpResourceFetcher([FakeResource("conf://a", "Same text.", change_token="v1")])
+    harness = _indexer(fetcher)
+    _sync(harness, SyncDirection.full)
+    harness.store.reset_calls()
+    fetcher.mutate("conf://a", body="Same text.", change_token="v2")
+    report = _sync(harness, mode)
+    assert (report.resources_skipped, report.chunks_deleted) == (1, 0)
+    assert harness.store.index_calls == []
+    fetcher.read_counts.clear()
+    _sync(harness, mode)
+    assert fetcher.read_counts == {}  # the new token is known
+
+
+def test_an_edit_replaces_only_the_passages_that_changed() -> None:
+    body = "\n\n".join(f"## Part {n}\n\n{f'word{n} ' * 300}" for n in range(3))
+    fetcher = FakeMcpResourceFetcher([FakeResource("conf://a", body, title="Old")])
+    harness = _indexer(fetcher)
+    _sync(harness, SyncDirection.full)
+    [chunks] = harness.store.by_path.values()
+    count = len(chunks)
+    assert count >= 3
+
+    edited = body.replace("word2 " * 300, "word2 " * 299 + "end")
+    fetcher.mutate("conf://a", body=edited)
+    report = _sync(harness, SyncDirection.incremental)
+    assert report.chunks_indexed == report.chunks_deleted < count
+    assert "end" in "".join(c.content for c in next(iter(harness.store.by_path.values())))
+
+    fetcher._resources[0].title = "New"  # it is shown with every passage
+    fetcher.mutate("conf://a", body=body)
+    _sync(harness, SyncDirection.incremental)
+    [chunks] = harness.store.by_path.values()
+    assert {chunk.metadata["title"] for chunk in chunks} == {"New"}
+
+
+def test_passages_that_cannot_be_written_keep_the_old_ones() -> None:
+    class Refusing(FakeChunkStore):
+        refuse = False
+
+        def index(self, source_id: str, chunks: list[Chunk]) -> IndexResult:
+            if self.refuse:
+                return IndexResult(source_id=source_id, errors=["DataError"])
+            return super().index(source_id, chunks)
+
+    fetcher = FakeMcpResourceFetcher([FakeResource("conf://a", "One.")])
+    harness = _indexer(fetcher)
+    harness.indexer._indexer = store = Refusing()
+    _sync(harness, SyncDirection.full)
+    store.refuse = True
+    fetcher.mutate("conf://a", body="Two.")
+    assert _sync(harness, SyncDirection.incremental).error == "DataError"
+    assert "One." in next(iter(store.by_path.values()))[0].content
+    store.refuse = False
+    assert _sync(harness, SyncDirection.incremental).resources_indexed == 1

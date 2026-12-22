@@ -183,6 +183,20 @@ export interface KnowledgeSearchRequest {
   k?: number;
   /** `next_offset` of the page before. */
   offset?: number;
+  /** Search what the documents said at this moment instead of now. */
+  at?: string;
+}
+
+/** A source that can't say what it held at the moment asked for. */
+export interface KnowledgeHistoryStart {
+  source_id: string;
+  name: string;
+  starts_at: string;
+}
+
+/** `GET /knowledge/settings/history`: how long passages that changed or went are kept. */
+export interface KnowledgeHistorySettings {
+  days: number;
 }
 
 /** `POST /knowledge/search` (spec J §2.5): the hits plus which legs ran. */
@@ -193,6 +207,10 @@ export interface KnowledgeSearchResponse {
   vector_leg: string;
   /** "off", the provider name, or "fallback" when this call fell back to RRF. */
   rerank: string;
+  /** The moment that was searched, null for now. */
+  at?: string | null;
+  /** The sources whose history begins only after it. */
+  history_starts?: KnowledgeHistoryStart[];
   /** `offset` of the next page; null after the last one. */
   next_offset: number | null;
 }

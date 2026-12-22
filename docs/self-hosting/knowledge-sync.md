@@ -502,6 +502,9 @@ knowledge_rules:
 - `index_paths`: when given, only files that match one of these globs are read.
 - `exclude_paths`: files that match one of these globs are left out.
 
+The next sync takes the files that these rules now leave out from the index, and
+from what a [search at a past date](#searching-a-past-date) finds.
+
 An `index_paths` glob that names an excluded directory as a path segment, such
 as `generated/**`, brings that directory back. `.git`, `.hg` and `.svn` never
 come back. A directory left out this way counts in `resources_skipped`: in a
@@ -603,6 +606,35 @@ removed it from the index, and it returns by itself when the source has it
 again. A sync that fails, stops half-way or reads nothing never counts, and
 neither does a file that is there but could not be read.
 
+## Searching a past date
+
+**On a past date** beside the search box finds what the documents said at the
+end of that day. The API and the agent tools take the moment as `at`:
+`POST /knowledge/search`, `GET /knowledge/document`, `POST /context/assemble`,
+`knowledge_search`, `knowledge_document` and `assemble_context`. A brief for a
+past moment has the facts, passages and instruction files of that moment; its
+specs are today's.
+
+- The date is when **SCF** had the text. A document written in March and first
+  synced in June is found from June on.
+- **What is kept**: passages of documents, tracker items, pages and MCP
+  resources that changed or went. Code and commits are not, for git has them: a
+  past search finds only the code that did not change since.
+- **Where history begins**: at the upgrade that added this, or when the source
+  was added. For an earlier date a source gives nothing, and the answer names it
+  in `history_starts`.
+- **How long**: 365 days. An admin changes it under the search box, or with
+  `PUT /knowledge/settings/history` and `{"days": 90}`. What is older is deleted
+  the next night, about 8 KB for each passage that is searched by meaning.
+- Deleting a source deletes its past too. Leaving out a path with
+  `knowledge_rules` deletes the past of that path at the next sync. A document
+  that a person deleted is found at earlier dates for 30 days, as long as it can
+  be brought back.
+- A passage that SCF would mask today, because it holds a removed quote or what
+  looks like a credential, is not kept when it leaves the index.
+- A passage that was replaced before it got its vector is found by its words
+  only.
+
 ## Removing a fact for good
 
 Withdrawing a fact keeps it readable at a past moment. When its words have to
@@ -620,6 +652,8 @@ kind of reason. A read at a past moment says "Removed".
 Reading the same document again brings back neither the fact nor the passage,
 and a person who states the fact again is refused (`409`). A rewritten passage
 is found by its words at once, and by its meaning after the source's next sync.
+A search at a date before the removal finds neither the words nor the rest of
+the passages that held them.
 
 It does not reach:
 

@@ -18,7 +18,7 @@ match the in-memory connection identity used everywhere in the foundation.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Protocol
@@ -158,6 +158,8 @@ class ChunkIndexStore(Protocol):
     def index(self, source_id: str, chunks: list[Chunk]) -> IndexResult: ...
 
     def delete_source_paths(self, source_id: str, paths: Iterable[str]) -> int: ...
+
+    def delete_stale(self, source_id: str, current: Mapping[str, Collection[str]]) -> int: ...
 
 
 class ResourceLedger(Protocol):
@@ -362,11 +364,18 @@ class McpSyncIndexer:
             return
 
         full_path = provenance_uri(connection_slug, ref.uri)
-        if live and live.chunk_count > 0:
-            report.chunks_deleted += self._indexer.delete_source_paths(source_id_str, [full_path])
         if chunks:
             result = self._indexer.index(source_id_str, chunks)
+            if result.errors:  # the old ones stay, and the next sync tries again
+                report.error = report.error or "; ".join(result.errors[:5])
+                if live:
+                    self._ledger.mark_seen(source_id, ref.uri, sync_run_id=run_id)
+                return
             report.chunks_indexed += result.indexed
+        if live and live.chunk_count > 0:
+            # What did not change stays as it is, so that no copy of it is kept as past.
+            hashes = {chunk.content_hash or "" for chunk in chunks}
+            report.chunks_deleted += self._indexer.delete_stale(source_id_str, {full_path: hashes})
 
         report.resources_indexed += 1
         self._ledger.upsert(

@@ -62,6 +62,7 @@ from scf_api.deps import (
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.knowledge import (
     KnowledgeDocumentResponse,
+    KnowledgeHistoryStart,
     KnowledgePassage,
     KnowledgeReading,
     KnowledgeReadingIn,
@@ -90,6 +91,7 @@ from scf_contracts import (
 )
 from scf_contracts import ChunkType as ContractChunkType
 from scf_contracts.audit import AuditEvent
+from scf_contracts.dtos import Moment
 from scf_contracts.enums import SyncMode
 from scf_contracts.env import getenv
 from scf_contracts.protocols import EmbeddingClient
@@ -99,6 +101,7 @@ from scf_db.models import (
     KnowledgeSyncRun,
     RepositoryConnection,
     RetrievalChunk,
+    RetrievalChunkPast,
     Workspace,
 )
 from scf_db.models.enums import KnowledgeSourceKind, PMConnectionStatus, RepoProvider
@@ -112,6 +115,8 @@ from scf_knowledge import (
     full_sync,
 )
 from scf_knowledge.schedule import OpenRunError, refuse_open_run, schedule
+from scf_knowledge.history import HISTORY_SETTING, HistorySettings, history_starts
+from scf_knowledge.stores import passage_tables, there_at
 from scf_knowledge.sync import (
     OutsideSyncRootError,
     check_ref,
@@ -341,6 +346,8 @@ class SearchRequest(BaseModel):
     # Strict vector requirement (ADR-0018): when true, a search with no
     # configured embedder refuses with 503 instead of answering BM25-only.
     require_vector: bool = False
+    #: Search what the documents said at this moment instead of now (#781).
+    at: Moment | None = None
 
 
 class IndexRequest(BaseModel):
@@ -381,7 +388,10 @@ def search(
     # workspace. Any ``workspace_id`` in the request scope is overridden so a
     # client cannot read another tenant's knowledge, and a default (empty) scope
     # never spans all workspaces.
-    scope = request.scope.model_copy(update={"workspace_id": principal.workspace_id})
+    scope = KnowledgeScope.model_validate(
+        request.scope.model_dump()
+        | {"workspace_id": principal.workspace_id, "at": request.at or request.scope.at}
+    )
     if request.require_vector and not svc.vector_configured:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -412,6 +422,12 @@ def search(
         legs=svc.legs,
         vector_leg=svc.vector_leg,
         rerank=rerank,
+        at=scope.at,
+        history_starts=[
+            KnowledgeHistoryStart(**start._asdict()) for start in svc.history_starts(scope)
+        ]
+        if scope.at is not None
+        else [],
         next_offset=request.offset + len(page.results) if page.more else None,
     )
 
@@ -1227,6 +1243,36 @@ def workspace_source(session: Session, workspace_id: uuid.UUID, source: str) -> 
     return found[0]
 
 
+@router.get("/settings/history", response_model=HistorySettings)
+def get_history_settings(principal: ReaderDep, session: DbSession) -> HistorySettings:
+    """How many days documents that changed or went can be searched back (READ)."""
+    workspace = session.get_one(Workspace, principal.workspace_id)
+    return HistorySettings.model_validate((workspace.settings or {}).get(HISTORY_SETTING) or {})
+
+
+@router.put("/settings/history", response_model=HistorySettings)
+def put_history_settings(
+    principal: AdminDep, session: DbSession, body: HistorySettings
+) -> HistorySettings:
+    """Set it (admin, audited). What is older is deleted the next night, for good."""
+    workspace = session.get_one(Workspace, principal.workspace_id, with_for_update=True)
+    before = (workspace.settings or {}).get(HISTORY_SETTING)
+    workspace.settings = {**(workspace.settings or {}), HISTORY_SETTING: body.model_dump()}
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="knowledge.history_settings_updated",
+            actor_id=principal.user_id,
+            target_type="workspace",
+            target_id=workspace.id,
+            before=before,
+            after=body.model_dump(),
+        )
+    )
+    session.commit()
+    return body
+
+
 @router.get("/document", response_model=KnowledgeDocumentResponse)
 def document(
     principal: ReaderDep,
@@ -1234,6 +1280,7 @@ def document(
     source: Annotated[str, Query(min_length=1, description="Knowledge source id, name or uri")],
     path: Annotated[str, Query(min_length=1, description="Document path in that source")],
     max_tokens: Annotated[int, Query(ge=1, le=MAX_DOCUMENT_TOKENS)] = 8_000,
+    at: Annotated[Moment | None, Query(description="The document as it was at this moment")] = None,
     cursor: Annotated[
         str | None, Query(max_length=64, description="next_cursor of the part before")
     ] = None,
@@ -1247,25 +1294,33 @@ def document(
     Whole chunks only, never a cut one; each passage costs its serialized
     size, metadata included, and ``truncated`` says the rest was left out.
     Symbol summaries are index entries, not document text, so they are
-    skipped. Workspace-scoped: another workspace's source is not found.
+    skipped. Workspace-scoped: another workspace's source is not found. With
+    ``at``, the document as SCF had it at that moment (#781).
     """
     found = workspace_source(session, principal.workspace_id, source)
-    rows = session.scalars(
-        select(RetrievalChunk)
-        .where(
-            RetrievalChunk.knowledge_source_id == found.id,
-            RetrievalChunk.workspace_id == principal.workspace_id,
-            RetrievalChunk.path == path,
-            RetrievalChunk.chunk_type != ChunkType.SUMMARY,
+    rows: list[RetrievalChunk | RetrievalChunkPast] = []
+    for of in passage_tables(at):
+        rows += session.scalars(
+            select(of)
+            .join(KnowledgeSource, KnowledgeSource.id == of.knowledge_source_id)
+            .where(
+                of.knowledge_source_id == found.id,
+                of.workspace_id == principal.workspace_id,
+                of.path == path,
+                of.chunk_type != ChunkType.SUMMARY,
+                *there_at(of, at),
+            )
+            .order_by(of.start_line.asc().nulls_last(), of.end_line, of.content_hash)
         )
-        .order_by(
-            RetrievalChunk.start_line.asc().nulls_last(),
-            RetrievalChunk.end_line,
-            RetrievalChunk.content_hash,
-        )
-    ).all()
+    if at is not None:
+        rows.sort(key=lambda r: (r.start_line is None, r.start_line, r.end_line, r.content_hash))
     if not rows:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="document not found")
+        detail = "document not found"
+        scope = KnowledgeScope(workspace_id=principal.workspace_id, at=at)
+        for start in history_starts(session, scope):
+            if start.source_id == str(found.id):
+                detail = f"history for this source starts on {start.starts_at:%Y-%m-%d %H:%M} UTC"
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
     version = hashlib.sha256("".join(row.content_hash for row in rows).encode()).hexdigest()[:16]
     first = _document_position(cursor, version) if cursor is not None else 0
     uri = strip_uri_credentials(found.uri)

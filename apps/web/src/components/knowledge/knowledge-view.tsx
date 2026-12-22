@@ -22,6 +22,7 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary } from "@/lib/api/types";
 
+import { HistoryDays } from "./history-days";
 import { KnowledgeSearch } from "./knowledge-search";
 import { SourceReading } from "./source-reading";
 import { BoardSourceForm } from "./board-source";
@@ -88,6 +89,7 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
       </section>
 
       <KnowledgeSearch client={client} sources={sources.data} />
+      <HistoryDays client={client} />
     </div>
   );
 }
