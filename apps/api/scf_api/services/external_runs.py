@@ -33,6 +33,7 @@ from scf_db.task_board import agent_run_ended, agent_run_started
 
 __all__ = [
     "LEASE_EXPIRED",
+    "RUNNER_RESULT_PATH",
     "RUNNER_TOKEN_PREFIX",
     "Lease",
     "RunnerCaller",
@@ -49,6 +50,8 @@ __all__ = [
 
 #: Every lease token starts with this; no API key, session, personal or run token does.
 RUNNER_TOKEN_PREFIX = "scf_runner_"
+#: The result route's path, for its own body bound: the bundle comes with the result.
+RUNNER_RESULT_PATH = r"/runner/runs/[^/]+/result"
 LEASE_EXPIRED = "runner lease expired"
 
 SessionFactory = Callable[[], Session]
@@ -59,6 +62,7 @@ class Lease:
     """A leased run; ``token`` is the plaintext, returned once and never stored."""
 
     run: AgentRun
+    row: ExternalRun
     expires_at: datetime
     token: str = field(repr=False)
 
@@ -71,6 +75,8 @@ class RunnerCaller:
     run_id: uuid.UUID
     workspace_id: uuid.UUID
     runner_id: uuid.UUID
+    #: The run's repository target, if it has one.
+    repo: str | None = None
 
 
 def observer_of(runner_id: uuid.UUID) -> str:
@@ -126,6 +132,8 @@ def lease_run(
             ExternalRun.workspace_id == runner.workspace_id,
             ExternalRun.runner_id.is_(None),
             ExternalRun.ended_at.is_(None),
+            # Not before the worker resolved what a repository run starts from.
+            ExternalRun.repo.is_(None) | ExternalRun.base_commit.is_not(None),
         )
         .order_by(ExternalRun.created_at, ExternalRun.id)
         .limit(10)
@@ -169,7 +177,9 @@ def lease_run(
                 payload={"executed_by": observer},
             )
         )
-        return Lease(run, expires_at, token)
+        row = session.get(ExternalRun, lease_id)
+        assert row is not None
+        return Lease(run, row, expires_at, token)
     return None
 
 
@@ -201,7 +211,7 @@ def verify_runner_token(session: Session, token: str, run_id: uuid.UUID) -> Runn
     runner = session.get(ExternalRunner, lease.runner_id)
     if runner is None or not may_run(session.get(User, runner.owner_user_id), lease.workspace_id):
         return None
-    return RunnerCaller(lease.id, run_id, lease.workspace_id, runner.id)
+    return RunnerCaller(lease.id, run_id, lease.workspace_id, runner.id, lease.repo)
 
 
 def renew_lease(session: Session, caller: RunnerCaller, seconds: int) -> datetime | None:
@@ -223,8 +233,16 @@ def renew_lease(session: Session, caller: RunnerCaller, seconds: int) -> datetim
     return expires_at if renewed else None
 
 
-def claim_end(session: Session, caller: RunnerCaller) -> bool:
-    """End the live lease for its result; ``False`` when it is already over."""
+def claim_end(
+    session: Session,
+    caller: RunnerCaller,
+    result: AgentRunResult | None = None,
+    bundle: bytes | None = None,
+) -> bool:
+    """End the live lease for its result; ``False`` when it is already over.
+
+    With a ``bundle`` both are stored for the worker, whose close-out ends the run (#261).
+    """
     now = datetime.now(UTC)
     claimed = _changed(
         session,
@@ -234,7 +252,11 @@ def claim_end(session: Session, caller: RunnerCaller) -> bool:
             ExternalRun.ended_at.is_(None),
             ExternalRun.expires_at > now,
         )
-        .values(ended_at=now)
+        .values(
+            ended_at=now,
+            result=result.model_dump(mode="json") if result is not None else None,
+            bundle=bundle,
+        )
         .execution_options(synchronize_session=False),
     )
     session.commit()
@@ -294,6 +316,7 @@ def expire_leases(session: Session, *, now: datetime | None = None) -> int:
         .where(
             ExternalRun.runner_id.is_not(None),
             ExternalRun.expires_at <= now,
+            ExternalRun.bundle.is_(None),  # else its close-out ends the run
             AgentRun.completed_at.is_(None),
         )
     ).all()

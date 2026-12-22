@@ -141,10 +141,12 @@ class Settings(BaseSettings):
     # wall-clock limit plus the reconciler's grace; a value is used only when shorter.
     run_token_ttl_seconds: int | None = Field(default=None, gt=0)
     # #208: the routes an external runner executes parked runs through. Off by default and
-    # refused in production: a runner's result has no delivery or attestation yet.
+    # refused in production: a runner's change has no attestation yet.
     runner_protocol_enabled: bool = False
     # How long a lease lasts without a renewal; its run then ends failed.
     runner_lease_seconds: int = Field(default=300, ge=30, le=3_600)
+    # #261: the largest git bundle a runner may hand in with its result.
+    runner_bundle_max_bytes: int = Field(default=16 * 1_048_576, gt=0)
     # HashiCorp Vault KV-v2 knobs (integration-only; secret_provider=vault).
     vault_addr: str | None = None
     vault_token: str | None = None
@@ -541,7 +543,7 @@ class Settings(BaseSettings):
         if self.environment == "production" and self.runner_protocol_enabled:
             raise ValueError(
                 "SCF_RUNNER_PROTOCOL_ENABLED is refused in production: an external runner's "
-                "change can be neither delivered nor attested yet"
+                "change cannot be attested yet"
             )
         return self
 

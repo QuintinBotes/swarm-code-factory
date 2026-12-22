@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import time
@@ -18,8 +19,9 @@ from sqlalchemy import select, update
 import scf_api.auth.service as auth_service_module
 from scf_api.auth.service import AuthService
 from scf_api.main import create_app
-from scf_api.routers.agent import get_agent_enqueue, get_agent_runner
+from scf_api.routers.agent import get_agent_enqueue, get_agent_runner, get_external_prepare
 from scf_api.routers.run_events import get_run_event_session_factory
+from scf_api.routers.runner import get_close_out_enqueue
 from scf_api.services import external_runs
 from scf_api.services.external_runs import LEASE_EXPIRED, expire_leases, lease_run
 from scf_api.settings import Settings, get_settings
@@ -32,6 +34,7 @@ from scf_db.models import (
     ExternalRun,
     ExternalRunner,
     FactoryPause,
+    RepositoryConnection,
     User,
     Workspace,
 )
@@ -81,6 +84,8 @@ class Api:
     def __init__(self, client: TestClient, enqueued: list[Any]) -> None:
         self.http = client
         self.enqueued = enqueued
+        #: The runs whose bundle was handed to the worker.
+        self.closing: list[uuid.UUID] = []
 
     def start(self, **body: Any) -> uuid.UUID:
         resp = self.http.post(
@@ -128,7 +133,10 @@ def api(auth: AuthService, db: Any) -> Iterator[Api]:
     app.dependency_overrides[get_agent_enqueue] = lambda: enqueued.append
     app.dependency_overrides[get_run_event_session_factory] = lambda: db.factory
     with TestClient(app) as client:
-        yield Api(client, enqueued)
+        scripted = Api(client, enqueued)
+        app.dependency_overrides[get_external_prepare] = lambda: enqueued.append
+        app.dependency_overrides[get_close_out_enqueue] = lambda: scripted.closing.append
+        yield scripted
 
 
 def _run(db: Any, run: uuid.UUID) -> AgentRun:
@@ -486,6 +494,104 @@ def test_a_result_the_api_never_recorded_ends_with_the_lease(api: Api, db: Any) 
         assert caller is not None and external_runs.claim_end(s, caller)  # and the API stops here
         assert expire_leases(s, now=datetime.now(UTC) + timedelta(seconds=301)) == 1
     assert _run(db, run).status is RunStatus.FAILED
+
+
+# --- a repository run, and the bundle its result carries (#261) ------------------ #
+
+
+def _repo_run(api: Api, db: Any) -> tuple[uuid.UUID, str]:
+    """A leased run with a repository target, as the worker leaves it once prepared."""
+    with db.factory() as s:
+        s.add(
+            RepositoryConnection(
+                workspace_id=WS,
+                provider="github",
+                repo_id="acme/app",
+                name="acme/app",
+                default_branch="main",
+            )
+        )
+        s.commit()
+    run, runner = api.start(repo_targets=[{"repo": "acme/app"}]), api.register()
+    assert [o.context["agent_run_id"] for o in api.enqueued] == [str(run)]  # to be prepared
+    assert api.lease(runner).status_code == 204
+    assert api.lease(runner, run).status_code == 409
+    with db.factory() as s:
+        s.execute(
+            update(ExternalRun)
+            .where(ExternalRun.agent_run_id == run)
+            .values(base_branch="main", base_commit="a" * 40, branch="scf/run-1")
+        )
+        s.commit()
+    resp = api.lease(runner, run)
+    assert resp.status_code == 200, resp.text
+    lease = resp.json()
+    assert (lease["repo"], lease["base_branch"]) == ("acme/app", "main")
+    assert (lease["base_commit"], lease["branch"]) == ("a" * 40, "scf/run-1")
+    token = lease.pop("token")
+    assert token not in resp.text.replace(token, "", 1)
+    assert "token" not in json.dumps(lease)
+    return run, token
+
+
+def _encoded(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def test_a_bundle_waits_for_the_worker_with_its_result(api: Api, db: Any) -> None:
+    run, token = _repo_run(api, db)
+    body = {"status": "succeeded", "summary": "done", "bundle": _encoded(b"PACK")}
+    assert api.post(run, "result", token, body).status_code == 204
+    assert api.closing == [run]
+    with db.factory() as s:
+        row = s.scalar(select(ExternalRun).where(ExternalRun.agent_run_id == run))
+        assert row.bundle == b"PACK" and row.ended_at
+        assert row.result["artifacts"]["executed_by"] == f"runner:{row.runner_id}"
+        # The close-out ends the run, not the end of the lease.
+        assert expire_leases(s, now=datetime.now(UTC) + timedelta(days=1)) == 0
+    assert _run(db, run).completed_at is None
+    assert api.post(run, "result", token, body).status_code == 401
+
+
+def test_a_repository_run_without_a_bundle_ends_as_before(api: Api, db: Any) -> None:
+    run, token = _repo_run(api, db)
+    assert api.post(run, "result", token, {"status": "succeeded"}).status_code == 204
+    assert _run(db, run).status is RunStatus.SUCCEEDED and api.closing == []
+
+
+@pytest.mark.parametrize(
+    ("bundle", "status"),
+    [
+        (_encoded(b"x" * 101), 413),
+        ("not base64!", 422),
+        ("", 422),
+    ],
+)
+def test_a_refused_bundle_leaves_the_run_leased(
+    api: Api, db: Any, monkeypatch: pytest.MonkeyPatch, bundle: str, status: int
+) -> None:
+    run, token = _repo_run(api, db)
+    settings = Settings(runner_protocol_enabled=True, runner_bundle_max_bytes=100)
+    api.http.app.dependency_overrides[get_settings] = lambda: settings  # type: ignore[attr-defined]
+    resp = api.post(run, "result", token, {"status": "succeeded", "bundle": bundle})
+    assert resp.status_code == status, resp.text
+    assert _run(db, run).status is RunStatus.RUNNING and api.closing == []
+    assert api.post(run, "renew", token).status_code == 200
+
+
+def test_a_bundle_needs_a_repository_target(api: Api, db: Any) -> None:
+    run, _, token = api.leased()
+    body = {"status": "succeeded", "bundle": _encoded(b"PACK")}
+    assert api.post(run, "result", token, body).status_code == 422
+    assert _run(db, run).status is RunStatus.RUNNING
+
+
+def test_the_result_body_is_bounded_before_it_is_read() -> None:
+    settings = Settings(runner_protocol_enabled=True, runner_bundle_max_bytes=100)
+    client = TestClient(create_app(settings))
+    body = b"x" * (settings.max_body_bytes + 200)
+    path = f"/runner/runs/{uuid.uuid4()}/result"
+    assert client.post(path, content=body).status_code == 413
 
 
 # --- criterion 8: the token ---------------------------------------------------- #

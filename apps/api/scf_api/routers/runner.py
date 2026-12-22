@@ -7,18 +7,31 @@ routes, and is accepted nowhere else. See ``docs/architecture/runner-protocol.md
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import logging
 import re
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import func, select
 
 from scf_api.auth.rbac import Permission
 from scf_api.deps import DbSession, Principal, SettingsDep
+from scf_api.enqueue import WORKER_QUEUE, celery_app
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
 from scf_api.services.agent_dispatch import STRIPPED_CONTEXT
@@ -36,6 +49,8 @@ from scf_api.services.external_runs import (
 from scf_contracts import ENFORCEMENT, AgentRunResult, RunEventDraft, RunEventType, RunStatus
 from scf_contracts.enums import RunStopReason
 from scf_db.models import AgentRunEvent, ExternalRunner, User
+
+logger = logging.getLogger("scf_api.routers.runner")
 
 router = APIRouter(prefix="/runner", tags=["runner"])
 
@@ -133,6 +148,12 @@ class LeasedRun(BaseModel):
     objective: str
     description: str | None = None
     acceptance_criteria: list[dict[str, Any]] = Field(default_factory=list)
+    #: The repository target: where the change starts, and the one branch its bundle may
+    #: carry. The runner fetches the code with its owner's own access.
+    repo: str | None = None
+    base_branch: str | None = None
+    base_commit: str | None = None
+    branch: str | None = None
     #: The context the caller of ``POST /agent/runs`` gave, without SCF's own keys.
     context: dict[str, Any] = Field(default_factory=dict)
 
@@ -177,6 +198,10 @@ def lease(
         objective=inputs.get("objective") or "",
         description=inputs.get("description"),
         acceptance_criteria=inputs.get("acceptance_criteria") or [],
+        repo=leased.row.repo,
+        base_branch=leased.row.base_branch,
+        base_commit=leased.row.base_commit,
+        branch=leased.row.branch,
         context={k: v for k, v in context.items() if k not in STRIPPED_CONTEXT},
     )
 
@@ -284,6 +309,8 @@ def append_events(body: RunnerEvents, caller: LeaseDep, session: DbSession) -> N
 class RunnerResult(_Body):
     status: Literal["succeeded", "failed", "escalated", "cancelled"]
     summary: str | None = Field(default=None, max_length=20_000)
+    #: ``git bundle create <file> <base_commit>..<branch>``, in base64 (#261).
+    bundle: str | None = None
 
     @field_validator("summary")
     @classmethod
@@ -291,14 +318,63 @@ class RunnerResult(_Body):
         return None if summary is None else _storable(summary)
 
 
+async def _result_body(request: Request, _caller: LeaseDep) -> RunnerResult:
+    """The result, read only once the lease token is checked: it may be large."""
+    try:
+        return RunnerResult.model_validate_json(await request.body())
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors(include_url=False)) from exc
+
+
+def _enqueue_close_out(run_id: uuid.UUID) -> None:
+    celery_app().send_task("agent.close_out_external_run", args=[str(run_id)], queue=WORKER_QUEUE)
+
+
+def get_close_out_enqueue() -> Callable[[uuid.UUID], None]:
+    return _enqueue_close_out
+
+
+def _bundle(text: str, caller: RunnerCaller, limit: int) -> bytes:
+    def refused(detail: str) -> HTTPException:
+        return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail)
+
+    if caller.repo is None:
+        raise refused("this run has no repository target")
+    try:
+        bundle = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise refused("the bundle is not base64") from exc
+    if not bundle:
+        raise refused("the bundle is empty")
+    if len(bundle) > limit:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE, detail=f"a bundle holds at most {limit} bytes"
+        )
+    return bundle
+
+
 @router.post(
     "/runs/{run_id}/result",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="End the leased run, once (its token only).",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": RunnerResult.model_json_schema()}},
+        }
+    },
 )
-def submit_result(body: RunnerResult, caller: LeaseDep, session: DbSession) -> None:
-    if not claim_end(session, caller):
-        raise _over()
+def submit_result(
+    body: Annotated[RunnerResult, Depends(_result_body)],
+    caller: LeaseDep,
+    session: DbSession,
+    settings: SettingsDep,
+    close_out: Annotated[Callable[[uuid.UUID], None], Depends(get_close_out_enqueue)],
+) -> None:
+    """With a bundle, SCF imports and delivers the change, and only then ends the run."""
+    bundle = None
+    if body.bundle is not None:
+        bundle = _bundle(body.bundle, caller, settings.runner_bundle_max_bytes)
     observer = observer_of(caller.runner_id)
     summary = redact_text(body.summary) if body.summary else None
     failed = body.status != "succeeded"
@@ -312,4 +388,12 @@ def submit_result(body: RunnerResult, caller: LeaseDep, session: DbSession) -> N
         stop_detail=detail,
         artifacts={"executed_by": observer},
     )
-    end_external_run(session, caller.run_id, result, observed_by=observer)
+    if not claim_end(session, caller, result, bundle):
+        raise _over()
+    if bundle is None:
+        end_external_run(session, caller.run_id, result, observed_by=observer)
+        return
+    try:
+        close_out(caller.run_id)
+    except Exception:  # stored: the worker's sweep closes the run out
+        logger.exception("could not enqueue the close-out of external run %s", caller.run_id)
