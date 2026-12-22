@@ -90,6 +90,16 @@ DEFERRED_TABLES = frozenset(
         # #755 a thing's past names (FK -> world_entity, which 0041 drops on downgrade) — created
         # by 0093_world_entity_past.
         "world_entity_past",
+        # #762 linking documents' words (FK -> world_fact and world_proposal, which 0041 drops
+        # on downgrade) — created by 0103_world_links.
+        "world_job",
+        "world_phrase_link",
+        "world_fact_link",
+        "world_check",
+        # #765 (FK -> world_entity) — created by 0107_world_entity_vector.
+        "world_entity_vector",
+        # #766 (FK -> world_proposal) — created by 0110_world_opinion.
+        "world_opinion",
         # Spec K station visits — created by 0045_workflow_lines.
         "workflow_station_visit",
         # #373 board routes (FK -> pm_connection, itself deferred) — created by

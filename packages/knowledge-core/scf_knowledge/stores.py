@@ -86,7 +86,7 @@ from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.interrupts import INTERRUPTS
 from scf_knowledge.redaction import redact_secrets
-from scf_knowledge.removed import RemovalKey, Removals, mask_passages, redacted_chunks
+from scf_knowledge.removed import RemovalKey, Removals, mask_passages, redacted_chunks, title_of
 from scf_knowledge.text import (
     cap_query_terms,
     chunk_tokens,
@@ -635,12 +635,11 @@ def _unstorable(rows: Sequence[Any], removals: Removals) -> list[uuid.UUID]:
         by_path.setdefault(row.path, []).append(row)
     found = []
     for path, of_path in by_path.items():
-        masked = mask_passages(removals, path, [row.content for row in of_path])
+        masked = mask_passages(removals, path, of_path)
         for row, clean in zip(of_path, masked, strict=True):
-            title = (row.chunk_metadata or {}).get("title") or ""
             if clean != row.content or any(
                 redact_secrets(said) != said or removals.mask(said) != said
-                for said in (row.content, title)
+                for said in (row.content, title_of(row))
             ):
                 found.append(row.id)
     return found

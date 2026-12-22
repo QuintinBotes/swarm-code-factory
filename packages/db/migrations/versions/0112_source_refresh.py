@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0112_source_refresh"
-down_revision = "0104_external_run_delivery"
+down_revision = "0111_added_documents"
 branch_labels = None
 depends_on = None
 

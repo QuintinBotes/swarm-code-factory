@@ -48,6 +48,13 @@ const RULES: Record<string, string> = {
   transitive: "the relation carries on from thing to thing",
 };
 
+/** A rule that a person wrote is named by its key. */
+function whyOf(rule: string): string {
+  return rule.startsWith("rule:")
+    ? `the rule “${rule.slice(5)}” says so`
+    : (RULES[rule] ?? rule);
+}
+
 export interface EntityProfileProps {
   profile: EntityProfileOut;
   /** The facts each disputed fact disagrees with, by its id. */
@@ -90,7 +97,27 @@ function FactValue({
       </button>
     );
   }
-  return <span>{fact.value ?? "—"}</span>;
+  return <PlainValue fact={fact} />;
+}
+
+/** A value with its unit, the document's own words on hover; or those words, when SCF
+ * can't read them as what the relation asks for. */
+function PlainValue({ fact }: { fact: FactOut }) {
+  if (fact.value_shown) {
+    return (
+      <span className="tabular-nums" title={fact.value ?? undefined}>
+        {fact.value_shown}
+      </span>
+    );
+  }
+  return (
+    <span>
+      {fact.value ?? "—"}
+      {fact.value_norm?.type === "unread" ? (
+        <span className="text-xs text-muted-foreground"> (kept as text)</span>
+      ) : null}
+    </span>
+  );
 }
 
 /** A link to another fact: to its row, or to the thing it is about. */
@@ -208,7 +235,17 @@ function FactsTable({
                   tabIndex={-1}
                   className="border-b border-border align-top focus:bg-accent focus:outline-none"
                 >
-                  <td className="py-2 pr-3">{relation}</td>
+                  <td className="py-2 pr-3">
+                    {relation}
+                    {fact.words?.map((words) => (
+                      <span
+                        key={words}
+                        className="block text-xs text-muted-foreground"
+                      >
+                        “{words}”
+                      </span>
+                    ))}
+                  </td>
                   <td className="py-2 pr-3">
                     <FactValue
                       fact={fact}
@@ -316,7 +353,8 @@ function FactsTable({
                         <div className="flex flex-col gap-1">
                           <p className="text-sm text-foreground">
                             SCF worked this out, because{" "}
-                            {RULES[fact.why.rule ?? ""] ?? fact.why.rule}, from:
+                            {whyOf(fact.why.rule ?? "")}
+                            {fact.why.premises.length > 0 ? ", from:" : "."}
                           </p>
                           <ul className="flex flex-col gap-1">
                             {fact.why.premises.map((premise) => (
@@ -455,6 +493,28 @@ export function EntityProfile({
             onToggleEvidence={toggleEvidence}
             onRemove={onRemove}
           />
+        </Section>
+      ) : null}
+
+      {profile.unknown.length > 0 ? (
+        <Section title="Not known for this time">
+          <p className="text-sm text-muted-foreground">
+            Known true only on a later day. SCF doesn&apos;t know if they were
+            true at this time.
+          </p>
+          <ul className="flex flex-col gap-1 text-sm">
+            {profile.unknown.map((fact) => (
+              <li key={fact.id}>
+                {resolveLabel(fact.subject_id)} {factPhrase(fact)}{" "}
+                {fact.object_id ? (
+                  resolveLabel(fact.object_id)
+                ) : (
+                  <PlainValue fact={fact} />
+                )}
+                , {formatValidRange(fact)}
+              </li>
+            ))}
+          </ul>
         </Section>
       ) : null}
 

@@ -14,6 +14,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from itertools import product
@@ -26,14 +27,14 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from conftest import T0, FakeClock, FakeModelClient
-from sqlalchemy import JSON, Engine, String, Text, cast, func, inspect, select, text, update
+from sqlalchemy import JSON, Engine, String, Text, cast, event, func, inspect, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_db.models  # noqa: F401
 from scf_contracts import ModelRequest, ModelResponse
-from scf_contracts.dtos import Chunk
+from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
@@ -45,31 +46,48 @@ from scf_db.models import (
     Workspace,
     WorldAllowance,
     WorldDocument,
+    WorldEntity,
+    WorldEntityVector,
     WorldFact,
     WorldRemoval,
 )
+from scf_knowledge import KnowledgeService
 from scf_knowledge.removed import Removals
 from scf_knowledge.stores import PgVectorStore, in_document, rebuild_bm25_stats
 from scf_knowledge.sync import full_sync
 from scf_world import (
     ConflictError,
+    FactData,
     FeedbackOutcome,
     InvalidatedReason,
     Layer,
     Precision,
+    ProposalStatus,
     RelationKind,
     RemovedError,
     SourceKind,
     Statement,
     StatementInput,
+    ValueType,
     WorldModelService,
     WorldRepository,
+    WorldValidationError,
     held_at,
     holds_at,
+    rules,
 )
 from scf_world import removal as removal_module
 from scf_world.added import add_document
 from scf_world.documents import claim_document, document_ref, needle, prune_versions, reserve
+from scf_world.duplicates import (
+    Answer,
+    changed_things,
+    nearest,
+    pairs_to_ask,
+    record_answers,
+    save_vectors,
+)
+from scf_world.opinions import Opinion, next_question, opinions_on, record_opinion
 from scf_world.reading import Reading
 from scf_world.removal import (
     RemovalChangedError,
@@ -80,8 +98,14 @@ from scf_world.removal import (
     plan_removal,
     remove_fact,
 )
+from scf_world.rules import RuleDefinition, RuleThen
 from scf_world.time import WorldBound
-from scf_world.versions import delete_document, forget_deleted, restore_document
+from scf_world.versions import (
+    delete_document,
+    forget_deleted,
+    index_document,
+    restore_document,
+)
 
 WORLD_TABLES = [
     "world_class",
@@ -375,6 +399,7 @@ def test_sql_and_python_agree_on_what_is_true_and_known(
                 layer=Layer.OPEN.value,
                 valid_from=start,
                 valid_to=end,
+                known_on=known,
                 end_derived=end_derived,
                 source_kind=SourceKind.PERSON.value,
                 actor="u1",
@@ -384,8 +409,9 @@ def test_sql_and_python_agree_on_what_is_true_and_known(
                 invalidated_at=withdrawn,
                 invalidated_reason="retracted" if withdrawn else None,
             )
-            for start, end, end_derived, recorded, withdrawn in product(
-                (None, d1, d2), (None, d2, d3), (False, True), (d1, d2), (None, d2, d3)
+            for start, end, known, end_derived, recorded, withdrawn in product(
+                *((None, d1, d2), (None, d2, d3), (None, d1, d2)),
+                *((False, True), (d1, d2), (None, d2, d3)),
             )
         ]
         session.add_all(rows)
@@ -607,15 +633,9 @@ def test_a_closed_and_a_reopened_fact_keep_their_quotes(pg_factory: sessionmaker
         assert quotes(reopened) == before
 
 
-def _load_migration() -> ModuleType:
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "db"
-        / "migrations"
-        / "versions"
-        / "0041_world_model.py"
-    )
-    spec = importlib.util.spec_from_file_location("world_migration_0041", path)
+def _load_migration(name: str = "0041_world_model") -> ModuleType:
+    path = Path(__file__).resolve().parents[2] / "db" / "migrations" / "versions" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"migration_{name}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -625,7 +645,15 @@ def _load_migration() -> ModuleType:
 def test_migration_upgrades_and_downgrades_cleanly(pg_engine: Engine) -> None:
     Base.metadata.create_all(pg_engine)
     # Later tables with FKs to 0041's must go before those can drop.
-    later = ["world_fact_feedback", "world_entity_past"]
+    later = [
+        "world_fact_feedback",
+        "world_entity_past",
+        "world_fact_link",
+        "world_phrase_link",
+        "world_check",
+        "world_entity_vector",
+        "world_opinion",
+    ]
     world_tables = [Base.metadata.tables[name] for name in [*WORLD_TABLES, *later]]
     Base.metadata.drop_all(bind=pg_engine, tables=world_tables)
     assert not (set(WORLD_TABLES) & set(inspect(pg_engine).get_table_names()))
@@ -819,6 +847,9 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
             proposer="agent",
             rationale=f"It says: {QUOTE}",
         )
+    question = next_question(world, WS)
+    assert question is not None
+    record_opinion(world, WS, question, Opinion("accept", 0.9, QUOTE), model="m")
     world.record_decision(
         WS,
         title="Stay with Zanzibarite Ltd",
@@ -851,6 +882,8 @@ def test_removing_a_fact_leaves_its_words_nowhere(
 ) -> None:
     session, world, clock = removal
     fact_id = _spread(session, world, clock)
+    things = changed_things(world, WS, embedded=True)
+    save_vectors(world, WS, things, [[1.0] * 1536 for _ in things])
     before = clock.now
     places = {value.split(":")[0] for value in _marked(session)}
     assert places >= {
@@ -863,6 +896,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_document.title",
         "world_proposal.payload",
         "world_proposal.rationale",
+        "world_opinion.reason",
         "world_entity_merge.reason",
         "world_entity_past.label",
         "world_decision.title",
@@ -879,14 +913,15 @@ def test_removing_a_fact_leaves_its_words_nowhere(
 
     clock.tick(days=1)
     plan = plan_removal(world, WS, fact_id)
-    assert {fact.layer for fact in plan.facts} == {Layer.TYPED, Layer.MEMORY, Layer.DERIVED}
+    assert {fact.layer for fact in plan.facts} == set(Layer)
     request_id, _ = remove_fact(
         world, WS, fact_id, digest=plan.digest, reason_kind="personal_data", actor="user:admin"
     )
     session.commit()
 
     assert _marked(session) == []
-    # Nothing was deleted but the stored answer, and the index still counts its terms right.
+    assert session.scalars(select(WorldEntityVector.id)).all() == [], "made from its words"
+    # Nothing else was deleted but the stored answer, and the index still counts its terms right.
     assert session.scalar(select(func.count()).select_from(WorldFact)) == facts
     assert len(session.scalars(select(RetrievalChunk.id)).all()) == passages
     assert session.scalar(select(func.count()).select_from(IdempotencyKey)) == 1
@@ -938,6 +973,67 @@ def test_a_removed_quote_that_ran_over_two_past_passages_is_found_at_no_date(
     session.commit()
     left = session.scalars(select(RetrievalChunkPast.content)).all()
     assert left == ["Another paragraph."]
+
+
+@pytest.mark.parametrize("kind", ["page", "feed", "board", "added"])
+def test_every_kind_of_document_is_found_at_a_past_date_until_its_words_are_removed(
+    removal: tuple[Session, WorldModelService, FakeClock], kind: str
+) -> None:
+    session, world, clock = removal
+    fact_id = _spread(session, world, clock)
+    settings = {
+        "page": {"format": "page"},
+        "feed": {"format": "feed"},
+        "board": {"tracker": "jira", "pm_connection_id": str(uuid.uuid4())},
+        "added": {},
+    }[kind]
+    source = KnowledgeSource(
+        workspace_id=WS,
+        name=kind,
+        uri=kind,
+        kind="document" if kind == "added" else "url",
+        config=settings,
+    )
+    session.add(source)
+    session.flush()
+    path = "added:1" if kind == "added" else "https://example.com/1"
+    document = WorldDocument(
+        workspace_id=WS,
+        knowledge_source_id=source.id,
+        source_ref=f"{kind}:1",
+        path=path,
+        title=f"On {QUOTE}" if kind == "added" else None,
+        version=1,
+        content_hash="x",
+    )
+    session.add(document)
+    first, last = QUOTE.split(" partner ")
+    index_document(world, document, f"# One\n\nHere {first}\n\n## Two\n\npartner {last}.")
+    of = RetrievalChunk.knowledge_source_id == source.id
+    kinds = set(session.scalars(select(RetrievalChunk.chunk_type).where(of)))
+    assert kinds == {"markdown" if kind == "added" else "mcp_resource"}
+    if kind != "added":  # what a sync keeps with every passage
+        for row in session.scalars(select(RetrievalChunk).where(of)):
+            row.chunk_metadata = {**row.chunk_metadata, "title": f"On {QUOTE}"}
+    session.commit()
+    then = session.scalar(select(func.clock_timestamp()))
+    session.commit()  # a passage goes at the start of its transaction
+    index_document(world, document, "Nothing of it is left.")
+    session.commit()
+
+    store = PgVectorStore(lambda: Session(session.get_bind()), None, removal_key=lambda: KEY)
+    bm25 = KnowledgeService.from_session_factory(
+        lambda: Session(session.get_bind(), expire_on_commit=False), None, None
+    )
+    scope = KnowledgeScope(workspace_id=WS, source_ids=[source.id], at=then)
+    assert {hit.path for hit in bm25.search("zanzibarite", scope, 5)} == {path}
+
+    plan = plan_removal(world, WS, fact_id)
+    remove_fact(world, WS, fact_id, digest=plan.digest, reason_kind="other", actor="user:admin")
+    session.commit()
+    assert bm25.search("zanzibarite", scope, 5) == []
+    assert _marked(session) == []
+    assert store.source_paths(str(source.id)) == {path}
 
 
 def test_a_passage_that_a_sync_moved_during_a_removal_goes_too(
@@ -1113,6 +1209,35 @@ def test_thousands_of_versions_are_not_each_read_in_full(monkeypatch: pytest.Mon
     assert read <= 4
 
 
+def test_removing_a_fact_blanks_what_a_model_said_of_it_to_suggest_a_merge(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    """The reason is in the model's words, and names no fact."""
+    session, world, _ = removal
+
+    def said(subject: str, value: str) -> uuid.UUID:
+        given = StatementInput(phrase="is in", subject_name=subject, value=value)
+        return world.assert_input(WS, given, source_kind=SourceKind.PERSON, actor="user:a").fact.id
+
+    gone = said("Northwind Health", "Zanzibar")
+    for subject in ("NH", "Globex Lab", "GL"):
+        said(subject, "Oslo")
+    pairs = pairs_to_ask(world, WS, changed_things(world, WS, embedded=False))
+    assert len(pairs) == 2
+    why = "Both have their office in Zanzibar."
+    record_answers(world, WS, [Answer(pair, "same", why) for pair in pairs], embedded=False)
+
+    digest = plan_removal(world, WS, gone).digest
+    remove_fact(world, WS, gone, digest=digest, reason_kind="other", actor="user:admin")
+    session.commit()
+    about = {
+        (proposal.rationale, proposal.status.value, bool(proposal.payload))
+        for proposal in world.list_proposals(WS, kinds=["merge"])
+    }
+    # The other pair is of other things, so what is said there is not of this fact.
+    assert about == {("[removed]", "rejected", False), (why, "proposed", True)}
+
+
 def test_what_was_removed_does_not_come_back(
     removal: tuple[Session, WorldModelService, FakeClock],
 ) -> None:
@@ -1177,6 +1302,7 @@ _BLANKING = {
     "document_id = NULL",
     "world_extraction_drop": "item = NULL, source_ref = '[removed]'",
     "world_decision": "title = '[removed]', outcome = '[removed]', links = '{}'",
+    "world_opinion": "reason = '[removed]'",
 }
 
 
@@ -1544,3 +1670,716 @@ def test_two_who_add_the_same_document_at_once_get_one(pg_factory: sessionmaker[
     with pg_factory() as session:
         of = KnowledgeSource.workspace_id == workspace_id
         assert session.scalar(select(func.count()).select_from(KnowledgeSource).where(of)) == 1
+
+
+def test_a_new_things_likest_are_found_by_the_index_and_only_in_its_workspace(
+    pg_factory: sessionmaker[Session],
+) -> None:
+    """Of 10,000 things, with 1,000 in another workspace that are all more like it."""
+    mine, theirs = _workspace(pg_factory), _workspace(pg_factory)
+    table = Base.metadata.tables["world_entity_vector"]
+    [index] = [i for i in table.indexes if i.name == "ix_world_entity_vector_embedding"]
+    rows = text(
+        "WITH thing AS (INSERT INTO world_entity (id, workspace_id, label, described) "
+        "SELECT gen_random_uuid(), :ws, :label || n, false FROM generate_series(1, :count) n "
+        "RETURNING id) INSERT INTO world_entity_vector (id, workspace_id, entity_id, text_hash, "
+        "embedding) SELECT gen_random_uuid(), :ws, id, 'x', ("
+        # Of no thing in particular, but named, so that every row gets its own numbers.
+        "SELECT array_agg(:middle + (random() - 0.5) * :spread) FROM generate_series(1, 1536) "
+        "WHERE thing.id IS NOT NULL)::vector FROM thing"
+    )
+    with pg_factory() as session:
+        index.drop(session.connection())  # it is quicker to build at once
+        for ws, label, count, middle, spread in (
+            (mine, "Other ", 9_996, 0, 1),
+            (mine, "Like ", 3, 1, 1),
+            (mine, "New ", 1, 1, 0),
+            (theirs, "Theirs ", 1_000, 1, 0.1),
+        ):
+            values = {"ws": ws, "label": label, "count": count, "middle": middle}
+            session.execute(rows, values | {"spread": spread})
+        session.execute(text("SET LOCAL maintenance_work_mem = '512MB'"))
+        index.create(session.connection())
+        session.commit()
+        session.execute(text("ANALYZE world_entity_vector"))
+
+        labels = {entity.id: entity.label for entity in session.scalars(select(WorldEntity))}
+        new = next(entity_id for entity_id, label in labels.items() if label == "New 1")
+        asked: list[tuple[str, object]] = []
+
+        def keep(_c: object, _cur: object, statement: str, values: object, *_: object) -> None:
+            asked.append((statement, values))
+
+        event.listen(session.connection(), "before_cursor_execute", keep)
+        found = nearest(WorldModelService(WorldRepository(session)), mine, new)
+        assert {labels[entity_id] for entity_id in found} == {"Like 1", "Like 2", "Like 3"}
+
+        statement, bound = next(item for item in reversed(asked) if "<=>" in item[0])
+        explain = session.connection().exec_driver_sql(f"EXPLAIN {statement}", bound)
+        plan = "\n".join(explain.scalars())
+        assert "Index Scan using ix_world_entity_vector_embedding" in plan
+        assert "Seq Scan" not in plan
+
+
+# --- what values mean (#769) -------------------------------------------------- #
+
+
+def test_facts_from_before_values_had_types_read_the_same(
+    library: Library, pg_database: Engine
+) -> None:
+    world, session = library.world, library.session
+    world.create_relation(
+        WS, key="weighs", label="weighs", kind=RelationKind.STATE, range_class="value"
+    )
+
+    def weigh(value: str) -> FactData:
+        library.clock.tick(minutes=1)
+        said = StatementInput(
+            phrase="weighs", predicate_key="weighs", subject_name="Orion", value=value
+        )
+        fact = world.assert_input(WS, said, source_kind=SourceKind.PERSON, actor="user:a").fact
+        session.commit()
+        return fact
+
+    old = weigh("5 kg")
+    decided = world.record_decision(WS, title="Ship it", actor="user:a", fact_ids=[old.id])
+    library.read("notes", "Orion costs 40.")
+    before = world.query_facts(WS)
+    relations = world.list_relations(WS)
+    session.rollback()
+
+    migration = _load_migration("0108_world_values")
+    for step in (migration.downgrade, migration.upgrade):
+        with (
+            pg_database.begin() as connection,
+            Operations.context(MigrationContext.configure(connection)),
+        ):
+            step()
+    session.expire_all()
+    assert world.query_facts(WS) == before
+    assert world.list_relations(WS) == relations
+
+    # Giving the relation a type changes no fact, until one is stated again.
+    weighs = world.get_relation(WS, "weighs")
+    assert weighs is not None
+    world.update_relation(WS, replace(weighs, value_type=ValueType.AMOUNT, value_unit="kg"))
+    session.commit()
+    assert world.query_facts(WS) == before
+    again = weigh("5 kg")
+    assert (again.supersedes_id, again.value) == (old.id, "5 kg")
+    assert again.value_norm == {"type": "amount", "n": "5000", "unit": "g"}
+    assert weigh("5000 g").id == again.id  # the index holds what it means, not its words
+    assert not world.decision_drift(WS, decided.id).drifted, "it says what it said"
+    # One that says something else has changed.
+    six = StatementInput(phrase="weighs", predicate_key="weighs", subject_name="Orion", value="6 t")
+    last = world.supersede(WS, again.id, six, source_kind=SourceKind.PERSON, actor="user:a").fact
+    session.commit()
+    [item] = world.decision_drift(WS, decided.id).items
+    assert (item.status, item.superseded_by) == ("superseded", last.id)
+
+    # A removal blanks what it meant too.
+    plan = plan_removal(world, WS, again.id)
+    remove_fact(world, WS, again.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    session.commit()
+    row = session.get_one(WorldFact, again.id, populate_existing=True)
+    assert (row.value, row.value_norm) == ("[removed]", None)
+
+
+# --- people's own rules (#770) ------------------------------------------------ #
+
+RISK = RuleDefinition.model_validate(
+    {
+        "class": "firm",
+        "when": {
+            "match": "all",
+            "conditions": [
+                {"field": "contract", "op": "is_null"},
+                {"field": "owes.sum", "op": "gt", "value": 10_000},
+            ],
+        },
+        "then": {"label": "at risk"},
+    }
+)
+
+
+@pytest.fixture
+def firms(library: Library) -> Library:
+    """Acme owes 9,000 and 3,000 and has no contract; Globex owes nothing."""
+    world = library.world
+    world.create_class(WS, key="firm", label="Firm")
+    world.create_class(WS, key="supplier", label="Supplier", parent_keys=["firm"])
+    for key in ("contract", "owes"):
+        world.create_relation(
+            WS,
+            key=key,
+            label=key,
+            kind=RelationKind.STATE,
+            **({"value_type": ValueType.AMOUNT, "value_unit": "EUR"} if key == "owes" else {}),
+        )
+    for label, kind in (("Acme", "supplier"), ("Globex", "firm"), ("Ada", None)):
+        world.repository.insert_entity(WS, label=label, type_key=kind, now=library.clock())
+    _say(library, "owes", "€9000")
+    _say(library, "owes", "€3000")
+    library.session.commit()
+    return library
+
+
+def _say(library: Library, key: str, value: str, thing: str = "Acme", **more: Any) -> FactData:
+    library.clock.tick(minutes=1)
+    ids = {entity.label: entity.id for entity in library.world.search_entities(WS)}
+    given = StatementInput(
+        subject_id=ids[thing], phrase=key, predicate_key=key, value=value, **more
+    )
+    return library.world.assert_input(WS, given, source_kind=SourceKind.PERSON, actor="user:a").fact
+
+
+def _labels(library: Library) -> list[FactData]:
+    library.session.commit()
+    library.clock.tick(minutes=1)
+    return [f for f in library.world.query_facts(WS, at=FUTURE) if f.predicate_key == "label"]
+
+
+def test_what_a_rule_gives_comes_with_its_facts_and_goes_with_them(firms: Library) -> None:
+    world = firms.world
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK)
+    assert world.derive(WS, actor="rules").created == 0  # it is off until it is switched on
+    rules.update_rule(world, WS, "risk", name="Risk", definition=RISK, enabled=True)
+    assert world.derive(WS, actor="rules").created == 1
+
+    [risk] = _labels(firms)
+    owed = {f.value: f for f in world.query_facts(WS, at=FUTURE) if f.predicate_key == "owes"}
+    why = world.why(WS, [risk])[risk.id]
+    assert (risk.value, why.rule) == ("at risk", "rule:risk")
+    assert {fact.value for fact in why.premises} == {"€9000", "€3000"}
+    again = world.derive(WS, actor="rules")
+    assert (again.created, again.invalidated) == (0, 0)
+
+    # It still holds, of other facts: the proof is of those.
+    _say(firms, "owes", "€8000")
+    world.derive(WS, actor="rules")
+    [risk] = _labels(firms)
+    assert len(world.why(WS, [risk])[risk.id].premises) == 3
+
+    # One goes: what is left still makes it so, until that goes too.
+    world.retract(WS, owed["€9000"].id, actor="user:a")
+    world.derive(WS, actor="rules")
+    assert len(_labels(firms)) == 1  # 8,000 and 3,000
+    world.retract(WS, owed["€3000"].id, actor="user:a")
+    world.derive(WS, actor="rules")
+    assert _labels(firms) == []
+    _say(firms, "owes", "€4000")
+    world.derive(WS, actor="rules")
+    assert len(_labels(firms)) == 1
+    _say(firms, "contract", "C-1")
+    world.derive(WS, actor="rules")
+    assert _labels(firms) == []
+
+
+def test_switching_a_rule_off_or_removing_it_withdraws_what_it_gave(firms: Library) -> None:
+    world = firms.world
+    owes = RISK.model_copy(update={"then": RuleThen(label="owes")})
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    rules.create_rule(world, WS, key="owes", name="Owes", definition=owes, enabled=True)
+    world.derive(WS, actor="rules")
+    assert {fact.value for fact in _labels(firms)} == {"at risk", "owes"}
+    rules.update_rule(world, WS, "risk", name="Risk", definition=RISK, enabled=False)
+    world.derive(WS, actor="rules")
+    assert {fact.value for fact in _labels(firms)} == {"owes"}
+    rules.delete_rule(world, WS, "owes")
+    world.derive(WS, actor="rules")
+    assert _labels(firms) == []
+
+
+def test_a_rule_answers_for_a_past_moment_and_for_what_was_known_then(firms: Library) -> None:
+    world, day = firms.world, datetime(2025, 3, 1, tzinfo=UTC)
+    before = firms.clock()
+    _say(firms, "contract", "C-1", valid_from_text="2025-03-01")
+    firms.session.commit()
+    firms.clock.tick(minutes=1)
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK)
+
+    def matched(**when: datetime) -> int:
+        return len(rules.rule_matches(world, WS, key="risk", **when).matches)
+
+    assert (matched(), matched(at=day - timedelta(days=1)), matched(as_of=before)) == (0, 1, 1)
+
+
+def test_a_rule_that_hits_a_limit_keeps_what_it_gave_and_says_so(
+    firms: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = firms.world
+    owes = RISK.model_copy(update={"then": RuleThen(label="owes"), "kind": "supplier"})
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    rules.create_rule(world, WS, key="owes", name="Owes", definition=owes, enabled=True)
+    world.derive(WS, actor="rules")
+    monkeypatch.setattr(rules, "MAX_THINGS", 1)  # two firms, of which one supplier
+    result = world.derive(WS, actor="rules")
+    assert (result.capped, result.invalidated) == (("rule:risk",), 0)
+    assert {fact.value for fact in _labels(firms)} == {"at risk", "owes"}
+    problems = {row.key: row.problem for row in rules.list_rules(world, WS)}
+    assert problems == {"risk": "it looks at more than 1 things", "owes": None}
+
+
+def test_others_can_write_while_the_rules_are_worked_out(
+    firms: Library, pg_database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, run = firms.world, rules.run_rules
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    firms.session.commit()
+    [owed, _] = [f for f in world.query_facts(WS, at=FUTURE) if f.predicate_key == "owes"]
+
+    def meanwhile(*args: Any, **more: Any) -> rules.RuleRun:
+        found = run(*args, **more)
+        with Session(pg_database) as session:
+            session.execute(text("SET LOCAL lock_timeout = '2s'"))
+            other = WorldModelService(WorldRepository(session), clock=firms.clock)
+            other.repository.lock_names(WS)
+            other.retract(WS, owed.id, actor="user:b")
+            session.commit()
+        return found
+
+    world.settle(WS)
+    firms.session.commit()
+    monkeypatch.setattr(rules, "run_rules", meanwhile)
+    assert world.derive(WS, actor="rules").created == 0, "it rests on a fact that went"
+    assert _labels(firms) == []
+
+
+def test_a_rule_waits_for_the_one_it_needs_and_keeps_what_it_gave(
+    firms: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = firms.world
+    safe = RuleDefinition.model_validate(
+        {
+            "class": "supplier",
+            "when": {"conditions": [{"field": "label", "op": "ne", "value": "at risk"}]},
+            "then": {"label": "safe"},
+        }
+    )
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    rules.create_rule(world, WS, key="safe", name="Safe", definition=safe, enabled=True)
+    world.derive(WS, actor="rules")
+    assert {fact.value for fact in _labels(firms)} == {"at risk"}
+    monkeypatch.setattr(rules, "MAX_THINGS", 1)  # two firms, of which one supplier
+    assert world.derive(WS, actor="rules").capped == ("rule:risk", "rule:safe")
+    assert {fact.value for fact in _labels(firms)} == {"at risk"}
+    asked = rules.rule_matches(world, WS, key="safe")
+    assert (asked.matches, "'risk'" in (asked.problem or "")) == ((), True)
+
+
+def test_a_workspace_has_only_so_many_rules(
+    firms: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rules, "MAX_RULES", 1)
+    rules.create_rule(firms.world, WS, key="risk", name="Risk", definition=RISK)
+    with pytest.raises(WorldValidationError, match="at most 1 rules"):
+        rules.create_rule(firms.world, WS, key="more", name="More", definition=RISK)
+
+
+def test_a_label_can_come_back_after_one_of_its_facts_was_removed_for_good(
+    firms: Library,
+) -> None:
+    session = firms.session
+    world = _world(session, firms.clock)
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    said = _say(firms, "label", "at risk", thing="Globex")
+    _say(firms, "owes", "€20000")
+    world.derive(WS, actor="rules")
+    session.commit()
+    [gone] = [f for f in world.query_facts(WS, at=FUTURE) if f.value == "€9000"]
+    [label] = [f for f in _labels(firms) if f.id != said.id]
+
+    plan = plan_removal(world, WS, gone.id)
+    assert label.id in {fact.id for fact in plan.facts}
+    assert said.id not in {fact.id for fact in (*plan.facts, *plan.optional)}
+    assert plan.rows["world_rule"] == (), "that it gives a label says nothing of the fact"
+    remove_fact(world, WS, gone.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    session.commit()
+    assert [fact.id for fact in _labels(firms)] == [said.id]
+    world.derive(WS, actor="rules")
+    assert len(_labels(firms)) == 2, "20,000 and 3,000 still make it so"
+
+    # One a person chose stays away, whatever a rule says.
+    [again] = [f for f in _labels(firms) if f.id != said.id]
+    plan = plan_removal(world, WS, again.id)
+    remove_fact(world, WS, again.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    world.derive(WS, actor="rules")
+    assert [fact.id for fact in _labels(firms)] == [said.id]
+
+
+def test_a_rule_that_repeats_what_is_removed_is_blanked_and_switched_off(
+    firms: Library,
+) -> None:
+    session = firms.session
+    world = _world(session, firms.clock)
+    world.create_relation(WS, key="city", label="city", kind=RelationKind.STATE)
+    gone = _say(firms, "city", "Zanzibarite")
+    near = RuleDefinition.model_validate(
+        {
+            "class": "firm",
+            "when": {
+                "conditions": [{"field": "city", "op": "in", "value": ["Zanzibarite", "Oslo"]}],
+                "groups": [{"conditions": [{"field": "city", "op": "is_not_null"}]}],
+            },
+            "then": {"label": "near"},
+        }
+    )
+    rules.create_rule(world, WS, key="near", name="Near", definition=near, enabled=True)
+    rules.create_rule(world, WS, key="named", name="As Zanzibarite", definition=RISK, enabled=True)
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    world.derive(WS, actor="rules")
+    session.commit()
+    plan = plan_removal(world, WS, gone.id)
+    assert plan.counts["world_rule"] == 2
+    remove_fact(world, WS, gone.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    session.commit()
+    assert _marked(session) == []
+    left = {row.key: row for row in rules.list_rules(world, WS)}
+    assert {key: (row.name, row.enabled) for key, row in left.items()} == {
+        "near": ("Near", False),
+        "named": ("[removed]", True),
+        "risk": ("Risk", True),
+    }
+    kept = RuleDefinition.model_validate(left["near"].definition)
+    assert kept.when.conditions[0].value == ["[removed]", "Oslo"]
+
+
+def _reads(relation: str, op: str, value: str, label: str) -> RuleDefinition:
+    return RuleDefinition.model_validate(
+        {
+            "class": "firm",
+            "when": {"conditions": [{"field": relation, "op": op, "value": value}]},
+            "then": {"label": label},
+        }
+    )
+
+
+def _remove(library: Library, fact_id: uuid.UUID, session: Session | None = None) -> None:
+    session = session or library.session
+    world = _world(session, library.clock)
+    plan = plan_removal(world, WS, fact_id)
+    remove_fact(world, WS, fact_id, digest=plan.digest, reason_kind="other", actor="user:a")
+    session.commit()
+
+
+@pytest.fixture
+def cities(firms: Library) -> tuple[FactData, FactData]:
+    """Acme and Globex are both in Zanzibarite."""
+    firms.world.create_relation(WS, key="city", label="city", kind=RelationKind.STATE)
+    acme, globex = (_say(firms, "city", "Zanzibarite", thing=thing) for thing in ("Acme", "Globex"))
+    firms.session.commit()
+    return acme, globex
+
+
+def test_a_removal_while_the_rules_are_worked_out_is_not_undone(
+    firms: Library,
+    cities: tuple[FactData, FactData],
+    pg_database: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The label rests on another firm's fact, so only the rule tells that its words went."""
+    world, run = firms.world, rules.run_rules
+    is_so = _reads("city", "eq", "Zanzibarite", "Zanzibarite")
+    waits = _reads("label", "ne", "Zanzibarite", "elsewhere")
+    rules.create_rule(world, WS, key="near", name="Near", definition=is_so, enabled=True)
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    rules.create_rule(world, WS, key="waits", name="Waits", definition=waits, enabled=True)
+    firms.session.commit()
+
+    def meanwhile(*args: Any, **more: Any) -> rules.RuleRun:
+        found = run(*args, **more)
+        with Session(pg_database, expire_on_commit=False) as session:
+            _remove(firms, cities[0].id, session)
+        return found
+
+    monkeypatch.setattr(rules, "run_rules", meanwhile)
+    world.derive(WS, actor="rules")
+    firms.session.commit()
+    assert [v for v in _marked(firms.session) if not v.startswith("world_fact.value: z")] == []
+    assert _labels(firms) == [], "nothing is written of rules that changed"
+    # The other firm still says where it is: that is its own, and not asked to go.
+    assert {f.value for f in world.query_facts(WS, at=FUTURE) if f.predicate_key == "city"} == {
+        "Zanzibarite"
+    }
+    monkeypatch.setattr(rules, "run_rules", run)
+    world.derive(WS, actor="rules")
+    assert {f.value for f in _labels(firms)} == {"at risk"}
+
+
+def test_a_rule_that_a_removal_switched_off_still_holds_up_those_it_feeds(
+    firms: Library, cities: tuple[FactData, FactData]
+) -> None:
+    world = firms.world
+    risk = _reads("city", "eq", "Zanzibarite", "at risk")
+    safe = _reads("label", "ne", "at risk", "safe")
+    rules.create_rule(world, WS, key="a", name="A", definition=risk, enabled=True)
+    rules.create_rule(world, WS, key="b", name="B", definition=safe, enabled=True)
+    world.derive(WS, actor="rules")
+    assert {f.value for f in _labels(firms)} == {"at risk"}
+    _remove(firms, cities[0].id)
+    world.derive(WS, actor="rules")
+    assert _labels(firms) == [], "Globex is still there, so nobody may call it safe"
+    off, waits = rules.list_rules(world, WS)
+    assert (off.enabled, off.problem) == (False, rules.REPEATED)
+    assert waits.problem is not None and "'a'" in waits.problem
+    assert rules.rule_matches(world, WS, key="b").matches == ()
+
+    # A person who keeps it off says that it no longer counts.
+    rules.update_rule(world, WS, "a", name="A", definition=risk, enabled=False)
+    world.derive(WS, actor="rules")
+    assert {f.value for f in _labels(firms)} == {"safe"}
+
+
+def test_what_a_blanked_rule_gave_loses_the_words_too(
+    firms: Library, cities: tuple[FactData, FactData]
+) -> None:
+    world = firms.world
+    not_in = _reads("owes", "is_null", "", "not in Zanzibarite")
+    rules.create_rule(world, WS, key="far", name="Far", definition=not_in, enabled=True)
+    world.derive(WS, actor="rules")
+    [label] = _labels(firms)
+    world.retract(WS, cities[1].id, actor="user:a")
+    firms.session.commit()
+    plan = plan_removal(_world(firms.session, firms.clock), WS, cities[0].id)
+    assert label.id in {fact.id for fact in plan.facts}
+    _remove(firms, cities[0].id)
+    assert "not in zanzibarite" not in " ".join(_words_kept(firms.session))
+    assert _labels(firms) == []
+
+
+def test_a_rule_follows_a_merge(firms: Library) -> None:
+    world = firms.world
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    _say(firms, "owes", "€6000", thing="Globex")
+    things = {e.label: e.id for e in world.search_entities(WS)}
+    world.merge_entities(WS, survivor_id=things["Globex"], merged_id=things["Acme"], actor="user:a")
+    world.derive(WS, actor="rules")
+    [match] = rules.rule_matches(world, WS, thing_id=things["Acme"]).matches
+    assert (match.thing_id, len(match.facts)) == (things["Globex"], 3)
+    assert {world.things_in(WS, [f])[f.subject_id].id for f in _labels(firms)} == {things["Globex"]}
+
+
+def test_two_rules_made_at_once_cannot_come_to_feed_each_other(
+    firms: Library, pg_database: Engine
+) -> None:
+    def made(turn: tuple[str, str]) -> str:
+        reads, gives = turn
+        definition = {
+            "class": "firm",
+            "when": {"conditions": [{"field": "label", "op": "eq", "value": reads}]},
+            "then": {"label": gives},
+        }
+        with Session(pg_database, expire_on_commit=False) as session:
+            try:
+                rules.create_rule(
+                    WorldModelService(WorldRepository(session)),
+                    WS,
+                    key=f"to_{gives}",
+                    name=gives,
+                    definition=RuleDefinition.model_validate(definition),
+                )
+                session.commit()
+            except WorldValidationError:
+                return "refused"
+        return "made"
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(made, [("a", "b"), ("b", "a")])) == ["made", "refused"]
+
+
+# --- dates (#764) ------------------------------------------------------------ #
+
+
+def test_an_undated_fact_is_known_true_on_the_day_its_document_was_written(
+    library: Library,
+) -> None:
+    document = library.read("notes", "# Notes, 3 May 2026", "Orion uses Postgres.")
+    assert (document.doc_date, document.doc_date_precision, document.doc_date_words) == (
+        datetime(2026, 5, 3, tzinfo=UTC),
+        "day",
+        "3 May 2026",
+    )
+    [orion] = library.world.search_entities(WS, q="Orion")
+
+    def at(day: datetime) -> tuple[list[str | None], list[str | None]]:
+        profile = library.world.get_entity_profile(WS, orion.id, at=day)
+        return (
+            [fact.value for fact in profile.facts if fact.predicate_key != "known_as"],
+            [fact.value for fact in profile.unknown],
+        )
+
+    assert at(datetime(2026, 5, 3, tzinfo=UTC)) == (["Postgres"], [])
+    assert at(datetime(2026, 5, 2, tzinfo=UTC)) == ([], ["Postgres"])
+
+    # One that says no date gives none, whenever it was read.
+    undated = library.read("undated", "Orion employs Ada.")
+    assert undated.doc_date is None
+    assert "Ada" in at(datetime(2020, 1, 1, tzinfo=UTC))[0]
+
+
+def test_an_older_document_moves_the_day_a_fact_was_known_back(library: Library) -> None:
+    known = select(WorldFact.known_on, WorldFact.id).where(
+        WorldFact.phrase == "uses", WorldFact.invalidated_at.is_(None)
+    )
+    library.read("may", "# May, 3 May 2026", "Orion uses Postgres.")
+    library.read("june", "# June, 1 June 2026", "Orion uses Postgres.")
+    assert library.session.execute(known).one()[0] == datetime(2026, 5, 3, tzinfo=UTC)
+    library.read("april", "# April, 1 April 2026", "Orion uses Postgres.")
+    day, fact_id = library.session.execute(known).one()
+    assert day == datetime(2026, 4, 1, tzinfo=UTC)
+    quotes = library.world.evidence_for(WS, [fact_id])[fact_id]
+    assert {quote.source_ref for quote in quotes} == {"may", "june", "april"}
+
+
+def test_what_follows_moves_back_with_the_day_its_premise_was_known(library: Library) -> None:
+    world = library.world
+    world.create_relation(WS, key="uses", label="uses", kind=RelationKind.EVENT)
+    world.create_relation(WS, key="has", label="has", kind=RelationKind.EVENT)
+    relation = world.get_relation(WS, "uses")
+    assert relation is not None
+    world.update_relation(WS, replace(relation, sub_property_of="has"))
+    for ref, day in (("may", "3 May 2026"), ("april", "1 April 2026")):
+        library.read(ref, f"# {ref}, {day}", "Orion uses Postgres.")
+        world.derive(WS, actor="rules")
+    [derived] = world.query_facts(WS, layer=Layer.DERIVED, at=datetime(2026, 6, 1, tzinfo=UTC))
+    assert derived.known_on == datetime(2026, 4, 1, tzinfo=UTC)
+    assert world.derive(WS, actor="rules").created == 0
+
+
+def test_removing_a_fact_blanks_the_day_it_was_known(library: Library) -> None:
+    library.read("may", "# May, 3 May 2026", "Orion uses Postgres.")
+    [fact] = [f for f in library.world.query_facts(WS, at=FUTURE) if f.phrase == "uses"]
+    assert fact.known_on is not None
+    plan = plan_removal(library.world, WS, fact.id)
+    remove_fact(library.world, WS, fact.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    library.session.commit()
+    row = library.session.get_one(WorldFact, fact.id, populate_existing=True)
+    assert (row.known_on, row.known_on_precision) == (None, "unknown")
+
+
+FUTURE = datetime(2030, 1, 1, tzinfo=UTC)
+
+
+# --- a second opinion (#766) --------------------------------------------------- #
+
+
+def _suggestion(world: WorldModelService, value: str = "Berlin") -> uuid.UUID:
+    said = StatementInput(phrase="is in", subject_name="Acme", value=value)
+    return world.create_proposal(
+        WS, said, proposer_kind=SourceKind.AGENT, proposer="agent-7", rationale="It says so."
+    ).id
+
+
+def test_an_opinion_comes_before_the_decision_and_never_changes(library: Library) -> None:
+    world, session = library.world, library.session
+    known = StatementInput(phrase="is in", subject_name="Acme", value="Oslo")
+    world.assert_input(WS, known, source_kind=SourceKind.PERSON, actor="user:a")
+    first = _suggestion(world, "Rome")
+    world.decide_proposal(WS, first, decider="user:a", accept=False, reason="They left.")
+    proposal_id = _suggestion(world)
+    session.commit()
+
+    question = next_question(world, WS)
+    assert question is not None and question.proposal_id == proposal_id
+    assert (question.suggestion, question.given_reason) == ("Acme is in Berlin", "It says so.")
+    assert question.known == ("Acme is in Oslo",)
+    [past] = question.past
+    assert (past.suggestion, past.accepted, past.reason) == ("Acme is in Rome", False, "They left.")
+    assert "agent-7" not in repr(question), "who suggested it is not for the model to weigh"
+
+    record_opinion(world, WS, question, Opinion("accept", 0.9, "It says so."), model="m")
+    session.commit()
+    record_opinion(world, WS, question, Opinion("reject", 0.9), model="m")  # again: kept as is
+    session.commit()
+    assert next_question(world, WS) is None
+    for change in ("UPDATE world_opinion SET verdict = 'reject'", "DELETE FROM world_opinion"):
+        with pytest.raises(DBAPIError, match=r"append-only|may only be blanked"):
+            session.execute(text(change))
+        session.rollback()
+    [waits] = world.list_proposals(WS, status=ProposalStatus.PROPOSED)
+    assert (waits.id, waits.gate["decision"]) == (proposal_id, "auto"), "and nothing is accepted"
+    assert "is in Berlin" not in library.facts()
+
+    world.decide_proposal(WS, proposal_id, decider="user:a", accept=False, reason="No.")
+    session.commit()
+    assert opinions_on(world, WS, [proposal_id])[proposal_id].verdict == "accept"
+
+
+def test_an_opinion_on_one_thing_is_none_when_another_was_removed_meanwhile(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    """The model was shown what is known, and its reason may repeat it."""
+    session, world, _ = removal
+    known = StatementInput(phrase="is in", subject_name="Acme", value="Zanzibar")
+    gone = world.assert_input(WS, known, source_kind=SourceKind.PERSON, actor="user:a").fact.id
+    proposal_id = _suggestion(world)
+    session.commit()
+    question = next_question(world, WS)
+    assert question is not None and question.known == ("Acme is in Zanzibar",)
+    session.commit()
+
+    digest = plan_removal(world, WS, gone).digest
+    remove_fact(world, WS, gone, digest=digest, reason_kind="other", actor="user:admin")
+    session.commit()
+    said = Opinion("reject", 0.9, "It is in Zanzibar.")
+    record_opinion(world, WS, question, said, model="m")
+    session.commit()
+    row = opinions_on(world, WS, [proposal_id])[proposal_id]
+    assert (row.verdict, row.confidence, row.reason) == ("none", None, "")
+    # The next one is asked after the removal, so it counts.
+    other = _suggestion(world, "Rome")
+    question = next_question(world, WS)
+    assert question is not None and "Zanzibar" not in repr(question)
+    record_opinion(world, WS, question, Opinion("reject", 0.9, "No."), model="m")
+    assert opinions_on(world, WS, [other])[other].verdict == "reject"
+
+
+def test_a_stored_answer_goes_with_the_opinion_it_repeats(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    session, world, clock = removal
+    known = StatementInput(phrase="is in", subject_name="Acme", value="Zanzibar")
+    gone = world.assert_input(WS, known, source_kind=SourceKind.PERSON, actor="user:a").fact.id
+    proposal_id = _suggestion(world)
+    question = next_question(world, WS)
+    assert question is not None
+    why = "It is in Zanzibar."
+    record_opinion(world, WS, question, Opinion("reject", 0.9, why), model="m")
+    for key, said in (("a", {"id": str(proposal_id), "reason": why}), ("b", {"id": "another"})):
+        body = base64.b64encode(json.dumps(said).encode()).decode()
+        until = clock.now + timedelta(1)
+        session.add(IdempotencyKey(key=key, response={"body_b64": body}, expires_at=until))
+    session.commit()
+
+    digest = plan_removal(world, WS, gone).digest
+    remove_fact(world, WS, gone, digest=digest, reason_kind="other", actor="user:admin")
+    session.commit()
+    assert opinions_on(world, WS, [proposal_id])[proposal_id].reason == "[removed]"
+    assert [*session.scalars(select(IdempotencyKey.key))] == ["b"]
+
+
+def test_an_opinion_that_comes_while_a_person_decides_is_none(
+    library: Library, pg_database: Engine
+) -> None:
+    proposal_id = _suggestion(library.world)
+    library.session.commit()
+    question = next_question(library.world, WS)
+    assert question is not None
+    library.world.decide_proposal(WS, proposal_id, decider="user:a", accept=True)
+
+    def late() -> None:
+        with Session(pg_database, expire_on_commit=False) as session:
+            world = WorldModelService(WorldRepository(session), clock=library.clock)
+            record_opinion(world, WS, question, Opinion("reject", 0.9, "No."), model="m")
+            session.commit()
+
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(late)
+        with pytest.raises(FutureTimeoutError):  # it waits for the decision
+            waiting.result(timeout=0.5)
+        library.session.commit()
+        waiting.result(timeout=30)
+    row = opinions_on(library.world, WS, [proposal_id])[proposal_id]
+    assert (row.verdict, row.confidence, row.reason) == ("none", None, "")
+    [decided] = library.world.list_proposals(WS)
+    assert (decided.status, decided.gate) == (ProposalStatus.ACCEPTED, {})

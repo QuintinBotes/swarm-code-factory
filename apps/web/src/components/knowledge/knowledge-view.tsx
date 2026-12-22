@@ -23,7 +23,7 @@ import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary } from "@/lib/api/types";
 
 import { HistoryDays } from "./history-days";
-import { AddDocument, FIELD, Library as DocumentLibrary, UpkeepLimit } from "./library";
+import { AddDocument, FIELD, Library as DocumentLibrary } from "./library";
 import { KnowledgeSearch } from "./knowledge-search";
 import { SourceReading } from "./source-reading";
 import { BoardSourceForm } from "./board-source";
@@ -98,7 +98,6 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
         </h2>
         <AddDocument client={client} />
         <DocumentLibrary client={client} sources={sources.data} />
-        <UpkeepLimit client={client} />
       </section>
     </div>
   );

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 
 import pytest
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
+import scf_workflow.temporal.activities as activities_module
 from scf_workflow.temporal.activities import WorkflowActivities
 from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
@@ -73,3 +75,15 @@ async def test_injected_service_is_used_without_fakes() -> None:
     )
     activities = WorkflowActivities(run_agent_fn=lambda _: expected)
     assert await ActivityEnvironment().run(activities.run_agent, _agent_input()) == expected
+
+
+async def test_a_parked_run_is_asked_for_until_it_ended(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#264: the workflow never sees ``parked``, and the wait keeps heartbeating."""
+    monkeypatch.setattr(activities_module, "PARKED_POLL_SECONDS", 0)
+    ended = AgentRunResultDTO(agent_run_id=uuid.uuid4(), status="failed")
+    answers = [replace(ended, status="parked"), replace(ended, status="parked"), ended]
+    env, beats = ActivityEnvironment(), []
+    env.on_heartbeat = lambda *details: beats.append(details)
+    activities = WorkflowActivities(run_agent_fn=lambda _: answers.pop(0))
+    assert await env.run(activities.run_agent, _agent_input()) == ended
+    assert answers == [] and len(beats) >= 3

@@ -29,11 +29,19 @@ import {
 } from "@/lib/api/world";
 
 import { VocabularyMap } from "./vocabulary-map";
-import { EntryForm, SelectField, TextField, type FormProps } from "./world-form";
+import {
+  CheckField,
+  EntryForm,
+  FIELD,
+  SelectField,
+  TextField,
+  type FormProps,
+} from "./world-form";
 import { errorDetail } from "./world-format";
 
 /** The relation every workspace has. It can't be changed or removed. */
-const KNOWN_AS = "known_as";
+/** What SCF uses itself, so it stays as it is. */
+const SYSTEM = ["known_as", "label"];
 /** A relation's other end when that is a plain value, not a thing. */
 const VALUE = "value";
 
@@ -43,11 +51,29 @@ const RELATION_KINDS: [WorldRelationIn["kind"], string][] = [
   ["eternal", "always true"],
 ];
 
+const VALUE_TYPES: [WorldRelationIn["value_type"], string][] = [
+  ["text", "text"],
+  ["number", "a number"],
+  ["amount", "an amount with a unit"],
+  ["date", "a date"],
+  ["boolean", "yes or no"],
+  ["choice", "one of a list"],
+];
+
+/** What values a relation takes that says nothing of them. */
+const ANY_TEXT = {
+  value_type: "text",
+  value_unit: null,
+  value_choices: [],
+} satisfies Partial<WorldRelationIn>;
+
 const RELATION_RULES = [
   ["functional", "One value at a time"],
   ["inverse_functional", "One thing at a time per value"],
   ["transitive", "Carries on: A to B and B to C gives A to C"],
   ["symmetric", "Works both ways"],
+  ["asymmetric", "Never both ways"],
+  ["irreflexive", "Never to itself"],
 ] as const;
 
 type Editing =
@@ -218,7 +244,7 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
             entryKey={item.key}
             label={item.label}
             controls={
-              item.key === KNOWN_AS
+              SYSTEM.includes(item.key)
                 ? null
                 : controls({ entry: "relation", action: "save", item })
             }
@@ -258,7 +284,7 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
                     : relations.filter(
                         (rel) =>
                           rel.key !== editing.item?.key &&
-                          rel.key !== KNOWN_AS &&
+                          !SYSTEM.includes(rel.key) &&
                           rel.kind === editing.item?.kind,
                       )
                 }
@@ -357,27 +383,6 @@ function KeyField(props: { value: string; onChange: (value: string) => void }) {
       pattern="[a-z0-9_]{1,40}"
       title="Up to 40 small letters, digits and underscores"
     />
-  );
-}
-
-function CheckField({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <label className="flex items-center gap-2 text-sm text-foreground">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-      />
-      {label}
-    </label>
   );
 }
 
@@ -501,6 +506,11 @@ function RelationForm({
     inverse_functional: item?.inverse_functional ?? false,
     transitive: item?.transitive ?? false,
     symmetric: item?.symmetric ?? false,
+    asymmetric: item?.asymmetric ?? false,
+    irreflexive: item?.irreflexive ?? false,
+    value_type: item?.value_type ?? "text",
+    value_unit: item?.value_unit ?? null,
+    value_choices: item?.value_choices ?? [],
     inverse_of: item?.inverse_of ?? null,
     sub_property_of: item?.sub_property_of ?? null,
     iri: item?.iri ?? null,
@@ -518,11 +528,14 @@ function RelationForm({
       description="What one thing can be to another, such as works for."
       submitLabel="Save"
       onSubmit={() => {
-        const { key, ...body } = draft;
+        const { key, ...body } = {
+          ...draft,
+          value_choices: draft.value_choices.filter((line) => line.trim()),
+        };
         onSubmit((client) =>
           item
             ? client.updateWorldRelation(key, body)
-            : client.createWorldRelation(draft),
+            : client.createWorldRelation({ key, ...body }),
         );
       }}
     >
@@ -552,8 +565,49 @@ function RelationForm({
         label="To"
         value={draft.range_class}
         options={[["", "anything"], [VALUE, "a value"], ...kinds]}
-        onChange={(key) => set({ range_class: key || null })}
+        onChange={(key) =>
+          set({
+            range_class: key || null,
+            // Only a relation to a value says what its values are.
+            ...(key && key !== VALUE ? ANY_TEXT : {}),
+          })
+        }
       />
+      {draft.range_class === null || draft.range_class === VALUE ? (
+        <SelectField
+          label="Its values are"
+          value={draft.value_type}
+          options={VALUE_TYPES}
+          onChange={(type) =>
+            set({
+              ...ANY_TEXT,
+              value_type: type as WorldRelationIn["value_type"],
+            })
+          }
+        />
+      ) : null}
+      {draft.value_type === "amount" ? (
+        <TextField
+          label="Unit, such as kg or EUR (optional)"
+          maxLength={40}
+          value={draft.value_unit ?? ""}
+          onChange={(unit) => set({ value_unit: unit || null })}
+        />
+      ) : null}
+      {draft.value_type === "choice" ? (
+        <label className="flex flex-col gap-1 text-sm font-medium text-foreground">
+          Choices, one on each line
+          <textarea
+            required
+            rows={4}
+            value={draft.value_choices.join("\n")}
+            onChange={(event) =>
+              set({ value_choices: event.target.value.split("\n") })
+            }
+            className={FIELD}
+          />
+        </label>
+      ) : null}
       <fieldset className="flex flex-col gap-1">
         <legend className="mb-1 text-sm font-medium text-foreground">
           Rules

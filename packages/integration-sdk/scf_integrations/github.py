@@ -1201,6 +1201,18 @@ class GitHubClient:
         data: dict[str, Any] = resp.json()
         return data
 
+    def update_pr_body(self, repo: str, number: int, body: str) -> None:
+        """Replace a PR's description (``PATCH .../pulls/{n}``)."""
+        r = self.owner_repo(repo)
+        resp = self._request(
+            "PATCH",
+            f"/repos/{r}/pulls/{number}",
+            json={"body": body},
+            action="update_pr_body",
+            repo=r,
+        )
+        self._raise_for_status(resp)
+
     def close_pr(self, pr: PullRequest) -> PullRequest:
         """Close a PR (``PATCH .../pulls/{n}`` with ``state=closed``)."""
         r = self.owner_repo(pr.repo)

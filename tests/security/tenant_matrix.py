@@ -43,6 +43,12 @@ _RULE = {
 #: A board route's rule, sent to the caller's own repository connection.
 _ROUTE = {"priority": 0, "targets": [{"repository_connection_id": "{RepositoryConnection}"}]}
 
+_WORLD_RULE = {
+    "class": "a_class",
+    "when": {"conditions": [{"field": "known_as", "op": "is_null"}]},
+    "then": {"label": "a"},
+}
+
 #: How workspace A's instance of each resource type is made, in order: a create route
 #: called by A's admin (the id is read from the response's ``id``), or a model whose row
 #: is inserted with these columns. ``"{Type}"`` stands for A's instance of that type.
@@ -175,7 +181,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("SpecTask", f"={task_id_for('SPEC-1', 'SPEC-1-T1')}", {}),
     ("Constitution", "POST /spec/constitution", {"project_id": "{Project}"}),
     ("AgentRunLive", "AgentRun", {"status": "running"}),
-    ("ExternalRunner", "POST /runner/registrations", {"name": "a-runner"}),
+    ("ExternalRunner", "ExternalRunner", {"owner_user_id": "{User}", "name": "a-runner"}),
     ("AgentRunParked", "AgentRun", {"inputs": {"objective": "a"}}),
     ("ExternalRun", "ExternalRun", {"agent_run_id": "{AgentRunParked}", "started_by": "{User}"}),
     (
@@ -207,7 +213,28 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     ),
     ("WorldRelation", "POST /world/ontology/relations", {"key": "a_rel", "label": "A"}),
+    (
+        "WorldPhraseLink",
+        "WorldPhraseLink",
+        {
+            "kind": "relation",
+            "phrase_norm": "a phrase",
+            "target_key": "a_rel",
+            "target_fingerprint": "f",
+            "decided_by": "scf:link",
+        },
+    ),
     ("RelationKey", "=a_rel", {}),
+    (
+        "WorldRule",
+        "POST /world/rules",
+        {
+            "key": "a_rule",
+            "name": "A",
+            "definition": _WORLD_RULE,
+        },
+    ),
+    ("RuleKey", "=a_rule", {}),
     ("WorkflowDefinition", "POST /workflow/editor/definitions#name", {"name": "a_flow"}),
     ("RegistrySlug", "=a-reg", {}),
     (
@@ -490,11 +517,15 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "POST /world/documents/{document_id}/restore": ("WorldDocument",),
     "POST /knowledge/documents/{document_id}/statements": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
+    "DELETE /world/links/{link_id}": ("WorldPhraseLink",),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
     "PUT /world/ontology/classes/{key}": ("ClassKey",),
     "DELETE /world/ontology/classes/{key}": ("ClassKey",),
     "PUT /world/ontology/relations/{key}": ("RelationKey",),
     "DELETE /world/ontology/relations/{key}": ("RelationKey",),
+    "PUT /world/rules/{key}": ("RuleKey",),
+    "DELETE /world/rules/{key}": ("RuleKey",),
+    "GET /world/rules/{key}/matches": ("RuleKey",),
     "GET /world/decisions/{decision_id}": ("WorldDecision",),
     "GET /world/decisions/{decision_id}/drift": ("WorldDecision",),
     **dict.fromkeys(
@@ -931,6 +962,8 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/drops": ("WorldExtractionDrop",),
     "GET /world/merges": ("WorldEntityMerge",),
     "GET /world/facts": ("WorldFact",),
+    "GET /world/links": ("WorldPhraseLink",),
+    "GET /world/rules": ("WorldRule",),
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
     "GET /world/ontology/relations": ("WorldRelation",),
@@ -1006,6 +1039,7 @@ BODIES: dict[str, Any] = {
     },
     "POST /world/proposals object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
+    "PUT /world/rules/{key}": {"name": "x", "definition": _WORLD_RULE},
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
     "POST /runner/leases run_id": {"runner_id": "{ExternalRunner}"},
@@ -1198,6 +1232,14 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorldEvidence": ("GET /world/entities/{entity_id}",),
     "WorldExtractionDrop": ("POST /world/ingest",),
     "WorldFactFeedback": ("GET /world/facts",),
+    "WorldFactLink": ("GET /world/facts",),
+    # What was decided about a phrase: written with the decision, and listed nowhere.
+    "WorldCheck": ("POST /world/proposals/{proposal_id}/decision",),
+    "WorldJob": ("PUT /world/settings/upkeep",),
+    # What a thing is like, to compare it: made and read by the upkeep only, in one workspace
+    # (test_postgres.py proves the search stays in it).
+    "WorldEntityVector": ("GET /world/proposals",),
+    "WorldOpinion": ("GET /world/proposals", "GET /world/agreement"),
     "WorldRemoval": ("GET /world/facts", "POST /world/facts/{fact_id}/removal"),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
@@ -1207,6 +1249,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
         "GET /observability/analytics/outcomes",
     ),
     "ExternalRun": ("POST /runner/leases",),
+    "ExternalRunnerOptIn": ("GET /runner/opt-in", "PUT /runner/opt-in"),
     "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
     # The caller's own marks, for the caller's own workspace and user (no identifier taken).
@@ -1224,7 +1267,12 @@ NO_API_SURFACE: dict[str, str] = {
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
     "queue (#195), keyed by the entry's own workspace; no route serves it",
     **dict.fromkeys(
-        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument"],
+        ["AgentRepoWorkspace", "PRGroup"],
+        "Written and read only by the worker inside a run over several repositories (#381); no "
+        "route reads it or takes its identifier",
+    ),
+    **dict.fromkeys(
+        ["SandboxInstance", "SpecDocument"],
         "No code outside its model and migrations reads or writes this table",
     ),
     "APIKey": "No code reads or writes this table; the API keeps its keys in platform_api_key",
@@ -1257,6 +1305,8 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
     "POST /benchmarks/{slug}/{version}/baseline": "The slug and version name a shared suite, "
     "no stored resource: the route accepts the newest check of the caller's own workspace "
     "(test_benchmark_schedule.py)",
+    "POST /world/conflicts/{key}/dismiss": "The key of a contradiction is looked up only among "
+    "those the caller's own facts have now; any other key is 404 and nothing is stored",
     "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "
     "names no stored resource; check_workspace_selector_scoped probes its workspace selector",
     **dict.fromkeys(
@@ -2095,6 +2145,7 @@ MCP_TOOLS: dict[str, str] = {
     "world_timeline entity_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
+    "world_rule_matches entity_id": "WorldEntity",
     "world_paths from_id": "WorldEntity",
     "world_paths to_id": "WorldEntity2",
     "spec_list project_id": "Project",

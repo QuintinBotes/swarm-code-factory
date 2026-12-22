@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.repairs import original_change_id
 from scf_contracts.audit import AuditEvent
-from scf_contracts.run_context import PULL_REQUEST_KEY
+from scf_contracts.run_context import PR_GROUP_KEY, PULL_REQUEST_KEY
 from scf_db.models import (
     AgentRun,
     AuditLog,
@@ -323,6 +323,7 @@ def revision_for_review(
         return None
     payload = {
         "review_id": review_id,
+        "repository": repo_full_name,
         "reviewer": login,
         "pr_number": number,
         "body": str(review.get("body") or "")[:MAX_REVIEW_BODY_CHARS],
@@ -406,6 +407,10 @@ def integration_for_delivery(
     if run is None or run.workflow_run_id is None or pull_request.get("merged") is not True:
         return None
     governed = session.get(WorkflowRun, run.workflow_run_id)
+    # shortcut: one merged pull request of a group is not the change, and nothing tells
+    # when the last one merges; integrate the group once MultiRepoMerger does it (#195).
+    if governed is not None and governed.context.get(PR_GROUP_KEY):
+        return None
     if governed is None or (governed.context.get(PULL_REQUEST_KEY) or {}).get("number") != number:
         return None
     entry = IntegrationQueueEntry

@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
@@ -33,6 +34,20 @@ class ExternalRunner(WorkspaceScopedModel):
         Uuid(as_uuid=True), ForeignKey("app_user.id", ondelete="CASCADE"), nullable=False
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+class ExternalRunnerOptIn(WorkspaceScopedModel):
+    """Whether a workspace allows external runners (#263); no row counts as no.
+
+    The audit chain says who changed it and when.
+    """
+
+    __tablename__ = "external_runner_opt_in"
+    __table_args__ = (Index("uq_external_runner_opt_in_workspace", "workspace_id", unique=True),)
+
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    #: A run may go to any registered runner of the workspace, not only its starter's.
+    any_runner: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class ExternalRun(WorkspaceScopedModel):

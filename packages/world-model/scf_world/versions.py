@@ -19,7 +19,7 @@ from scf_db.models import KnowledgeSource, RetrievalChunk, RetrievalChunkPast
 from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge.chunking import chunk_file, chunk_markdown
 from scf_knowledge.mcp_chunking import McpResourceChunker, McpResourceSnapshot
-from scf_knowledge.web_sources import web_format
+from scf_knowledge.web_sources import read_by_fetcher
 from scf_world.documents import pages_per_day
 from scf_world.ledger import ConflictError, FactData, InvalidatedReason
 from scf_world.removal import passages
@@ -124,7 +124,7 @@ def index_document(world: WorldModelService, document: WorldDocument, text: str)
         return
     chunks: list[Chunk]
     source = world.session.get(KnowledgeSource, document.knowledge_source_id)
-    if source is not None and web_format(source):
+    if source is not None and read_by_fetcher(source):
         chunks = McpResourceChunker().chunk(
             McpResourceSnapshot(
                 uri=document.path, content=text, connection_slug="", mime_type="text/markdown"

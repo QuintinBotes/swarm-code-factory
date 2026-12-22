@@ -24,7 +24,7 @@ def test_source_refresh_upgrade_and_downgrade(tmp_path: Path) -> None:
     try:
         command.upgrade(cfg, "0112_source_refresh")
         assert names <= columns()
-        command.downgrade(cfg, "0104_external_run_delivery")
+        command.downgrade(cfg, "0111_added_documents")
         assert not names & columns()
 
         workspace = uuid.uuid4().hex

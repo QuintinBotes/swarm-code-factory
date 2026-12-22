@@ -27,6 +27,7 @@ __all__ = [
     "mask_passages",
     "redacted_chunks",
     "strings",
+    "title_of",
     "widened",
     "words",
 ]
@@ -182,18 +183,24 @@ class Removals:
         return hmac.digest(self._key, message, "sha256").hex()
 
 
-def mask_passages(removals: Removals, path: str | None, texts: Sequence[str]) -> list[str]:
-    """One document's passages, in their order, with every removed quote replaced: also one
-    that runs from one passage into the next."""
-    masked = [removals.mask(text) for text in texts]
+def title_of(passage: Any) -> str:
+    """What a stored passage's document is called, or nothing."""
+    return (passage.chunk_metadata or {}).get("title") or ""
+
+
+def mask_passages(removals: Removals, path: str | None, passages: Sequence[Any]) -> list[str]:
+    """The texts of one document's passages, in their order, with every removed quote replaced:
+    also one that runs from one passage into the next."""
+    masked = [removals.mask(passage.content) for passage in passages]
     if path is None:
         return masked
     # Past the line each piece repeats, so that a quote runs on.
     starts, header = [], None
-    for text in masked:
-        first = text.partition("\n")[0]
-        repeated = first == header or first.startswith(path)
-        starts.append(len(first) if repeated else 0)
+    for passage, text in zip(passages, masked, strict=True):
+        first = passage.content.partition("\n")[0]
+        # It begins with the document's path, or the title of one that was added by hand.
+        repeated = first == header or first.startswith((path, title_of(passage) or path))
+        starts.append(len(text.partition("\n")[0]) if repeated else 0)
         header = first
     return removals.mask_pieces(masked, starts)
 

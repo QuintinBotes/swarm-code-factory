@@ -249,10 +249,15 @@ class PrGateProvider(_RunGateProvider):
             return
         attempts = run.context.get(CHECKS_KEY) or []
         if attempts:
-            attempt = max(attempts, key=lambda a: a.get("attempt", 0))
+            number = max(a.get("attempt", 0) for a in attempts)
+            last = [a for a in attempts if a.get("attempt", 0) == number]  # one per repository
             context.verification = {
-                c["id"]: {"status": c.get("outcome"), "passed": bool(c.get("passed"))}
-                for c in attempt.get("checks") or []
+                (f"{a['repository']}: " if a.get("repository") else "") + c["id"]: {
+                    "status": c.get("outcome"),
+                    "passed": bool(c.get("passed")),
+                }
+                for a in last
+                for c in a.get("checks") or []
             }
             context.traceability = [
                 {
@@ -260,7 +265,8 @@ class PrGateProvider(_RunGateProvider):
                     "ref": str(c.get("id")),
                     **_proof(str(c.get("verdict"))),
                 }
-                for c in attempt.get(CRITERIA_KEY) or []
+                for a in last
+                for c in a.get(CRITERIA_KEY) or []
             ]
         risk = session.scalars(
             select(RiskClassification)

@@ -26,7 +26,7 @@ def test_past_passages_upgrade_and_downgrade(tmp_path: Path) -> None:
     try:
         command.upgrade(cfg, "0113_past_passages")
         assert there() == (True, True)
-        command.downgrade(cfg, "0104_external_run_delivery")
+        command.downgrade(cfg, "0112_source_refresh")
         assert there() == (False, False)
         with engine.begin() as conn:
             conn.execute(

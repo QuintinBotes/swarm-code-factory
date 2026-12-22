@@ -139,7 +139,6 @@ function makeClient(over: Record<string, unknown> = {}): ScfApiClient {
     listPmConnections: vi.fn(() => Promise.resolve([])),
     getKnowledgeHistory: vi.fn(() => Promise.resolve({ days: 365 })),
     listWorldDocuments: vi.fn(() => Promise.resolve({ items: [], next_cursor: null })),
-    getUpkeepSettings: vi.fn(() => Promise.resolve({ calls_per_day: 0 })),
     ...over,
   } as unknown as ScfApiClient;
 }
@@ -1158,23 +1157,12 @@ describe("the library", () => {
     );
   });
 
-  it("offers a viewer no form, and only an admin the upkeep limit", async () => {
+  it("offers a viewer no form", async () => {
     const viewer = makeClient({
       me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role: "viewer" })),
     });
-    const { unmount } = renderView(viewer, <RoleProbe client={viewer} />);
+    renderView(viewer, <RoleProbe client={viewer} />);
     await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("viewer"));
     expect(screen.queryByRole("button", { name: "Add document" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Save limit" })).toBeNull();
-    unmount();
-
-    const setUpkeepSettings = vi.fn((body) => Promise.resolve(body));
-    renderView(makeClient({ me: asAdmin(), setUpkeepSettings }));
-    const user = userEvent.setup();
-    const limit = await screen.findByLabelText(/Model calls a day/);
-    await user.clear(limit);
-    await user.type(limit, "20");
-    await user.click(screen.getByRole("button", { name: "Save limit" }));
-    expect(setUpkeepSettings).toHaveBeenCalledWith({ calls_per_day: 20 });
   });
 });

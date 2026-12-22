@@ -23,9 +23,17 @@ import scf_worker.tasks.external_runs as external_tasks
 from scf_contracts import AgentRunResult, RunStatus
 from scf_contracts.run_events import OBSERVED_BY_SCF
 from scf_db.base import Base
-from scf_db.models import AgentRun, AgentRunEvent, ExternalRun, ExternalRunner, User, Workspace
+from scf_db.models import (
+    AgentRun,
+    AgentRunEvent,
+    ApprovalRequest,
+    ExternalRun,
+    ExternalRunner,
+    User,
+    Workspace,
+)
+from scf_db.models.enums import ApprovalGate, ApprovalStatus, UserRole
 from scf_db.models.enums import RunStatus as DbRunStatus
-from scf_db.models.enums import UserRole
 from scf_worker.external_delivery import (
     BundleRefused,
     close_out_external_run,
@@ -245,9 +253,35 @@ def test_the_change_is_delivered_once_and_names_the_runner(
     [opened] = host
     assert f"runner:{RUNNER}" in opened["body"] and "external runner" in opened["body"]
     assert opened["reuse_existing"] is True
+    with factory() as s:  # #263: a person decides on it, whatever any policy says
+        [gate] = s.scalars(select(ApprovalRequest)).all()
+        assert (gate.gate, gate.status) == (ApprovalGate.PR, ApprovalStatus.PENDING)
+        assert (gate.agent_run_id, gate.workspace_id) == (run_id, WS)
+        assert gate.payload["executed_by"] == f"runner:{RUNNER}"
     with factory() as s:
         ends = s.scalars(select(AgentRunEvent).where(AgentRunEvent.type == "thread.completed"))
         assert [e.observed_by for e in ends] == [OBSERVED_BY_SCF]
+
+
+def test_a_gate_that_could_not_open_is_opened_by_the_next_close_out(
+    factory: Any, host: list[Any], handed_in: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*_: Any) -> None:
+        raise RuntimeError("the database went away")
+
+    run_id = handed_in()
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError):
+        patch.setattr(external_delivery, "_open_pr_gate", broken)
+        close_out_external_run(run_id)
+    with factory() as s:
+        row = s.scalar(select(ExternalRun).where(ExternalRun.agent_run_id == run_id))
+        row.closing_since = datetime.now(UTC) - timedelta(days=1)
+        s.commit()
+
+    assert close_out_external_run(run_id)
+    with factory() as s:
+        assert len(s.scalars(select(ApprovalRequest)).all()) == 1
+    assert len(host) == 1  # the pull request was not opened again
 
 
 def test_a_claim_is_held_and_expires(factory: Any, host: list[Any], handed_in: Any) -> None:
@@ -370,7 +404,7 @@ def test_a_weakened_test_asks_for_a_person(factory: Any, host: list[Any], handed
     assert run.output["error"].startswith("tests_weakened: ")
 
 
-def test_a_change_no_gate_can_read_is_not_pushed(
+def test_a_change_with_an_unrelated_root_is_refused(
     factory: Any, host: list[Any], handed_in: Any
 ) -> None:
     def unrelated_root(work: Path, branch: str) -> bytes:  # a commit with no parent to diff
@@ -384,7 +418,21 @@ def test_a_change_no_gate_can_read_is_not_pushed(
     assert close_out_external_run(run_id)
     run = _run(factory, run_id)
     assert run.status is DbRunStatus.FAILED and host == []
-    assert run.output["error"].startswith("not delivered: could not verify the change (")
+    assert run.output["error"] == "runner bundle refused: it holds a commit with no parent"
+
+
+def test_a_change_no_gate_can_read_is_not_pushed(
+    factory: Any, host: list[Any], handed_in: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("a detail that stays in the log")
+
+    monkeypatch.setattr(external_delivery, "diff_gate_checks", unreadable)
+    run_id = handed_in()
+    assert close_out_external_run(run_id)
+    run = _run(factory, run_id)
+    assert run.status is DbRunStatus.FAILED and host == []
+    assert run.output["error"] == "not delivered: could not verify the change (RuntimeError)"
 
 
 @pytest.mark.parametrize("limit", ["MAX_OBJECT_BYTES", "MAX_UNPACKED_BYTES"])
