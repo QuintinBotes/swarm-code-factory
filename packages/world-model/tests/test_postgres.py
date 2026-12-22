@@ -1710,6 +1710,109 @@ def test_a_rule_that_repeats_what_is_removed_is_blanked_and_switched_off(
     assert kept.when.conditions[0].value == ["[removed]", "Oslo"]
 
 
+def _reads(relation: str, op: str, value: str, label: str) -> RuleDefinition:
+    return RuleDefinition.model_validate(
+        {
+            "class": "firm",
+            "when": {"conditions": [{"field": relation, "op": op, "value": value}]},
+            "then": {"label": label},
+        }
+    )
+
+
+def _remove(library: Library, fact_id: uuid.UUID, session: Session | None = None) -> None:
+    session = session or library.session
+    world = _world(session, library.clock)
+    plan = plan_removal(world, WS, fact_id)
+    remove_fact(world, WS, fact_id, digest=plan.digest, reason_kind="other", actor="user:a")
+    session.commit()
+
+
+@pytest.fixture
+def cities(firms: Library) -> tuple[FactData, FactData]:
+    """Acme and Globex are both in Zanzibarite."""
+    firms.world.create_relation(WS, key="city", label="city", kind=RelationKind.STATE)
+    acme, globex = (_say(firms, "city", "Zanzibarite", thing=thing) for thing in ("Acme", "Globex"))
+    firms.session.commit()
+    return acme, globex
+
+
+def test_a_removal_while_the_rules_are_worked_out_is_not_undone(
+    firms: Library,
+    cities: tuple[FactData, FactData],
+    pg_database: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The label rests on another firm's fact, so only the rule tells that its words went."""
+    world, run = firms.world, rules.run_rules
+    is_so = _reads("city", "eq", "Zanzibarite", "Zanzibarite")
+    waits = _reads("label", "ne", "Zanzibarite", "elsewhere")
+    rules.create_rule(world, WS, key="near", name="Near", definition=is_so, enabled=True)
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    rules.create_rule(world, WS, key="waits", name="Waits", definition=waits, enabled=True)
+    firms.session.commit()
+
+    def meanwhile(*args: Any, **more: Any) -> rules.RuleRun:
+        found = run(*args, **more)
+        with Session(pg_database, expire_on_commit=False) as session:
+            _remove(firms, cities[0].id, session)
+        return found
+
+    monkeypatch.setattr(rules, "run_rules", meanwhile)
+    world.derive(WS, actor="rules")
+    firms.session.commit()
+    assert [v for v in _marked(firms.session) if not v.startswith("world_fact.value: z")] == []
+    assert _labels(firms) == [], "nothing is written of rules that changed"
+    # The other firm still says where it is: that is its own, and not asked to go.
+    assert {f.value for f in world.query_facts(WS, at=FUTURE) if f.predicate_key == "city"} == {
+        "Zanzibarite"
+    }
+    monkeypatch.setattr(rules, "run_rules", run)
+    world.derive(WS, actor="rules")
+    assert {f.value for f in _labels(firms)} == {"at risk"}
+
+
+def test_a_rule_that_a_removal_switched_off_still_holds_up_those_it_feeds(
+    firms: Library, cities: tuple[FactData, FactData]
+) -> None:
+    world = firms.world
+    risk = _reads("city", "eq", "Zanzibarite", "at risk")
+    safe = _reads("label", "ne", "at risk", "safe")
+    rules.create_rule(world, WS, key="a", name="A", definition=risk, enabled=True)
+    rules.create_rule(world, WS, key="b", name="B", definition=safe, enabled=True)
+    world.derive(WS, actor="rules")
+    assert {f.value for f in _labels(firms)} == {"at risk"}
+    _remove(firms, cities[0].id)
+    world.derive(WS, actor="rules")
+    assert _labels(firms) == [], "Globex is still there, so nobody may call it safe"
+    off, waits = rules.list_rules(world, WS)
+    assert (off.enabled, off.problem) == (False, rules.REPEATED)
+    assert waits.problem is not None and "'a'" in waits.problem
+    assert rules.rule_matches(world, WS, key="b").matches == ()
+
+    # A person who keeps it off says that it no longer counts.
+    rules.update_rule(world, WS, "a", name="A", definition=risk, enabled=False)
+    world.derive(WS, actor="rules")
+    assert {f.value for f in _labels(firms)} == {"safe"}
+
+
+def test_what_a_blanked_rule_gave_loses_the_words_too(
+    firms: Library, cities: tuple[FactData, FactData]
+) -> None:
+    world = firms.world
+    not_in = _reads("owes", "is_null", "", "not in Zanzibarite")
+    rules.create_rule(world, WS, key="far", name="Far", definition=not_in, enabled=True)
+    world.derive(WS, actor="rules")
+    [label] = _labels(firms)
+    world.retract(WS, cities[1].id, actor="user:a")
+    firms.session.commit()
+    plan = plan_removal(_world(firms.session, firms.clock), WS, cities[0].id)
+    assert label.id in {fact.id for fact in plan.facts}
+    _remove(firms, cities[0].id)
+    assert "not in zanzibarite" not in " ".join(_words_kept(firms.session))
+    assert _labels(firms) == []
+
+
 def test_a_rule_follows_a_merge(firms: Library) -> None:
     world = firms.world
     rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)

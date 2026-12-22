@@ -62,6 +62,9 @@ MAX_RULES = 50
 #: The most facts one rule gives, and the most facts named as the reason for one of them.
 MAX_GIVEN = 10_000
 MAX_PREMISES = 100
+#: Why a removal switched a rule off. Unlike one that a person switched off, it still holds up
+#: those it feeds: nobody decided that what it gave no longer counts.
+REPEATED = "it repeated words that were removed for good; write it again"
 #: Past this a number is no value people compare, and no longer one that converts exactly.
 _TOO_LARGE = 10**100
 _MAX_CONDITIONS = 50
@@ -550,6 +553,8 @@ class _Prepared:
                 continue
             if start is None:
                 start = turns.get(moment, WorldBound.unknown())
+                # The fact that made the difference first, so that it is always a reason.
+                now = tuple(sorted(now, key=lambda fact: _since(fact) != moment))
             for fact in now:
                 if len(made) >= MAX_PREMISES:
                     break
@@ -620,6 +625,8 @@ class RuleRun:
 
     derived: list[DerivedFact] = field(default_factory=list)
     problems: dict[str, str] = field(default_factory=dict)
+    #: The rules that were on, each with its version.
+    versions: dict[uuid.UUID, int] = field(default_factory=dict)
 
 
 def run_rules(
@@ -912,9 +919,11 @@ def apply_rules(
     now: datetime,
 ) -> RuleRun:
     """What the rules that are on give now. It writes nothing, and can take long."""
-    rows = [row for row in list_rules(world, workspace_id) if row.enabled]
+    every = list_rules(world, workspace_id)
+    rows = [row for row in every if row.enabled]
     if not rows:
         return RuleRun()
+    versions = {row.id: row.version for row in rows}
     rules, problems = _parsed(rows)
     merged = world._merge_map(workspace_id, as_of=now)
     rules = [_merged_rule(world, rule, merged) for rule in rules]
@@ -933,10 +942,25 @@ def apply_rules(
         world._relations_map(workspace_id),
         world._classes_map(workspace_id),
         now=now,
-        unread={row.key: _gives(row) for row in rows if row.key in problems},
+        unread={
+            row.key: _gives(row)
+            for row in every
+            if row.key in problems or (not row.enabled and row.problem is not None)
+        },
     )
     run.problems |= problems
+    run.versions = versions
     return run
+
+
+def versions_now(world: WorldModelService, workspace_id: uuid.UUID) -> dict[uuid.UUID, int]:
+    """The rules that are on, each with its version, as the database has them now."""
+    rows = world.session.execute(
+        select(WorldRule.id, WorldRule.version).where(
+            WorldRule.workspace_id == workspace_id, WorldRule.enabled
+        )
+    )
+    return dict(rows.tuples().all())
 
 
 def keep_problems(
@@ -945,10 +969,13 @@ def keep_problems(
     """Have each rule that is on say why it gave nothing."""
     for row in list_rules(world, workspace_id):
         why = problems.get(row.key)
-        if row.enabled and row.problem != why:
-            world.session.execute(
-                update(WorldRule).where(WorldRule.id == row.id).values(problem=why)
+        world.session.execute(
+            update(WorldRule)
+            .where(
+                WorldRule.id == row.id, WorldRule.enabled, WorldRule.problem.is_distinct_from(why)
             )
+            .values(problem=why)
+        )
 
 
 def ask(
@@ -965,7 +992,7 @@ def ask(
         stuck = {
             row.key: _gives(row)
             for row in list_rules(world, workspace_id)
-            if row.enabled and row.problem is not None and row.key != rule.key
+            if row.problem is not None and row.key != rule.key
         }
         if (needs := _first_feeding(rule, stuck)) is not None:
             return RuleMatches(problem=_needs(needs))
