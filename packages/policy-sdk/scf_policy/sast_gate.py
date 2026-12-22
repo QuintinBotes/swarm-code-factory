@@ -92,7 +92,7 @@ def _report(
     if binary is None:
         return f"{name} is not installed on this worker"
     try:
-        done = subprocess.run(
+        done = subprocess.run(  # nosec B603  # an analyser with an argv list; no shell
             [binary, *args],
             cwd=root,
             env=env,
