@@ -6,7 +6,10 @@ manifest, before and after the change, and asks an injected :class:`RegistryClie
 about each dependency or locked version the change adds: one the registry does not
 know fails, and so does a version younger than the policy's minimum age unless the
 policy allows the package by name. A range is judged by the newest release it may
-install (see :class:`RegistryClient`). A locked package is identified by the files
+install (see :class:`RegistryClient`). A version with a known vulnerability at or
+above the policy's severity fails too (#945, :class:`AdvisorySource`), also one a
+change adds to ``go.mod``, ``Cargo.lock`` or a NuGet project file, whose existence and
+age the gate does not check. A locked package is identified by the files
 it downloads, not by its name. A package is local (not looked up) only when the base
 branch takes it from the workspace or a directory in the repository (the root's
 sources reach workspace members only), and the change leaves that source as it was.
@@ -20,8 +23,9 @@ pre-release, a change to a table that also decides what is installed or from whe
 lock entry whose files changed or are not its release's files on the registry, an
 install input of another tool or ecosystem, a lockfile changed without its manifest
 beside it, a lockfile whose versions it does not read, and a registry that errors
-or times out (the worker's fault, in ``unavailable``). Network access is only in
-the registry client.
+or times out, as an advisory source that does (the worker's fault, in
+``unavailable``). Network access is only in the registry client and the advisory
+source.
 """
 
 from __future__ import annotations
@@ -36,12 +40,23 @@ from collections.abc import Collection
 from datetime import datetime, timedelta
 from itertools import chain
 from pathlib import PurePosixPath
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 from urllib.parse import unquote
+from xml.etree import ElementTree  # nosec B405  # a document type is refused before parsing
 
 from scf_policy.diff_gate import GateFinding, GateResult, gate_result
 
-__all__ = ["DEPENDENCY_CHECK", "Ecosystem", "RegistryClient", "check_dependencies", "is_manifest"]
+__all__ = [
+    "DEPENDENCY_CHECK",
+    "SEVERITIES",
+    "Advisory",
+    "AdvisorySource",
+    "Ecosystem",
+    "RegistryClient",
+    "Release",
+    "check_dependencies",
+    "is_manifest",
+]
 
 #: The named check the dependency gate contributes to a run's check set.
 DEPENDENCY_CHECK = "dependency_check"
@@ -60,6 +75,27 @@ class RegistryClient(Protocol):
         ``None`` when the registry knows no such package or version. Raises when it
         cannot answer.
         """
+        ...
+
+
+#: An advisory's severity, from the mildest.
+SEVERITIES = ("low", "medium", "high", "critical")
+
+#: An ecosystem (``pypi``, ``npm``, ``go``, ``crates`` or ``nuget``), a package and its
+#: version, or ``None`` when the gate cannot tell which one installs.
+Release = tuple[str, str, str | None]
+
+
+class Advisory(NamedTuple):
+    id: str
+    severity: str | None  #: One of :data:`SEVERITIES`; ``None`` when it has no rating.
+
+
+class AdvisorySource(Protocol):
+    def known(self, releases: Collection[Release]) -> dict[Release, list[Advisory]]:
+        """The vulnerabilities known in each of ``releases``, every one of them a key; with
+        no version, those known in any version of the package. Raises when it cannot
+        answer for them all."""
         ...
 
 
@@ -173,6 +209,8 @@ _WHEEL = re.compile(r"([^-]+)-([^-]+)-.+\.whl")
 _SDIST = re.compile(r"(.+)-([^-]+)\.(?:tar\.gz|zip|tar\.bz2|tar\.xz|tgz)")
 
 Dependency = tuple[Ecosystem, str, str | None]
+#: Each path the gate reads, with its text before and after the change.
+Manifests = dict[str, tuple[str | None, str | None]]
 #: An entry's identity, mapped to the text that finds its line, what to check (or why
 #: it cannot be), and what it downloads (a lock entry's files; empty for a manifest).
 Entries = dict[str, tuple[str, Dependency | str, str]]
@@ -190,7 +228,96 @@ def _parsed_kind(path: str) -> str | None:
 
 def is_manifest(path: str) -> bool:
     """Whether the gate reads ``path``'s content (before and after the change)."""
-    return _parsed_kind(path) is not None
+    return _parsed_kind(path) is not None or _advised_kind(path) is not None
+
+
+def _advised_kind(path: str) -> str | None:
+    """The kind of a manifest the gate reads for known vulnerabilities only."""
+    p = PurePosixPath(path)
+    if p.name in ("go.mod", "Cargo.lock", "packages.lock.json"):
+        return p.name
+    msbuild = p.suffix.lower() in (".csproj", ".fsproj", ".vbproj", ".props", ".targets")
+    return "msbuild" if msbuild or p.name.lower() == "packages.config" else None
+
+
+def _go_releases(text: str) -> list[Release]:
+    """What a go.mod requires, and what it replaces a module with."""
+    found: list[Release] = []
+    block = ""
+    for line in text.splitlines():
+        words = [w.strip('"`') for w in line.split("//", 1)[0].split()]
+        if not words:
+            continue
+        if words == [")"] or words[-1] == "(":
+            block = "" if words == [")"] else words[0]
+            continue
+        verb, *rest = [block, *words] if block else words
+        if verb == "replace" and "=>" in rest:
+            rest = rest[rest.index("=>") + 1 :]
+        if verb in ("require", "replace") and len(rest) == 2:
+            found.append(("go", rest[0], rest[1].removeprefix("v")))
+    return found
+
+
+_NUGET_ITEMS = ("PackageReference", "PackageVersion", "GlobalPackageReference", "package")
+_NUGET_EXACT = re.compile(
+    r"\[?\s*(\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?\s*\]?"
+)
+
+
+def _msbuild_releases(text: str) -> list[Release]:
+    """What an MSBuild file or a packages.config references. NuGet installs the lowest
+    version a plain ``1.2.3`` allows, so that is a pin; a range or an unknown property is not."""
+    if "<!DOCTYPE" in text:
+        raise ValueError("a document type")
+    root = ElementTree.fromstring(text.lstrip("\ufeff"))  # nosec B314  # no document type
+    values: dict[str, set[str]] = {}
+    for e in root.iter():
+        values.setdefault(f"$({e.tag.rsplit('}', 1)[-1]})", set()).add((e.text or "").strip())
+    found: list[Release] = []
+    for e in root.iter():
+        if e.tag.rsplit("}", 1)[-1] not in _NUGET_ITEMS:
+            continue
+        # an attribute or, in the long form, a child element
+        fields = {k.lower(): v for k, v in e.attrib.items()}
+        fields |= {c.tag.rsplit("}", 1)[-1].lower(): (c.text or "").strip() for c in e}
+        version = fields.get("versionoverride") or fields.get("version") or ""
+        known = values.get(version, {version})
+        pin = _NUGET_EXACT.fullmatch(next(iter(known))) if len(known) == 1 else None
+        names = fields.get("include") or fields.get("update") or fields.get("id") or ""
+        found += [
+            ("nuget", name.strip(), pin.group(1) if pin else None)
+            for name in names.split(";")
+            if name.strip()
+        ]
+    return found
+
+
+def _advised_releases(kind: str, text: str) -> list[Release]:
+    if not text.strip():
+        return []
+    if kind == "go.mod":
+        return _go_releases(text)
+    if kind == "Cargo.lock":
+        packages = tomllib.loads(text).get("package", [])
+        # one with no source is the workspace's own, and git is not crates.io
+        crates = [p for p in packages if "crates.io" in p.get("source", "")]
+        return [("crates", p["name"], p["version"]) for p in crates]
+    if kind == "packages.lock.json":
+        frameworks = (json.loads(text).get("dependencies") or {}).values()
+        entries = chain.from_iterable(f.items() for f in frameworks)
+        return [("nuget", n, e["resolved"]) for n, e in entries if e.get("type") != "Project"]
+    return _msbuild_releases(text)
+
+
+def _central_version(name: str, path: str, manifests: Manifests) -> str | None:
+    """The version the nearest ``Directory.Packages.props`` above ``path`` gives ``name``."""
+    for parent in PurePosixPath(path).parents:
+        text = manifests.get(str(parent / "Directory.Packages.props"), (None, None))[1]
+        if text:
+            central = {n.lower(): v for _, n, v in _msbuild_releases(text)}
+            return central.get(name.lower())
+    return None
 
 
 def _normalized(name: str) -> str:
@@ -428,10 +555,12 @@ def _line_of(text: str, needle: str) -> int:
 
 def check_dependencies(
     changed: Collection[str],
-    manifests: dict[str, tuple[str | None, str | None]],
+    manifests: Manifests,
     registry: RegistryClient,
+    advisories: AdvisorySource,
     *,
     min_age_days: int,
+    vulnerability_severity: str,
     allowed_packages: Collection[str],
     now: datetime,
 ) -> GateResult:
@@ -441,7 +570,8 @@ def check_dependencies(
     :func:`is_manifest` names to its text ``(before, after)``: empty when absent,
     ``None`` when it is not a regular file or could not be read. It also holds the
     root ``pyproject.toml`` (changed or not), whose ``[tool.uv.sources]`` every
-    workspace member inherits.
+    workspace member inherits, and each ``Directory.Packages.props`` above a changed
+    MSBuild file.
     """
     findings: list[GateFinding] = []
     reasons: list[str] = []
@@ -459,10 +589,13 @@ def check_dependencies(
             reasons.append(f"{path}: the gate does not parse this manifest")
         elif p.name in _LOCKFILES and p.name not in _READ_LOCKFILES:
             reasons.append(f"{path}: the gate does not read its locked versions")
-        elif is_manifest(path):
+        elif _parsed_kind(path) is not None:
             parsed.append(path)
     allowed = {_normalized(n) for n in allowed_packages}
     root = manifests.get("pyproject.toml", ("", ""))
+    added: list[tuple[str, int, Release]] = []  # what the advisories are asked about
+    ranges: list[tuple[str, int, str, str]] = []  # path, line, kind, package
+    locked: dict[tuple[str, str], list[tuple[str, str]]] = {}  # each lock read, by directory
     for path in parsed:
         kind = _parsed_kind(path)
         assert kind is not None  # is_manifest
@@ -502,6 +635,13 @@ def check_dependencies(
                 f"{path}: changes how or where packages are installed "
                 "(a table the gate does not parse)"
             )
+        if kind in ("uvlock", "npmlock"):
+            locked[kind, directory] = [
+                (dep[1], dep[2])
+                for needle, dep, _ in new.values()
+                # a copy nested under another package is not what a manifest's range installs
+                if isinstance(dep, tuple) and dep[2] and needle.count("node_modules/") < 2
+            ]
         for key, (needle, dependency, files) in new.items():
             if key in old and old[key][2] == files:
                 continue
@@ -526,7 +666,12 @@ def check_dependencies(
                 findings.append(
                     GateFinding(file=path, line=line, rule="unknown-dependency", message=message)
                 )
-            elif (
+                continue
+            if version is None:
+                ranges.append((path, line, kind, package))
+            else:
+                added.append((path, line, dependency))
+            if (
                 now - published < timedelta(days=min_age_days)
                 and _normalized(package) not in allowed
             ):
@@ -536,5 +681,57 @@ def check_dependencies(
                 )
                 findings.append(
                     GateFinding(file=path, line=line, rule="dependency-too-new", message=message)
+                )
+    for path, line, kind, package in ranges:
+        lock = {"pyproject": "uvlock", "npm": "npmlock"}.get(kind, "")
+        above = ["" if d.name == "" else str(d) for d in PurePosixPath(path).parents]
+        pins = [v for d in above for n, v in locked.get((lock, d), []) if n == package]
+        registry_ = "npm" if kind == "npm" else "pypi"
+        added += [(path, line, (registry_, package, pin)) for pin in pins or (None,)]
+    for path in changed:
+        advised = _advised_kind(path)
+        if advised is None:
+            continue
+        before, after = manifests.get(path, (None, None))
+        if before is None or after is None:
+            if PurePosixPath(path).name not in _OTHER_MANIFESTS:  # those have a reason already
+                reasons.append(f"{path}: not read as a regular file")
+            continue
+        try:
+            had = set(_advised_releases(advised, before))
+            for entry in dict.fromkeys(_advised_releases(advised, after)):
+                if entry in had:
+                    continue
+                source, package, version = entry
+                if advised == "msbuild" and version is None:
+                    version = _central_version(package, path, manifests)
+                added.append((path, _line_of(after, package), (source, package, version)))
+        except (ValueError, TypeError, AttributeError, LookupError, ElementTree.ParseError) as exc:
+            reasons.append(f"{path}: does not parse ({type(exc).__name__})")
+    if added:
+        try:
+            known = advisories.known({release for *_, release in added})
+            vulnerable = [(*entry, known[entry[2]]) for entry in added]
+        except Exception as exc:  # never a pass: what is not looked up is not verified
+            unavailable.append(
+                f"the vulnerability advisories did not answer ({type(exc).__name__})"
+            )
+            vulnerable = []
+        floor = SEVERITIES.index(vulnerability_severity)
+        for path, line, (_, package, version), found in vulnerable:
+            bad = [a for a in found if a.severity is None or SEVERITIES.index(a.severity) >= floor]
+            if not bad:
+                continue
+            ids = ", ".join(f"{a.id} ({a.severity or 'unrated'})" for a in bad[:5])
+            ids += f" and {len(bad) - 5} more" if len(bad) > 5 else ""
+            if version is None:
+                reasons.append(
+                    f"{path}:{line}: {package} has versions with known vulnerabilities ({ids}) "
+                    "and the gate cannot tell which one installs: pin it, or commit its lockfile"
+                )
+            else:
+                message = f"{package} {version}: {ids}"
+                findings.append(
+                    GateFinding(file=path, line=line, rule="vulnerable-dependency", message=message)
                 )
     return gate_result(findings, reasons=reasons, unavailable=unavailable)

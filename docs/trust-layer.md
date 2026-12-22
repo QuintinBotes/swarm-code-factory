@@ -96,6 +96,31 @@ binds every activity except `scf.resume_agent`:
     project's own, or the root's for a member of the base branch's workspace)
     takes it from the workspace or a directory in the repository and the change
     leaves that source as it was; a path to an archive is not local.
+  - **Known vulnerabilities** (#945) are part of `dependency_check`. Each version the
+    change adds is looked up in [OSV](https://osv.dev), and one with a known
+    vulnerability at or above `diff_gates.vulnerability_severity` (`high` by default;
+    `low`, `medium` or `critical`) fails as `vulnerable-dependency`, naming the
+    advisory. One nobody has rated fails at any setting; `allowed_packages` exempts a
+    package from the age check only. This covers PyPI and npm, and also what a change
+    adds to `go.mod`, `Cargo.lock` and NuGet's files (`.csproj`, `.fsproj`, `.vbproj`,
+    `.props`, `.targets`, `packages.config`, `packages.lock.json`), whose existence
+    and age are not checked; `go.mod` and `Cargo.lock` still could not be verified for
+    that reason. A range in a manifest is judged by the versions in the `uv.lock` or
+    `package-lock.json` changed with it. Without one, or for a NuGet version the gate
+    cannot resolve, the gate cannot tell what installs: it passes a package that has
+    no advisory at that severity in any version, and asks the builder to pin the
+    others. When OSV does not answer, the run pauses for a person: that is never a pass.
+    - The worker sends OSV's API (`https://api.osv.dev`) the ecosystem, name and
+      version of each added dependency, and nothing else. A PyPI or npm name its
+      registry does not know is not sent; Go and NuGet names are sent as written, so
+      use the mirror when those names are private.
+    - Offline, set `SCF_OSV_MIRROR_DIR` on the worker that runs the checks
+      (`temporal-worker`) to a directory holding
+      [OSV's data dumps](https://google.github.io/osv.dev/data/#data-dumps) as
+      `PyPI/all.zip`, `npm/all.zip`, `Go/all.zip`, `crates.io/all.zip` and
+      `NuGet/all.zip`. The API is then never called. A missing or broken dump pauses
+      the run; an old one does not, so refresh them daily, writing each new file
+      beside the old one and renaming it into place.
   - **The dependency gate is a deny-list over the install inputs it names, and
     fails closed on anything it cannot read**: a manifest or lockfile that is a
     symlink or does not parse; a requirements file pip may decode other than as

@@ -89,9 +89,10 @@ from scf_db.models.enums import ApprovalGate, RunStatus, UserRole
 from scf_db.models.held_out import SCENARIO_APPROVED
 from scf_db.models.runs import WorkflowStationVisit
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
-from scf_policy.dependency_gate import RegistryClient
+from scf_policy.dependency_gate import AdvisorySource, RegistryClient
 from scf_spec import CellStatus
 from scf_spec.gates import IMPLEMENTABLE_STATUSES
+from scf_worker.advisories import advisory_source
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
 from scf_worker.approval_activity import (
     build_approval_service,
@@ -1144,6 +1145,7 @@ def run_checks_service(
     adversary: Callable[[str], ModelClient] = reviewer_client,
     verifier: Callable[[str], ModelClient] = reviewer_client,
     registry: RegistryClient | None = None,
+    advisories: AdvisorySource | None = None,
     risk: RiskReader | None = None,
 ) -> RunChecksFn:
     """Run the repository's declared checks on the agent's commit (#251).
@@ -1153,7 +1155,8 @@ def run_checks_service(
     the agent run read: its base branch at the commit it pinned (#681), so an agent
     cannot change its own checks. A repository that declares none fails. Beside them
     run the gates on the diff (#187): ``secret_scan``, ``dependency_check`` (asking
-    ``registry``, PyPI and npm by default, about added dependencies) and ``sast``. A
+    ``registry``, PyPI and npm by default, about added dependencies, and ``advisories``,
+    OSV by default, about their known vulnerabilities) and ``sast``. A
     task's spec that cannot be read fails the check ``spec_readable`` (#820).
     When they pass and the task has acceptance criteria, each criterion is proven on
     the change from the builder's map (#384): the check ``criterion_proof``. When that
@@ -1244,6 +1247,7 @@ def run_checks_service(
                 head=str(head),
                 policy=policy,
                 registry=registry or PublicRegistry(),
+                advisories=advisories or advisory_source(),
                 allowed_paths=allowed_paths,
             )
             rules = policy.diff_gates.model_dump(mode="json")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 
 from scf_contracts import Policy
 from scf_contracts.dtos import MIN_DEPENDENCY_AGE_DAYS
-from scf_policy.dependency_gate import Ecosystem, check_dependencies
+from scf_policy.dependency_gate import Advisory, Ecosystem, Release, check_dependencies
 from scf_policy.diff_gate import GateResult
 from scf_policy.loader import load_policy
 
@@ -35,6 +36,20 @@ class FakeRegistry:
         return answer
 
 
+class FakeAdvisories:
+    """Answers from ``known``, ``[]`` for the rest, or raises."""
+
+    def __init__(self, known: dict[Release, list[Advisory]] | Exception | None = None) -> None:
+        self.answers = known or {}
+        self.asked: set[Release] = set()
+
+    def known(self, releases: Collection[Release]) -> dict[Release, list[Advisory]]:
+        self.asked |= set(releases)
+        if isinstance(self.answers, Exception):
+            raise self.answers
+        return {r: self.answers.get(r, []) for r in releases}
+
+
 def _gate(
     manifests: dict[str, tuple[str | None, str | None]],
     registry: FakeRegistry,
@@ -42,12 +57,16 @@ def _gate(
     changed: list[str] | None = None,
     min_age_days: int = MIN_DEPENDENCY_AGE_DAYS,
     allowed: list[str] | None = None,
+    advisories: FakeAdvisories | None = None,
+    severity: str = "high",
 ) -> GateResult:
     return check_dependencies(
         changed if changed is not None else list(manifests),
         manifests,
         registry,
+        advisories or FakeAdvisories(),
         min_age_days=min_age_days,
+        vulnerability_severity=severity,
         allowed_packages=allowed or [],
         now=NOW,
     )
@@ -168,6 +187,7 @@ def test_the_minimum_age_and_allowlist_are_policy_fields_with_a_default(tmp_path
         "min_dependency_age_days: soon",
         "allowed_packages: httpx",
         "sast_severity: critical",
+        "vulnerability_severity: moderate",
         "sast_analyzer: semgrep",
         "min_dependency_age_day: 0",
     ],
@@ -820,3 +840,209 @@ def test_a_locked_archive_in_the_repository_cannot_verify() -> None:
     result = _locked(_six(), after, FakeRegistry({}))
 
     assert result.reasons == ["uv.lock:4: six is not from the registry"]
+
+
+# --- known vulnerabilities (#945) ---------------------------------------------------
+
+HTTPX_0_27 = FakeRegistry({("pypi", "httpx", "0.27.0"): OLD, ("pypi", "httpx", None): OLD})
+
+
+@pytest.mark.parametrize(
+    ("rating", "severity", "status"),
+    [
+        ("high", "high", "failed"),
+        ("critical", "high", "failed"),
+        ("medium", "high", "passed"),
+        ("medium", "medium", "failed"),
+        ("high", "critical", "passed"),
+        (None, "critical", "failed"),  # nobody rated it: not known to be mild
+    ],
+)
+def test_a_known_vulnerability_fails_from_the_policys_severity(
+    rating: str | None, severity: str, status: str
+) -> None:
+    advisories = FakeAdvisories({("pypi", "httpx", "0.27.0"): [Advisory("GHSA-1", rating)]})
+
+    result = _gate(
+        {"requirements.txt": ("", REQUIREMENTS)},
+        HTTPX_0_27,
+        advisories=advisories,
+        severity=severity,
+    )
+
+    assert result.status == status
+    if status == "failed":
+        [finding] = result.findings
+        assert (finding.file, finding.line, finding.rule) == (
+            "requirements.txt",
+            1,
+            "vulnerable-dependency",
+        )
+        assert finding.message == f"httpx 0.27.0: GHSA-1 ({rating or 'unrated'})"
+
+
+def test_advisories_that_do_not_answer_never_pass() -> None:
+    result = _gate(
+        {"requirements.txt": ("", REQUIREMENTS)},
+        HTTPX_0_27,
+        advisories=FakeAdvisories(TimeoutError("read timed out")),
+    )
+
+    assert result.status == "could_not_verify"
+    assert result.unavailable == ["the vulnerability advisories did not answer (TimeoutError)"]
+
+
+def test_only_a_published_dependency_the_change_adds_is_looked_up() -> None:
+    advisories = FakeAdvisories()
+    after = REQUIREMENTS + "acme-internal==1.0\nrich==13.7.1\n"
+    registry = FakeRegistry({("pypi", "rich", "13.7.1"): OLD})
+
+    _gate({"requirements.txt": (REQUIREMENTS, after)}, registry, advisories=advisories)
+
+    assert advisories.asked == {("pypi", "rich", "13.7.1")}
+
+
+def test_a_range_of_a_package_with_vulnerable_versions_must_be_pinned() -> None:
+    manifests = {"requirements.txt": ("", "httpx>=0.20\n")}
+    advisories = FakeAdvisories({("pypi", "httpx", None): [Advisory("GHSA-1", "high")]})
+
+    result = _gate(manifests, HTTPX_0_27, advisories=advisories)
+
+    assert result.status == "could_not_verify" and result.unavailable == []
+    assert (
+        "requirements.txt:1: httpx has versions with known vulnerabilities (GHSA-1 (high))"
+        in (result.reasons[0])
+    )
+    assert _gate(manifests, HTTPX_0_27).passed, "a package with none passes unpinned"
+
+
+def _left_pad_lock(version: str) -> str:
+    entry = {
+        "version": version,
+        "resolved": f"https://registry.npmjs.org/left-pad/-/left-pad-{version}.tgz",
+        "integrity": "sha512-x",
+    }
+    return json.dumps({"packages": {"node_modules/left-pad": entry}}, indent=2)
+
+
+def test_a_range_is_judged_by_the_version_its_lockfile_holds() -> None:
+    """Also one the lock held before the change: the manifest now asks for it."""
+    lock = _left_pad_lock("1.2.0")
+    manifests = {
+        "web/package.json": ("{}", json.dumps({"dependencies": {"left-pad": "^1.0.0"}})),
+        "web/package-lock.json": (lock, lock),
+    }
+    registry = FakeRegistry({("npm", "left-pad", None): OLD})
+    old_flaw = {("npm", "left-pad", None): [Advisory("GHSA-old", "high")]}
+    advisories = FakeAdvisories(old_flaw)
+
+    assert _gate(manifests, registry, advisories=advisories).passed
+    assert advisories.asked == {("npm", "left-pad", "1.2.0")}
+
+    bad = FakeAdvisories({("npm", "left-pad", "1.2.0"): [Advisory("GHSA-1", "high")]})
+    result = _gate(manifests, registry, advisories=bad)
+    assert [f.message for f in result.findings] == ["left-pad 1.2.0: GHSA-1 (high)"]
+
+
+GO_MOD = """module acme.dev/app // the app
+
+require golang.org/x/text v0.3.0
+
+require (
+\tgolang.org/x/net v0.7.0
+
+\t// a comment
+\tgolang.org/x/sys v0.1.0 // indirect
+)
+
+exclude golang.org/x/old v1.0.0
+
+replace golang.org/x/sys => golang.org/x/sys v0.2.0
+"""
+CARGO_LOCK = """[[package]]
+name = "app"
+version = "0.1.0"
+
+[[package]]
+name = "time"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
+CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><JsonVersion>12.0.1</JsonVersion></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="$(JsonVersion)" />
+    <PackageReference Include="Long.Form"><Version>2.0.0</Version></PackageReference>
+    <PackageReference Include="Exact" Version="[3.1.0]" />
+    <PackageReference Include="Floating" Version="4.*" />
+    <PackageReference Include="Unknown" Version="$(FromElsewhere)" />
+  </ItemGroup>
+</Project>
+"""
+NUGET_LOCK = json.dumps(
+    {
+        "version": 1,
+        "dependencies": {
+            "net8.0": {
+                "Newtonsoft.Json": {"type": "Direct", "resolved": "12.0.1"},
+                "acme.lib": {"type": "Project"},
+            }
+        },
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "asked"),
+    [
+        (
+            "go.mod",
+            GO_MOD,
+            {
+                ("go", "golang.org/x/text", "0.3.0"),
+                ("go", "golang.org/x/net", "0.7.0"),
+                ("go", "golang.org/x/sys", "0.1.0"),
+                ("go", "golang.org/x/sys", "0.2.0"),
+            },
+        ),
+        ("Cargo.lock", CARGO_LOCK, {("crates", "time", "0.1.43")}),
+        (
+            "src/App.csproj",
+            "\ufeff" + CSPROJ,
+            {
+                ("nuget", "Newtonsoft.Json", "12.0.1"),
+                ("nuget", "Long.Form", "2.0.0"),
+                ("nuget", "Exact", "3.1.0"),
+                ("nuget", "Floating", None),
+                ("nuget", "Unknown", None),
+            },
+        ),
+        ("packages.lock.json", NUGET_LOCK, {("nuget", "Newtonsoft.Json", "12.0.1")}),
+        (
+            "packages.config",
+            '<packages><package id="NUnit" version="3.0.0" /></packages>',
+            {("nuget", "NUnit", "3.0.0")},
+        ),
+    ],
+)
+def test_the_other_ecosystems_are_looked_up_too(path: str, text: str, asked: set[Release]) -> None:
+    advisories = FakeAdvisories()
+    _gate({path: ("", text)}, FakeRegistry({}), advisories=advisories)
+    assert advisories.asked == asked
+
+    release = next(r for r in sorted(asked, key=str) if r[2] is not None)
+    bad = FakeAdvisories({release: [Advisory("GHSA-1", "high")]})
+    result = _gate({path: ("", text)}, FakeRegistry({}), advisories=bad)
+    assert [f.message for f in result.findings] == [f"{release[1]} {release[2]}: GHSA-1 (high)"]
+
+    unchanged = FakeAdvisories()
+    _gate({path: (text, text)}, FakeRegistry({}), advisories=unchanged)
+    assert unchanged.asked == set(), "only what the change adds"
+
+
+@pytest.mark.parametrize(
+    "text", ["<Project>", '<!DOCTYPE x [<!ENTITY a "b">]><Project>&a;</Project>', None]
+)
+def test_a_project_file_the_gate_cannot_read_is_not_verified(text: str | None) -> None:
+    result = _gate({"App.csproj": ("", text)}, FakeRegistry({}))
+    assert result.status == "could_not_verify" and result.unavailable == []
