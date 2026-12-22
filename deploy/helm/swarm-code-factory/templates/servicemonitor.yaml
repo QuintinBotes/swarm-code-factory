@@ -1,6 +1,7 @@
 {{- if .Values.metrics.serviceMonitor.enabled }}
 # Prometheus Operator ServiceMonitor (F38). Scrapes the api + mcp-gateway
-# /metrics endpoints: only their Services have a `metrics` port. Requires the
+# /metrics endpoints, and the OTel collector when it is on: only their Services have a
+# `metrics` port. Requires the
 # Prometheus Operator CRDs in the cluster.
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
@@ -22,4 +23,13 @@ spec:
     - port: metrics
       path: /metrics
       interval: {{ .Values.metrics.serviceMonitor.interval }}
+      # Compose's job names, which the alert rules select: scf-api, not the Service's name.
+      # The collector's is otel-collector.
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_service_label_app_kubernetes_io_component]
+          targetLabel: job
+          replacement: scf-$1
+        - sourceLabels: [job]
+          regex: scf-(otel-collector)
+          targetLabel: job
 {{- end }}
