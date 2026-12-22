@@ -200,6 +200,16 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                     <span>rerank {passage.rerank_score.toFixed(3)}</span>
                   ) : null}
                   <ExternalBadge passage={passage} />
+                  {passage.url ? (
+                    <a
+                      href={passage.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      Open on GitHub <span className="sr-only">{passage.path}</span>
+                    </a>
+                  ) : null}
                 </div>
                 <PlainText text={passage.content} />
               </li>

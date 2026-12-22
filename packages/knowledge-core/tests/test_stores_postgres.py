@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterator
 
 import pytest
@@ -35,8 +36,15 @@ from scf_db.models import (
     Workspace,
 )
 from scf_db.session import create_session_factory
+from scf_knowledge import stores
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
-from scf_knowledge.stores import Bm25Store, PgVectorStore, SearchTimeoutError
+from scf_knowledge.stores import (
+    Bm25Store,
+    PgVectorStore,
+    SearchTimeoutError,
+    rebuild_bm25_stats,
+)
+from scf_knowledge.text import chunk_tokens
 
 # pg_engine is a session-scoped Engine; importing the fixture name is enough.
 pytestmark = pytest.mark.usefixtures("pg_engine")
@@ -908,7 +916,6 @@ def test_concurrent_stat_upserts_add_up(pg_session_factory: sessionmaker[Session
     # session B increments the same term and blocks on the row lock. A
     # read-modify-write would lose one; the additive upsert cannot.
     import threading
-    from collections import Counter
 
     from scf_knowledge.stores import _bump_term_stats, _bump_workspace_stat
 
@@ -1000,3 +1007,53 @@ def test_delete_source_takes_its_chunks_runs_and_ledger_on_postgres(
         assert session.scalars(select(RetrievalTermStat)).all() == []
         totals = session.scalars(select(RetrievalWorkspaceStat)).one()
         assert (totals.chunk_count, totals.total_tokens) == (0, 0)
+
+
+def test_rebuild_lets_writers_in_and_counts_what_they_write(
+    pg_engine, pg_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#930: a chunk indexed or deleted while the rebuild runs neither waits nor is miscounted."""
+    workspace_id, source_id = _seed(pg_session_factory)
+    PgVectorStore(pg_session_factory, None).index(
+        str(source_id),
+        [Chunk(content=f"retry shared word{i}", path=f"f{i}.py") for i in range(6)],
+    )
+    with pg_session_factory() as session:
+        session.execute(text("UPDATE retrieval_term_stats SET df = 40 WHERE term = 'retry'"))
+        session.execute(text("UPDATE retrieval_term_stats SET df = 3 WHERE term = 'shared'"))
+        session.execute(text("UPDATE retrieval_workspace_stats SET chunk_count = 9"))
+        session.execute(text("UPDATE retrieval_chunk SET token_count = 0, tsv = NULL"))
+        session.add(RetrievalTermStat(workspace_id=workspace_id, term="phantom", df=7))
+        session.commit()
+
+    options = f"{pg_engine.url.query['options']} -c lock_timeout=2000"
+    impatient = create_engine(pg_engine.url.update_query_dict({"options": options}))
+    writer = PgVectorStore(create_session_factory(impatient), None)
+    pages = 0
+
+    def _tokens(content: str, path: str | None) -> list[str]:
+        nonlocal pages
+        pages += 1
+        if pages == 4:  # part-way: some chunks are already corrected, some not yet read
+            monkeypatch.setattr(stores, "chunk_tokens", chunk_tokens)
+            writer.index(str(source_id), [Chunk(content="retry shared fresh", path="new.py")])
+            assert writer.delete_source_paths(str(source_id), ["f0.py", "f5.py"]) == 2
+        return chunk_tokens(content, path)
+
+    monkeypatch.setattr(stores, "_REBUILD_PAGE", 1)
+    monkeypatch.setattr(stores, "chunk_tokens", _tokens)
+    try:
+        assert rebuild_bm25_stats(pg_session_factory, workspace_id) == 6
+    finally:
+        impatient.dispose()
+
+    with pg_session_factory() as session:
+        chunks = session.scalars(select(RetrievalChunk)).all()
+        assert {c.path for c in chunks} == {"f1.py", "f2.py", "f3.py", "f4.py", "new.py"}
+        tokens = {c.path: chunk_tokens(c.content, c.path) for c in chunks}
+        assert {c.path: c.token_count for c in chunks} == {p: len(t) for p, t in tokens.items()}
+        assert session.scalar(text("SELECT count(*) FROM retrieval_chunk WHERE tsv IS NULL")) == 0
+        df = {row.term: row.df for row in session.scalars(select(RetrievalTermStat))}
+        assert df == Counter(term for t in tokens.values() for term in set(t))
+        totals = session.scalars(select(RetrievalWorkspaceStat)).one()
+        assert (totals.chunk_count, totals.total_tokens) == (5, sum(map(len, tokens.values())))

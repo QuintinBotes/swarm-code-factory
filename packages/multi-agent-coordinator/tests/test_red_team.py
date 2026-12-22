@@ -31,6 +31,7 @@ from scf_coordinator.red_team import (
     HomogeneousAdversaryError,
     RedTeamError,
     RedTeamResult,
+    TestCouldNotStartError,
     run_red_team,
 )
 
@@ -255,3 +256,57 @@ async def test_an_adversary_run_that_does_not_finish_never_survives(
             coder_model=CODER_MODEL,
             worktree_path=str(tmp_git_repo),
         )
+
+
+@pytest.mark.parametrize(
+    ("path", "test_cmd"),
+    [
+        ("a.test.cjs", "python -m no_such_runner_929 a.test.cjs -q"),  # exit 1, runner missing
+        ("a.test.cjs", "no-such-runner-929 a.test.cjs"),  # exit 127
+        ("a.test.cjs", "no-such-runner-929 a.test.cjs || exit 1"),  # the shell's own message
+        ("a.test.cjs", "python -m pytest a.test.cjs -q"),  # not a file pytest can run
+    ],
+)
+async def test_a_test_that_cannot_start_is_neither_a_block_nor_a_survive(
+    tmp_git_repo: Path, spec: object, path: str, test_cmd: str
+) -> None:
+    adversary = ScriptedModel(
+        ADVERSARY_MODEL,
+        _write_test_then_finish(path=path, content="require('assert')(false)\n", test_cmd=test_cmd),
+    )
+    with pytest.raises(TestCouldNotStartError, match=r"could not run a\.test\.cjs"):
+        await run_red_team(
+            diff="+export const parse = () => {}",
+            spec=spec,
+            adversary_client=adversary,
+            sandbox_provider=LocalSandboxProvider(),
+            coder_model=CODER_MODEL,
+            worktree_path=str(tmp_git_repo),
+        )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "import no_such_module_929\n",  # a missing module the change should have added
+        "import sys\nprint('sh: tool: command not found', file=sys.stderr)\nassert 1 == 2, 'bug'\n",
+    ],
+)
+async def test_a_test_that_ran_and_failed_still_blocks_whatever_it_prints(
+    tmp_git_repo: Path, spec: object, content: str
+) -> None:
+    adversary = ScriptedModel(
+        ADVERSARY_MODEL,
+        _write_test_then_finish(
+            path="test_attack.py", content=content, test_cmd="python test_attack.py"
+        ),
+    )
+    result = await run_red_team(
+        diff="+def parse(cfg): ...",
+        spec=spec,
+        adversary_client=adversary,
+        sandbox_provider=LocalSandboxProvider(),
+        coder_model=CODER_MODEL,
+        worktree_path=str(tmp_git_repo),
+    )
+    assert (result.blocked, result.kind) == (True, "failing_test")

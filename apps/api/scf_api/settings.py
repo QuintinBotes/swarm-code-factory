@@ -334,9 +334,9 @@ class Settings(BaseSettings):
     slack_token: str | None = None
     slack_default_channel: str | None = None
     # --- HARD-06 live Slack integration -------------------------------------
-    # Shared secret Slack signs inbound slash-command / interactivity requests
-    # with (``X-Slack-Signature`` v0). Unset by default: the two inbound routes
-    # return ``501 Not Configured`` until it is set (fail-closed — an unsigned
+    # Shared secret Slack signs inbound slash-command requests
+    # with (``X-Slack-Signature`` v0). Unset by default: the inbound route
+    # returns ``501 Not Configured`` until it is set (fail-closed — an unsigned
     # Slack callback is never trusted). Its value is never logged.
     slack_signing_secret: str | None = None
     # Bounded, rate-limit-aware outbound retries (honour Retry-After / 5xx backoff).
