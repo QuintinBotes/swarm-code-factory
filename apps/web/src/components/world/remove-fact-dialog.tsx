@@ -257,6 +257,12 @@ function WhatGoes({
             And its words in {others.join(", ")}.
           </p>
         ) : null}
+        {preview.counts.world_message || preview.counts.world_conversation ? (
+          <p className="text-muted-foreground">
+            Chats are private, so these can include other people&apos;s messages
+            and titles that you can&apos;t see. They lose their whole text.
+          </p>
+        ) : null}
       </section>
       {optional.length > 0 ? (
         <fieldset className="flex flex-col gap-1">

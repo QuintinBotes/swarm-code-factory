@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -1747,6 +1748,20 @@ describe("Removing a fact for good", () => {
     expect(
       screen.queryByRole("button", { name: /Remove for good/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it("says that chats of other people can be among them", async () => {
+    const { dialog } = await openRemoval();
+    expect(dialog.queryByText(/other people's messages/)).not.toBeInTheDocument();
+    cleanup();
+
+    const counts = { ...preview.counts, world_message: 2 };
+    const other = await openRemoval({
+      previewWorldRemoval: vi.fn(() => Promise.resolve({ ...preview, counts })),
+    });
+    expect(
+      other.dialog.getByText(/other people's messages/),
+    ).toBeInTheDocument();
   });
 
   it("shows what goes and what it can't reach, and asks for the word", async () => {

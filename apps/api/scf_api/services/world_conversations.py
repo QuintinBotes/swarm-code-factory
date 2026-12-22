@@ -125,6 +125,9 @@ def remove(session: Session, principal: Principal, conversation_id: uuid.UUID) -
 def begin(session: Session, principal: Principal, asked: ChatIn) -> tuple[ChatIn, uuid.UUID]:
     """Save the question; what to ask, with what was said before, and the answer's id."""
     conversation = owned(session, principal, asked.conversation_id)
+    # A removal under way ends first. It has an earlier time than this answer, so :func:`keep`
+    # would not see it, and the facts that are read next could still be the old ones.
+    make_world_service(session).repository.lock_names(principal.workspace_id)
     now, first = datetime.now(UTC), None
     if asked.retry_of is None:
         question = WorldMessage(

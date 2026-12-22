@@ -813,6 +813,36 @@ def test_a_fact_removed_while_it_is_answered_is_not_saved(factory, text: str) ->
     assert (answer["status"], answer["text"], answer["sources"]) == ("done", "[removed]", [])
 
 
+@pytest.mark.parametrize("db_engine", ["postgres"], indirect=True)
+def test_an_answer_starts_after_a_removal_that_is_under_way(factory) -> None:
+    """Its facts are read once that is done: it has an earlier time, so nobody looks for it."""
+    fact = say(factory, "is led by", "Ana")
+    chat_id = conversation(factory)
+    done, asked_when_done = threading.Event(), []
+
+    class Watching(ScriptedModel):
+        def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
+            asked_when_done.append(done.is_set())
+            yield from super().stream(request)
+
+    model = Watching(FACTS, text="I think it is Ana.")
+    asking = threading.Thread(
+        target=ask, args=(factory, model, "Who leads it?"), kwargs={"conversation_id": chat_id}
+    )
+    with factory() as session:
+        service = make_world_service(session)
+        plan = plan_removal(service, WS, fact.id)
+        by = {"digest": plan.digest, "reason_kind": "other", "actor": "user:admin"}
+        remove_fact(service, WS, fact.id, **by)
+        asking.start()
+        asking.join(timeout=2)
+        done.set()
+        session.commit()
+    asking.join(timeout=30)
+
+    assert set(asked_when_done) == {True}
+
+
 def test_a_conversation_deleted_while_it_is_answered_stays_deleted(factory) -> None:
     say(factory, "is led by", "Ana")
     chat_id = conversation(factory)

@@ -858,12 +858,12 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
     session.add(user)
     session.flush()
     chat = WorldConversation(
-        workspace_id=WS, user_id=user.id, title="Zanzibarite Ltd?", last_asked_at=clock.now
+        workspace_id=WS, user_id=user.id, title="Acme and Zanzibarite Ltd?", last_asked_at=clock.now
     )
     session.add(chat)
     session.flush()
     said: list[tuple[str, str, list[dict[str, str]]]] = [
-        ("user", "Who is Zanzibarite Ltd?", []),
+        ("user", "Who is Zanzibarite Ltd to Acme?", []),
         ("assistant", "A Zanzibarite partnership [1].", [{"id": str(newest.id)}]),
         ("assistant", "It sells nails [1].", [{"id": "another"}]),
     ]
@@ -873,14 +873,20 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
                 workspace_id=WS, conversation_id=chat.id, role=role, text=words_, sources=sources
             )
         )
-    # Another chat, that says it and rests on no fact: in its title, its text or a source.
+    # Another chat, that says it of Acme and rests on no fact: in its title, its text or a source.
     other_chat = WorldConversation(
-        workspace_id=WS, user_id=user.id, title="Call Zanzibarite Ltd", last_asked_at=clock.now
+        workspace_id=WS,
+        user_id=user.id,
+        title="Call Zanzibarite Ltd for Acme",
+        last_asked_at=clock.now,
     )
     session.add(other_chat)
     session.flush()
-    passage = {"id": "a passage", "text": "Seen at Zanzibarite Ltd today"}
-    for text_, sources in (("I met zanzibarite ltd.", []), ("Someone did [1].", [passage])):
+    passage = {"id": "a passage", "text": "Seen at Zanzibarite Ltd with Acme"}
+    for text_, sources in (
+        ("I met zanzibarite ltd. at ACME.", []),
+        ("Someone did [1].", [passage]),
+    ):
         session.add(
             WorldMessage(
                 workspace_id=WS,
@@ -901,6 +907,48 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
     )
     session.commit()
     return newest.id
+
+
+@pytest.mark.parametrize("thing", [False, True])
+def test_a_persons_notes_that_only_share_a_word_with_a_fact_stay(
+    removal: tuple[Session, WorldModelService, FakeClock], thing: bool
+) -> None:
+    session, world, clock = removal
+    target = {"object_name": "Germany"} if thing else {"value": "Germany"}
+    said = StatementInput(phrase="has office in", subject_name="Acme", **target)
+    fact = world.assert_input(WS, said, source_kind=SourceKind.PERSON, actor="user:a").fact
+    user = User(workspace_id=WS, email="b@test.local")
+    session.add(user)
+    session.flush()
+    goes = ["Does Acme have an office in Germany?", "It does [1]."]
+    stays = ["My own notes: I visit Germany in May", "Acme pays well"]
+    titles = ["Trip to Germany", "Acme, Germany"]
+    chats = [
+        WorldConversation(workspace_id=WS, user_id=user.id, title=title, last_asked_at=clock.now)
+        for title in titles
+    ]
+    session.add_all(chats)
+    session.flush()
+    for text_ in (*goes, *stays):
+        cited = [{"id": str(fact.id)}] if "[1]" in text_ else []
+        session.add(
+            WorldMessage(
+                workspace_id=WS,
+                conversation_id=chats[0].id,
+                role="user",
+                text=text_,
+                sources=cited,
+            )
+        )
+    session.commit()
+
+    plan = plan_removal(world, WS, fact.id)
+    remove_fact(world, WS, fact.id, digest=plan.digest, reason_kind="other", actor="user:admin")
+    session.commit()
+
+    kept = session.scalars(select(WorldMessage.text)).all()
+    assert sorted(kept) == sorted([*stays, "[removed]", "[removed]"])
+    assert set(session.scalars(select(WorldConversation.title))) == {titles[0], "[removed]"}
 
 
 def test_removing_a_fact_leaves_its_words_nowhere(
