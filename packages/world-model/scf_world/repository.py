@@ -1305,7 +1305,8 @@ class WorldRepository:
         if row is None:
             row = WorldCheck(workspace_id=workspace_id, kind="fact", key=str(fact_id))
             self._session.add(row)
-        row.verdict, row.decided_by = "confirmed", decided_by
+        if row.decided_by is None:  # who said it first stays, also when two facts become one
+            row.verdict, row.decided_by = "confirmed", decided_by
         self._session.flush()
 
     def dismissed_conflicts(self, workspace_id: uuid.UUID) -> set[str]:

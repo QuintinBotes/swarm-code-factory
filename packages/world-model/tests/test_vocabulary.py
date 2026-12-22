@@ -8,7 +8,9 @@ from typing import Any
 
 import pytest
 from conftest import T0, WS, FakeClock
+from sqlalchemy import select
 
+from scf_db.models.world import WorldCheck
 from scf_world import (
     AssertResult,
     ClassDef,
@@ -208,6 +210,22 @@ def test_a_replaced_relations_facts_keep_their_quotes(service: WorldModelService
     assert fact.supersedes_id == ada.id
     [quote] = service.repository.evidence_for(WS, [fact.id])[fact.id]
     assert quote.quote == "Ada runs Acme"
+
+
+def test_a_replaced_relations_facts_keep_a_persons_word(service: WorldModelService) -> None:
+    _relation(service, "run_by", range_class="value")
+    _relation(service, "led_by", range_class="value")
+    both = [_say(service, "Acme", key, value="Ada").fact for key in ("run_by", "led_by")]
+    alone = _say(service, "Acme", "run_by", value="Ben").fact
+    for fact, person in zip((*both, alone), ("u1", "u2", "u3"), strict=True):
+        service.confirm(WS, fact.id, actor=person)
+    service.delete_relation(WS, "run_by", replace_with="led_by")
+
+    facts = {fact.value: fact.id for fact in service.query_facts(WS, predicate="led_by")}
+    assert facts["Ada"] == both[1].id, "two that say the same became one"
+    checks = service.session.execute(select(WorldCheck.key, WorldCheck.decided_by)).tuples()
+    word = dict(checks.all())
+    assert (word[str(facts["Ada"])], word[str(facts["Ben"])]) == ("u2", "u3")
 
 
 # --- check ---------------------------------------------------------------------- #

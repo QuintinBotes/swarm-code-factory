@@ -1813,6 +1813,29 @@ def test_what_a_blanked_rule_gave_loses_the_words_too(
     assert _labels(firms) == []
 
 
+def test_a_removed_fact_leaves_no_dates_in_what_it_ended_or_held_off(firms: Library) -> None:
+    """Without a permit before and after it: both labels held one of its dates."""
+    world = firms.world
+    world.create_relation(WS, key="permit", label="permit", kind=RelationKind.STATE)
+    free = _reads("permit", "is_null", "", "free")
+    rules.create_rule(world, WS, key="free", name="Free", definition=free, enabled=True)
+    permit = _say(
+        firms, "permit", "yearly", valid_from_text="2025-02-03", valid_to_text="2025-03-04"
+    )
+    world.derive(WS, actor="rules")
+    ends = select(WorldFact.valid_from, WorldFact.valid_to).where(WorldFact.value == "free")
+
+    def dates() -> set[datetime]:
+        return {day for row in firms.session.execute(ends) for day in row if day is not None}
+
+    assert dates() == {permit.valid_from, permit.valid_to}
+    _remove(firms, permit.id)
+    assert dates() == set()
+    world.derive(WS, actor="rules")
+    assert dates() == set()
+    assert len(_labels(firms)) == 2, "both firms are free, whenever one asks"
+
+
 def test_a_rule_follows_a_merge(firms: Library) -> None:
     world = firms.world
     rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
