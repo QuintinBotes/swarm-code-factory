@@ -825,6 +825,24 @@ and signs over the DSSE **PAE** (Pre-Authentication Encoding) of
 signature. Signing and verifying are pure and total — malformed input is "not
 verified", never an exception.
 
+#### A change an external runner made
+
+SCF does not run, contain or gate what an [external runner](./architecture/runner-protocol.md) does
+(#262). The predicate type is the same, with one more field, `external_execution`:
+
+- `runner` is `runner:<id>`, read from SCF's own record of the lease.
+- `reported_by_runner` holds what the runner said about its run: `model`, `tool_calls` and `isolation`.
+  `provided` is `false`, and the values are empty, when it said nothing.
+
+`sandbox_tier` is then `null`, `model` and `model_version` are empty, and `tool_calls` and `assisted_by`
+are empty lists. A predicate that puts a runner's value there does not validate. A change SCF's worker
+made has no `external_execution` field at all, so its signed bytes are what they were before #262.
+
+Such an attestation proves what SCF did itself: the head commit, the policy in effect, the results of
+SCF's own checks and the approver. It proves nothing about the runner's machine, the model or tools it
+used, or the isolation it claims. `scf-verify` prints `execution: external, by runner:<id>`, and the
+reported values as not verified.
+
 **The signing key (#175).** `SCF_ATTEST_SIGNING_KEY` (a base64 32-byte Ed25519
 seed) wins when it is set, and a set but malformed key fails *closed*. When it is
 unset, the API and the worker use the deployment's **stored key**
