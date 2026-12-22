@@ -454,6 +454,15 @@ def test_worker_image_ships_bandit_at_the_locked_version() -> None:
     assert {"include-group": "sast"} in groups["dev"], "dev must still install bandit"
 
 
+def test_worker_image_ships_semgrep_at_the_version_ci_tests() -> None:
+    """The SAST gate runs semgrep on the other languages (#946), with rules CI's `security`
+    job has run on that version."""
+    pinned = r"uv tool install (?:--exclude-newer \S+ )?semgrep==(\S+)"
+    dockerfile = (DEPLOY / "docker" / "worker.Dockerfile").read_text()
+    ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert re.findall(pinned, dockerfile) == re.findall(pinned, ci) != []
+
+
 def test_worker_image_ships_no_other_dev_dependency() -> None:
     """Only bandit and the model SDKs join the image: no pytest or other dev tooling (#311)."""
     flags = _sync_flags("worker")
