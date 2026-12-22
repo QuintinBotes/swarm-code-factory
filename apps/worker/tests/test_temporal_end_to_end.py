@@ -1376,6 +1376,8 @@ async def test_a_runner_executes_the_agent_step_of_a_governed_run(
                 factory, work, {"health.py": "def health():\n    return 'ok'\n"}, "claude-opus-5-5"
             )
             assert first["context"]["approved_plan"]
+            # A lease sends the context to the runner: no workspace knowledge in it (#936).
+            assert not {"knowledge", "knowledge_status"} & first["context"].keys()
             await _wait_awaiting(handle, "review_approved_by_human")
 
             [opened] = github.created

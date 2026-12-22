@@ -15,7 +15,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from scf_contracts import WorkflowState
 
@@ -41,6 +41,8 @@ EVENT_RESUME = "resume"
 EVENT_CANCEL = "cancel"
 #: The control event of a run whose pull request was integrated outside its gate (#614).
 EVENT_CHANGE_INTEGRATED = "change_integrated"
+#: The control event that ends a run whose target asked for a branch only (#931).
+EVENT_BRANCH_DELIVERED = "branch_delivered"
 
 
 @dataclass
@@ -355,6 +357,9 @@ class OpenPrInput:
 class OpenPrResult:
     pr_number: int | None = None
     pr_url: str | None = None
+    # ``branch`` when the target asked for its branch and no pull request (#931).
+    # Older histories carry no field, so they replay as a pull request.
+    delivery: Literal["pull_request", "branch"] = "pull_request"
 
 
 @dataclass
@@ -450,6 +455,7 @@ class CleanupInput:
 
 
 __all__ = [
+    "EVENT_BRANCH_DELIVERED",
     "EVENT_CANCEL",
     "EVENT_CHANGES_REQUESTED",
     "EVENT_CHANGE_INTEGRATED",

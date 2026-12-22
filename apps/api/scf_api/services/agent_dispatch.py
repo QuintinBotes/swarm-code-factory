@@ -429,6 +429,16 @@ def claim_task_repository(task: Task, objective: AgentObjective) -> bool:
     return current.primary_repo_target.repo.lower() == target.repo.lower()
 
 
+def _delivery_differs(task: Task, objective: AgentObjective) -> bool:
+    """Whether the objective asks for another ``delivery`` than its task, whose one counts."""
+    asked = objective.primary_repo_target
+    if asked is None or "delivery" not in asked.model_fields_set:
+        return False
+    current = AgentObjective(objective="deliver", repo_targets=task.repo_targets)
+    stored = current.primary_repo_target
+    return stored is not None and stored.delivery != asked.delivery
+
+
 #: What a governed run's agent step takes from the kept objective; the task sets the
 #: rest (its model, actions and execution mode). See ``agent_run_service`` (#276).
 _GOVERNED_FIELDS = frozenset(
@@ -524,6 +534,8 @@ def start_governed_run(
     # A refusal commits nothing, so the claim is not kept.
     if task is not None and not claim_task_repository(task, objective):
         problems.append("task_repository_mismatch")
+    elif task is not None and _delivery_differs(task, objective):
+        problems.append("task_delivery_mismatch: set delivery on the task's repository target")
     if problems or task is None:
         raise GovernedRunRefused("; ".join(problems))
     refuse_spent_caps(  # as the direct path does, before any gate runs (#898)

@@ -13,10 +13,10 @@ implementations:
   `2025-06-18`); sends the RFC 8707 `resource` indicator + `Mcp-Session-Id`.
 - `StdioMcpTransport` — JSON-RPC 2.0 over a subprocess' stdin/stdout.
 
-They are produced by `live_transport_factory(token_resolver=…)`, which the
-gateway and API wire in **only when `MCP_LIVE_TRANSPORT` is truthy** — otherwise
-the ALPHA `NullTransport` stays (503 on any live op). The live path is opt-in and
-never implicit.
+They are produced by `live_transport_factory(…)`, which the gateway, API and worker
+build in one place (`scf_api.services.mcp_transport`) and wire in **only when
+`MCP_LIVE_TRANSPORT` is truthy** — otherwise the ALPHA `NullTransport` stays (503 on any
+live op). The live path is opt-in and never implicit.
 
 > **No external SaaS or credential is required.** The live substrate is the
 > **self-hosted reference MCP server** (`deploy/mcp-reference/`, implemented in
@@ -103,9 +103,10 @@ MCP_LIVE_TRANSPORT=true uv run pytest -m live_mcp -q
 
 | Var | Purpose | Default |
 |---|---|---|
-| `MCP_LIVE_TRANSPORT` | master switch; falsy -> NullTransport (ALPHA). Set it, and `MCP_TOKEN` for an authed server, on the worker too: it runs the syncs of indexed sources | `false` |
+| `MCP_LIVE_TRANSPORT` | master switch; falsy -> NullTransport (ALPHA). Set it on the worker too: it runs the syncs of indexed sources | `false` |
 | `MCP_SERVER_URL` | reference/real server endpoint for the lane | unset -> self-host |
-| `MCP_TOKEN` | bearer token for an authed server (dev/integration only) | unset |
+| `MCP_TOKEN` | bearer token for authed connections without an `auth.token_ref`. Read only when `SCF_ENVIRONMENT` is `development` (or unset) | unset |
+| `SCF_OUTBOUND_ALLOWLIST` | JSON list of private hosts a connection may reach, such as `["localhost"]` for the reference server (section 5) | `[]` |
 | `MCP_RESOURCE` | RFC 8707 resource indicator override | falls back to endpoint |
 | `MCP_TRANSPORT` | `http` \| `stdio` | `http` |
 | `MCP_STDIO_COMMAND` | argv for the stdio server | unset -> in-repo reference `--stdio` |
@@ -122,8 +123,28 @@ values are never committed.
 
 For a **real, authenticated** MCP server, the per-connection token is stored in
 the encrypted per-workspace vault (`APIKeyKind.mcp_token`) and referenced from
-the connection as `auth.token_ref: secret://mcp/<slug>`. The live transport
-resolves it **at call time**, sends `Authorization: Bearer <token>`, and binds it
+the connection as `auth.token_ref: secret://mcp/<slug>`. An admin stores it first, under
+the name the reference has after `secret://`:
+
+```bash
+curl -X POST "$SCF_API_URL/auth/secrets" -H "Authorization: Bearer $SCF_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "mcp/confluence", "kind": "mcp_token", "secret": "<server token>"}'
+```
+
+Then register the connection with `"token_ref": "secret://mcp/confluence"`. Registering or
+replacing a connection whose `auth.type` is not `none` needs the admin role. Without a
+usable secret of that name in the same workspace, registering answers **422**. After you
+rotate the secret, register the connection again; a sync always reads the current value.
+
+The MCP gateway's connections belong to no workspace, so it cannot look up a token:
+register authenticated servers through the API (`/mcp/connections`), and set
+`MCP_LIVE_TRANSPORT` on the API and the worker.
+
+**Upgrading:** production no longer reads `MCP_TOKEN`. Store each server's token as above,
+set `auth.token_ref`, and register the connection again.
+
+The live transport sends `Authorization: Bearer <token>`, and binds it
 to the server's canonical URI via the RFC 8707 `resource` indicator
 (`auth.resource` or `endpoint`). The token value is never written to
 `mcp_connection`, never held in a module global, and never logged. An
@@ -139,7 +160,17 @@ HARD-10's surface; HARD-05 proves token-binding with a pre-provisioned token.
 
 `endpoint`/`resource` are operator-supplied URLs the gateway fetches — a classic
 SSRF vector. The transport restricts schemes to `http`/`https`, applies a bounded
-timeout, caps the response size, and verifies TLS by default. **Link-local /
-metadata-address deny-listing and a human pentest of the transport/SSRF surface
-are handed to HARD-09** as a named punch-list item; do not treat the reference
+timeout, caps the response size, and verifies TLS by default. Every request, redirects
+included, also goes through SCF's outbound guard
+([security.md](../self-hosting/security.md)): private, loopback, link-local and metadata
+addresses are refused, and the request connects to the address that was checked. A
+refused call answers **503** and names `SsrfBlockedError`, also when the host name does
+not resolve.
+
+**A server on your own network** needs its host name in `SCF_OUTBOUND_ALLOWLIST`, for
+example `["mcp.internal"]`, on the API, the worker and the gateway. Loopback and the
+reference server need this too. `SCF_SSRF_ALLOW_PRIVATE=true` allows every private address
+except loopback. These calls do not use the `HTTP(S)_PROXY` variables.
+
+A human pentest of the transport is HARD-09's punch-list item; do not treat the reference
 server as coverage for that.
