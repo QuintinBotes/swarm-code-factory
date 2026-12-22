@@ -411,7 +411,7 @@ def _reject(check: BenchmarkSubmission, reason: str) -> None:
     check.config = {**(check.config or {}), "reason": reason[:500]}
 
 
-class _ScoringSandbox:
+class ScoringSandbox:
     """Scores in the sandbox the workspace's runs get, with no network."""
 
     def __init__(self, workspace_id: uuid.UUID) -> None:
@@ -504,7 +504,7 @@ def _measure_factory_bench(
     suite_dir = SUITE_DIRS[FACTORY_BENCH]
     _manifest, cases = load_manifest(suite_dir)
     case = cases[index]
-    sandbox = cast(SandboxProvider, _ScoringSandbox(workspace_id))
+    sandbox = cast(SandboxProvider, ScoringSandbox(workspace_id))
     # Under the worktree root, which a container sandbox mounts its checkout from.
     root = SandboxSettings.from_env().worktree_root or None
     with tempfile.TemporaryDirectory(

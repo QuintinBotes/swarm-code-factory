@@ -17,6 +17,7 @@ from scf_workflow.temporal.payloads import (
     ChecksResult,
     ClarifyResult,
     GuardInputs,
+    OpenPrResult,
     RunChecksInput,
 )
 
@@ -416,6 +417,22 @@ async def test_a_change_that_weakened_tests_waits_for_a_person_without_a_retry(
     assert result.final_state == WorkflowState.NEEDS_HUMAN_INPUT
     assert result.failure_reason == reason
     assert len(calls) == 1
+
+
+async def test_a_branch_delivery_ends_the_run_succeeded_with_no_pr_gate(harness: Any) -> None:
+    """#931: a target that asks for its branch has no pull request to review or merge."""
+    h = harness(open_pr_fn=lambda _: OpenPrResult(delivery="branch"))
+    async with h.worker():
+        run = await h.start()
+        await h.wait_awaiting(run, {"spec_approved_by_human"})
+        await h.engine.atransition(run.id, "spec_approved_by_human")
+        result = await h.handle(run).result()
+
+    assert (result.final_state, result.failure_reason) == (WorkflowState.CLOSED, None)
+    final = h.engine.get_run(run.id)
+    assert (final.current_state, final.status.value) == ("closed", "succeeded")
+    [last] = h.transitions(run)[-1:]
+    assert (last["from_state"], last["event"]) == ("pr_opened", "branch_delivered")
 
 
 async def test_an_activity_that_refuses_records_the_run_failed_with_why(harness: Any) -> None:

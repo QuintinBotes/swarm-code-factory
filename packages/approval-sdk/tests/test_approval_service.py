@@ -459,6 +459,12 @@ async def test_inbox_filters(service: ApprovalService) -> None:
     by_project = await service.list(workspace_id=WS, actor=admin, project_id=project)
     assert len(by_project) == 1
 
+    run = uuid.uuid4()
+    of_run = await _create(service, GateType.PR, agent_run_id=run, subject_id=uuid.uuid4())
+    by_run = await service.list(workspace_id=WS, actor=admin, agent_run_id=run)
+    assert [r.id for r in by_run] == [of_run.id]
+    assert await service.list(workspace_id=OTHER_WS, actor=admin, agent_run_id=run) == []
+
 
 async def test_expire_pending_marks_and_emits(
     service: ApprovalService, fake_bus: InMemoryActivityBus
