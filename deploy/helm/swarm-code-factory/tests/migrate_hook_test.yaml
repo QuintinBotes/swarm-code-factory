@@ -20,7 +20,7 @@ tests:
           value: post-install,pre-upgrade
       - equal:
           path: spec.template.spec.initContainers[0].command
-          value: ["sh", "-c", "until pg_isready -h RELEASE-NAME-postgresql; do sleep 2; done"]
+          value: ["sh", "-c", "until pg_isready -h RELEASE-NAME-postgresql -U scf; do sleep 2; done"]
   - it: runs `alembic upgrade head` on the api image by default
     asserts:
       - equal:
