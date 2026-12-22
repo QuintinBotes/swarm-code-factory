@@ -85,8 +85,9 @@ read-only: `POST /workflow/runs` with `"definition": "implementation_loop"` star
 on the Temporal engine, and a verified `workflow_template` package of that name, once
 installed, takes its place. The worker binds the line's eight service bodies; a worker
 from before #181 ends every such run at its first service station (`not_configured`),
-so upgrade the workers first here too. The line's agent stations still read
-`not_configured` until station agents are bound (#327). Its service bodies need the
+so upgrade the workers first here too. Its agent stations run since #327, each with its
+role's tools and its own token cap; on an older worker they read `not_configured`. Its
+service bodies need the
 workspace's GitHub App credentials (#186) and a mirror on the worker.
 
 Since #183 (migration `0077_line_claims`) version 2 of `implementation_loop` adds two
