@@ -401,13 +401,14 @@ def test_no_fresh_sandbox_reaches_the_network(pod_backend: str) -> None:
     """The first command of every sandbox runs with its network policy in effect."""
     count = 40
     fresh = _fresh_sandboxes(pod_backend, count)
-    reached = [ms for ms in fresh["without_waiting"] if ms != -1]
     # Not a failure: it shows what the wait is for, and that this test can tell.
-    warnings.warn(
-        f"without the wait, {len(reached)} of {count} pods reached the network, last after "
-        f"{reached} ms",
-        stacklevel=1,
-    )
+    for since in ("first command", "container start"):
+        reached = [ms for ms in fresh[since] if ms != -1]
+        warnings.warn(
+            f"without the wait, {len(reached)} of {count} pods reached the network, up to "
+            f"{reached} ms after the {since}",
+            stacklevel=1,
+        )
     assert fresh["results"] == [-1] * count
 
 
