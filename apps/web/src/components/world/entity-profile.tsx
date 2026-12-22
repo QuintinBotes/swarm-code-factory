@@ -458,6 +458,24 @@ export function EntityProfile({
         </Section>
       ) : null}
 
+      {profile.unknown.length > 0 ? (
+        <Section title="Not known for this time">
+          <p className="text-sm text-muted-foreground">
+            Known true only on a later day. SCF doesn&apos;t know if they were
+            true at this time.
+          </p>
+          <ul className="flex flex-col gap-1 text-sm">
+            {profile.unknown.map((fact) => (
+              <li key={fact.id}>
+                {resolveLabel(fact.subject_id)} {factPhrase(fact)}{" "}
+                {fact.object_id ? resolveLabel(fact.object_id) : fact.value},{" "}
+                {formatValidRange(fact)}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      ) : null}
+
       <Section title="Changes">
         {changesIsLoading ? (
           <Loading label="Loading changes…">

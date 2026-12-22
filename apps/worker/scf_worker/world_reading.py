@@ -41,6 +41,7 @@ from scf_worker.celery_app import celery_app
 from scf_world.documents import (
     Claim,
     claim_document,
+    document_date_columns,
     due_documents,
     fail_document,
     prune_versions,
@@ -50,7 +51,7 @@ from scf_world.documents import (
     used_today,
     versions_kept,
 )
-from scf_world.reading import read_pages
+from scf_world.reading import find_document_date, read_pages
 from scf_world.versions import changed_by_syncs, follow_sync, forget_deleted
 
 if TYPE_CHECKING:
@@ -224,6 +225,7 @@ def _read(
             raise _NoLongerHeldError
         return response
 
+    dated = find_document_date(claim.text)
     reading = read_pages(
         claim.pages,
         title=claim.path,
@@ -231,6 +233,7 @@ def _read(
         complete=complete,
         model=model,
         strict=True,
+        document_date=dated,
     )
     with factory() as session:
         world = make_world_service(session, clock=clock)
@@ -244,6 +247,7 @@ def _read(
             lease_until=None,
             facts=len(reading.statements),
             drops=len(reading.drops),
+            **document_date_columns(dated),
         ):
             raise _NoLongerHeldError
         result = world.store_reading(

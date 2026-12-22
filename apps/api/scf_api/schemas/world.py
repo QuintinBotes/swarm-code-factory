@@ -25,7 +25,8 @@ class StatementIn(BaseModel):
     """A claim as callers state it: entities by id or by name.
 
     ``valid_from``/``valid_to`` take ``YYYY``, ``YYYY-MM``, ``YYYY-MM-DD``
-    or a full ISO-8601 instant (precision comes from the form); omitted
+    (also ``YYYY-Qn`` and ``YYYY-Wnn``) or a full ISO-8601 instant (precision comes from
+    the form); omitted
     means unknown/open.
     """
 
@@ -112,6 +113,10 @@ class FactOut(BaseModel):
     valid_from_precision: str
     valid_to: datetime | None
     valid_to_precision: str
+    #: For a fact whose start nobody knows: the day a document said it was so. It holds from
+    #: then on; before, SCF doesn't know. It is not when the fact started (``valid_from``).
+    known_on: datetime | None
+    known_on_precision: str
     end_derived: bool
     end_after_period: bool
     source_kind: str
@@ -250,6 +255,9 @@ class EntityProfileOut(BaseModel):
     #: The other things in the facts, by the id the fact gives. A merged thing is given as
     #: the one it became.
     neighbours: dict[uuid.UUID, NeighbourOut]
+    #: Facts, at either end, whose ``known_on`` is after ``at``: SCF doesn't know whether they
+    #: were so at that moment.
+    unknown: list[FactOut]
 
 
 class ChangeOut(BaseModel):
@@ -317,6 +325,10 @@ class DocumentOut(BaseModel):
     source_ref: str
     path: str | None
     version: int
+    #: When the document says it was written, how exactly, and the words it was read from.
+    doc_date: datetime | None
+    doc_date_precision: str | None
+    doc_date_words: str | None
     status: str
     error: str | None
     attempts: int

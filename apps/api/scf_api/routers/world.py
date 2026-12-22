@@ -312,6 +312,8 @@ def _fact_out(
         valid_from_precision=fact.valid_from_precision.value,
         valid_to=fact.valid_to,
         valid_to_precision=fact.valid_to_precision.value,
+        known_on=fact.known_on,
+        known_on_precision=fact.known_on_precision.value,
         end_derived=fact.end_derived,
         end_after_period=fact.end_after_period,
         source_kind=fact.source_kind.value,
@@ -634,7 +636,9 @@ def get_entity(
     """One entity profile: resolved id, names, and facts on both clocks."""
     with _world_errors():
         profile = service.get_entity_profile(principal.workspace_id, entity_id, at=at, as_of=as_of)
-    facts = _facts_out(service, principal.workspace_id, [*profile.facts, *profile.object_of])
+    facts = _facts_out(
+        service, principal.workspace_id, [*profile.facts, *profile.object_of, *profile.unknown]
+    )
     return EntityProfileOut(
         entity=_entity_out(profile.entity),
         resolved_id=profile.resolved_id,
@@ -642,6 +646,7 @@ def get_entity(
         facts=[facts[fact.id] for fact in profile.facts],
         object_of=[facts[fact.id] for fact in profile.object_of],
         neighbours=_things_out(profile.neighbours),
+        unknown=[facts[fact.id] for fact in profile.unknown],
     )
 
 

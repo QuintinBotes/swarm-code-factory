@@ -73,6 +73,15 @@ function pad2(value: number): string {
   return String(value).padStart(2, "0");
 }
 
+/** The ISO week a day is in (`2026-W16`); its Thursday says which year it is of. */
+function isoWeek(date: Date): string {
+  const thursday = new Date(date);
+  thursday.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
+  const year = thursday.getUTCFullYear();
+  const days = (thursday.getTime() - Date.UTC(year, 0, 1)) / 86_400_000;
+  return `${year}-W${pad2(Math.floor(days / 7) + 1)}`;
+}
+
 /**
  * Format one valid-time bound honouring its precision: a year for `year`
  * (`2019`), a month for `month`, a date for `day`, and a fuller timestamp
@@ -96,8 +105,12 @@ export function formatValidBound(
   switch (precision) {
     case "year":
       return year;
+    case "quarter":
+      return `${year}-Q${Math.floor(date.getUTCMonth() / 3) + 1}`;
     case "month":
       return `${year}-${month}`;
+    case "week":
+      return isoWeek(date);
     case "day":
     case "unknown":
       return `${year}-${month}-${day}`;
@@ -145,8 +158,16 @@ export function disputedFacts(
   return disputes;
 }
 
-/** A fact's valid time as `from – to` ("unknown" start, "open" end). */
+/**
+ * A fact's valid time as `from – to` ("unknown" start, "open" end), or the day it was
+ * known true on when nobody knows its start.
+ */
 export function formatValidRange(fact: FactOut): string {
+  const known = formatValidBound(fact.known_on, fact.known_on_precision);
+  if (!fact.valid_from && known) {
+    const end = formatValidBound(fact.valid_to, fact.valid_to_precision);
+    return `known true on ${known}${end ? `, until ${end}` : ""}`;
+  }
   const from =
     formatValidBound(fact.valid_from, fact.valid_from_precision) ?? "unknown";
   const to = formatValidBound(fact.valid_to, fact.valid_to_precision) ?? "open";

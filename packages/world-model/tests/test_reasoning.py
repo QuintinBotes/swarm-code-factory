@@ -214,3 +214,21 @@ def test_cycles_terminate() -> None:
     derived, _, _ = derive([ab, ba], [_rel("p", transitive=True, symmetric=True)])
     # Self-consequences from the cycle are entailed; the fixed point ends.
     assert all(item.depth <= 12 for item in derived)
+
+
+def test_what_follows_is_known_from_the_day_its_last_premise_is() -> None:
+    relation = [_rel("part_of", transitive=True)]
+
+    def known(*premises: dict[str, datetime]) -> tuple[datetime | None, datetime | None]:
+        first, second = premises
+        facts = [
+            make_fact(subject=A, predicate="part_of", object_id=B, value=None, **first),
+            make_fact(subject=B, predicate="part_of", object_id=C, value=None, **second),
+        ]
+        [item], _, _ = derive(facts, relation)
+        return item.valid_from.instant, item.known_on.instant
+
+    assert known({"known_on": _dt(2020)}, {"known_on": _dt(2022)}) == (None, _dt(2022))
+    assert known({"valid_from": _dt(2019)}, {"known_on": _dt(2022)}) == (None, _dt(2022))
+    # Known true before the other began, so it follows from the day that one did.
+    assert known({"valid_from": _dt(2024)}, {"known_on": _dt(2022)}) == (_dt(2024), None)

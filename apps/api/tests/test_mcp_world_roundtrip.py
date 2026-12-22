@@ -23,6 +23,8 @@ from scf_contracts import UserRole
 from scf_db.models import User, Workspace, WorldFact, WorldProposal
 from scf_mcp.transports.http import HttpMcpTransport
 from scf_world import SourceKind, StatementInput
+from scf_world.ledger import Layer, Statement
+from scf_world.time import Precision, WorldBound
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000cc01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000cc02")
@@ -475,6 +477,46 @@ def test_a_corrected_fact_stays_in_the_timeline_with_its_quote(factory, audit) -
             "Munich",
             None,
         )
+
+
+def test_known_true_on_is_told_apart_from_since(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    since = _seed(client)
+    with factory() as session:
+        make_world_service(session).repository.insert_fact(
+            WS,
+            Statement(
+                subject_id=uuid.UUID(since["subject_id"]),
+                phrase="led by",
+                predicate_key=None,
+                object_id=None,
+                value="Ada",
+                layer=Layer.OPEN,
+                known_on=WorldBound(datetime(2026, 4, 14, tzinfo=UTC), Precision.DAY),
+            ),
+            source_kind=SourceKind.DOCUMENT,
+            actor="reader",
+            proposal_id=None,
+            now=datetime.now(UTC),
+        )
+        session.commit()
+    with _mcp(client) as mcp:
+        on_the_day = _structured(
+            mcp.call_tool("world_entity", {"entity_id": since["subject_id"], "at": "2026-04-14"})
+        )
+        before = _structured(
+            mcp.call_tool("world_entity", {"entity_id": since["subject_id"], "at": "2026-04-13"})
+        )
+        listed = _structured(mcp.call_tool("world_facts", {"subject_id": since["subject_id"]}))
+    dates = {f["phrase"]: (f["valid_from"], f["known_on"]) for f in on_the_day["facts"]}
+    assert dates["based in"][0].startswith("2020-01-01")
+    assert dates["based in"][1] is None
+    assert dates["led by"][0] is None
+    assert dates["led by"][1].startswith("2026-04-14")
+    assert on_the_day["unknown"] == []
+    assert "led by" not in {f["phrase"] for f in before["facts"]}
+    assert [f["phrase"] for f in before["unknown"]] == ["led by"]
+    assert {f["phrase"] for f in listed["items"] if f["known_on"]} == {"led by"}
 
 
 def test_changes_are_the_newest_first_of_one_thing_or_all(factory, audit) -> None:

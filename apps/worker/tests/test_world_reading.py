@@ -233,6 +233,23 @@ def test_a_document_is_kept_and_quoted_with_credentials_masked(
     assert _documents(factory)[0].text == "# Keys\n\nUse [redacted] here."
 
 
+def test_a_documents_own_date_is_kept_and_never_the_day_it_was_synced(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    dated = "---\ndate: 2026-04-14\n---\n" + README
+    _sync(factory, knowledge, _source(factory), {"dated.md": dated, "undated.md": README})
+    assert _read(factory, _reader(REPLY, REPLY)) == ["done", "done"]
+    [first, second] = _documents(factory)
+    assert first.doc_date is not None
+    assert first.doc_date.date().isoformat() == "2026-04-14"
+    assert (first.doc_date_precision, first.doc_date_words) == ("day", "2026-04-14")
+    assert (second.doc_date, second.doc_date_words) == (None, None)
+    with factory() as s:
+        known = {fact.known_on and fact.known_on.date() for fact in s.scalars(select(WorldFact))}
+    assert known <= {None, first.doc_date.date()}
+    assert first.doc_date.date() in known
+
+
 # --- 3: the daily limit ----------------------------------------------------- #
 
 
