@@ -458,6 +458,15 @@ and costs tokens.
 - **Cost**: each reading records its model, tokens and cost. The Knowledge
   page shows a source's total, and `GET /world/documents` each document's.
 
+**Handing in a document**: `POST /world/ingest` reads one document of up to
+50,000 characters for facts, without a source. One page (6,000 characters) is
+read in the request and answered with `200` and the counts. A longer one is
+answered with `202` and a `document_id`, and read in the background within the
+same limits on failures, but no daily limit. Follow it at
+`GET /world/documents/{document_id}` until `status` is `done` or `failed`; a
+failed one says why in `error`. Sending the same text again while it waits
+returns the same `document_id`.
+
 A document is data to the model: its text cannot call a tool. A reading adds
 facts and suggestions, and withdraws a fact only as described below.
 
