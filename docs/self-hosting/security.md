@@ -781,11 +781,11 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
   `forge.*` key, so a policy written against `forge.sandbox_network` keeps
   applying; move policies to the `scf.*` keys before then.
 - **What the worker may do.** In the sandbox namespace: create, get, list and
-  delete pods, create `pods/exec`, and get its own namespace object. Cluster-wide:
-  get RuntimeClasses, when a kernel tier is used. The Helm chart's role, network
-  policy and a live kind test are tracked in #234; the escape suite on pods in
-  #243. Until #243 runs, the pod backend's isolation levels are not tested
-  against a real cluster.
+  delete pods, exec into them, and get its own namespace object. A right to get
+  RuntimeClasses is optional: without it a missing class is reported when the API server
+  refuses the pod. The Helm chart renders the role and the network policies
+  ([sandbox pods](kubernetes.md#sandbox-pods)). Until the escape suite covers pods
+  (#243), the pod backend's isolation levels are not tested against a real cluster.
 
 ## First administrator: a sign-in link from the CLI
 

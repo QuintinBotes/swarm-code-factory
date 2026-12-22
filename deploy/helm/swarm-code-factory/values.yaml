@@ -653,6 +653,22 @@ sandbox:
   microvmRuntime: kata-fc
   requireKvm: true
   jailerRoot: /var/lib/scf/jailer
+  # Run each sandbox as a pod (docs/self-hosting/kubernetes.md#sandbox-pods). Off, a
+  # container-backed run needs a Docker daemon the workers can reach.
+  kubernetes:
+    enabled: false
+    # Its own namespace, so the workers' rights over pods stop at sandbox pods.
+    namespace: scf-sandbox
+    createNamespace: true
+    # A ReadWriteMany claim, created by you under this name in the release namespace
+    # and in the namespace above, both over the same storage. Required when enabled.
+    worktreeClaim: ""
+    # NetworkPolicy peers (podSelector / namespaceSelector) that a sandbox whose
+    # network is `egress` may reach, besides cluster DNS. No ipBlock.
+    egressTo: []
+    # host:port that any pod without a network policy can reach. A sandbox gets its first
+    # command once it can no longer reach it. Empty: the API server's address.
+    policyCheckAddress: ""
   runtimeClasses:
     gvisor:
       enabled: false

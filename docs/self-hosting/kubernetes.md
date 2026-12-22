@@ -344,7 +344,62 @@ Key blocks:
 | `metrics.serviceMonitor.namespace` | The namespace Prometheus runs in, `monitoring` by default: the network policies let only it reach port 9100. |
 | `metrics.prometheusRule`, `metrics.dashboards`, `otelCollector` | Alert rules, dashboards and a trace collector (see [Monitoring](#monitoring)). |
 | `specs.persistence` | The spec-store claim (see [Durable state and the spec store](#durable-state-and-the-spec-store)). |
-| `sandbox` | F34 kernel-boundary isolation: workspace minimum `kind`, runtime names, `RuntimeClass` renderings (below). |
+| `sandbox` | Agent sandboxes: workspace minimum `kind`, [sandbox pods](#sandbox-pods) (`kubernetes`), runtime names, `RuntimeClass` renderings (below). |
+
+## Sandbox pods
+
+An agent runs a repository's commands in a sandbox. With the pod backend each sandbox is
+one pod in a namespace of its own, and no container daemon is needed:
+
+```yaml
+sandbox:
+  kind: container
+  kubernetes:
+    enabled: true
+    namespace: scf-sandbox      # created by the chart; createNamespace: false to use yours
+    worktreeClaim: scf-worktrees
+```
+
+**Storage comes first.** The worker and the sandbox pod both mount the run's checkout, so
+they need one ReadWriteMany volume (EFS, Filestore, Azure Files, NFS). A claim belongs to
+one namespace: create two claims named `worktreeClaim`, one in the release namespace and
+one in the sandbox namespace, each bound to a PersistentVolume over the same export or
+access point. The workers and the sandboxes write to it as uid 10001. Without a claim name
+the chart does not render. On first install, create the sandbox namespace's claim right
+after `helm install`, or create the namespace yourself and set `createNamespace: false`.
+
+What the chart adds when it is enabled:
+
+- The sandbox namespace, labelled for the `restricted` Pod Security Standard, which the
+  sandbox pods meet. An uninstall leaves it: deleting it would delete your claim.
+- A service account that only the Celery and Temporal workers use, and a Role in the
+  sandbox namespace: create, get, list and delete pods, exec into them, and read
+  that one namespace object. Nothing cluster-wide, and nothing on secrets. With
+  `serviceAccount.create: false` your own account is bound, which the other workloads
+  use too, but only the workers mount its token.
+- Network policies on every pod in the namespace: no traffic in and none out. A sandbox whose
+  network is `egress` may also reach cluster DNS and the pods that
+  `sandbox.kubernetes.egressTo` selects, for example a forward proxy. It takes pod and
+  namespace selectors only, never an address range, so it cannot open the API server or
+  the cloud metadata address. Your cluster's network plugin has to enforce
+  NetworkPolicy: a sandbox gets its first command only once its policy is in effect, and
+  a run fails when that takes over 30 seconds. SCF checks it against the API server's
+  address; `sandbox.kubernetes.policyCheckAddress` names another one
+  ([details](security.md#kubernetes-pod-backend-233)).
+
+What it isolates, and what it does not:
+
+- A sandbox pod runs as a non-root user with a read-only root filesystem, no
+  capabilities, no service account token and only its own run's checkout
+  ([details](security.md#kubernetes-pod-backend-233)).
+- On the `container` tier it shares the node's kernel with the node's other pods. Use the
+  `gvisor` or `microvm` tier for code you do not trust; each needs its RuntimeClass, below.
+- The chart gives the worker no right to read RuntimeClasses, so a missing class is
+  reported when the API server refuses the pod, not before. No run falls back to a weaker
+  tier.
+- A policy's `setup` block needs the Docker backend; on pods such a run fails.
+- A private registry for the sandbox images needs a pull secret on the sandbox
+  namespace's `default` service account.
 
 ## Stronger sandbox isolation (gVisor / Kata-Firecracker) — F34
 
@@ -372,9 +427,8 @@ sandbox:
   workspace minimum a repo policy may strengthen but never weaken. A missing
   runtime fails loudly (never a silent downgrade); see
   [security.md](security.md#kernel-boundary-sandboxing-f34).
-- The per-task **launch path** on Kubernetes still goes through the Docker
-  sandbox substrate; a native per-task Pod launcher with `runtimeClassName` is
-  tracked with the Kubernetes sandbox work (F34 §12).
+- These classes are used by [sandbox pods](#sandbox-pods). With
+  `sandbox.kubernetes.enabled: false` the workers look for a Docker daemon instead.
 
 ### A policy's `setup` does not run in a pod
 
