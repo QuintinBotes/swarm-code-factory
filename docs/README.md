@@ -22,6 +22,7 @@ Start here and follow the path that fits you.
 |-----|----------------|
 | **[BYOK & bring-your-own board](./integrations/byok-and-boards.md)** | Model-provider keys, reranker, and syncing to Jira / Linear / Asana / Monday / GitHub Projects / ClickUp / Trello / GitLab |
 | **[SCF as an ACP agent](./integrations/acp.md)** | Watch and approve a run from any Agent Client Protocol client with `scf-cli acp` |
+| **[Paired test: watch and approve in tervin](./integrations/tervin-paired-test.md)** · **[tervin as a runner](./integrations/tervin-runner-paired-test.md)** | Step-by-step scripts a person follows on a Mac; not run yet |
 | **[Runner protocol](./architecture/runner-protocol.md)** | How an external runner leases a parked run and reports back; off by default |
 | **[Deploy providers and health checks](./integrations/deploy-providers.md)** | What a project deploys with, and what decides that the deploy worked |
 | **[Runbooks](./runbooks)** | Live setup for GitHub App, model providers, reranker, MCP, and Slack |
