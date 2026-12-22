@@ -28,3 +28,13 @@ jobs:
 
       - name: Run the drill
         run: deploy/scripts/restore-drill.sh
+
+  offline-install:
+    name: offline install (no way out)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install from images already pulled
+        run: deploy/scripts/offline-install.sh
