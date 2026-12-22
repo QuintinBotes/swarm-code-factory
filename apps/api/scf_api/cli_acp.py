@@ -289,6 +289,8 @@ class _Shim:
         kind, payload = event["type"], event.get("payload") or {}
         meta = {key: event.get(key) for key in ("seq", "enforcement", "observed_by")}
         meta["type"] = kind
+        if "gated_by" in payload:  # an event SCF did not observe names who gated it
+            meta["gated_by"] = payload["gated_by"]
         tool = str(payload.get("tool", ""))
         if kind == "tool.requested":
             session.calls[tool] = f"{session.run_id}:{event['seq']}"
