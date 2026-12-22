@@ -167,6 +167,7 @@ swarm-code-factory/
 │   ├── spec-engine/             # scf_spec
 │   ├── board-core/              # scf_board
 │   ├── knowledge-core/          # scf_knowledge
+│   ├── file-reader/             # scf_reader
 │   ├── integration-sdk/         # scf_integrations
 │   ├── mcp-sdk/                 # scf_mcp
 │   ├── policy-sdk/              # scf_policy

@@ -56,7 +56,13 @@ def _run(kind: Kind, data: bytes, room: str) -> dict[str, Any]:
             stdout=answer,
             stderr=subprocess.PIPE,
             cwd=room,
-            env={"HOME": room, "TMPDIR": room, "LANG": "C.UTF-8"},
+            # The reading may start no thread, and numpy's library ends the process when it can't.
+            env={
+                "HOME": room,
+                "TMPDIR": room,
+                "LANG": "C.UTF-8",
+                "OPENBLAS_NUM_THREADS": "1",
+            },
             start_new_session=True,
         )
         try:

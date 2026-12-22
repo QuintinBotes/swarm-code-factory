@@ -280,6 +280,14 @@ def test_a_file_that_expands_is_refused() -> None:
     )
     with pytest.raises(WorldValidationError, match="entities inside entities"):
         read_vocabulary(ENTITY.format(doctype=doctype, text="&a9;").encode(), "xml")
+    for encoding in ("utf-16", "cp037"):
+        said = ENTITY.format(doctype=doctype, text="&a9;")
+        said = said.replace('version="1.0"', f'version="1.0" encoding="{encoding}"')
+        with pytest.raises(WorldValidationError, match=r"not in UTF-8|can't be read"):
+            read_vocabulary(said.encode(encoding), "xml")
+    many = "".join(f'<!ENTITY a{n} "b">' for n in range(1_001))
+    with pytest.raises(WorldValidationError, match="more than 1,000 entities"):
+        read_vocabulary(ENTITY.format(doctype=many, text="a").encode(), "xml")
     one = ENTITY.format(doctype=f"<!ENTITY a '{'a' * 100_000}'>", text="&a;" * 200)
     with pytest.raises(WorldValidationError, match="far larger"):
         read_vocabulary(one.encode(), "xml")
