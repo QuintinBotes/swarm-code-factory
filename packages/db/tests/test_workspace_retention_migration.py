@@ -1,4 +1,4 @@
-"""Migration 0116: how long a workspace keeps its data (#949)."""
+"""Migration 0123: how long a workspace keeps its data (#949)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from sqlalchemy import NullPool, create_engine, inspect
 DB_ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_migration_0116_adds_and_drops_workspace_retention(tmp_path: Path) -> None:
+def test_migration_0123_adds_and_drops_workspace_retention(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
@@ -19,11 +19,11 @@ def test_migration_0116_adds_and_drops_workspace_retention(tmp_path: Path) -> No
     # A kept connection would answer from the schema it saw before the migration.
     engine = create_engine(url, poolclass=NullPool)
     try:
-        command.upgrade(cfg, "0116_workspace_retention")
+        command.upgrade(cfg, "0123_workspace_retention")
         command.downgrade(cfg, "0096_repair_items")
         assert not inspect(engine).has_table("workspace_retention")
 
-        command.upgrade(cfg, "0116_workspace_retention")
+        command.upgrade(cfg, "0123_workspace_retention")
         unique = inspect(engine).get_unique_constraints("workspace_retention")
         assert [u["column_names"] for u in unique] == [["workspace_id"]]
     finally:

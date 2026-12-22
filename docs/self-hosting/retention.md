@@ -26,6 +26,8 @@ What to expect:
 - A run whose workflow is not finished, or that waits for an approval, keeps its logs.
 - **A source emptied by `index_days` gives runs no context until it syncs again.** A
   repository that rarely changes may sync rarely too, so set this higher than the
-  longest quiet period of a repository you still work on. The next sync must be a full
-  one: an incremental sync adds only what changed.
+  longest quiet period of a repository you still work on. The next sync reads everything
+  again, except an incremental one you ask for with your own `base_ref`, which adds only
+  what changed since then.
+- Documents that people add by hand are kept, because no sync would bring them back.
 - The audit log has no retention.

@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import CursorResult, delete, or_, select, update
+from sqlalchemy import CursorResult, delete, inspect, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts.audit import AuditEvent
@@ -45,6 +45,8 @@ RETENTION_TASK = "scf.retention.sweep"
 TIME_LIMIT = 4 * 3600
 #: Runs, or recordings, per transaction.
 _PAGE = 200
+#: The source of the documents people add by hand (#777): no sync would fill it again.
+_ADDED_URI = "scf:added"
 _OPEN = (RunStatus.PENDING, RunStatus.RUNNING)
 
 
@@ -152,11 +154,12 @@ def delete_index(
 ) -> None:
     """Empty the search content of the workspace's sources last synced before ``before``.
 
-    The source stays, and its next full sync fills it again.
+    The source stays, and its next sync reads everything again.
     """
     store = PgVectorStore(factory, None)
     unused = (
         KnowledgeSource.workspace_id == workspace_id,
+        KnowledgeSource.uri != _ADDED_URI,
         KnowledgeSource.last_synced_at < before,
         KnowledgeSource.chunk_count > 0,
         ~select(KnowledgeSyncRun.id)
@@ -168,7 +171,21 @@ def delete_index(
     )
     with factory() as session:
         due = session.scalars(select(KnowledgeSource.id).where(*unused)).all()
+    # The commit that a push's sync (#948) reads the changes since.
+    # shortcut: the column arrives with #948; name it plainly once that is on main.
+    forgotten = {
+        c.key: None for c in inspect(KnowledgeSource).columns if c.key == "last_synced_commit"
+    }
     for source_id in due:
+        if forgotten:  # first and for good: a stop halfway must not leave it either
+            with factory() as session:
+                session.execute(
+                    update(KnowledgeSource)
+                    .where(KnowledgeSource.id == source_id, *unused)
+                    .values(**forgotten)
+                    .execution_options(synchronize_session=False)
+                )
+                session.commit()
         with factory() as session:
             # Holds back a sync's start, which locks the source, but no request for one.
             held = session.scalar(

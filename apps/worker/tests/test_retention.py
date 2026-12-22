@@ -177,11 +177,16 @@ def test_a_recording_is_still_refused_to_anyone_else(db: sessionmaker[Session]) 
 
 
 def _source(
-    db: sessionmaker[Session], workspace_id: uuid.UUID, synced: datetime, *, syncing: bool = False
+    db: sessionmaker[Session],
+    workspace_id: uuid.UUID,
+    synced: datetime,
+    *,
+    syncing: bool = False,
+    uri: str = "u",
 ) -> uuid.UUID:
     with db() as session:
         source = KnowledgeSource(
-            workspace_id=workspace_id, kind=KnowledgeSourceKind.DOCUMENT, name="s", uri="u"
+            workspace_id=workspace_id, kind=KnowledgeSourceKind.DOCUMENT, name="s", uri=uri
         )
         session.add(source)
         session.commit()
@@ -211,7 +216,12 @@ def _source(
 def test_only_a_source_that_no_longer_syncs_is_emptied(db: sessionmaker[Session]) -> None:
     ws, other = _workspace(db, index_days=30), _workspace(db)
     idle = _source(db, ws, OLD)
-    kept = [_source(db, ws, RECENT), _source(db, ws, OLD, syncing=True), _source(db, other, OLD)]
+    kept = [
+        _source(db, ws, RECENT),
+        _source(db, ws, OLD, syncing=True),
+        _source(db, ws, OLD, uri="scf:added"),  # added by hand: nothing would fill it again
+        _source(db, other, OLD),
+    ]
 
     assert sweep(db, now=NOW) == {str(ws): {"sources": 1, "chunks": 1}}
 
@@ -221,8 +231,36 @@ def test_only_a_source_that_no_longer_syncs_is_emptied(db: sessionmaker[Session]
         assert (source.chunk_count, source.file_count) == (0, 0)
         # Unset, it would hold back every run of the workspace.
         assert source.last_synced_at is not None
-        assert session.scalar(select(func.count()).select_from(KnowledgeSource)) == 4
+        assert session.scalar(select(func.count()).select_from(KnowledgeSource)) == 5
     assert left == set(kept)
+
+
+@pytest.mark.skipif(
+    not hasattr(KnowledgeSource, "last_synced_commit"), reason="the column comes with #948"
+)
+def test_an_emptied_source_is_read_in_full_by_its_next_sync(
+    db: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = _workspace(db, index_days=30)
+    idle, recent = _source(db, ws, OLD), _source(db, ws, RECENT)
+    with db() as session:
+        session.execute(update(KnowledgeSource).values(last_synced_commit="c" * 40))
+        session.commit()
+
+    def stopped(*_: Any) -> int:
+        raise RuntimeError("stopped halfway")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PgVectorStore, "delete_chunks", stopped)
+        with pytest.raises(RuntimeError, match="1 workspaces"):
+            sweep(db, now=NOW)
+
+    with db() as session:
+        commits = dict(
+            session.execute(select(KnowledgeSource.id, KnowledgeSource.last_synced_commit)).all()
+        )
+    assert commits == {idle: None, recent: "c" * 40}
+    assert sweep(db, now=NOW) == {str(ws): {"sources": 1, "chunks": 1}}
 
 
 def test_one_workspaces_failure_does_not_stop_the_others(
