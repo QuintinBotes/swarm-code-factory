@@ -1360,6 +1360,8 @@ NOT_NAMED: dict[str, str] = {
     "(test_the_handoff_is_stored_under_its_own_run_whatever_the_body_says)",
     "POST /agent/runs/{run_id}/record/handoff task_id": "Kept only in the run's own handoff; "
     "close-out acts on the task in the run's stored objective, never on this field",
+    "POST /runner/runs/{run_id}/events events[].event_id": "The runner's own idempotency key, "
+    "scoped to its leased run",
     "POST /agent/runs/{run_id}/record/usage request_id": "The call's own idempotency key, "
     "unique only inside the run token's workspace; the ledger keys are the token's run",
     "GET /observability/audit connection_id": "An MCP connection's id: a name its workspace "
