@@ -823,7 +823,7 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
         )
     question = next_question(world, WS)
     assert question is not None
-    record_opinion(world, WS, question.proposal_id, Opinion("accept", 0.9, QUOTE), model="m")
+    record_opinion(world, WS, question, Opinion("accept", 0.9, QUOTE), model="m")
     world.record_decision(
         WS,
         title="Stay with Zanzibarite Ltd",
@@ -1718,9 +1718,9 @@ def test_an_opinion_comes_before_the_decision_and_never_changes(library: Library
     assert (past.suggestion, past.accepted, past.reason) == ("Acme is in Rome", False, "They left.")
     assert "agent-7" not in repr(question), "who suggested it is not for the model to weigh"
 
-    record_opinion(world, WS, proposal_id, Opinion("accept", 0.9, "It says so."), model="m")
+    record_opinion(world, WS, question, Opinion("accept", 0.9, "It says so."), model="m")
     session.commit()
-    record_opinion(world, WS, proposal_id, Opinion("reject", 0.9), model="m")  # again: kept as is
+    record_opinion(world, WS, question, Opinion("reject", 0.9), model="m")  # again: kept as is
     session.commit()
     assert next_question(world, WS) is None
     for change in ("UPDATE world_opinion SET verdict = 'reject'", "DELETE FROM world_opinion"):
@@ -1736,17 +1736,72 @@ def test_an_opinion_comes_before_the_decision_and_never_changes(library: Library
     assert opinions_on(world, WS, [proposal_id])[proposal_id].verdict == "accept"
 
 
+def test_an_opinion_on_one_thing_is_none_when_another_was_removed_meanwhile(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    """The model was shown what is known, and its reason may repeat it."""
+    session, world, _ = removal
+    known = StatementInput(phrase="is in", subject_name="Acme", value="Zanzibar")
+    gone = world.assert_input(WS, known, source_kind=SourceKind.PERSON, actor="user:a").fact.id
+    proposal_id = _suggestion(world)
+    session.commit()
+    question = next_question(world, WS)
+    assert question is not None and question.known == ("Acme is in Zanzibar",)
+    session.commit()
+
+    digest = plan_removal(world, WS, gone).digest
+    remove_fact(world, WS, gone, digest=digest, reason_kind="other", actor="user:admin")
+    session.commit()
+    said = Opinion("reject", 0.9, "It is in Zanzibar.")
+    record_opinion(world, WS, question, said, model="m")
+    session.commit()
+    row = opinions_on(world, WS, [proposal_id])[proposal_id]
+    assert (row.verdict, row.confidence, row.reason) == ("none", None, "")
+    # The next one is asked after the removal, so it counts.
+    other = _suggestion(world, "Rome")
+    question = next_question(world, WS)
+    assert question is not None and "Zanzibar" not in repr(question)
+    record_opinion(world, WS, question, Opinion("reject", 0.9, "No."), model="m")
+    assert opinions_on(world, WS, [other])[other].verdict == "reject"
+
+
+def test_a_stored_answer_goes_with_the_opinion_it_repeats(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    session, world, clock = removal
+    known = StatementInput(phrase="is in", subject_name="Acme", value="Zanzibar")
+    gone = world.assert_input(WS, known, source_kind=SourceKind.PERSON, actor="user:a").fact.id
+    proposal_id = _suggestion(world)
+    question = next_question(world, WS)
+    assert question is not None
+    why = "It is in Zanzibar."
+    record_opinion(world, WS, question, Opinion("reject", 0.9, why), model="m")
+    for key, said in (("a", {"id": str(proposal_id), "reason": why}), ("b", {"id": "another"})):
+        body = base64.b64encode(json.dumps(said).encode()).decode()
+        until = clock.now + timedelta(1)
+        session.add(IdempotencyKey(key=key, response={"body_b64": body}, expires_at=until))
+    session.commit()
+
+    digest = plan_removal(world, WS, gone).digest
+    remove_fact(world, WS, gone, digest=digest, reason_kind="other", actor="user:admin")
+    session.commit()
+    assert opinions_on(world, WS, [proposal_id])[proposal_id].reason == "[removed]"
+    assert [*session.scalars(select(IdempotencyKey.key))] == ["b"]
+
+
 def test_an_opinion_that_comes_while_a_person_decides_is_none(
     library: Library, pg_database: Engine
 ) -> None:
     proposal_id = _suggestion(library.world)
     library.session.commit()
+    question = next_question(library.world, WS)
+    assert question is not None
     library.world.decide_proposal(WS, proposal_id, decider="user:a", accept=True)
 
     def late() -> None:
         with Session(pg_database, expire_on_commit=False) as session:
             world = WorldModelService(WorldRepository(session), clock=library.clock)
-            record_opinion(world, WS, proposal_id, Opinion("reject", 0.9, "No."), model="m")
+            record_opinion(world, WS, question, Opinion("reject", 0.9, "No."), model="m")
             session.commit()
 
     with ThreadPoolExecutor(1) as pool:

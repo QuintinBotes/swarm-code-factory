@@ -55,7 +55,7 @@ from scf_world.documents import document_ref
 from scf_world.duplicates import Answer, changed_things, pairs_to_ask, record_answers
 from scf_world.linking import suggest_links, words_to_ask
 from scf_world.links import LinkAnswer
-from scf_world.opinions import Opinion, record_opinion
+from scf_world.opinions import Opinion, Question, record_opinion
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000bb02")
@@ -634,7 +634,7 @@ def test_a_person_sees_the_opinion_only_after_deciding(factory, clock, auth) -> 
     with factory() as session:
         world = make_world_service(session, clock=clock)
         said = Opinion("reject", 0.93, "It says Oslo.")
-        record_opinion(world, WS, uuid.UUID(proposal["id"]), said, model="m")
+        record_opinion(world, WS, Question(uuid.UUID(proposal["id"]), "", ""), said, model="m")
         session.commit()
     listed = people.get("/world/proposals", headers=me)
     [waits] = listed.json()["items"]
@@ -665,7 +665,13 @@ def test_the_report_says_when_people_agree_often_enough(factory, clock) -> None:
                     proposer_kind=SourceKind.AGENT,
                     proposer="agent",
                 )
-                record_opinion(world, WS, proposal.id, Opinion(verdict, confidence), model="m")  # type: ignore[arg-type]
+                record_opinion(
+                    world,
+                    WS,
+                    Question(proposal.id, "", ""),
+                    Opinion(verdict, confidence),  # type: ignore[arg-type]
+                    model="m",
+                )
                 world.decide_proposal(
                     WS, proposal.id, decider="user:a", accept=accept, reason="Because."
                 )

@@ -773,7 +773,10 @@ def _rewrite_passages(world: WorldModelService, plan: RemovalPlan) -> None:
 
 def _forget_responses(session: Session, plan: RemovalPlan) -> None:
     """Delete the stored answers of the API that name a row it changed, or repeat a quote."""
+    # An answer with an opinion names the suggestion it is on, not the opinion's own row.
+    judged = select(WorldOpinion.proposal_id).where(WorldOpinion.id.in_(plan.rows["world_opinion"]))
     changed = {str(row_id) for ids in plan.rows.values() for row_id in ids}
+    changed |= {str(proposal_id) for proposal_id in session.scalars(judged)}
     for row in session.scalars(select(IdempotencyKey)):
         body = base64.b64decode(row.response.get("body_b64", "")).decode(errors="replace")
         if plan.match.holds(body) or any(row_id in body for row_id in changed):

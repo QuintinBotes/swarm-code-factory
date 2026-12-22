@@ -57,7 +57,7 @@ from scf_world.links import (
     build_link_request,
     parse_link_reply,
 )
-from scf_world.opinions import Opinion, agreement, next_question, record_opinion
+from scf_world.opinions import Opinion, Question, agreement, next_question, record_opinion
 
 PERSON = "user:a"
 
@@ -219,7 +219,7 @@ def test_accepting_a_link_as_something_else_is_no_agreement(world: WorldModelSer
         question = next_question(world, WS)
         assert question is not None and question.quotes
         assert question.change == "Facts that use these words are read this way: 1 now."
-        record_opinion(world, WS, proposal.id, Opinion("accept", 0.9), model="m")
+        record_opinion(world, WS, Question(proposal.id, "", ""), Opinion("accept", 0.9), model="m")
         world.decide_proposal(WS, proposal.id, decider=PERSON, accept=True, inverse=inverse)
     links = next(item for item in agreement(world, WS) if item.kind == "link")
     assert (links.accepts, links.accepts_agreed) == (2, 1)

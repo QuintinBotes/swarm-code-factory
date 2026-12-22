@@ -451,6 +451,26 @@ def test_each_suggestion_gets_an_opinion_in_a_call_of_its_own(
     assert len(client.requests) == 3
 
 
+def test_a_suggestion_without_words_does_not_hold_up_the_others(
+    factory: sessionmaker[Session],
+) -> None:
+    """Whoever suggests something writes the reason, also "[removed]"."""
+    _limit(factory, 50)
+    _suggest(factory, "Berlin", "Oslo", "Rome")
+    with factory() as s:
+        for row in s.scalars(select(WorldProposal)):
+            value = row.payload["statement"]["value"]
+            if value == "Berlin":
+                row.rationale = "[removed]"
+            if value == "Oslo":
+                row.payload = {}
+        s.commit()
+    client = ScriptedClient(factory, *[_thinks("accept", value) for value in "ab"])
+    assert _run(factory, client, opinions=True) == {"opinion": "done"}
+    assert len(client.requests) == 2, "there is nothing to ask about the one without words"
+    assert _opinions(factory) == ["none", "accept", "accept"]
+
+
 def test_a_model_that_keeps_failing_leaves_no_opinion(factory: sessionmaker[Session]) -> None:
     _limit(factory, 50)
     _suggest(factory, "Berlin")

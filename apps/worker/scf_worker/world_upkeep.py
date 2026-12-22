@@ -271,20 +271,22 @@ def _opinion(
             question = next_question(make_world_service(session, clock=clock), claim.workspace_id)
         if question is None:
             return
-        failure: Exception | None = None
+        opinion, failure = NO_OPINION, None
         try:
-            opinion = parse_opinion(complete(build_opinion_request(question, model=model)).content)
+            if question.suggestion:
+                reply = complete(build_opinion_request(question, model=model))
+                opinion = parse_opinion(reply.content)
         except (_NoLongerHeldError, _LimitReachedError):
             raise
         except Exception as exc:
             if claim.attempt <= len(RETRY_AFTER):
                 raise
-            opinion, failure = NO_OPINION, exc  # so that it doesn't hold up the others
+            failure = exc  # so that it doesn't hold up the others
         with factory() as session:
             record_opinion(
                 make_world_service(session, clock=clock),
                 claim.workspace_id,
-                question.proposal_id,
+                question,
                 opinion,
                 model=model,
             )
