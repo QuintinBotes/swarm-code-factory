@@ -1169,6 +1169,7 @@ B_SEEDS = {
     "Team",
     "EstimationScale",
     "AutomationRule",
+    "WorldDatabase",
     "WorldEntity",
     "WorldEntity2",
     "WorldFact",
