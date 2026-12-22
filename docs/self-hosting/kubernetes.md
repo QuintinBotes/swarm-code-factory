@@ -24,10 +24,21 @@ sandbox pods all mount the same checkouts, so you must provide one ReadWriteMany
 (EFS, Filestore, Azure Files, NFS) before you install. The chart creates no storage and
 does not render without the claim's name:
 
-1. Create two claims with the same name, one in the release namespace and one in the
-   sandbox namespace (`scf-sandbox`), each bound to a PersistentVolume over the same
-   export or access point. uid 10001 must be able to write to it.
-2. Set `sandbox.kubernetes.worktreeClaim` to that name.
+1. Create both namespaces. The chart can create the sandbox namespace itself, but a claim
+   has to exist in it first, and Helm does not take over a namespace made by hand:
+
+   ```bash
+   kubectl create namespace scf
+   kubectl create namespace scf-sandbox
+   kubectl label namespace scf-sandbox pod-security.kubernetes.io/enforce=restricted
+   ```
+
+2. Create two claims with the same name, one in each namespace, each bound to a
+   PersistentVolume over the same export or access point. uid 10001 must be able to write
+   to it.
+3. Install with `sandbox.kubernetes.createNamespace=false` and
+   `sandbox.kubernetes.worktreeClaim` set to that name. The chart checks only that a name
+   is set: if a claim is missing, pods stay `Pending`.
 
 A cluster with one node can use a claim that every pod on the node mounts, as the kind
 test does. More than one node needs a ReadWriteMany class.
@@ -82,9 +93,10 @@ each, no backups and no failover: evaluation only) or **external/managed mode**
 ## Quick evaluation install (bundled datastores)
 
 ```bash
-kubectl create namespace scf
+# After the steps under "Before you install"
 helm install scf deploy/helm/swarm-code-factory -n scf \
   --set scf.domain=scf.example.com \
+  --set sandbox.kubernetes.createNamespace=false \
   --set sandbox.kubernetes.worktreeClaim=scf-worktrees \
   --set ingress.tls.certManager.enabled=true \
   --set-string secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \
@@ -398,7 +410,8 @@ sandbox:
 | `<release>-run` (run pods) | nothing | manage pods and exec into them |
 
 With `serviceAccount.create: false`, create an account for run pods yourself and name it in
-`runs.serviceAccountName`.
+`runs.serviceAccountName`. The chart refuses the workers' account there. Your own account for
+everything else then holds the worker's rights above, but only the workers mount its token.
 
 **What a run pod holds.** The model credentials, by reference to their keys in the chart's
 Secret, and a token for its own run, in a Secret that its Job owns. It never holds the
@@ -415,10 +428,13 @@ needs `networkPolicy.enabled` and a network plugin that enforces NetworkPolicy.
 
 **What this does and does not isolate:**
 
-- A run cannot see another run's checkout, token or memory, and the loop no
-  longer shares a process or a pod with the platform's own secrets.
-- A run pod's account can manage every pod in the sandbox namespace, other runs' sandboxes
-  included. The model's commands run in the sandbox and not in the run pod.
+- The loop no longer shares a process or a pod with the platform's own secrets. A run pod
+  mounts only its own run's checkout, and another run's token and memory are in other pods.
+- **This does not hold against a run process that is itself compromised.** Its account can
+  exec into every other run's sandbox, and can start a pod in the sandbox namespace that
+  mounts the whole worktree claim: every run's checkout and every mirror. Kubernetes cannot
+  limit either right to one run's pods. The model's commands do not run in the run pod but
+  in the sandbox, which holds no such account.
 - The worker still holds every secret, and whoever can create Jobs in a namespace can mount
   any Secret or service account there. Give the release a namespace of its own.
 - Run pods share the node's kernel with other pods. The sandbox tier decides how the

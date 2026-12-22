@@ -144,17 +144,23 @@ appVersion when tag is empty). Honours a shared image.registry / global registry
 
 {{/* "true" when each agent run is its own Job (#242). */}}
 {{- define "swarm-code-factory.runJobs" -}}
+{{- if not (and .Values.runs .Values.sandbox.kubernetes) -}}
+{{- fail "these values come from an older chart and lack this one's defaults (helm upgrade --reuse-values): use --reset-then-reuse-values, or pass your values file." -}}
+{{- end -}}
 {{- if eq .Values.runs.executor "kubernetes" -}}true{{- end -}}
 {{- end -}}
 
 {{/* "true" when sandboxes are pods: asked for, or implied by run Jobs, which have no daemon. */}}
 {{- define "swarm-code-factory.podSandboxes" -}}
-{{- if or .Values.sandbox.kubernetes.enabled (include "swarm-code-factory.runJobs" .) -}}true{{- end -}}
+{{- if or (include "swarm-code-factory.runJobs" .) .Values.sandbox.kubernetes.enabled -}}true{{- end -}}
 {{- end -}}
 
 {{/* What a run pod runs as: an account of its own, never the workers'. */}}
 {{- define "swarm-code-factory.runServiceAccountName" -}}
 {{- if .Values.runs.serviceAccountName -}}
+{{- if eq .Values.runs.serviceAccountName (include "swarm-code-factory.workerServiceAccountName" .) -}}
+{{- fail (printf "runs.serviceAccountName must not be the workers' account %q: run pods would get its right to create Jobs and Secrets. Name an account of their own." .Values.runs.serviceAccountName) -}}
+{{- end -}}
 {{- .Values.runs.serviceAccountName -}}
 {{- else if .Values.serviceAccount.create -}}
 {{- printf "%s-run" (include "swarm-code-factory.serviceAccountName" . | trunc 59 | trimSuffix "-") -}}

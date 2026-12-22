@@ -21,6 +21,34 @@ def _helm_template(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
+PRODUCTION = ("-f", str(CHART_DIR / "values-production.yaml"))
+
+
+@pytest.mark.parametrize("missing", ["runs=null", "sandbox.kubernetes=null", "both"])
+def test_an_older_charts_reused_values_are_refused_with_a_message(missing: str) -> None:
+    nulls = "runs=null,sandbox.kubernetes=null" if missing == "both" else missing
+    refused = _helm_template("--set", nulls)
+    assert refused.returncode != 0
+    assert "--reset-then-reuse-values" in refused.stderr and "nil pointer" not in refused.stderr
+
+
+def test_the_production_values_do_not_name_a_claim_nobody_made() -> None:
+    refused = _helm_template(*PRODUCTION)
+    assert refused.returncode != 0 and "sandbox.kubernetes.worktreeClaim" in refused.stderr
+
+
+@pytest.mark.parametrize(
+    "account",
+    [
+        ("serviceAccount.create=false", "serviceAccount.name=mine", "runs.serviceAccountName=mine"),
+        ("runs.serviceAccountName=scf-worker",),
+    ],
+)
+def test_run_pods_may_not_use_the_workers_account(account: tuple[str, ...]) -> None:
+    refused = _helm_template(*RUN_STORAGE, "--set", ",".join(account))
+    assert refused.returncode != 0 and "the workers' account" in refused.stderr
+
+
 @cache
 def _render(*sets: str) -> list[dict]:
     args = [arg for pair in sets for arg in ("--set", pair)]

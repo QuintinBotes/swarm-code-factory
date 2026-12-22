@@ -166,11 +166,21 @@ docker compose -f deploy/docker-compose.yml exec redis \
 ## The chart runs each agent run as a Job (#242)
 
 The chart's default changed from running agents inside the worker pods to one Job per run.
-Until you choose, `helm upgrade` stops with a message and changes nothing. Either:
+Choose before you upgrade:
 
 - create the [shared storage](kubernetes.md#before-you-install-storage-for-runs) and set
-  `sandbox.kubernetes.worktreeClaim`; or
+  `sandbox.kubernetes.worktreeClaim`. An automation line's agent stations then stop working:
+  they need `inline` and read `not_configured` otherwise; or
 - set `runs.executor=inline` to keep what you have.
+
+With neither set, `helm upgrade` stops with a message and changes nothing. **If your values
+already name a claim** (you run sandbox pods with `sandbox.kubernetes.enabled`), nothing
+stops: this upgrade switches your runs to Jobs. The chart cannot check that the claim
+exists. If it is missing in either namespace, the migration still runs, and the new worker
+pods, or the runs' sandboxes, then stay `Pending`.
+
+`helm upgrade --reuse-values` keeps the old chart's values without the new defaults, and is
+refused with a message. Use `--reset-then-reuse-values`, or pass your values file.
 
 Upgrade while no run is active and no run's branch is waiting for its pull request: the
 mirrors on the worker pods are not copied to the new volume, they are fetched again. The
