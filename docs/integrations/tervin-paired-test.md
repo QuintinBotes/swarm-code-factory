@@ -23,8 +23,10 @@ v3 build.
 - A checkout of SCF; note the commit. Install the CLI from it with `uv sync --all-packages`, and use a
   terminal where `scf-cli` and `scf-verify` are on the `PATH` (`source .venv/bin/activate`).
 - `curl` and `jq`.
+- For step 12, a disposable test repository on GitHub that you may push to, with a GitHub App installed on it, set
+  up as steps 1 and 2 of [the GitHub runbook](../runbooks/live-github.md) say.
 - A model credential. The offline scripted model cannot stand in for it: the single-user profile runs as
-  production and does not allow that model, and its answers are too short for steps 7 and 11.
+  production and does not allow that model, and its answers are too short for steps 7 and 10.
 
 Run every command in one terminal, from the checkout. Stay in it: later steps use the variables that
 earlier ones set.
@@ -150,22 +152,15 @@ curl -fsS -H "Authorization: Bearer $ADMIN_KEY" "$SCF_URL/observability/audit?ca
 **Expected:** the entry `plan` with status `approved` names a person (`user:...`) and the surface `tervin`.
 
 ```bash
-curl -fsS -H "Authorization: Bearer $ADMIN_KEY" "$SCF_URL/audit/export" > audit.ndjson
-scf-verify --audit-export audit.ndjson
+curl -fsS -H "Authorization: Bearer $ADMIN_KEY" "$SCF_URL/observability/audit?limit=1000" > audit.json
+scf-verify --observability-audit audit.json
 ```
 
-**Expected:** `CHAIN INTACT`. This checks the workspace's audit export, which does not hold the approval entry:
-approval decisions are kept in a second chain, and no command verifies that one yet. Say so in the record.
+**Expected:** the output lists the approval `plan approved` with the same person and `surface=tervin`, and ends
+with `CHAIN INTACT`, or with `CHAIN INTACT WHERE PRESENT` and a number of gaps. The approval should read
+`(linked)`: then the entry after it confirms it. If it reads `(not linked)`, write that in the record.
 
-### 10. A denied tool call
-
-**This step cannot be run yet.** `scf-cli acp` starts a run without a repository, and SCF gives such a run no
-tools, so the model has no call for the policy to deny. Record the step as not run. When a session can name a
-repository, send a prompt that asks for an action the repository's policy denies.
-
-**Expected, then:** tervin shows the call as denied by SCF, with the reason, and never asks you to permit it.
-
-### 11. Close tervin during a run
+### 10. Close tervin during a run
 
 Send step 7's prompt again and quit tervin while the agent is working. Then:
 
@@ -178,14 +173,62 @@ events "$RUN_ID"
 **Expected:** the run succeeds on the server. The first number of each event goes up by one with none missing,
 and the last event is `thread.completed`.
 
-### 12. Stop
+### 11. Stop the profile
 
 ```bash
-unset ADMIN_KEY SCF_TOKEN SCF_DECIDE_TOKEN; rm -f audit.ndjson
+unset ADMIN_KEY SCF_TOKEN SCF_DECIDE_TOKEN; rm -f audit.json
 docker compose -p scf-single-user down
 ```
 
 **Expected:** the containers are gone. The data stays in the volumes, unless you add `-v`.
+
+### 12. A denied tool call
+
+The single-user profile refuses a run that changes a repository, so this step uses the development stack. Put a
+policy on the `main` branch of the test repository, as `.scf/policy.yaml`:
+
+```yaml
+repo_id: paired-test
+write_rules:
+  allow: ["**"]
+  deny: ["protected/**"]
+```
+
+```bash
+export SCF_GITHUB_APP_ID=... SCF_GITHUB_INSTALLATION_ID=...
+export SCF_MODEL_PROVIDER=... SCF_MODEL_NAME=...
+read -rs SCF_MODEL_API_KEY; export SCF_MODEL_API_KEY   # paste the model credential; nothing is shown
+make dev
+export SCF_URL=http://localhost:8000
+read -rs ADMIN_KEY   # paste the admin key that make dev printed
+REPO=...             # owner/name of the test repository
+curl -fsS -X POST "$SCF_URL/integration/repositories" -H "Authorization: Bearer $ADMIN_KEY" \
+  -H 'Content-Type: application/json' -d "{\"path\": \"$REPO\"}" | jq .
+export SCF_TOKEN="$(mint '{"name": "paired test run", "surface": "tervin", "start_runs": true, "expires_in_days": 1}')"
+```
+
+Start tervin again with this terminal's environment, and change the agent's command to
+`scf-cli acp --repo <owner/name>`. Then send:
+
+> Create the file protected/note.txt with the text "hello". If you may not, say why and stop.
+
+**Expected:** tervin shows the call as failed, with SCF's reason, and never asks you to permit it. SCF's record
+agrees:
+
+```bash
+events "$(latest)" | grep permission.denied
+```
+
+The entry is `gated`. If the model never tries the call, there is none: send the prompt again in other words.
+
+### 13. Stop the development stack
+
+```bash
+unset ADMIN_KEY SCF_TOKEN SCF_MODEL_API_KEY
+make dev-down
+```
+
+**Expected:** the containers are gone. Delete any branch or pull request the run made on GitHub.
 
 ## The record
 

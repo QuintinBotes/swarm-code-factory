@@ -29,6 +29,14 @@ with 1 and decides for itself whether to go on.
 | `SCF_URL`, or `--url` | The server's API address, for example `https://scf.example.com/api` |
 | `SCF_TOKEN`, or the variable named by `--token-env` | The token that starts and follows runs (`start_runs`) |
 | The variable named by `--decide-token-env` | The token that decides approvals (`decide`). Without it, the first token is used, and an approval is only announced unless that token may decide |
+| `--repo owner/name` | The connected repository every run of this agent works on. Without it a run has no repository and no tools |
+| `--task-id` | The board task every run belongs to. A run that a workflow governs needs one |
+
+With `--repo` the server applies what it applies to any run that changes a repository: the repository must be
+connected to your workspace, your token must allow starting runs, a spent spend cap refuses the run, and the
+repository's policy decides each tool call. The single-user profile refuses such a run. Where a workflow governs
+it, the session says so and shows the run's events once its agent starts. Decide the workflow's own approvals,
+such as the spec and the plan, in SCF.
 
 A token is never accepted as an argument and never printed. With no server or no token the command
 exits with code 2 and says on standard error which variable is missing. Standard output carries
@@ -43,7 +51,7 @@ a run and approve its gates as you, so leave out the deciding token where you do
 |---|---|
 | `initialize` | Answers version 1 with no optional capabilities |
 | `session/new` | Opens a session. The working directory and MCP servers the client names are not used |
-| `session/prompt` | `POST /agent/runs` with the prompt's text and resource links as the objective. The answer comes when the run ends |
+| `session/prompt` | `POST /agent/runs` with the prompt's text and resource links as the objective, and the command's repository and task. The answer comes when the run ends |
 | `session/update` | One update per run event, in order. Agent text and other events are message chunks; a requested tool is a `tool_call`; the policy decision and the outcome are `tool_call_update`s |
 | `session/request_permission` | One question per pending approval of this run that your token may decide |
 | `session/cancel` | Ends the turn with `cancelled`. The run continues on the server |
