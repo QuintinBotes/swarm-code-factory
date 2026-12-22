@@ -195,10 +195,13 @@ class _Planner:
             "world_entity": self._labels(covered, things),
             "world_document": self._documents(match),
         }
-        edits["world_message"], edits["world_conversation"] = self._chats(covered, names, match)
         # A thing that nothing else is said of loses its names too.
         lost = {words(name) for thing in things for name in names[thing]}
-        edits["world_database_question"] = self._asked(covered, names, lost, match)
+        read = self._read_in_database(covered, names, lost, match)
+        edits["world_message"], edits["world_conversation"] = self._chats(
+            covered, names, match, read
+        )
+        edits["world_database_question"] = self._asked(read)
         documents = list(edits["world_document"])
         edits["retrieval_chunk"] = self._passages(match, documents)
         edits["retrieval_chunk_past"] = self._past_passages(match, documents)
@@ -665,12 +668,15 @@ class _Planner:
         covered: dict[uuid.UUID, FactData],
         names: dict[uuid.UUID, set[str]],
         match: _Match,
+        read: _Read,
     ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
         """The chat messages and titles that go (#774), in every conversation of the workspace.
 
         Those that rest on such a fact, for they say it in their own words, and those that
         repeat a quote, or a fact's value beside a name of what it is about, in their sources
         too. A value alone says nothing of that fact: the words can be a person's own notes.
+        Only a chat that read a database is held to more, as the question itself is: its rows
+        name no fact.
         """
         pairs = []
         for fact in covered.values():
@@ -693,40 +699,54 @@ class _Planner:
                 for about, values in pairs
             )
 
+        # An earlier removal took the sources of what it blanked, so those chats count too.
+        in_database = set(
+            self.session.scalars(
+                select(of.conversation_id).where(
+                    of.workspace_id == self.workspace_id,
+                    or_(cast(of.sources, Text).contains('"kind": "rows"'), of.text == REMOVED_TEXT),
+                )
+            )
+        )
         messages = self.session.scalars(
             select(of).where(
                 of.workspace_id == self.workspace_id,
-                or_(holds_any(match.all_needles, of.text, of.sources), *cites),
+                or_(holds_any(read.needles, of.text, of.sources), *cites),
             )
         )
         titles = self.session.execute(
             select(WorldConversation.id, WorldConversation.title).where(
                 WorldConversation.workspace_id == self.workspace_id,
-                holds_any(match.all_needles, WorldConversation.title),
+                holds_any(read.needles, WorldConversation.title),
             )
         )
         return (
             {
                 row.id: REMOVED_TEXT
                 for row in messages
-                if goes((row.text, row.sources)) or any(s["id"] in ids for s in row.sources)
+                if goes((row.text, row.sources))
+                or any(s["id"] in ids for s in row.sources)
+                or (row.conversation_id in in_database and read.goes((row.text, row.sources)))
             },
-            {row_id: REMOVED_TEXT for row_id, title in titles if goes(title)},
+            {
+                row_id: REMOVED_TEXT
+                for row_id, title in titles
+                if goes(title) or (row_id in in_database and read.goes(title))
+            },
         )
 
-    def _asked(
+    def _read_in_database(
         self,
         covered: dict[uuid.UUID, FactData],
         names: dict[uuid.UUID, set[str]],
         lost: set[str],
         match: _Match,
-    ) -> dict[uuid.UUID, str]:
-        """The questions to a connected database that repeat what goes (#786).
+    ) -> _Read:
+        """What goes of a question to a connected database and of its answer (#786).
 
         That is a quote, a name or a value that goes. A short number, such as 40, can be about
         anything: it counts only beside its subject.
         """
-        of = WorldDatabaseQuestion
         gone = lost | {
             words(fact.value or "")
             for fact in covered.values()
@@ -741,22 +761,26 @@ class _Planner:
             )
             for fact in covered.values()
         ]
+        return _Read(
+            needles=[*match.all_needles, *map(needle, gone)],
+            goes=lambda said: (
+                match.holds(said)
+                or alone.says_any(said)
+                or any(subject.says_any(said) and value.says_any(said) for subject, value in facts)
+            ),
+        )
+
+    def _asked(self, read: _Read) -> dict[uuid.UUID, str]:
+        """The questions to a connected database that repeat what goes (#786)."""
+        of = WorldDatabaseQuestion
         rows = self.session.scalars(
             select(of).where(
                 of.workspace_id == self.workspace_id,
-                holds_any(
-                    [*match.all_needles, *map(needle, gone)], of.question, of.parameters, of.error
-                ),
+                holds_any(read.needles, of.question, of.parameters, of.error),
             )
         )
         texts = {row.id: (row.question, row.parameters, row.error or "") for row in rows}
-        return {
-            row_id: REMOVED_TEXT
-            for row_id, said in texts.items()
-            if match.holds(said)
-            or alone.says_any(said)
-            or any(subject.says_any(said) and value.says_any(said) for subject, value in facts)
-        }
+        return {row_id: REMOVED_TEXT for row_id, said in texts.items() if read.goes(said)}
 
     def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
         """The search passages that hold a quote, or part of one cut between two of them."""
@@ -881,6 +905,13 @@ class _Match(NamedTuple):
             for value in self.values
             if value
         )
+
+
+class _Read(NamedTuple):
+    """What goes of what was read in a database: words to look for first, and the rule."""
+
+    needles: list[str | None]
+    goes: Callable[[object], bool]
 
 
 def _mapped(item: Any, change: Callable[[str], str]) -> Any:

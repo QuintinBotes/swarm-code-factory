@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from scf_api.auth.rbac import Permission, can
 from scf_api.auth.service import AuthServiceDep
@@ -193,13 +193,18 @@ def unlink_a_table(
 
 @router.post("/{database_id}/ask", response_model=DatabaseAnswer)
 def ask_database(
-    principal: ReaderDep, databases: DatabasesDep, database_id: uuid.UUID, body: DatabaseAskIn
+    principal: ReaderDep,
+    databases: DatabasesDep,
+    database_id: uuid.UUID,
+    body: DatabaseAskIn,
+    response: Response,
 ) -> DatabaseAnswer:
     """Read the rows for a question put as a form: SCF writes the SQL. Only for a person."""
     if not principal.web_session:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, detail="only a signed-in person asks a database"
         )
+    response.headers["Cache-Control"] = "no-store"  # no replay store keeps the rows
     with _database_errors(principal):
         return databases.ask(database_id, body.question, body.query)
 

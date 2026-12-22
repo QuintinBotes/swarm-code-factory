@@ -91,7 +91,7 @@ def test_every_table_is_in_it_and_nothing_of_another_workspace(
     rows = [line for line in body if "row" in line]
     # A chat is only for the person who had it.
     assert {line["table"] for line in rows} == {t.name for t in owned_tables()} - PRIVATE_TABLES
-    assert PRIVATE_TABLES <= header["left_out"].keys()
+    assert header["left_out"].keys() >= PRIVATE_TABLES
     assert header["workspace"]["name"] == "ws-mine"
     assert end == {"end": True, "rows": len(rows), "files": 1}
     assert body[-1] == {"file": "specs/spec.md", "text": "my spec"}
@@ -130,7 +130,7 @@ NOT_SECRET = re.compile(
     r"|(^|_)tokens(_used)?$|^token_(count|usage)$|^sign_authn_requests$"
     r"|^(key|keyid|key_version|auth_type|auth_provider|auth_subject|public_key)$"
     r"|(type|spec|dedup|idempotency|source|predicate|project|external|target)_key$"
-    r"|_endpoint$|^sp_cert_pem$|^idp_x509_certs$|^authorisation_id$|^change_token$"
+    r"|_endpoint$|^key_column$|^sp_cert_pem$|^idp_x509_certs$|^authorisation_id$|^change_token$"
 )
 _CREDENTIAL = re.compile(r"secret|token|hash|cipher|passw|credential|key(_|$)|cert|auth", re.I)
 

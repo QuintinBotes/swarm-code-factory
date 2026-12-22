@@ -84,6 +84,7 @@ def link_table(
     proposal_id: uuid.UUID | None = None,
 ) -> WorldTableLink:
     """Say what a table means, in place of what was said before."""
+    world.repository.lock_names(workspace_id)  # before the database's row, as a question does
     there = _tables(world, workspace_id, database_id).get(table)
     if there is None:
         raise WorldValidationError(f"{table!r} is not one of the tables SCF may read")

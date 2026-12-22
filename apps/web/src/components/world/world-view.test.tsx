@@ -2635,7 +2635,7 @@ describe("Links tab", () => {
         uses: 0,
       });
     const client = linksClient("member", {
-      listWorldWords: vi.fn(() =>
+      listWorldProposals: vi.fn(() =>
         Promise.resolve({
           items: [
             suggestion("t1", { kind: "table", phrase: "public.firms", target_key: "company" }),
