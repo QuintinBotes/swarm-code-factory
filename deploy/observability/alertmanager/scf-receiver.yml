@@ -1,0 +1,8 @@
+# SCF's own alert webhook; start.sh adds it to the `scf` receiver.
+webhook_configs:
+  - url_file: /run/secrets/alertmanager/webhook-url
+    # SCF opens an incident for each delivery, so it is not told of resolved alerts.
+    send_resolved: false
+    http_config:
+      authorization:
+        credentials_file: /run/secrets/alertmanager/webhook-secret
