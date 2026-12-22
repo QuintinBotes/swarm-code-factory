@@ -40,6 +40,8 @@ class ExceptionReason(enum.StrEnum):
     SPEC_QUESTION = "spec_question"
     #: A fact that an approved spec rests on says something else now (#775).
     SPEC_FACT_CHANGED = "spec_fact_changed"
+    #: The facts behind a spec's approval could not be recorded yet (#775).
+    SPEC_FACTS_UNRECORDED = "spec_facts_unrecorded"
     #: A repository meets the bar for more autonomy; only an admin raises it (#624).
     AUTONOMY_PROPOSAL = "autonomy_proposal"
     NEEDS_HUMAN_INPUT = "needs_human_input"

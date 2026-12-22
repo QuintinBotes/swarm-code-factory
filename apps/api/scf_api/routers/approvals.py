@@ -28,6 +28,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission
@@ -341,7 +342,7 @@ async def decide_approval(
     """
     spec_approval = SpecApproval(session, principal.workspace_id)
 
-    def before_decision(gate: ApprovalRequest) -> None:
+    async def before_decision(gate: ApprovalRequest) -> None:
         if (
             body.decision is not ApprovalAction.APPROVE
             or gate.gate_type is not GateType.SPEC
@@ -353,7 +354,9 @@ async def decide_approval(
         )
         spec_id = spec_of_run(session, gate.workspace_id, gate.workflow_run_id)
         if spec_id is not None:
-            spec_approval.begin(
+            # Choosing the facts takes up to five seconds, which no other request waits for.
+            await run_in_threadpool(
+                spec_approval.begin,
                 spec_id,
                 actor=str(principal.user_id),
                 fact_ids=body.fact_ids,
@@ -370,6 +373,8 @@ async def decide_approval(
                 before_decision=before_decision,
             )
             spec_approval.approved = resolution.status is GateStatus.APPROVED
+            # Kept until the gate has the approvals it asks for.
+            spec_approval.voted = resolution.status is GateStatus.PENDING
     except ApprovalNotFoundError:
         raise _not_found(approval_id) from None
     except AuthorizationError as err:

@@ -218,7 +218,9 @@ def make_create_approval_fn(
                 and task is not None
                 and task.spec_id is not None
             ):
-                approval.begin(task.spec_id, workflow_run_id=inp.workflow_run_id)
+                await asyncio.to_thread(
+                    approval.begin, task.spec_id, workflow_run_id=inp.workflow_run_id
+                )
             request = await create_published(
                 build_approval_service(factory, on_create=decide),
                 redis_url=redis_url,

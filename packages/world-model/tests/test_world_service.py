@@ -1242,6 +1242,9 @@ def _moved(service: WorldModelService, _fact_id: uuid.UUID) -> None:
         pytest.param(lambda s, f: _replaced(s, f, confidence=0.4), "same", id="confidence"),
         pytest.param(_merged_away, "same", id="merged name"),
         pytest.param(_stated_again, "same", id="withdrawn and stated again"),
+        pytest.param(
+            lambda s, f: _replaced(s, f, valid_from_text="2020-03"), "same", id="more exact start"
+        ),
         pytest.param(lambda s, f: None, "same", id="nothing"),
     ],
 )

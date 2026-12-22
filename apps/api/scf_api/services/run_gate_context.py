@@ -15,6 +15,7 @@ from typing import Any, ClassVar
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from scf_api.services.run_hold import held_because
 from scf_api.services.spec_facts import facts_to_show, spec_of_run
@@ -159,7 +160,8 @@ class _RunGateProvider:
                 "This task has no description, no acceptance criteria and no spec: "
                 "all SCF knows of the work is its title."
             )
-        self._add(context, session, run, dict(_criteria(kept, task, spec)))
+        # The facts behind a spec take up to five seconds, which no other request waits for.
+        await run_in_threadpool(self._add, context, session, run, dict(_criteria(kept, task, spec)))
         return context
 
     def _add(

@@ -137,11 +137,11 @@ def test_an_open_pull_request_is_told_once_of_each_change(factory: sessionmaker[
     assert [tell_pull_requests(factory, host_for=host) for _ in range(3)] == [1, 0, 0]
     [(repo, number, body)] = host.comments
     assert (repo, number) == ("acme/api", 7)
-    assert "`Atlas runs on Postgres 16` is now `Atlas runs on Postgres 17`" in body
+    assert "A fact behind this change's spec changed" in body
+    assert "/specs/SPEC-1" in body and "Postgres" not in body
 
     _say(factory, "Postgres 18", fact)
     assert [tell_pull_requests(factory, host_for=host) for _ in range(2)] == [1, 0]
-    assert "Postgres 18" in host.comments[-1][2]
 
 
 def test_a_host_that_is_down_is_tried_again_but_not_for_ever(

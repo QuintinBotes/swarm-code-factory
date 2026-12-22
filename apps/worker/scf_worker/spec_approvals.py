@@ -1,7 +1,7 @@
 """Follow the facts behind spec approvals, once a minute with the world model's sweep (#775).
 
 An approval whose facts could not be recorded is recorded here. A run goes on when a fact
-behind its spec changes; its open pull request gets one comment that says which.
+behind its spec changes; its open pull request gets one comment that says how many, with a link.
 """
 
 from __future__ import annotations

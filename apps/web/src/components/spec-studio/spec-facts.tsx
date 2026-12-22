@@ -15,7 +15,7 @@ function standing(facts: SpecFacts, approved: boolean): string {
     const when = facts.approved_at ? ` on ${formatTimestamp(facts.approved_at)}` : "";
     return facts.shown
       ? `Shown to the person who approved this spec${when}.`
-      : `What SCF knew when this spec was approved${when}. They were not on the approver's screen.`;
+      : `What SCF knew when this spec was approved${when}. They were not on every approver's screen.`;
   }
   if (facts.waiting) {
     return "The facts behind this approval aren't recorded yet. SCF keeps trying.";

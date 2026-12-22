@@ -614,7 +614,7 @@ def approve_spec(
     active in the workspace (#682): no run could resolve it.
     """
     with _spec_errors():
-        repos = engine.read_manifest(spec_id).repos
+        manifest = engine.read_manifest(spec_id)
         if (
             principal.user_id is not None
             and spec_version_service.latest_author(
@@ -631,7 +631,9 @@ def approve_spec(
                     "approval settings)"
                 ),
             )
-        unregistered = [r for r in repos if not repo_connected(db, principal.workspace_id, r)]
+        unregistered = [
+            r for r in manifest.repos if not repo_connected(db, principal.workspace_id, r)
+        ]
         if unregistered:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -647,6 +649,7 @@ def approve_spec(
                     spec_id,
                     actor=str(principal.user_id),
                     fact_ids=body.fact_ids if body is not None else None,
+                    approved_before=manifest.status not in REVIEWABLE_STATUSES,
                 )
             except UnknownFactsError as exc:
                 raise HTTPException(

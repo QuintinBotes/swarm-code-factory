@@ -6,6 +6,7 @@ screen, and a run's ``spec`` gate. The policy's answer is in the worker's tests.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Iterator
@@ -31,10 +32,13 @@ from scf_api.services.observability_analytics_service import build_analytics_ser
 from scf_api.services.spec_facts import changed_since_approval, settle
 from scf_api.services.workflow_engine import select_workflow_engine
 from scf_api.services.world_service import make_world_service
+from scf_api.settings import get_settings
 from scf_approval import ApprovalAuthorizer, ApprovalService, InMemoryApprovalRepository
 from scf_approval.providers import InMemoryGrantStore
 from scf_contracts import UserRole
 from scf_db.models import (
+    ApprovalRequest,
+    ApprovalStatus,
     AuditLog,
     Project,
     RepositoryConnection,
@@ -44,8 +48,9 @@ from scf_db.models import (
     WorldDecision,
     WorldDecisionDue,
 )
+from scf_db.models.enums import ApprovalGate
 from scf_spec import FileSpecEngine, spec_id_for_key
-from scf_world import SourceKind, StatementInput
+from scf_world import RelationKind, SourceKind, StatementInput
 
 WS, RIVAL = uuid.UUID(int=0x7751), uuid.UUID(int=0x7752)
 AUTHOR, APPROVER, BYSTANDER = (uuid.UUID(int=0x77500 + n) for n in range(3))
@@ -162,10 +167,15 @@ class App:
         with self.factory() as s:
             return list(s.scalars(select(WorldDecisionDue)))
 
-    def inbox(self, user: uuid.UUID, role: UserRole = UserRole.MEMBER) -> list[dict[str, Any]]:
+    def inbox(
+        self,
+        user: uuid.UUID,
+        role: UserRole = UserRole.MEMBER,
+        kind: str = "spec_fact_changed",
+    ) -> list[dict[str, Any]]:
         resp = self.client(user, role=role).get("/inbox")
         assert resp.status_code == 200, resp.text
-        return [i for i in resp.json()["items"] if i["kind"] == "spec_fact_changed"]
+        return [i for i in resp.json()["items"] if i["kind"] == kind]
 
 
 @pytest.fixture
@@ -197,6 +207,14 @@ def test_an_approval_over_the_api_records_what_would_have_been_shown(world: App)
         "spec_id": str(spec_id_for_key(key)),
         "version": 2,
         "shown": False,
+        "approvals": [
+            {
+                "actor": str(APPROVER),
+                "at": decision.links["approvals"][0]["at"],
+                "shown": False,
+                "fact_ids": [str(fact)],
+            }
+        ],
     }
     assert world.due() == []
     with world.factory() as s:
@@ -367,6 +385,10 @@ def test_when_recording_fails_the_approval_stands_and_is_tried_again(
         [row] = world.due()
         assert (row.attempts, row.error) == (1, "RuntimeError")
 
+        [item] = world.inbox(APPROVER, kind="spec_facts_unrecorded")
+        assert (item["link"], item["title"]) == (f"/specs/{key}", f"{key}, version 2")
+        assert world.inbox(BYSTANDER, UserRole.ADMIN, "spec_facts_unrecorded") == []
+
         now = datetime.now(UTC)
         assert settle(world.factory, world.root, now=now) == 0  # not yet its turn
         assert settle(world.factory, world.root, now=now + timedelta(minutes=2)) == 0
@@ -379,6 +401,120 @@ def test_when_recording_fails_the_approval_stands_and_is_tried_again(
     assert decision.fact_ids == [str(fact)]
     page = _facts(world, key)
     assert (page["recorded"], page["waiting"], world.due()) == (True, False, [])
+    assert world.inbox(APPROVER, kind="spec_facts_unrecorded") == []
+
+
+def test_a_second_approval_never_takes_the_place_of_the_first(
+    world: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fact = world.fact()
+    key = world.spec()
+    with monkeypatch.context() as patched:
+        patched.setattr("scf_world.WorldModelService.record_decision", _broken)
+        world.client().post(f"/spec/specs/{key}/approve", json={"fact_ids": [str(fact)]})
+    world.fact("Redis 8")
+
+    # The first approval's record is still due: this one records that, not itself.
+    assert world.client(BYSTANDER).post(f"/spec/specs/{key}/approve").status_code == 200
+
+    [decision] = world.decisions()
+    assert (decision.actor, decision.fact_ids) == (str(APPROVER), [str(fact)])
+    assert (decision.links["shown"], world.due()) == (True, [])
+
+
+def test_a_spec_approved_before_facts_were_recorded_stays_without(world: App) -> None:
+    world.fact()
+    key = world.spec()
+    FileSpecEngine(root=world.root / str(WS)).approve_spec(spec_id_for_key(key))
+
+    assert world.client().post(f"/spec/specs/{key}/approve").status_code == 200
+
+    assert (world.decisions(), world.due()) == ([], [])
+
+
+def _needs_two(world: App, gate: uuid.UUID) -> None:
+    async def both() -> None:
+        request = await world.approvals.get(gate, workspace_id=WS)
+        request.required_approvals = 2
+        await world.approvals._repo.update(request)
+
+    asyncio.run(both())
+
+
+def test_a_gate_that_asks_for_two_keeps_what_each_approved_on(world: App) -> None:
+    first, second = world.fact(), world.fact("Redis 8")
+    key = world.spec()
+    _, gate = _run_at_its_spec_gate(world, key)
+    _needs_two(world, gate)
+
+    def approve(user: uuid.UUID, fact: uuid.UUID) -> Any:
+        return world.client(user).post(
+            f"/approvals/{gate}/decision", json={"decision": "approve", "fact_ids": [str(fact)]}
+        )
+
+    assert approve(APPROVER, first).json()["status"] == "pending"
+    assert world.decisions() == []
+    assert approve(APPROVER, second).status_code == 409  # one vote each: the first one counts
+    assert approve(BYSTANDER, second).json()["status"] == "approved"
+
+    [decision] = world.decisions()
+    assert decision.fact_ids == [str(first), str(second)]
+    assert [(a["actor"], a["fact_ids"]) for a in decision.links["approvals"]] == [
+        (str(APPROVER), [str(first)]),
+        (str(BYSTANDER), [str(second)]),
+    ]
+    assert world.due() == []
+    world.replace(first, "Postgres 17")
+    # Both approved the spec, so both are told; an admin who didn't is not.
+    assert len(world.inbox(APPROVER)) == len(world.inbox(BYSTANDER)) == 1
+
+
+@pytest.mark.parametrize(("status", "kept"), [("pending", 1), ("rejected", 0)])
+def test_a_first_vote_waits_as_long_as_its_gate(world: App, status: str, kept: int) -> None:
+    fact = world.fact()
+    key = world.spec()
+    run_id, gate = _run_at_its_spec_gate(world, key)
+    _needs_two(world, gate)
+    vote = {"decision": "approve", "fact_ids": [str(fact)]}
+    assert world.client().post(f"/approvals/{gate}/decision", json=vote).status_code == 200
+    with world.factory() as s:
+        s.add(
+            ApprovalRequest(
+                workspace_id=WS,
+                workflow_run_id=run_id,
+                gate=ApprovalGate.SPEC,
+                status=ApprovalStatus(status),
+            )
+        )
+        s.commit()
+
+    assert settle(world.factory, world.root, now=datetime.now(UTC) + timedelta(days=3)) == 0
+
+    assert (len(world.due()), world.decisions()) == (kept, [])
+
+
+def test_an_approval_does_not_hold_up_other_requests(
+    world: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The facts are chosen off the event loop."""
+    world.fact()
+    _, gate = _run_at_its_spec_gate(world, world.spec())
+    on_the_loop = []
+    pick = spec_facts._pick
+
+    def noted(*args: Any) -> Any:
+        try:
+            asyncio.get_running_loop()
+            on_the_loop.append(True)
+        except RuntimeError:
+            on_the_loop.append(False)
+        return pick(*args)
+
+    monkeypatch.setattr(spec_facts, "_pick", noted)
+    assert world.client().get(f"/approvals/{gate}/context").status_code == 200
+    resp = world.client().post(f"/approvals/{gate}/decision", json={"decision": "approve"})
+    assert resp.status_code == 200, resp.text
+    assert on_the_loop == [False, False]
 
 
 def test_a_process_that_died_after_the_approval_is_made_up_for(
@@ -475,17 +611,25 @@ def test_the_page_says_what_a_fact_was_and_is_and_the_inbox_tells_once(world: Ap
     # A row that says the same is no news; one that says something else is.
     newer = world.replace(changed, "Postgres 17", valid_from_text="2024", confidence=0.5)
     assert [i for i in world.inbox(APPROVER) if i["state"] == "open"] == []
+    # Nor is one that got a relation of the vocabulary and keeps its words.
+    with world.factory() as s:
+        make_world_service(s).create_relation(
+            WS, key="runs_on", label="runs on", kind=RelationKind.STATE, range_class="value"
+        )
+        s.commit()
+    newer = world.replace(newer, "Postgres 17", valid_from_text="2024", predicate_key="runs_on")
+    assert [i for i in world.inbox(APPROVER) if i["state"] == "open"] == []
     world.replace(newer, "Postgres 18", valid_from_text="2024")
     [open_item] = [i for i in world.inbox(APPROVER) if i["state"] == "open"]
     assert open_item["id"] != item["id"]
 
 
 def test_a_change_that_does_not_matter_tells_nobody(world: App) -> None:
-    fact = world.fact()
+    fact = world.fact(valid_from_text="2024")
     key = world.spec()
     world.client().post(f"/spec/specs/{key}/approve")
 
-    world.replace(fact, "Postgres 16", confidence=0.6)
+    world.replace(fact, "Postgres 16", confidence=0.6, valid_from_text="2024-03")
 
     [row] = _facts(world, key)["facts"]
     assert (row["changed"], row["now"]) == (False, None)
@@ -508,19 +652,27 @@ def test_a_withdrawn_fact_no_longer_stands(world: App) -> None:
     assert "no longer stands" in item["reason"]
 
 
-def test_what_a_pull_request_says_is_code_and_never_markup(world: App) -> None:
-    fact = world.fact("`x` @everyone\n[here](http://evil.test) " + "long " * 100)
+def test_a_pull_request_gets_a_number_and_a_link_and_no_fact(
+    world: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fact can come from a private document, and SCF can't remove it from a code host."""
+    monkeypatch.setattr(get_settings(), "public_url", "https://scf.example.com/")
+    facts = [world.fact(), world.fact("Redis 8")]
     key = world.spec()
     world.client().post(f"/spec/specs/{key}/approve")
-    world.replace(fact, "Postgres 17")
 
-    with world.factory() as s:
-        said = changed_since_approval(s, workspace_id=WS, spec_id=spec_id_for_key(key))
-    assert said is not None
-    [line] = [line for line in said[0].splitlines() if line.startswith("- ")]
-    assert line.startswith("- `Atlas runs on 'x' @everyone [here](http://evil.test) long")
-    assert line.endswith("…` is now `Atlas runs on Postgres 17`")
-    assert line.count("`") == 4
+    def said() -> str:
+        with world.factory() as s:
+            changed = changed_since_approval(s, workspace_id=WS, spec_id=spec_id_for_key(key))
+        assert changed is not None
+        return changed[0]
+
+    page = f"https://scf.example.com/specs/{key}"
+    rest = f"behind this change's spec changed since the spec was approved: {page}"
+    world.replace(facts[0], "Postgres 17")
+    assert said() == f"A fact {rest}"
+    world.replace(facts[1], "Redis 9")
+    assert said() == f"2 facts {rest}"
 
 
 def test_the_inbox_reads_the_same_whatever_the_number_of_specs(world: App) -> None:

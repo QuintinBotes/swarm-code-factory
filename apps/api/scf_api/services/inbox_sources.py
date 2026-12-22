@@ -11,9 +11,11 @@ Each is read from the surface a person resolves it on and only for a caller who 
   trip of the last day (#624).
 * ``spec_fact_changed``: a fact behind an approved spec changed, for the person who
   approved the spec and the one who last wrote it (#775).
+* ``spec_facts_unrecorded``: the facts behind an approval could not be recorded yet, for
+  the person who approved (#775).
 
 All take the write permission but a budget and the autonomy items, which take an admin,
-and the last, which is for these two people whatever their role.
+and the last two, which are for these people whatever their role.
 """
 
 from __future__ import annotations

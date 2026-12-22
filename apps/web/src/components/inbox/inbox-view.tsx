@@ -28,6 +28,7 @@ const REASON_LABELS: Record<ExceptionReason, string> = {
   changes_requested: "Changes requested",
   spec_question: "Spec questions",
   spec_fact_changed: "Facts changed since a spec was approved",
+  spec_facts_unrecorded: "Facts behind an approval not recorded yet",
   needs_human_input: "Runs needing input",
   reviewer_unavailable: "No independent reviewer",
   red_team_not_run: "Red team not run",

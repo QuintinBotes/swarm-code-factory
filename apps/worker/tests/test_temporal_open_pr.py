@@ -270,14 +270,14 @@ async def test_the_run_records_the_pull_request_it_opened(
         assert recorded["branch"] and recorded["head"]
 
 
-async def test_the_pull_request_says_which_fact_behind_its_spec_changed(
+async def test_the_pull_request_says_that_a_fact_behind_its_spec_changed(
     factory: sessionmaker[Session], remotes: Path, pem: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#775: a run goes on when a fact changes, and its pull request says so, once."""
     run_id = _seed(factory)
     monkeypatch.setattr(
         "scf_worker.temporal_services.changed_since_approval",
-        lambda *_, **__: ("- `Atlas runs on 16` is now `Atlas runs on 17`", "digest"),
+        lambda *_, **__: ("A fact behind this change's spec changed", "digest"),
     )
     github = FakeGitHub()
 
@@ -285,7 +285,7 @@ async def test_the_pull_request_says_which_fact_behind_its_spec_changed(
         _activities(factory, remotes, pem, github).open_pr_with_spec_traceability, _input(run_id)
     )
 
-    assert "`Atlas runs on 16` is now `Atlas runs on 17`" in str(github.created[0]["body"])
+    assert "A fact behind this change's spec changed" in str(github.created[0]["body"])
     with factory() as s:
         # So that the sweep does not say it again in a comment.
         told = s.get_one(WorkflowRun, run_id).context["spec_facts_told"]
