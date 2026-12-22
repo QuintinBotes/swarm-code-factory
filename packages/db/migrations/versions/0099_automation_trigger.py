@@ -3,8 +3,8 @@
 Idempotent like 0092: the baseline is metadata-driven, so on a fresh chain the table
 already exists and ``upgrade`` changes nothing.
 
-Revision ID: 0097_automation_trigger
-Revises: 0096_repair_items
+Revision ID: 0099_automation_trigger
+Revises: 0098_world_document_handed
 Create Date: 2026-12-22
 """
 
@@ -19,8 +19,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0097_automation_trigger"
-down_revision: str | None = "0096_repair_items"
+revision: str = "0099_automation_trigger"
+down_revision: str | None = "0098_world_document_handed"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

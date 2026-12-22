@@ -10,7 +10,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
 DB_ROOT = Path(__file__).resolve().parent.parent
-REVISION = "0097_automation_trigger"
+REVISION = "0099_automation_trigger"
 TABLES = {"automation_trigger"}
 
 
