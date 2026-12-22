@@ -20,13 +20,14 @@ from datetime import UTC, datetime
 from itertools import batched, pairwise
 from typing import Any, Literal
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.redaction import redact_secrets
 from scf_db.models.world import REMOVED_TEXT, WorldDocument
 from scf_world.conflicts import Conflict, functional_conflicts
-from scf_world.decisions import DriftReport, drift
+from scf_world.decisions import DriftReport, FactChange, drift, says_otherwise
 from scf_world.documents import (
     VERSIONS_KEPT,
     content_hash,
@@ -2685,23 +2686,34 @@ class WorldModelService:
         links: Mapping[str, Any] | None = None,
         as_of: datetime | None = None,
         at: datetime | None = None,
+        key: str | None = None,
     ) -> DecisionData:
+        """Record a decision. One with a ``key`` that is recorded already is left as it is."""
         now = self._now()
         found = self._repo.facts_by_ids(workspace_id, list(fact_ids))
         missing = [str(fact_id) for fact_id in fact_ids if fact_id not in found]
         if missing:
             raise NotFoundError(f"no fact(s) {', '.join(missing)}")
-        return self._repo.insert_decision(
-            workspace_id,
-            title=title,
-            outcome=outcome,
-            actor=actor,
-            as_of=ensure_utc(as_of) if as_of is not None else now,
-            at=ensure_utc(at) if at is not None else now,
-            fact_ids=list(fact_ids),
-            links=dict(links or {}),
-            now=now,
-        )
+        try:
+            with self.session.begin_nested():
+                return self._repo.insert_decision(
+                    workspace_id,
+                    title=title,
+                    outcome=outcome,
+                    actor=actor,
+                    as_of=ensure_utc(as_of) if as_of is not None else now,
+                    at=ensure_utc(at) if at is not None else now,
+                    fact_ids=list(fact_ids),
+                    links=dict(links or {}),
+                    now=now,
+                    key=key,
+                )
+        except IntegrityError:
+            earlier = self._repo.decisions_about(workspace_id, key) if key is not None else []
+            for decision in earlier:
+                if decision.key == key:
+                    return decision
+            raise
 
     def get_decision(self, workspace_id: uuid.UUID, decision_id: uuid.UUID) -> DecisionData:
         decision = self._repo.get_decision(workspace_id, decision_id)
@@ -2722,6 +2734,66 @@ class WorldModelService:
             else:
                 live_successors[old_id] = self._live_version(workspace_id, successor).id
         return drift(ordered, live_successors)
+
+    def changes_behind(
+        self, workspace_id: uuid.UUID, decisions: Sequence[DecisionData]
+    ) -> dict[uuid.UUID, list[FactChange]]:
+        """Per decision, the facts it rested on that no longer say what they said (#775)."""
+        now = self._now()
+        rows = self._repo.facts_by_ids(
+            workspace_id, list({fact_id for d in decisions for fact_id in d.fact_ids})
+        )
+        standing: dict[uuid.UUID, FactData | None] = {
+            fact_id: self._standing(workspace_id, fact, now=now)
+            for fact_id, fact in rows.items()
+            if fact.invalidated_at is not None or fact.valid_to is not None
+        }
+        merge_map = self._merge_map(workspace_id, as_of=now) if standing else {}
+
+        def merged(fact: FactData) -> FactData:
+            end = fact.object_id
+            return replace(
+                fact,
+                subject_id=self._resolve_id(fact.subject_id, merge_map),
+                object_id=self._resolve_id(end, merge_map) if end is not None else None,
+            )
+
+        out: dict[uuid.UUID, list[FactChange]] = {}
+        for decision in decisions:
+            for fact_id in decision.fact_ids:
+                if fact_id not in standing:
+                    continue
+                was, stands = rows[fact_id], standing[fact_id]
+                if stands is None:
+                    since = was.invalidated_at or now
+                elif says_otherwise(merged(was), merged(stands)):
+                    since = stands.recorded_at
+                elif holds_at(was, decision.at) and not holds_at(stands, now):
+                    since = stands.valid_to or now
+                else:
+                    continue
+                out.setdefault(decision.id, []).append(
+                    FactChange(was=was, now=stands, since=ensure_utc(since))
+                )
+        return out
+
+    def _standing(
+        self, workspace_id: uuid.UUID, fact: FactData, *, now: datetime
+    ) -> FactData | None:
+        """What stands where ``fact`` stood: a new version of it, or its one-value successor."""
+        live: FactData | None = self._live_version(workspace_id, fact)
+        if live is not None and live.invalidated_at is not None:
+            # Withdrawn, and perhaps stated again since: that is a row of its own.
+            live = None if live.removed_at else self._repo.live_twin(workspace_id, live)
+        if live is None or holds_at(live, now) or live.predicate_key is None:
+            return live
+        relation = self.get_relation(workspace_id, live.predicate_key)
+        if relation is None or not relation.functional or live.mood is not None:
+            return live
+        holding = self.query_facts(
+            workspace_id, subject=live.subject_id, predicate=live.predicate_key, at=now
+        )
+        return next((other for other in holding if other.mood is None), live)
 
 
 __all__ = [

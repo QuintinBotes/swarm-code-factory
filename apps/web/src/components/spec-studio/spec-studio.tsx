@@ -10,17 +10,20 @@ import {
   useSaveGuidedManifest,
   useSaveSpecMarkdown,
   useSaveSpecManifestYaml,
+  useSpecFacts,
   useSpecStudioManifest,
   useSpecStudioMarkdown,
   useSpecStudioYaml,
 } from "@/lib/api/spec-studio";
 import type { SpecManifest } from "@/lib/api/types";
+import { isApprovable } from "@/components/spec/spec-meta";
 import { cn } from "@/lib/utils";
 
 import { CollabMarkdownMode, CollabYamlMode, type SpecCollabConfig } from "./collab-editors";
 import { GuidedMode } from "./guided-mode";
 import { MarkdownMode } from "./markdown-mode";
 import { ReadMode } from "./read-mode";
+import { SpecFactsSection } from "./spec-facts";
 import { VersionHistory } from "./version-history";
 import { YamlMode } from "./yaml-mode";
 
@@ -118,6 +121,8 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
   const manifestQuery = useSpecStudioManifest(specId, client);
   const markdownQuery = useSpecStudioMarkdown(specId, mode === "markdown", client);
   const yamlQuery = useSpecStudioYaml(specId, mode === "yaml", client);
+  const factsQuery = useSpecFacts(specId, client);
+  const facts = factsQuery.isError ? null : factsQuery.data;
 
   const saveGuided = useSaveGuidedManifest(specId, client);
   const saveMarkdown = useSaveSpecMarkdown(specId, client);
@@ -213,6 +218,10 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
         </p>
       ) : (
         <>
+          {/* Beside the approval, and wherever someone looks once a fact has changed. */}
+          {mode === "read" || facts?.facts.some((fact) => fact.changed) ? (
+            <SpecFactsSection facts={facts} approved={!isApprovable(manifest.status)} />
+          ) : null}
           {mode === "guided" && guidedValue ? (
             <GuidedMode
               value={guidedValue}
@@ -311,8 +320,9 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
                 // forever, even after this decision succeeds.
                 rejectSpec.reset();
                 requestChanges.reset();
+                const shown = facts && !facts.unavailable && !facts.recorded;
                 approveSpec.mutate(
-                  { specId },
+                  { specId, ...(shown ? { factIds: facts.facts.map((fact) => fact.id) } : {}) },
                   { onSuccess: () => toast.success("Spec approved") },
                 );
               }}

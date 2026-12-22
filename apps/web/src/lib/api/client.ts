@@ -138,6 +138,7 @@ import type {
   SpecDashboard,
   SpecDraft,
   SpecImport,
+  SpecFacts,
   SpecManifest,
   SpecVersionDetail,
   SpecVersionDiff,
@@ -951,11 +952,16 @@ export class ScfApiClient {
   }
 
   /** Approve a spec — the human gate that advances it out of clarification. */
-  approveSpec(specId: string): Promise<SpecManifest> {
+  approveSpec(specId: string, factIds?: string[]): Promise<SpecManifest> {
     return this.request<SpecManifest>(
       `/spec/specs/${encodeURIComponent(specId)}/approve`,
-      { method: "POST" },
+      { method: "POST", ...(factIds ? { body: { fact_ids: factIds } } : {}) },
     );
+  }
+
+  /** The world-model facts behind a spec's approval, or that would be behind it now (#775). */
+  getSpecFacts(specId: string): Promise<SpecFacts> {
+    return this.request<SpecFacts>(`/spec/specs/${encodeURIComponent(specId)}/facts`);
   }
 
   /** Reject a spec at the human gate — persists the decision + note (409 once approved). */

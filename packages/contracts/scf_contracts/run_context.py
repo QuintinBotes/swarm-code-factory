@@ -24,6 +24,7 @@ __all__ = [
     "RED_TEAM_CHECK",
     "REVIEWS_KEY",
     "SCOPE_KEY",
+    "SPEC_FACTS_TOLD_KEY",
     "TESTS_MODIFIED_KEY",
     "TEST_INTEGRITY_KEY",
 ]
@@ -47,6 +48,9 @@ PULL_REQUEST_KEY = "pull_request"
 #: Every pull request a run opened when it opened more than one, a list shaped
 #: like :data:`PULL_REQUEST_KEY`; its issue's comment lists them all (#379).
 PULL_REQUESTS_KEY = "pull_requests"
+#: Which changes of the facts behind its spec the run's pull request already names (#775):
+#: ``{"digest", "tries", "told"}``.
+SPEC_FACTS_TOLD_KEY = "spec_facts_told"
 #: Each independent review's verdict, findings and model ids (#173).
 REVIEWS_KEY = "reviews"
 #: The check id the independent review is reported under (#173).

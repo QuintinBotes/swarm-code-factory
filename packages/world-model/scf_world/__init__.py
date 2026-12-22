@@ -10,7 +10,7 @@ and decision drift) over ``scf_db`` tables, orchestrated by
 from __future__ import annotations
 
 from scf_world.conflicts import Conflict, functional_conflicts
-from scf_world.decisions import DriftItem, DriftReport, drift
+from scf_world.decisions import DriftItem, DriftReport, FactChange, drift, says
 from scf_world.extraction import (
     DropReason,
     ExtractionDrop,
@@ -113,6 +113,7 @@ __all__ = [
     "EntityProfile",
     "EvidenceData",
     "ExtractionDrop",
+    "FactChange",
     "FactData",
     "FeedbackData",
     "FeedbackOutcome",
@@ -167,6 +168,7 @@ __all__ = [
     "parse_bound",
     "parse_reply",
     "period_end",
+    "says",
     "strip_suffixes",
     "types_compatible",
     "validate_key",

@@ -234,6 +234,7 @@ EXPECTED_MODELS = [
     "WorldEntityPast",
     "WorldDerivation",
     "WorldDecision",
+    "WorldDecisionDue",
     # J outcome feedback (spec J §2.5): one append-only reinforced/weakened
     # row per (run, fact) a closed PR produced.
     "WorldFactFeedback",

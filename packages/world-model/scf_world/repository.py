@@ -289,6 +289,21 @@ def _evidence_data(row: WorldEvidence) -> EvidenceData:
     )
 
 
+def _decision_data(row: WorldDecision) -> DecisionData:
+    return DecisionData(
+        id=row.id,
+        title=row.title,
+        outcome=row.outcome,
+        actor=row.actor,
+        as_of=ensure_utc(row.as_of),
+        at=ensure_utc(row.at),
+        fact_ids=tuple(uuid.UUID(str(f)) for f in row.fact_ids),
+        links=dict(row.links),
+        created_at=ensure_utc(row.created_at),
+        key=row.key,
+    )
+
+
 class WorldRepository:
     """Workspace-scoped SQL over the world tables (flush-only)."""
 
@@ -844,6 +859,17 @@ class WorldRepository:
         )
         if removals.refuses(hashes):
             raise RemovedError("this fact was removed for good, so it can't be added again")
+
+    def live_twin(self, workspace_id: uuid.UUID, fact: FactData) -> FactData | None:
+        """The live fact that says exactly what ``fact`` says."""
+        row = self._session.scalar(
+            select(WorldFact).where(
+                WorldFact.workspace_id == workspace_id,
+                WorldFact.dedup_key == fact.dedup_key,
+                WorldFact.invalidated_at.is_(None),
+            )
+        )
+        return _fact_data(row) if row is not None else None
 
     def _fact_row(self, workspace_id: uuid.UUID, fact_id: uuid.UUID) -> WorldFact | None:
         row = self._session.get(WorldFact, fact_id)
@@ -1574,9 +1600,11 @@ class WorldRepository:
         fact_ids: Sequence[uuid.UUID],
         links: Mapping[str, Any],
         now: datetime,
+        key: str | None = None,
     ) -> DecisionData:
         row = WorldDecision(
             workspace_id=workspace_id,
+            key=key,
             title=title,
             outcome=outcome,
             actor=actor,
@@ -1589,33 +1617,25 @@ class WorldRepository:
         )
         self._session.add(row)
         self._session.flush()
-        return DecisionData(
-            id=row.id,
-            title=row.title,
-            outcome=row.outcome,
-            actor=row.actor,
-            as_of=ensure_utc(row.as_of),
-            at=ensure_utc(row.at),
-            fact_ids=tuple(uuid.UUID(str(f)) for f in row.fact_ids),
-            links=dict(row.links),
-            created_at=ensure_utc(row.created_at),
-        )
+        return _decision_data(row)
 
     def get_decision(self, workspace_id: uuid.UUID, decision_id: uuid.UUID) -> DecisionData | None:
         row = self._session.get(WorldDecision, decision_id)
         if row is None or row.workspace_id != workspace_id:
             return None
-        return DecisionData(
-            id=row.id,
-            title=row.title,
-            outcome=row.outcome,
-            actor=row.actor,
-            as_of=ensure_utc(row.as_of),
-            at=ensure_utc(row.at),
-            fact_ids=tuple(uuid.UUID(str(f)) for f in row.fact_ids),
-            links=dict(row.links),
-            created_at=ensure_utc(row.created_at),
+        return _decision_data(row)
+
+    def decisions_about(self, workspace_id: uuid.UUID, prefix: str) -> list[DecisionData]:
+        """The decisions whose key starts with ``prefix``, oldest first."""
+        rows = self._session.scalars(
+            select(WorldDecision)
+            .where(
+                WorldDecision.workspace_id == workspace_id,
+                WorldDecision.key.startswith(prefix, autoescape=True),
+            )
+            .order_by(WorldDecision.created_at, WorldDecision.id)
         )
+        return [_decision_data(row) for row in rows]
 
     # --- outcome feedback (append-only, spec J §2.5) -------------------- #
 

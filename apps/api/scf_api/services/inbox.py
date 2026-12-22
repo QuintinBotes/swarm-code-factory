@@ -14,7 +14,8 @@ Items are read from where each waiting state is already recorded, never copied:
   until a new commit is pushed, a new attempt starts or the pull request closes;
 * ``factory_paused``: a pause in force over the workspace, and for a day after it ends
   ``factory_resumed`` (#610);
-* ``deploy_gate``, ``spec_question``, ``incident``, ``budget_over_cap`` and ``page``: see
+* ``deploy_gate``, ``spec_question``, ``spec_fact_changed``, ``incident``,
+  ``budget_over_cap`` and ``page``: see
   :mod:`scf_api.services.inbox_sources` (#617).
 
 Each names its :class:`ExceptionReason`, which the inbox groups by (#625).

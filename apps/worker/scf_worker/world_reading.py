@@ -288,8 +288,11 @@ def _prune(session: Session, claim: Claim) -> None:
 
 
 def _sweep_task() -> list[str]:  # pragma: no cover - prod seam
+    from scf_api.settings import get_settings
+    from scf_worker.spec_approvals import follow_spec_approvals
     from scf_worker.tasks.pm_dispatch import _session_factory
 
+    follow_spec_approvals(_session_factory(), get_settings().spec_root, now=_utc_now())
     return sweep(
         _session_factory(),
         # A worker too busy to start one in ten minutes is asked again by a later sweep.

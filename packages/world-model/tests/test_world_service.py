@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import pairwise
 
@@ -19,6 +21,7 @@ from scf_world import (
     InvalidatedReason,
     Layer,
     ModelNotConfiguredError,
+    Mood,
     NotFoundError,
     RelationKind,
     SourceKind,
@@ -1186,6 +1189,117 @@ def test_decision_drift_names_successor(service: WorldModelService, session: Ses
     assert drifted[0].fact_id == ids[0]
     assert drifted[0].status == "superseded"
     assert drifted[0].superseded_by == successor.fact.id
+
+
+def _replaced(service: WorldModelService, fact_id: uuid.UUID, **changed: object) -> None:
+    said = {"phrase": "based in", "subject_name": "Acme", "predicate_key": "based_in"}
+    statement = {**said, "value": "Berlin", "valid_from_text": "2020", **changed}
+    service.supersede(
+        WS,
+        fact_id,
+        StatementInput(**statement),  # type: ignore[arg-type]
+        source_kind=PERSON,
+        actor="u2",
+    )
+
+
+def _merged_away(service: WorldModelService, fact_id: uuid.UUID) -> None:
+    named = StatementInput(phrase="sells", subject_name="Globex", value="widgets")
+    other = service.assert_input(WS, named, source_kind=PERSON, actor="u2").fact
+    acme = service.get_fact(WS, fact_id).subject_id
+    service.merge_entities(WS, survivor_id=other.subject_id, merged_id=acme, actor="u2")
+
+
+def _stated_again(service: WorldModelService, fact_id: uuid.UUID) -> None:
+    service.retract(WS, fact_id, actor="u2")
+    service.assert_input(
+        WS, _based("Acme", "Berlin", valid_from="2020"), source_kind=PERSON, actor="u2"
+    )
+
+
+def _moved(service: WorldModelService, _fact_id: uuid.UUID) -> None:
+    service.assert_input(
+        WS, _based("Acme", "Munich", valid_from="2024"), source_kind=PERSON, actor="u2"
+    )
+
+
+@pytest.mark.usefixtures("based_in")
+@pytest.mark.parametrize(
+    ("change", "now"),
+    [
+        # What a fact says: these matter to who approved something because of it (#775).
+        pytest.param(lambda s, f: _replaced(s, f, value="Paris"), "Paris", id="value"),
+        pytest.param(lambda s, f: _replaced(s, f, subject_name="Beta"), "Berlin", id="subject"),
+        pytest.param(lambda s, f: _replaced(s, f, valid_from_text="2021"), "Berlin", id="start"),
+        pytest.param(lambda s, f: _replaced(s, f, valid_to_text="2023"), "Berlin", id="end"),
+        pytest.param(lambda s, f: _replaced(s, f, mood=Mood.PLAN), "Berlin", id="mood"),
+        pytest.param(
+            lambda s, f: _replaced(s, f, phrase="left", predicate_key=None), "Berlin", id="relation"
+        ),
+        pytest.param(_moved, "Munich", id="one-value successor"),
+        pytest.param(lambda s, f: s.retract(WS, f, actor="u2"), None, id="withdrawn"),
+        # Another row that says the same: these don't.
+        pytest.param(lambda s, f: _replaced(s, f, confidence=0.4), "same", id="confidence"),
+        pytest.param(_merged_away, "same", id="merged name"),
+        pytest.param(_stated_again, "same", id="withdrawn and stated again"),
+        pytest.param(lambda s, f: None, "same", id="nothing"),
+    ],
+)
+def test_which_changes_behind_a_decision_matter(
+    service: WorldModelService,
+    session: Session,
+    clock: FakeClock,
+    change: Callable[[WorldModelService, uuid.UUID], object],
+    now: str | None,
+) -> None:
+    fact = service.assert_input(
+        WS, _based("Acme", "Berlin", valid_from="2020"), source_kind=PERSON, actor="u1"
+    ).fact
+    decision = service.record_decision(WS, title="x", actor="u1", fact_ids=[fact.id], key="spec:1")
+    session.commit()
+    clock.tick(hours=1)
+
+    change(service, fact.id)
+    session.commit()
+
+    found = service.changes_behind(WS, [decision]).get(decision.id, [])
+    if now == "same":
+        assert found == []
+        return
+    [changed] = found
+    assert (changed.was.id, changed.was.value) == (fact.id, "Berlin")
+    assert (changed.now.value if changed.now else None) == now
+    assert changed.since == clock.now
+
+
+@pytest.mark.usefixtures("based_in")
+def test_a_fact_that_ran_out_since_a_decision_is_a_change(
+    service: WorldModelService, session: Session, clock: FakeClock
+) -> None:
+    said = replace(_based("Acme", "Berlin", valid_from="2020"), valid_to_text="2026-02")
+    fact = service.assert_input(WS, said, source_kind=PERSON, actor="u1").fact
+    decision = service.record_decision(WS, title="x", actor="u1", fact_ids=[fact.id])
+    session.commit()
+    assert service.changes_behind(WS, [decision]) == {}
+
+    clock.tick(days=90)
+
+    [changed] = service.changes_behind(WS, [decision])[decision.id]
+    assert changed.since == _dt(2026, 3)
+
+
+def test_a_decision_with_a_key_is_recorded_once(
+    service: WorldModelService, session: Session
+) -> None:
+    first = service.record_decision(WS, title="first", actor="u1", fact_ids=[], key="spec:1")
+    session.commit()
+    again = service.record_decision(WS, title="again", actor="u2", fact_ids=[], key="spec:1")
+    assert (again.id, again.title) == (first.id, "first")
+    # Another workspace has its own, and a decision without a key is never the same one.
+    other = service.record_decision(WS2, title="other", actor="u1", fact_ids=[], key="spec:1")
+    assert other.id != first.id
+    plain = [service.record_decision(WS, title="p", actor="u1", fact_ids=[]).id for _ in "ab"]
+    assert len(set(plain)) == 2
 
 
 def test_supersede_duplicating_another_live_fact_is_refused(

@@ -34,6 +34,7 @@ from scf_api.services.held_out import record_result, scenarios_for_run
 from scf_api.services.projection_service import read_spec, spec_criteria
 from scf_api.services.repairs import proposal_for
 from scf_api.services.run_plan import PlanChanged, approved_plan
+from scf_api.services.spec_facts import changed_since_approval
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
 from scf_approval.models import ApprovalRequest as DomainApprovalRequest
 from scf_approval.models import GateType
@@ -66,6 +67,7 @@ from scf_contracts.run_context import (
     PULL_REQUEST_KEY,
     RED_TEAM_CHECK,
     REVIEWS_KEY,
+    SPEC_FACTS_TOLD_KEY,
     TESTS_MODIFIED_KEY,
 )
 from scf_contracts.run_events import RunEventDraft, RunEventType
@@ -1898,6 +1900,9 @@ def open_pr_service(
             task = session.get(Task, workflow_run.task_id)
             if task is not None and resolve_task_bases(session, inp.workspace_id, task):
                 session.commit()
+            changed = changed_since_approval(
+                session, workspace_id=inp.workspace_id, spec_id=task.spec_id if task else None
+            )
             agent_run = _attempt_agent_run(
                 session, inp.workflow_run_id, inp.workspace_id, inp.attempt
             )
@@ -1975,6 +1980,8 @@ def open_pr_service(
             )
         if e2e := checked.get(E2E_CHECK):  # what proved user-facing behaviour (#404)
             body += "\n\n" + _E2E_SAYS.get(e2e, f"End-to-end check `{E2E_CHECK}`: `{e2e}`.")
+        if changed is not None:  # the run went on; whoever merges must know (#775)
+            body += f"\n\n{changed[0]}"
         with factory() as session:
             # Signed before a person sees the pull request, once per head commit (#175).
             attestation = AttestationService(session).attest_pull_request(
@@ -2007,6 +2014,8 @@ def open_pr_service(
             # The branch and head a revision continues from (#387).
             opened = {"number": pr.number, "url": pr.url, "branch": str(branch), "head": str(head)}
             update: dict[str, Any] = {PULL_REQUEST_KEY: opened}
+            if changed is not None and not workflow_run.context.get(PULL_REQUEST_KEY):
+                update[SPEC_FACTS_TOLD_KEY] = {"digest": changed[1], "tries": 0, "told": True}
             if inp.review is not None and not replied:
                 done = workflow_run.context.get(REVIEW_REPLIES_KEY) or []
                 update[REVIEW_REPLIES_KEY] = [*done, inp.review.get("review_id")]

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_api.services.run_hold import held_because
+from scf_api.services.spec_facts import facts_to_show, spec_of_run
 from scf_api.services.spec_version_service import list_versions
 from scf_approval.models import (
     ApprovalAction,
@@ -176,6 +177,31 @@ class _RunGateProvider:
 
 class SpecGateProvider(_RunGateProvider):
     gate_type: ClassVar[GateType] = GateType.SPEC
+
+    def _add(
+        self,
+        context: ApprovalContext,
+        session: Session,
+        run: WorkflowRun | None,
+        criteria: dict[str, str],
+    ) -> None:
+        """The world-model facts the spec rests on; the person's decision names them (#775)."""
+        spec_id = spec_of_run(session, run.workspace_id, run.id) if run is not None else None
+        if run is None or spec_id is None:
+            return
+        facts = facts_to_show(session, workspace_id=run.workspace_id, spec_id=spec_id)
+        if facts is None:
+            context.risk_flags.append(
+                RiskFlag(
+                    category="knowledge",
+                    message="The facts behind this spec could not be looked up.",
+                    source="world_model",
+                )
+            )
+            return
+        context.knowledge_refs = [
+            {"fact_id": str(fact.id), "title": fact.text, "path": fact.source} for fact in facts
+        ]
 
 
 class PlanGateProvider(_RunGateProvider):

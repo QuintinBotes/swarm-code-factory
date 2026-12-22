@@ -9,8 +9,11 @@ Each is read from the surface a person resolves it on and only for a caller who 
 * ``page``: what paged the workspace in the last week, until the caller marks it done.
 * ``autonomy_proposal`` and ``autonomy_lowered``: a promotion to confirm, and a fuse
   trip of the last day (#624).
+* ``spec_fact_changed``: a fact behind an approved spec changed, for the person who
+  approved the spec and the one who last wrote it (#775).
 
-All take the write permission but a budget and the autonomy items, which take an admin.
+All take the write permission but a budget and the autonomy items, which take an admin,
+and the last, which is for these two people whatever their role.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from sqlalchemy.orm import Session
 from scf_api.auth.rbac import Permission, can
 from scf_api.deps import Principal
 from scf_api.schemas.inbox import InboxItem
-from scf_api.services import autonomy
+from scf_api.services import autonomy, spec_facts
 from scf_api.services.deployment_service import authorize_approver
 from scf_api.services.incident_service import CLOSED_STATES, lifecycle
 from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -232,8 +235,8 @@ def source_items(
     analytics: ObservabilityAnalyticsService,
 ) -> list[InboxItem]:
     """The items of these kinds the caller may act on, in no order."""
-    items: list[InboxItem] = []
     workspace_id = principal.workspace_id
+    items = spec_facts.inbox_items(session, workspace_id, principal.user_id)
     if can(principal.role, Permission.WRITE):
         items += _deploy_gates(session, workspace_id, principal)
         items += _spec_questions(session, principal, specs)

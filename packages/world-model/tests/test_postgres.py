@@ -1276,3 +1276,27 @@ def test_what_was_removed_for_good_stays_away_when_a_document_comes_back(
     session.commit()
     live = [f for f in world.query_facts(WS) if f.predicate_key != "known_as"]
     assert [(f.phrase, f.value) for f in live] == [("costs", "40")]
+
+
+def test_two_approvals_at_once_record_one_decision(pg_factory: sessionmaker[Session]) -> None:
+    """#775: the unique key decides, not a look before the write."""
+    workspace = _workspace(pg_factory)
+    ready = threading.Barrier(2)
+
+    def approve(actor: str) -> uuid.UUID:
+        with pg_factory() as session:
+            world = WorldModelService(WorldRepository(session))
+            assert world.repository.decisions_about(workspace, "spec:") == []
+            ready.wait(timeout=30)
+            decision = world.record_decision(
+                workspace, title="approved", actor=actor, fact_ids=[], key="spec:1:v1"
+            )
+            session.commit()
+            return decision.id
+
+    with ThreadPoolExecutor(2) as pool:
+        ids = set(pool.map(approve, ("ana", "ben")))
+    assert len(ids) == 1
+    with pg_factory() as session:
+        [kept] = WorldRepository(session).decisions_about(workspace, "spec:")
+        assert kept.id in ids

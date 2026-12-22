@@ -216,6 +216,8 @@ class ApprovalDecisionRequest(BaseModel):
 
     decision: ApprovalAction
     note: str | None = None
+    #: On a run's ``spec`` gate: the world-model facts the person had on the screen (#775).
+    fact_ids: list[UUID] | None = Field(default=None, max_length=30)
 
     @field_validator("note")
     @classmethod

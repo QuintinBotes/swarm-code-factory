@@ -414,6 +414,8 @@ class DecisionData:
     fact_ids: tuple[uuid.UUID, ...]
     links: Mapping[str, Any]
     created_at: datetime
+    #: What it is about, when it is recorded once only (#775).
+    key: str | None = None
 
 
 __all__ = [

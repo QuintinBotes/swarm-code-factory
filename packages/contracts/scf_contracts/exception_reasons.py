@@ -38,6 +38,8 @@ class ExceptionReason(enum.StrEnum):
     APPROVAL_EXPIRED = "approval_expired"
     CHANGES_REQUESTED = "changes_requested"
     SPEC_QUESTION = "spec_question"
+    #: A fact that an approved spec rests on says something else now (#775).
+    SPEC_FACT_CHANGED = "spec_fact_changed"
     #: A repository meets the bar for more autonomy; only an admin raises it (#624).
     AUTONOMY_PROPOSAL = "autonomy_proposal"
     NEEDS_HUMAN_INPUT = "needs_human_input"
