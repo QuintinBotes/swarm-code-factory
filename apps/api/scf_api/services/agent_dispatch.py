@@ -447,7 +447,7 @@ def start_governed_run(
     every problem it has in the one refusal (#724).
     Returns the workflow run's id and the id its first agent step will take.
     Server-owned and tracker context keys are stripped: ``server_context`` is
-    SCF's own provenance for a tracker reference.
+    SCF's own provenance for a tracker reference or an A2A message.
     """
     from scf_api.services.workflow_engine import select_workflow_engine
     from scf_workflow.exceptions import DuplicateRunError
@@ -505,6 +505,8 @@ def start_governed_run(
         # The agent renders the tracker item's text as untrusted data under this label.
         trigger["source_label"] = server_context.get("source")
         trigger["tracker"] = server_context.get("tracker")
+        if "a2a" in server_context:  # what the A2A message named (#211)
+            trigger["a2a"] = server_context["a2a"]
     engine = select_workflow_engine(session=session, workspace_id=workspace_id)
     assert isinstance(engine, TemporalWorkflowEngine)  # the caller selected the durable engine
     try:

@@ -31,6 +31,11 @@
 		reverse_proxy api:8000
 	}
 
+	# The A2A Agent Card, which clients look for at the domain root.
+	handle /.well-known/agent-card.json {
+		reverse_proxy api:8000
+	}
+
 	handle_path /mcp/* {
 		reverse_proxy mcp-gateway:8001
 	}

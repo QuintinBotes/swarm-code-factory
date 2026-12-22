@@ -46,6 +46,12 @@
 		reverse_proxy api:8000
 	}
 
+	# The A2A Agent Card (scf_api.routers.a2a), which clients look for at the domain
+	# root. The interface it declares is under /api like every other route.
+	handle /.well-known/agent-card.json {
+		reverse_proxy api:8000
+	}
+
 	# Realtime WebSockets (scf_api.routers.realtime): board push (`/ws`) and
 	# CRDT spec co-editing (`/ws/spec/{spec_id}`). These mount at the API app
 	# ROOT — `app.include_router(realtime_router)` with no prefix (see
