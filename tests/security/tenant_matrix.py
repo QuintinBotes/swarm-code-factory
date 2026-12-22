@@ -43,6 +43,12 @@ _RULE = {
 #: A board route's rule, sent to the caller's own repository connection.
 _ROUTE = {"priority": 0, "targets": [{"repository_connection_id": "{RepositoryConnection}"}]}
 
+_WORLD_RULE = {
+    "class": "a_class",
+    "when": {"conditions": [{"field": "known_as", "op": "is_null"}]},
+    "then": {"label": "a"},
+}
+
 #: How workspace A's instance of each resource type is made, in order: a create route
 #: called by A's admin (the id is read from the response's ``id``), or a model whose row
 #: is inserted with these columns. ``"{Type}"`` stands for A's instance of that type.
@@ -225,11 +231,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         {
             "key": "a_rule",
             "name": "A",
-            "definition": {
-                "class": "a_class",
-                "when": {"conditions": [{"field": "known_as", "op": "is_null"}]},
-                "then": {"label": "a"},
-            },
+            "definition": _WORLD_RULE,
         },
     ),
     ("RuleKey", "=a_rule", {}),
@@ -1035,6 +1037,7 @@ BODIES: dict[str, Any] = {
     },
     "POST /world/proposals object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
+    "PUT /world/rules/{key}": {"name": "x", "definition": _WORLD_RULE},
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
     "POST /runner/leases run_id": {"runner_id": "{ExternalRunner}"},
@@ -2139,6 +2142,7 @@ MCP_TOOLS: dict[str, str] = {
     "world_timeline entity_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
+    "world_rule_matches entity_id": "WorldEntity",
     "world_paths from_id": "WorldEntity",
     "world_paths to_id": "WorldEntity2",
     "spec_list project_id": "Project",
