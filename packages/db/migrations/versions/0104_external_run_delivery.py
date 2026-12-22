@@ -3,8 +3,8 @@
 Adds the repository target SCF resolved, the result waiting for close-out and the
 size-capped git bundle, which is emptied after close-out. No existing row is rewritten.
 
-Revision ID: 0099_external_run_delivery
-Revises: 0098_external_runner
+Revision ID: 0104_external_run_delivery
+Revises: 0101_external_runner
 Create Date: 2026-12-22
 """
 
@@ -15,8 +15,8 @@ from alembic import op
 
 from scf_db.base import json_type
 
-revision = "0099_external_run_delivery"
-down_revision = "0098_external_runner"
+revision = "0104_external_run_delivery"
+down_revision = "0101_external_runner"
 branch_labels = None
 depends_on = None
 
@@ -41,7 +41,7 @@ def _columns() -> set[str]:
 
 
 def upgrade() -> None:
-    # On a fresh database 0098 already created these from the metadata.
+    # On a fresh database 0101 already created these from the metadata.
     existing = _columns()
     for column in _new():
         if column.name not in existing:

@@ -84,6 +84,7 @@ EXPECTED_MODELS = [
     "MCPIndexedResource",
     # F21 automation tables.
     "AutomationRule",
+    "AutomationTrigger",
     "AutomationExecution",
     "HeldAutomationAction",
     "IntegrationQueueEntry",
