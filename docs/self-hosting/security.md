@@ -126,7 +126,7 @@ uv run scf-cli github create-app --repo <owner>/<name>   # --org if the owner is
 ```
 
 The command opens GitHub in your browser with the App's permissions filled in (contents
-and pull requests read and write, checks read; its webhook is off). Confirm it there, then
+and pull requests read and write, checks and issues read; its webhook is off). Confirm it there, then
 install it on the repository. The command stores the App in the workspace, as below, and
 prints its ids. It also writes the private key and the webhook secret to
 `deploy/secrets/github-app.pem` and `deploy/secrets/github-webhook-secret`, mode 600,
