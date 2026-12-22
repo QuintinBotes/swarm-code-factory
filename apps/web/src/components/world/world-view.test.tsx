@@ -2629,6 +2629,316 @@ describe("Rules tab", () => {
   });
 });
 
+describe("What if", () => {
+  const plan = {
+    id: "s1",
+    name: "Move to Paris",
+    at: "2026-03-01T00:00:00Z",
+    as_of: "2026-02-01T00:00:00Z",
+    started_at: "2026-02-01T00:00:00Z",
+    owner_name: "Sam",
+    can_edit: true,
+    changes: [
+      {
+        action: "change" as const,
+        fact_id: "f2",
+        fact: "Ada Lovelace born in London",
+        text: "Ada Lovelace born in Paris",
+        statement: { subject_id: "e1", phrase: "born in", value: "Paris" },
+      },
+      {
+        action: "add" as const,
+        fact_id: null,
+        fact: null,
+        text: null,
+        statement: null,
+      },
+    ],
+  };
+  const dates = {
+    valid_from: "1815-01-01T00:00:00Z",
+    valid_from_precision: "year",
+    valid_to: null,
+    valid_to_precision: "unknown",
+  };
+  const subject = { id: "e1", label: "Ada Lovelace", type_key: "person" };
+  const result = {
+    refused: null,
+    problems: ["the rule busy looks at too much"],
+    added: [
+      {
+        text: "Ada Lovelace lives in France",
+        subject,
+        ...dates,
+        rule: "transitive",
+        because: ["Ada Lovelace born in Paris", "Paris in France"],
+      },
+    ],
+    gone: [
+      {
+        text: "Ada Lovelace born in London",
+        subject,
+        ...dates,
+        rule: null,
+        because: [],
+      },
+    ],
+    conflicts: [
+      {
+        kind: "functional_overlap",
+        detail: "Two different birthplaces.",
+        facts: ["Ada Lovelace born in Paris", "Ada Lovelace born in York"],
+      },
+    ],
+    specs: [{ spec_key: "SPEC-7", name: "Birth notices", version: 3 }],
+    changed: {
+      items: [
+        {
+          kind: "asserted",
+          fact_id: "f8",
+          occurred_at: "2026-02-03T00:00:00Z",
+          reason: null,
+          old_value: null,
+          new_value: "Rome",
+          fact: fact({ id: "f8", phrase: "visited" }),
+        },
+      ],
+      things: { e1: subject },
+      next_cursor: null,
+    },
+  };
+
+  function scenarioClient(role = "member", more: MockClient = {}) {
+    const mine = role !== "viewer";
+    return makeClient({
+      me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
+      listWorldScenarios: vi.fn(() =>
+        Promise.resolve({ items: [{ ...plan, can_edit: mine }] }),
+      ),
+      getWorldScenario: vi.fn(() =>
+        Promise.resolve({ ...plan, can_edit: mine }),
+      ),
+      getWorldScenarioResult: vi.fn(() => Promise.resolve(result)),
+      createWorldScenario: vi.fn(() =>
+        Promise.resolve({ ...plan, id: "s2", changes: [] }),
+      ),
+      setWorldScenarioChanges: vi.fn(() => Promise.resolve(plan)),
+      deleteWorldScenario: vi.fn(() => Promise.resolve()),
+      suggestWorldScenario: vi.fn(() =>
+        Promise.resolve({ proposal_ids: ["p1", "p2"] }),
+      ),
+      listWorldClasses: vi.fn(() => Promise.resolve({ items: [] })),
+      listWorldRelations: vi.fn(() =>
+        Promise.resolve({
+          items: [
+            {
+              key: "born_in",
+              label: "born in",
+              range_class: "value",
+              value_type: "text",
+            },
+          ],
+        }),
+      ),
+      checkWorldVocabulary: vi.fn(() => Promise.resolve({ items: [] })),
+      ...more,
+    });
+  }
+
+  async function openPlan(client: ScfApiClient) {
+    renderView(client);
+    fireEvent.click(screen.getByRole("tab", { name: "What if" }));
+    fireEvent.change(await screen.findByLabelText("Scenario"), {
+      target: { value: "s1" },
+    });
+    await screen.findByRole("heading", { name: "Would be so" });
+  }
+
+  it("shows the changes, and all that would follow from them", async () => {
+    await openPlan(scenarioClient());
+
+    expect(
+      screen.getByText("Scenario: nothing here is real"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Changes" })).toHaveTextContent(
+      "Change: Ada Lovelace born in London → Ada Lovelace born in Paris",
+    );
+    const follows = screen.getByRole("region", { name: "What would follow" });
+    for (const text of [
+      /Ada Lovelace lives in France/,
+      /Because the relation carries on from thing to thing, from: Ada Lovelace born in Paris; Paris in France/,
+      /^Ada Lovelace born in London/,
+      /Ada Lovelace born in Paris and Ada Lovelace born in York/,
+      /Birth notices/,
+      /the rule busy looks at too much/,
+      /Ada Lovelace visited: nothing → Rome/,
+    ]) {
+      expect(within(follows).getAllByText(text).length).toBeGreaterThan(0);
+    }
+    expect(await seriousAxeViolations()).toEqual([]);
+  });
+
+  it("says which limit it goes over, and shows no half result", async () => {
+    renderView(
+      scenarioClient("member", {
+        getWorldScenarioResult: vi.fn(() =>
+          Promise.resolve({
+            ...result,
+            refused: "This took longer than 30 seconds to work out.",
+          }),
+        ),
+      }),
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "What if" }));
+    fireEvent.change(await screen.findByLabelText("Scenario"), {
+      target: { value: "s1" },
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This took longer than 30 seconds",
+    );
+    expect(screen.queryByRole("heading", { name: "Would be so" })).toBeNull();
+    expect(screen.getByText(/nothing → Rome/)).toBeInTheDocument();
+  });
+
+  it("adds a fact beside the changes that are there, and undoes one", async () => {
+    const client = scenarioClient();
+    await openPlan(client);
+    const kept = {
+      action: "change",
+      fact_id: "f2",
+      statement: plan.changes[0].statement,
+    };
+
+    const dialog = await open("Add a fact");
+    fireEvent.change(dialog.getByLabelText("Thing"), {
+      target: { value: "Byron" },
+    });
+    await dialog.findByRole("option", { name: "born in" });
+    fireEvent.change(dialog.getByLabelText("Relation"), {
+      target: { value: "born_in" },
+    });
+    fireEvent.change(dialog.getByLabelText("Value"), {
+      target: { value: "Dover" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(client.setWorldScenarioChanges).toHaveBeenCalledWith("s1", [
+        kept,
+        {
+          action: "add",
+          fact_id: null,
+          statement: {
+            subject: "Byron",
+            phrase: "born in",
+            predicate_key: "born_in",
+            valid_from: null,
+            valid_to: null,
+            value: "Dover",
+          },
+        },
+      ]),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Undo: Ada Lovelace born in London → Ada Lovelace born in Paris",
+      }),
+    );
+    await waitFor(() =>
+      expect(client.setWorldScenarioChanges).toHaveBeenLastCalledWith("s1", []),
+    );
+  });
+
+  it("starts from a fact and the moments that are set, and leaves the fact as it is", async () => {
+    const client = scenarioClient();
+    await selectAda(client);
+    fireEvent.change(screen.getByLabelText("Known as of (as_of)"), {
+      target: { value: "2026-01-05T10:00" },
+    });
+
+    const dialog = await open("What if: born in London");
+    fireEvent.change(dialog.getByLabelText("What if"), {
+      target: { value: "change" },
+    });
+    fireEvent.change(dialog.getByLabelText("Value"), {
+      target: { value: "Paris" },
+    });
+    fireEvent.change(dialog.getByLabelText("Its name"), {
+      target: { value: "Paris" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "See what follows" }));
+
+    await screen.findByText("Scenario: nothing here is real");
+    expect(client.createWorldScenario).toHaveBeenCalledWith({
+      name: "Paris",
+      at: undefined,
+      as_of: new Date("2026-01-05T10:00").toISOString(),
+    });
+    expect(client.setWorldScenarioChanges).toHaveBeenCalledWith("s2", [
+      {
+        action: "change",
+        fact_id: "f2",
+        statement: expect.objectContaining({ subject_id: "e1", value: "Paris" }),
+      },
+    ]);
+    expect(client.getWorldScenario).toHaveBeenCalledWith("s2");
+    expect(screen.getAllByRole("heading", { name: "What if" })[0]).toHaveFocus();
+  });
+
+  it("keeps no new scenario when the fact can't go in it", async () => {
+    const client = scenarioClient("member", {
+      setWorldScenarioChanges: vi.fn(() =>
+        Promise.reject(new ApiError(422, "no", { detail: "not this one" })),
+      ),
+    });
+    await selectAda(client);
+    const dialog = await open("What if: born in London");
+    fireEvent.change(dialog.getByLabelText("Its name"), {
+      target: { value: "Gone" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "See what follows" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("not this one");
+    expect(client.deleteWorldScenario).toHaveBeenCalledWith("s2");
+  });
+
+  it("turns into suggestions, and is thrown away, each only when asked", async () => {
+    const client = scenarioClient();
+    await openPlan(client);
+
+    let dialog = await open("Turn into suggestions");
+    expect(client.suggestWorldScenario).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "Suggest" }));
+    expect(
+      await screen.findByText("2 suggestions wait on the Proposals tab."),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    dialog = await open("Throw away");
+    fireEvent.click(dialog.getByRole("button", { name: "Throw away" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Scenario: nothing here is real")).toBeNull(),
+    );
+    expect(client.deleteWorldScenario).toHaveBeenCalledWith("s1");
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "What if" })).toHaveFocus(),
+    );
+  });
+
+  it("lets a viewer read one, and change nothing", async () => {
+    await openPlan(scenarioClient("viewer"));
+    for (const name of [
+      "Start a scenario",
+      "Add a fact",
+      "Turn into suggestions",
+      "Throw away",
+      /^Undo/,
+    ]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+  });
+});
+
 describe("export (#776)", () => {
   it("gives an admin a download of the facts at the moment that is set, or the vocabulary", async () => {
     renderView(makeClient({ me: vi.fn(() => Promise.resolve({ role: "admin" })) }));

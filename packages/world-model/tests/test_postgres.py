@@ -51,6 +51,7 @@ from scf_db.models import (
     WorldFact,
     WorldMessage,
     WorldRemoval,
+    WorldScenario,
 )
 from scf_knowledge.stores import PgVectorStore, rebuild_bm25_stats
 from scf_knowledge.sync import full_sync
@@ -58,8 +59,10 @@ from scf_world import (
     ConflictError,
     FactData,
     FeedbackOutcome,
+    ForbiddenError,
     InvalidatedReason,
     Layer,
+    NotFoundError,
     Precision,
     ProposalStatus,
     RelationKind,
@@ -74,7 +77,9 @@ from scf_world import (
     held_at,
     holds_at,
     rules,
+    scenarios,
 )
+from scf_world.decisions import says
 from scf_world.documents import claim_document, document_ref, prune_versions, reserve
 from scf_world.duplicates import (
     Answer,
@@ -88,6 +93,7 @@ from scf_world.opinions import Opinion, next_question, opinions_on, record_opini
 from scf_world.reading import Reading
 from scf_world.removal import RemovalChangedError, plan_removal, remove_fact
 from scf_world.rules import RuleDefinition, RuleThen
+from scf_world.scenarios import Change
 from scf_world.time import WorldBound
 from scf_world.versions import delete_document, forget_deleted, restore_document
 
@@ -905,6 +911,22 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
             error="'zanzibarite ltd' is not a table",
         )
     )
+    # A scenario that says it again in other words, and one that changes it (#783).
+    plan = scenarios.create_scenario(
+        world, WS, user_id=user.id, name="Acme without Zanzibarite Ltd"
+    )
+    also = StatementInput(phrase="pays", subject_id=acme.id, value="Zanzibarite Ltd monthly")
+    instead = replace(same, phrase="rival of")
+    stays = StatementInput(phrase="sells", subject_id=acme.id, value="nails")
+    scenarios.set_changes(
+        world,
+        plan,
+        [
+            Change("add", statement=also),
+            Change("change", newest.id, instead),
+            Change("add", statement=stays),
+        ],
+    )
     session.commit()
     return newest.id
 
@@ -981,6 +1003,8 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_database_question.question",
         "world_database_question.parameters",
         "world_database_question.error",
+        "world_scenario.name",
+        "world_scenario_change.payload",
         "retrieval_chunk.content",
         "retrieval_chunk.tsv",
         "retrieval_term_stats.term",
@@ -1000,6 +1024,12 @@ def test_removing_a_fact_leaves_its_words_nowhere(
     chat = session.scalars(select(WorldMessage.text)).all()
     assert sorted(chat) == ["It sells nails [1].", *["[removed]"] * 4]
     assert session.scalars(select(WorldEntityVector.id)).all() == [], "made from its words"
+    scenario = session.scalars(select(WorldScenario)).one()
+    left = scenarios.changes_of(world, scenario)
+    assert [bool(change.payload) for change in left] == [False, False, True]
+    problems = scenarios.work_out(world, scenario).problems
+    assert [text for text in problems if "removed for good" in text] == list(problems)
+    assert len(problems) == 2
     # Nothing else was deleted but the stored answer, and the index still counts its terms right.
     assert session.scalar(select(func.count()).select_from(WorldFact)) == facts
     assert len(session.scalars(select(RetrievalChunk.id)).all()) == passages
@@ -2184,3 +2214,340 @@ def test_two_approvals_at_once_record_one_decision(pg_factory: sessionmaker[Sess
     with pg_factory() as session:
         [kept] = WorldRepository(session).decisions_about(workspace, "spec:")
         assert kept.id in ids
+
+
+# --- what if (#783) ----------------------------------------------------------- #
+
+
+def _person(library: Library) -> uuid.UUID:
+    person = User(workspace_id=WS, email=f"{uuid.uuid4()}@test.local")
+    library.session.add(person)
+    library.session.flush()
+    return person.id
+
+
+def _scenario(library: Library, *changes: Change, **more: Any) -> WorldScenario:
+    library.clock.tick(minutes=1)
+    scenario = scenarios.create_scenario(
+        library.world, WS, user_id=_person(library), name="Plan B", **more
+    )
+    scenarios.set_changes(library.world, scenario, changes)
+    library.session.commit()
+    return scenario
+
+
+def _claim(library: Library, thing: str, key: str, **target: Any) -> StatementInput:
+    ids = {entity.label: entity.id for entity in library.world.search_entities(WS)}
+    said = {"subject_id": ids[thing]} if thing in ids else {"subject_name": thing}
+    return StatementInput(phrase=key, predicate_key=key, **{**said, **target})
+
+
+def _world_rows(session: Session) -> dict[str, str | None]:
+    """A hash of every row of every world table."""
+    session.expire_all()
+    return {
+        table.name: session.scalar(
+            text(f"SELECT md5(string_agg(md5(t::text), '' ORDER BY id)) FROM \"{table.name}\" t")
+        )
+        for table in Base.metadata.sorted_tables
+        if table.name.startswith("world_") and "id" in table.columns
+    }
+
+
+def _says(outcome: scenarios.Outcome, side: str) -> set[tuple[str, str]]:
+    return {
+        (
+            outcome.things[c.fact.subject_id].label,
+            outcome.things[c.fact.object_id].label if c.fact.object_id else c.fact.value or "",
+        )
+        for c in getattr(outcome, side)
+    }
+
+
+@pytest.fixture
+def team(firms: Library) -> Library:
+    """Ada works at Acme, which is part of Globex; a rule says when a firm is at risk."""
+    world = firms.world
+    state = RelationKind.STATE
+    world.create_relation(WS, key="employs", label="employs", kind=state)
+    world.create_relation(
+        WS, key="works_at", label="works at", kind=state, functional=True, inverse_of="employs"
+    )
+    world.create_relation(WS, key="part_of", label="part of", kind=state, transitive=True)
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    ids = {entity.label: entity.id for entity in world.search_entities(WS)}
+    for subject, key, target in (("Ada", "works_at", "Acme"), ("Acme", "part_of", "Globex")):
+        said = _claim(firms, subject, key, object_id=ids[target], valid_from_text="2024")
+        world.assert_input(WS, said, source_kind=SourceKind.PERSON, actor="user:a")
+    firms.clock.tick(minutes=1)
+    world.refresh(WS)
+    firms.session.commit()
+    return firms
+
+
+def _changes(library: Library) -> list[Change]:
+    """Acme pays a debt, Ada moves to a new firm that joins Globex, and Globex gets debts."""
+    held = {(f.predicate_key, f.value): f for f in library.world.query_facts(WS)}
+    globex = _claim(library, "Globex", "owes", value="x").subject_id
+    return [
+        Change("withdraw", held["owes", "€9000"].id),
+        Change(
+            "add",
+            statement=_claim(
+                library,
+                "Ada",
+                "works_at",
+                object_name="Initech",
+                object_type="firm",
+                valid_from_text="2025",
+            ),
+        ),
+        Change("add", statement=_claim(library, "Initech", "part_of", object_id=globex)),
+        Change(
+            "change",
+            held["owes", "€3000"].id,
+            _claim(library, "Globex", "owes", value="€20000"),
+        ),
+    ]
+
+
+def test_a_scenario_shows_what_the_ledger_would_hold_if_it_were_so(team: Library) -> None:
+    world, changes = team.world, _changes(team)
+    scenario = _scenario(team, *changes, at=datetime(2024, 6, 1, tzinfo=UTC))
+    before = {says(f): f for f in world.repository.group_facts(WS, as_of=team.clock())}
+
+    outcome = scenarios.work_out(world, scenario)
+    assert (outcome.problems, outcome.refused) == ((), None)
+    assert _says(outcome, "added") == {
+        ("Ada", "Acme"),  # until 2025
+        ("Acme", "Ada"),
+        ("Initech", "Ada"),
+        ("Globex", "at risk"),
+    }
+    [risk] = [c for c in outcome.added if c.fact.value == "at risk"]
+    assert (risk.rule, [fact.value for fact in risk.because]) == ("rule:risk", ["€20000"])
+
+    # From now on, what ended in 2025 is only gone.
+    now = _scenario(team, *changes)
+    from_now = scenarios.work_out(world, now)
+    assert _says(from_now, "added") == {("Initech", "Ada"), ("Globex", "at risk")}
+    assert _says(from_now, "gone") == _says(outcome, "gone")
+    assert _says(outcome, "gone") == {("Acme", "at risk"), ("Ada", "Acme"), ("Acme", "Ada")}
+
+    # The same changes made for real give the same facts.
+    for change in changes:
+        if change.action == "withdraw":
+            assert change.fact_id is not None
+            world.retract(WS, change.fact_id, actor="user:a")
+        elif change.statement is not None:
+            said = {"source_kind": SourceKind.PERSON, "actor": "user:a"}
+            if change.fact_id is not None:
+                world.supersede(WS, change.fact_id, change.statement, **said)
+            else:
+                world.assert_input(WS, change.statement, **said)
+        team.clock.tick(minutes=1)
+    world.refresh(WS)
+    team.session.commit()
+    after = {
+        f.id: f
+        for f in world.repository.group_facts(WS, as_of=team.clock())
+        if f.predicate_key != "known_as"
+    }
+    names = {entity.id: entity.label for entity in world.search_entities(WS)}
+
+    def told(facts: Any, labels: Any) -> set[tuple[Any, ...]]:
+        return {
+            (
+                labels(f.subject_id),
+                f.predicate_key,
+                labels(f.object_id) or f.value,
+                f.valid_from,
+                f.valid_to,
+            )
+            for f in facts
+        }
+
+    really = [f for f in after.values() if says(f) not in before]
+    label = outcome.things
+    worked_out = [c.fact for c in outcome.added]
+    stated = {("Ada", "Initech"), ("Initech", "Globex"), ("Globex", "€20000")}
+    assert told(worked_out, lambda i: label[i].label if i else None) == {
+        row for row in told(really, names.get) if (row[0], row[2]) not in stated
+    }
+    left = {says(f) for f in after.values()}
+    went = {f.id for key, f in before.items() if key not in left}
+    assert {c.fact.id for c in outcome.gone if c.fact.layer is not Layer.DERIVED} <= went
+
+
+def test_a_scenario_shows_new_contradictions_and_the_approvals_it_touches(team: Library) -> None:
+    world = team.world
+    world.create_relation(
+        WS, key="led_by", label="led by", kind=RelationKind.STATE, functional=True
+    )
+    was = _say(team, "led_by", "Bo", valid_from_text="2024", valid_to_text="2030")
+    [risk] = [f for f in world.query_facts(WS) if f.value == "at risk"]
+    [works] = [f for f in world.query_facts(WS) if f.predicate_key == "works_at"]
+    decided = [
+        world.record_decision(
+            WS, title=key, actor="user:a", fact_ids=[fact.id], key=f"spec:{key}:v1"
+        )
+        for key, fact in (("led", was), ("risk", risk), ("works", works))
+    ]
+    # Another version of the same fact is still that fact.
+    team.clock.tick(minutes=1)
+    said = _claim(
+        team, "Acme", "led_by", value="Bo", valid_from_text="2024-02", valid_to_text="2030"
+    )
+    newer = world.supersede(WS, was.id, said, source_kind=SourceKind.PERSON, actor="user:a").fact
+    [owes] = [f for f in world.query_facts(WS) if f.value == "€9000"]
+    also = _claim(team, "Acme", "led_by", value="Cy", valid_from_text="2026", valid_to_text="2027")
+    outcome = scenarios.work_out(
+        world,
+        _scenario(team, Change("add", statement=also), Change("withdraw", owes.id)),
+        decisions=decided,
+    )
+    [(conflict, facts)] = outcome.conflicts
+    assert (conflict.kind, {fact.value for fact in facts}) == ("functional_overlap", {"Bo", "Cy"})
+    assert [decision.title for decision in outcome.decisions] == ["risk"]
+    # What is over before the moment it looks from doesn't count.
+    scenario = _scenario(team, Change("add", statement=also), at=datetime(2028, 1, 1, tzinfo=UTC))
+    assert scenarios.work_out(world, scenario).conflicts == ()
+    gone = _scenario(team, Change("withdraw", newer.id))
+    [touched] = scenarios.work_out(world, gone, decisions=decided).decisions
+    assert touched.title == "led"
+
+
+def test_a_scenario_leaves_the_ledger_exactly_as_it_was(team: Library) -> None:
+    world, person = team.world, _person(team)
+    changes = _changes(team)
+    team.session.commit()
+    before = _world_rows(team.session)
+    assert before["world_fact"], "there is something to compare"
+
+    scenario = scenarios.create_scenario(world, WS, user_id=person, name="Plan B")
+    scenarios.set_changes(world, scenario, changes)
+    team.session.commit()
+    ours = {"world_scenario", "world_scenario_change"}
+
+    def moved() -> set[str]:
+        return {name for name, rows in _world_rows(team.session).items() if rows != before[name]}
+
+    assert moved() == ours
+    assert scenarios.work_out(world, scenario).added
+    scenarios.edit_scenario(world, scenario, name="Plan C")
+    team.session.commit()
+    assert moved() == ours
+    scenarios.delete_scenario(world, scenario)
+    team.session.commit()
+    assert _world_rows(team.session) == before
+
+
+def test_a_scenario_starts_from_what_was_known_then(team: Library) -> None:
+    world = team.world
+    then = team.clock()
+    [debt] = [f for f in world.query_facts(WS) if f.value == "€9000"]
+    team.clock.tick(minutes=1)
+    world.retract(WS, debt.id, actor="user:a")
+    later = _say(team, "owes", "€7000")
+    world.refresh(WS)
+    team.session.commit()
+
+    past = _scenario(team, Change("withdraw", debt.id), Change("withdraw", later.id), as_of=then)
+    outcome = scenarios.work_out(world, past)
+    assert _says(outcome, "gone") == {("Acme", "at risk")}
+    [problem] = outcome.problems
+    assert problem.startswith("Change 2 is left out: SCF didn't know this fact")
+    with pytest.raises(WorldValidationError, match="later"):
+        _scenario(team, as_of=team.clock() + timedelta(days=1))
+
+
+def test_the_words_a_link_gave_a_fact_from_come_and_go_with_it(team: Library) -> None:
+    world = team.world
+    # The label of a relation, in somebody's own words: the next refresh links it.
+    said = StatementInput(phrase="part of", subject_name="Initrode", object_name="Acme")
+    outcome = scenarios.work_out(world, _scenario(team, Change("add", statement=said)))
+    assert _says(outcome, "added") == {("Initrode", "Acme"), ("Initrode", "Globex")}
+
+    world.assert_input(WS, said, source_kind=SourceKind.PERSON, actor="user:a")
+    team.clock.tick(minutes=1)
+    world.refresh(WS)
+    team.session.commit()
+    facts = world.repository.group_facts(WS, as_of=team.clock(), predicate_key=None)
+    words = [f for f in facts if f.layer is Layer.OPEN and f.phrase == "part of"]
+    outcome = scenarios.work_out(world, _scenario(team, Change("withdraw", words[0].id)))
+    assert _says(outcome, "gone") == {("Initrode", "Acme"), ("Initrode", "Globex")}
+
+
+def test_a_scenario_becomes_suggestions_that_someone_else_decides(team: Library) -> None:
+    world, before = team.world, _world_rows(team.session)
+    scenario = _scenario(team, *_changes(team))
+    made = scenarios.suggest(world, scenario, proposer="user:a")
+    team.session.commit()
+    assert [p.kind for p in made] == ["withdraw", "fact", "fact", "fact", "withdraw"]
+    assert _world_rows(team.session)["world_fact"] == before["world_fact"], "nothing applies"
+    with pytest.raises(ConflictError, match="nothing is left"):
+        scenarios.suggest(world, scenario, proposer="user:b")
+    with pytest.raises(ForbiddenError):
+        world.decide_proposal(WS, made[0].id, decider="user:a", accept=True)
+    world.decide_proposal(WS, made[0].id, decider="user:b", accept=True)
+    assert made[0].fact_id is not None
+    assert not world.get_fact(WS, made[0].fact_id).is_live
+
+
+def test_a_scenario_tells_what_really_changed_since_it_started(team: Library) -> None:
+    world = team.world
+    [debt] = [f for f in world.query_facts(WS) if f.value == "€9000"]
+    scenario = _scenario(team, Change("withdraw", debt.id))
+    about = scenarios.things_of(world, WS, scenarios.changes_of(world, scenario))
+    _say(team, "owes", "€1", thing="Globex")
+    assert world.changes(WS, entity_ids=about, since=scenario.started_at) == []
+    new = _say(team, "contract", "C-1")
+    [event] = world.changes(WS, entity_ids=about, since=scenario.started_at)
+    assert (event.kind, event.fact.id) == ("asserted", new.id)
+    # What it starts from stays as it was: the contract is no part of it.
+    assert _says(scenarios.work_out(world, scenario), "gone") == {("Acme", "at risk")}
+
+
+def test_a_scenario_over_a_limit_says_which_and_shows_nothing(
+    team: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, scenario = team.world, _scenario(team, *_changes(team))
+    ticks = iter(range(10_000))
+    slow = scenarios.work_out(world, scenario, clock=lambda: next(ticks) * 1.0)
+    assert slow == scenarios.Outcome(refused="This took longer than 30 seconds to work out.")
+    with monkeypatch.context() as patch:
+        patch.setattr(scenarios, "MAX_FACTS", 3)
+        many = scenarios.work_out(world, scenario)
+        assert many == scenarios.Outcome(
+            refused="The world model has more than 3 facts at that moment."
+        )
+        patch.setattr(scenarios, "MAX_CHANGES", 3)
+        with pytest.raises(WorldValidationError, match="at most 3 changes"):
+            scenarios.set_changes(world, scenario, _changes(team))
+    # A rule that can't run is named, and nothing is said of what it gives.
+    monkeypatch.setattr(rules, "MAX_THINGS", 1)
+    outcome = scenarios.work_out(world, scenario)
+    assert outcome.problems == ("The rule 'risk' is left out: it looks at more than 1 things.",)
+    assert "at risk" not in {value for _, value in _says(outcome, "gone")}
+    assert ("Initech", "Ada") in _says(outcome, "added")
+
+
+def test_what_can_never_be_a_fact_is_no_change(team: Library) -> None:
+    world = team.world
+    [risk] = [f for f in world.query_facts(WS) if f.value == "at risk"]
+    [debt] = [f for f in world.query_facts(WS) if f.value == "€9000"]
+    for changes, why in (
+        ([Change("withdraw", risk.id)], "worked out"),
+        ([Change("withdraw", uuid.uuid4())], "no fact"),
+        ([Change("withdraw", debt.id)] * 2, "once"),
+        ([Change("add", debt.id)], "adding takes"),
+        ([Change("add", statement=_claim(team, "Acme", "nope", value="x"))], "unknown relation"),
+        ([Change("add", statement=_claim(team, "Acme", "part_of"))], "exactly one"),
+    ):
+        with pytest.raises((WorldValidationError, NotFoundError), match=why):
+            _scenario(team, *changes)
+        team.session.rollback()
+    plan = plan_removal(world, WS, debt.id)
+    remove_fact(world, WS, debt.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    with pytest.raises(RemovedError):
+        _scenario(team, Change("add", statement=_claim(team, "Acme", "owes", value="€9000")))

@@ -1189,6 +1189,15 @@ class WorldRepository:
             )
         )
 
+    def count_stated(self, workspace_id: uuid.UUID, *, as_of: datetime) -> int:
+        """How many facts were held at ``as_of``, but for what was worked out."""
+        stmt = select(func.count()).where(
+            WorldFact.workspace_id == workspace_id,
+            WorldFact.layer != Layer.DERIVED.value,
+            _held_at_sql(as_of),
+        )
+        return self._session.scalar(stmt) or 0
+
     def group_facts(
         self,
         workspace_id: uuid.UUID,

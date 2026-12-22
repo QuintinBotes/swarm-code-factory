@@ -128,7 +128,7 @@ class Shop:
 
 @pytest.fixture
 def shop(pg_database: Engine) -> Iterator[Shop]:
-    tag = uuid.uuid4().hex[:12]
+    tag = str(uuid.uuid4().int)[:12]  # no letters: a test looks for "ada" in what is kept
     schema, reader, writer = f"shop_{tag}", f"scf_reader_{tag}", f"scf_writer_{tag}"
     url = make_url(pg_database.url)
     owner = Login(

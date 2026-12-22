@@ -25,6 +25,7 @@ import type {
 } from "@/lib/api/types";
 
 import { EntityEdits, FactEdits, THING_HEADING } from "./entity-edits";
+import { WhatIf, type WhatIfProps } from "./what-if";
 import {
   errorDetail,
   factPhrase,
@@ -49,7 +50,7 @@ const RULES: Record<string, string> = {
 };
 
 /** A rule that a person wrote is named by its key. */
-function whyOf(rule: string): string {
+export function whyOf(rule: string): string {
   return rule.startsWith("rule:")
     ? `the rule “${rule.slice(5)}” says so`
     : (RULES[rule] ?? rule);
@@ -70,6 +71,8 @@ export interface EntityProfileProps {
   onRetryChanges?: () => void;
   /** Remove a fact for good; given to an admin only. */
   onRemove?: (fact: FactOut) => void;
+  /** Suppose a fact were different; absent for someone who may start no scenario. */
+  whatIf?: WhatIfProps;
 }
 
 function FactValue({
@@ -156,6 +159,7 @@ function FactsTable({
   expanded,
   onToggleEvidence,
   onRemove,
+  whatIf,
 }: {
   facts: FactOut[];
   disputes: Map<string, WorldFactText[]>;
@@ -166,7 +170,9 @@ function FactsTable({
   expanded: Set<string>;
   onToggleEvidence: (factId: string) => void;
   onRemove?: (fact: FactOut) => void;
+  whatIf?: WhatIfProps;
 }) {
+  const hasEdits = Boolean(editor ?? whatIf);
   if (facts.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">No facts at this time.</p>
@@ -198,9 +204,9 @@ function FactsTable({
             <th scope="col" className="py-2 pr-3 font-medium">
               Evidence
             </th>
-            {editor ? (
+            {hasEdits ? (
               <th scope="col" className="py-2 font-medium">
-                Put right
+                {editor ? "Put right" : "What if"}
               </th>
             ) : null}
             {onRemove ? (
@@ -216,7 +222,7 @@ function FactsTable({
               return (
                 <tr key={fact.id} className="border-b border-border">
                   <td
-                    colSpan={7 + (editor ? 1 : 0) + (onRemove ? 1 : 0)}
+                    colSpan={7 + (hasEdits ? 1 : 0) + (onRemove ? 1 : 0)}
                     className="py-2 italic text-muted-foreground"
                   >
                     {formatRemoved(fact)}
@@ -228,6 +234,9 @@ function FactsTable({
             const relation = factPhrase(fact, disputes.has(fact.id));
             const stored = formatConfidence(fact.confidence);
             const now = formatConfidence(fact.effective_confidence);
+            const object = fact.object_id
+              ? resolveLabel(fact.object_id)
+              : (fact.value ?? "");
             return (
               <Fragment key={fact.id}>
                 <tr
@@ -310,19 +319,22 @@ function FactsTable({
                       {fact.why ? "Why" : fact.evidence.length}
                     </Button>
                   </td>
-                  {editor ? (
+                  {hasEdits ? (
                     <td className="py-2">
                       {/* One SCF worked out goes with the facts it follows from. */}
                       {fact.layer === "derived" ? null : (
-                        <FactEdits
-                          fact={fact}
-                          object={
-                            fact.object_id
-                              ? resolveLabel(fact.object_id)
-                              : (fact.value ?? "")
-                          }
-                          client={editor}
-                        />
+                        <div className="flex gap-2">
+                          {editor ? (
+                            <FactEdits
+                              fact={fact}
+                              object={object}
+                              client={editor}
+                            />
+                          ) : null}
+                          {whatIf ? (
+                            <WhatIf fact={fact} object={object} {...whatIf} />
+                          ) : null}
+                        </div>
                       )}
                     </td>
                   ) : null}
@@ -346,7 +358,7 @@ function FactsTable({
                     className="border-b border-border"
                   >
                     <td
-                      colSpan={7 + (editor ? 1 : 0) + (onRemove ? 1 : 0)}
+                      colSpan={7 + (hasEdits ? 1 : 0) + (onRemove ? 1 : 0)}
                       className="py-2"
                     >
                       {fact.why ? (
@@ -421,6 +433,7 @@ export function EntityProfile({
   changesError,
   onRetryChanges,
   onRemove,
+  whatIf,
 }: EntityProfileProps) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const { entity, names, facts, object_of: objectOf } = profile;
@@ -477,6 +490,7 @@ export function EntityProfile({
           expanded={expanded}
           onToggleEvidence={toggleEvidence}
           onRemove={onRemove}
+          whatIf={whatIf}
         />
       </Section>
 
@@ -492,6 +506,7 @@ export function EntityProfile({
             expanded={expanded}
             onToggleEvidence={toggleEvidence}
             onRemove={onRemove}
+            whatIf={whatIf}
           />
         </Section>
       ) : null}
