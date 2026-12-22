@@ -106,7 +106,7 @@ _TIMES = {
     "billion": 9,
     "trillion": 12,
 }
-#: Short forms: only of a plain number or of money, as "5 m" of anything else is metres.
+#: Short forms: only of money, as "5 m" of anything else can be metres.
 _SHORT_TIMES = {"k": 3, "m": 6, "mn": 6, "mln": 6, "bn": 9, "b": 9}
 
 _SPACES = re.compile(r"[\s\u00a0\u2009\u202f]+")
@@ -234,7 +234,7 @@ def _read_number(text: str) -> ValueNorm:
     split = _split(text)
     if split is None or split[0]:
         return UNREAD
-    number, left = _scaled(split[1], split[2], short=True)
+    number, left = _scaled(split[1], split[2], short=False)
     return UNREAD if left else {"type": "number", "n": _plain(number)}
 
 

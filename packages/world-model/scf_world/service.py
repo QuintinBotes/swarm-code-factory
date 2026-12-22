@@ -2944,13 +2944,19 @@ class WorldModelService:
         ordered = [rows[fact_id] for fact_id in decision.fact_ids if fact_id in rows]
         successors = self._repo.successors(workspace_id, list(decision.fact_ids))
         live_successors: dict[uuid.UUID, uuid.UUID] = {}
+        same: set[uuid.UUID] = set()
         for old_id, new_id in successors.items():
             successor = self._repo.get_fact(workspace_id, new_id)
             if successor is None:
                 live_successors[old_id] = new_id
             else:
-                live_successors[old_id] = self._live_version(workspace_id, successor).id
-        return drift(ordered, live_successors)
+                live = self._live_version(workspace_id, successor)
+                live_successors[old_id] = live.id
+                # Its words were only read again, as a value of its relation's type (#769).
+                said = replace(live.to_statement(), value_norm=rows[old_id].value_norm)
+                if live.is_live and said == rows[old_id].to_statement():
+                    same.add(old_id)
+        return drift(ordered, live_successors, same=same)
 
 
 __all__ = [
