@@ -30,6 +30,7 @@ from scf_contracts.run_events import OBSERVED_BY_SCF
 from scf_db.models import AgentRun, ExternalRun, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
+from scf_worker.advisories import advisory_source
 from scf_worker.agent_runner import (
     PreparedRun,
     _default_redactor,
@@ -286,6 +287,7 @@ def _passes_gates(
             head=head,
             policy=policy,
             registry=PublicRegistry(),
+            advisories=advisory_source(),
             allowed_paths=allowed_paths,
         )
     except Exception as exc:  # its text can quote a path from the change
