@@ -20,6 +20,8 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.services import mcp_transport
+from scf_api.settings import Settings
 from scf_contracts import MCPResource
 from scf_contracts.dtos import KnowledgeScope
 from scf_db.base import Base
@@ -283,13 +285,22 @@ def test_read_only_no_tool_calls_ever(pg_factory: sessionmaker[Session]) -> None
 # --------------------------------------------------------------------------- #
 
 
-def _connect_source(factory: sessionmaker[Session], src_id: uuid.UUID, endpoint: str) -> None:
+def _connect_source(
+    factory: sessionmaker[Session],
+    src_id: uuid.UUID,
+    endpoint: str,
+    auth: dict[str, str] | None = None,
+) -> None:
     with factory() as session:
         source = session.get(KnowledgeSource, src_id)
         assert source is not None
         source.config = {
             **source.config,
-            "connection": {"transport": "http", "endpoint": endpoint, "auth": {"type": "none"}},
+            "connection": {
+                "transport": "http",
+                "endpoint": endpoint,
+                "auth": auth or {"type": "none"},
+            },
         }
         session.commit()
 
@@ -317,6 +328,8 @@ def test_a_sync_reads_the_real_server_and_keeps_its_chunks_when_it_is_gone(
     pg_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MCP_LIVE_TRANSPORT", "true")
+    allowed = Settings(outbound_allowlist=["127.0.0.1"])
+    monkeypatch.setattr(mcp_transport, "get_settings", lambda: allowed)
     _, src_id = _seed_source(pg_factory, namespaces=("engineering",))
     store = _store(pg_factory)
     server = start_http_server()
@@ -334,6 +347,34 @@ def test_a_sync_reads_the_real_server_and_keeps_its_chunks_when_it_is_gone(
     status, kept, error = _state(pg_factory, src_id)
     assert (status, kept) == ("error", indexed)
     assert error
+
+
+def test_a_sync_looks_its_token_up_in_the_sources_workspace(
+    pg_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MCP_LIVE_TRANSPORT", "true")
+    looked_up: list[tuple[str | None, uuid.UUID | None]] = []
+    monkeypatch.setattr(
+        mcp_transport,
+        "connection_token",
+        lambda conn, workspace_id: looked_up.append((conn.auth.token_ref, workspace_id)),
+    )
+    ws_id, src_id = _seed_source(pg_factory)
+    server = start_http_server()  # on loopback, which no operator allowed here
+    try:
+        _connect_source(
+            pg_factory, src_id, server.url, {"type": "oauth", "token_ref": "secret://mcp/docs"}
+        )
+        run_sync(
+            str(src_id), SyncDirection.full, session_factory=pg_factory, store=_store(pg_factory)
+        )
+    finally:
+        server.shutdown()
+
+    assert looked_up == [("secret://mcp/docs", ws_id)]
+    status, chunks, error = _state(pg_factory, src_id)
+    assert (status, chunks) == ("error", 0)
+    assert "SsrfBlockedError" in (error or "")
 
 
 @pytest.mark.parametrize(

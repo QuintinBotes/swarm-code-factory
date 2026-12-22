@@ -146,8 +146,8 @@ refused with `409`.
 
 Any role that may write can create a source this way through the API, as it
 can a source on a repository connection. The web app's knowledge page
-(`/knowledge`) offers the same as **Add a local checkout**, but only to admins,
-who then start the sync with **Sync now** on its row.
+(`/knowledge`) offers the same under **Add a source**, **Files**, but only to
+admins, who then start the sync with **Sync now** on its row.
 
 With a GitHub App configured, a source can bind to a repository connection
 instead (its `id` from `POST /integration/repositories` or
@@ -164,11 +164,31 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 | --- | --- | --- |
 | `root` | one of these two | The checkout, relative to the workspace's directory |
 | `repository_connection_id` | one of these two | An active repository connection in the caller's workspace (`404` otherwise) |
+| `content` | no | With a `repository_connection_id`: `files` (the default) or `issues` |
 | `name` | no | Defaults to the checkout's directory name, or the connection's name |
 | `freshness_sla_minutes` | no | The source is reported `stale` after this long without a sync |
 
 A body with both or neither of `root` and `repository_connection_id` is
 refused with `422`. The response (`201`) is the source; keep its `id`.
+
+#### Issues and pull requests
+
+With `"content": "issues"` the source is the connected repository's issues, pull
+requests and their comments. The web app offers it under **Add a source**,
+**Issues and pull requests**. There is one per repository (`409` on a second), and
+the repository must be on github.com (`422` otherwise).
+
+A sync takes only the source's id, reads GitHub in the worker and always reads
+everything. It uses the workspace's GitHub Issues integration for that repository
+if there is one, and otherwise the workspace's GitHub App, which then needs the
+**Issues: read** permission. An App created by `scf github create-app` before this
+permission was added lacks it: add it in the App's settings on GitHub and accept it
+for the installation.
+
+If GitHub cannot be read, the run fails and says why, in the source's
+`sync_status` and `sync_error`, on the knowledge page and in the source's sync run.
+Nothing already indexed is changed. A search result that is an issue or pull request
+carries its `url` on GitHub.
 
 ### 2. `POST /knowledge/sync`: start the sync
 
@@ -441,6 +461,30 @@ An `index_paths` glob that names an excluded directory as a path segment, such
 as `generated/**`, brings that directory back. `.git`, `.hg` and `.svn` never
 come back. A directory left out this way counts in `resources_skipped`: in a
 git checkout as the files git lists under it, elsewhere as one entry.
+
+## Searching and reading what was synced
+
+`POST /knowledge/search`, the `knowledge_search` tool and the knowledge page can
+narrow a search and show more than one page:
+
+| In `scope` | In the tool | Meaning |
+| --- | --- | --- |
+| `source_types` | `kinds` | Only these kinds: `repo`, `mcp`, `document`, `url` |
+| `source_ids` | `source` | Only these sources; the tool also takes a name or uri |
+| `path_globs` | `path` | Only this path and what is under it, or a pattern: `*` is any text, `?` one character |
+| `indexed_after`, `indexed_before` | the same | Only passages that entered the index, as new or changed text, from or until then |
+
+The date is when SCF indexed the text, not the date of the commit or the issue.
+
+Pass a response's `next_offset` as `offset` for the next page; it is `null` after the
+last one. The pages hold the best 200 matches of each search method, so narrow a
+search that has more. `GET /knowledge/document` and `knowledge_document` return a long
+document in parts: pass `next_cursor` as `cursor` to read on. If the document was
+indexed again with other text in between, the cursor is refused with `409`.
+
+SCF's own guides are searched separately, on the **Help** page (`/help`), with
+`GET /help/search` or with the `help_search` tool. They ship with the API image, so
+this needs no internet connection.
 
 ## Reading documents for facts
 

@@ -30,6 +30,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
+import httpx
 from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import worker_shutting_down
 from celery.worker.state import active_requests
@@ -40,9 +41,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_contracts import IndexResult
 from scf_contracts import env as scf_env
 from scf_contracts.enums import SyncMode
-from scf_db.models import KnowledgeSource, KnowledgeSyncRun
+from scf_db.models import KnowledgeSource, KnowledgeSyncRun, RepositoryConnection
 from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
 from scf_db.session import create_session_factory
+from scf_integrations.errors import GitHubError
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient, RetryPolicy
 from scf_knowledge import KnowledgeService, full_sync, sync_source
 from scf_knowledge.interrupts import SyncStopped
@@ -56,6 +58,7 @@ from scf_knowledge.sync import (
     sync_tracker,
     tracker_repo,
 )
+from scf_worker import finalizer
 from scf_worker.beat import SYNC_RUN_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
@@ -78,6 +81,7 @@ __all__ = [
     "sync_repo",
     "sync_source_task",
     "sync_tracker_source",
+    "workspace_tracker_client",
 ]
 
 #: Error code of a tracker sync whose workspace has no GitHub Issues connection.
@@ -180,6 +184,45 @@ def github_tracker_client(
     )
 
 
+def workspace_tracker_client(
+    source: KnowledgeSource,
+    connections: PMConnectionService,
+    session_factory: sessionmaker[Session],
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> GitHubClient:
+    """:func:`github_tracker_client`, else the GitHub App of the source's repository (#757).
+
+    The App reads only while the repository the source was made for is an active
+    connection, with a token for that repository that can read its issues and pull
+    requests and nothing else.
+    """
+    try:
+        return github_tracker_client(source, connections)
+    except TrackerNotConnectedError:
+        repo = tracker_repo(source.uri)
+        with session_factory() as session:
+            connection = session.get(RepositoryConnection, source.repository_connection_id)
+            if connection is None or not connection.is_active:
+                raise
+        credentials = finalizer.workspace_credentials(
+            source.workspace_id, repo, session_factory=session_factory
+        )
+        if credentials is None:
+            raise
+    token = finalizer.mint_token(
+        credentials,
+        repo,
+        {"issues": "read", "pull_requests": "read"},
+        workspace_id=source.workspace_id,
+        session_factory=session_factory,
+        transport=transport,
+    )
+    return GitHubClient(
+        token=token, base_url=credentials.api_base_url, retry=RetryPolicy(), transport=transport
+    )
+
+
 def sync_tracker_source(
     store: KnowledgeService, source: KnowledgeSource, client_factory: TrackerClientFactory
 ) -> IndexResult:
@@ -197,7 +240,8 @@ def _github_tracker_client(source: KnowledgeSource) -> GitHubClient:  # pragma: 
     """Production seam: the PM connection service the GitHub Issues dispatch path uses."""
     from scf_worker.tasks.pm_dispatch import _connection_service, _session_factory
 
-    return github_tracker_client(source, _connection_service(_session_factory()))
+    factory = _session_factory()
+    return workspace_tracker_client(source, _connection_service(factory), factory)
 
 
 def knowledge_sync_root() -> str | None:
@@ -327,6 +371,9 @@ def _failure(exc: Exception) -> str:
         return "git failed: " + _ABSOLUTE_PATH.sub("<path>", lines[0])[:300]
     # A ValueError is the caller's input (a bad ref) or a fixed policy message; a
     # ValidationError quotes the values it refused, and others may name server paths.
+    # The reason GitHub cannot be read names a repository and what GitHub answered (#757).
+    if isinstance(exc, TrackerNotConnectedError | GitHubError):
+        return str(exc)
     if isinstance(exc, ValueError) and not isinstance(exc, ValidationError):
         return str(exc)
     return type(exc).__name__
