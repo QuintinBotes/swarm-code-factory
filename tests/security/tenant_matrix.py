@@ -175,7 +175,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("SpecTask", f"={task_id_for('SPEC-1', 'SPEC-1-T1')}", {}),
     ("Constitution", "POST /spec/constitution", {"project_id": "{Project}"}),
     ("AgentRunLive", "AgentRun", {"status": "running"}),
-    ("ExternalRunner", "POST /runner/registrations", {"name": "a-runner"}),
+    ("ExternalRunner", "ExternalRunner", {"owner_user_id": "{User}", "name": "a-runner"}),
     ("AgentRunParked", "AgentRun", {"inputs": {"objective": "a"}}),
     ("ExternalRun", "ExternalRun", {"agent_run_id": "{AgentRunParked}", "started_by": "{User}"}),
     (
@@ -1220,6 +1220,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
         "GET /observability/analytics/outcomes",
     ),
     "ExternalRun": ("POST /runner/leases",),
+    "ExternalRunnerOptIn": ("GET /runner/opt-in", "PUT /runner/opt-in"),
     "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
     # The caller's own marks, for the caller's own workspace and user (no identifier taken).

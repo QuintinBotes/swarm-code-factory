@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 from scf_api.auth.apikeys import (
     AGENT_SURFACE,
     APPROVALS_DECIDE,
+    RUNNERS_REGISTER,
     RUNS_EXECUTE,
     APIKeyBackend,
     APIKeyInfo,
@@ -325,7 +326,7 @@ class AuthService:
 
         # A narrowed key acts as a viewer, so every existing role check confines it to reads
         # (and its role column is VIEWER too); with runs:execute it acts as an agent-runner
-        # (read + run_agent), which never decides. shortcut: narrowing supports the three
+        # (read + run_agent), which never decides. shortcut: narrowing supports the four
         # fixed sets only; general subsets need scope checks at each role check.
         narrowed = record.scopes is not None
         role = record.role
@@ -347,6 +348,7 @@ class AuthService:
             scopes=[p.value for p in sorted(permissions_for(role))],
             decides=decides,
             narrowed=narrowed,
+            registers_runners=RUNNERS_REGISTER in (record.scopes or ()),
             agent=record.surface == AGENT_SURFACE,
             surface=record.surface or "api",
             credential_id=record.id,

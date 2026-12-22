@@ -17,39 +17,51 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, select, update
+from sqlalchemy import CursorResult, false, select, update
 from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission, permissions_for
 from scf_api.observability.redaction import redact_text
 from scf_api.services.run_record import RunEventSink
 from scf_contracts import AgentRunResult, RunEventDraft, RunEventType, RunStatus
+from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import RunStopReason, UserRole
 from scf_contracts.run_events import OBSERVED_BY_SCF
+from scf_db.audit.writer import SqlAuditWriter
 from scf_db.factory_pause import pauses_in_force
-from scf_db.models import AgentRun, ExternalRun, ExternalRunner, User
+from scf_db.models import AgentRun, ExternalRun, ExternalRunner, ExternalRunnerOptIn, User
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.task_board import agent_run_ended, agent_run_started
 
 __all__ = [
     "LEASE_EXPIRED",
+    "OPT_IN_REVOKED",
+    "RUNNER_REPORT_KEY",
+    "RUNNER_RESULT_PATH",
     "RUNNER_TOKEN_PREFIX",
     "Lease",
     "RunnerCaller",
     "claim_end",
     "end_external_run",
+    "end_revoked_runs",
     "expire_leases",
     "lease_run",
     "may_run",
     "observer_of",
     "renew_lease",
     "runner_sink",
+    "runners_allowed",
     "verify_runner_token",
 ]
 
 #: Every lease token starts with this; no API key, session, personal or run token does.
 RUNNER_TOKEN_PREFIX = "scf_runner_"
+#: The result route's path, for its own body bound: the bundle comes with the result.
+RUNNER_RESULT_PATH = r"/runner/runs/[^/]+/result"
 LEASE_EXPIRED = "runner lease expired"
+OPT_IN_REVOKED = "runner opt-in revoked"
+#: The artifact that holds what the runner said about its own run (#262).
+RUNNER_REPORT_KEY = "runner_reported"
 
 SessionFactory = Callable[[], Session]
 
@@ -59,6 +71,7 @@ class Lease:
     """A leased run; ``token`` is the plaintext, returned once and never stored."""
 
     run: AgentRun
+    row: ExternalRun
     expires_at: datetime
     token: str = field(repr=False)
 
@@ -71,6 +84,8 @@ class RunnerCaller:
     run_id: uuid.UUID
     workspace_id: uuid.UUID
     runner_id: uuid.UUID
+    #: The run's repository target, if it has one.
+    repo: str | None = None
 
 
 def observer_of(runner_id: uuid.UUID) -> str:
@@ -97,6 +112,21 @@ def may_run(user: User | None, workspace_id: uuid.UUID) -> bool:
     )
 
 
+def _opt_in(session: Session, workspace_id: uuid.UUID) -> ExternalRunnerOptIn | None:
+    return session.scalar(
+        select(ExternalRunnerOptIn).where(ExternalRunnerOptIn.workspace_id == workspace_id)
+    )
+
+
+def runners_allowed(session: Session, workspace_id: uuid.UUID, environment: str) -> bool:
+    """Whether the workspace allows external runners (#263): what its administrator set.
+
+    Where nobody set anything only development allows them, whose switch is enough (#208).
+    """
+    row = _opt_in(session, workspace_id)
+    return row.enabled if row is not None else environment == "development"
+
+
 def _factory(session: Session) -> SessionFactory:
     bind = session.get_bind()
     return lambda: Session(bind)
@@ -118,18 +148,24 @@ def lease_run(
 ) -> Lease | None:
     """Lease the parked run ``run_id``, or the longest parked one; ``None`` if there is none.
 
-    A run the factory is paused for stays parked (#610).
+    Only the runs the runner's owner started, unless the workspace's opt-in lets any runner
+    take them (#263). A run the factory is paused for stays parked (#610).
     """
+    opt_in = _opt_in(session, runner.workspace_id)
     parked = (
         select(ExternalRun.id, ExternalRun.agent_run_id)
         .where(
             ExternalRun.workspace_id == runner.workspace_id,
             ExternalRun.runner_id.is_(None),
             ExternalRun.ended_at.is_(None),
+            # Not before the worker resolved what a repository run starts from.
+            ExternalRun.repo.is_(None) | ExternalRun.base_commit.is_not(None),
         )
         .order_by(ExternalRun.created_at, ExternalRun.id)
         .limit(10)
     )
+    if opt_in is None or not opt_in.any_runner:
+        parked = parked.where(ExternalRun.started_by == runner.owner_user_id)
     if run_id is not None:
         parked = parked.where(ExternalRun.agent_run_id == run_id)
     for lease_id, agent_run_id in session.execute(parked).all():
@@ -158,6 +194,16 @@ def lease_run(
         run.status = DbRunStatus.RUNNING
         run.started_at = now
         agent_run_started(session, run)
+        SqlAuditWriter(session).emit(
+            AuditEvent(
+                workspace_id=run.workspace_id,
+                action="external_runner.leased",
+                actor_id=runner.owner_user_id,
+                target_type="agent_run",
+                target_id=run.id,
+                details={"runner_id": str(runner.id)},
+            )
+        )
         session.commit()
         observer = observer_of(runner.id)
         RunEventSink(
@@ -169,7 +215,9 @@ def lease_run(
                 payload={"executed_by": observer},
             )
         )
-        return Lease(run, expires_at, token)
+        row = session.get(ExternalRun, lease_id)
+        assert row is not None
+        return Lease(run, row, expires_at, token)
     return None
 
 
@@ -201,7 +249,7 @@ def verify_runner_token(session: Session, token: str, run_id: uuid.UUID) -> Runn
     runner = session.get(ExternalRunner, lease.runner_id)
     if runner is None or not may_run(session.get(User, runner.owner_user_id), lease.workspace_id):
         return None
-    return RunnerCaller(lease.id, run_id, lease.workspace_id, runner.id)
+    return RunnerCaller(lease.id, run_id, lease.workspace_id, runner.id, lease.repo)
 
 
 def renew_lease(session: Session, caller: RunnerCaller, seconds: int) -> datetime | None:
@@ -223,8 +271,16 @@ def renew_lease(session: Session, caller: RunnerCaller, seconds: int) -> datetim
     return expires_at if renewed else None
 
 
-def claim_end(session: Session, caller: RunnerCaller) -> bool:
-    """End the live lease for its result; ``False`` when it is already over."""
+def claim_end(
+    session: Session,
+    caller: RunnerCaller,
+    result: AgentRunResult | None = None,
+    bundle: bytes | None = None,
+) -> bool:
+    """End the live lease for its result; ``False`` when it is already over.
+
+    With a ``bundle`` both are stored for the worker, whose close-out ends the run (#261).
+    """
     now = datetime.now(UTC)
     claimed = _changed(
         session,
@@ -234,7 +290,11 @@ def claim_end(session: Session, caller: RunnerCaller) -> bool:
             ExternalRun.ended_at.is_(None),
             ExternalRun.expires_at > now,
         )
-        .values(ended_at=now)
+        .values(
+            ended_at=now,
+            result=result.model_dump(mode="json") if result is not None else None,
+            bundle=bundle,
+        )
         .execution_options(synchronize_session=False),
     )
     session.commit()
@@ -281,6 +341,48 @@ def end_external_run(
     return True
 
 
+def end_revoked_runs(session: Session, workspace_id: uuid.UUID | None = None) -> int:
+    """End each parked or leased run of a workspace that turned runners off; how many (#263).
+
+    A run whose bundle was already accepted is closed out. The sweep repeats this for all
+    workspaces, for a lease or a run that came in as the opt-in was turned off.
+    """
+    revoked = (
+        select(ExternalRun.agent_run_id, ExternalRun.runner_id)
+        .join(AgentRun, AgentRun.id == ExternalRun.agent_run_id)
+        .join(ExternalRunnerOptIn, ExternalRunnerOptIn.workspace_id == ExternalRun.workspace_id)
+        .where(
+            ExternalRunnerOptIn.enabled == false(),
+            ExternalRun.bundle.is_(None),
+            AgentRun.completed_at.is_(None),
+        )
+    )
+    if workspace_id is not None:
+        revoked = revoked.where(ExternalRun.workspace_id == workspace_id)
+    ended = 0
+    for run_id, runner_id in session.execute(revoked).all():
+        still = _changed(
+            session,
+            update(ExternalRun)
+            .where(ExternalRun.agent_run_id == run_id, ExternalRun.bundle.is_(None))
+            .values(ended_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False),
+        )
+        session.commit()
+        if not still:  # its bundle came in meanwhile
+            continue
+        failed = AgentRunResult(
+            run_id=run_id,
+            status=RunStatus.FAILED,
+            error=OPT_IN_REVOKED,
+            stop_reason=RunStopReason.ERROR,
+            stop_detail=OPT_IN_REVOKED,
+            artifacts={"executed_by": observer_of(runner_id)} if runner_id else {},
+        )
+        ended += end_external_run(session, run_id, failed, observed_by=OBSERVED_BY_SCF)
+    return ended
+
+
 def expire_leases(session: Session, *, now: datetime | None = None) -> int:
     """End every run whose lease ran out without a result, as failed; how many.
 
@@ -294,6 +396,7 @@ def expire_leases(session: Session, *, now: datetime | None = None) -> int:
         .where(
             ExternalRun.runner_id.is_not(None),
             ExternalRun.expires_at <= now,
+            ExternalRun.bundle.is_(None),  # else its close-out ends the run
             AgentRun.completed_at.is_(None),
         )
     ).all()

@@ -19,7 +19,7 @@ def test_migration_0102_adds_the_dates_and_changes_no_fact(tmp_path: Path) -> No
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
     command.upgrade(cfg, "0102_world_dates")
-    command.downgrade(cfg, "0101_external_runner")
+    command.downgrade(cfg, "0105_external_runner_opt_in")
 
     engine = create_engine(url)
 

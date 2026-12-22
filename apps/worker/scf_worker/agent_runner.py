@@ -1585,6 +1585,11 @@ def _finalize(
         "development environment.\n\n"
         "Merging requires human approval through the SCF `pr` gate."
     )
+    if runner := result.artifacts.get("executed_by"):  # set by SCF from the lease (#261)
+        body = (
+            f"**Executed by an external runner:** `{runner}` made this change on a machine SCF "
+            f"does not control. SCF imported its commits and opened this pull request.\n\n{body}"
+        )
     if repair := (objective.context.get("intake") or {}).get("repair"):
         body = f"{RepairProposal.model_validate(repair).pr_line}\n\n{body}"
     try:
