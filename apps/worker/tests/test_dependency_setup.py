@@ -254,11 +254,17 @@ def test_a_run_records_its_setup_and_fails_naming_it(
         pass
 
 
-@pytest.mark.parametrize("tier", [{"kind": SandboxKind.WORKTREE}, {"backend": "kubernetes"}])
+@pytest.mark.parametrize(
+    ("tier", "instead"),
+    [
+        ({"kind": SandboxKind.WORKTREE}, "isolation: container"),
+        ({"backend": "kubernetes"}, "SCF_SANDBOX_ALLOWED_IMAGES"),
+    ],
+)
 def test_a_sandbox_that_cannot_hold_a_setup_to_its_registries_refuses_it(
-    repo: Path, settings: SandboxSettings, sandboxes: _Sandboxes, tier: dict[str, Any]
+    repo: Path, settings: SandboxSettings, sandboxes: _Sandboxes, tier: dict[str, Any], instead: str
 ) -> None:
-    with pytest.raises(SandboxStartupError, match="isolation: container"):
+    with pytest.raises(SandboxStartupError, match=instead):
         _checks(repo, settings.model_copy(update=tier))
     assert sandboxes.specs == []
 
