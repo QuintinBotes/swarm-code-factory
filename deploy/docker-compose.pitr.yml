@@ -13,9 +13,10 @@ services:
       # Close a segment after this many seconds, however little is in it: the RPO.
       - -c
       - archive_timeout=${SCF_WAL_TIMEOUT_SECONDS:-300}
-      # Whole or not at all, and never over a segment that is already there.
+      # Whole or not at all, and never over a different one. Postgres asks again for a
+      # segment it did not mark as archived before it stopped: the same content is fine.
       - -c
-      - archive_command=test ! -f /wal/%f && cp %p /wal/%f.partial && sync /wal/%f.partial && mv /wal/%f.partial /wal/%f
+      - archive_command=if test -f /wal/%f; then cmp -s %p /wal/%f; else cp %p /wal/%f.partial && sync /wal/%f.partial && mv /wal/%f.partial /wal/%f; fi
       # Read only while the data directory holds a recovery.signal.
       - -c
       - restore_command=cp /wal/%f %p
