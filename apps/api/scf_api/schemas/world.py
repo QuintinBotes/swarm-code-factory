@@ -149,6 +149,8 @@ class FactWriteOut(FactOut):
 
 class FactListOut(BaseModel):
     items: list[FactOut]
+    #: The things in the facts, by their id.
+    things: dict[uuid.UUID, NeighbourOut]
     #: The ``offset`` (over MCP, the ``cursor``) of the next page; null on the last one.
     next_cursor: int | None
 
@@ -509,6 +511,87 @@ class ProposalDecisionIn(BaseModel):
 class ProposalDecisionOut(BaseModel):
     proposal: ProposalOut
     fact: FactOut | None = None
+
+
+class OneOfManyIn(BaseModel):
+    proposal_id: uuid.UUID
+    accept: bool
+    reason: str | None = None
+
+
+class DecideManyIn(BaseModel):
+    decisions: list[OneOfManyIn] = Field(min_length=1, max_length=100)
+
+
+class OneOfManyOut(BaseModel):
+    """How one of the decisions went: decided, or why not."""
+
+    proposal_id: uuid.UUID
+    decided: bool
+    error: str | None
+    #: The proposal as it is now; null when it could not be decided.
+    proposal: ProposalOut | None
+
+
+class DecideManyOut(BaseModel):
+    items: list[OneOfManyOut]
+
+
+class QueueOut(BaseModel):
+    """How much waits for a person, by queue (#771)."""
+
+    #: Facts to add or withdraw.
+    suggestions: int
+    duplicates: int
+    #: Words to link, or to add to the vocabulary.
+    links: int
+    contradictions: int
+    #: Stated facts with a confidence under 0.6.
+    doubtful: int
+    failed_readings: int
+
+
+class WorldJobOut(BaseModel):
+    """Work on the world model in the background (#771)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    #: ``document`` (a reading), ``upkeep`` (a job over the whole model) or ``sync``.
+    kind: Literal["document", "upkeep", "sync"]
+    id: uuid.UUID
+    name: str
+    state: Literal["running", "failed", "waiting", "cancelled"]
+    reason: str | None
+    #: What it has cost so far; null for a sync, which is not measured.
+    cost_usd: float | None
+    since: datetime
+    next_attempt_at: datetime | None
+    can_retry: bool
+    can_cancel: bool
+
+
+class WorldJobsOut(BaseModel):
+    items: list[WorldJobOut]
+    next_cursor: int | None
+
+
+class ActivityOut(BaseModel):
+    """One change to the world model, from the audit log: never a fact's words."""
+
+    id: uuid.UUID
+    #: Such as ``world.fact_asserted``.
+    action: str
+    #: The person's name, or null when SCF did it.
+    actor: str | None
+    created_at: datetime
+    #: The thing it was about, as it is called now.
+    thing_id: uuid.UUID | None
+    thing: str | None
+
+
+class ActivityListOut(BaseModel):
+    items: list[ActivityOut]
+    next_cursor: int | None
 
 
 class PhraseLinkOut(BaseModel):

@@ -46,6 +46,8 @@ const REASON_LABELS: Record<ExceptionReason, string> = {
   run_failed: "Failed runs",
   incident: "Incidents",
   autonomy_proposal: "Autonomy promotions to confirm",
+  world_review: "Knowledge to review",
+  world_alert: "Knowledge that stopped coming in",
 };
 
 export const INBOX_REASONS = Object.entries(REASON_LABELS) as [

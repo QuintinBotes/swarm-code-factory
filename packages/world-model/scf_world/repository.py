@@ -56,6 +56,7 @@ from scf_db.models.world import (
     WorldRemoval,
 )
 from scf_knowledge.removed import RemovalKey, Removals
+from scf_world.checking import DOUBTFUL
 from scf_world.jobs import note_change
 from scf_world.ledger import (
     KNOWN_AS_KEY,
@@ -174,6 +175,11 @@ def _shown_sql(as_of: datetime | None = None) -> ColumnElement[bool]:
         .join(typed, typed.id == WorldFactLink.typed_fact_id)
         .where(WorldFactLink.open_fact_id == WorldFact.id, *held)
     )
+
+
+def _doubtful_sql() -> ColumnElement[bool]:
+    """Stated facts recorded with little confidence; one that was worked out rests on others."""
+    return and_(WorldFact.confidence < DOUBTFUL, WorldFact.layer != Layer.DERIVED.value)
 
 
 def _known_after_sql(at: datetime) -> ColumnElement[bool]:
@@ -986,6 +992,7 @@ class WorldRepository:
         object_ids: Sequence[uuid.UUID] | None = None,
         predicate_key: str | None = None,
         layer: Layer | None = None,
+        doubtful: bool = False,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[FactData]:
@@ -996,6 +1003,8 @@ class WorldRepository:
             _held_at_sql(as_of),
             _shown_sql(as_of),
         )
+        if doubtful:
+            stmt = stmt.where(_doubtful_sql())
         if subject_ids is not None:
             stmt = stmt.where(WorldFact.subject_id.in_(list(subject_ids)))
         if object_ids is not None:
@@ -1010,6 +1019,21 @@ class WorldRepository:
         if offset:
             stmt = stmt.offset(offset)
         return [_fact_data(row) for row in self._session.scalars(stmt).all()]
+
+    def count_doubtful(self, workspace_id: uuid.UUID, *, now: datetime) -> int:
+        """How many facts :meth:`query_facts` gives now with ``doubtful``."""
+        return (
+            self._session.scalar(
+                select(func.count()).where(
+                    WorldFact.workspace_id == workspace_id,
+                    _holds_at_sql(now),
+                    _held_at_sql(now),
+                    _shown_sql(now),
+                    _doubtful_sql(),
+                )
+            )
+            or 0
+        )
 
     def facts_known_later(
         self,
@@ -1611,6 +1635,7 @@ class WorldRepository:
         *,
         status: ProposalStatus | None = None,
         kinds: Sequence[str] = (),
+        oldest_first: bool = False,
         limit: int | None = 100,
         offset: int = 0,
     ) -> list[ProposalData]:
@@ -1620,7 +1645,10 @@ class WorldRepository:
         if status is not None:
             stmt = stmt.where(WorldProposal.status == status.value)
         rows = self._session.scalars(
-            stmt.order_by(WorldProposal.created_at.desc(), WorldProposal.id)
+            stmt.order_by(
+                WorldProposal.created_at if oldest_first else WorldProposal.created_at.desc(),
+                WorldProposal.id,
+            )
             .limit(limit)
             .offset(offset)
         ).all()

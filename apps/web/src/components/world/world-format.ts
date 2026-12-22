@@ -255,6 +255,22 @@ export function proposalPayloadEntries(
   return entries;
 }
 
+/** A suggestion in one line, to tell it from the others. */
+export function proposalName(proposal: ProposalOut): string {
+  const { payload, things } = proposal;
+  if (proposal.about) {
+    return proposal.about.text;
+  }
+  if (things && things.length > 0) {
+    return things.map((thing) => thing.label).join(" and ");
+  }
+  const said = [payload.subject, payload.phrase, payload.object ?? payload.value]
+    .map(formatUnknown)
+    .filter(Boolean)
+    .join(" ");
+  return said || proposal.kind;
+}
+
 /** Who proposed this: a person, or an agent and the person it worked for. */
 export function proposedBy(proposal: ProposalOut): string {
   const name = proposal.proposer_name;

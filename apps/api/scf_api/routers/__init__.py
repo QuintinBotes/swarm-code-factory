@@ -58,6 +58,7 @@ from scf_api.routers import (
     workflow,
     workflow_editor,
     world,
+    world_work,
 )
 
 #: Mounted at the application root (no API prefix, no auth) for probes.
@@ -70,6 +71,8 @@ FEATURE_ROUTERS: tuple[APIRouter, ...] = (
     spec.router,
     spec.project_router,
     knowledge.router,
+    # Before ``world``, whose ``/proposals/{proposal_id}`` routes would catch its own.
+    world_work.router,
     world.router,
     context.router,
     workflow.router,

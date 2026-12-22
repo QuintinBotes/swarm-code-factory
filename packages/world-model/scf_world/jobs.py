@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from scf_contracts.redaction import redact_secrets
 from scf_db.models import Workspace
 from scf_db.models.world import WorldJob
-from scf_world.documents import LEASE, RETRY_AFTER, _changed, reserve
+from scf_world.documents import LEASE, LIMIT_REACHED, RETRY_AFTER, _changed, reserve
 
 #: The jobs a change to the ledger calls for: ``refresh`` calls no model, the others do.
 JOB_KINDS = ("refresh", "link", "fact_check", "duplicates", "opinion")
@@ -107,11 +107,18 @@ def reserve_call(session: Session, workspace_id: uuid.UUID, *, now: datetime) ->
 # --- claiming -------------------------------------------------------------- #
 
 
-def _due(now: datetime) -> ColumnElement[bool]:
-    changed = and_(
+def _waits() -> ColumnElement[bool]:
+    """Something changed since the job last ran."""
+    return and_(
         WorldJob.lease_until.is_(None),
         WorldJob.dirty_at.is_not(None),
         or_(WorldJob.ran_at.is_(None), WorldJob.dirty_at > WorldJob.ran_at),
+    )
+
+
+def _due(now: datetime) -> ColumnElement[bool]:
+    changed = and_(
+        _waits(),
         or_(WorldJob.next_attempt_at.is_(None), WorldJob.next_attempt_at <= now),
     )
     return or_(changed, WorldJob.lease_until < now)
@@ -185,7 +192,7 @@ def pause_job(session: Session, claim: JobClaim, *, now: datetime) -> bool:
         ran_at=None,
         lease_until=None,
         next_attempt_at=datetime.combine(now.date() + timedelta(days=1), time(), UTC),
-        error="the daily limit is reached",
+        error=LIMIT_REACHED,
     )
 
 
@@ -197,9 +204,30 @@ def fail_job(session: Session, claim: JobClaim, reason: str, *, now: datetime) -
     update_job(session, claim, **values)
 
 
+def cancel_job(session: Session, job_id: uuid.UUID) -> bool:
+    """Stop a job until something changes; one that runs stops at its next model call."""
+    return _changed(
+        session,
+        update(WorldJob)
+        .where(WorldJob.id == job_id, or_(WorldJob.lease_until.is_not(None), _waits()))
+        .values(dirty_at=None, lease_until=None, next_attempt_at=None, attempts=0, error=None),
+    )
+
+
+def retry_job(session: Session, job_id: uuid.UUID, *, now: datetime) -> bool:
+    """Run a job that failed again."""
+    return _changed(
+        session,
+        update(WorldJob)
+        .where(WorldJob.id == job_id, WorldJob.lease_until.is_(None), WorldJob.error.is_not(None))
+        .values(dirty_at=now, ran_at=None, next_attempt_at=None, attempts=0, error=None),
+    )
+
+
 __all__ = [
     "JOB_KINDS",
     "JobClaim",
+    "cancel_job",
     "claim_job",
     "due_jobs",
     "fail_job",
@@ -208,6 +236,7 @@ __all__ = [
     "note_change",
     "pause_job",
     "reserve_call",
+    "retry_job",
     "set_upkeep_limit",
     "update_job",
     "upkeep_limit",

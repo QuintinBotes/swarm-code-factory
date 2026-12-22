@@ -93,6 +93,35 @@ describe("InboxView", () => {
     expect(screen.queryByRole("region", { name: "Failed runs" })).not.toBeInTheDocument();
   });
 
+  it("shows the world model's work as one row, and an alert (#771)", async () => {
+    const item: InboxItem = {
+      ...items[0],
+      id: "world_review:2026-12-01",
+      kind: "world_review",
+      exception: "world_review",
+      title: "Knowledge to review",
+      reason: "14 suggestions and 3 duplicates",
+      urgency: "normal",
+      link: "/world?tab=proposals",
+    };
+    const alert: InboxItem = {
+      ...item,
+      id: "world_alert:sync:r1",
+      kind: "world_alert",
+      exception: "world_alert",
+      title: "Wiki keeps failing to sync",
+      reason: "the source could not be reached",
+      link: "/knowledge/jobs",
+    };
+    renderInbox(makeClient([item, alert]));
+    const row = within(await screen.findByTestId(`inbox-item-${item.id}`));
+    expect(row.getByText(/14 suggestions and 3 duplicates/)).toBeVisible();
+    expect(row.getByRole("link")).toHaveAttribute("href", item.link);
+    const failing = within(screen.getByTestId(`inbox-item-${alert.id}`));
+    expect(failing.getByText(/Wiki keeps failing to sync/)).toBeVisible();
+    expect(failing.getByRole("link")).toHaveAttribute("href", alert.link);
+  });
+
   it("offers the decision on an approval, and nothing that reads as having made it", async () => {
     renderInbox(makeClient());
 
