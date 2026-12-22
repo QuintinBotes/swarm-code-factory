@@ -130,7 +130,10 @@ class FakeContainers:
         return self.client.store[ref]
 
     def list(self, all: bool = False, filters: dict[str, str] | None = None) -> list[FakeContainer]:
-        assert all and filters == {"label": f"{RUN_UNIT_LABEL}=true"}
+        assert all and filters in (
+            {"label": f"{RUN_UNIT_LABEL}=true"},
+            {"label": f"scf.agent_run_id={RUN}"},
+        )
         return list(self.client.store.values())  # unfiltered: the executor checks labels itself
 
 
@@ -159,10 +162,11 @@ class FakeClient:
             raise ConnectionError("connection refused")
         return True
 
-    def sandbox(self, run_id: uuid.UUID = RUN) -> FakeContainer:
-        """A sandbox container of the same run, as the unit's own provider creates it."""
+    def sandbox(self, run_id: uuid.UUID = RUN, subpath: str = "scf-wt-1/tree") -> FakeContainer:
+        """A sandbox container over ``subpath``: by default one the worker runs checks in."""
         labels = {SANDBOX_LABEL: "true", "scf.agent_run_id": str(run_id)}
         container = FakeContainer(self, labels, status="running")
+        container.attrs["HostConfig"] = {"Mounts": [{"VolumeOptions": {"Subpath": subpath}}]}
         self.store[container.id] = container
         return container
 
@@ -597,6 +601,22 @@ def test_a_sandbox_of_the_same_run_is_never_listed_stated_or_removed_as_a_unit()
     assert executor.state(sandbox.id) == UnitState("missing")
     executor.remove(sandbox.id, RUN)
     assert sandbox.id in client.store and client.removed == []
+
+
+def test_removing_a_killed_unit_removes_the_sandbox_it_left_and_no_other() -> None:
+    client = FakeClient()
+    executor = _executor(client)
+    unit = executor.launch(RUN, WS, env=_unit_env())
+    other = uuid.uuid4()
+    left = client.sandbox(subpath=f"runs/{RUN}/scf-wt-1/tree")
+    kept = {
+        client.sandbox().id,  # the worker's own, for the same run's checks
+        client.sandbox(other, subpath=f"runs/{other}/scf-wt-1/tree").id,
+    }
+
+    executor.remove(unit, RUN)
+
+    assert set(client.removed) == {unit, left.id} and set(client.store) == kept
 
 
 # --------------------------------------------------------------------------- #

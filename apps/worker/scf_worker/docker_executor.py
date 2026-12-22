@@ -52,6 +52,7 @@ from docker.errors import ImageNotFound, NotFound
 
 from scf_agent.sandbox import SandboxSettings
 from scf_agent.sandbox.container import RUN_ID_LABEL as RUN_LABEL
+from scf_agent.sandbox.container import SANDBOX_LABEL
 from scf_contracts import env as scf_env
 from scf_worker.dispatch import mirrors_dir, split_repo_name
 from scf_worker.run_executor import ExecutorUnavailable, UnitState
@@ -382,12 +383,30 @@ class DockerRunExecutor:
         return UnitState("running")
 
     def remove(self, unit: str, run_id: uuid.UUID) -> None:
-        """Remove the unit, if it is still there, and always ``run_id``'s area."""
+        """Remove the unit, if it is still there, and always its sandboxes and ``run_id``'s area."""
         container = self._unit(unit)
         if container is not None:
             with contextlib.suppress(NotFound):  # removed meanwhile
                 container.remove(force=True)
+        self._remove_sandboxes(run_id)
         self.remove_area(run_id)
+
+    def _remove_sandboxes(self, run_id: uuid.UUID) -> None:
+        """Remove the sandboxes a unit that was killed could not remove itself.
+
+        Only those over the run's own area: the worker runs the same run's checks in
+        sandboxes of its own, over checkouts elsewhere on the volume.
+        """
+        area = f"{RUNS_DIR}/{run_id}/"
+        for container in self._docker().containers.list(
+            all=True, filters={"label": f"{RUN_LABEL}={run_id}"}
+        ):
+            labels = container.attrs.get("Config", {}).get("Labels") or {}
+            mounts = container.attrs.get("HostConfig", {}).get("Mounts") or []
+            subpaths = [(m.get("VolumeOptions") or {}).get("Subpath", "") for m in mounts]
+            if labels.get(SANDBOX_LABEL) == "true" and any(s.startswith(area) for s in subpaths):
+                with contextlib.suppress(NotFound):  # removed meanwhile
+                    container.remove(force=True)
 
     def list_units(self) -> dict[str, uuid.UUID]:
         listed = self._docker().containers.list(
