@@ -68,7 +68,7 @@ from scf_db.models import (
     WorldFact,
 )
 from scf_policy.schema import SCHEMA_PATH, policy_json_schema
-from scf_world import RelationKind, SourceKind, StatementInput
+from scf_world import RelationDef, RelationKind, SourceKind, StatementInput, ValueType
 from scf_world.removal import plan_removal, remove_fact
 from scf_world.table_links import suggest_table_links
 
@@ -1146,7 +1146,15 @@ def test_a_row_with_another_name_of_the_same_thing_disputes_nothing(site: Site) 
     ],
 )
 def test_when_a_row_and_a_fact_say_the_same(row: str, fact: str, same: bool) -> None:
-    assert _same(row, fact) is same
+    assert _same(row, fact, RelationDef("is", "is", RelationKind.STATE)) is same
+
+
+def test_a_row_and_a_fact_are_compared_as_what_the_relation_holds() -> None:
+    owes = RelationDef(
+        "owes", "owes", RelationKind.STATE, value_type=ValueType.AMOUNT, value_unit="EUR"
+    )
+    assert _same("3000000", "€3 M", owes)
+    assert not _same("3000000", "$3 M", owes)
 
 
 def test_two_rows_with_one_name_are_shown_and_not_compared(site: Site) -> None:

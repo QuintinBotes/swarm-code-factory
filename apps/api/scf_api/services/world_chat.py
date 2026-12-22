@@ -57,6 +57,7 @@ from scf_world import EntityProfile, FactData, RelationDef, WorldModelError
 from scf_world.identity import ancestors, normalise_name
 from scf_world.table_links import table_links
 from scf_world.time import Precision, ensure_utc, parse_bound, period_end
+from scf_world.values import norm_key
 
 logger = logging.getLogger(__name__)
 
@@ -634,17 +635,18 @@ def _differing(
             for fact in facts
             for text in ([fact.value or ""] if fact.object_id is None else names(fact.object_id))
         ]
-        if facts and not any(_same(value, other) for other in said):
+        if facts and not any(_same(value, other, relation) for other in said):
             differs[relation] = facts
     return differs
 
 
-def _same(one: str, other: str) -> bool:
-    """Whether two values say the same: 10.50 and 10.5, Paris and paris, or a day and a
-    moment on it.
-
-    shortcut: "3 M" and 3000000 differ here; use ``value_norm`` once #769 is merged.
+def _same(one: str, other: str, relation: RelationDef) -> bool:
+    """Whether two values of ``relation`` say the same: 10.50 and 10.5, Paris and paris, a day
+    and a moment on it, or 3 M and 3000000 where it holds a number (#769).
     """
+    read = norm_key(relation.read(one))
+    if read is not None and read == norm_key(relation.read(other)):
+        return True
     try:
         return Decimal(one) == Decimal(other)
     except InvalidOperation:
