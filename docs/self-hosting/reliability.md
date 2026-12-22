@@ -108,9 +108,16 @@ limits instead of the task limits above. Unset, its soft limit is
 `SCF_TASK_SOFT_TIME_LIMIT`, or 3000 s when the worker's provider is the local
 CLI (one CLI call takes about a minute, so 300 s fits only a handful). The hard
 limit defaults to a minute past the soft limit, which leaves the run time to
-record its escalation. The worker logs a warning at startup when one model call
-may take as long as the whole run (`SCF_LOCAL_CLI_TIMEOUT_S` or
-`SCF_MODEL_TIMEOUT_S` at or above the soft limit).
+record its escalation.
+
+A model call in a worker task times out before the task does, so a call that hangs is
+reported as a model timeout. `SCF_MODEL_TIMEOUT_S` is per attempt and a timeout is
+retried, so an attempt gets at most 90% of the task's soft limit, divided by
+`SCF_MODEL_MAX_RETRIES` + 1: 90 s with the defaults. A local CLI call is not retried and
+gets the full 90%. The timeout counts silence, not the length of an answer that is
+streaming. A model that needs longer before its first word, such as a large one on your
+own hardware, needs a higher `SCF_AGENT_RUN_SOFT_TIME_LIMIT`. Runs of the Temporal
+worker have no such limit and use the setting as it is.
 
 A run stopped by the soft limit is escalated with an error that says how long it
 had and which setting raises it, for example `soft_time_limit_exceeded: the run

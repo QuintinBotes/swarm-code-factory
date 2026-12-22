@@ -72,6 +72,7 @@ from scf_world.ledger import (
     WorldValidationError,
     dedup_key,
     effective_confidence,
+    known_by,
     normalise_phrase,
     normalise_value,
     validate_key,
@@ -370,6 +371,18 @@ def _check_relation(
         seen.add(general)
         above = relations.get(general)
         general = above.sub_property_of if above is not None else None
+
+
+def _leading_to(key: str, relations: Mapping[str, RelationDef]) -> set[str]:
+    """``key`` and the relations whose facts can have one of ``key`` as a consequence."""
+    found = {key}
+    while more := {
+        entry.key
+        for entry in relations.values()
+        if entry.key not in found and (entry.sub_property_of in found or entry.inverse_of in found)
+    }:
+        found |= more
+    return found
 
 
 def _in_use(what: str, facts: str, named_by: Sequence[str]) -> str:
@@ -2577,18 +2590,23 @@ class WorldModelService:
         workspace_id: uuid.UUID,
         *,
         at: datetime | None = None,
+        as_of: datetime | None = None,
         entity_ids: Sequence[uuid.UUID] | None = None,
+        relation: str | None = None,
     ) -> list[Conflict]:
         """Functional overlaps + unordered successions + reasoning violations.
 
         With ``entity_ids``, only facts touching those entities (merge
         closures included, as subject or object) are considered, so a
         caller assembling context for a few entities does not pay for a
-        whole-workspace derivation. The default considers every fact.
+        whole-workspace derivation. With ``relation``, only facts of that
+        relation, and of those whose consequences are its facts. The default
+        considers every fact. ``as_of`` gives the conflicts known then.
         """
-        now = self._now()
+        now = ensure_utc(as_of) if as_of is not None else self._now()
         at_moment = ensure_utc(at) if at is not None else now
         relations = self._relations_map(workspace_id)
+        keys = None if relation is None else _leading_to(relation, relations)
 
         merge_map = self._merge_map(workspace_id, as_of=now)
 
@@ -2619,8 +2637,12 @@ class WorldModelService:
                 self._repo.group_facts(workspace_id, as_of=now, object_ids=closure_ids),
             )
         else:
-            holding = self._repo.query_facts(workspace_id, at=at_moment, as_of=now)
-            held_all = self._repo.group_facts(workspace_id, as_of=now)
+            holding = self._repo.query_facts(
+                workspace_id, at=at_moment, as_of=now, predicate_keys=keys
+            )
+            held_all = self._repo.group_facts(workspace_id, as_of=now, predicate_keys=keys)
+        holding = [known_by(fact, now) for fact in holding]
+        held_all = [known_by(fact, now) for fact in held_all]
         found = functional_conflicts(self._merged_view(workspace_id, holding, as_of=now), relations)
 
         held = self._merged_view(
@@ -2671,6 +2693,26 @@ class WorldModelService:
             )
         found.sort(key=lambda c: (c.kind, c.predicate_key or "", tuple(str(i) for i in c.fact_ids)))
         return found
+
+    def disputed_facts(
+        self, workspace_id: uuid.UUID, *, at: datetime, as_of: datetime
+    ) -> set[uuid.UUID]:
+        """Every fact of the workspace that is in a conflict: the facts :meth:`conflicts` names.
+
+        Each kind of conflict there is, a consequence that contradicts a stated fact too, is
+        about a relation that allows one value, so only those are looked at. A rule that adds
+        another kind of conflict has to be added here.
+
+        shortcut: holds the facts of one one-value relation in memory at a time; by subject
+        once a single such relation has hundreds of thousands.
+        """
+        return {
+            fact_id
+            for relation in self.list_relations(workspace_id)
+            if relation.functional or relation.inverse_functional
+            for conflict in self.conflicts(workspace_id, at=at, as_of=as_of, relation=relation.key)
+            for fact_id in conflict.fact_ids
+        }
 
     # --- decisions -------------------------------------------------------- #
 

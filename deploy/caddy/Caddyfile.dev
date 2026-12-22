@@ -31,6 +31,11 @@
 		reverse_proxy api:8000
 	}
 
+	# The A2A Agent Card, which clients look for at the domain root.
+	handle /.well-known/agent-card.json {
+		reverse_proxy api:8000
+	}
+
 	# MCP gateway: only its health route is published. Services inside the
 	# stack reach the rest on the internal network.
 	handle /mcp/health {
