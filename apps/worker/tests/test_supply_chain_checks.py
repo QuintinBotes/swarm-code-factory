@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ from scf_db.base import Base
 from scf_db.models import AgentRun, Project, RepositoryConnection, Task, WorkflowRun, Workspace
 from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
+from scf_policy.dependency_gate import Advisory, Release
 from scf_worker.diff_gates import PublicRegistry, diff_gate_checks
 from scf_worker.run_workspace import CheckRun
 from scf_worker.temporal_services import run_checks_service
@@ -59,6 +60,20 @@ class FakeRegistry:
         if isinstance(answer, Exception):
             raise answer
         return answer
+
+
+class FakeAdvisories:
+    """Every package has the advisories ``bad`` names for it, at any version."""
+
+    def __init__(self, bad: dict[str, list[Advisory]] | Exception | None = None) -> None:
+        self.bad = bad or {}
+        self.asked: list[Release] = []
+
+    def known(self, releases: Collection[Release]) -> dict[Release, list[Advisory]]:
+        self.asked += sorted(releases, key=str)
+        if isinstance(self.bad, Exception):
+            raise self.bad
+        return {r: self.bad.get(r[1], []) for r in releases}
 
 
 class Reviewer:
@@ -181,8 +196,14 @@ def _checks(
     run_id: uuid.UUID,
     reviewer: Reviewer,
     registry: FakeRegistry | None = None,
+    advisories: FakeAdvisories | None = None,
 ) -> ChecksResult:
-    service = run_checks_service(factory, reviewer=reviewer, registry=registry or FakeRegistry({}))
+    service = run_checks_service(
+        factory,
+        reviewer=reviewer,
+        registry=registry or FakeRegistry({}),
+        advisories=advisories or FakeAdvisories(),
+    )
     return service(
         RunChecksInput(workflow_run_id=run_id, workspace_id=WS, attempt=0, idempotency_key="c0")
     )
@@ -255,6 +276,62 @@ def test_a_registry_that_cannot_answer_pauses_for_a_person(
     assert result.pause_reason == (
         "could_not_verify: dependency_check: requirements.txt:1: pypi did not answer (TimeoutError)"
     )
+
+
+def test_a_dependency_with_a_known_vulnerability_fails(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    work, mirror = repo
+    run_id = _seed(factory, _agent_commits(work, mirror, {"requirements.txt": "rich==13.7.1\n"}))
+    advisories = FakeAdvisories({"rich": [Advisory("GHSA-1", "critical")]})
+
+    result = _checks(
+        factory, run_id, Reviewer(), FakeRegistry({("pypi", "rich", "13.7.1"): OLD}), advisories
+    )
+
+    assert result.results["dependency_check"] is False
+    assert result.pause_reason is None, "the builder can pick another version"
+    assert (
+        "requirements.txt:1 [vulnerable-dependency] rich 13.7.1: GHSA-1 (critical)"
+        in (_recorded(factory, run_id)["dependency_check"]["output_tail"])
+    )
+
+
+def test_advisories_that_do_not_answer_pause_for_a_person(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    work, mirror = repo
+    run_id = _seed(factory, _agent_commits(work, mirror, {"requirements.txt": "rich==13.7.1\n"}))
+    advisories = FakeAdvisories(httpx.ConnectError("no route"))
+
+    result = _checks(
+        factory, run_id, Reviewer(), FakeRegistry({("pypi", "rich", "13.7.1"): OLD}), advisories
+    )
+
+    assert result.results["dependency_check"] is False
+    assert result.pause_reason == (
+        "could_not_verify: dependency_check: "
+        "the vulnerability advisories did not answer (ConnectError)"
+    )
+
+
+def test_a_versionless_nuget_reference_takes_the_central_version(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """The change leaves Directory.Packages.props alone: the gate still reads it."""
+    work, mirror = repo
+    central = (
+        '<Project><ItemGroup><PackageVersion Include="Acme.Json" Version="1.2.3" /></ItemGroup>'
+        "</Project>\n"
+    )
+    _commit(work, mirror, "main", {"Directory.Packages.props": central})
+    project = '<Project><ItemGroup><PackageReference Include="Acme.Json" /></ItemGroup></Project>\n'
+    run_id = _seed(factory, _agent_commits(work, mirror, {"src/App/App.csproj": project}))
+    advisories = FakeAdvisories()
+
+    _checks(factory, run_id, Reviewer(), advisories=advisories)
+
+    assert advisories.asked == [("nuget", "Acme.Json", "1.2.3")]
 
 
 def test_a_worker_without_bandit_pauses_for_a_person(
@@ -513,6 +590,7 @@ def _gates(
         head=commit,
         policy=policy,
         registry=FakeRegistry({}),
+        advisories=FakeAdvisories(),
         allowed_paths=allowed_paths,
     )
     return {c.id: c for c in checks}, pause, facts
