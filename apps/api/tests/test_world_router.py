@@ -29,6 +29,7 @@ from scf_api.auth.service import AuthService
 from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
+from scf_api.routers.world import get_export_session_factory
 from scf_api.services.world_service import (
     get_world_service,
     make_world_service,
@@ -140,6 +141,7 @@ def _client(
 
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[get_world_service] = _service
+    app.dependency_overrides[get_export_session_factory] = lambda: factory
     if principal is not None:  # None: the request's own credential authenticates
         app.dependency_overrides[get_current_principal] = lambda: principal
     if model_client is not None:
@@ -1482,3 +1484,67 @@ def test_only_a_person_signed_in_with_write_access_deletes_a_document(library, a
     assert client.delete(url, headers=_bearer(token)).status_code == 403
     assert client.post(f"{url}/restore", headers=_bearer(token)).status_code == 403
     assert len(_facts(client)) == 1
+
+
+# --- export (#776) ----------------------------------------------------------- #
+
+
+def _exports(factory) -> list[tuple[str, dict]]:
+    with factory() as session:
+        rows = session.scalars(select(AuditLog).where(AuditLog.action == "world.exported"))
+        return [(row.result, row.details) for row in rows]
+
+
+@pytest.mark.parametrize("format,suffix", [("turtle", "ttl"), ("jsonld", "jsonld")])
+def test_an_admin_exports_the_facts_and_the_vocabulary(factory, format, suffix) -> None:
+    client = _client(factory, FakeClock(), _principal(UserRole.ADMIN))
+    client.app.dependency_overrides.pop(get_world_service)  # recorded now, by the real clock
+    _declare_based_in(client)
+    _assert_based(client, "Berlin")
+
+    facts = client.get("/world/export", params={"format": format})
+    before = client.get("/world/export", params={"format": format, "as_of": "2020-01-01T00:00Z"})
+    vocabulary = client.get("/world/export/ontology", params={"format": format})
+
+    assert facts.status_code == 200, facts.text
+    assert facts.headers["content-disposition"] == f'attachment; filename="world-facts.{suffix}"'
+    assert ("Berlin" in facts.text, "Berlin" in before.text) == (True, False)
+    assert "relation:based_in" in vocabulary.text
+    of_facts, of_before, of_vocabulary = _exports(factory)
+    assert of_facts[0] == "success"
+    # The name is a fact too.
+    assert (of_facts[1]["facts"], of_facts[1]["things"]) == (2, 1)
+    assert of_before[1]["facts"] == 0
+    assert of_before[1]["as_of"].startswith("2020-01-01")
+    assert (of_vocabulary[1]["what"], of_vocabulary[1]["format"]) == ("vocabulary", format)
+
+
+@pytest.mark.parametrize("role", [UserRole.MEMBER, UserRole.VIEWER])
+def test_only_an_admin_exports(factory, clock, role) -> None:
+    client = _client(factory, clock, _principal(role))
+    assert client.get("/world/export").status_code == 403
+    assert client.get("/world/export/ontology").status_code == 403
+    assert _exports(factory) == []
+
+
+def test_an_export_that_fails_half_way_does_not_look_whole(factory, monkeypatch) -> None:
+    client = _client(factory, FakeClock(), _principal(UserRole.ADMIN))
+    client.app.dependency_overrides.pop(get_world_service)
+    _assert_unkeyed = {"subject": "Acme", "phrase": "sells", "value": "nails"}
+    assert client.post("/world/facts", json=_assert_unkeyed).status_code == 201
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(WorldModelService, "disputed_facts", broken)
+    received = ""
+    with (
+        pytest.raises(RuntimeError, match="went away"),
+        client.stream("GET", "/world/export") as response,
+    ):
+        for piece in response.iter_text():
+            received += piece
+
+    assert "# Complete" not in received
+    [(result, details)] = _exports(factory)
+    assert (result, details["facts"], details["things"]) == ("failure", 0, 1)

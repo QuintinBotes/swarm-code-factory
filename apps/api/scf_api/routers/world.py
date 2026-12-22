@@ -18,16 +18,19 @@ domain errors (404/403/409/422/503).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.rbac import Permission, can
+from scf_api.db import get_session_factory
 from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.world import (
@@ -123,6 +126,7 @@ from scf_world import (
     WorldValidationError,
 )
 from scf_world.documents import documents_of
+from scf_world.export import Counts, ExportFormat, export_facts, export_vocabulary
 from scf_world.removal import (
     MAX_OPTIONAL,
     RemovalChangedError,
@@ -1609,6 +1613,114 @@ def _workspace(session: DbSession, principal: Principal) -> Workspace:
     if workspace is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="workspace not found")
     return workspace
+
+
+def get_export_session_factory() -> sessionmaker[Session]:
+    """The sessions an export reads and records with (override in tests)."""
+    return get_session_factory()
+
+
+ExportFactoryDep = Annotated[sessionmaker[Session], Depends(get_export_session_factory)]
+_EXPORT_FILES = {
+    ExportFormat.TURTLE: ("text/turtle; charset=utf-8", "ttl"),
+    ExportFormat.JSONLD: ("application/ld+json", "jsonld"),
+}
+
+
+def _exported(
+    factory: sessionmaker[Session],
+    principal: Principal,
+    what: str,
+    format: ExportFormat,
+    write: Callable[[WorldModelService, Counts], Iterator[str]],
+    details: dict[str, Any],
+) -> StreamingResponse:
+    """The file, made while it is sent. However it ends, the log says what left."""
+
+    def lines() -> Iterator[str]:
+        counts, result = Counts(), "failure"
+        try:
+            with factory() as session:
+                if session.get_bind().dialect.name == "postgresql":
+                    # One moment in the whole file, however long it takes.
+                    session.connection(
+                        execution_options={
+                            "isolation_level": "REPEATABLE READ",
+                            "postgresql_readonly": True,
+                        }
+                    )
+                yield from write(make_world_service(session), counts)
+            result = "success"
+        finally:
+            with factory() as session:
+                SqlAuditWriter(session).emit(
+                    AuditEvent(
+                        workspace_id=principal.workspace_id,
+                        action="world.exported",
+                        actor_id=principal.user_id,
+                        target_type="workspace",
+                        target_id=principal.workspace_id,
+                        result=result,
+                        details={
+                            "what": what,
+                            "format": format.value,
+                            "facts": counts.facts,
+                            "things": counts.things,
+                            **details,
+                        },
+                    )
+                )
+                session.commit()
+
+    media_type, suffix = _EXPORT_FILES[format]
+    return StreamingResponse(
+        lines(),
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="world-{what}.{suffix}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/export", response_class=StreamingResponse)
+def export_world(
+    principal: AdminDep,
+    factory: ExportFactoryDep,
+    format: ExportFormat = ExportFormat.TURTLE,
+    at: datetime | None = None,
+    as_of: datetime | None = None,
+) -> StreamingResponse:
+    """Every thing and fact, as Turtle or JSON-LD, as they stood at a moment (admin, audited)."""
+    now = datetime.now(UTC)
+    at, as_of = at or now, as_of or now
+    return _exported(
+        factory,
+        principal,
+        "facts",
+        format,
+        lambda service, counts: export_facts(
+            service, principal.workspace_id, format=format, counts=counts, at=at, as_of=as_of
+        ),
+        {"at": at.isoformat(), "as_of": as_of.isoformat()},
+    )
+
+
+@router.get("/export/ontology", response_class=StreamingResponse)
+def export_ontology(
+    principal: AdminDep, factory: ExportFactoryDep, format: ExportFormat = ExportFormat.TURTLE
+) -> StreamingResponse:
+    """The kinds and relations, as OWL (admin, audited)."""
+    return _exported(
+        factory,
+        principal,
+        "vocabulary",
+        format,
+        lambda service, counts: export_vocabulary(
+            service, principal.workspace_id, format=format, counts=counts
+        ),
+        {},
+    )
 
 
 @router.get("/settings/run-lessons", response_model=RunLessonsSettings)
