@@ -11,7 +11,7 @@ worker starts. Air-gapped operators mirror this list; the release attaches it as
 ``--version`` sets ``SCF_VERSION`` for the compose references. ``--resolve`` pins
 every reference without a digest to the digest its tag points at now; one that does
 not resolve stays in the list without a digest and is named on stderr. Needs
-``helm`` with the chart dependencies built.
+``helm``.
 """
 
 from __future__ import annotations

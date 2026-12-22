@@ -2,14 +2,13 @@
 
 A Helm chart that installs a horizontally-scalable, highly-available Swarm Code Factory
 (api / worker / web / mcp-gateway) onto Kubernetes >= 1.28, with optional bundled
-datastores (pgvector / redis / minio) or external/managed Postgres, Redis and S3.
+evaluation datastores (pgvector / redis) or external/managed Postgres and Redis.
 
 See the full operator guide: [`docs/self-hosting/kubernetes.md`](../../../docs/self-hosting/kubernetes.md).
 
 ## TL;DR
 
 ```bash
-helm dependency build deploy/helm/swarm-code-factory
 helm install scf deploy/helm/swarm-code-factory -n scf --create-namespace \
   --set scf.domain=scf.example.com \
   --set-string secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \
@@ -48,17 +47,6 @@ api/worker startup rather than failing on first insert. After configuring an
 embedder, run one full knowledge sync so pre-existing chunks (indexed
 BM25-only, or NULLed by migration 0042) get real vectors.
 
-## Source / dependencies
-
-| Repository | Name | Version |
-|---|---|---|
-| https://charts.bitnami.com/bitnami | postgresql (`condition: postgresql.enabled`) | 18.7.8 |
-| https://charts.bitnami.com/bitnami | redis (`condition: redis.enabled`) | 27.0.12 |
-| https://charts.bitnami.com/bitnami | minio (`condition: minio.enabled`) | 17.0.21 |
-
-The bundled Postgres is configured to use a `pgvector/pgvector` image so hybrid
-retrieval (F05) has the `vector` extension.
-
 ## Values
 
 | Key | Default | Description |
@@ -77,9 +65,8 @@ retrieval (F05) has the `vector` extension.
 | `secrets.create` | `true` | Render an in-chart Secret (dev). Set `false` + `secrets.existingSecret` in production. |
 | `secrets.existingSecret` | `""` | Operator-managed Secret name. With `temporal.enabled` it must carry a non-blank `TEMPORAL_CODEC_KEY`: without the key the api and both worker pods refuse to start (required `secretKeyRef`); the chart cannot see a blank value. |
 | `secrets.data.*` | dev placeholders | Boot-critical + integration secret keys. |
-| `postgresql.enabled` / `externalDatabase.host` | bundled on | Bundled XOR external Postgres. |
-| `redis.enabled` / `externalRedis.host` | bundled on | Bundled XOR external Redis. |
-| `minio.enabled` / `externalObjectStore.endpoint` | bundled on | Bundled XOR external object store. |
+| `postgresql.enabled` / `externalDatabase.host` | bundled on | Bundled (one pod, evaluation only) XOR external Postgres. |
+| `redis.enabled` / `externalRedis.host` | bundled on | Bundled (one pod, evaluation only) XOR external Redis. |
 | `reranker.enabled` / `reranker.external.url` | disabled | Self-hosted or external Jina reranker (F05). |
 | `temporal.enabled` / `temporal.host` | disabled | Durable engine on an external Temporal frontend, plus a Temporal worker; needs `TEMPORAL_CODEC_KEY` in the Secret. Off, production refuses repository-changing runs (#277). No bundled Temporal server. |
 | `ingress.enabled` | `true` | Render the edge. |
@@ -91,7 +78,7 @@ retrieval (F05) has the `vector` extension.
 | `ingress.tls.certManager.enabled` | `true` | cert-manager-issued TLS. |
 | `ingress.tls.secretName` | `""` | Existing TLS secret (alternative to cert-manager). |
 | `networkPolicy.enabled` | `true` | Default-deny + data-tier allowlist. |
-| `migrations.enabled` | `true` | Pre-install/pre-upgrade `alembic upgrade head` hook (override via `migrations.command`). |
+| `migrations.enabled` | `true` | Pre-install/pre-upgrade `alembic upgrade head` hook (post-install with the bundled Postgres) (override via `migrations.command`). |
 | `createAdmin.enabled` | `false` | Opt-in post-install first-admin hook. |
 | `metrics.serviceMonitor.enabled` | `false` | Prometheus Operator `ServiceMonitor`. |
 | `metrics.serviceMonitor.namespace` | `monitoring` | The namespace Prometheus scrapes from. |

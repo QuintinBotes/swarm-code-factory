@@ -3,6 +3,7 @@ templates:
   - templates/job-migrate.yaml
 tests:
   - it: is a pre-install/pre-upgrade hook with a negative weight
+    values: [../values-production.yaml]
     asserts:
       - isKind:
           of: Job
@@ -12,6 +13,14 @@ tests:
       - equal:
           path: metadata.annotations["helm.sh/hook-weight"]
           value: "-5"
+  - it: runs after install with the bundled Postgres, once it answers
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,pre-upgrade
+      - equal:
+          path: spec.template.spec.initContainers[0].command
+          value: ["sh", "-c", "until pg_isready -h RELEASE-NAME-postgresql -U scf; do sleep 2; done"]
   - it: runs `alembic upgrade head` on the api image by default
     asserts:
       - equal:
