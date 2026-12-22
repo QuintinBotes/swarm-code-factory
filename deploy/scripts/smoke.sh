@@ -28,7 +28,7 @@ DC=(docker compose -p "$PROJECT" -f "$REPO_ROOT/$COMPOSE_FILE")
 export SCF_WORKTREE_VOLUME="${PROJECT}_repos" SCF_SANDBOX_EGRESS_NETWORK="${PROJECT}_sandbox_egress"
 # Every service with a healthcheck (autoheal has none — it is the watcher).
 # The durable engine (#377): the Temporal server and the Temporal worker.
-WAIT_SERVICES=(db redis minio api mcp-gateway web worker caddy docker-proxy sandbox-proxy temporal temporal-worker)
+WAIT_SERVICES=(db redis api mcp-gateway web worker caddy docker-proxy sandbox-proxy temporal temporal-worker)
 
 RESULT="FAIL"
 cleanup() {
@@ -63,8 +63,8 @@ wait_healthy() {
   done
 }
 
-echo "== 1/4 data tier up (db redis minio) =="
-"${DC[@]}" up -d --wait db redis minio
+echo "== 1/4 data tier up (db redis) =="
+"${DC[@]}" up -d --wait db redis
 
 # `up` fails here when the migrate one-shot exits non-zero: the api waits on it.
 echo "== 2/4 full stack up (migrate runs first) =="

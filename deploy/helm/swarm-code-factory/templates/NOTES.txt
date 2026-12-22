@@ -43,19 +43,14 @@ Secret that carries it, to drive the real "{{ (include "swarm-code-factory.setti
 
 Datastores:
 {{- if .Values.postgresql.enabled }}
-  - Postgres:    bundled (pgvector) — for production use a managed Postgres with the `vector` extension.
+  - Postgres:    bundled (pgvector), evaluation only — for production use a managed Postgres with the `vector` extension.
 {{- else }}
   - Postgres:    external ({{ .Values.externalDatabase.host }})
 {{- end }}
 {{- if .Values.redis.enabled }}
-  - Redis:       bundled
+  - Redis:       bundled, evaluation only
 {{- else }}
   - Redis:       external ({{ .Values.externalRedis.host }})
-{{- end }}
-{{- if .Values.minio.enabled }}
-  - Object store: bundled (MinIO)
-{{- else }}
-  - Object store: external ({{ .Values.externalObjectStore.endpoint }})
 {{- end }}
 
 See docs/self-hosting/kubernetes.md for the full values reference, external

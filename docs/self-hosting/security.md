@@ -11,8 +11,8 @@ All secrets are supplied through `.env` (see
 [../../.env.example](../../.env.example)) and, for per-workspace provider keys,
 the encrypted BYOK vault in Postgres.
 
-- **Generate strong values.** `SECRET_KEY`, `AUTH_SECRET`, `POSTGRES_PASSWORD`,
-  and `MINIO_ROOT_PASSWORD` must be long and random:
+- **Generate strong values.** `SECRET_KEY`, `AUTH_SECRET`, and
+  `POSTGRES_PASSWORD` must be long and random:
 
   ```bash
   openssl rand -hex 32
@@ -273,7 +273,6 @@ departure.
 | Credential | How to rotate |
 |---|---|
 | `POSTGRES_PASSWORD` | `ALTER ROLE forge WITH PASSWORD '...'`, update `.env`, recreate `api`/`worker`/`mcp-gateway`. |
-| `MINIO_ROOT_PASSWORD` | Update `.env`, recreate `minio`, re-point clients. |
 | `AUTH_SECRET` | Update `.env`, recreate `api`/`web`; existing sessions are invalidated. |
 | `SECRET_KEY` | Rotate, then re-encrypt the BYOK vault with the new key; recreate `api`/`worker`. |
 | Provider / BYOK keys | Replace in the per-workspace vault through the UI/API; old key stops being used immediately. |
@@ -309,7 +308,7 @@ undecryptable.
    (users re-log-in). API keys are unaffected.
 3. **API keys / BYOK provider keys** — rotate in the per-workspace vault via the
    UI/API; the old value stops being used immediately and the change is audited.
-4. **`POSTGRES_PASSWORD` / `MINIO_ROOT_PASSWORD`** — change at the service, then
+4. **`POSTGRES_PASSWORD`** — change at the service, then
    `.env`, then recreate the dependent app containers.
 5. **Webhook signing secrets** (GitHub/Slack/PM/alert providers) — rotate at the
    provider, update `.env`, recreate dependents. Until the new secret is set the
@@ -430,11 +429,11 @@ reasoning applies to any app you run on `localhost`.
 ## Network policy
 
 The production compose file segments traffic into `edge`, `backend`, `data`, and
-`mcp` networks, with `data` marked `internal` so Postgres, Redis, and MinIO are
+`mcp` networks, with `data` marked `internal` so Postgres and Redis are
 unreachable from the edge. Preserve this posture:
 
 - Only `caddy` should publish ports to the host (`80`/`443`). Do not add host
-  port mappings to `db`, `redis`, or `minio`.
+  port mappings to `db` or `redis`.
 - Terminate TLS at Caddy (automatic HTTPS via [../../deploy/caddy/Caddyfile](../../deploy/caddy/Caddyfile)).
   Set a real `DOMAIN` so certificates are issued.
 - Put the host behind a firewall; expose only 80/443 (and your SSH port) to the
