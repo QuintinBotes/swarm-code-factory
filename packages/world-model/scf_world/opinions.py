@@ -208,7 +208,7 @@ def _removals(world: WorldModelService, workspace_id: uuid.UUID) -> int:
     return world.session.scalar(counted) or 0
 
 
-def _removed_proposals(workspace_id: uuid.UUID) -> Select[tuple[uuid.UUID]]:
+def _removed_proposals(workspace_id: uuid.UUID) -> Select[uuid.UUID]:
     """Those a removal blanked. Their text can't tell: anyone may write "[removed]"."""
     return select(WorldRemoval.target_id).where(
         WorldRemoval.workspace_id == workspace_id, WorldRemoval.target_table == "world_proposal"
