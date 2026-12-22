@@ -55,7 +55,7 @@ def test_the_worker_may_manage_pods_in_the_sandbox_namespace_and_nothing_else() 
     assert role["metadata"]["namespace"] == binding["metadata"]["namespace"] == "scf-sandbox"
     granted = {r: set(rule["verbs"]) for rule in role["rules"] for r in rule["resources"]}
     assert granted == {
-        "pods": {"create", "get", "list", "watch", "delete"},
+        "pods": {"create", "get", "list", "delete"},
         "pods/exec": {"create", "get"},
         "namespaces": {"get"},
     }

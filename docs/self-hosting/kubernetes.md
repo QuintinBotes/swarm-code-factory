@@ -372,7 +372,7 @@ What the chart adds when it is enabled:
 - The sandbox namespace, labelled for the `restricted` Pod Security Standard, which the
   sandbox pods meet. An uninstall leaves it: deleting it would delete your claim.
 - A service account that only the Celery and Temporal workers use, and a Role in the
-  sandbox namespace: create, get, list, watch and delete pods, exec into them, and read
+  sandbox namespace: create, get, list and delete pods, exec into them, and read
   that one namespace object. Nothing cluster-wide, and nothing on secrets. With
   `serviceAccount.create: false` your own account is bound, which the other workloads
   use too, but only the workers mount its token.

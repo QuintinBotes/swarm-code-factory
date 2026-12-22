@@ -41,7 +41,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [pods]
-    verbs: [create, get, list, watch, delete]
+    verbs: [create, get, list, delete]
   # An exec over a websocket is authorised as get, and as create from Kubernetes 1.35.
   - apiGroups: [""]
     resources: [pods/exec]
