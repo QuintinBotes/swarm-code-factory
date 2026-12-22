@@ -4,10 +4,14 @@ Pure module — no I/O. A name matches another when their normalised forms are
 equal, or when stripping trailing corporate suffixes (and punctuation) makes
 them equal, restricted to compatible types: same class, ancestor/descendant,
 or either untyped. Classes declared disjoint never match.
+
+``initials`` and ``other_names`` find what may be another name for a thing: the first is
+only a reason to ask (#765), the second is what a text says in so many words.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 
 from scf_world.ledger import ClassDef
@@ -61,6 +65,75 @@ def names_match(a: str, b: str) -> bool:
     return bool(stripped_a) and stripped_a == stripped_b
 
 
+#: Words left out of initials: "Bank of England" is BE as well as BOE.
+_SMALL_WORDS = frozenset({"a", "and", "&", "at", "for", "in", "of", "on", "the", "to"})
+
+
+def initials(name: str) -> set[str]:
+    """What a name of several words may be shortened to, in lower case."""
+    found: set[str] = set()
+    for form in (normalise_name(name).replace(",", " "), strip_suffixes(name)):
+        words = [word for word in re.split(r"[\s/-]+", form) if word]
+        for kept in (words, [word for word in words if word not in _SMALL_WORDS]):
+            letters = "".join(word[0] for word in kept if word[0].isalnum())
+            if len(letters) > 1:
+                found.add(letters)
+    return found
+
+
+#: Words that say what somebody did, not what they were called: "formerly CEO".
+_ROLES = frozenset(
+    {
+        *("analyst", "architect", "ceo", "cfo", "chair", "chairman", "chief", "coo", "cto"),
+        *("designer", "developer", "director", "engineer", "head", "lead", "manager"),
+        *("member", "minister", "partner", "president", "professor", "secretary"),
+        *("senior", "vp"),
+    }
+)
+_WORD = r"[A-Z0-9][\w&.'\u2019-]*"
+_NAME = rf"{_WORD}(?:\s+(?:(?:and|de|for|of|the|van|von|&)\s+)*{_WORD})*"
+_QUOTED_NAME = rf"[\"\u201c\u2018']?(?P<other>{_NAME})"
+_CALLED = re.compile(
+    r"[\s,(\u2013-]*(?:(?:is|was|were|are|which is|who is)\s+)?"
+    r"(?:(?:(?i:also|formerly|previously)\s+(?i:known\s+as|called|named))"
+    rf"|(?i:a\.?k\.?a\.?|f/?k/?a))\s+(?:the\s+)?{_QUOTED_NAME}"
+)
+_FORMERLY = re.compile(
+    rf"\s*[,(\u2013-]\s*(?i:formerly|previously)\s+{_QUOTED_NAME}[\"\u201d\u2019']?(?=\s*(?:[,;.)\u2013-]|$))"
+)
+_IN_BRACKETS = re.compile(r"\s*\((?P<other>[A-Z][A-Za-z0-9&.-]{0,8}[A-Z0-9.])\)")
+_SUFFIX = rf"(?:,?\s+(?i:{'|'.join(sorted(NAME_SUFFIXES))})\b\.?)?"
+
+
+def _abbreviates(short: str, name: str) -> bool:
+    """Whether the letters of ``short`` are in ``name``, in order, from its first on."""
+    left = iter(name.casefold())
+    letters = [letter for letter in short.casefold() if letter.isalnum()]
+    return name[:1].casefold() == letters[0] and all(letter in left for letter in letters)
+
+
+def other_names(text: str, name: str) -> list[str]:
+    """What ``text`` says ``name`` is or was also called.
+
+    It reads "X, also known as Y", "X, formerly Y" and "X (ABC)", where ABC shortens X.
+    """
+    found: list[str] = []
+    for place in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w){_SUFFIX}", text):
+        for pattern in (_CALLED, _FORMERLY, _IN_BRACKETS):
+            match = pattern.match(text, place.end())
+            if match is None:
+                continue
+            other = match["other"].rstrip(".,;:'\u2019")
+            words = other.casefold().split()
+            if pattern is _FORMERLY and _ROLES & {words[0], words[-1]}:
+                continue
+            if pattern is _IN_BRACKETS and not _abbreviates(other, name):
+                continue
+            if normalise_name(other) != normalise_name(name) and other not in found:
+                found.append(other)
+    return found
+
+
 def ancestors(key: str, classes: Mapping[str, ClassDef]) -> set[str]:
     """``key`` plus its parents, theirs, and so on (cycle-safe)."""
     seen: set[str] = set()
@@ -107,8 +180,10 @@ __all__ = [
     "NAME_SUFFIXES",
     "ancestors",
     "classes_disjoint",
+    "initials",
     "names_match",
     "normalise_name",
+    "other_names",
     "strip_suffixes",
     "types_compatible",
 ]

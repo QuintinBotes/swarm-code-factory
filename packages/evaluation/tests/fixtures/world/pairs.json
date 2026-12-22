@@ -1,0 +1,945 @@
+{
+ "pairs": [
+  {
+   "same": true,
+   "kind": "company",
+   "one": {
+    "name": "Zanzibarite Partners",
+    "facts": [
+     "was Zanzibarite Ltd before 2023"
+    ]
+   },
+   "other": {
+    "name": "Zanzibarite Ltd",
+    "facts": [
+     "became a partnership in 2023"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "document",
+   "one": {
+    "name": "Information Security Policy",
+    "facts": [
+     "is owned by the security team"
+    ]
+   },
+   "other": {
+    "name": "InfoSec Policy",
+    "facts": [
+     "is maintained by the security team"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "system",
+   "one": {
+    "name": "Staging cluster",
+    "facts": [
+     "is used for tests"
+    ]
+   },
+   "other": {
+    "name": "Production cluster",
+    "facts": [
+     "serves customers"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "company",
+   "one": {
+    "name": "Global Exports",
+    "facts": [
+     "ships fruit"
+    ]
+   },
+   "other": {
+    "name": "Globex",
+    "facts": [
+     "makes sensors"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "project",
+   "one": {
+    "name": "Project Heron",
+    "facts": [
+     "replaces the billing system",
+     "is due in March"
+    ]
+   },
+   "other": {
+    "name": "Heron",
+    "facts": [
+     "will retire the old billing system"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "project",
+   "one": {
+    "name": "Project Heron Phase 1",
+    "facts": [
+     "ended in June"
+    ]
+   },
+   "other": {
+    "name": "Project Heron Phase 2",
+    "facts": [
+     "started in July"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "company",
+   "one": {
+    "name": "Acme Holdings Ltd",
+    "facts": [
+     "is based in Leeds",
+     "makes garden tools"
+    ]
+   },
+   "other": {
+    "name": "Acme",
+    "facts": [
+     "sells rakes and spades",
+     "has its head office in Leeds"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "team",
+   "one": {
+    "name": "Design Team Berlin",
+    "facts": [
+     "has four people"
+    ]
+   },
+   "other": {
+    "name": "Design Team Madrid",
+    "facts": [
+     "has nine people"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "project",
+   "one": {
+    "name": "Data Warehouse Migration",
+    "facts": [
+     "moves reports to the new warehouse"
+    ]
+   },
+   "other": {
+    "name": "DWH migration",
+    "facts": [
+     "moves all reports to the new warehouse"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "project",
+   "one": {
+    "name": "Data Warehouse Migration",
+    "facts": [
+     "is led by Ana Ruiz"
+    ]
+   },
+   "other": {
+    "name": "Email Migration",
+    "facts": [
+     "is led by Ana Ruiz"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "system",
+   "one": {
+    "name": "Billing Service",
+    "facts": [
+     "stores invoices"
+    ]
+   },
+   "other": {
+    "name": "Billing Service database",
+    "facts": [
+     "is used by the Billing Service"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "company",
+   "one": {
+    "name": "International Tin Works",
+    "facts": [
+     "was founded in 1911"
+    ]
+   },
+   "other": {
+    "name": "ITW",
+    "facts": [
+     "is a tin maker from 1911"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "event",
+   "one": {
+    "name": "Autumn Launch 2024",
+    "facts": [
+     "is on 3 October 2024"
+    ]
+   },
+   "other": {
+    "name": "the October 2024 launch event",
+    "facts": [
+     "takes place on 3 October"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "system",
+   "one": {
+    "name": "Billing Service",
+    "facts": [
+     "stores invoices",
+     "is written in Go"
+    ]
+   },
+   "other": {
+    "name": "billing-service",
+    "facts": [
+     "is a Go program",
+     "keeps every invoice"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "company",
+   "one": {
+    "name": "Redwood Timber Inc.",
+    "facts": [
+     "supplies oak to Acme"
+    ]
+   },
+   "other": {
+    "name": "Redwood Timbers",
+    "facts": [
+     "is Acme's oak supplier"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "company",
+   "one": {
+    "name": "Lumen Ltd",
+    "facts": [
+     "makes the Lumen Desk Lamp"
+    ]
+   },
+   "other": {
+    "name": "Lumen Desk Lamp",
+    "facts": [
+     "is made by Lumen Ltd"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "system",
+   "one": {
+    "name": "Order API",
+    "facts": [
+     "takes orders from the shop"
+    ]
+   },
+   "other": {
+    "name": "Orders API",
+    "facts": [
+     "receives the shop's orders"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "company",
+   "one": {
+    "name": "Blue Fern Coffee Company",
+    "facts": [
+     "roasts coffee in Porto"
+    ]
+   },
+   "other": {
+    "name": "Blue Fern Books",
+    "facts": [
+     "sells second-hand books in Porto"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "regulation",
+   "one": {
+    "name": "Storage Rule 12",
+    "facts": [
+     "is about chemicals"
+    ]
+   },
+   "other": {
+    "name": "Storage Rule 21",
+    "facts": [
+     "is about paper"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "place",
+   "one": {
+    "name": "North Warehouse",
+    "facts": [
+     "is in Aberdeen"
+    ]
+   },
+   "other": {
+    "name": "South Warehouse",
+    "facts": [
+     "is in Brighton"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "place",
+   "one": {
+    "name": "Harbour Office",
+    "facts": [
+     "is at 12 Quay Street"
+    ]
+   },
+   "other": {
+    "name": "Quay Street office",
+    "facts": [
+     "is at number 12"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "event",
+   "one": {
+    "name": "Board meeting Q1",
+    "facts": [
+     "was on 4 February"
+    ]
+   },
+   "other": {
+    "name": "Board meeting Q2",
+    "facts": [
+     "was on 6 May"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "person",
+   "one": {
+    "name": "Tomas Okafor",
+    "facts": [
+     "is head of finance at Acme"
+    ]
+   },
+   "other": {
+    "name": "Tom Okafor",
+    "facts": [
+     "approves invoices at Acme",
+     "works in finance"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "team",
+   "one": {
+    "name": "Frontend guild",
+    "facts": [
+     "meets on Mondays"
+    ]
+   },
+   "other": {
+    "name": "Backend guild",
+    "facts": [
+     "meets on Mondays"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "team",
+   "one": {
+    "name": "Platform Engineering",
+    "facts": [
+     "runs the build servers"
+    ]
+   },
+   "other": {
+    "name": "Platform Eng",
+    "facts": [
+     "looks after the build servers"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "person",
+   "one": {
+    "name": "Jan de Vries",
+    "facts": [
+     "is a nurse in Utrecht"
+    ]
+   },
+   "other": {
+    "name": "Jan de Vries",
+    "facts": [
+     "is a pilot",
+     "lives in Lima"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "company",
+   "one": {
+    "name": "Northwind Health",
+    "facts": [
+     "runs three clinics in Oslo"
+    ]
+   },
+   "other": {
+    "name": "NH",
+    "facts": [
+     "opened a clinic in Oslo in 2021"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "system",
+   "one": {
+    "name": "Search index EU",
+    "facts": [
+     "is hosted in Dublin"
+    ]
+   },
+   "other": {
+    "name": "Search index APAC",
+    "facts": [
+     "is hosted in Singapore"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "product",
+   "one": {
+    "name": "Kestrel Router X200",
+    "facts": [
+     "has eight ports"
+    ]
+   },
+   "other": {
+    "name": "Kestrel Router X300",
+    "facts": [
+     "has sixteen ports"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "regulation",
+   "one": {
+    "name": "General Rules on Storage",
+    "facts": [
+     "applies to all warehouses"
+    ]
+   },
+   "other": {
+    "name": "GRS",
+    "facts": [
+     "sets storage rules for every warehouse"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "team",
+   "one": {
+    "name": "Support Tier 1",
+    "facts": [
+     "answers calls"
+    ]
+   },
+   "other": {
+    "name": "Support Tier 2",
+    "facts": [
+     "takes what tier 1 can't solve"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "company",
+   "one": {
+    "name": "Hartwell & Pike",
+    "facts": [
+     "is a law firm"
+    ]
+   },
+   "other": {
+    "name": "Pike & Rowe",
+    "facts": [
+     "is a law firm",
+     "was founded by a former partner of Hartwell & Pike"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "system",
+   "one": {
+    "name": "Payments API v1",
+    "facts": [
+     "was switched off in 2022"
+    ]
+   },
+   "other": {
+    "name": "Payments API v2",
+    "facts": [
+     "replaced v1 in 2022"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "company",
+   "one": {
+    "name": "Blue Fern Coffee Company",
+    "facts": [
+     "roasts coffee in Porto"
+    ]
+   },
+   "other": {
+    "name": "Bluefern Coffee",
+    "facts": [
+     "is a roaster in Porto"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "company",
+   "one": {
+    "name": "Acme Group",
+    "facts": [
+     "owns Acme UK"
+    ]
+   },
+   "other": {
+    "name": "Acme UK",
+    "facts": [
+     "is owned by Acme Group"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "company",
+   "one": {
+    "name": "Redwood Timber",
+    "facts": [
+     "supplies oak"
+    ]
+   },
+   "other": {
+    "name": "Redwood Brewing",
+    "facts": [
+     "brews beer",
+     "rents its hall from Redwood Timber"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "team",
+   "one": {
+    "name": "People and Culture",
+    "facts": [
+     "does the hiring"
+    ]
+   },
+   "other": {
+    "name": "HR",
+    "facts": [
+     "was renamed People and Culture",
+     "does the hiring"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "company",
+   "one": {
+    "name": "First National Bank of Arden",
+    "facts": [
+     "was founded in 1890"
+    ]
+   },
+   "other": {
+    "name": "Second National Bank of Arden",
+    "facts": [
+     "was founded in 1902"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "system",
+   "one": {
+    "name": "Postgres SQL main cluster",
+    "facts": [
+     "holds the orders database"
+    ]
+   },
+   "other": {
+    "name": "Postgres main cluster",
+    "facts": [
+     "holds the orders database"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "product",
+   "one": {
+    "name": "Orbit Phone",
+    "facts": [
+     "was announced in 2021"
+    ]
+   },
+   "other": {
+    "name": "Orbit Phone Mini",
+    "facts": [
+     "is the smaller model",
+     "was announced in 2022"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "place",
+   "one": {
+    "name": "Room 4.12",
+    "facts": [
+     "seats six"
+    ]
+   },
+   "other": {
+    "name": "Room 4.21",
+    "facts": [
+     "seats twenty"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "company",
+   "one": {
+    "name": "Müller & Söhne GmbH",
+    "facts": [
+     "builds pumps in Kassel"
+    ]
+   },
+   "other": {
+    "name": "Mueller und Soehne",
+    "facts": [
+     "is a pump maker in Kassel"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "person",
+   "one": {
+    "name": "Dr. Mara Lindqvist",
+    "facts": [
+     "leads the sensor team"
+    ]
+   },
+   "other": {
+    "name": "Erik Lindqvist",
+    "facts": [
+     "is on the sensor team"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "product",
+   "one": {
+    "name": "Lumen Desk Lamp 2",
+    "facts": [
+     "came out in 2022"
+    ]
+   },
+   "other": {
+    "name": "Lumen Lamp v2",
+    "facts": [
+     "is a desk lamp from 2022"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "person",
+   "one": {
+    "name": "Tomas Okafor",
+    "facts": [
+     "is head of finance"
+    ]
+   },
+   "other": {
+    "name": "Tomas Okafor Jr.",
+    "facts": [
+     "is an intern",
+     "is the son of Tomas Okafor"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "person",
+   "one": {
+    "name": "Dr. Mara Lindqvist",
+    "facts": [
+     "leads the sensor team"
+    ]
+   },
+   "other": {
+    "name": "M. Lindqvist",
+    "facts": [
+     "signed the sensor team's plan"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "document",
+   "one": {
+    "name": "Travel Policy 2023",
+    "facts": [
+     "was replaced in January 2024"
+    ]
+   },
+   "other": {
+    "name": "Travel Policy 2024",
+    "facts": [
+     "replaced the one from 2023"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "company",
+   "one": {
+    "name": "Delta Freight",
+    "facts": [
+     "moves containers by sea"
+    ]
+   },
+   "other": {
+    "name": "Delta Dental Care",
+    "facts": [
+     "is a dentist in Ghent"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "project",
+   "one": {
+    "name": "Customer Portal Rebuild",
+    "facts": [
+     "is led by Ana Ruiz"
+    ]
+   },
+   "other": {
+    "name": "CPR",
+    "facts": [
+     "is short for the portal rebuild",
+     "is led by Ana Ruiz"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "company",
+   "one": {
+    "name": "NH Foods",
+    "facts": [
+     "packs fish"
+    ]
+   },
+   "other": {
+    "name": "Northwind Health",
+    "facts": [
+     "runs clinics"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "team",
+   "one": {
+    "name": "Site Reliability Engineering",
+    "facts": [
+     "is on call for the shop"
+    ]
+   },
+   "other": {
+    "name": "SRE",
+    "facts": [
+     "answers the shop's alerts"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "person",
+   "one": {
+    "name": "Aiko Tanaka-Reyes",
+    "facts": [
+     "is the data protection officer"
+    ]
+   },
+   "other": {
+    "name": "Aiko Tanaka",
+    "facts": [
+     "is the DPO",
+     "married in 2022 and changed her name"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "company",
+   "one": {
+    "name": "Acme UK",
+    "facts": [
+     "is based in Leeds",
+     "is owned by Acme Group"
+    ]
+   },
+   "other": {
+    "name": "Acme US",
+    "facts": [
+     "is based in Ohio",
+     "is owned by Acme Group"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "product",
+   "one": {
+    "name": "Kestrel Router X200",
+    "facts": [
+     "has eight ports"
+    ]
+   },
+   "other": {
+    "name": "X200",
+    "facts": [
+     "is the Kestrel router with eight ports"
+    ]
+   }
+  },
+  {
+   "same": false,
+   "kind": "person",
+   "one": {
+    "name": "Maria Santos",
+    "facts": [
+     "leads marketing"
+    ]
+   },
+   "other": {
+    "name": "Mario Santos",
+    "facts": [
+     "works in the warehouse"
+    ]
+   }
+  },
+  {
+   "same": true,
+   "kind": "company",
+   "one": {
+    "name": "Globex",
+    "facts": [
+     "was called Initech until 2019",
+     "makes sensors"
+    ]
+   },
+   "other": {
+    "name": "Initech",
+    "facts": [
+     "made sensors",
+     "stopped using its name in 2019"
+    ]
+   }
+  }
+ ],
+ "replies": [
+  {
+   "question": "2eda63c6b42f8cbfb712a6491ef8088838d2d7ac252247f6aa199a47d286403a",
+   "content": "{\"answers\": [{\"n\": 1, \"verdict\": \"same\", \"why\": \"A former name of the same company, which later became a partnership, so the facts fit one entity.\"}, {\"n\": 2, \"verdict\": \"same\", \"why\": \"InfoSec is a short form of Information Security, and both are owned or maintained by the security team.\"}, {\"n\": 3, \"verdict\": \"different\", \"why\": \"Staging and production are separate clusters with different purposes.\"}, {\"n\": 4, \"verdict\": \"different\", \"why\": \"Global Exports ships fruit and Globex makes sensors, so the facts cannot be of one company.\"}, {\"n\": 5, \"verdict\": \"same\", \"why\": \"Heron is a short form of Project Heron, and both describe a project replacing the old billing system.\"}, {\"n\": 6, \"verdict\": \"different\", \"why\": \"Phase 1 and Phase 2 are different phases of the project, set apart by the number.\"}, {\"n\": 7, \"verdict\": \"unsure\", \"why\": \"The legal ending and shared Leeds base fit one company, but Holdings may mean a parent that owns Acme, which the facts do not rule out.\"}, {\"n\": 8, \"verdict\": \"different\", \"why\": \"Berlin and Madrid are different teams, set apart by the city, with different headcounts.\"}, {\"n\": 9, \"verdict\": \"same\", \"why\": \"DWH is an abbreviation of Data Warehouse, and both describe moving reports to the new warehouse.\"}, {\"n\": 10, \"verdict\": \"different\", \"why\": \"Data Warehouse Migration and Email Migration are different projects, even though both are led by Ana Ruiz.\"}]}"
+  },
+  {
+   "question": "576e2098eae4150c53e1f1d3eade3c3e9e3433662b5372ab91a2e733e3929037",
+   "content": "{\"answers\": [{\"n\": 1, \"verdict\": \"different\", \"why\": \"The database is used by the Billing Service, so it is a part of the service, not the same thing.\"}, {\"n\": 2, \"verdict\": \"same\", \"why\": \"ITW is the initials of International Tin Works, and both are tin makers from 1911.\"}, {\"n\": 3, \"verdict\": \"same\", \"why\": \"Both name the launch event on 3 October 2024.\"}, {\"n\": 4, \"verdict\": \"same\", \"why\": \"The names differ only in spelling and case, and both are Go billing systems that store invoices.\"}, {\"n\": 5, \"verdict\": \"same\", \"why\": \"Redwood Timbers differs only by the legal ending, and both supply oak to Acme.\"}, {\"n\": 6, \"verdict\": \"different\", \"why\": \"The lamp is a product made by the company, so one is the other's product, not the same thing.\"}, {\"n\": 7, \"verdict\": \"same\", \"why\": \"Order API and Orders API differ only by a plural, and both handle the shop's orders.\"}, {\"n\": 8, \"verdict\": \"different\", \"why\": \"The names differ in business (coffee roasting versus book selling), so they are two companies.\"}, {\"n\": 9, \"verdict\": \"different\", \"why\": \"The numbers 12 and 21 are different rules, one on chemicals and one on paper.\"}, {\"n\": 10, \"verdict\": \"different\", \"why\": \"North and South are different places, in Aberdeen and Brighton.\"}]}"
+  },
+  {
+   "question": "c16065c9dab64f54908724918d66ba6864c9d37b26b1126d5a3b24e5f7eedfec",
+   "content": "{\"answers\": [{\"n\": 1, \"verdict\": \"same\", \"why\": \"Both name the same office, and 12 Quay Street is the same address as number 12 on Quay Street.\"}, {\"n\": 2, \"verdict\": \"different\", \"why\": \"Q1 and Q2 are numbered apart, and the meetings were on different dates.\"}, {\"n\": 3, \"verdict\": \"unsure\", \"why\": \"Tom could be a short form of Tomas and both are in finance at Acme, but a head of finance and an invoice approver may or may not be the same person.\"}, {\"n\": 4, \"verdict\": \"different\", \"why\": \"Frontend and Backend are different guilds, and the facts give no link between them.\"}, {\"n\": 5, \"verdict\": \"same\", \"why\": \"Platform Eng is a short form of Platform Engineering, and both run or look after the build servers.\"}, {\"n\": 6, \"verdict\": \"different\", \"why\": \"One Jan de Vries is a nurse in Utrecht and the other is a pilot living in Lima, so the facts cannot both be of one person.\"}, {\"n\": 7, \"verdict\": \"same\", \"why\": \"NH is the initials of Northwind Health, and the Oslo clinic fact fits a company that runs three clinics in Oslo.\"}, {\"n\": 8, \"verdict\": \"different\", \"why\": \"EU and APAC are different regions, and the indexes are hosted in Dublin and Singapore.\"}, {\"n\": 9, \"verdict\": \"different\", \"why\": \"X200 and X300 are different models with eight and sixteen ports.\"}, {\"n\": 10, \"verdict\": \"same\", \"why\": \"GRS is the initials of General Rules on Storage, and both describe storage rules for warehouses.\"}]}"
+  },
+  {
+   "question": "0357a6e5038435e2dfbc52c386c459ea3061f144231b5fc18d646e142fb694ac",
+   "content": "{\"answers\": [{\"n\": 1, \"verdict\": \"different\", \"why\": \"Tier 1 and Tier 2 are separate support levels, and tier 2 handles what tier 1 cannot solve.\"}, {\"n\": 2, \"verdict\": \"different\", \"why\": \"Pike & Rowe is a separate law firm founded by a former partner of Hartwell & Pike, not the same firm.\"}, {\"n\": 3, \"verdict\": \"different\", \"why\": \"v1 was switched off in 2022 and v2 replaced it, so they are distinct versions.\"}, {\"n\": 4, \"verdict\": \"same\", \"why\": \"The names differ only in spelling (Blue Fern vs Bluefern) and both are coffee roasters in Porto.\"}, {\"n\": 5, \"verdict\": \"different\", \"why\": \"Acme Group owns Acme UK, so one is the owner of the other rather than the same entity.\"}, {\"n\": 6, \"verdict\": \"different\", \"why\": \"Redwood Timber supplies oak and Redwood Brewing brews beer, and one rents its hall from the other, so they are separate businesses.\"}, {\"n\": 7, \"verdict\": \"same\", \"why\": \"HR was renamed People and Culture, and both do the hiring.\"}, {\"n\": 8, \"verdict\": \"different\", \"why\": \"The two banks were founded in different years (1890 and 1902) and the names differ by First and Second.\"}, {\"n\": 9, \"verdict\": \"same\", \"why\": \"The names differ only by the word SQL, and both hold the orders database.\"}, {\"n\": 10, \"verdict\": \"different\", \"why\": \"Orbit Phone Mini is a smaller model announced in 2022, distinct from the Orbit Phone announced in 2021.\"}]}"
+  },
+  {
+   "question": "64e756d6ec8b92b06f530fa1a657db1b1d7d7d75f31ecd37dd12afcc43d5f5b2",
+   "content": "{\"answers\": [{\"n\": 1, \"verdict\": \"different\", \"why\": \"The room numbers differ (4.12 and 4.21) and the facts give different seat counts.\"}, {\"n\": 2, \"verdict\": \"same\", \"why\": \"Transliterated and shortened forms of the same Kassel pump maker, with the legal ending GmbH dropped.\"}, {\"n\": 3, \"verdict\": \"different\", \"why\": \"Different first names, and one leads the sensor team while the other is a member of it.\"}, {\"n\": 4, \"verdict\": \"same\", \"why\": \"The same 2022 desk lamp written two ways, with v2 standing for 2.\"}, {\"n\": 5, \"verdict\": \"different\", \"why\": \"Jr. is the son of Tomas Okafor and an intern, while Tomas Okafor is head of finance.\"}, {\"n\": 6, \"verdict\": \"same\", \"why\": \"The initial M. fits Mara, and the facts (a sensor team lead signing the team's plan) are consistent with her.\"}, {\"n\": 7, \"verdict\": \"different\", \"why\": \"The 2023 and 2024 editions are different versions, with the 2024 one replacing the 2023 one.\"}, {\"n\": 8, \"verdict\": \"different\", \"why\": \"Delta Freight moves containers by sea and Delta Dental Care is a dentist, so they are separate companies that share only a word.\"}, {\"n\": 9, \"verdict\": \"same\", \"why\": \"CPR is the short form of Customer Portal Rebuild, and both are led by Ana Ruiz.\"}, {\"n\": 10, \"verdict\": \"different\", \"why\": \"The names are different and the facts (packs fish versus runs clinics) cannot both describe one company.\"}]}"
+  },
+  {
+   "question": "5736d07bb5935fc9eadf609dc5ca3fd4f1af4d20893a10ba0c35531b76dc7770",
+   "content": "{\"answers\": [{\"n\": 1, \"verdict\": \"same\", \"why\": \"SRE is the short form of Site Reliability Engineering, and both are the team on call for the shop's alerts.\"}, {\"n\": 2, \"verdict\": \"same\", \"why\": \"Aiko Tanaka is the same data protection officer, and the record says she changed her name after marrying, which explains the hyphenated form.\"}, {\"n\": 3, \"verdict\": \"different\", \"why\": \"Acme UK is based in Leeds and Acme US in Ohio, and both are separate subsidiaries owned by Acme Group, so they are two companies.\"}, {\"n\": 4, \"verdict\": \"same\", \"why\": \"X200 is the short name for the Kestrel Router X200, and both have eight ports.\"}, {\"n\": 5, \"verdict\": \"different\", \"why\": \"Maria Santos leads marketing and Mario Santos works in the warehouse, so they are different people with different first names and roles.\"}, {\"n\": 6, \"verdict\": \"same\", \"why\": \"Globex was called Initech until 2019 and both make sensors, so this is one company under its old and new name.\"}]}"
+  }
+ ],
+ "recorded_with": "claude-haiku-5-5"
+}

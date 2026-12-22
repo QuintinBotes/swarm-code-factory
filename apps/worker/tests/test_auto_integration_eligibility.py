@@ -33,6 +33,8 @@ from scf_db.models import (
     AgentRun,
     ApprovalRequest,
     Attestation,
+    ExternalRun,
+    ExternalRunner,
     IntegrationQueueEntry,
     Project,
     Task,
@@ -221,6 +223,37 @@ def _check(
         queues=lambda repo: queue or FakeQueue(),
     )
     return dispatcher.check(ref=str(task_id), ctx=_ctx(task_id))
+
+
+@pytest.mark.parametrize("governed", [True, False])
+def test_a_change_an_external_runner_made_is_never_eligible(
+    factory: sessionmaker[Session], governed: bool
+) -> None:
+    """#263: every other precondition holds for the governed change, and it is not enough."""
+    task_id, _ = _seed(factory, risk=RiskClass.MINIMAL)
+    assert _check(factory, task_id).missing == ()
+    with factory() as s:
+        owner = User(workspace_id=WS, email="o@a.test", role="member")
+        s.add(owner)
+        s.flush()
+        runner = ExternalRunner(workspace_id=WS, owner_user_id=owner.id, name="laptop")
+        run = AgentRun(
+            workspace_id=WS,
+            task_id=task_id,
+            workflow_run_id=s.scalar(select(WorkflowRun.id)) if governed else None,
+            inputs={},
+            status=RunStatus.SUCCEEDED,
+            output={"artifacts": {"head_commit": HEAD}},
+        )
+        s.add_all([runner, run])
+        s.flush()
+        s.add(
+            ExternalRun(
+                workspace_id=WS, agent_run_id=run.id, started_by=owner.id, runner_id=runner.id
+            )
+        )
+        s.commit()
+    assert _check(factory, task_id).missing == ("not_externally_executed",)
 
 
 # --------------------------------------------------------------------------- #

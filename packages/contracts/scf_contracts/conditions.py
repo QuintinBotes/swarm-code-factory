@@ -85,9 +85,9 @@ class Condition(BaseModel):
 
 
 class ConditionGroup(BaseModel):
-    """A nested all/any tree of conditions. An empty group is always ``True``."""
+    """A nested all/any/none tree of conditions. An empty group is always ``True``."""
 
-    match: Literal["all", "any"] = "all"
+    match: Literal["all", "any", "none"] = "all"
     conditions: list[Condition] = Field(default_factory=list)
     groups: list[ConditionGroup] = Field(default_factory=list)
 
@@ -221,7 +221,8 @@ def evaluate_condition(
 
     An empty group (no conditions and no sub-groups) evaluates to ``True``; an
     ``"all"`` group over no results is ``True`` and an ``"any"`` group over no
-    results is ``False`` (vacuous-truth convention matching the F21 engine).
+    results is ``False`` (vacuous-truth convention matching the F21 engine). A ``"none"``
+    group is ``True`` when nothing in it is.
     """
     results: list[bool] = [_eval_condition(c, fields, field_whitelist) for c in group.conditions]
     results.extend(
@@ -229,6 +230,8 @@ def evaluate_condition(
     )
     if not results:
         return True
+    if group.match == "none":
+        return not any(results)
     return all(results) if group.match == "all" else any(results)
 
 

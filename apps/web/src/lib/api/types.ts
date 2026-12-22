@@ -273,6 +273,9 @@ export interface WorldDocumentOut {
   source_ref: string;
   path: string | null;
   version: number;
+  /** When the document says it was written. */
+  doc_date: string | null;
+  doc_date_precision: WorldPrecision | null;
   status: string;
   error: string | null;
   created_at: string;
@@ -3115,7 +3118,15 @@ export interface EvidenceOut {
 
 /** How precisely a valid-time bound is known (the precision ladder). */
 export type WorldPrecision =
-  "year" | "month" | "day" | "hour" | "minute" | "second" | "unknown";
+  | "year"
+  | "quarter"
+  | "month"
+  | "week"
+  | "day"
+  | "hour"
+  | "minute"
+  | "second"
+  | "unknown";
 
 /** What a fact says, in words. */
 export interface WorldFactText {
@@ -3132,6 +3143,10 @@ export interface FactOut {
   predicate_key: string | null;
   object_id: string | null;
   value: string | null;
+  /** What `value` means where its relation has a type; `unread` when it doesn't fit. */
+  value_norm?: { type: WorldValueType | "unread" } | null;
+  /** That in one way of writing, with its unit. */
+  value_shown?: string | null;
   layer: string;
   mood: string | null;
   qualifiers: Record<string, unknown>;
@@ -3143,6 +3158,9 @@ export interface FactOut {
   valid_from_precision: WorldPrecision;
   valid_to: string | null;
   valid_to_precision: WorldPrecision;
+  /** The day a document said it was so, when nobody knows its start. */
+  known_on: string | null;
+  known_on_precision: WorldPrecision;
   end_derived: boolean;
   end_after_period: boolean;
   source_kind: string;
@@ -3156,6 +3174,8 @@ export interface FactOut {
   removed_at?: string | null;
   removed_reason?: string | null;
   evidence: EvidenceOut[];
+  /** How documents put it, for a fact in the vocabulary's words. */
+  words?: string[];
   /** How it was worked out from other facts (null for one that was stated). */
   why: { rule: string | null; premises: WorldFactText[] } | null;
 }
@@ -3201,13 +3221,50 @@ export interface ProposalOut {
   /** The name or email of `proposer` when it is a person. */
   proposer_name: string | null;
   rationale: string;
+  /** Empty until a person decided. */
   gate: Record<string, unknown>;
+  /** SCF's own opinion: until a person decided, only that there is one. */
+  opinion?: WorldOpinionOut | null;
   decided_by: string | null;
   decided_by_name: string | null;
   decided_at: string | null;
   decision_reason: string | null;
   fact_id: string | null;
   created_at: string;
+  /** For words to link or add: how many facts use them, and quotes that do. */
+  uses?: number | null;
+  quotes?: string[];
+  /** The fact it is about, for a suggestion to withdraw one. */
+  about?: WorldFactText | null;
+  /** The two things a suggested merge is about, the one that stays first. */
+  things?: ProposalThingOut[];
+}
+
+export interface WorldOpinionOut {
+  verdict: string | null;
+  confidence: number | null;
+  reason: string;
+}
+
+/** How often people decide a kind of suggestion as SCF would have. */
+export interface WorldAgreementOut {
+  kind: string;
+  n: number;
+  agreed: number;
+  /** The share they agree on, at the least; null when `n` is 0. */
+  bound: number | null;
+  meets_bar: boolean;
+  rejects: number;
+  rejects_agreed: number;
+}
+
+/** One of two things that may be the same, with its first facts. */
+export interface ProposalThingOut {
+  id: string;
+  label: string;
+  type_key: string | null;
+  names: string[];
+  facts: { text: string; quotes: string[] }[];
 }
 
 /** One page of entity search results (GET /world/entities). */
@@ -3236,6 +3293,8 @@ export interface EntityProfileOut {
     string,
     { id: string; label: string; type_key: string | null }
   >;
+  /** Facts known true only after the asked moment: whether they held then is unknown. */
+  unknown: FactOut[];
 }
 
 /** One record-axis event for an entity (asserted / invalidated). */
@@ -3257,6 +3316,8 @@ export interface ChangesOut {
 
 /** One functional conflict / unordered succession / reasoning violation. */
 export interface ConflictOut {
+  /** Stands for it while its facts stay as they are. */
+  key: string;
   kind: string;
   predicate_key: string | null;
   subject_id: string | null;
@@ -3347,6 +3408,25 @@ export interface ProposalListOut {
 export interface ProposalDecisionIn {
   accept: boolean;
   reason?: string;
+  /** For a link: accept it, but to this relation or kind, or in this direction. */
+  target_key?: string;
+  inverse?: boolean;
+}
+
+/** What a phrase, or a word for a kind, in documents means in the vocabulary. */
+export interface WorldPhraseLinkOut {
+  id: string;
+  kind: "relation" | "class";
+  phrase: string;
+  target_key: string;
+  /** The phrase says the relation the other way round. */
+  inverse: boolean;
+  /** `stale` once what it is linked to has changed. */
+  state: "active" | "stale";
+  /** The person, or `scf:link` for the vocabulary's own words. */
+  decided_by: string;
+  decided_by_name: string | null;
+  created_at: string;
 }
 
 /** The decided proposal plus the fact it wrote (`null` when rejected). */
@@ -3399,6 +3479,9 @@ export interface WorldClassOut extends WorldClassIn {
   parent_key: string | null;
 }
 
+export type WorldValueType =
+  "text" | "number" | "amount" | "date" | "boolean" | "choice";
+
 /** What a relation says (body for PUT /world/ontology/relations/{key}). */
 export interface WorldRelationEditIn {
   label: string;
@@ -3410,6 +3493,12 @@ export interface WorldRelationEditIn {
   inverse_functional: boolean;
   transitive: boolean;
   symmetric: boolean;
+  asymmetric: boolean;
+  irreflexive: boolean;
+  /** What its values are; an amount is given and shown in `value_unit`. */
+  value_type: WorldValueType;
+  value_unit: string | null;
+  value_choices: string[];
   inverse_of: string | null;
   sub_property_of: string | null;
   iri: string | null;
@@ -3425,6 +3514,56 @@ export interface WorldRelationOut extends WorldRelationIn {
   id: string | null;
 }
 
+/** One condition of a person's rule: a relation, or a part of its values. */
+export interface WorldRuleCondition {
+  /** A relation's key, or that with `.count`, `.sum`, `.min`, `.max`, `.first`, `.last`. */
+  field: string;
+  op: string;
+  value?: unknown;
+}
+
+export interface WorldRuleGroup {
+  match: "all" | "any" | "none";
+  conditions: WorldRuleCondition[];
+  groups?: WorldRuleGroup[];
+}
+
+/** What a person's rule says. It is data: nothing in it is run. */
+export interface WorldRuleDefinition {
+  class: string;
+  when: WorldRuleGroup;
+  /** A label, or a relation and its value. */
+  then: { label?: string | null; relation?: string | null; value?: string | null };
+  include_plans?: boolean;
+}
+
+export interface WorldRuleIn {
+  key: string;
+  name: string;
+  definition: WorldRuleDefinition;
+  enabled: boolean;
+}
+
+export interface WorldRuleOut extends WorldRuleIn {
+  version: number;
+  /** Why its last run gave nothing. */
+  problem: string | null;
+}
+
+/** What a rule matches (GET /world/rules/{key}/matches). */
+export interface WorldRuleMatchesOut {
+  items: {
+    rule: string;
+    thing: { id: string; label: string; type_key: string | null };
+    facts: WorldFactText[];
+  }[];
+  total: number;
+  /** Things that the facts can't say it of. */
+  unclear: number;
+  problem: string | null;
+  next_cursor: number | null;
+}
+
 /** One thing wrong with one entry (GET /world/ontology/check). */
 export interface WorldVocabularyProblemOut {
   problem: "loop" | "missing" | "inverse" | "contradiction" | "unused";
@@ -3436,6 +3575,7 @@ export interface WorldVocabularyProblemOut {
 /** Query parameters accepted by GET /world/proposals (all optional). */
 export interface WorldProposalQuery {
   status?: "proposed" | "accepted" | "rejected";
+  kind?: string[];
   limit?: number;
   offset?: number;
 }

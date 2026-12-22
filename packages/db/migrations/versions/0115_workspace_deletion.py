@@ -8,7 +8,7 @@ Eight references get an index: without it, each deleted run or task scans the wh
 that refers to it, and deleting a large workspace takes hours instead of seconds.
 
 Revision ID: 0115_workspace_deletion
-Revises: 0104_external_run_delivery
+Revises: 0110_world_opinion
 Create Date: 2026-12-22
 """
 
@@ -21,7 +21,7 @@ from scf_db.base import ERASING_SQL, IMMUTABILITY_FN_SQL
 from scf_db.models.world import FACT_GUARD_SQL, WORLD_GUARD_SQL
 
 revision = "0115_workspace_deletion"
-down_revision = "0104_external_run_delivery"
+down_revision = "0110_world_opinion"
 branch_labels = None
 depends_on = None
 

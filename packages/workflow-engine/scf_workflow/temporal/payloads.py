@@ -302,7 +302,9 @@ class AgentRunResultDTO:
     """Projection of the F06 agent result relevant to the FSM spine."""
 
     agent_run_id: uuid.UUID
-    status: str  # succeeded | failed | awaiting_input | cancelled
+    #: succeeded | failed | awaiting_input | cancelled; ``parked`` only between the service and
+    #: the ``scf.run_agent`` activity, which asks again, so no history holds it (#264).
+    status: str
     confidence: float = 1.0
     needs_human_reason: str | None = None
     checks: dict[str, bool] = field(default_factory=dict)
@@ -325,6 +327,8 @@ class RunChecksInput:
     workspace_id: uuid.UUID
     attempt: int
     idempotency_key: str
+    # Set by the activity itself: which one of a run's several repositories (#381).
+    repository: str | None = None
 
 
 @dataclass
@@ -349,6 +353,8 @@ class OpenPrInput:
     review: dict[str, Any] | None = None
     # The attempt whose commit is delivered; unset in histories recorded before it.
     attempt: int | None = None
+    # Set by the activity itself: which one of a run's several repositories (#381).
+    repository: str | None = None
 
 
 @dataclass

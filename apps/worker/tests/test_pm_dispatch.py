@@ -473,16 +473,19 @@ def test_dispatch_refusals_enqueue_none_and_record_why(
     assert _delivery(factory, row_id).error == f"dispatch_skipped: {reason}"
 
 
+@pytest.mark.parametrize("repos", [["acme/widgets"], ["acme/widgets", "acme/web"]])
 def test_an_issue_for_a_repository_on_another_github_server_is_skipped_with_the_reason(
     factory: sessionmaker[Session],
     connections: PMConnectionService,
     project_id: uuid.UUID,
     fake_adapter: FakeGitHubAdapter,
+    repos: list[str],
 ) -> None:
-    connection_id = _seed_connection(factory, project_id)
+    connection_id = _seed_connection(factory, project_id, routes=[(1, {}, repos)])
     with factory() as session:
         for repository in session.scalars(select(RepositoryConnection)):
-            repository.host = "git.example.test"
+            if repository.repo_id == repos[-1]:
+                repository.host = "git.example.test"
         session.commit()
     row_id = _seed_delivery(factory, connection_id)
     enqueued: list[AgentObjective] = []
@@ -526,7 +529,7 @@ def test_the_route_matching_the_issue_starts_one_run_on_its_repository(
             [(1, {"labels": ["bug"]}, ["acme/web"]), (1, {}, ["acme/widgets"])],
             "ambiguous: 2 routes of priority 1 match the item",
         ),
-        ([(1, {}, ["acme/widgets", "acme/web"])], "multi_repository_route: route "),
+        ([(1, {}, ["acme/widgets", "acme/web"])], "multi_repository_route: only a labelled"),
     ],
     ids=["no-routes", "no-match", "ambiguous", "two-repositories"],
 )
