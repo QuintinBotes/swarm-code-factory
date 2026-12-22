@@ -24,6 +24,7 @@ from scf_api.security import (
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
 )
+from scf_api.services.external_runs import RUNNER_RESULT_PATH
 from scf_api.settings import Settings, get_settings
 from scf_api.sso.errors import ScimApiError
 from scf_contracts.sso import ScimError
@@ -89,7 +90,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(
         BodySizeLimitMiddleware,
         max_bytes=cfg.max_body_bytes,
-        path_limits={HANDOFF_PATH: cfg.run_handoff_max_body_bytes},
+        path_limits={
+            HANDOFF_PATH: cfg.run_handoff_max_body_bytes,
+            # The bundle in base64, and what the result carries besides.
+            RUNNER_RESULT_PATH: cfg.runner_bundle_max_bytes * 4 // 3 + cfg.max_body_bytes,
+        },
     )
 
     if cfg.cors_origins:
