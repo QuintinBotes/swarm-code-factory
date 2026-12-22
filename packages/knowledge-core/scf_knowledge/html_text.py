@@ -86,6 +86,12 @@ _BLOCKS = frozenset(
 )
 _HIDDEN_STYLE = re.compile(r"(?i)(display\s*:\s*none|visibility\s*:\s*hidden)")
 _SPACE = re.compile(r"[ \t\r\n\f\v]+")
+#: A wider table, or one that is mostly empty once its rows are as long as each other, is
+#: written as plain lines: a small page must not become a huge text.
+_MAX_COLUMNS = 100
+_MAX_FILL = 4
+#: Lists and quotes inside each other this deep are no longer indented, for the same reason.
+_MAX_NESTED = 8
 
 
 def _parse(source: str | bytes, charset: str | None = None) -> html.HtmlElement | None:
@@ -197,6 +203,8 @@ def _block(element: html.HtmlElement) -> Iterator[str]:
     elif tag == "pre":
         if (code := element.text_content().strip("\n")).strip():
             yield f"```\n{code}\n```"
+    elif tag in ("ul", "ol", "blockquote") and _nested(element) >= _MAX_NESTED:
+        yield from _blocks(element)
     elif tag in ("ul", "ol"):
         if items := list(_items(element)):
             yield "\n".join(items)
@@ -206,6 +214,10 @@ def _block(element: html.HtmlElement) -> Iterator[str]:
         yield from (_prefixed(block, "> ") for block in _blocks(element))
     else:
         yield from _blocks(element)
+
+
+def _nested(element: html.HtmlElement) -> int:
+    return sum(1 for _ in element.iterancestors("ul", "ol", "blockquote"))
 
 
 def _prefixed(text: str, prefix: str) -> str:
@@ -243,6 +255,9 @@ def _table(element: html.HtmlElement) -> str | None:
     if width < 2:
         return None
     caption = _flat(element.findtext("caption") or "")
-    lines = ["| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in rows]
-    lines.insert(1, "|" + " --- |" * width)
+    if width > _MAX_COLUMNS or width * len(rows) > _MAX_FILL * sum(map(len, rows)):
+        lines = [" | ".join(row) for row in rows]
+    else:
+        lines = ["| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in rows]
+        lines.insert(1, "|" + " --- |" * width)
     return "\n".join([*([caption, ""] if caption else []), *lines])
