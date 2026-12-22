@@ -195,7 +195,13 @@ import type {
   WorldRuleOut,
   WorldTimeQuery,
   WorldStatementIn,
+  WorldVocabularyImportIn,
+  WorldVocabularyImportOut,
+  WorldVocabularyImportsOut,
+  WorldVocabularyPackOut,
+  WorldVocabularyPreviewOut,
   WorldVocabularyProblemOut,
+  WorldVocabularySource,
   WorldWithdrawReason,
   VelocityDashboard,
   HrdDiscoverRequest,
@@ -2322,6 +2328,38 @@ export class ScfApiClient {
   /** What is wrong with the vocabulary as a whole. */
   checkWorldVocabulary(): Promise<{ items: WorldVocabularyProblemOut[] }> {
     return this.request("/world/ontology/check");
+  }
+
+  listWorldVocabularyPacks(): Promise<{ items: WorldVocabularyPackOut[] }> {
+    return this.request("/world/ontology/packs");
+  }
+
+  listWorldVocabularyImports(): Promise<WorldVocabularyImportsOut> {
+    return this.request("/world/ontology/imports");
+  }
+
+  /** What importing a pack or a file would do. Changes nothing. */
+  previewWorldVocabulary(
+    body: WorldVocabularySource,
+  ): Promise<WorldVocabularyPreviewOut> {
+    return this.request("/world/ontology/imports/preview", {
+      method: "POST",
+      body,
+    });
+  }
+
+  /** Import it as previewed; 409 when the vocabulary changed since. */
+  importWorldVocabulary(
+    body: WorldVocabularyImportIn,
+  ): Promise<WorldVocabularyImportOut> {
+    return this.request("/world/ontology/imports", { method: "POST", body });
+  }
+
+  /** Remove what an import added; 409 when any of it is in use. */
+  takeOutWorldVocabulary(id: string): Promise<void> {
+    return this.request(`/world/ontology/imports/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
   }
 }
 

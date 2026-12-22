@@ -381,7 +381,12 @@ class WorldRepository:
     # --- ontology ------------------------------------------------------ #
 
     def insert_class(
-        self, workspace_id: uuid.UUID, definition: ClassDef, *, now: datetime
+        self,
+        workspace_id: uuid.UUID,
+        definition: ClassDef,
+        *,
+        import_id: uuid.UUID | None = None,
+        now: datetime,
     ) -> ClassDef:
         row = WorldClass(
             workspace_id=workspace_id,
@@ -390,6 +395,7 @@ class WorldRepository:
             parent_keys=list(definition.parent_keys),
             disjoint_with=list(definition.disjoint_with),
             iri=definition.iri,
+            import_id=import_id,
             created_at=now,
             updated_at=now,
         )
@@ -413,7 +419,12 @@ class WorldRepository:
         return [_class_def(row) for row in rows]
 
     def insert_relation(
-        self, workspace_id: uuid.UUID, definition: RelationDef, *, now: datetime
+        self,
+        workspace_id: uuid.UUID,
+        definition: RelationDef,
+        *,
+        import_id: uuid.UUID | None = None,
+        now: datetime,
     ) -> RelationDef:
         row = WorldRelation(
             workspace_id=workspace_id,
@@ -434,6 +445,7 @@ class WorldRepository:
             inverse_of=definition.inverse_of,
             sub_property_of=definition.sub_property_of,
             iri=definition.iri,
+            import_id=import_id,
             created_at=now,
             updated_at=now,
         )

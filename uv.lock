@@ -4027,6 +4027,7 @@ version = "0.1.0"
 source = { editable = "packages/world-model" }
 dependencies = [
     { name = "pydantic" },
+    { name = "rdflib" },
     { name = "scf-contracts" },
     { name = "scf-db" },
     { name = "scf-knowledge" },
@@ -4036,6 +4037,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "pydantic", specifier = ">=2.7" },
+    { name = "rdflib", specifier = ">=7.6.0" },
     { name = "scf-contracts", editable = "packages/contracts" },
     { name = "scf-db", editable = "packages/db" },
     { name = "scf-knowledge", editable = "packages/knowledge-core" },

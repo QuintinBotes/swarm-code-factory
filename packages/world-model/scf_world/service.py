@@ -504,14 +504,22 @@ class WorldModelService:
         return self._repo.insert_class(workspace_id, definition, now=self._now())
 
     def update_class(
-        self, workspace_id: uuid.UUID, definition: ClassDef
+        self,
+        workspace_id: uuid.UUID,
+        definition: ClassDef,
+        *,
+        among: Mapping[str, ClassDef] | None = None,
     ) -> VocabularyChange[ClassDef]:
-        """Replace the class with ``definition``'s key; the key itself never changes."""
+        """Replace the class with ``definition``'s key; the key itself never changes.
+
+        ``among`` is how the classes will be, when this is one of several changes.
+        """
+        self._repo.lock_names(workspace_id)
         classes = self._classes_map(workspace_id)
         old = classes.get(definition.key)
         if old is None:
             raise NotFoundError(f"no class {definition.key!r}")
-        _check_class(definition, classes)
+        _check_class(definition, classes if among is None else among)
         new = self._repo.update_class(workspace_id, definition, now=self._now())
         linking.look_again(self, workspace_id, "class", new)
         return VocabularyChange(old, new)
@@ -520,6 +528,7 @@ class WorldModelService:
         self, workspace_id: uuid.UUID, key: str, *, replace_with: str | None = None
     ) -> VocabularyRemoval:
         """Remove a class. One in use goes only when another takes its place everywhere."""
+        self._repo.lock_names(workspace_id)  # or a thing could get the class meanwhile
         now = self._now()
         classes = self._classes_map(workspace_id)
         if key not in classes:
@@ -642,17 +651,26 @@ class WorldModelService:
         return self._repo.insert_relation(workspace_id, definition, now=self._now())
 
     def update_relation(
-        self, workspace_id: uuid.UUID, definition: RelationDef
+        self,
+        workspace_id: uuid.UUID,
+        definition: RelationDef,
+        *,
+        among: tuple[Mapping[str, RelationDef], Mapping[str, ClassDef]] | None = None,
     ) -> VocabularyChange[RelationDef]:
         """Replace the relation with ``definition``'s key, and end its facts by its new rules.
 
         The key itself never changes. What the rules worked out follows at the next derive.
+        ``among`` is how the relations and classes will be, when this is one of several changes.
         """
+        self._repo.lock_names(workspace_id)
         now = self._now()
-        relations = self._relations_map(workspace_id)
         old = self._declared_relation(workspace_id, definition.key)
+        relations, classes = among or (
+            self._relations_map(workspace_id),
+            self._classes_map(workspace_id),
+        )
         definition = _with_values(definition)
-        _check_relation(definition, relations, self._classes_map(workspace_id))
+        _check_relation(definition, relations, classes)
         new = self._repo.update_relation(workspace_id, definition, now=now)
         if new.kind is RelationKind.STATE and (new.functional or new.inverse_functional):
             self._close_after(workspace_id, new, now=now)
@@ -670,6 +688,7 @@ class WorldModelService:
 
         Its live facts are then corrected to the other relation, quotes included.
         """
+        self._repo.lock_names(workspace_id)  # or a fact could get the relation meanwhile
         now = self._now()
         old = self._declared_relation(workspace_id, key)
         relations = self._repo.list_relations(workspace_id)
@@ -1074,10 +1093,6 @@ class WorldModelService:
         if self._repo.get_class(workspace_id, type_key) is None:
             raise WorldValidationError(f"unknown entity type {type_key!r}")
 
-    def _lock_names_of(self, workspace_id: uuid.UUID, inp: StatementInput) -> None:
-        if inp.subject_name is not None or inp.object_name is not None:
-            self._repo.lock_names(workspace_id)
-
     def _resolve_input(
         self,
         workspace_id: uuid.UUID,
@@ -1253,6 +1268,7 @@ class WorldModelService:
         proposal_id: uuid.UUID | None = None,
     ) -> AssertResult:
         """Assert one resolved statement (dedup returns the live fact)."""
+        self._repo.lock_names(workspace_id)
         now = self._now()
         adjusted, relation = self._validate_statement(workspace_id, statement)
         self._read_again(workspace_id, adjusted, now=now)
@@ -1280,7 +1296,7 @@ class WorldModelService:
         proposal_id: uuid.UUID | None = None,
     ) -> AssertResult:
         """Resolve a caller-stated claim (names allowed) and assert it."""
-        self._lock_names_of(workspace_id, inp)
+        self._repo.lock_names(workspace_id)
         now = self._now()
         statement, created_ids, typed_ids = self._resolve_input(
             workspace_id,
@@ -1343,7 +1359,7 @@ class WorldModelService:
         actor: str,
     ) -> AssertResult:
         """Correct a fact: invalidate the old row, then insert its successor."""
-        self._lock_names_of(workspace_id, inp)
+        self._repo.lock_names(workspace_id)
         now = self._now()
         old = self._repo.get_fact(workspace_id, fact_id)
         if old is None:
@@ -1399,6 +1415,7 @@ class WorldModelService:
 
     def retract(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, actor: str) -> FactData:
         """Invalidate a fact as retracted; derived ends recompute after it."""
+        self._repo.lock_names(workspace_id)
         now = self._now()
         old = self._repo.get_fact(workspace_id, fact_id)
         if old is None:
@@ -1562,6 +1579,7 @@ class WorldModelService:
         actor: str,
         reason: str = "",
     ) -> MergeData:
+        self._repo.lock_names(workspace_id)
         now = self._now()
         if survivor_id == merged_id:
             raise ConflictError("an entity cannot be merged into itself")
@@ -1600,6 +1618,7 @@ class WorldModelService:
         reason: str | None = None,
     ) -> MergeData:
         """Undo a merge, the ends it gave facts, and what the rules worked out from it."""
+        self._repo.lock_names(workspace_id)
         now = self._now()
         merge = self._repo.revert_merge(
             workspace_id, merge_id, reverted_by=actor, reason=reason, now=now
@@ -2233,6 +2252,7 @@ class WorldModelService:
         their agent proposed; rejection needs a reason.
         Nothing here ever auto-applies the shadow gate's verdict.
         """
+        self._repo.lock_names(workspace_id)
         proposal = self.get_proposal(workspace_id, proposal_id)
         if proposal.status is not ProposalStatus.PROPOSED:
             raise ConflictError(f"proposal {proposal_id} was already decided")
@@ -2256,6 +2276,8 @@ class WorldModelService:
                 accept=accept,
                 target_key=target_key,
             )
+            if link is not None and target_key not in (None, proposal.payload["target_key"]):
+                accepted_as = {"target_key": target_key}
         elif proposal.kind == "link":
             link = linking.decide(
                 self,

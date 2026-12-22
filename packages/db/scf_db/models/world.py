@@ -209,6 +209,24 @@ def _attach_world_guard(table: FromClause) -> None:
         )
 
 
+class WorldVocabularyImport(WorkspaceScopedModel):
+    """A vocabulary someone imported, from a file or a pack (#787). The file isn't kept."""
+
+    __tablename__ = "world_vocabulary_import"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "content_hash", name="uq_world_vocabulary_import_hash"),
+    )
+
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The SHA-256 of the file.
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    source: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    licence: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 class WorldClass(WorkspaceScopedModel):
     """One declared class in the workspace's minimal ontology (editable)."""
 
@@ -223,6 +241,10 @@ class WorldClass(WorkspaceScopedModel):
     )
     disjoint_with: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
     iri: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    #: The import that added it, if one did.
+    import_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("world_vocabulary_import.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class WorldRelation(WorkspaceScopedModel):
@@ -263,6 +285,10 @@ class WorldRelation(WorkspaceScopedModel):
     inverse_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     sub_property_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     iri: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    #: The import that added it, if one did.
+    import_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("world_vocabulary_import.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class WorldEntity(WorkspaceScopedModel):

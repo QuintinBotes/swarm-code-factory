@@ -1431,6 +1431,37 @@ function vocabularyClient(role: string, overrides: MockClient = {}) {
         ],
       }),
     ),
+    listWorldVocabularyImports: vi.fn(() =>
+      Promise.resolve({
+        items: [
+          {
+            id: "i1",
+            name: "Places",
+            source: null,
+            licence: "CC0-1.0",
+            created_by: "u",
+            created_at: "2026-01-02T00:00:00Z",
+            entries: 1,
+          },
+        ],
+        files: true,
+      }),
+    ),
+    listWorldVocabularyPacks: vi.fn(() =>
+      Promise.resolve({
+        items: [
+          {
+            key: "software_teams",
+            name: "Software teams",
+            source: "written for SCF",
+            licence: "Apache-2.0",
+            kinds: ["Service", "Team"],
+            relations: ["owns"],
+            imported: false,
+          },
+        ],
+      }),
+    ),
     ...overrides,
   });
 }
@@ -1496,7 +1527,7 @@ describe("Vocabulary", () => {
 
     expect(screen.getAllByText("Firm").length).toBeGreaterThan(0);
     expect(
-      screen.queryByRole("button", { name: /^(Add|Change|Remove) / }),
+      screen.queryByRole("button", { name: /^(Add|Change|Remove|Take out|Import)( |$)/ }),
     ).not.toBeInTheDocument();
   });
 
@@ -1699,6 +1730,190 @@ describe("Vocabulary", () => {
     await waitFor(() =>
       expect(deleteWorldClass).toHaveBeenCalledWith("person", undefined),
     );
+  });
+
+  const found = {
+    name: "Software teams",
+    source: "written for SCF",
+    licence: "Apache-2.0",
+    version: "v1",
+    already_imported: false,
+    new: [{ entry: "class", theirs: kind("service", "Service") }],
+    different: [
+      {
+        entry: "class",
+        mine: kind("firm", "Firm", "organisation"),
+        theirs: kind("firm", "Company"),
+      },
+      {
+        entry: "relation",
+        mine: worksFor,
+        theirs: { ...worksFor, functional: false },
+      },
+    ],
+    unused: [{ what: "restrictions", count: 3 }],
+    imports: ["https://example.test/base"],
+  };
+
+  it("imports a pack as previewed, and keeps what is here unless told not to", async () => {
+    const previewWorldVocabulary = vi.fn(() => Promise.resolve(found));
+    const importWorldVocabulary = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(409, "Conflict", { detail: "the vocabulary changed" }),
+      )
+      .mockResolvedValue({});
+    await openVocabulary(
+      vocabularyClient("member", {
+        previewWorldVocabulary,
+        importWorldVocabulary,
+      }),
+    );
+
+    const button = await screen.findByRole("button", { name: "Import" });
+    button.focus();
+    fireEvent.click(button);
+    const dialog = within(screen.getByRole("dialog"));
+    expect(
+      await dialog.findByText(/Service, Team.*licence: Apache-2.0/),
+    ).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "Preview" }));
+
+    expect(await dialog.findByText("Nothing has changed yet.")).toHaveFocus();
+    expect(previewWorldVocabulary).toHaveBeenCalledWith({
+      pack: "software_teams",
+    });
+    expect(dialog.getByRole("region", { name: "New (1)" })).toHaveTextContent(
+      "Service (kind)",
+    );
+    const different = within(
+      dialog.getByRole("region", { name: "Different (2)" }),
+    );
+    expect(different.getByText("name: Firm → Company")).toBeInTheDocument();
+    expect(
+      different.getByText("a kind of: organisation → nothing"),
+    ).toBeInTheDocument();
+    expect(
+      different.getByText("one value at a time: yes → no"),
+    ).toBeInTheDocument();
+    expect(
+      dialog.getByRole("region", { name: "Can't be used (1)" }),
+    ).toHaveTextContent("restrictions: 3");
+    expect(dialog.getByText("https://example.test/base")).toBeInTheDocument();
+    expect(different.getByLabelText("Firm (kind)")).toHaveValue("mine");
+    expect(different.getByLabelText("works for (relation)")).toHaveValue("mine");
+    expect(await seriousAxeViolations()).toEqual([]);
+
+    fireEvent.change(different.getByLabelText("Firm (kind)"), {
+      target: { value: "theirs" },
+    });
+    const apply = dialog.getByRole("button", { name: "Apply" });
+    fireEvent.click(apply);
+    expect(await dialog.findByRole("alert")).toHaveTextContent(
+      "the vocabulary changed",
+    );
+    expect(importWorldVocabulary).toHaveBeenCalledWith({
+      pack: "software_teams",
+      version: "v1",
+      use_theirs: [{ entry: "class", key: "firm" }],
+    });
+    fireEvent.click(apply);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(button).toHaveFocus();
+  });
+
+  it("previews a file, and has nothing to apply when it was imported already", async () => {
+    const previewWorldVocabulary = vi.fn(() =>
+      Promise.resolve({
+        ...found,
+        already_imported: true,
+        new: [],
+        different: [],
+      }),
+    );
+    await openVocabulary(vocabularyClient("member", { previewWorldVocabulary }));
+    fireEvent.click(await screen.findByRole("button", { name: "Import" }));
+    const dialog = within(screen.getByRole("dialog"));
+    await dialog.findByText(/Service, Team/);
+    fireEvent.change(dialog.getByLabelText("Vocabulary"), {
+      target: { value: "" },
+    });
+    const submit = dialog.getByRole("button", { name: "Preview" });
+    expect(submit).toBeDisabled();
+    const choose = (name: string) =>
+      fireEvent.change(dialog.getByLabelText(/^File/), {
+        target: { files: [new File([":A a :B ."], name)] },
+      });
+
+    choose("notes.pdf");
+    fireEvent.click(submit);
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Choose a .ttl");
+    expect(previewWorldVocabulary).not.toHaveBeenCalled();
+
+    choose("crew.TTL");
+    fireEvent.click(submit);
+    expect(
+      await dialog.findByText("This was imported already."),
+    ).toBeInTheDocument();
+    expect(previewWorldVocabulary).toHaveBeenCalledWith({
+      file: { name: "crew.TTL", format: "turtle", content: ":A a :B ." },
+    });
+    expect(dialog.getByRole("button", { name: "Apply" })).toBeDisabled();
+  });
+
+  it("offers only the packs when no file can be read", async () => {
+    await openVocabulary(
+      vocabularyClient("member", {
+        listWorldVocabularyImports: vi.fn(() =>
+          Promise.resolve({ items: [], files: false }),
+        ),
+      }),
+    );
+    expect(
+      await screen.findByText("No vocabulary was imported."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    const dialog = within(screen.getByRole("dialog"));
+    await dialog.findByText(/Service, Team/);
+    expect(
+      within(dialog.getByLabelText("Vocabulary"))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Software teams"]);
+  });
+
+  it("takes an import out, and says what is in the way", async () => {
+    const takeOutWorldVocabulary = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(409, "Conflict", { detail: "place is used by 2 facts" }),
+      )
+      .mockResolvedValue(undefined);
+    await openVocabulary(vocabularyClient("member", { takeOutWorldVocabulary }));
+
+    expect(
+      await screen.findByText(
+        "1 entry · imported 2026-01-02 · no source named · licence: CC0-1.0",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Take out Places" }),
+    );
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Take out Places" }),
+    );
+    const confirm = dialog.getByRole("button", { name: "Take out" });
+    fireEvent.click(confirm);
+    expect(await dialog.findByRole("alert")).toHaveTextContent(
+      "place is used by 2 facts",
+    );
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Imports" })).toHaveFocus(),
+    );
+    expect(takeOutWorldVocabulary).toHaveBeenLastCalledWith("i1");
   });
 });
 
@@ -2095,6 +2310,45 @@ describe("Links tab", () => {
     expect(
       screen.getByText(/Linked by Ada Lovelace · Changed since/),
     ).toBeInTheDocument();
+  });
+
+  it("shows and accepts what a table and a column of a database may mean", async () => {
+    const suggestion = (id: string, said: object) =>
+      words({
+        id,
+        payload: { database: "shop", ...said },
+        rationale: "Same name.",
+        uses: 0,
+      });
+    const client = linksClient("member", {
+      listWorldWords: vi.fn(() =>
+        Promise.resolve({
+          items: [
+            suggestion("t1", { kind: "table", phrase: "public.firms", target_key: "company" }),
+            suggestion("c1", { kind: "column", phrase: "public.firms.seat", target_key: "owns" }),
+          ],
+        }),
+      ),
+      listWorldClasses: vi.fn(() =>
+        Promise.resolve({ items: [{ key: "company", label: "Company" }] }),
+      ),
+    });
+    await openLinks(client);
+    expect(
+      screen.getByText("The table “public.firms” of the database shop may mean Company"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("The column “public.firms.seat” of the database shop may mean owns"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Affects no facts · Same name.")).toHaveLength(2);
+    expect(screen.queryByLabelText("The other way round")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Accept “public.firms”" }));
+    await waitFor(() =>
+      expect(client.decideWorldProposal).toHaveBeenCalledWith("t1", {
+        accept: true,
+        target_key: "company",
+      }),
+    );
   });
 
   it("accepts a link as something else", async () => {

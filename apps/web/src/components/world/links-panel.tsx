@@ -151,6 +151,15 @@ function vocabularyNames(vocabulary: WorldVocabulary): Names {
   };
 }
 
+/** Which half of the vocabulary a suggestion is about, and whether it is of a database (#786). */
+function meansOf(item: ProposalOut) {
+  const said = item.payload.kind;
+  return {
+    kind: said === "class" || said === "table" ? "class" : "relation",
+    inDatabase: said === "table" || said === "column",
+  } as const;
+}
+
 function WordsCard({
   item,
   names,
@@ -165,7 +174,7 @@ function WordsCard({
 }) {
   const said = item.payload;
   const phrase = String(said.phrase);
-  const kind = said.kind === "class" ? "class" : "relation";
+  const { kind, inDatabase } = meansOf(item);
   const isNew = item.kind === "vocabulary";
   const uses = item.uses ?? 0;
   const suggested = String(said.target_key ?? "");
@@ -176,11 +185,17 @@ function WordsCard({
         <p className="font-medium text-foreground">
           {isNew
             ? `“${phrase}” is not in the vocabulary. Add it as a ${kind === "class" ? "kind of thing" : "relation"}?`
-            : `“${phrase}” may mean ${target}${said.inverse ? ", the other way round" : ""}`}
+            : `${inDatabase ? `The ${said.kind} ` : ""}“${phrase}”${inDatabase ? ` of the database ${said.database}` : ""} may mean ${target}${said.inverse ? ", the other way round" : ""}`}
         </p>
         <p className="text-muted-foreground">
-          Affects {uses} {uses === 1 ? "fact" : "facts"}
-          {item.rationale ? ` · ${item.rationale}` : null}
+          {[
+            inDatabase
+              ? "Affects no facts"
+              : `Affects ${uses} ${uses === 1 ? "fact" : "facts"}`,
+            item.rationale,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
       </div>
       {item.quotes?.map((quote) => (
@@ -217,7 +232,7 @@ function Decision({
   client: ScfApiClient;
   onDecided: (decided: ProposalOut) => void;
 }) {
-  const kind = item.payload.kind === "class" ? "class" : "relation";
+  const { kind, inDatabase } = meansOf(item);
   const [target, setTarget] = useState(String(item.payload.target_key ?? ""));
   const [inverse, setInverse] = useState(Boolean(item.payload.inverse));
   const [reason, setReason] = useState("");
@@ -230,7 +245,7 @@ function Decision({
         const said = await api.decideWorldProposal(item.id, {
           accept,
           ...(reason.trim() ? { reason: reason.trim() } : {}),
-          ...(accept && isLink ? { target_key: target, inverse } : {}),
+          ...(accept && isLink ? { target_key: target, ...(inDatabase ? {} : { inverse }) } : {}),
         });
         onDecided(said.proposal);
       },
@@ -247,7 +262,7 @@ function Decision({
           onChange={setTarget}
         />
       ) : null}
-      {isLink && kind === "relation" ? (
+      {isLink && kind === "relation" && !inDatabase ? (
         <CheckField
           label="The other way round"
           checked={inverse}

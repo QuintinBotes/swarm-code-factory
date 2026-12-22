@@ -50,6 +50,8 @@ import type {
   WorldRuleMatchesOut,
   WorldRuleOut,
   WorldTimeQuery,
+  WorldVocabularyImportsOut,
+  WorldVocabularyPackOut,
   WorldVocabularyProblemOut,
 } from "./types";
 
@@ -77,6 +79,8 @@ export const worldKeys = {
   rules: () => ["world", "rules"] as const,
   ruleMatches: (key: string, time?: WorldTimeQuery) =>
     ["world", "rules", key, time ?? {}] as const,
+  vocabularyImports: () => ["world", "vocabulary-imports"] as const,
+  vocabularyPacks: () => ["world", "vocabulary-packs"] as const,
 } as const;
 
 /** Entity search (name/label, optionally typed) on both clocks. */
@@ -317,6 +321,26 @@ export function useWorldRulePreview(
   { definition: WorldRuleDefinition; key?: string }
 > {
   return useMutation({ mutationFn: (body) => client.previewWorldRule(body) });
+}
+
+/** The vocabularies that were imported, newest first. */
+export function useWorldVocabularyImports(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<WorldVocabularyImportsOut> {
+  return useQuery({
+    queryKey: worldKeys.vocabularyImports(),
+    queryFn: () => client.listWorldVocabularyImports(),
+  });
+}
+
+/** The vocabularies that ship with SCF. */
+export function useWorldVocabularyPacks(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ items: WorldVocabularyPackOut[] }> {
+  return useQuery({
+    queryKey: worldKeys.vocabularyPacks(),
+    queryFn: () => client.listWorldVocabularyPacks(),
+  });
 }
 
 /** Whether the person may change the world model. */
